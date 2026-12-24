@@ -428,6 +428,19 @@ impl Editor {
         if self.level_handler.is_none() {
             return;
         }
+        let entries = self.stripe_menu_entries(cx);
+        let at = event.position;
+        let on_choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| match id.as_ref() {
+            ERRORS_FIRST | ALL_PROBLEMS => InspectionWidget::change(cx, |setting| setting.errors_first = id.as_ref() == ERRORS_FIRST),
+            CUSTOMIZE_LEVEL => this.show_level_popup(at, window, cx),
+            CODE_LENS => cx.emit(EditorEvent::ShowCodeLens(!EditorSettings::get(cx).code_lens)),
+            _ => {}
+        };
+        ContextMenu::show(self, |this| &mut this.stripe_hover.menu, entries, at, on_choose, window, cx);
+        ContextMenu::keep_for_toggles(self, |this| &mut this.stripe_hover.menu, |this, _, cx| this.stripe_menu_entries(cx), window, cx);
+    }
+
+    fn stripe_menu_entries(&self, cx: &App) -> Vec<MenuEntry> {
         let toggle = |id: &'static str, text: &'static str, on: bool| {
             MenuEntry::Item(MenuItem { icon: if on { MenuIcon::Checked } else { MenuIcon::Unchecked }, ..MenuItem::new(id, text) })
         };
@@ -443,29 +456,26 @@ impl Editor {
             entries.push(MenuEntry::Separator);
             entries.push(toggle(CODE_LENS, "Show code lens on scrollbar hover", EditorSettings::get(cx).code_lens));
         }
-        let at = event.position;
-        let on_choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| match id.as_ref() {
-            ERRORS_FIRST | ALL_PROBLEMS => InspectionWidget::change(cx, |setting| setting.errors_first = id.as_ref() == ERRORS_FIRST),
-            CUSTOMIZE_LEVEL => this.show_level_popup(at, window, cx),
-            CODE_LENS => cx.emit(EditorEvent::ShowCodeLens(!EditorSettings::get(cx).code_lens)),
-            _ => {}
-        };
-        ContextMenu::show(self, |this| &mut this.stripe_hover.menu, entries, at, on_choose, window, cx);
+        entries
     }
 
     /// `getConfigureHighlightingLevelPopup`.
     fn show_level_popup(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let level = |level: HighlightLevel| ListEntry::Item(ListItem::new(level.id(), level.name()).toggle(level == self.level));
-        let mut entries: Vec<_> = HighlightLevel::LEVELS.into_iter().map(level).collect();
-        entries.push(ListEntry::Separator);
-        entries.push(ListEntry::Item(ListItem::new(CONFIGURE, "Configure Inspections\u{2026}").unported()));
+        let entries = |this: &Self| {
+            let level = |level: HighlightLevel| ListEntry::Item(ListItem::new(level.id(), level.name()).toggle(level == this.level));
+            let mut entries: Vec<_> = HighlightLevel::LEVELS.into_iter().map(level).collect();
+            entries.push(ListEntry::Separator);
+            entries.push(ListEntry::Item(ListItem::new(CONFIGURE, "Configure Inspections\u{2026}").unported()));
+            entries
+        };
         let title = self.level_handler.as_ref().map(|(name, _)| format!("Highlighting Level for {name}").into());
         let on_choose = |this: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| {
             if let Some(level) = HighlightLevel::of_id(&id) {
                 this.choose_level(level, cx);
             }
         };
-        ContextMenu::show_list(self, |this| &mut this.stripe_hover.menu, title, entries, at, on_choose, window, cx);
+        ContextMenu::show_list(self, |this| &mut this.stripe_hover.menu, title, entries(self), at, on_choose, window, cx);
+        ContextMenu::keep_list_for_toggles(self, |this| &mut this.stripe_hover.menu, move |this, _, _| entries(this), window, cx);
     }
 }
 

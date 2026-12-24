@@ -129,11 +129,16 @@ pub struct UiDefaults {
 }
 
 impl UiDefaults {
-    pub fn from_theme(theme: &UiTheme, compact: bool) -> Self {
+    /// The theme's values; `compact` puts its `KEY.compact` ones in the place of `KEY`, and `alternative` its
+    /// `alt.KEY` ones (`UISettings.differentToolwindowBackground`).
+    pub fn from_theme(theme: &UiTheme, compact: bool, alternative: bool) -> Self {
         let mut defaults = Self::default();
         theme.apply(&mut defaults);
         if compact {
-            defaults.apply_compact_values();
+            defaults.replace_values(|key| key.strip_suffix(".compact"));
+        }
+        if alternative {
+            defaults.replace_values(|key| key.strip_prefix("alt."));
         }
         defaults
     }
@@ -161,16 +166,11 @@ impl UiDefaults {
         }
     }
 
-    /// Replaces every `key` that has a `key.compact` variant with that variant.
-    fn apply_compact_values(&mut self) {
-        let compact: Vec<(String, Value)> = self
-            .values
-            .iter()
-            .filter_map(|(key, value)| key.strip_suffix(".compact").map(|base| (base.to_owned(), value.clone())))
-            .collect();
-        for (key, value) in compact {
-            self.values.insert(key, value);
-        }
+    /// Puts the value of each variant in the place of the key it is one of (`applyDensity`, `applyAltColors`).
+    fn replace_values(&mut self, base: impl Fn(&str) -> Option<&str>) {
+        let variants: Vec<(String, Value)> =
+            self.values.iter().filter_map(|(key, value)| base(key).map(|base| (base.to_owned(), value.clone()))).collect();
+        self.values.extend(variants);
     }
 
     pub fn get(&self, key: &str) -> Option<&Value> {
@@ -275,7 +275,7 @@ mod tests {
         )
         .unwrap();
         let theme = UiTheme::new("test", bean, None);
-        let defaults = UiDefaults::from_theme(&theme, false);
+        let defaults = UiDefaults::from_theme(&theme, false, false);
         let blue = Color::from_rgb(0x0000FF);
         // A pattern overrides keys set before it, but not keys set after it.
         assert_eq!(defaults.color("Panel.background"), Some(blue));

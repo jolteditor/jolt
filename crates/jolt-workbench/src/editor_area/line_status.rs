@@ -167,10 +167,12 @@ impl EditorArea {
         let mut copy = MenuItem::new("$Copy", ActionTexts::text("$Copy", None, cx).unwrap_or_default());
         copy.shortcut = ActionShortcuts::text("$Copy", cx);
         copy.icon = jolt_icons::action_icon("AllIcons.Actions.Copy").map_or(MenuIcon::None, |path| MenuIcon::Path(path.into()));
-        // DiffBundle highlight.words
-        let mut words = MenuItem::new("words", "Highlight Words");
-        words.icon = if crate::line_status_popup::highlights_words() { MenuIcon::Checked } else { MenuIcon::Unchecked };
-        let entries = vec![MenuEntry::Item(copy), MenuEntry::Separator, MenuEntry::Item(words)];
+        let entries = move || {
+            // DiffBundle highlight.words
+            let mut words = MenuItem::new("words", "Highlight Words");
+            words.icon = if crate::line_status_popup::highlights_words() { MenuIcon::Checked } else { MenuIcon::Unchecked };
+            vec![MenuEntry::Item(copy.clone()), MenuEntry::Separator, MenuEntry::Item(words)]
+        };
         let (editor, path) = (editor.clone(), path.to_path_buf());
         let chosen = move |area: &mut Self, id: gpui::SharedString, window: &mut gpui::Window, cx: &mut Context<Self>| {
             if id == "words" {
@@ -180,7 +182,9 @@ impl EditorArea {
                 popup.update(cx, |popup, cx| popup.copy(window, cx));
             }
         };
-        jolt_ui::popup_menu::ContextMenu::show(self, |area| &mut area.context_menu, entries, position, chosen, window, cx);
+        use jolt_ui::popup_menu::ContextMenu;
+        ContextMenu::show(self, |area| &mut area.context_menu, entries(), position, chosen, window, cx);
+        ContextMenu::keep_for_toggles(self, |area| &mut area.context_menu, move |_, _, _| entries(), window, cx);
     }
 
     /// The VCS state changed (a commit, a checkout, a rollback): every open file's base is read

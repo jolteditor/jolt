@@ -2227,7 +2227,9 @@ impl FindFiles {
                 this.search(cx);
             }
         };
-        jolt_ui::popup_menu::ContextMenu::show_list(self, |this| &mut this.history, None, entries, position, chosen, window, cx);
+        use jolt_ui::popup_menu::ContextMenu;
+        ContextMenu::show_list(self, |this| &mut this.history, None, entries, position, chosen, window, cx);
+        ContextMenu::keep_list_for_toggles(self, |this| &mut this.history, |this, _, cx| this.options.context.entries(cx), window, cx);
     }
 
     /// The results (`myPreviewSplitter`, vertical at a third): the table in its scroll pane (an

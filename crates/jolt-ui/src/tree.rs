@@ -1571,6 +1571,7 @@ impl<T: TreeId> Tree<T> {
         let radius = tree::selection_radius(theme);
         let hover_id = row.id.clone();
         let chevron_id = row.id.clone();
+        let may_drag = crate::UiSettings::may_drag(window, cx);
         div()
             .id(("tree-row", index))
             .when(self.drag_rows, |d| {
@@ -1580,13 +1581,13 @@ impl<T: TreeId> Tree<T> {
                         this.set_selected(Some(released.clone()), false, cx);
                     }
                 });
-                d.on_mouse_up(MouseButton::Left, release).on_drag(DragRow(row.id.clone()), |_, _, _, cx| cx.new(|_| RowImage)).on_drop(
-                    cx.listener(move |_, source: &DragRow<T>, _, cx| {
+                d.on_mouse_up(MouseButton::Left, release)
+                    .when(may_drag, |d| d.on_drag(DragRow(row.id.clone()), |_, _, _, cx| cx.new(|_| RowImage)))
+                    .on_drop(cx.listener(move |_, source: &DragRow<T>, _, cx| {
                         if source.0 != target {
                             cx.emit(TreeDrop(source.0.clone(), target.clone()));
                         }
-                    }),
-                )
+                    }))
             })
             .relative()
             .h(px(height))
@@ -1813,6 +1814,7 @@ impl<T: TreeId> Tree<T> {
             .key_context(KEY_CONTEXT)
             .children(search_popup)
             .when(self.enabled, |tree| tree.track_focus(&self.focus_handle))
+            .when(self.drag_rows, |tree| tree.on_modifiers_changed(|_, window, cx| crate::UiSettings::drag_keys_changed(window, cx)))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::select_first))

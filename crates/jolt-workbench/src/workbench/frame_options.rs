@@ -20,6 +20,9 @@ const TOGGLE_WIDGET: &str = "StatusBarWidgets.Toggle.";
 /// `StatusBarWidgetsActionGroup.GROUP_ID`.
 pub(crate) const WIDGETS_GROUP: &str = "ViewStatusBarWidgetsGroup";
 
+/// `UseProjectColorsCheckboxAction`.
+pub(super) const PROJECT_GRADIENT: &str = "ColoredHeaderAction";
+
 /// A configurable widget of the status bar (`StatusBarWidgetFactory`).
 struct WidgetFactory {
     id: &'static str,
@@ -95,6 +98,7 @@ pub fn frame_option(id: &str, cx: &App) -> Option<bool> {
         "ViewToolButtons" => Some(options(cx).tool_window_bars),
         stripes::SHOW_NAMES => Some(options(cx).tool_window_names),
         "ViewStatusBar" => Some(options(cx).status_bar),
+        PROJECT_GRADIENT => Some(options(cx).project_colors_in_toolbar),
         _ => match id.strip_prefix(TOGGLE_WIDGET) {
             Some(widget) => WIDGETS.iter().find(|factory| factory.id == widget && factory.ported).map(|_| is_widget_on(widget, cx)),
             None => nav_bar_option(id, cx),
@@ -113,6 +117,7 @@ pub fn choose_frame_option(id: &str, cx: &mut App) -> bool {
         "ViewToolButtons" => options.tool_window_bars = !on,
         stripes::SHOW_NAMES => options.show_tool_window_names(!on),
         "ViewStatusBar" => options.status_bar = !on,
+        PROJECT_GRADIENT => options.project_colors_in_toolbar = !on,
         _ => {
             let widget = id.strip_prefix(TOGGLE_WIDGET).and_then(|id| WIDGETS.iter().find(|widget| widget.id == id));
             widget.expect("an option that has a state").set_enabled(!on, &mut options)

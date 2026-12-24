@@ -6,6 +6,8 @@
 // - platform/platform-impl/src/com/intellij/ide/ProjectColorInfoManager.kt (the stored color)
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/ToolbarComboButtonUI.kt (widget layout)
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/headertoolbar/MainToolbar.kt (button borders)
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/headertoolbar/FilenameToolbarWidgetAction.kt
+// - platform/platform-api/src/com/intellij/ui/components/panels/HorizontalLayout.kt (the middle group)
 // - platform/execution-impl/src/com/intellij/execution/ui/RedesignedRunWidget.kt (run widget layout)
 // - platform/editor-ui-api/src/com/intellij/openapi/actionSystem/toolbarLayout/CompressingLayoutStrategy.kt
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/DefaultCutStrategy.java
@@ -36,6 +38,22 @@ pub struct MainToolbarModel {
     pub branch: Option<SharedString>,
     /// The color the project's workspace file stores (`ProjectColorInfo.associatedIndex`), 0 to 8.
     pub stored_color: Option<usize>,
+    /// The selected file, while the toolbar shows it.
+    pub file: Option<FileWidget>,
+    /// `ProjectWindowCustomizerService.isActive`: the project's color is behind the toolbar.
+    pub gradient: bool,
+    /// The combo widget whose popup is open.
+    pub popup: Option<ToolbarWidget>,
+}
+
+/// `FilenameToolbarWidgetAction`: the selected file in the toolbar's middle, shown without editor tabs or with full paths
+/// in the window header.
+pub struct FileWidget {
+    pub icon: SharedString,
+    /// The color of its status, where it has one.
+    pub color: Option<gpui::Hsla>,
+    pub text: SharedString,
+    pub tooltip: SharedString,
 }
 
 /// `RecentProjectColorPalette.COLOR_COUNT`.
@@ -51,6 +69,23 @@ impl MainToolbarModel {
         }
         let hash = self.project_name.bytes().fold(0u32, |hash, b| hash.wrapping_mul(31).wrapping_add(b as u32));
         (hash % COLOR_COUNT as u32) as usize + 1
+    }
+}
+
+/// How a combo widget looks under the pointer or with its popup open (`ExpandableComboAction.MyPopupModel.isSelected`).
+#[derive(Clone, Copy)]
+struct ComboState {
+    background: gpui::Hsla,
+    popup: bool,
+}
+
+impl MainToolbarModel {
+    fn combo_state(&self, widget: ToolbarWidget, theme: &Theme) -> ComboState {
+        let background = match widget {
+            ToolbarWidget::File => main_toolbar::dropdown::file_hover_background(theme, self.gradient),
+            _ => main_toolbar::dropdown::hover_background(theme, self.gradient),
+        };
+        ComboState { background, popup: self.popup == Some(widget) }
     }
 }
 
@@ -75,6 +110,8 @@ pub enum ToolbarWidget {
     Project,
     /// The VCS widget (`GitToolbarWidgetAction`).
     Vcs,
+    /// `FilenameToolbarWidgetAction`.
+    File,
     /// `RedesignedRunConfigurationSelector`.
     RunConfiguration,
     /// The run widget's More Actions (`MoreRunToolbarActions`).
@@ -83,6 +120,8 @@ pub enum ToolbarWidget {
     SearchEverywhere,
     /// `SettingsEntryPointAction`.
     Settings,
+    /// The selected file's widget, clicked to close the file.
+    CloseFile,
 }
 
 /// What a click on a widget does, given the widget's bounds in the window (its popup shows under
@@ -95,21 +134,27 @@ fn clickable(element: Div, widget: ToolbarWidget, on_click: &WidgetClick) -> Div
     jolt_ui::with_bounds(element, move |bounds, window, cx| click(widget, *bounds, window, cx))
 }
 
-pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &Window, cx: &App) -> impl IntoElement + use<> {
+pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+    let texts = compressed_texts(model, window, cx);
+    let file = file_widget(model, &texts, &on_click, window, cx);
+    let cx: &App = cx;
     let theme = cx.theme();
     let active = jolt_ui::popup_window::is_active(window, cx);
     let run_color = run_widget::run_icon_color(theme);
     let icon_color = run_widget::icon_color(theme);
-    let texts = compressed_texts(model, window, cx);
 
     div()
         .id("main-toolbar")
+        .relative()
         .h(main_toolbar::height(theme))
         .flex_none()
         .flex()
         .items_center()
         // With Islands the frame gradient shows through the toolbar.
-        .when(!theme.is_islands(), |d| d.bg(main_toolbar::background(theme, active)))
+        .when(!theme.is_islands(), |d| {
+            let background = main_toolbar::background(theme, active);
+            d.bg(background).children(model.gradient.then(|| header_gradient(model, background, theme)).flatten())
+        })
         .text_color(main_toolbar::foreground(theme))
         .text_size(main_toolbar::font_size(theme))
         .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
@@ -125,6 +170,7 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &Window, 
         .child(clickable(
             combo_cell(
                 "project-widget",
+                model.combo_state(ToolbarWidget::Project, theme),
                 theme,
                 Some(
                     project_avatar(&model.project_name, model.color_index(), main_toolbar::icon_size(theme), window, cx).into_any_element(),
@@ -138,12 +184,21 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &Window, 
         ))
         .children(texts.branch.clone().map(|branch| {
             clickable(
-                combo_cell("vcs-widget", theme, Some(icon(general::VCS).into_any_element()), branch, window, cx),
+                combo_cell(
+                    "vcs-widget",
+                    model.combo_state(ToolbarWidget::Vcs, theme),
+                    theme,
+                    Some(header_icon(general::VCS, theme).into_any_element()),
+                    branch,
+                    window,
+                    cx,
+                ),
                 ToolbarWidget::Vcs,
                 &on_click,
             )
         }))
         .child(div().flex_1())
+        .children(file)
         // The right toolbar (`MainToolbarRight`): the run widget (`RunToolbarMainActionGroup`) first,
         // then the right-aligned Search Everywhere and Settings buttons, flush with the window edge.
         .child(
@@ -152,21 +207,21 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &Window, 
                 .flex_none()
                 .pr(run_widget::TOOLBAR_RIGHT_INSET)
                 .child(clickable(
-                    run_configuration_selector(theme, texts.run_configuration.clone(), texts.run_configuration_width, cx),
+                    run_configuration_selector(model.gradient, theme, texts.run_configuration.clone(), texts.run_configuration_width, cx),
                     ToolbarWidget::RunConfiguration,
                     &on_click,
                 ))
                 // Nothing is runnable yet, so Run and Debug show disabled, as they do for a file that
                 // cannot run. The run widget draws its icons as strokes.
-                .child(run_widget_button("run", run::RUN, theme, |b| {
+                .child(run_widget_button("run", run::RUN, model.gradient, theme, |b| {
                     b.stroke(run_color).disabled(true).unported().help(not_runnable_tooltip("Run", cx))
                 }))
-                .child(run_widget_button("debug", run::DEBUG, theme, |b| {
+                .child(run_widget_button("debug", run::DEBUG, model.gradient, theme, |b| {
                     b.stroke(run_color).disabled(true).unported().help(not_runnable_tooltip("Debug", cx))
                 }))
                 .child(clickable(
                     // `MoreRunToolbarActions`.
-                    run_widget_button("run-more", general::MORE_VERTICAL, theme, |b| {
+                    run_widget_button("run-more", general::MORE_VERTICAL, model.gradient, theme, |b| {
                         b.stroke(icon_color).help(HelpTooltip::new(bundle("IdeBundle", "inline.actions.more.actions.text", &[], cx)))
                     }),
                     ToolbarWidget::RunMore,
@@ -180,7 +235,7 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &Window, 
                 )),
         )
         .child(clickable(
-            main_toolbar_button("search-everywhere", general::SEARCH_20, theme, search_everywhere_tooltip(cx)),
+            main_toolbar_button("search-everywhere", general::SEARCH_20, model.gradient, theme, search_everywhere_tooltip(cx)),
             ToolbarWidget::SearchEverywhere,
             &on_click,
         ))
@@ -188,12 +243,57 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &Window, 
             main_toolbar_button(
                 "settings",
                 general::SETTINGS_20,
+                model.gradient,
                 theme,
                 HelpTooltip::new(bundle("ActionsBundle", "group.SettingsEntryPoint.text", &[], cx)),
             ),
             ToolbarWidget::Settings,
             &on_click,
         ))
+}
+
+/// The selected file's widget, where the toolbar's layout puts it. A middle click or a click with Shift
+/// (`UIUtil.isCloseClick`) closes the file.
+fn file_widget(
+    model: &MainToolbarModel,
+    texts: &CompressedTexts,
+    on_click: &WidgetClick,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let (file, (text, x)) = (model.file.as_ref()?, texts.file.clone()?);
+    let theme = cx.theme();
+    let icon = header_icon(file.icon.clone(), theme);
+    let foreground = main_toolbar::foreground(theme);
+    let combo = combo("file-widget", model.combo_state(ToolbarWidget::File, theme), theme, Some(icon.into_any_element()), text, window, cx)
+        .text_color(file.color.unwrap_or(foreground));
+    let close = on_click.clone();
+    let combo =
+        combo.on_mouse_up(MouseButton::Middle, move |_, window, cx| close(ToolbarWidget::CloseFile, Default::default(), window, cx));
+    let combo = HelpTooltip::new(file.tooltip.clone()).install_on(combo, "file-widget-tooltip", window, cx);
+    let widget = clickable(cell(main_toolbar::icon_insets(cx.theme()), combo), ToolbarWidget::File, on_click);
+    Some(
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(MAC_WINDOW_BUTTONS_GAP + x as f32))
+            .flex()
+            .items_center()
+            .child(widget)
+            .into_any_element(),
+    )
+}
+
+/// A widget's icon, its dark version on a dark header in a light theme (`adjustIconForHeader`).
+fn header_icon(path: impl Into<SharedString>, theme: &Theme) -> jolt_ui::Icon {
+    let icon = icon(path);
+    if !theme.is_dark() && has_dark_background(theme) { icon.dark() } else { icon }
+}
+
+/// `isDarkToolbar`.
+pub fn has_dark_background(theme: &Theme) -> bool {
+    jolt_ui::color_util::is_dark(main_toolbar::background(theme, true))
 }
 
 /// A message of one of the bundled message bundles.
@@ -260,13 +360,40 @@ pub fn project_gradient(model: &MainToolbarModel, theme: &Theme) -> Option<AnyEl
     )
 }
 
+/// The gradient of the themes without islands (`ProjectWindowCustomizerService.paint`): the header's background turns into
+/// the project's color toward the project icon and back within `ide.colorful.toolbar.gradient.radius` of it.
+fn header_gradient(model: &MainToolbarModel, background: gpui::Hsla, theme: &Theme) -> Option<AnyElement> {
+    const RADIUS: f32 = 300.;
+    const SATURATION: f64 = 0.85;
+    let color = theme.color_opt(&format!("RecentProject.Color{}.MainToolbarGradientStart", model.color_index()))?;
+    let blended = jolt_ui::color_util::blend_colors_in_rgb(background, color, SATURATION * f64::from(color.a));
+    let offset = f32::from(project_icon_center(theme));
+    let left = (offset - RADIUS).max(0.).trunc();
+    let center = left + (offset - left).trunc();
+    let ramp = |x: f32, width: f32, from: gpui::Hsla, to: gpui::Hsla| {
+        let gradient = linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.));
+        div().absolute().top_0().h_full().left(px(x)).w(px(width)).bg(gradient)
+    };
+    let gradient = div().absolute().top_0().left_0().size_full();
+    Some(gradient.child(ramp(left, center - left, background, blended)).child(ramp(center, RADIUS, blended, background)).into_any_element())
+}
+
 /// The texts the combo widgets show once the toolbar is fitted to the window.
 struct CompressedTexts {
-    project: SharedString,
-    branch: Option<SharedString>,
+    project: ComboText,
+    branch: Option<ComboText>,
+    /// The selected file's, and where its widget starts in the toolbar.
+    file: Option<(ComboText, i32)>,
     run_configuration: SharedString,
     /// The run configuration's text width, as the selector measures it (fractional metrics).
     run_configuration_width: i32,
+}
+
+/// A combo widget's text as it shows, and the room it has.
+#[derive(Clone)]
+struct ComboText {
+    text: SharedString,
+    room: i32,
 }
 
 /// `MainToolbar` gives its toolbars its width less four layout gaps, and `CompressingLayoutStrategy`
@@ -308,6 +435,9 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
     if let Some(branch) = &model.branch {
         combos.push((branch.to_string(), combo_frame + 16 + ICON_TEXT_GAP));
     }
+    if let Some(file) = &model.file {
+        combos.push((file.text.to_string(), combo_frame + 16 + ICON_TEXT_GAP));
+    }
     combos.push(("Current File".to_string(), selector_frame));
     let selector = combos.len() - 1;
 
@@ -340,24 +470,51 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
         + icon_buttons
         + (0..combos.len()).filter(|i| !resizable.contains(i)).map(|i| preferred[i]).sum::<i32>();
     let toolbar_width = px_i(window.viewport_size().width) - MAC_WINDOW_BUTTONS_GAP as i32 - 4 * LAYOUT_GAP;
-    let widths = distribute(toolbar_width - fixed, &resizable.iter().map(|&i| (minimum[i], preferred[i])).collect::<Vec<_>>());
-
-    let mut shown: Vec<SharedString> = combos.iter().map(|(text, _)| SharedString::from(text.clone())).collect();
-    for (slot, &i) in resizable.iter().enumerate() {
-        let (text, frame) = &combos[i];
-        shown[i] = if i == selector {
-            // `layout`'s room for the text leaves out the arrow and its button rect, but not the
-            // gap before the arrow.
-            trim_run_configuration_name(text, widths[slot] - (frame - TEXT_ARROW_SPACE), &fractional)
-        } else {
-            cut_text(text, widths[slot] - frame, &measure)
-        }
-        .into();
+    let shared = distribute(toolbar_width - fixed, &resizable.iter().map(|&i| (minimum[i], preferred[i])).collect::<Vec<_>>());
+    let mut widths = preferred;
+    for (width, &i) in shared.into_iter().zip(&resizable) {
+        widths[i] = width;
     }
-    let run_configuration = shown.pop().unwrap_or_default();
+
+    let shown = |i: usize| {
+        let (text, frame) = &combos[i];
+        ComboText { text: cut_text(text, widths[i] - frame, &measure).into(), room: widths[i] - frame }
+    };
+    // `layout`'s room for the text leaves out the arrow and its button rect, but not the gap before the arrow.
+    let (name, frame) = &combos[selector];
+    let run_configuration: SharedString = match resizable.contains(&selector) {
+        true => trim_run_configuration_name(name, widths[selector] - (frame - TEXT_ARROW_SPACE), &fractional).into(),
+        false => name.clone().into(),
+    };
     let run_configuration_width = fractional(&run_configuration);
-    let branch = model.branch.as_ref().map(|_| shown.pop().unwrap_or_default());
-    CompressedTexts { project: shown.remove(0), branch, run_configuration, run_configuration_width }
+    let left = 1 + usize::from(model.branch.is_some());
+    let file = model.file.as_ref().map(|_| {
+        let right_width = widths[selector] + run_buttons + px_i(run_widget::TOOLBAR_RIGHT_INSET) + icon_buttons;
+        let toolbars = (widths[..left].iter().sum(), widths[left], right_width);
+        (shown(left), middle_start(toolbar_width + 4 * LAYOUT_GAP, toolbars))
+    });
+    let branch = model.branch.as_ref().map(|_| shown(1));
+    CompressedTexts { project: shown(0), branch, file, run_configuration, run_configuration_width }
+}
+
+/// `HorizontalLayout.layoutContainer`: where the middle one of toolbars this wide starts in `width`. It is in the middle,
+/// unless one of the others would be closer to it than two gaps.
+fn middle_start(width: i32, (left, middle, right): (i32, i32, i32)) -> i32 {
+    let least = left + 2 * LAYOUT_GAP;
+    let most = (width - right).max(least) - middle - 2 * LAYOUT_GAP;
+    ((width - middle) / 2).min(most).max(least)
+}
+
+/// The file's name as its widget shows it (`StringUtil.shortenTextWithEllipsis(filename, 60, 30)`).
+pub fn shorten_file_name(name: &str) -> String {
+    const MOST: usize = 60;
+    const SUFFIX: usize = 30;
+    const DOTS: &str = "...";
+    let count = name.chars().count();
+    if count <= MOST {
+        return name.to_string();
+    }
+    name.chars().take(MOST - SUFFIX - DOTS.len()).chain(DOTS.chars()).chain(name.chars().skip(count - SUFFIX)).collect()
 }
 
 /// `DefaultCutStrategy.MIN_TEXT_LENGTH`.
@@ -475,14 +632,39 @@ fn cell(border: Edges<Pixels>, inner: impl IntoElement) -> Div {
 /// reads the theme value again, so the sides stay. Inside, the margin is
 /// `MainToolbar.Dropdown.margin`, then the left icon, the text `iconTextGap` (6) after it and the
 /// chevron `BEFORE_CHEVRON_GAP` (2) after the text.
-fn combo_cell(id: &'static str, theme: &Theme, left_icon: Option<AnyElement>, text: SharedString, window: &Window, cx: &App) -> Div {
+fn combo_cell(
+    id: &'static str,
+    state: ComboState,
+    theme: &Theme,
+    left_icon: Option<AnyElement>,
+    text: ComboText,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    cell(main_toolbar::icon_insets(theme), combo(id, state, theme, left_icon, text, window, cx))
+}
+
+fn combo(
+    id: &'static str,
+    state: ComboState,
+    theme: &Theme,
+    left_icon: Option<AnyElement>,
+    text: ComboText,
+    window: &Window,
+    cx: &App,
+) -> Stateful<Div> {
     const ICON_TEXT_GAP: f32 = 6.;
     let margin = main_toolbar::dropdown::border_insets(theme);
-    let mut combo = dropdown(id, theme, margin, main_toolbar::button_size(theme));
+    // The widget has no look of its own while pressed.
+    let colors = (state.background, state.background);
+    let mut combo = dropdown(id, theme, colors, margin, main_toolbar::button_size(theme));
+    if state.popup {
+        combo = combo.bg(state.background);
+    }
     if let Some(left_icon) = left_icon {
         combo = combo.child(left_icon).child(div().w(px(ICON_TEXT_GAP)).flex_none());
     }
-    cell(main_toolbar::icon_insets(theme), with_chevron(combo, text, window, cx))
+    with_chevron(combo, text, window, cx)
 }
 
 /// `AbstractPopup.calcHorizontalAlignment` for a toolbar combo: a popup under it lines its content
@@ -499,12 +681,14 @@ pub fn popup_x_offset(theme: &Theme) -> Pixels {
 /// the run widget button border, its own margins, the text and the chevron. The text takes the width
 /// the layout measured and sits on the label baseline of the button's inner height; the button
 /// paints it after `UISettings.setupAntialiasing`, so with the painter font.
-fn run_configuration_selector(theme: &Theme, text: SharedString, text_width: i32, cx: &App) -> Div {
+fn run_configuration_selector(gradient: bool, theme: &Theme, text: SharedString, text_width: i32, cx: &App) -> Div {
     const BEFORE_CHEVRON_GAP: f32 = TEXT_ARROW_SPACE as f32;
     let height = run_widget::button_size(theme).height;
     let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, run_widget::selector_font_size(theme), FontWeight::NORMAL, cx);
     let baseline = metrics.label_baseline(0, f32::from(height) as i32);
-    let combo = dropdown("run-configuration", theme, run_widget::selector_margins(theme), height)
+    // `RunWidgetButtonLook.getStateBackground`.
+    let colors = (main_toolbar::icon_hover_background(theme, gradient), main_toolbar::icon_pressed_background(theme, gradient));
+    let combo = dropdown("run-configuration", theme, colors, run_widget::selector_margins(theme), height)
         // The empty fallback icon's gap.
         .child(div().flex_none().w(px(SELECTOR_ICON_TEXT_GAP as f32)))
         .child(
@@ -534,14 +718,14 @@ fn run_configuration_selector(theme: &Theme, text: SharedString, text_width: i32
     cell(run_widget::button_insets(theme), combo)
 }
 
-fn with_chevron(combo: Stateful<Div>, text: SharedString, window: &Window, cx: &App) -> Stateful<Div> {
+fn with_chevron(combo: Stateful<Div>, ComboText { text, room }: ComboText, window: &Window, cx: &App) -> Stateful<Div> {
     const BEFORE_CHEVRON_GAP: f32 = 2.;
     let theme = cx.theme();
     let (font, size) = (jolt_ui::fonts::ui_font(&theme.ui_font_family), main_toolbar::font_size(theme));
     let (height, insets) = (main_toolbar::button_size(theme), main_toolbar::icon_insets(theme));
-    // `AbstractToolbarComboUI.drawText`: the text's room is measured by the component, its place in the middle by the graphics,
-    // which has integer metrics. The baseline is a label's in the whole component.
-    let width = jolt_ui::text_metrics::java_string_width(&text, &font, size, window);
+    // `AbstractToolbarComboUI.drawText`: the text in the middle of its room, measured by the graphics, which has integer
+    // metrics. The baseline is a label's in the whole component.
+    let width = px(room as f32);
     let drawn = jolt_ui::text_metrics::integer_string_width(&text, &font, size, window);
     let x = ((width - drawn) / 2.).max(px(0.)).floor();
     let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);
@@ -556,9 +740,13 @@ fn with_chevron(combo: Stateful<Div>, text: SharedString, window: &Window, cx: &
 
 /// The inner area of a combo widget: rounded hover background, `margin` padding. Clicks on it do
 /// not drag the window.
-fn dropdown(id: &'static str, theme: &Theme, margin: Edges<Pixels>, height: Pixels) -> Stateful<Div> {
-    let hover = main_toolbar::dropdown::hover_background(theme);
-    let pressed = main_toolbar::dropdown::pressed_background(theme);
+fn dropdown(
+    id: &'static str,
+    theme: &Theme,
+    (hover, pressed): (gpui::Hsla, gpui::Hsla),
+    margin: Edges<Pixels>,
+    height: Pixels,
+) -> Stateful<Div> {
     div()
         .id(id)
         .h(height)
@@ -574,26 +762,32 @@ fn dropdown(id: &'static str, theme: &Theme, margin: Edges<Pixels>, height: Pixe
 }
 
 /// A run widget button: the `RunWidget` button size inside the run widget button border.
-fn run_widget_button(id: &'static str, path: &'static str, theme: &Theme, configure: impl FnOnce(ActionButton) -> ActionButton) -> Div {
+fn run_widget_button(
+    id: &'static str,
+    path: &'static str,
+    gradient: bool,
+    theme: &Theme,
+    configure: impl FnOnce(ActionButton) -> ActionButton,
+) -> Div {
     let button = ActionButton::new(id, path)
         .size(run_widget::button_size(theme).height)
         .radius(main_toolbar::button_radius(theme))
-        .hover_background(main_toolbar::icon_hover_background(theme))
-        .pressed_background(main_toolbar::icon_pressed_background(theme));
+        .hover_background(main_toolbar::icon_hover_background(theme, gradient))
+        .pressed_background(main_toolbar::icon_pressed_background(theme, gradient));
     cell(run_widget::button_insets(theme), configure(button))
 }
 
 /// A main toolbar button (`MyActionToolbarImpl`): the toolbar's minimum button size inside
 /// `MainToolbar.Icon.insets`, with the toolbar's icon size (`HeaderToolbarButtonLook`).
-fn main_toolbar_button(id: &'static str, path: &'static str, theme: &Theme, help: HelpTooltip) -> Div {
+fn main_toolbar_button(id: &'static str, path: &'static str, gradient: bool, theme: &Theme, help: HelpTooltip) -> Div {
     let icon_size = main_toolbar::icon_size(theme);
     let button = ActionButton::new(id, jolt_ui::icon_of_size(path, icon_size))
         .help(help)
         .size(main_toolbar::button_size(theme))
         .icon_size(px(icon_size as f32))
         .radius(main_toolbar::button_radius(theme))
-        .hover_background(main_toolbar::icon_hover_background(theme))
-        .pressed_background(main_toolbar::icon_pressed_background(theme));
+        .hover_background(main_toolbar::icon_hover_background(theme, gradient))
+        .pressed_background(main_toolbar::icon_pressed_background(theme, gradient));
     cell(main_toolbar::icon_insets(theme), button)
 }
 
@@ -698,6 +892,25 @@ mod tests {
         assert_eq!(initials("intellij-community"), "IC");
         assert_eq!(initials("John-Smith-Harris"), "JH");
         assert_eq!(initials("My-Project"), "MP");
+    }
+
+    #[test]
+    fn the_middle_group_makes_room_for_its_neighbours() {
+        let gaps = 2 * LAYOUT_GAP;
+        assert_eq!(middle_start(1000, (100, 200, 100)), 400);
+        // The left toolbar reaches past where the middle one would start.
+        assert_eq!(middle_start(1000, (450, 200, 100)), 450 + gaps);
+        assert_eq!(middle_start(1000, (100, 200, 450)), 1000 - 450 - 200 - gaps);
+        // Without room for all three it stays right of the left one.
+        assert_eq!(middle_start(500, (200, 200, 200)), 200 + gaps);
+    }
+
+    #[test]
+    fn long_file_names_lose_their_middle() {
+        assert_eq!(shorten_file_name("main.rs"), "main.rs");
+        let name = "a".repeat(40) + &"b".repeat(21);
+        assert_eq!(shorten_file_name(&name[1..]), name[1..]);
+        assert_eq!(shorten_file_name(&name), "a".repeat(27) + "..." + &"a".repeat(9) + &"b".repeat(21));
     }
 }
 

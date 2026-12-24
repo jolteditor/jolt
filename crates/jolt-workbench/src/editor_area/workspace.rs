@@ -189,18 +189,7 @@ impl EditorArea {
     ) -> crate::switcher::Items {
         use crate::switcher::FileItem;
         let open: Vec<&PathBuf> = self.tabs.iter().filter(|tab| !tab.is_diff()).map(|tab| &tab.path).collect();
-        let item = |path: &PathBuf| {
-            let theme = cx.theme();
-            FileItem {
-                name: path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned().into(),
-                folder: String::new(),
-                icon: crate::project_view::file_icon_for(path),
-                color: crate::commit_view::FileStatuses::of(path, cx).map(|status| crate::commit_view::status_color(status, theme)),
-                background: self.is_path_non_project(path).then(|| crate::project_view::non_project_color(cx)),
-                has_problems: problems.contains_key(path),
-                path: path.clone(),
-            }
-        };
+        let item = |path: &PathBuf| FileItem { has_problems: problems.contains_key(path), ..self.recent_file(path, cx) };
         let history = self.history.recent.iter().filter(|path| if recent { path.is_file() } else { open.contains(path) });
         let missing = open.iter().copied().filter(|path| !self.history.recent.contains(path));
         let mut files: Vec<_> = history.chain(missing).map(item).collect();
@@ -215,6 +204,24 @@ impl EditorArea {
             tools: Vec::new(),
             current,
         }
+    }
+
+    fn recent_file(&self, path: &PathBuf, cx: &App) -> crate::switcher::FileItem {
+        let theme = cx.theme();
+        crate::switcher::FileItem {
+            name: path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned().into(),
+            folder: String::new(),
+            icon: crate::project_view::file_icon_for(path),
+            color: crate::commit_view::FileStatuses::of(path, cx).map(|status| crate::commit_view::status_color(status, theme)),
+            background: self.is_path_non_project(path).then(|| crate::project_view::non_project_color(cx)),
+            has_problems: false,
+            path: path.clone(),
+        }
+    }
+
+    /// The files that were open, the last one first (`EditorHistoryManager.fileList`).
+    pub(crate) fn recent_files(&self, cx: &App) -> Vec<crate::switcher::FileItem> {
+        self.history.recent.iter().filter(|path| path.is_file()).map(|path| self.recent_file(path, cx)).collect()
     }
 
     /// Opens what was chosen in Recent Files (`navigate`).

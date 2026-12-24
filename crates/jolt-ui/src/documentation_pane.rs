@@ -964,7 +964,7 @@ pub fn menu(shows_on_hover: bool, resized: bool, cx: &App) -> Vec<ListEntry> {
             None => item,
         }));
     }
-    entries
+    crate::list_popup::shown_icons(entries, cx)
 }
 
 /// How far a pane is scrolled.

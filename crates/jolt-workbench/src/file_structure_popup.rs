@@ -302,7 +302,7 @@ impl FileStructurePopup {
     fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = message("messages.IdeBundle", "checkbox.narrow.down.on.typing", cx);
         let label = jolt_ui::mnemonic::without_marker(&jolt_ui::mnemonic::replace_mnemonic_ampersand(&text));
-        let item = ListItem::new(NARROW_DOWN, label).toggle(narrows_down());
+        let entries = move || vec![ListEntry::Item(ListItem::new(NARROW_DOWN, label.clone()).toggle(narrows_down()))];
         // `pointUnderneathOfAlignedHorizontally`: the menu's texts start where the icon does.
         let theme = cx.theme();
         let inner = theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8));
@@ -315,7 +315,8 @@ impl FileStructurePopup {
                 this.rebuild(cx);
             }
         };
-        ContextMenu::show_list(self, |this| &mut this.menu, None, vec![ListEntry::Item(item)], position, chosen, window, cx);
+        ContextMenu::show_list(self, |this| &mut this.menu, None, entries(), position, chosen, window, cx);
+        ContextMenu::keep_list_for_toggles(self, |this| &mut this.menu, move |_, _, _| entries(), window, cx);
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

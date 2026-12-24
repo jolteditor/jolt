@@ -33,7 +33,7 @@ use gpui::{
 };
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::link_label::LinkLabel;
-use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
+use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, ContextMenu};
 use jolt_ui::search_text_area::{self, Rows, SearchTextArea};
 use jolt_ui::strings::format_int;
 use jolt_ui::text_field::{TextField, TextFieldEvent, TextFieldStyle};
@@ -540,7 +540,7 @@ impl SearchBar {
     }
 
     /// `EditorSearchSession.createMoreGroup`.
-    fn show_more_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn more_entries(&self, cx: &App) -> Vec<ListEntry> {
         let text = |bundle: &str, key: &str, cx: &App| ActionTexts::message(bundle, key, &[], cx).unwrap_or_default();
         let has_matches = self.has_matches(cx);
         let action = |id: &'static str, cx: &App| {
@@ -567,10 +567,16 @@ impl SearchBar {
         entries.push(ListEntry::Separator);
         let scroll = action(SCROLL_TO_RESULTS, cx);
         entries.push(ListEntry::Item(scroll.toggle(scroll_to_results(cx))));
+        jolt_ui::list_popup::shown_icons(entries, cx)
+    }
+
+    fn show_more_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = self.more_entries(cx);
         let button = self.more_button.get();
         let position = gpui::point(button.left() + px(2.), button.bottom());
         let chosen = |this: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| this.more_action(&id, cx);
-        jolt_ui::popup_menu::ContextMenu::show_list(self, |this| &mut this.history, None, entries, position, chosen, window, cx);
+        ContextMenu::show_list(self, |this| &mut this.history, None, entries, position, chosen, window, cx);
+        ContextMenu::keep_list_for_toggles(self, |this| &mut this.history, |this, _, cx| this.more_entries(cx), window, cx);
     }
 
     fn has_matches(&self, cx: &App) -> bool {
@@ -610,7 +616,7 @@ impl SearchBar {
     }
 
     /// `ShowFilterPopupGroup`: the search contexts, under their caption.
-    fn show_filter_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn filter_entries(&self, cx: &App) -> Vec<ListEntry> {
         let caption = ActionTexts::message("messages.ActionsBundle", "separator.ShowFilterPopup.searchScope", &[], cx).unwrap_or_default();
         let mut in_selection = ListItem::new(IN_SELECTION, find_message("find.selection.only", cx));
         // `ToggleFindInSelectionAction.getShortcut`.
@@ -618,6 +624,11 @@ impl SearchBar {
         let in_selection = in_selection.toggle(self.in_selection(cx));
         let mut entries = vec![ListEntry::Item(in_selection), ListEntry::Header(caption)];
         entries.extend(self.options.context.entries(cx));
+        entries
+    }
+
+    fn show_filter_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = self.filter_entries(cx);
         // `AbstractPopup.defaultPointUnderneathOf`, for an `ActionButton`.
         let button = self.filter_button.get();
         let position = gpui::point(button.left() + px(2.), button.bottom());
@@ -629,7 +640,8 @@ impl SearchBar {
                 this.run_search(true, cx);
             }
         };
-        jolt_ui::popup_menu::ContextMenu::show_list(self, |this| &mut this.history, None, entries, position, chosen, window, cx);
+        ContextMenu::show_list(self, |this| &mut this.history, None, entries, position, chosen, window, cx);
+        ContextMenu::keep_list_for_toggles(self, |this| &mut this.history, |this, _, cx| this.filter_entries(cx), window, cx);
     }
 
     fn show_history(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {

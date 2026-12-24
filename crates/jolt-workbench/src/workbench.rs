@@ -125,6 +125,9 @@ pub struct Workbench {
     /// The tab whose title the frame's shows, and the title as last set
     /// (`ProjectFrameHelper.updateTitle`).
     frame_title: Option<(Option<PathBuf>, String)>,
+    /// The project's part of it, which stays as it is while the project is open (`ProjectFrameHelper.title`).
+    project_title: String,
+    shows_full_paths: bool,
     /// The islands' areas as they last painted, by tool window id and `stripe_drag::EDITOR`: the
     /// components they stand for are these grown by the islands' frame (`ToolWindowPane.getComponentAt`).
     island_bounds: StripeBounds,
@@ -238,6 +241,13 @@ impl Workbench {
         .detach();
         let project_name: SharedString =
             root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string()).into();
+        let same_name = |project: &crate::OpenProject| project.window != window_id && project.name == project_name;
+        // `PlatformFrameTitleBuilder.getProjectTitle`.
+        let project_title = if frame_options::options(cx).full_path_in_title || cx.global::<crate::OpenProjects>().0.iter().any(same_name) {
+            format!("{project_name} [{}]", crate::search_everywhere::user_home_relative(&root))
+        } else {
+            project_name.to_string()
+        };
         let project_view = cx.new(|cx| ProjectView::new(root.clone(), window, cx));
         cx.observe(&project_view, |_, _, cx| cx.notify()).detach();
         let editors = cx.new(|cx| EditorArea::new(root.clone(), cx));
@@ -474,12 +484,9 @@ impl Workbench {
             // A toolbar group's popup, in a window of its own (`HeavyWeightWindow`) as the
             // reference shows it.
             crate::log_view::LogRequest::ViewOptions(position) => {
-                let entries = this.log_view.read(cx).view_options_entries(cx);
-                let log = this.log_view.downgrade();
-                let popup = jolt_ui::list_popup::PopupWindow::open(
-                    None,
-                    entries,
-                    Default::default(),
+                let (shown, log) = (this.log_view.downgrade(), this.log_view.downgrade());
+                this.toolbar_popup = jolt_ui::list_popup::PopupWindow::open_group(
+                    move |cx| shown.read_with(cx, |log, cx| log.view_options_entries(cx)).ok(),
                     window.bounds().origin + *position,
                     window,
                     move |id, cx| {
@@ -492,7 +499,6 @@ impl Workbench {
                     },
                     cx,
                 );
-                this.toolbar_popup = Some(popup);
             }
         });
         // The log's diff preview (`VcsLogEditorDiffPreview`), which follows its changes.
@@ -596,6 +602,9 @@ impl Workbench {
                 project_name,
                 branch: current_branch(&root).filter(|_| trusted).map(Into::into),
                 stored_color: main_toolbar::stored_color_index(&root),
+                file: None,
+                gradient: true,
+                popup: None,
             },
             root,
             processes,
@@ -627,6 +636,8 @@ impl Workbench {
             maximized: None,
             widget_bounds: Default::default(),
             frame_title: None,
+            project_title,
+            shows_full_paths: false,
             island_bounds: Default::default(),
             stripe_press: None,
             bar_drag_offset: None,
@@ -860,6 +871,9 @@ impl Workbench {
             ToolbarWidget::RunConfiguration => self.show_run_configurations(bounds, window, cx),
             ToolbarWidget::RunMore => self.show_run_more(bounds, window, cx),
             ToolbarWidget::Project => self.show_project_widget(bounds, window, cx),
+            ToolbarWidget::File if window.modifiers().shift => self.editors.update(cx, |editors, cx| editors.close_shown_file(window, cx)),
+            ToolbarWidget::File => self.show_recent_files_under(bounds, window, cx),
+            ToolbarWidget::CloseFile => self.editors.update(cx, |editors, cx| editors.close_shown_file(window, cx)),
             // `SearchEverywhereAction`: the popup on its All tab.
             ToolbarWidget::SearchEverywhere => self.show_search_everywhere("AllTab", window, cx),
         }
@@ -900,6 +914,34 @@ impl Workbench {
             cx,
         );
         self.toolbar_popup = Some(popup);
+        self.toolbar.popup = Some(main_toolbar::ToolbarWidget::Project);
+        cx.notify();
+    }
+
+    /// `FilenameToolbarWidgetAction.createPopup`: the recent files but the last one, under the widget.
+    fn show_recent_files_under(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use jolt_ui::list_popup::{ListEntry, ListItem, PopupWindow};
+        let files = self.editors.read(cx).recent_files(cx);
+        if files.len() < 2 {
+            return;
+        }
+        let entry = |file: &crate::switcher::FileItem| {
+            let item = ListItem::new(file.path.to_string_lossy().into_owned(), file.name.clone()).icon(file.icon);
+            ListEntry::Item(item.color(file.color))
+        };
+        let entries = files[1..].iter().map(entry).collect();
+        let origin = window.bounds().origin + gpui::point(bounds.left() + main_toolbar::popup_x_offset(cx.theme()), bounds.bottom());
+        let (editors, main) = (self.editors.clone(), window.window_handle());
+        let open = move |path: SharedString, cx: &mut App| {
+            let paths = vec![PathBuf::from(path.as_ref())];
+            main.update(cx, |_, window, cx| {
+                editors.update(cx, |editors, cx| editors.open_from_switcher(paths, crate::switcher::OpenIn::Tab, window, cx));
+            })
+            .ok();
+        };
+        self.toolbar_popup = Some(PopupWindow::open(None, entries, Default::default(), origin, window, open, cx));
+        self.toolbar.popup = Some(main_toolbar::ToolbarWidget::File);
+        cx.notify();
     }
 
     /// `ShowQuickDocInfoAction` at the selected editor's caret.
@@ -1314,6 +1356,12 @@ impl Workbench {
         let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
         let position = gpui::point(widget.left() + main_toolbar::popup_x_offset(cx.theme()), widget.bottom());
         crate::branches_popup::BranchesPopup::show(repository, self.root.clone(), cx.weak_entity(), Some(position), window, cx);
+        self.toolbar.popup = Some(main_toolbar::ToolbarWidget::Vcs);
+    }
+
+    pub(crate) fn branches_popup_closed(&mut self, cx: &mut Context<Self>) {
+        self.toolbar.popup.take_if(|widget| *widget == main_toolbar::ToolbarWidget::Vcs);
+        cx.notify();
     }
 
     /// `GitConfigureRemotesAction`: the Git Remotes dialog, whose only button is OK.
@@ -2110,6 +2158,12 @@ impl Workbench {
             window,
             cx,
         );
+        let entries = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            // The menu keeps its tool window for what is chosen next.
+            this.header_menu_tool = Some(tool);
+            this.tool_options_entries(tool, kind, cx).unwrap_or_default()
+        };
+        jolt_ui::popup_menu::ContextMenu::keep_for_toggles(self, |this| &mut this.context_menu, entries, window, cx);
     }
 
     /// A tool window's menus, for the docked and the floating header alike: the gear's
@@ -2453,18 +2507,24 @@ impl Workbench {
     /// The Project view's popup menu for a file or folder (`ProjectViewPopupMenu`), its actions run
     /// on that file.
     fn show_file_menu(&mut self, path: PathBuf, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let context = self.file_context(path, cx);
-        let mut entries = context_menus::project_view_menu(&context, cx);
-        self.present_fetch(&mut entries, cx);
+        let context = self.file_context(path.clone(), cx);
+        let entries = move |this: &Self, cx: &App| {
+            let mut entries = context_menus::project_view_menu(&this.file_context(path.clone(), cx), cx);
+            this.present_fetch(&mut entries, cx);
+            entries
+        };
+        let shown = entries(self, cx);
         jolt_ui::popup_menu::ContextMenu::show(
             self,
             |this| &mut this.context_menu,
-            entries,
+            shown,
             position,
             move |this, id, window, cx| this.perform_on_file(&id, &context, window, cx),
             window,
             cx,
         );
+        let entries = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| entries(this, cx);
+        jolt_ui::popup_menu::ContextMenu::keep_for_toggles(self, |this| &mut this.context_menu, entries, window, cx);
     }
 
     /// `StructureViewWrapperImpl.checkUpdate`: the Structure tool window is about the file selected in the Project
@@ -3758,7 +3818,7 @@ impl Workbench {
             .id(SharedString::from(format!("drag-header-{id}")))
             // The header drags too (`isHeaderDraggingEnabled`), with the stripe button's image a
             // quarter of its size from the pointer (`startDrag`'s `initialOffset`).
-            .when(!in_float, |header| {
+            .when(!in_float && jolt_ui::UiSettings::may_drag(window, cx), |header| {
                 let (workbench, drag_icon) = (cx.weak_entity(), stripes::bar_icon(tw.icon, theme));
                 let (metrics, button) = self.button_metrics(tw, cx);
                 let area = metrics.area(button);
@@ -4126,6 +4186,10 @@ impl Workbench {
                         window,
                         cx,
                     );
+                    let entries = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                        frame_options::status_bar_menu(this.editors.read(cx).column_mode(cx), hovered, cx)
+                    };
+                    jolt_ui::popup_menu::ContextMenu::keep_for_toggles(this, |this| &mut this.context_menu, entries, window, cx);
                 }),
             )
             .child(status_bar::render(
@@ -4179,8 +4243,8 @@ fn log_changes_menu(selected: bool, cx: &App) -> Vec<jolt_ui::popup_menu::MenuEn
 /// `ToolbarPopupActions.MainToolbarNewUI`): Customize Toolbar…, the quick actions to add
 /// (`ToolbarAddQuickActionInfo`s: `MainToolbarQuickActions.kt` and Git's `GitQuickActions.kt`, by
 /// their groups' order), the project color (`ChangeProjectColorActionGroup`, the current one
-/// marked), the project icon and the gradient (`UseProjectColorsCheckboxAction`). None work yet.
-fn main_toolbar_menu(color_index: usize) -> Vec<jolt_ui::popup_menu::MenuEntry> {
+/// marked), the project icon and the gradient (`UseProjectColorsCheckboxAction`), which alone works yet.
+fn main_toolbar_menu(color_index: usize, cx: &App) -> Vec<jolt_ui::popup_menu::MenuEntry> {
     use jolt_ui::popup_menu::{MenuEntry, MenuIcon, MenuItem};
     let unported = |id: &str, text: &str| MenuEntry::Item(MenuItem { enabled: false, unported: true, ..MenuItem::new(id, text) });
     let icon = |reference: &str| jolt_icons::action_icon(reference).map_or(MenuIcon::None, |path| MenuIcon::Path(path.into()));
@@ -4227,8 +4291,11 @@ fn main_toolbar_menu(color_index: usize) -> Vec<jolt_ui::popup_menu::MenuEntry> 
         MenuEntry::Item(color),
         unported("WelcomeScreen.ChangeProjectIcon", "Set Custom Project Icon\u{2026}"),
         MenuEntry::Item(MenuItem {
-            icon: MenuIcon::Checked,
-            ..MenuItem { enabled: false, unported: true, ..MenuItem::new("ColoredHeaderAction", "Show Project Gradient") }
+            icon: if frame_options::options(cx).project_colors_in_toolbar { MenuIcon::Checked } else { MenuIcon::Unchecked },
+            ..MenuItem::new(
+                frame_options::PROJECT_GRADIENT,
+                jolt_ui::popup_menu::ActionTexts::text(frame_options::PROJECT_GRADIENT, None, cx).unwrap_or_default(),
+            )
         }),
     ]
 }
@@ -4250,9 +4317,17 @@ impl Render for Workbench {
         // by an en dash (`appendTitlePart`). `EditorsSplitters` updates it as another tab is
         // selected (`currentCompositeFlow`), so a diff preview showing another file keeps it.
         let tab = self.editors.read(cx).active_tab().map(Path::to_path_buf);
-        if self.frame_title.as_ref().is_none_or(|(shown, _)| *shown != tab) {
-            let mut title = self.toolbar.project_name.to_string();
-            if let Some(file) = self.editors.read(cx).file_title(cx).filter(|file| !file.trim().is_empty()) {
+        let full_paths = frame_options::options(cx).full_path_in_title;
+        let options_changed = self.shows_full_paths != full_paths;
+        self.shows_full_paths = full_paths;
+        self.toolbar.file = self.editors.read(cx).file_widget(full_paths, cx);
+        self.toolbar.gradient = frame_options::options(cx).project_colors_in_toolbar;
+        // The Branches popup tells when it has closed.
+        let is_open = self.toolbar_popup.as_ref().is_some_and(|popup| popup.is_open());
+        self.toolbar.popup = self.toolbar.popup.filter(|widget| is_open || *widget == main_toolbar::ToolbarWidget::Vcs);
+        if options_changed || self.frame_title.as_ref().is_none_or(|(shown, _)| *shown != tab) {
+            let mut title = self.project_title.clone();
+            if let Some(file) = self.editors.read(cx).file_title(full_paths, cx).filter(|file| !file.trim().is_empty()) {
                 title = if title.trim().is_empty() { file } else { format!("{title} \u{2013} {file}") };
             }
             if self.frame_title.as_ref().is_none_or(|(_, shown)| *shown != title) {
@@ -4267,6 +4342,11 @@ impl Render for Workbench {
         }
         let blocker = jolt_ui::dialog::input_blocker(window, cx);
         let status_bar = frame_options::options(cx).status_bar.then(|| self.render_status_bar(window, cx));
+        let workbench = cx.weak_entity();
+        let on_widget: main_toolbar::WidgetClick = std::rc::Rc::new(move |widget, bounds, window, cx| {
+            workbench.update(cx, |this, cx| this.toolbar_widget_clicked(widget, bounds, window, cx)).ok();
+        });
+        let toolbar = main_toolbar::render(&self.toolbar, on_widget, window, cx);
         let cx: &Context<Self> = cx;
         let theme = cx.theme();
         let background = window_theme::background(theme);
@@ -4274,15 +4354,12 @@ impl Render for Workbench {
         let font_size = theme.ui_font_size;
         let foreground = window_theme::foreground(theme);
 
-        let workbench = cx.weak_entity();
-        let on_widget: main_toolbar::WidgetClick = std::rc::Rc::new(move |widget, bounds, window, cx| {
-            workbench.update(cx, |this, cx| this.toolbar_widget_clicked(widget, bounds, window, cx)).ok();
-        });
-        let toolbar = main_toolbar::render(&self.toolbar, on_widget, window, cx);
         let left = self.render_docked(Anchor::Left, window, cx);
         let right = self.render_docked(Anchor::Right, window, cx);
         let bottom = self.render_docked(Anchor::Bottom, window, cx);
-        let gradient = if theme.is_islands() { main_toolbar::project_gradient(&self.toolbar, theme) } else { None };
+        // `isIslandsGradientEnabled`.
+        let shows_gradient = theme.is_islands() && self.toolbar.gradient;
+        let gradient = shows_gradient.then(|| main_toolbar::project_gradient(&self.toolbar, theme)).flatten();
         // The island paints the editor's background: gpui clips children to a rectangle, so a
         // background painted inside would cover the island's corners.
         // Stretched by its row: a full height plus the island's margins would overflow the row and
@@ -4363,6 +4440,7 @@ impl Render for Workbench {
             }))
             // `ModifierKeyDoubleClickHandler`: double Shift opens Search Everywhere.
             .on_modifiers_changed(cx.listener(|this, event: &gpui::ModifiersChangedEvent, window, cx| {
+                jolt_ui::UiSettings::drag_keys_changed(window, cx);
                 if this.double_shift.modifiers_changed(event.modifiers) {
                     this.show_search_everywhere("AllTab", window, cx);
                 }
@@ -4478,16 +4556,21 @@ impl Render for Workbench {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                            let entries = main_toolbar_menu(this.toolbar.color_index());
+                            let color = this.toolbar.color_index();
+                            let entries = main_toolbar_menu(color, cx);
                             jolt_ui::popup_menu::ContextMenu::show(
                                 this,
                                 |this| &mut this.context_menu,
                                 entries,
                                 event.position,
-                                |_, id, _, _| log::info!("action {id} is not ported yet"),
+                                |_, id, _, cx| {
+                                    choose_frame_option(&id, cx);
+                                },
                                 window,
                                 cx,
                             );
+                            let entries = move |_: &mut Self, _: &mut Window, cx: &mut Context<Self>| main_toolbar_menu(color, cx);
+                            jolt_ui::popup_menu::ContextMenu::keep_for_toggles(this, |this| &mut this.context_menu, entries, window, cx);
                         }),
                     )
                     .child(toolbar),

@@ -858,31 +858,7 @@ impl EditorArea {
                                     if let Some(line) = gutter {
                                         this.show_gutter_popup(editor, line, position, window, cx);
                                     } else {
-                                        // The editor's file (`CommonDataKeys.VIRTUAL_FILE`), for the
-                                        // menu's file actions.
-                                        let path = this
-                                            .tabs
-                                            .iter()
-                                            .find(|tab| {
-                                                std::iter::once(&tab.content)
-                                                    .chain(tab.mirrors.values())
-                                                    .any(|c| matches!(c, TabContent::Editor(e) if *e == editor))
-                                            })
-                                            .map(|tab| tab.path.clone());
-                                        let file = path.map(|path| {
-                                            let staging = crate::VcsSettings::get(cx).staging_area;
-                                            crate::context_menus::FileContext::read(&path, this.is_annotated(&path, cx), staging)
-                                        });
-                                        let ed = editor.read(cx);
-                                        let (entries, file_actions) = crate::context_menus::editor_menu(
-                                            ed.can_fold_selection(),
-                                            ed.has_selection(),
-                                            ed.column_mode(),
-                                            ed.refactorings(cx),
-                                            file.as_ref(),
-                                            cx,
-                                        );
-                                        this.show_editor_popup(entries, file_actions, file.map(|f| f.path), position, window, cx);
+                                        this.show_editor_popup(editor, position, window, cx);
                                     }
                                 });
                             });
@@ -1149,14 +1125,36 @@ impl EditorArea {
         cx: &mut Context<Self>,
     ) {
         let Some(tab) = self.tabs.iter().find(|tab| matches!(&tab.content, TabContent::Editor(e) if *e == editor)) else { return };
+        let loc = (tab.path.clone(), line);
+        let entries = self.gutter_entries(&editor, &loc, cx);
+        let place = loc.clone();
+        ContextMenu::show(
+            self,
+            |this| &mut this.context_menu,
+            entries,
+            position,
+            move |this, id, window, cx| {
+                if id == "ToggleBookmark" {
+                    this.toggle_bookmark(loc.clone(), cx)
+                } else {
+                    window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx)
+                }
+            },
+            window,
+            cx,
+        );
+        let entries = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| this.gutter_entries(&editor, &place, cx);
+        ContextMenu::keep_for_toggles(self, |this| &mut this.context_menu, entries, window, cx);
+    }
+
+    fn gutter_entries(&self, editor: &Entity<Editor>, loc: &(PathBuf, usize), cx: &App) -> Vec<jolt_ui::popup_menu::MenuEntry> {
         // `AnnotateToggleAction`: for a file under Git, "Annotate with Git Blame"
         // (`GitAnnotationProvider.getCustomActionName`), checked while the annotation shows.
-        let loc = (tab.path.clone(), line);
-        let marked = self.history.bookmarks.contains(&loc);
-        let in_git = jolt_git::Repository::discover(&tab.path).is_some();
+        let marked = self.history.bookmarks.contains(loc);
+        let in_git = jolt_git::Repository::discover(&loc.0).is_some();
         let annotated = editor.read(cx).has_annotation();
         let line_numbers = jolt_editor::EditorSettings::get(cx).line_numbers;
-        let entries = present(ActionGroups::entries_at("EditorGutterPopupMenu", "ICON_NAVIGATION_SECONDARY_BUTTON", cx), &|item| {
+        present(ActionGroups::entries_at("EditorGutterPopupMenu", "ICON_NAVIGATION_SECONDARY_BUTTON", cx), &|item| {
             match item.id.as_ref() {
                 "Annotate" if in_git => {
                     item.text = "Annotate with Git Blame".into();
@@ -1195,35 +1193,13 @@ impl EditorArea {
                 _ => return false,
             }
             true
-        });
-        ContextMenu::show(
-            self,
-            |this| &mut this.context_menu,
-            entries,
-            position,
-            move |this, id, window, cx| {
-                if id == "ToggleBookmark" {
-                    this.toggle_bookmark(loc.clone(), cx)
-                } else {
-                    window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx)
-                }
-            },
-            window,
-            cx,
-        );
+        })
     }
 
     /// The editor's popup menu: its file actions (the Git group's) go to the workbench with the
     /// editor's file, the others to the editor, which takes them or leaves them to the IDE.
-    fn show_editor_popup(
-        &mut self,
-        entries: Vec<jolt_ui::popup_menu::MenuEntry>,
-        file_actions: std::collections::HashSet<gpui::SharedString>,
-        path: Option<PathBuf>,
-        position: gpui::Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn show_editor_popup(&mut self, editor: Entity<Editor>, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let (entries, file_actions, path) = self.editor_popup(&editor, cx);
         ContextMenu::show(
             self,
             |this| &mut this.context_menu,
@@ -1236,6 +1212,32 @@ impl EditorArea {
             window,
             cx,
         );
+        ContextMenu::keep_for_toggles(self, |this| &mut this.context_menu, move |this, _, cx| this.editor_popup(&editor, cx).0, window, cx);
+    }
+
+    /// The entries of the editor's popup menu, the file actions among them, and the editor's file
+    /// (`CommonDataKeys.VIRTUAL_FILE`).
+    fn editor_popup(
+        &self,
+        editor: &Entity<Editor>,
+        cx: &App,
+    ) -> (Vec<jolt_ui::popup_menu::MenuEntry>, std::collections::HashSet<gpui::SharedString>, Option<PathBuf>) {
+        let shows = |content: &TabContent| matches!(content, TabContent::Editor(shown) if shown == editor);
+        let tab = self.tabs.iter().find(|tab| std::iter::once(&tab.content).chain(tab.mirrors.values()).any(shows));
+        let file = tab.map(|tab| {
+            let staging = crate::VcsSettings::get(cx).staging_area;
+            crate::context_menus::FileContext::read(&tab.path, self.is_annotated(&tab.path, cx), staging)
+        });
+        let editor = editor.read(cx);
+        let (entries, file_actions) = crate::context_menus::editor_menu(
+            editor.can_fold_selection(),
+            editor.has_selection(),
+            editor.column_mode(),
+            editor.refactorings(cx),
+            file.as_ref(),
+            cx,
+        );
+        (entries, file_actions, file.map(|file| file.path))
     }
 
     fn close_label(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1431,16 +1433,57 @@ impl EditorArea {
     /// The selected tab's part of the frame's title (`PlatformFrameTitleBuilder.getFileTitle`): its
     /// tab title (`EditorTabPresentationUtil.getEditorTabTitle`, a comparison's own), or for a file
     /// outside the project its path from the home folder (`FileUtil.getLocationRelativeToUserHome`).
-    pub(crate) fn file_title(&self, cx: &App) -> Option<String> {
+    /// With `full_paths` (`UISettings.fullPathsInWindowHeader`) it is the file's path.
+    pub(crate) fn file_title(&self, full_paths: bool, cx: &App) -> Option<String> {
         let tab = self.tabs.get(self.active?)?;
-        if tab.is_diff() || tab.path.starts_with(&self.root) {
-            return Some(self.tab_title(self.active?, cx).to_string());
+        if tab.is_diff() {
+            return Some(tab.name.to_string());
         }
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        Some(match home.as_deref().and_then(|home| tab.path.strip_prefix(home).ok()) {
-            Some(rest) => format!("~/{}", rest.display()),
-            None => tab.path.display().to_string(),
+        let path = self.root.join(&tab.path);
+        Some(if full_paths {
+            path.display().to_string()
+        } else if path.starts_with(&self.root) {
+            self.tab_title(self.active?, cx).to_string()
+        } else {
+            crate::search_everywhere::user_home_relative(&path)
         })
+    }
+
+    /// `FilenameToolbarWidgetAction.updatePresentationFromFile` for the selected file, while its widget shows.
+    pub(crate) fn file_widget(&self, full_paths: bool, cx: &App) -> Option<crate::main_toolbar::FileWidget> {
+        if !full_paths && !TabOptions::get(cx).hidden() {
+            return None;
+        }
+        let index = self.active?;
+        let tab = self.tabs.get(index)?;
+        let theme = cx.theme();
+        let (name, color) = if tab.is_diff() {
+            (tab.name.to_string(), None)
+        } else {
+            let files = self.tabs.iter().filter(|tab| !tab.is_diff()).map(|tab| tab.path.as_path());
+            let status = crate::commit_view::FileStatuses::of(&tab.path, cx);
+            let dark_toolbar = !theme.is_dark() && crate::main_toolbar::has_dark_background(theme);
+            let color = status.map(|status| match dark_toolbar {
+                true => crate::commit_view::dark_status_color(status),
+                false => crate::commit_view::status_color(status, theme),
+            });
+            (crate::unique_names::unique_name(&self.root, &tab.path, files), color)
+        };
+        let path = self.file_title(full_paths, cx)?;
+        let short = crate::main_toolbar::shorten_file_name(&name);
+        Some(crate::main_toolbar::FileWidget {
+            icon: tab.icon.into(),
+            color,
+            text: if full_paths && path != name { format!("{short} [{path}]") } else { short }.into(),
+            tooltip: path.into(),
+        })
+    }
+
+    /// Closes the selected file (`FileEditorManager.closeFile`).
+    pub(crate) fn close_shown_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.active {
+            self.close_tab(index, window, cx);
+        }
     }
 
     pub(crate) fn tab_context(&self, index: usize, cx: &App) -> Option<crate::context_menus::TabContext> {
@@ -1578,14 +1621,16 @@ impl EditorArea {
                 let d = d.cursor_default();
                 let d = d.drag_over::<groups::DragTab>(|d, _, _, cx| d.bg(cx.theme().color_or("DragAndDrop.areaBackground", 0x2E436E)));
                 let owner = cx.weak_entity();
-                d.on_drag(groups::DragTab(index, side), move |drag, offset, window, cx| {
-                    let image = groups::DragImage::start(owner.clone(), *drag, name.clone(), file, offset, window, cx);
-                    let _ = owner.update(cx, |area, _| {
-                        area.groups.image = Some(image.downgrade());
-                        area.groups.drag = Some(*drag);
-                        area.groups.target = None
-                    });
-                    image
+                d.when(jolt_ui::UiSettings::may_drag(window, cx), |d| {
+                    d.on_drag(groups::DragTab(index, side), move |drag, offset, window, cx| {
+                        let image = groups::DragImage::start(owner.clone(), *drag, name.clone(), file, offset, window, cx);
+                        let _ = owner.update(cx, |area, _| {
+                            area.groups.image = Some(image.downgrade());
+                            area.groups.drag = Some(*drag);
+                            area.groups.target = None
+                        });
+                        image
+                    })
                 })
                 .on_drop(cx.listener(move |this, drag: &groups::DragTab, window, cx| {
                     cx.stop_propagation();

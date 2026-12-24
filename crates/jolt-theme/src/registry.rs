@@ -145,7 +145,7 @@ mod tests {
     fn every_bundled_theme_loads() {
         for theme in BUNDLED_THEMES {
             let loaded = load_theme(theme.id, Os::Mac).unwrap();
-            let defaults = UiDefaults::from_theme(&loaded, false);
+            let defaults = UiDefaults::from_theme(&loaded, false, false);
             assert!(defaults.len() > 500, "{} has only {} keys", theme.id, defaults.len());
         }
     }
@@ -155,7 +155,7 @@ mod tests {
         let theme = load_theme(ISLANDS_DARK_ID, Os::Mac).unwrap();
         assert!(theme.is_dark());
         assert_eq!(theme.name(), "Islands Dark");
-        let defaults = UiDefaults::from_theme(&theme, false);
+        let defaults = UiDefaults::from_theme(&theme, false, false);
 
         // Defined by Islands Dark itself.
         assert_eq!(defaults.int("Island.arc"), Some(20));
@@ -186,15 +186,24 @@ mod tests {
     #[test]
     fn compact_mode_uses_compact_values() {
         let theme = load_theme(ISLANDS_DARK_ID, Os::Mac).unwrap();
-        let defaults = UiDefaults::from_theme(&theme, true);
+        let defaults = UiDefaults::from_theme(&theme, true, false);
         assert_eq!(defaults.int("Island.arc"), Some(16));
+    }
+
+    #[test]
+    fn a_different_tool_window_background_uses_the_alternative_values() {
+        let theme = load_theme(ISLANDS_DARK_ID, Os::Mac).unwrap();
+        let (usual, alternative) = (UiDefaults::from_theme(&theme, false, false), UiDefaults::from_theme(&theme, false, true));
+        assert_ne!(usual.color("ToolWindow.background"), alternative.color("ToolWindow.background"));
+        assert_eq!(alternative.color("ToolWindow.background"), usual.color("alt.ToolWindow.background"));
+        assert_eq!(alternative.color("EditorTabs.background"), usual.color("EditorTabs.background"));
     }
 
     #[test]
     fn islands_light_is_light() {
         let theme = load_theme(ISLANDS_LIGHT_ID, Os::Mac).unwrap();
         assert!(!theme.is_dark());
-        let defaults = UiDefaults::from_theme(&theme, false);
+        let defaults = UiDefaults::from_theme(&theme, false, false);
         let background = defaults.color("MainWindow.background").unwrap();
         assert!(background.r > 0x80, "{background:?} should be light");
         assert_eq!(background.a, 0xFF);

@@ -816,12 +816,15 @@ impl ShowUsages {
 
     /// The menu of what the rows show (`show.options.action.group.text`).
     fn show_options(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let title = ActionTexts::text(SHORT_FILE_PATH, None, cx).unwrap_or_else(|| "Short File Path".into());
-        let item = ListItem::new(SHORT_FILE_PATH, title);
-        let item = item.toggle(self.settings.show_short_file_path);
-        let entries = vec![ListEntry::Header(message("show.options.action.group.text", &[], cx).into()), ListEntry::Item(item)];
+        let entries = |this: &Self, cx: &App| {
+            let title = ActionTexts::text(SHORT_FILE_PATH, None, cx).unwrap_or_else(|| "Short File Path".into());
+            let item = ListItem::new(SHORT_FILE_PATH, title).toggle(this.settings.show_short_file_path);
+            vec![ListEntry::Header(message("show.options.action.group.text", &[], cx).into()), ListEntry::Item(item)]
+        };
+        let shown = entries(self, cx);
         let chosen = |this: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| this.toggle(&id, cx);
-        ContextMenu::show_list(self, |this| &mut this.popup, None, entries, position, chosen, window, cx);
+        ContextMenu::show_list(self, |this| &mut this.popup, None, shown, position, chosen, window, cx);
+        ContextMenu::keep_list_for_toggles(self, |this| &mut this.popup, move |this, _, cx| entries(this, cx), window, cx);
     }
 
     /// The scopes under their button (`ScopeChooserGroup`).

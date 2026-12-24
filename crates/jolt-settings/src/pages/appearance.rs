@@ -464,17 +464,7 @@ impl AppearancePage {
 }
 
 /// The options saved but not applied yet, marked as unported.
-const UNAPPLIED: &[&str] = &[
-    "dnd",
-    "smooth",
-    "full-path",
-    "project-colors",
-    "keep-popups",
-    "mnemonics-controls",
-    "mnemonics-menu",
-    "menu-icons",
-    "tool-window-background",
-];
+const UNAPPLIED: &[&str] = &["smooth", "mnemonics-controls", "mnemonics-menu"];
 
 impl Render for AppearancePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

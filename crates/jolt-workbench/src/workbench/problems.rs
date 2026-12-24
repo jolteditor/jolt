@@ -38,13 +38,14 @@ impl Workbench {
                 ContextMenu::show(self, |this| &mut this.context_menu, entries, *position, choose, window, cx);
             }
             ProblemsViewEvent::Options(position) => {
-                let (entries, view, main) = (view.read(cx).option_entries(cx), view.downgrade(), window.window_handle());
+                let (shown, view, main) = (view.downgrade(), view.downgrade(), window.window_handle());
                 let choose = move |id: SharedString, cx: &mut App| {
                     let view = view.clone();
                     main.update(cx, |_, window, cx| view.update(cx, |view, cx| view.perform(&id, window, cx)).ok()).ok();
                 };
                 let position = window.bounds().origin + *position;
-                self.toolbar_popup = Some(PopupWindow::open(None, entries, Default::default(), position, window, choose, cx));
+                let entries = move |cx: &mut App| shown.read_with(cx, |view, cx| view.option_entries(cx)).ok();
+                self.toolbar_popup = PopupWindow::open_group(entries, position, window, choose, cx);
             }
             ProblemsViewEvent::Fixes { editor, offset, fixes, position } => {
                 // `positionCaret`.

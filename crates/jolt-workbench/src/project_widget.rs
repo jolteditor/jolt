@@ -121,6 +121,9 @@ fn project_row(project: &Project, window: &Window, cx: &App) -> ListEntry {
     let color = crate::main_toolbar::MainToolbarModel {
         project_name: project.name.clone().into(),
         branch: None,
+        file: None,
+        gradient: false,
+        popup: None,
         stored_color: crate::main_toolbar::stored_color_index(&project.path),
     }
     .color_index();

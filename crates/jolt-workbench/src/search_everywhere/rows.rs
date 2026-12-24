@@ -289,8 +289,11 @@ fn action_row(action: &ActionItem, selected: bool, query: &str, width: f32, wind
     };
     let name = cut_name(&full_name, action.shortcut.as_deref(), width, window, cx);
     let matches = if selected { find_ignore_case(&name, query).into_iter().collect() } else { Vec::new() };
-    let mut left =
-        vec![Part::Icon(action.icon.clone().unwrap_or_default(), disabled), Part::Text(Fragment::new(name, name_color), matches)];
+    let mut left = Vec::new();
+    if jolt_ui::UiSettings::get(cx).icons_in_menus {
+        left.push(Part::Icon(action.icon.clone().unwrap_or_default(), disabled));
+    }
+    left.push(Part::Text(Fragment::new(name, name_color), matches));
     if let Some(shortcut) = &action.shortcut {
         left.push(Part::Text(Fragment::bold(shortcut.clone(), group_color).smaller(), Vec::new()));
     }

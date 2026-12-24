@@ -54,6 +54,7 @@ pub mod integer_metrics;
 pub mod islands_tab;
 pub mod java2d;
 pub mod jb_list;
+pub mod keep_popup;
 pub mod label_balloon;
 pub mod link_label;
 pub mod linked_label;
@@ -96,6 +97,7 @@ pub mod toolbar_decorator;
 pub mod tree;
 // Kept close to gpui's source, whose own lints allow these.
 mod theme;
+mod ui_settings;
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub mod uniform_list;
 pub mod unported;
@@ -119,6 +121,7 @@ pub use jolt_icons::expui as icons;
 pub use jolt_theme::{Insets, Size};
 pub use text_metrics::FontMetrics;
 pub use theme::{ActiveTheme, Theme, edges, editor_font, hsla, styled_editor_font};
+pub use ui_settings::UiSettings;
 
 use gpui::{App, Hsla, IntoElement, ParentElement, Styled, div};
 

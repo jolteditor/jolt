@@ -15,6 +15,8 @@ pub struct Theme {
     /// The editor color scheme the theme names (`editorScheme`).
     editor_scheme: Arc<EditorColorsScheme>,
     compact: bool,
+    /// The tool windows have a background of their own.
+    alternative: bool,
     /// Bumped on every change, so caches keyed by it (such as rendered icons) go stale.
     generation: u64,
     pub ui_font_family: SharedString,
@@ -40,11 +42,11 @@ impl Global for Theme {}
 impl Theme {
     pub fn load(id: &str, compact: bool) -> Result<Self, ThemeError> {
         let theme = jolt_theme::load_theme(id, Os::current())?;
-        Ok(Self::new(theme, compact, 0))
+        Ok(Self::new(theme, compact, false, 0))
     }
 
-    fn new(theme: UiTheme, compact: bool, generation: u64) -> Self {
-        let defaults = UiDefaults::from_theme(&theme, compact);
+    fn new(theme: UiTheme, compact: bool, alternative: bool, generation: u64) -> Self {
+        let defaults = UiDefaults::from_theme(&theme, compact, alternative);
         let icon_palette = theme.icon_color_palette().into();
         let checkbox_palette = Arc::new(theme.checkbox_palette(jolt_icons::checkbox::PALETTE_NAMES));
         let editor_scheme = Arc::new(load_editor_scheme(&theme));
@@ -55,6 +57,7 @@ impl Theme {
             checkbox_palette,
             editor_scheme,
             compact,
+            alternative,
             generation,
             // The New UI uses Inter at 13 on every platform (`LafManagerImpl.useInterFont`).
             ui_font_family: crate::fonts::UI_FONT_FAMILY.into(),
@@ -73,25 +76,25 @@ impl Theme {
 
     /// Loads the theme with `id` and makes it the active one.
     pub fn set(id: &str, cx: &mut App) -> Result<(), ThemeError> {
-        let compact = cx.try_global::<Theme>().is_some_and(|current| current.compact);
-        Self::set_with(id, compact, cx)
+        let (compact, alternative) = cx.try_global::<Theme>().map_or((false, false), |current| (current.compact, current.alternative));
+        Self::set_with(id, compact, alternative, cx)
     }
 
-    /// Turns compact mode on or off (`UISettings.compactMode`): the theme's values for it and the
-    /// metrics that depend on [`Theme::is_compact`].
-    pub fn set_compact(compact: bool, cx: &mut App) {
-        let Some(id) = cx.try_global::<Theme>().filter(|current| current.compact != compact).map(|current| current.id().to_owned()) else {
-            return;
-        };
-        if let Err(error) = Self::set_with(&id, compact, cx) {
+    /// Uses the theme's values for compact mode (`UISettings.compactMode`), with the metrics that depend on
+    /// [`Theme::is_compact`], and those for tool windows with a background of their own
+    /// (`UISettings.differentToolwindowBackground`), or not.
+    pub fn set_variant(compact: bool, alternative: bool, cx: &mut App) {
+        let current = cx.try_global::<Theme>().filter(|current| (current.compact, current.alternative) != (compact, alternative));
+        let Some(id) = current.map(|current| current.id().to_owned()) else { return };
+        if let Err(error) = Self::set_with(&id, compact, alternative, cx) {
             log::error!("cannot reload theme {id:?}: {error}");
         }
     }
 
-    fn set_with(id: &str, compact: bool, cx: &mut App) -> Result<(), ThemeError> {
+    fn set_with(id: &str, compact: bool, alternative: bool, cx: &mut App) -> Result<(), ThemeError> {
         let theme = jolt_theme::load_theme(id, Os::current())?;
         let generation = cx.try_global::<Theme>().map_or(0, |current| current.generation + 1);
-        let mut next = Self::new(theme, compact, generation);
+        let mut next = Self::new(theme, compact, alternative, generation);
         if let Some(current) = cx.try_global::<Theme>() {
             next.ui_font_family = current.ui_font_family.clone();
             next.ui_font_size = current.ui_font_size;

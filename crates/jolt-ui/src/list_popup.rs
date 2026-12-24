@@ -25,6 +25,7 @@ use gpui::{
     ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, div, point, px,
 };
 
+use crate::keep_popup::{KeepPopup, Toggles};
 use crate::text_metrics::java_string_width;
 use crate::title_panel::TitlePanel;
 use crate::{ActiveTheme, FontMetrics, icon};
@@ -155,6 +156,21 @@ pub enum SearchShow {
     OnlyWhileSearching,
     /// Only while not searching (as a group, flattened while searching).
     NotWhileSearching,
+}
+
+/// `MenuItemPresentationFactory`, as the popup of a toolbar button's group has it: no actions' icons unless menus show
+/// them. A toggle keeps its check mark.
+pub fn shown_icons(mut entries: Vec<ListEntry>, cx: &App) -> Vec<ListEntry> {
+    if !crate::UiSettings::get(cx).icons_in_menus {
+        for entry in &mut entries {
+            if let ListEntry::Item(item) = entry
+                && !item.toggle
+            {
+                item.icon = None;
+            }
+        }
+    }
+    entries
 }
 
 /// A popup's entries from a group's menu entries (`ActionGroupPopup`'s list): each item with its
@@ -526,6 +542,8 @@ pub struct ListPopup {
     /// The speed search (`WizardPopup.mySpeedSearch`): the pattern typed, the entries it filters
     /// and the popup's size when typing began, which it keeps.
     speed_search: Option<SpeedSearch>,
+    /// Keeps the popup open for its toggles.
+    toggles: Option<Toggles<ListEntry>>,
     /// Where it shows, in the window (`showInBestPositionFor`).
     focus_handle: FocusHandle,
     /// The list's scroll pane (`WizardPopup.createPopupComponent`) and its bar.
@@ -575,6 +593,7 @@ impl ListPopup {
             ad_text: None,
             on_action: None,
             speed_search: None,
+            toggles: None,
             focus_handle: cx.focus_handle(),
             expandable: Default::default(),
             expandable_seen: (None, 0),
@@ -639,7 +658,7 @@ impl ListPopup {
             "EditorUp" => self.step(false, cx),
             "EditorEnter" => {
                 if let Some(i) = self.selected {
-                    self.choose(i, cx)
+                    self.choose(i, None, cx)
                 }
             }
             "EditorEscape" => cx.emit(ListPopupEvent::Dismissed),
@@ -1303,11 +1322,11 @@ impl ListPopup {
                         this.set_selected(row, cx);
                         this.select_button(Some(index), cx);
                     }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.set_selected(row, cx);
                         this.select_button(Some(index), cx);
-                        this.choose(row, cx);
+                        this.choose(row, Some(event.modifiers()), cx);
                     }));
                 crate::help_tooltip::HelpTooltip::new(button.text.clone()).install_on(shown, id, window, cx)
             })
@@ -1322,11 +1341,56 @@ impl ListPopup {
             .children(buttons)
     }
 
-    fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// The popup stays open for its toggles as the option says (`ActionGroupPopup.handleSelect`).
+    pub fn set_toggles(&mut self, toggles: Toggles<ListEntry>) {
+        self.toggles = Some(toggles);
+    }
+
+    /// The selected toggle, in a popup that stays open for them, and whether it is on.
+    fn selected_toggle(&self) -> Option<(&ListItem, bool)> {
+        match self.entries.get(self.selected?) {
+            Some(ListEntry::Item(item)) if item.toggle && item.enabled && self.toggles.is_some() => {
+                Some((item, item.icon.as_deref() == Some(CHECKMARK)))
+            }
+            _ => None,
+        }
+    }
+
+    /// `ActionGroupPopup.handleRightOrLeftKeyPressed`: Right turns the selected toggle on, Left turns it off; false for
+    /// another item.
+    fn turn(&mut self, on: bool, cx: &mut Context<Self>) -> bool {
+        let Some((item, is_on)) = self.selected_toggle().filter(|(item, _)| KeepPopup::of(&item.id, true) != KeepPopup::Never) else {
+            return false;
+        };
+        if on != is_on
+            && let Some(toggles) = &self.toggles
+        {
+            toggles.perform(item.id.clone(), Self::set_entries, cx);
+        }
+        true
+    }
+
+    /// `ActionGroupPopup.handleToggleAction`: Space performs the selected toggle.
+    fn toggle_selected(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((item, _)) = self.selected_toggle() else { return false };
+        if let Some(toggles) = &self.toggles {
+            toggles.perform(item.id.clone(), Self::set_entries, cx);
+        }
+        true
+    }
+
+    /// `clicked` has the modifiers of a click; none for a key.
+    fn choose(&mut self, index: usize, clicked: Option<gpui::Modifiers>, cx: &mut Context<Self>) {
         if let Some(ListEntry::Item(item)) = self.entries.get(index)
             && item.enabled
         {
             let button = self.selected_button.filter(|_| self.selected == Some(index)).and_then(|button| item.buttons.get(button));
+            if button.is_none()
+                && let Some(toggles) = &self.toggles
+                && KeepPopup::of(&item.id, item.toggle).stays(clicked, cx)
+            {
+                return toggles.perform(item.id.clone(), Self::set_entries, cx);
+            }
             cx.emit(match button {
                 Some(button) if !button.more.is_empty() => ListPopupEvent::More(button.more.clone()),
                 Some(button) => ListPopupEvent::Chosen(button.id.clone()),
@@ -1369,7 +1433,7 @@ impl ListPopup {
         }
         if self.style.choosing_action.is_some_and(|id| crate::popup_menu::ActionKeystrokes::matches(id, keystroke, cx)) {
             if let Some(index) = self.selected {
-                self.choose(index, cx);
+                self.choose(index, None, cx);
             }
             return true;
         }
@@ -1409,9 +1473,12 @@ impl ListPopup {
             key @ ("home" | "end" | "pageup" | "pagedown") if !keystroke.modifiers.modified() => self.jump(key, cx),
             "enter" => {
                 if let Some(index) = self.selected {
-                    self.choose(index, cx);
+                    self.choose(index, None, cx);
                 }
             }
+            "right" if self.turn(true, cx) => {}
+            "left" if self.turn(false, cx) => {}
+            "space" if !keystroke.modifiers.modified() && self.toggle_selected(cx) => {}
             "escape" => cx.emit(ListPopupEvent::Dismissed),
             "right" if self.step_button(true, cx) => {}
             "left" if self.step_button(false, cx) => {}
@@ -1423,7 +1490,7 @@ impl ListPopup {
                     .is_some_and(|entry| matches!(entry, ListEntry::Item(item) if item.submenu)) =>
             {
                 if let Some(index) = self.selected {
-                    self.choose(index, cx);
+                    self.choose(index, None, cx);
                 }
             }
             // `WizardPopup.goBack`.
@@ -1434,7 +1501,7 @@ impl ListPopup {
                 let index = (0..self.entries.len()).find(|&index| self.mnemonic(index) == digit);
                 if let Some(index) = index {
                     self.set_selected(index, cx);
-                    self.choose(index, cx);
+                    self.choose(index, None, cx);
                 }
             }
             _ => {
@@ -1450,7 +1517,7 @@ impl ListPopup {
                     return false;
                 };
                 self.set_selected(index, cx);
-                self.choose(index, cx);
+                self.choose(index, None, cx);
             }
         }
         true
@@ -1504,7 +1571,14 @@ impl ListPopup {
 
     /// Replaces the items, keeping the selection where it was.
     pub fn set_entries(&mut self, entries: Vec<ListEntry>, cx: &mut Context<Self>) {
+        let selected = self.selected_id();
         self.entries = tidy(entries);
+        if let Some(search) = &mut self.speed_search {
+            search.all = self.entries.clone();
+            self.refilter();
+        }
+        let is_selected = |entry: &ListEntry| matches!(entry, ListEntry::Item(item) if Some(&item.id) == selected.as_ref());
+        self.selected = self.entries.iter().position(is_selected).or(self.selected.filter(|&index| index < self.entries.len()));
         cx.notify();
     }
 
@@ -1622,7 +1696,26 @@ impl ListPopup {
             Some(text) => ad_width(text, width, window, cx),
             None => width,
         };
-        gpui::size(width.max(self.style.min_width).ceil(), header + self.list_height(cx) + height + ad)
+        let (width, height) = (width.max(self.style.min_width).ceil(), header + self.list_height(cx) + height + ad);
+        // A chooser isn't a `WizardPopup`.
+        let most = if self.style.chooser || self.style.cells.is_some() { height } else { max_height(height, window, cx) };
+        let bar = if height > most { f32::from(crate::scrollbar::THICKNESS) } else { 0. };
+        gpui::size(width + bar, height.min(most))
+    }
+}
+
+/// `WizardPopup.MyContainer.computeNotBiggerDimension`: the content of a popup is at most as high as three quarters of the
+/// screen, its border included.
+fn max_height(height: f32, window: &Window, cx: &App) -> f32 {
+    const MAX_HEIGHT: f32 = 600.;
+    let border = 2. * crate::popup_window::border_inset(crate::popup_window::default_content_border(cx));
+    match window.display(cx) {
+        Some(display) => {
+            let screen = f32::from(display.visible_bounds().size.height);
+            screen - (screen / 4.).floor() - border
+        }
+        None if height + border > MAX_HEIGHT + 50. => MAX_HEIGHT - border,
+        None => height,
     }
 }
 
@@ -1903,9 +1996,9 @@ impl Render for ListPopup {
                         })
                         .child(div().absolute().top_0().left_0().size_full().child(content))
                         .on_mouse_move(cx.listener(move |this, _, _, cx| this.set_selected(index, cx)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                             this.set_selected(index, cx);
-                            this.choose(index, cx);
+                            this.choose(index, Some(event.modifiers()), cx);
                         }))
                         .into_any_element()
                 }
@@ -1916,6 +2009,8 @@ impl Render for ListPopup {
                         disabled
                     } else if selected && (colored || cells.is_some()) {
                         selected_foreground
+                    } else if selected {
+                        foreground
                     } else {
                         item.color.unwrap_or(foreground)
                     };
@@ -2054,9 +2149,9 @@ impl Render for ListPopup {
                             }
                             this.mouse_over(index, window, cx)
                         }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                             this.set_selected(index, cx);
-                            this.choose(index, cx);
+                            this.choose(index, Some(event.modifiers()), cx);
                         }));
                     match &item.tooltip {
                         Some(text) => crate::help_tooltip::HelpTooltip::new(text.clone())
@@ -2286,6 +2381,8 @@ pub(crate) fn header_in(text: SharedString, hide_line: bool, size: gpui::Size<f3
 /// reach past the frame: opened at a screen point, closed when chosen from, dismissed or left.
 pub struct PopupWindow {
     handle: std::rc::Rc<std::cell::Cell<Option<gpui::WindowHandle<ListPopup>>>>,
+    /// Not closed yet, also while its window is still to come.
+    open: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 impl PopupWindow {
@@ -2313,6 +2410,31 @@ impl PopupWindow {
             },
             cx,
         )
+    }
+
+    /// Opens the popup of a toolbar button's action group (`ActionButton.showActionGroupPopup`), which stays open for its
+    /// toggles as the option says: `entries` are its items as they are, `perform` performs one.
+    pub fn open_group(
+        entries: impl Fn(&mut App) -> Option<Vec<ListEntry>> + 'static,
+        origin: Point<Pixels>,
+        parent: &Window,
+        perform: impl Fn(SharedString, &mut App) + 'static,
+        cx: &mut App,
+    ) -> Option<Self> {
+        use gpui::AppContext as _;
+        let (shown, perform) = (entries(cx)?, std::rc::Rc::new(perform));
+        let choose = perform.clone();
+        let popup = cx.new(|cx| {
+            let mut popup = ListPopup::new(None, shown, cx);
+            popup.set_toggles(Toggles::new(move |id, cx| perform(id, cx), entries));
+            popup
+        });
+        let on_close = move |chosen: Option<SharedString>, cx: &mut App| {
+            if let Some(id) = chosen {
+                choose(id, cx);
+            }
+        };
+        Some(Self::open_popup(popup, origin, parent, on_close, cx))
     }
 
     /// Opens `popup` whose top left is `origin` on the screen; `on_close` gets the chosen item's
@@ -2365,10 +2487,12 @@ impl PopupWindow {
         };
         let handle: std::rc::Rc<std::cell::Cell<Option<gpui::WindowHandle<ListPopup>>>> = std::rc::Rc::default();
         let owned = std::rc::Rc::new(std::cell::Cell::new(focus.then(|| crate::popup_window::Owned::by(parent))));
+        let open = std::rc::Rc::new(std::cell::Cell::new(true));
         let close = {
-            let handle = handle.clone();
+            let (handle, open) = (handle.clone(), open.clone());
             move |cx: &mut App| {
                 owned.take();
+                open.set(false);
                 if let Some(window) = handle.take() {
                     cx.defer(move |cx| {
                         window.update(cx, |_, window, _| window.remove_window()).ok();
@@ -2441,7 +2565,7 @@ impl PopupWindow {
             }
         })
         .detach();
-        Self { handle }
+        Self { handle, open }
     }
 
     /// Opens a row's other actions beside it. What is chosen there is chosen from the popup too.
@@ -2477,7 +2601,7 @@ impl PopupWindow {
     }
 
     pub fn is_open(&self) -> bool {
-        self.handle.get().is_some()
+        self.open.get()
     }
 
     /// The popup's window, once open.

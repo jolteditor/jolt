@@ -124,8 +124,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | Tree indent guides and smaller indents | Tree appearance options | Ported |
 | Tool window layouts | Side by side, widescreen, sizes; named layouts | Ported (see [Tool windows](#tool-windows)) |
 | Tool window names | Names under stripe icons, bars resized by dragging | Ported (see [Tool windows](#tool-windows)) |
-| Project colors and full path in title | Toolbar tint per project, full path in the window title | Todo (options in Settings, not applied) |
-| Different tool window background | Separate background for tool windows | Todo (option in Settings, not applied) |
+| Project colors and full path in title | Toolbar tint per project, full path in the window title | Ported (see [Main toolbar](#main-toolbar)) |
+| Different tool window background | Separate background for tool windows | Ported |
 | Zoom IDE | Scaling the whole UI | Todo |
 | Switcher | Ctrl+Tab popup of files and tool windows | Partial (see [Recent files and locations](#recent-files-and-locations)) |
 | Zen, distraction-free and presentation modes | Alternative frame layouts | Todo |
@@ -464,12 +464,21 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 #### Main toolbar
 
-- **Works:** the project and branch widgets.
+- **Works:**
+  - The project and branch widgets, highlighted while their popup is open.
+  - The project's color behind it, also in the themes without islands; "Use project colors in main toolbar" or Show Project
+    Gradient in the right-click menu turns it off, which changes the hover colors too.
+  - The selected file, with "Always show full path in window header" or without editor tabs: its status color, its path as a
+    tooltip, a click for the recent files, a middle or Shift click to close it. The window's title has the full paths then.
 - **Missing:**
-  - Right-click menu entries listed but none working (Customize Toolbar…, Add Action to Main
-    Toolbar, Change Project Color, Set Custom Project Icon…, Show Project Gradient).
+  - Right-click menu entries listed but not working: Customize Toolbar…, Add Action to Main Toolbar, Change Project Color, Set
+    Custom Project Icon….
+  - The selected file's icon is by its name; IntelliJ shows a Java file's class icon.
   - The settings menu enables only Settings and Theme.
   - Run widget: Current File does nothing; running isn't ported.
+- **Checked:** against the reference, the same pixels: Islands Dark and Light and the light theme with a dark header; the gradient
+  on and off; every widget hovered, those with popups open; four window widths; a file outside the project; no tabs; the tooltip.
+- **Not checked:** a comparison in the tab; two open projects of the same name; the popups' edges on screen.
 
 #### Tool windows
 
@@ -2564,13 +2573,20 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   Save); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.
-  - Appearance: 9 of 18 options saved but not applied; zoom and antialiasing not saved;
+  - Appearance: smooth scrolling and the two mnemonics options are saved but not applied; zoom and antialiasing not saved;
     Background Image and the color scheme gear do nothing.
   - Editor Appearance: rendered documentation and focus on the current declaration are left out.
   - System Settings: only the idle time, saving when switching applications, syncing in the background and when switching
     back work. "How it works" does nothing.
   - The divider between the settings tree and the page can't be dragged.
   - A page doesn't scroll to a control that Tab reaches out of sight. The Font page's sizes show no error.
+- **Appearance options:**
+  - Keep popups open for toggles (`keep_popup.rs`): in menus and toolbar popups by click, Enter, Space, and Left and Right in lists;
+    ⌘ click (Ctrl elsewhere) also with the option off. Entries that always close their menu in IntelliJ do so here.
+  - Show icons in menu items; drag with ⌥ only (editor tabs, tree rows, tool window headers and stripe buttons); different
+    background for tool windows.
+  - Checked against the reference: a menu, Search Everywhere's actions and the Keymap page without icons; the backgrounds, dark
+    and light. The toggles and drags only in Jolt.
 - **Inlay Hints** (`inlay_hints.rs`, `checkbox_tree.rs`):
   - Checked against the reference, light and dark: both rows' panels, the tree's boxes by click and Space, the divider's
     place. Only the smoothing of the letters differs.

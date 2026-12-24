@@ -842,6 +842,7 @@ impl BranchesPopup {
             fetching,
             focus_handle: cx.focus_handle(),
         };
+        cx.on_release(|this, cx| drop(this.workbench.update(cx, |workbench, cx| workbench.branches_popup_closed(cx)))).detach();
         popup.show_built(built, cx);
         popup
     }
@@ -1306,6 +1307,12 @@ impl BranchesPopup {
         }
         let settings = self.shared.borrow().model.settings();
         let list = cx.new(|cx| ListPopup::new(None, settings_entries(settings), cx).with_style(ListStyle { ..Default::default() }));
+        let (this, shown) = (cx.weak_entity(), cx.weak_entity());
+        let toggles = jolt_ui::keep_popup::Toggles::new(
+            move |id, cx| drop(this.update(cx, |this, cx| this.toggle_setting(&id, cx))),
+            move |cx| shown.read_with(cx, |this, _| settings_entries(this.shared.borrow().model.settings())).ok(),
+        );
+        list.update(cx, |list, _| list.set_toggles(toggles));
         let list_size = list.read(cx).size_for_window(window, cx);
         let bounds = window.bounds();
         let toolbar_x = f32::from(bounds.size.width) - SEARCH_RIGHT - (TOOLBAR_LEFT + 2. * jolt_ui::action_toolbar::BUTTON_WIDTH);

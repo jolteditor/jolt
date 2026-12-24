@@ -24,8 +24,9 @@ use gpui::{
     px,
 };
 
+use crate::keep_popup::{KeepPopup, Toggles};
 use crate::text_metrics::{java_string_width, painter_string_width};
-use crate::{ActiveTheme, FontMetrics, icon};
+use crate::{ActiveTheme, FontMetrics, UiSettings, icon};
 
 /// IdeaMenuUI.installDefaults delegates to BasicMenuUI, which sets JMenu's delay
 /// before posting a submenu on mouse entry. Keyboard and click open it immediately.
@@ -486,6 +487,8 @@ pub struct PopupMenu {
     /// The open levels' windows, in order.
     windows: Vec<LevelWindow>,
     look: ItemLook,
+    /// Keeps the menu open for its toggles.
+    toggles: Option<Toggles<MenuEntry>>,
 }
 
 impl EventEmitter<PopupMenuEvent> for PopupMenu {}
@@ -503,7 +506,21 @@ impl PopupMenu {
             }
         })
         .detach();
-        Self { entries: tidy(entries), position, armed: vec![None], pending_submenu: None, windows: Vec::new(), look: ItemLook::default() }
+        let entries = tidy(shown_icons(entries, cx));
+        Self { entries, position, armed: vec![None], pending_submenu: None, windows: Vec::new(), look: ItemLook::default(), toggles: None }
+    }
+
+    /// Shows other entries in the open menu (`Utils.updateMenuItems`), with the same items armed while they are there.
+    fn set_entries(&mut self, entries: Vec<MenuEntry>, cx: &mut Context<Self>) {
+        self.entries = tidy(shown_icons(entries, cx));
+        let is_item = |entries: &[MenuEntry], index: usize| matches!(entries.get(index), Some(MenuEntry::Item(_)));
+        let kept = (0..self.armed.len()).take_while(|&level| self.level_entries(level).is_some()).count();
+        self.armed.truncate(kept.max(1));
+        let level = self.armed.len() - 1;
+        if self.armed[level].is_some_and(|index| !self.level_entries(level).is_some_and(|entries| is_item(entries, index))) {
+            self.armed[level] = None;
+        }
+        cx.notify();
     }
 
     /// The mouse left the menus: the deepest level's item is disarmed unless it opened a
@@ -554,7 +571,8 @@ impl PopupMenu {
         cx.notify();
     }
 
-    fn choose(&mut self, level: usize, index: usize, cx: &mut Context<Self>) {
+    /// `clicked` has the modifiers of a click; none for a key.
+    fn choose(&mut self, level: usize, index: usize, clicked: Option<gpui::Modifiers>, cx: &mut Context<Self>) {
         let Some(MenuEntry::Item(item)) = self.level_entries(level).and_then(|entries| entries.get(index)).cloned() else { return };
         if !item.enabled {
             return;
@@ -567,7 +585,12 @@ impl PopupMenu {
             cx.notify();
             return;
         }
-        cx.emit(PopupMenuEvent::Chosen(item.id));
+        // `BegMenuItemUI.doClick`.
+        let is_toggle = matches!(item.icon, MenuIcon::Checked | MenuIcon::Unchecked);
+        match &self.toggles {
+            Some(toggles) if KeepPopup::of(&item.id, is_toggle).stays(clicked, cx) => toggles.perform(item.id, Self::set_entries, cx),
+            _ => cx.emit(PopupMenuEvent::Chosen(item.id)),
+        }
     }
 
     /// The enabled items of the deepest level, for the keyboard (`MenuSelectionManager`).
@@ -626,7 +649,7 @@ impl PopupMenu {
             }
             "enter" | "space" => {
                 if let Some(index) = current {
-                    self.choose(level, index, cx);
+                    self.choose(level, index, None, cx);
                 }
             }
             "escape" => {
@@ -755,7 +778,9 @@ impl PopupMenu {
                     }
                     rows.push(
                         row.on_mouse_move(cx.listener(move |this, _, _, cx| this.hover_item(level, index, cx)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.choose(level, index, cx)))
+                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                                this.choose(level, index, Some(event.modifiers()), cx)
+                            }))
                             .into_any_element(),
                     );
                 }
@@ -1022,6 +1047,24 @@ pub fn present(entries: Vec<MenuEntry>, update: &impl Fn(&mut MenuItem) -> bool)
         .collect()
 }
 
+/// `MenuItemPresentationFactory`: the entries without their actions' icons, unless menus show them. A toggle keeps
+/// its check mark.
+pub fn shown_icons(mut entries: Vec<MenuEntry>, cx: &App) -> Vec<MenuEntry> {
+    fn hide(entries: &mut [MenuEntry]) {
+        for entry in entries {
+            let MenuEntry::Item(item) = entry else { continue };
+            if matches!(item.icon, MenuIcon::Path(_)) {
+                item.icon = MenuIcon::None;
+            }
+            hide(item.submenu.as_deref_mut().unwrap_or_default());
+        }
+    }
+    if !UiSettings::get(cx).icons_in_menus {
+        hide(&mut entries);
+    }
+    entries
+}
+
 /// A view's popup while it shows: a popup menu (`ActionPopupMenu`) or a list popup
 /// (`ListPopupImpl`), and the focus it gives back when it closes.
 #[derive(Default)]
@@ -1030,6 +1073,13 @@ pub struct ContextMenu {
 }
 
 type PopupCallback = std::rc::Rc<dyn Fn(&mut App)>;
+
+/// The popup that can stay open for its toggles.
+enum Toggling {
+    Menu(gpui::WeakEntity<PopupMenu>),
+    List(gpui::WeakEntity<crate::list_popup::ListPopup>),
+    None,
+}
 
 struct OpenPopup {
     window: gpui::AnyWindowHandle,
@@ -1040,6 +1090,9 @@ struct OpenPopup {
     previous: Option<FocusHandle>,
     /// Runs once it has closed, before what was chosen.
     closed: Option<PopupCallback>,
+    toggling: Toggling,
+    /// Performs an item without closing the popup.
+    perform: std::rc::Rc<dyn Fn(SharedString, &mut App)>,
     _subscription: gpui::Subscription,
     /// A menu's keys and closing as its owner is left.
     _menu: Option<[gpui::Subscription; 2]>,
@@ -1062,6 +1115,66 @@ impl ContextMenu {
                 let _ = owner.update(cx, |view, cx| callback(view, event, window, cx));
             });
         })
+    }
+
+    /// `on_choose` for an item of a popup that stays open.
+    fn performer<V: 'static>(
+        on_choose: &std::rc::Rc<impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + 'static>,
+        window: &Window,
+        cx: &Context<V>,
+    ) -> std::rc::Rc<dyn Fn(SharedString, &mut App)> {
+        let (on_choose, owner, handle) = (on_choose.clone(), cx.weak_entity(), window.window_handle());
+        std::rc::Rc::new(move |id, cx| {
+            handle.update(cx, |_, window, cx| owner.update(cx, |view, cx| on_choose(view, id, window, cx)).ok()).ok();
+        })
+    }
+
+    /// What gives the popup that shows its entries anew, for the view's window.
+    fn toggles<V: 'static, E: 'static>(
+        perform: std::rc::Rc<dyn Fn(SharedString, &mut App)>,
+        entries: impl Fn(&mut V, &mut Window, &mut Context<V>) -> Vec<E> + 'static,
+        window: &Window,
+        cx: &Context<V>,
+    ) -> Toggles<E> {
+        let (owner, handle) = (cx.weak_entity(), window.window_handle());
+        let entries = move |cx: &mut App| {
+            handle.update(cx, |_, window, cx| owner.update(cx, |view, cx| entries(view, window, cx)).ok()).ok().flatten()
+        };
+        Toggles::new(move |id, cx| perform(id, cx), entries)
+    }
+
+    /// The menu just shown stays open for its toggles as the option says (`KeepPopupOnPerform`), and shows `entries`
+    /// after each.
+    pub fn keep_for_toggles<V: 'static>(
+        view: &mut V,
+        menu: fn(&mut V) -> &mut ContextMenu,
+        entries: impl Fn(&mut V, &mut Window, &mut Context<V>) -> Vec<MenuEntry> + 'static,
+        window: &Window,
+        cx: &mut Context<V>,
+    ) {
+        let Some(OpenPopup { toggling: Toggling::Menu(popup), perform, .. }) = &menu(view).open else { return };
+        let (popup, toggles) = (popup.clone(), Self::toggles(perform.clone(), entries, window, cx));
+        popup.update(cx, |popup, _| popup.toggles = Some(toggles)).ok();
+    }
+
+    /// [`Self::keep_for_toggles`] for a menu whose owner isn't the view that shows it.
+    pub fn set_toggles(&self, toggles: Toggles<MenuEntry>, cx: &mut App) {
+        if let Some(OpenPopup { toggling: Toggling::Menu(popup), .. }) = &self.open {
+            popup.update(cx, |popup, _| popup.toggles = Some(toggles)).ok();
+        }
+    }
+
+    /// [`Self::keep_for_toggles`] for a list popup.
+    pub fn keep_list_for_toggles<V: 'static>(
+        view: &mut V,
+        menu: fn(&mut V) -> &mut ContextMenu,
+        entries: impl Fn(&mut V, &mut Window, &mut Context<V>) -> Vec<crate::list_popup::ListEntry> + 'static,
+        window: &Window,
+        cx: &mut Context<V>,
+    ) {
+        let Some(OpenPopup { toggling: Toggling::List(popup), perform, .. }) = &menu(view).open else { return };
+        let (popup, toggles) = (popup.clone(), Self::toggles(perform.clone(), entries, window, cx));
+        popup.update(cx, |popup, _| popup.set_toggles(toggles)).ok();
     }
 
     /// Shows `entries` at a window position for the view `V` that keeps this menu (reached through
@@ -1095,12 +1208,14 @@ impl ContextMenu {
             return;
         }
         let popup = cx.new(|cx| PopupMenu { look, ..PopupMenu::new(entries, position, cx) });
+        let on_choose = std::rc::Rc::new(on_choose);
+        let perform = Self::performer(&on_choose, window, cx);
         let subscription = Self::subscribe(&popup, window, cx, move |view, event, window, cx| {
             let chosen = match event {
                 PopupMenuEvent::Chosen(id) => Some(id.clone()),
                 PopupMenuEvent::Dismissed => None,
             };
-            Self::closed(view, menu, chosen, &on_choose, window, cx);
+            Self::closed(view, menu, chosen, on_choose.as_ref(), window, cx);
         });
         let dismiss = popup.clone();
         let out = popup.clone();
@@ -1112,6 +1227,8 @@ impl ContextMenu {
             mouse_out: Some(std::rc::Rc::new(move |cx| out.update(cx, |menu, cx| menu.mouse_out(cx)))),
             previous: None,
             closed: None,
+            toggling: Toggling::Menu(popup.downgrade()),
+            perform,
             _subscription: subscription,
         };
         menu(view).set_open(open, cx);
@@ -1203,6 +1320,8 @@ impl ContextMenu {
         cx: &mut Context<V>,
     ) {
         use crate::list_popup::ListPopupEvent;
+        let on_choose = std::rc::Rc::new(on_choose);
+        let perform = Self::performer(&on_choose, window, cx);
         let subscription = Self::subscribe(&popup, window, cx, move |view, event, window, cx| {
             let chosen = match event {
                 ListPopupEvent::Chosen(id) => Some(id.clone()),
@@ -1210,7 +1329,7 @@ impl ContextMenu {
                 // Its window shows them.
                 ListPopupEvent::More(_) => return,
             };
-            Self::closed(view, menu, chosen, &on_choose, window, cx);
+            Self::closed(view, menu, chosen, on_choose.as_ref(), window, cx);
         });
         let dismiss = popup.clone();
         let open = OpenPopup {
@@ -1221,6 +1340,8 @@ impl ContextMenu {
             mouse_out: None,
             previous: window.focused(cx),
             closed: None,
+            toggling: Toggling::List(popup.downgrade()),
+            perform,
             _subscription: subscription,
         };
         menu(view).set_open(open, cx);
@@ -1271,6 +1392,8 @@ impl ContextMenu {
             mouse_out: None,
             previous: None,
             closed: None,
+            toggling: Toggling::None,
+            perform: std::rc::Rc::new(|_, _| {}),
             _subscription: subscription,
         };
         menu(view).set_open(open, cx);
@@ -1404,7 +1527,7 @@ fn item_width(item: &MenuItem, gutter: f32, text_width: &impl Fn(&str) -> f32) -
 /// selection keeps the regular one on it (`isUseRegularIconOnSelection`).
 pub(crate) fn checkmark(theme: &crate::Theme, enabled: bool, selected: bool) -> &'static str {
     let background = theme.color_or("PopupMenu.selectionBackground", 0x2E436E);
-    match (theme.is_dark(), enabled, selected && (theme.is_dark() || is_dark(background))) {
+    match (theme.is_dark(), enabled, selected && (theme.is_dark() || crate::color_util::is_dark(background))) {
         (true, false, _) => "darcula/checkmarkDisabled.svg",
         (true, true, true) => "darcula/checkmarkSelected.svg",
         (true, true, false) => "darcula/checkmark.svg",
@@ -1412,14 +1535,6 @@ pub(crate) fn checkmark(theme: &crate::Theme, enabled: bool, selected: bool) -> 
         (false, true, true) => "intellij/checkmarkSelected.svg",
         (false, true, false) => "intellij/checkmark.svg",
     }
-}
-
-/// `ColorUtil.isDark`, by the color's luminance.
-fn is_dark(color: gpui::Hsla) -> bool {
-    let color = color.to_rgb();
-    let linear = |value: f32| if value <= 0.03928 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) };
-    let luminance = linear(color.r) * 0.2126 + linear(color.g) * 0.7152 + linear(color.b) * 0.0722;
-    (luminance + 0.05) / 0.05 < 4.5
 }
 
 /// Separators only between items (`Utils.expandActionGroup` drops leading, trailing and doubled

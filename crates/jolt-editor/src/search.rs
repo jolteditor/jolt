@@ -55,10 +55,22 @@ impl SearchContext {
         jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", key, &[], cx).unwrap_or_default()
     }
 
+    /// The id of the find bar's action for it (`ShowFilterPopupGroup`).
+    fn action(self) -> &'static str {
+        match self {
+            Self::Any => "SearchContext.Anywhere",
+            Self::InComments => "SearchContext.InComments",
+            Self::InStringLiterals => "SearchContext.InStringLiterals",
+            Self::ExceptComments => "SearchContext.ExceptComments",
+            Self::ExceptStringLiterals => "SearchContext.ExceptStringLiterals",
+            Self::ExceptCommentsAndStringLiterals => "SearchContext.ExceptCommentsAndStringLiterals",
+        }
+    }
+
     /// A filter popup's toggles, this context's checked.
     pub fn entries(self, cx: &gpui::App) -> Vec<ListEntry> {
         let entry = |context: Self| {
-            let item = ListItem::new(format!("{context:?}"), context.name(cx));
+            let item = ListItem::new(context.action(), context.name(cx));
             ListEntry::Item(item.toggle(context == self))
         };
         Self::ALL.into_iter().map(entry).collect()
@@ -66,7 +78,7 @@ impl SearchContext {
 
     /// The context of a chosen entry.
     pub fn from_entry(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|context| format!("{context:?}") == id)
+        Self::ALL.into_iter().find(|context| context.action() == id)
     }
 }
 

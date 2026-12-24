@@ -1273,14 +1273,26 @@ impl FileStatuses {
 
 /// `FileStatus.getColor`: the scheme's `FILESTATUS_*` colors; unversioned files are `UNKNOWN`.
 pub(crate) fn status_color(status: Option<FileStatus>, theme: &jolt_ui::Theme) -> Hsla {
-    let (key, fallback) = match status {
+    let (key, fallback) = status_color_key(status);
+    theme.scheme_color(key).unwrap_or_else(|| gpui::rgb(fallback).into())
+}
+
+/// The color in the scheme "Dark", for a dark toolbar in a light theme.
+pub(crate) fn dark_status_color(status: Option<FileStatus>) -> Hsla {
+    static DARK: std::sync::LazyLock<Option<jolt_theme::EditorColorsScheme>> =
+        std::sync::LazyLock::new(|| jolt_theme::load_editor_scheme("Dark", jolt_theme::Os::current()).ok());
+    let (key, fallback) = status_color_key(status);
+    DARK.as_ref().and_then(|scheme| scheme.color(key)).map_or_else(|| gpui::rgb(fallback).into(), jolt_ui::hsla)
+}
+
+fn status_color_key(status: Option<FileStatus>) -> (&'static str, u32) {
+    match status {
         Some(FileStatus::Modified) => ("FILESTATUS_MODIFIED", 0x6C95EB),
         Some(FileStatus::Added) => ("FILESTATUS_ADDED", 0x5FB865),
         Some(FileStatus::Deleted) => ("FILESTATUS_DELETED", 0x6F737A),
         Some(FileStatus::Conflict) => ("FILESTATUS_MERGED_WITH_CONFLICTS", 0xDB5C5C),
         None => ("FILESTATUS_UNKNOWN", 0xD1675A),
-    };
-    theme.scheme_color(key).unwrap_or_else(|| gpui::rgb(fallback).into())
+    }
 }
 
 /// `ActionPlaces.CHANGES_VIEW_TOOLBAR`.

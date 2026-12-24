@@ -31,7 +31,7 @@ use jolt_ui::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuItem, mac_sho
 use jolt_ui::shortcut_text::{ShortcutKeys, ShortcutsCell};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::tree::{CellPainter, CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow};
-use jolt_ui::{ActionButton, ActiveTheme as _, PerformAction, action_toolbar};
+use jolt_ui::{ActionButton, ActiveTheme as _, PerformAction, UiSettings, action_toolbar};
 
 use crate::keyboard_shortcut_dialog::message;
 use crate::keymap::{Keymaps, Overrides, shortcut_text, strokes};
@@ -856,6 +856,12 @@ fn right_toolbar_width(cx: &App) -> f32 {
     insets.left + 2. * action_toolbar::BUTTON_WIDTH + insets.right
 }
 
+/// A node's empty cell, with room for its icon while menus show icons (`showIconsInMenus`).
+fn icon_cell(height: f32, cx: &App) -> ColoredCell {
+    let cell = ColoredCell::new(height);
+    if UiSettings::get(cx).icons_in_menus { cell.icon_slot(ICON_SLOT) } else { cell }
+}
+
 /// `KeymapsRenderer.customizeCellRenderer`: a node's cell, with its shortcuts.
 fn shortcuts_cell(
     data: &RowData,
@@ -876,8 +882,8 @@ fn shortcuts_cell(
     } else {
         foreground
     };
-    let mut cell = ColoredCell::new(height).icon_slot(ICON_SLOT);
-    if let Some(icon) = &data.icon {
+    let mut cell = icon_cell(height, cx);
+    if let Some(icon) = data.icon.as_ref().filter(|_| UiSettings::get(cx).icons_in_menus) {
         cell = cell.icon(icon.clone());
     }
     let ranges = if filter.is_empty() { Vec::new() } else { marked_ranges(&data.text, filter) };
@@ -917,7 +923,7 @@ fn render_row(
             let foreground = jolt_ui::current_theme::tree::foreground(cx.theme());
             let before: Vec<Fragment> =
                 std::iter::once(Fragment::new(data.text.clone(), foreground)).chain(inherited_fragments(&inherited, foreground)).collect();
-            let left = ColoredCell::new(height).icon_slot(ICON_SLOT).text_left() + fragments_width(&before, window, cx);
+            let left = icon_cell(height, cx).text_left() + fragments_width(&before, window, cx);
             let width = fragments_width(&[Fragment::new(text.clone(), foreground)], window, cx);
             let (page, target) = (page.clone(), target.clone());
             div().id("inherited-link").absolute().top_0().bottom_0().left(px(left)).w(px(width)).cursor_pointer().on_click(

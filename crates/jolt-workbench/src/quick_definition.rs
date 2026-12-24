@@ -519,6 +519,7 @@ impl QuickDefinition {
             "EditSource" => this.edit_source(cx),
             _ => this.show_in_find_window(cx),
         };
+        let entries = jolt_ui::list_popup::shown_icons(entries, cx);
         ContextMenu::show_list(self, |this| &mut this.menu, None, entries, at, chosen, window, cx);
     }
 

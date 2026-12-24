@@ -95,12 +95,9 @@ impl Workbench {
             }
             UsageViewEvent::Settings(request) => self.editors.update(cx, |editors, cx| editors.find_again(&request, window, cx)),
             UsageViewEvent::GroupBy(position) => {
-                let entries = view.read(cx).group_by_entries(cx);
-                let (view, main) = (view.downgrade(), window.window_handle());
-                let popup = jolt_ui::list_popup::PopupWindow::open(
-                    None,
-                    entries,
-                    Default::default(),
+                let (shown, view, main) = (view.downgrade(), view.downgrade(), window.window_handle());
+                self.toolbar_popup = jolt_ui::list_popup::PopupWindow::open_group(
+                    move |cx| shown.read_with(cx, |view, cx| view.group_by_entries(cx)).ok(),
                     window.bounds().origin + position,
                     window,
                     move |id, cx| {
@@ -109,7 +106,6 @@ impl Workbench {
                     },
                     cx,
                 );
-                self.toolbar_popup = Some(popup);
             }
             UsageViewEvent::ContextMenu(position) => {
                 let entries = view.read(cx).menu_entries(cx);

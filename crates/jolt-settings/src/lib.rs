@@ -75,7 +75,12 @@ pub fn init(cx: &mut App) {
     fn sync_tree(cx: &mut App) {
         let options = cx.try_global::<pages::AppearanceOptions>().cloned().unwrap_or_default();
         cx.set_global(jolt_ui::tree::TreeAppearance { guides: options.indent_guides, compact: options.smaller_indents });
-        jolt_ui::Theme::set_compact(options.compact_mode, cx);
+        jolt_ui::Theme::set_variant(options.compact_mode, options.different_tool_window_background, cx);
+        cx.set_global(jolt_ui::UiSettings {
+            keep_popups_for_toggles: options.keep_popups_for_toggles,
+            icons_in_menus: options.icons_in_menus,
+            drag_with_alt: options.dnd_with_alt,
+        });
     }
     sync_tree(cx);
     cx.observe_global::<pages::AppearanceOptions>(sync_tree).detach();

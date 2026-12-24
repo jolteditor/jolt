@@ -148,12 +148,23 @@ pub mod main_toolbar {
         radius(t.int("MainToolbar.Button.arc", 12))
     }
 
-    pub fn icon_hover_background(t: &Theme) -> Hsla {
-        t.color_chain(&["MainToolbar.Dropdown.transparentHoverBackground", "MainToolbar.Icon.hoverBackground"], 0x4C5052)
+    /// `getHeaderBackgroundColor` for a button under the pointer; `gradient` is whether the project's gradient shows
+    /// (`ProjectWindowCustomizerService.isActive`).
+    pub fn icon_hover_background(t: &Theme, gradient: bool) -> Hsla {
+        if gradient {
+            return t.color_chain(&["MainToolbar.Dropdown.transparentHoverBackground", "MainToolbar.Icon.hoverBackground"], 0x4C5052);
+        }
+        let color = t.exact_color("MainToolbar.Icon.hoverBackground").or_else(|| t.exact_color("ActionButton.hoverBackground"));
+        color.unwrap_or(gpui::transparent_black())
     }
 
-    pub fn icon_pressed_background(t: &Theme) -> Hsla {
-        t.color_chain(&["MainToolbar.Icon.pressedBackground", "ActionButton.pressedBackground"], 0x5C6164)
+    /// The same for a pressed one.
+    pub fn icon_pressed_background(t: &Theme, gradient: bool) -> Hsla {
+        if gradient {
+            return icon_hover_background(t, gradient);
+        }
+        let color = t.exact_color("MainToolbar.Icon.pressedBackground").or_else(|| t.exact_color("ActionButton.pressedBackground"));
+        color.unwrap_or(gpui::transparent_black())
     }
 
     pub mod dropdown {
@@ -168,12 +179,19 @@ pub mod main_toolbar {
             super::radius(t.int("MainToolbar.Dropdown.arc", 12))
         }
 
-        pub fn hover_background(t: &Theme) -> Hsla {
-            t.color_chain(&["MainToolbar.Dropdown.transparentHoverBackground", "MainToolbar.Dropdown.hoverBackground"], 0x393B40)
+        /// `ToolbarComboButtonUI.paintBackground`'s color for a combo under the pointer or with its popup.
+        pub fn hover_background(t: &Theme, gradient: bool) -> Hsla {
+            const KEYS: [&str; 3] =
+                ["MainToolbar.Dropdown.transparentHoverBackground", "MainToolbar.Dropdown.hoverBackground", "Panel.background"];
+            t.color_chain(if gradient { &KEYS } else { &KEYS[1..] }, 0x393B40)
         }
 
-        pub fn pressed_background(t: &Theme) -> Hsla {
-            t.color_chain(&["MainToolbar.Dropdown.pressedBackground", "ActionButton.pressedBackground"], 0x43454A)
+        /// The same for the selected file's (`FilenameToolbarWidget`).
+        pub fn file_hover_background(t: &Theme, gradient: bool) -> Hsla {
+            if gradient {
+                return hover_background(t, gradient);
+            }
+            t.color_opt("MainToolbar.Dropdown.background").unwrap_or_else(|| foreground(t))
         }
     }
 }

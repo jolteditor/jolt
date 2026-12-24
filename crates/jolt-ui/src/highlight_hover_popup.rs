@@ -415,6 +415,25 @@ impl HighlightHoverPopup {
             MenuChoice::RestoreSize => None,
         };
         self.show_list(entries, point(button.left() + px(2.), button.bottom()), event, window, cx);
+        let (this, shown) = (cx.weak_entity(), cx.weak_entity());
+        let toggles = crate::keep_popup::Toggles::new(
+            move |id, cx| {
+                let Some(event) = event(&id) else { return };
+                let on_event = this.update(cx, |this, _| {
+                    if let PopupEvent::ShowOnHover(shown) = event {
+                        this.documents_on_hover = shown;
+                    }
+                    this.on_event.clone()
+                });
+                if let Ok(on_event) = on_event {
+                    on_event(event, cx);
+                }
+            },
+            move |cx| shown.read_with(cx, |this, cx| documentation_pane::menu(this.documents_on_hover, false, cx)).ok(),
+        );
+        if let Some((list, _)) = &self.menu {
+            list.update(cx, |list, _| list.set_toggles(toggles));
+        }
     }
 
     /// Shows `entries`, and tells of the `event` of what is chosen.

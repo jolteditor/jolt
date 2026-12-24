@@ -328,13 +328,14 @@ impl Workbench {
                         choose_frame_option(&id, cx);
                     };
                     ContextMenu::show(this, |this| &mut this.context_menu, vec![show_names_entry(cx)], event.position, choose, window, cx);
+                    ContextMenu::keep_for_toggles(this, |this| &mut this.context_menu, |_, _, cx| vec![show_names_entry(cx)], window, cx);
                 }),
             )
             // `ToolWindowToolbar`'s top wrapper: a line along its top in the main toolbar's border
             // color (transparent in Islands) over the top buttons.
             .child(div().w(metrics.width).h(px(1.)).flex_none().bg(main_toolbar_theme::border_color(theme)))
             .children(items.into_iter().filter_map(element).collect::<Vec<_>>())
-            .children(self.has_more_button(side).then(|| self.render_more_button(&metrics, cx)))
+            .children(self.has_more_button(side).then(|| self.render_more_button(&metrics, window, cx)))
             .relative()
             // The column's bounds, for the drop zones (`StripeV2.containsPoint`).
             .child(
@@ -439,7 +440,7 @@ impl Workbench {
     }
 
     /// `ShowMoreToolWindowsAction`'s button.
-    fn render_more_button(&self, metrics: &BarMetrics, cx: &Context<Self>) -> AnyElement {
+    fn render_more_button(&self, metrics: &BarMetrics, window: &Window, cx: &Context<Self>) -> AnyElement {
         const CELL: &str = "stripe-more-cell";
         let theme = cx.theme();
         let bounds = self.stripe_bounds.clone();
@@ -463,17 +464,19 @@ impl Workbench {
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, _| this.stripe_press = Some(event.position)),
             )
-            .on_drag(stripe_drag::MoreDrag, move |_, offset, window, cx| {
-                let grab = workbench
-                    .update(cx, |this, cx| {
-                        this.more_button_dragged(window.mouse_position().x, window, cx);
-                        let cell = this.stripe_bounds.borrow().get(MORE_TOOL_WINDOWS).copied();
-                        this.stripe_press.zip(cell).map(|(press, cell)| press - cell.origin)
-                    })
-                    .ok()
-                    .flatten()
-                    .unwrap_or(offset);
-                stripe_drag::StripeDragImage::start(drag_icon.clone(), area, grab - origin, offset, window, cx)
+            .when(jolt_ui::UiSettings::may_drag(window, cx), |cell| {
+                cell.on_drag(stripe_drag::MoreDrag, move |_, offset, window, cx| {
+                    let grab = workbench
+                        .update(cx, |this, cx| {
+                            this.more_button_dragged(window.mouse_position().x, window, cx);
+                            let cell = this.stripe_bounds.borrow().get(MORE_TOOL_WINDOWS).copied();
+                            this.stripe_press.zip(cell).map(|(press, cell)| press - cell.origin)
+                        })
+                        .ok()
+                        .flatten()
+                        .unwrap_or(offset);
+                    stripe_drag::StripeDragImage::start(drag_icon.clone(), area, grab - origin, offset, window, cx)
+                })
             })
             .on_mouse_down(
                 MouseButton::Right,
@@ -631,20 +634,22 @@ impl Workbench {
             )
             // `ToolWindowDragHelper.startDrag`: the button's image where the button was, the point
             // pressed under the pointer. gpui starts the drag a few pixels on, from where it is then.
-            .on_drag(docking::ToolDrag(id), move |_, offset, window, cx| {
-                let grab = workbench
-                    .update(cx, |this, cx| {
-                        let cell = this.stripe_bounds.borrow().get(id).copied();
-                        let grab = match (this.stripe_press, cell) {
-                            (Some(press), Some(cell)) => press - cell.origin,
-                            _ => offset,
-                        };
-                        this.start_stripe_drag(id, grab, cx);
-                        grab
-                    })
-                    .unwrap_or(offset);
-                // `initialOffset`: from the image, which is the button inside its icon padding.
-                stripe_drag::StripeDragImage::start(drag_icon.clone(), area, grab - origin, offset, window, cx)
+            .when(jolt_ui::UiSettings::may_drag(window, cx), |cell| {
+                cell.on_drag(docking::ToolDrag(id), move |_, offset, window, cx| {
+                    let grab = workbench
+                        .update(cx, |this, cx| {
+                            let cell = this.stripe_bounds.borrow().get(id).copied();
+                            let grab = match (this.stripe_press, cell) {
+                                (Some(press), Some(cell)) => press - cell.origin,
+                                _ => offset,
+                            };
+                            this.start_stripe_drag(id, grab, cx);
+                            grab
+                        })
+                        .unwrap_or(offset);
+                    // `initialOffset`: from the image, which is the button inside its icon padding.
+                    stripe_drag::StripeDragImage::start(drag_icon.clone(), area, grab - origin, offset, window, cx)
+                })
             })
             .on_mouse_down(
                 MouseButton::Right,

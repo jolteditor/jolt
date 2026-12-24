@@ -303,7 +303,9 @@ impl DocumentationPopup {
 
     /// The menu under the button in the corner.
     fn show_menu(&mut self, button: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let entries = documentation_pane::menu(CodeEditingSettings::get(cx).documentation_on_hover, self.resized, cx);
+        let entries =
+            |this: &Self, cx: &App| documentation_pane::menu(CodeEditingSettings::get(cx).documentation_on_hover, this.resized, cx);
+        let shown = entries(self, cx);
         // `AbstractPopup.defaultPointUnderneathOf`.
         let at = point(button.left() + px(2.), button.bottom());
         let chosen = |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| match MenuChoice::of(&id) {
@@ -311,7 +313,8 @@ impl DocumentationPopup {
             Some(MenuChoice::RestoreSize) => this.restore_size(window, cx),
             None => {}
         };
-        ContextMenu::show_list(self, |this| &mut this.menu, None, entries, at, chosen, window, cx);
+        ContextMenu::show_list(self, |this| &mut this.menu, None, shown, at, chosen, window, cx);
+        ContextMenu::keep_list_for_toggles(self, |this| &mut this.menu, move |this, _, cx| entries(this, cx), window, cx);
     }
 }
 

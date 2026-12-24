@@ -11,6 +11,14 @@ pub fn gray() -> Hsla {
     gpui::rgb(0x808080).into()
 }
 
+/// `ColorUtil.isDark`, by the color's luminance.
+pub fn is_dark(color: gpui::Hsla) -> bool {
+    let color = color.to_rgb();
+    let linear = |value: f32| if value <= 0.03928 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) };
+    let luminance = linear(color.r) * 0.2126 + linear(color.g) * 0.7152 + linear(color.b) * 0.0722;
+    (luminance + 0.05) / 0.05 < 4.5
+}
+
 /// ColorUtil.blendColorsInRgb blends squared byte values and returns an opaque color.
 pub fn blend_colors_in_rgb(background: Hsla, foreground: Hsla, value: f64) -> Hsla {
     let (a, b) = (background.to_rgb(), foreground.to_rgb());

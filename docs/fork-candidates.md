@@ -1578,3 +1578,18 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   they can be shrunk until their fields and buttons are cut off. The other Git dialogs stop at their content's least size.
 - **Jolt:** the same (`DialogOptions::window_min_size` in `merge_dialog.rs` and `pull_dialog.rs`).
 - **Fork:** the content's least size for them as well.
+
+### The file in the main toolbar has a hover color of its own, for a while
+
+- **IntelliJ:** without the project gradient the selected file's widget is filled with `MainToolbar.Dropdown.background` under the
+  pointer (`FilenameToolbarWidgetAction`): darker than the bar in Islands Dark, invisible with a dark header. Changing the theme
+  gives it the other widgets' color (`AbstractToolbarComboUI.setUIDefaults`), until the next start.
+- **Jolt:** the first color, always (`main_toolbar::dropdown::file_hover_background` in `current_theme.rs`).
+- **Fork:** the other widgets' color.
+
+### The project's path in the title waits for the next opening
+
+- **IntelliJ:** "Always show full path in window header" changes the file's part of a window's title at once, the project's part only
+  when the project is opened again (`FrameTitleBuilder.getProjectTitle`, asked once per frame).
+- **Jolt:** the same (`Workbench::project_title`).
+- **Fork:** change both.

@@ -468,13 +468,22 @@ impl NavBar {
         let handle = window.window_handle();
         let bar = cx.weak_entity();
         cx.defer(move |cx| {
-            let entries = entries(&item, cx);
+            let shown = entries(&item, cx);
+            let of = item.clone();
+            let toggles = jolt_ui::keep_popup::Toggles::new(
+                {
+                    let (choose, item) = (choose.clone(), item.clone());
+                    move |id, cx| choose(item.clone(), id, cx)
+                },
+                move |cx| Some(entries(&of, cx)),
+            );
             let show = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 let choose = move |_: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| {
                     let (choose, item) = (choose.clone(), item.clone());
                     cx.defer(move |cx| choose(item, id, cx));
                 };
-                ContextMenu::show(this, |this| &mut this.context_menu, entries, position, choose, window, cx);
+                ContextMenu::show(this, |this| &mut this.context_menu, shown, position, choose, window, cx);
+                this.context_menu.set_toggles(toggles, cx);
             };
             handle.update(cx, |_, window, cx| bar.update(cx, |bar, cx| show(bar, window, cx))).ok();
         });
