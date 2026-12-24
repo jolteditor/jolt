@@ -814,7 +814,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Not checked:** the page in dark; scroll jumps against the reference.
 - **Differs:** trailing spaces inside a string that goes on over several lines stay, in every language.
 - **Missing:**
-  - Smart tabs, and continuation indents on Enter.
+  - Smart tabs.
 
 #### Smart keys
 
@@ -823,8 +823,13 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Tab goes past a bracket or quote that closed by itself.
   - Enter indents after brackets, `if (a)`, `case 1:`, Python's `:` and inside parentheses, adds a missing `}`,
     continues doc and block comments and splits strings where the language can join them.
+  - What isn't finished goes on further in: after `a =`, `a +`, `return`, a dot, `throws`, `extends`, an annotation's arguments.
+    Parameters, `for (;;)` and `try (…)` line up below the first one, if IntelliJ's Java does so.
+  - Enter in the middle of a line asks the syntax tree where the rest belongs.
+  - Enter in HTML and JSX goes by the tags: between `<a>` and `</a>` it opens a line, attributes line up in HTML.
   - Backspace goes to the line's proper indentation, then joins it to the line before.
-  - `}` typed on its own line goes to its block's indentation.
+  - `}` typed on its own line goes to its block's indentation; `{` and `(` to that of what they belong to.
+  - In a Java method `{` stays open until Enter, as it may be for the statements below.
   - End on a blank line goes to its indentation.
   - Word moves, deletions, Extend Selection and double clicks stop at "CamelHumps" if the option is on; the
     "in Different CamelHumps Mode" actions do the opposite.
@@ -832,20 +837,28 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The indentation's width, and tabs or spaces, come from the file.
   - All of it can be turned off on the Smart Keys settings page.
 - **Differs:**
-  - No formatter: the rules are IntelliJ's lexer rules for C-like languages, so a line whose indentation
-    depends on more than the brackets and the line before keeps the line's own.
+  - No formatter: IntelliJ's lexer rules for C-like languages first, then rules of our own for what isn't finished, for all
+    languages. A project's own habits, such as chains at the same depth, aren't known.
+  - `case 2:` split from `case 1:` stays at its level, and a lambda's body goes by the lambda's own line; IntelliJ indents
+    both oddly. After `= // comment` and an unfinished `List<A,` it doesn't go further in; Jolt does.
+  - Braces in HTML's scripts and styles indent; text in `<pre>` stays as it is.
   - `}` under a wrongly indented blank line is put right; IntelliJ leaves it when it can't reformat.
   - Deleting to a word's end or start at `""` takes the two quotes, not the comma beside them.
-  - Array contents in Java go in by one level, not two.
 - **Missing:**
   - Reformat block on `}`, the choices for reformatting on paste, documentation comment stubs, adding carets with a double Option
     (marked on the page).
-  - A typed `{` or `(` on its own line isn't indented; a quote typed over a selected quote doesn't replace both.
+  - A quote typed over a selected quote doesn't replace both.
+  - Closing tags aren't added for `>` or completed after `</`.
+  - Blocks made of words (`do`, `then`, `end` in Ruby and shells) don't indent. Pasted text only knows the lexer rules.
+  - Enter after `"""` doesn't make a text block.
   - End on a blank line at several carets.
   - Languages inside others, such as scripts in HTML.
-- **Checked:** against the reference, in Java: 70 cases of typing, Enter, Backspace, Home and End (5 differ, as
-  above), 246 word moves (none differ), and deletions by words. The settings page, light: only text and
-  check box edges differ. In Jolt with rust-analyzer: together with suggestions, snippets and parameter info,
+- **Checked:** against the reference, in Java: Enter in 245 places (233 the same; the others are above, or nested array
+  braces), End and Backspace on 159 blank lines (309 of 318), `{` in 45 places (all), 246 word moves (none differ), and
+  deletions by words. Enter in 50 places in HTML (46).
+- **Checked:** Enter at every third line of 46 real files, against how they are written: Rust 99.7 %, Go 97.8 %, JavaScript and
+  TypeScript 95.5 %, Java 94.4 %. The misses looked at were mostly a project's own style, or comments the test had joined.
+- **Checked:** the settings page, light: only text and check box edges differ. In Jolt with rust-analyzer: together with suggestions, snippets and parameter info,
   keys as the system sends them, three carets, undo.
 
 #### Matching brackets

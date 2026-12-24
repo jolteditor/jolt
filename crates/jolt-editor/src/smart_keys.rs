@@ -13,18 +13,23 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/editorActions/enter/EnterInLineCommentHandler.java
 // - platform/lang-impl/src/com/intellij/codeInsight/highlighting/BraceMatchingUtil.java
 // - platform/lang-impl/src/com/intellij/psi/impl/source/codeStyle/lineIndent/JavaLikeLangLineIndentProvider.java
+// - java/java-frontback-impl/src/com/intellij/codeInsight/editorActions/JavaTypedHandlerBase.java
 // - java/java-frontback-impl/src/com/intellij/codeInsight/highlighting/JavaBraceMatcher.java
+// - xml/xml-common/src/com/intellij/codeInsight/editorActions/EnterBetweenXmlTagsHandler.java
 
 //! What typing, Enter and Backspace do beyond their own character: brackets and quotes in pairs, indentation, comments.
 //!
 //! IntelliJ asks each language's lexer and formatter. Here one set of rules, `JavaLikeLangLineIndentProvider`'s, works for all
 //! of them on the brackets outside strings and comments, which the syntax tree tells.
 
+mod going_on;
+
 use std::ops::Range;
 
 use jolt_syntax::{Literal, Typing};
 
 use crate::Document;
+use crate::line_actions::{blanks, visual_column};
 use crate::settings::{SmartBackspace, SmartKeysSettings};
 
 /// Brackets are matched this many characters before and after the caret.
@@ -164,6 +169,29 @@ pub(crate) fn indent_style(document: &Document, typing: Option<Typing>) -> (usiz
     (asked.indent_size.unwrap_or(if tabs { document.tab_size() } else { size }), tabs)
 }
 
+/// How the lines of a text are indented, in columns.
+pub(crate) struct IndentStyle {
+    pub level: usize,
+    pub tabs: bool,
+    /// How wide a tab is.
+    pub tab: usize,
+    pub continuation: usize,
+}
+
+impl IndentStyle {
+    pub fn of(document: &Document, typing: Option<Typing>) -> Self {
+        let (level, tabs) = indent_style(document, typing);
+        let continuation = document.code_style().continuation;
+        let continuation = continuation.unwrap_or_else(|| level * typing.map_or(1, |typing| typing.continuation));
+        Self { level, tabs, tab: document.tab_size(), continuation }
+    }
+
+    /// Blanks for so many columns more.
+    pub fn deeper(&self, indent: &str, columns: usize) -> String {
+        blanks(visual_column(indent, self.tab) + columns, self.tabs, self.tab)
+    }
+}
+
 /// What most of the text has (in place of `DetectableIndentOptionsProvider`), else what is given.
 pub(crate) fn found_indents(document: &Document, (default, default_tabs): (usize, bool)) -> (usize, bool) {
     let (mut tabs, mut spaces, mut steps) = (0, 0, [0; 9]);
@@ -251,9 +279,21 @@ impl<'a> Code<'a> {
         offset
     }
 
-    /// The blanks a line starts with.
+    /// The start of the line `offset` is on. What a string over several lines ends in counts to the line it starts in.
+    fn whole_line_start(&self, offset: usize) -> usize {
+        let mut start = self.line_start(offset);
+        while let Some((literal, _)) =
+            self.literals.iter().find(|(literal, kind)| *kind == Literal::String && literal.start < start && start < literal.end)
+            && literal.end <= offset
+        {
+            start = self.line_start(literal.start);
+        }
+        start
+    }
+
+    /// The blanks the line of `offset` starts with.
     fn line_indent(&self, offset: usize) -> String {
-        let start = self.line_start(offset);
+        let start = self.whole_line_start(offset);
         self.document.text(start, self.skip_blanks(start))
     }
 
@@ -321,7 +361,7 @@ impl<'a> Code<'a> {
         }
         let start = self.skip_blanks(offset);
         let previous = self.last_code_before(self.line_start(offset));
-        self.indent_after(previous, self.at(start)).unwrap_or_else(|| match previous {
+        self.indent_by_signs(previous, self.at(start), start).unwrap_or_else(|| match previous {
             Some(previous) if own.is_empty() => self.line_indent(previous),
             _ => own.to_owned(),
         })
@@ -353,7 +393,7 @@ impl<'a> Code<'a> {
         let caret = selection.start;
         self.typing?;
         match character {
-            '(' | '[' | '{' => self.open(selection, character),
+            '(' | '[' | '{' => self.opened(selection, character),
             ')' | ']' | '}' => self.close(&selection, character),
             _ if is_quote(character) => self.quote(selection, character),
             _ => None,
@@ -387,6 +427,19 @@ impl<'a> Code<'a> {
             Edit::new(selection.clone(), format!("{character}{inner}{}", matching(character)), if forward { end } else { start });
         edit.anchor = Some(if forward { start } else { end });
         Some(edit)
+    }
+
+    /// `indentBrace`: a bracket that starts its line goes to its place, with what comes with it.
+    fn opened(&self, selection: Range<usize>, character: char) -> Option<Edit> {
+        let caret = selection.start;
+        let edit = if character == '{' && self.wraps_statements(caret) { None } else { self.open(selection.clone(), character) };
+        let start = self.line_start(caret);
+        let is_placed = character != '[' && self.skip_blanks_back(caret) == start && !self.is_in_literal(caret);
+        let indent = if is_placed { self.indent_of_opening(start, character) } else { None };
+        let Some(indent) = indent.filter(|indent| *indent != self.document.text(start, caret)) else { return edit };
+        let text = edit.as_ref().map_or_else(|| character.to_string(), |edit| edit.text.clone());
+        let place = indent.chars().count() + 1;
+        Some(Edit { closes: edit.is_some_and(|edit| edit.closes), ..Edit::new(start..selection.end, indent + &text, place) })
     }
 
     /// `afterLParenTyped`: closes the bracket unless a closing one waits for it.
@@ -440,7 +493,7 @@ impl<'a> Code<'a> {
             } else if depth > 0 {
                 depth -= 1;
             } else {
-                return (closer(*bracket) == Some(closing)).then(|| self.statement_indent(*at));
+                return (closer(*bracket) == Some(closing)).then(|| self.outside_of(*at));
             }
         }
         None
@@ -539,9 +592,11 @@ impl<'a> Code<'a> {
             let column = (blanks.len() - 1) / level * level;
             return Some(Edit::new(start + column..caret, String::new(), 0));
         }
-        let width = |blanks: &str| crate::line_actions::visual_column(blanks, self.style_of.tab_size());
+        let width = |blanks: &str| visual_column(blanks, self.style_of.tab_size());
         let (previous, next) = (self.last_code_before(start), self.at(end));
-        let target = self.indent_after(previous, next).or_else(|| Some(self.line_indent(previous?)))?;
+        let gap = start.checked_sub(1)?..end;
+        let next_on_line = next.filter(|next| !matches!(next, '\n' | '\r'));
+        let target = self.indent_after(previous, next_on_line, gap).or_else(|| Some(self.line_indent(previous?)))?;
         if width(&self.document.text(start, end)) > width(&target) {
             let caret = target.chars().count();
             return Some(Edit::new(start..end, target, caret));
@@ -576,16 +631,14 @@ impl<'a> Code<'a> {
     }
 
     fn deeper(&self, indent: &str) -> String {
-        let ((level, tabs), tab) = (indent_style(self.style_of, self.typing), self.style_of.tab_size());
-        crate::line_actions::blanks(crate::line_actions::visual_column(indent, tab) + level, tabs, tab)
+        let style = IndentStyle::of(self.style_of, self.typing);
+        style.deeper(indent, style.level)
     }
 
     /// `Type.CONTINUATION`.
     fn continued(&self, indent: &str) -> String {
-        let ((level, tabs), tab) = (indent_style(self.style_of, self.typing), self.style_of.tab_size());
-        let columns = self.style_of.code_style().continuation;
-        let columns = columns.unwrap_or_else(|| level * self.typing.map_or(1, |typing| typing.continuation));
-        crate::line_actions::blanks(crate::line_actions::visual_column(indent, tab) + columns, tabs, tab)
+        let style = IndentStyle::of(self.style_of, self.typing);
+        style.deeper(indent, style.continuation)
     }
 
     /// The first offset from `offset` on in its line that isn't blank, or the line's end.
@@ -628,13 +681,30 @@ impl<'a> Code<'a> {
         } else {
             last + 1
         };
-        let start = (0..end).rev().take_while(|at| self.at(*at).is_some_and(|c| c.is_alphanumeric() || c == '_')).last().unwrap_or(end);
-        let word = self.document.text(start, end);
-        if end == last + 1 { matches!(word.as_str(), "else" | "do") } else { matches!(word.as_str(), "if" | "for" | "while") }
+        let word = self.word_before(end);
+        // The ones that lead to a block are the formatter's in IntelliJ.
+        let (is_bare, language) = (end == last + 1, self.language());
+        match word.as_str() {
+            "else" | "do" | "finally" => is_bare,
+            "if" | "for" | "while" | "switch" | "catch" => !is_bare,
+            "try" => is_bare || language == "java",
+            "synchronized" | "using" | "lock" | "foreach" => !is_bare && matches!(language, "java" | "c_sharp" | "php"),
+            _ => false,
+        }
     }
 
-    /// The indentation of the line where what leads to `offset` starts (`getStatementStartOffset`).
+    fn word_before(&self, end: usize) -> String {
+        let start = (0..end).rev().take_while(|at| self.at(*at).is_some_and(|c| c.is_alphanumeric() || c == '_')).last().unwrap_or(end);
+        self.document.text(start, end)
+    }
+
+    /// The indentation of the line where what leads to `offset` starts.
     fn statement_indent(&self, offset: usize) -> String {
+        self.line_indent(self.statement_start(offset, false))
+    }
+
+    /// Where what leads to `offset` starts (`getStatementStartOffset`), with what commas keep apart or without.
+    fn statement_start(&self, offset: usize, over_commas: bool) -> usize {
         let (mut at, mut start) = (offset, offset);
         while let Some(last) = at.checked_sub(1) {
             if let Some((literal, kind)) = self.literals.iter().rev().find(|(literal, _)| literal.contains(&last)) {
@@ -645,13 +715,14 @@ impl<'a> Code<'a> {
                 continue;
             }
             match self.at(last) {
+                Some(',') if over_commas => (at, start) = (last, last),
                 Some('{' | '}' | '(' | '[' | ';' | ',') | None => break,
                 Some(')' | ']') => {
                     let Some(open) = self.bracket_at(last).and_then(|index| opening_index(&self.brackets, index)) else { break };
                     at = self.brackets[open].0;
                     start = at;
                 }
-                Some('\n' | '\r') if self.typing.is_some_and(|typing| typing.colon_blocks) => break,
+                Some('\n' | '\r') if self.typing.is_some_and(|typing| typing.colon_blocks) || self.language() == "html" => break,
                 Some(':') if self.ends_case(last) => break,
                 Some(c) => {
                     at = last;
@@ -661,16 +732,33 @@ impl<'a> Code<'a> {
                 }
             }
         }
-        self.line_indent(start)
+        start
     }
 
-    /// The indentation of a line after the character at `previous`, before `next`; none where the rules don't tell
-    /// (`JavaLikeLangLineIndentProvider.getIndent`).
-    fn indent_after(&self, previous: Option<usize>, next: Option<char>) -> Option<String> {
+    /// The indentation of a line after the character at `previous`, before `next`, with `gap` between them, line break and all;
+    /// none where nothing tells.
+    fn indent_after(&self, previous: Option<usize>, next: Option<char>, gap: Range<usize>) -> Option<String> {
+        let place = previous.map_or(0, |previous| previous + 1);
+        if let Some(indent) = self.in_markup(place).filter(|_| next.is_none()) {
+            return Some(indent);
+        }
+        // What HTML has outside of scripts and styles isn't code.
+        let by_signs = if self.is_in_text(place) { None } else { self.indent_by_signs(previous, next, gap.end) };
+        by_signs.or_else(|| next.and_then(|_| self.after_break(gap))).or_else(|| self.after_unfinished(previous?))
+    }
+
+    /// `JavaLikeLangLineIndentProvider.getIndent`. `next` is at `at`.
+    fn indent_by_signs(&self, previous: Option<usize>, next: Option<char>, at: usize) -> Option<String> {
         let Some(previous) = previous else { return Some(String::new()) };
         let open = self.open_around(previous + 1);
-        let in_line = open.is_some_and(|open| self.brackets[open].1 != '{' && self.skip_to_text(self.brackets[open].0 + 1) <= previous);
+        let in_line = open.is_some_and(|open| {
+            let (open, bracket) = self.brackets[open];
+            (bracket != '{' || self.is_array_brace(open)) && self.skip_to_text(open + 1) <= previous
+        });
         if let Some(next) = next.filter(|next| opener(*next).is_some() && !in_line) {
+            return self.indent_of_open(previous + 1, next);
+        }
+        if let Some(next) = next.filter(|next| opener(*next).is_some() && self.at(previous) != Some(',')) {
             return self.indent_of_open(previous + 1, next);
         }
         if self.literals.iter().any(|(literal, _)| literal.contains(&previous)) {
@@ -678,19 +766,32 @@ impl<'a> Code<'a> {
         }
         let colon_blocks = self.typing?.colon_blocks;
         match self.at(previous)? {
-            '(' => Some(self.continued(&self.statement_indent(previous))),
-            '[' | '{' => Some(self.deeper(&self.statement_indent(previous))),
+            '(' | '[' | '{' => Some(self.inside_of(previous)),
             // What goes on in parentheses that have more on their line, below that line.
             _ if in_line => {
                 let open = self.brackets[open?].0;
-                (self.line_start(open) == self.line_start(previous)).then(|| self.continued(&self.statement_indent(open)))
+                if self.at(previous) == Some('}') {
+                    return Some(self.line_indent(previous));
+                }
+                let in_first_line = self.whole_line_start(open) == self.whole_line_start(previous);
+                in_first_line.then(|| self.below_first(open).unwrap_or_else(|| self.continued(&self.line_indent(open))))
             }
-            ':' if self.ends_case(previous) => Some(self.deeper(&self.line_indent(previous))),
+            // The same between braces, which IntelliJ's Java leaves at the line's own.
+            ',' if self.language() != "java" && open.is_some_and(|open| self.has_items_beside(self.brackets[open].0, previous)) => {
+                Some(self.deeper(&self.line_indent(self.brackets[open?].0)))
+            }
+            ':' if self.ends_case(previous) => {
+                let indent = self.line_indent(previous);
+                let word: String = self.document.rope().chars_at(at).take_while(|c| c.is_alphanumeric()).collect();
+                let starts_case = next.is_some() && matches!(word.as_str(), "case" | "default");
+                Some(if starts_case { indent } else { self.deeper(&indent) })
+            }
             _ if !colon_blocks && next != Some('{') && self.awaits_statement(previous) => Some(self.deeper(&self.line_indent(previous))),
             ';' if !colon_blocks => Some(self.statement_indent(previous)),
             '}' if !colon_blocks => {
                 let open = self.bracket_at(previous).and_then(|index| opening_index(&self.brackets, index))?;
-                Some(self.statement_indent(self.brackets[open].0))
+                // The one of an expression in markup doesn't end a statement.
+                (!self.is_in_tags(self.brackets[open].0)).then(|| self.statement_indent(self.brackets[open].0))
             }
             ':' if colon_blocks => Some(self.deeper(&self.statement_indent(previous))),
             _ if colon_blocks => {
@@ -705,6 +806,22 @@ impl<'a> Code<'a> {
         }
     }
 
+    /// The indentation of what the bracket at `open` belongs to: a brace to the statement, unless it has a line of its own.
+    fn outside_of(&self, open: usize) -> String {
+        if self.at(open) != Some('{') || self.skip_blanks(self.line_start(open)) == open {
+            return self.line_indent(open);
+        }
+        let around = self.open_around(open).map(|index| self.brackets[index].0);
+        self.line_indent(self.statement_start(open, self.is_among_members(around)))
+    }
+
+    /// The indentation of what the bracket at `open` starts.
+    fn inside_of(&self, open: usize) -> String {
+        let outer = self.outside_of(open);
+        let is_deep = self.at(open) == Some('(') || self.at(open) == Some('[') && self.language() == "java" || self.is_array_brace(open);
+        if is_deep { self.continued(&outer) } else { self.deeper(&outer) }
+    }
+
     /// Where End goes on a blank line: to the indentation the line should have (`EndHandler`).
     pub fn line_end(&self, caret: usize) -> Option<Edit> {
         self.typing?;
@@ -714,7 +831,7 @@ impl<'a> Code<'a> {
             return None;
         }
         let previous = self.last_code_before(start);
-        let indent = self.indent_after(previous, None).or_else(|| Some(self.line_indent(previous?)))?;
+        let indent = self.indent_after(previous, None, start..end).or_else(|| Some(self.line_indent(previous?)))?;
         let blanks = self.document.text(start, end);
         let length = indent.chars().count();
         let edit = if blanks.starts_with(&indent) { (start..start, String::new()) } else { (start..end, indent) };
@@ -755,14 +872,24 @@ impl<'a> Code<'a> {
             }
             return plain(selection, &own_indent);
         }
+        // `EnterBetweenXmlTagsHandler`.
+        if self.settings.indent_on_enter
+            && selection.is_empty()
+            && let Some(element) = self.element_split_at(caret)
+        {
+            let inner = self.in_markup(caret).unwrap_or_default();
+            let place = 1 + inner.chars().count();
+            let outer = self.line_indent(element);
+            return Edit::new(selection, format!("\n{inner}\n{outer}"), place);
+        }
         let last = self.last_code_before(caret);
         let on_line = last.filter(|last| *last >= start);
         if let Some(last) = on_line
             && let Some(index) = self.bracket_at(last)
             && let Some(closing) = closer(self.brackets[index].1)
         {
-            let outer = self.statement_indent(last);
-            let inner = if closing == ')' { self.continued(&outer) } else { self.deeper(&outer) };
+            let outer = self.outside_of(last);
+            let inner = self.inside_of(last);
             let place = 1 + inner.chars().count();
             // `EnterBetweenBracesFinalHandler`.
             if self.settings.indent_on_enter && self.brackets.get(index + 1) == Some(&(rest, closing)) {
@@ -778,7 +905,7 @@ impl<'a> Code<'a> {
                 return Edit::new(selection.start..end, text, place);
             }
         }
-        let indent = if self.settings.indent_on_enter { self.indent_after(last, rest_character) } else { None };
+        let indent = self.settings.indent_on_enter.then(|| self.indent_after(last, rest_character, selection.start..rest)).flatten();
         plain(selection.start..rest, &indent.unwrap_or(own_indent))
     }
 
@@ -969,7 +1096,7 @@ mod tests {
         assert_eq!(enter("a.rs", "    a|"), "    a\n    |");
         assert_eq!(enter("a.rs", "  |  a"), "  \n  |  a");
         assert_eq!(enter("a.txt", "  a {| b"), "  a {\n   |b");
-        assert_eq!(enter("a.java", "f(a,|);"), "f(a,\n        |);");
+        assert_eq!(enter("a.java", "class A {{\n    f(a,|);\n}}"), "class A {{\n    f(a,\n            |);\n}}");
         assert_eq!(enter("a.java", "if (a)|"), "if (a)\n    |");
         assert_eq!(enter("a.java", "if (a)\n    b();|"), "if (a)\n    b();\n|");
         assert_eq!(enter("a.java", "switch (a) {\n    case 1:|\n}"), "switch (a) {\n    case 1:\n        |\n}");
@@ -981,6 +1108,107 @@ mod tests {
         assert_eq!(enter("a.py", "def f():\n    return 1|"), "def f():\n    return 1\n|");
         assert_eq!(enter("a.go", "func f() {|}"), "func f() {\n\t|\n}");
         assert_eq!(enter("a.js", "a {\n  b;\n  if (c) {|}\n}"), "a {\n  b;\n  if (c) {\n    |\n  }\n}");
+    }
+
+    /// Checks where Enter puts the caret in a method of a class, or in the class, in Java.
+    #[track_caller]
+    fn in_java(is_code: bool, text: &str, column: usize) {
+        let (before, after) = if is_code { ("class A {\n    void f() {\n        ", "\n    }\n}\n") } else { ("class A {\n    ", "\n}\n") };
+        let result = enter("A.java", &format!("{before}{text}{after}"));
+        let caret = result.find('|').unwrap();
+        assert_eq!(caret - result[..caret].rfind('\n').unwrap() - 1, column, "{result}");
+    }
+
+    #[test]
+    fn what_is_not_finished_goes_on() {
+        for text in ["int a =|", "int a = b +|", "a.b()|", "return|", "return a &&|", "a ?|", "throw new|", "x -> |b;", "int[] a = {1,|"] {
+            in_java(true, text, 16);
+        }
+        for text in ["foo(a)|", "foo(a);|", "if (a) {\n        }|", "label:|", "foo(a|);", "if (a &&|) {\n        }"] {
+            in_java(true, text, 8);
+        }
+        for text in ["if (a)|", "try|", "synchronized (a)|", "switch (a)|"] {
+            in_java(true, text, 12);
+        }
+        in_java(true, "for (int i = 0;|", 13);
+        for text in ["int a =|", "class B extends|", "class B extends C |implements D {\n    }", "void f() throws|", "<T extends|"] {
+            in_java(false, text, 12);
+        }
+        for text in ["@A|", "public|", "public void|", "class B|", "enum B {\n    }|", "<T>|", "void f(int a|) {\n    }"] {
+            in_java(false, text, 4);
+        }
+        in_java(false, "void f()|", 8);
+        in_java(false, "void f(int a,|", 11);
+        assert_eq!(enter("a.java", "import a.|"), "import a.\n        |");
+        assert_eq!(enter("a.java", "class A|"), "class A\n|");
+
+        assert_eq!(enter("a.rs", "fn f() {\n    let a = b|\n}"), "fn f() {\n    let a = b\n        |\n}");
+        assert_eq!(enter("a.rs", "fn f() {\n    a|\n}"), "fn f() {\n    a\n    |\n}");
+        assert_eq!(enter("a.rs", "fn f() {\n    a|.b();\n}"), "fn f() {\n    a\n        |.b();\n}");
+        assert_eq!(enter("a.rs", "fn f()\nwhere|"), "fn f()\nwhere\n    |");
+        assert_eq!(enter("a.js", "a()\nb =|"), "a()\nb =\n    |");
+        assert_eq!(enter("a.js", "a()\nb = c|"), "a()\nb = c\n|");
+        assert_eq!(enter("a.js", "a = b| ? c : d"), "a = b\n    |? c : d");
+        assert_eq!(enter("a.go", "func f() {\n\ta.b().|\n}"), "func f() {\n\ta.b().\n\t\t|\n}");
+        assert_eq!(enter("a.c", "#define A \\|"), "#define A \\\n    |");
+        assert_eq!(enter("a.c", "#define A 1|"), "#define A 1\n|");
+        assert_eq!(enter("a.cpp", "template <typename T>|"), "template <typename T>\n|");
+        assert_eq!(enter("a.cs", "class A {\n    [B]|\n}"), "class A {\n    [B]\n    |\n}");
+        assert_eq!(enter("a.sh", "a &&|"), "a &&\n    |");
+    }
+
+    #[test]
+    fn a_bracket_goes_by_its_line() {
+        assert_eq!(enter("a.rs", "fn f() {\n    a\n        .b(|)\n}"), "fn f() {\n    a\n        .b(\n            |\n        )\n}");
+        assert_eq!(
+            enter("a.rs", "fn f() {\n    a\n        .b(\n            c,|)\n}"),
+            "fn f() {\n    a\n        .b(\n            c,\n        |)\n}"
+        );
+        assert_eq!(enter("a.rs", "use a::{b,| c};"), "use a::{b,\n    |c};");
+        assert_eq!(
+            enter("a.java", "class A {\n    void f(int a,\n           int b) throws B, C {|\n    }\n}"),
+            "class A {\n    void f(int a,\n           int b) throws B, C {\n        |\n    }\n}"
+        );
+        assert_eq!(enter("a.js", "switch (a) {\n    case 1:| case 2:\n}"), "switch (a) {\n    case 1:\n    |case 2:\n}");
+        assert_eq!(enter("a.go", "func f() {\n\ta(`b\nc`,|)\n}"), "func f() {\n\ta(`b\nc`,\n\t\t|)\n}");
+        assert_eq!(
+            enter("a.tsx", "a = (\n    <b\n        c={d}| e={f}\n    />\n)"),
+            "a = (\n    <b\n        c={d}\n        |e={f}\n    />\n)"
+        );
+    }
+
+    #[test]
+    fn a_brace_on_its_own_line_goes_to_its_place() {
+        assert_eq!(typed("a.java", "class A {\n    void f()\n            |\n}", '{'), "class A {\n    void f()\n    {|}\n}");
+        assert_eq!(typed("a.java", "class A {\n    int[] a =\n|;\n}", '{'), "class A {\n    int[] a =\n            {|};\n}");
+        assert_eq!(typed("a.c", "int f(int a,\n      int b)\n      |", '{'), "int f(int a,\n      int b)\n{|}");
+        assert_eq!(typed("a.rs", "fn f()\nwhere\n    T: A,\n    |", '{'), "fn f()\nwhere\n    T: A,\n{|}");
+        assert_eq!(typed("a.js", "f(a, () =>\n        |)", '{'), "f(a, () =>\n{|})");
+        assert_eq!(typed("a.tsx", "a = (\n    <b>\n|\n    </b>\n)", '{'), "a = (\n    <b>\n        {|}\n    </b>\n)");
+        // In Java it closes with Enter, as there may be statements for it.
+        assert_eq!(
+            typed("a.java", "class A {\n    void f() {\n        if (a)\n                |\n    }\n}", '{'),
+            "class A {\n    void f() {\n        if (a)\n        {|\n    }\n}"
+        );
+        assert_eq!(typed("a.java", "class A {\n    void f() {\n        if (a) |\n    }\n}", '{'), "-");
+        assert_eq!(
+            enter("a.java", "class A {\n    int[] a =\n            {|};\n}"),
+            "class A {\n    int[] a =\n            {\n                    |\n            };\n}"
+        );
+    }
+
+    #[test]
+    fn enter_between_tags() {
+        assert_eq!(enter("a.html", "<div>|</div>"), "<div>\n    |\n</div>");
+        assert_eq!(enter("a.html", "<body>|</body>"), "<body>\n|\n</body>");
+        assert_eq!(enter("a.html", "<div>|a</div>"), "<div>\n    |a</div>");
+        assert_eq!(enter("a.html", "<div>\n    <br>|\n</div>"), "<div>\n    <br>\n    |\n</div>");
+        assert_eq!(enter("a.html", "<div a=\"b\"| c=\"d\"></div>"), "<div a=\"b\"\n     |c=\"d\"></div>");
+        assert_eq!(enter("a.html", "<p>|"), "<p>\n    |");
+        assert_eq!(enter("a.html", "<style>\n    a {|}\n</style>"), "<style>\n    a {\n        |\n    }\n</style>");
+        assert_eq!(enter("a.tsx", "a = (\n    <b>|</b>\n)"), "a = (\n    <b>\n        |\n    </b>\n)");
+        assert_eq!(enter("a.tsx", "a = (\n    <b>\n        {c}|\n    </b>\n)"), "a = (\n    <b>\n        {c}\n        |\n    </b>\n)");
+        assert_eq!(enter("a.tsx", "a = <b\n    c={d}|\n/>"), "a = <b\n    c={d}\n    |\n/>");
     }
 
     #[test]
