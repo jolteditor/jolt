@@ -4116,8 +4116,7 @@ fn paint_graph_row(
     // Java2D's stroke normalization (Marlin's `NormMode.ON_WITH_AA`, `NearestPixelCenter`): each
     // point of the path, across and down, moves to the center of its device pixel before the
     // path is dashed and stroked.
-    let normalizes = jolt_ui::java2d::normalizes(scale);
-    let normalize = |c: f32| if normalizes { jolt_ui::java2d::normalize(c * scale) / scale } else { c };
+    let normalize = |c: f32| jolt_ui::java2d::normalize(c * scale) / scale;
     let color = |id: i32| -> Hsla {
         let (r, g, b) = log_graph::color(id, saturation, brightness);
         gpui::rgb(((r as u32) << 16) | ((g as u32) << 8) | b as u32).into()

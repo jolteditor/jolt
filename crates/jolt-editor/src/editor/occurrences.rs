@@ -15,6 +15,7 @@
 
 use std::ops::Range;
 
+use super::diagnostics::Folded;
 use super::*;
 use crate::settings::CodeEditingSettings;
 
@@ -386,36 +387,24 @@ impl Editor {
     }
 
     /// The occurrences over the text, above the problems.
-    pub(super) fn painted_occurrences(&self, span: impl Fn((Position, Position)) -> Span, cx: &App) -> Vec<diagnostics::PaintedDiagnostic> {
+    pub(super) fn painted_occurrences(&self, place: diagnostics::Place, cx: &App) -> Vec<diagnostics::PaintedDiagnostic> {
         let theme = cx.theme();
         let paint = |(range, written): (&Range<usize>, bool)| {
-            Some(diagnostics::PaintedDiagnostic {
-                span: span((self.position_of(range.start), self.position_of(range.end))),
-                after_end_of_line: false,
-                attributes: theme.scheme_attributes(attributes_key(written))?.clone(),
-            })
+            diagnostics::PaintedDiagnostic::new(range, Folded::Shown, theme.scheme_attributes(attributes_key(written))?, place)
         };
         let renamed = self.renamed_places().chain(self.occurrences.kept()).filter_map(|(range, typed_in)| {
-            Some(diagnostics::PaintedDiagnostic {
-                span: span((self.position_of(range.start), self.position_of(range.end))),
-                after_end_of_line: false,
-                attributes: theme.scheme_attributes(renamed_key(typed_in))?.clone(),
-            })
+            diagnostics::PaintedDiagnostic::new(&range, Folded::Shown, theme.scheme_attributes(renamed_key(typed_in))?, place)
         });
-        let marked = self.occurrences.marked.iter().filter_map(|(range, key)| {
-            Some(diagnostics::PaintedDiagnostic {
-                span: span((self.position_of(range.start), self.position_of(range.end))),
-                after_end_of_line: false,
-                attributes: theme.scheme_attributes(key)?.clone(),
-            })
-        });
+        let marked = self
+            .occurrences
+            .marked
+            .iter()
+            .filter_map(|(range, key)| diagnostics::PaintedDiagnostic::new(range, Folded::Shown, theme.scheme_attributes(key)?, place));
         // `TemplateState.getSegmentHighlighter`, at `HighlighterLayer.ELEMENT_UNDER_CARET - 1`.
         let background = Some(theme.editor_scheme().default_background());
-        let boxes = self.template_outlines().into_iter().map(|(range, _)| diagnostics::PaintedDiagnostic {
-            span: span((self.position_of(range.start), self.position_of(range.end))),
-            after_end_of_line: false,
-            attributes: jolt_theme::TextAttributes { background, ..Default::default() },
-        });
+        let box_look = jolt_theme::TextAttributes { background, ..Default::default() };
+        let outlines = self.template_outlines().into_iter();
+        let boxes = outlines.filter_map(|(range, _)| diagnostics::PaintedDiagnostic::new(&range, Folded::Hidden, &box_look, place));
         let shown = self.occurrences.all().filter(|_| self.renaming.is_none());
         renamed.chain(shown.filter_map(paint)).chain(boxes).chain(marked).collect()
     }

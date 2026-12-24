@@ -32,8 +32,8 @@ which a plugin in `plugins/` names.
 | Python | Yes | ty and Ruff | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports and reformatting a selection | Types and argument names | Its servers have none | Yes |
 | JavaScript, TypeScript, JSX, TSX | Yes | TypeScript itself, version 7 or newer | Yes, while typing | Partial: missing imports and the members of an interface, all its server has | Yes | Yes, importing what it inserts | Yes, with organizing imports and reformatting a selection. Its server can't extract, inline or tell the hierarchy of types | Types, enum values and the names of parameters that get a literal | References and implementations | Yes |
 | C, C++ | Yes | clangd | Yes, while typing | Yes | Yes | Yes, adding the `#include` of what it inserts | Yes, with the hierarchy of types, switching between header and source, and reformatting a selection; clangd can't organize includes | Types, parameter names and positions in lists | clangd has none | Yes |
-| HTML | Yes | Visual Studio Code's | In styles and scripts, while typing | None | Yes | Yes | Tags are renamed in pairs, files reformatted | None | None | Yes |
-| CSS; SCSS and Less without colors | Yes | Visual Studio Code's | Yes, while typing | Its server's: a property's closest names | Yes | Yes | Within a file, with reformatting | None | None | Yes |
+| HTML | Yes | Visual Studio Code's | In styles and scripts, while typing | None | Yes | Yes | Tags are renamed in pairs, files reformatted | Color squares | None | Yes |
+| CSS; SCSS and Less without colors | Yes | Visual Studio Code's | Yes, while typing | Its server's: a property's closest names | Yes | Yes | Within a file, with reformatting | Color squares | None | Yes |
 | JSON | Yes | Visual Studio Code's | Yes, also what the file's schema forbids | None | Yes, from the schema | Yes, from the schema | Reformatting | None | None | Yes |
 | YAML | Yes | yaml-language-server | Yes, also what the file's schema forbids | Its server's | Yes, from the schema | Yes, from the schema | Anchors; reformatting | None | The schema's name, which opens it | Yes |
 | TOML | Yes | Tombi | Yes, also what the file's schema forbids | Its server's | Yes, from the schema | Yes, from the schema | Into other `Cargo.toml` files and such; reformatting | Tombi's | None | Yes |
@@ -1138,6 +1138,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Imports, file headers and some of Markdown and HTML are folded in a newly opened file. Settings | Editor | General |
     Code Folding says what, and has the arrows' options.
   - A caret that gets hidden comes back to its place when unfolded. Moving or searching into folded text unfolds it.
+  - Folded text with an error, a warning, a usage or something searched for shows that on its placeholder.
   - Each side of a split folds on its own. Sticky lines work with folds.
 - **Missing:**
   - Remembering what is folded when a file is opened again.
@@ -1190,14 +1191,17 @@ The language servers' hints, such as `: usize` after a name or `radius:` before 
   - Toggle Inlay Hints Globally, from Find Action.
   - gopls sends none unless asked. Jolt asks for parameter names, type arguments and the values of constants, not
     for the types of variables or fields.
+  - A square with the color before colors in CSS, HTML's styles and what else a server finds (`textDocument/documentColor`).
+    Pointing at it tells the color in two ways.
 - **Missing:**
   - Choosing kinds of hints per language, and the menu on a hint. The Inlay Hints settings page has only code lenses,
     as IntelliJ's has for language servers.
   - With several carets, or with a selection, a caret has no side of a hint.
   - Hints in column selection mode and in very long lines.
+  - Choosing another color by clicking its square, which IntelliJ doesn't have for language servers either.
 - **Differs:** tooltips show in the documentation popup, not in a hint balloon.
 - **Checked:** boxes, text places and the text after them against the reference, light: only the smoothing of the
-  letters differs.
+  letters differs. The color squares and their balloon, dark.
 - **Not checked:** dark, hovered links and the places where lines wrap against the reference; tooltips in the app, as
   none of the servers sent any.
 
@@ -1516,12 +1520,33 @@ What the language servers tell about a declaration, in a row of its own above it
 - **Missing:**
   - Links inside files outside the project: they aren't opened in the server.
   - Mouse shortcuts on the Keymap page; the "Force touch" shortcut.
-  - Files that only the server has (`workspace/textDocumentContent`), document links, Go to Super Method.
+  - Files that only the server has (`workspace/textDocumentContent`), Go to Super Method.
 - **Checked:** with rust-analyzer: each action by key and by click, one, two and no targets, the standard
   library, Back. Against the reference, dark and light: both lists, their speed search with and without a
   match, the error hint, the link's colors.
 - **Not checked:** the lists' focused colors against the reference (it can't take the focus in the
   background); their shadows on screen; dragging the implementations list; Windows and Linux.
+
+#### Links in the text
+
+- **Works:**
+  - Web addresses in comments and strings of every language with colors, in attributes and comments of HTML and XML, in values of
+    JSON and YAML, in words of shell scripts, and in Markdown's text (`addresses.rs` in `jolt-syntax`, `web_links.rs`).
+  - Links that a server knows (`textDocument/documentLink`): files and folders in HTML and CSS, `$ref` in JSON and YAML, crates in
+    `Cargo.toml` (`document_links.rs`, `editor/links.rs`). They follow edits until the server answers again.
+  - ⌘-click and Go to Declaration (⌘B) open the browser, the file, at a line if the link names one, or select the folder in the
+    Project view. A file that isn't there: "Cannot find declaration to go to".
+  - Pointing at a link says "Open in browser" with the keymap's click and shortcut, above the server's documentation if it has some.
+- **Missing:**
+  - The place an address names inside a page (`page.html#two` opens the page at its start); issue numbers as links (Issue
+    Navigation); Markdown's own links to files and headings, which no server follows yet.
+  - Addresses in lines longer than 4,096 bytes.
+- **Differs:**
+  - In YAML IntelliJ also underlines an anchor before the address; in shell scripts it ends the link at a `=`.
+  - Addresses in Markdown's headings and bold text are bold.
+- **Checked:** the underlines in XML, HTML, JSON, YAML, shell, Java, properties and Markdown files, and in folded text; the popup and
+  the link's color with ⌘ against the reference, dark. Every kind of link by ⌘B, a web address and a missing file also by click.
+- **Not checked:** the popup in light; links in inactive splits; Windows and Linux.
 
 #### Go to Related Symbol
 

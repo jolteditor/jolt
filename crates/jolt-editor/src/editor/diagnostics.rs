@@ -131,12 +131,33 @@ impl Diagnostic {
     }
 }
 
+/// Whether a highlighter shows on the placeholder if all of it is folded (`RangeHighlighterEx.isVisibleIfFolded`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Folded {
+    Shown,
+    Hidden,
+}
+
+/// Where characters show, and whether that is on a placeholder; or none if they don't.
+pub(super) type Place<'a> = &'a dyn Fn(&Range<usize>, Folded) -> Option<(Span, bool)>;
+
 /// A problem as a frame paints it, at visual positions.
 #[derive(Clone)]
 pub(super) struct PaintedDiagnostic {
     pub(super) span: Span,
     pub(super) after_end_of_line: bool,
+    /// All of it is folded, so it changes the placeholder's look (`EditorPainter.getInnerHighlighterAttributes`). The
+    /// others don't, even if they go on at both sides.
+    on_placeholder: bool,
     pub(super) attributes: TextAttributes,
+}
+
+impl PaintedDiagnostic {
+    /// `attributes` over the characters `range`.
+    pub(super) fn new(range: &Range<usize>, folded: Folded, attributes: &TextAttributes, place: Place) -> Option<Self> {
+        let (span, on_placeholder) = place(range, folded)?;
+        Some(Self { span, after_end_of_line: false, on_placeholder, attributes: attributes.clone() })
+    }
 }
 
 /// Part of a line with an effect, in columns.
@@ -160,14 +181,14 @@ fn effect_of(attributes: &TextAttributes) -> Option<Effect> {
     })
 }
 
-/// Adds `segment` where `segments`, those above it, leave its slot free (`slipUnder`).
-fn slip_under(segments: &mut Vec<Segment>, segment: Segment) {
+/// Adds `segment` where `segments`, those above it, leave its slot free (`slipUnder`), and outside of the columns `not_in`.
+fn slip_under(segments: &mut Vec<Segment>, segment: Segment, not_in: &[Range<usize>]) {
     let strikes = |effect| effect == Effect::StrikeThrough;
-    let mut above: Vec<_> =
-        segments.iter().filter(|other| strikes(other.effect) == strikes(segment.effect)).map(|other| (other.from, other.to)).collect();
-    above.sort_unstable();
+    let above = segments.iter().filter(|other| strikes(other.effect) == strikes(segment.effect)).map(|other| (other.from, other.to));
+    let mut taken: Vec<_> = above.chain(not_in.iter().map(|columns| (columns.start, columns.end))).collect();
+    taken.sort_unstable();
     let mut from = segment.from;
-    for (start, end) in above.into_iter().chain([(segment.to, segment.to)]) {
+    for (start, end) in taken.into_iter().chain([(segment.to, segment.to)]) {
         let to = start.min(segment.to);
         if from < to {
             segments.push(Segment { from, to, ..segment });
@@ -185,6 +206,9 @@ const FONT_SIZE_DELTA: f32 = if cfg!(windows) { 0. } else { 2. };
 /// `ToolbarActionButton.getInsets`: the Previous button's left and right, and the Next button's.
 const PREVIOUS_INSETS: (f32, f32) = (1., 2.);
 const NEXT_INSETS: (f32, f32) = (1., 1.);
+
+/// The border around a placeholder with a problem's background (`EditorPainter.paintFoldingBackground`).
+const PLACEHOLDER_BORDER: Pixels = px(2.);
 
 /// `iw.status.off`.
 const STATUS_OFF: &str = "OFF";
@@ -223,28 +247,35 @@ impl Editor {
         }
     }
 
-    /// The problems as they are painted, the topmost first.
-    pub(super) fn painted_diagnostics(&self, span: impl Fn((Position, Position)) -> Span, cx: &App) -> Vec<PaintedDiagnostic> {
+    /// The problems as they are painted, the topmost first. `folded_matches` are the placeholders with what was searched for.
+    pub(super) fn painted_diagnostics(&self, folded_matches: Vec<Span>, place: Place, cx: &App) -> Vec<PaintedDiagnostic> {
+        let found = cx.theme().scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES");
+        let folded_matches = folded_matches.into_iter().filter_map(|span| {
+            Some(PaintedDiagnostic { span, after_end_of_line: false, on_placeholder: true, attributes: found?.clone() })
+        });
         // The link (`EditorColors.REFERENCE_HYPERLINK_COLOR` in `HighlighterLayer.HYPERLINK`) is above
         // the problems.
-        let link = self.link().and_then(|range| {
-            Some(PaintedDiagnostic {
-                span: span((self.position_of(range.start), self.position_of(range.end))),
-                after_end_of_line: false,
-                attributes: cx.theme().scheme_attributes("CTRL_CLICKABLE")?.clone(),
-            })
-        });
+        let link = self
+            .link()
+            .and_then(|range| PaintedDiagnostic::new(&range, Folded::Hidden, cx.theme().scheme_attributes("CTRL_CLICKABLE")?, place));
         let problems = self.diagnostics.iter().filter_map(|diagnostic| {
             let range = diagnostic.highlighted(&self.document).filter(|range| !self.is_of_command(range))?;
-            Some(PaintedDiagnostic {
-                span: span((self.position_of(range.start), self.position_of(range.end))),
-                after_end_of_line: range.is_empty(),
-                attributes: diagnostic.attributes(cx.theme())?.clone(),
-            })
+            // `HighlightInfoType.VISIBLE_IF_FOLDED`.
+            let is_shown = diagnostic.tag.is_none() && diagnostic.severity >= Severity::Warning && !range.is_empty();
+            let folded = if is_shown { Folded::Shown } else { Folded::Hidden };
+            let painted = PaintedDiagnostic::new(&range, folded, diagnostic.attributes(cx.theme())?, place)?;
+            Some(PaintedDiagnostic { after_end_of_line: range.is_empty(), ..painted })
         });
         // The brackets are above all (`HighlighterLayer.LAST + 1`), the occurrences between the link and the problems.
-        let occurrences = self.painted_occurrences(&span, cx).into_iter().chain(self.painted_tags(&span, cx));
-        self.painted_braces(&span, cx).into_iter().chain(link).chain(occurrences).chain(problems).collect()
+        let occurrences = self.painted_occurrences(place, cx).into_iter().chain(self.painted_tags(place, cx));
+        self.painted_braces(place, cx)
+            .into_iter()
+            .chain(folded_matches)
+            .chain(link)
+            .chain(occurrences)
+            .chain(problems)
+            .chain(self.painted_links(place, cx))
+            .collect()
     }
 
     /// The problems that have marks: their characters, colors, layers and tooltips.
@@ -486,12 +517,12 @@ impl Editor {
 
     /// `DaemonCodeAnalyzerImpl.findHighlightsByOffset`: the problems at `offset`, their ends
     /// included, that are as bad as the worst there (`ide.tooltip.showAllSeverities` is off), as one
-    /// (`HighlightInfo.createComposite`): the first's range and the tooltips, each once.
-    pub(super) fn problem_at(&self, offset: usize) -> Option<(Range<usize>, SharedString)> {
+    /// (`HighlightInfo.createComposite`): the first's range and the tooltips, each once. A link there counts as less than any.
+    pub(super) fn problem_at(&self, offset: usize, cx: &App) -> Option<(Range<usize>, SharedString)> {
         let at = |diagnostic: &&Diagnostic| {
             diagnostic.highlighted(&self.document).is_some_and(|range| (range.start..=range.end).contains(&offset))
         };
-        let worst = self.severity_at(offset)?;
+        let Some(worst) = self.severity_at(offset) else { return self.link_tooltip_at(offset, cx) };
         let mut found = self.diagnostics.iter().filter(at).filter(|diagnostic| diagnostic.severity == worst);
         let first = found.next()?;
         let mut tooltips = vec![first.tooltip.clone()];
@@ -524,9 +555,19 @@ pub(super) struct StatusColors {
 }
 
 impl Frame {
-    /// `styles` with the problems' text colors, the topmost problem's over the others'.
-    pub(super) fn with_diagnostic_colors(&self, mut styles: Vec<highlighting::Styled>, lines: Range<usize>) -> Vec<highlighting::Styled> {
-        for painted in self.diagnostics.iter().rev() {
+    /// The problems on the placeholders of folded text, or the others, the topmost last.
+    fn problems(&self, on_placeholders: bool) -> impl Iterator<Item = &PaintedDiagnostic> {
+        self.diagnostics.iter().rev().filter(move |painted| painted.on_placeholder == on_placeholders)
+    }
+
+    /// `styles` with these problems' text colors, the topmost problem's over the others'.
+    pub(super) fn with_diagnostic_colors(
+        &self,
+        mut styles: Vec<highlighting::Styled>,
+        lines: Range<usize>,
+        on_placeholders: bool,
+    ) -> Vec<highlighting::Styled> {
+        for painted in self.problems(on_placeholders) {
             let (start, end) = painted.span;
             let color = painted.attributes.foreground.map(hsla);
             let font_style = painted.attributes.font_style;
@@ -538,7 +579,41 @@ impl Frame {
         styles
     }
 
-    /// The problems' backgrounds, the topmost last.
+    /// The backgrounds of those of `placeholders` that have problems, the topmost one's (`paintFoldingBackground`). Gives
+    /// the others.
+    pub(super) fn paint_placeholder_problems(
+        &self,
+        mut placeholders: Vec<Row>,
+        bounds: Bounds<Pixels>,
+        text_area: Bounds<Pixels>,
+        (first, last): (usize, usize),
+        window: &mut Window,
+        cx: &App,
+    ) -> Vec<Row> {
+        let mut painted: Vec<Span> = Vec::new();
+        for problem in self.diagnostics.iter().filter(|problem| problem.on_placeholder) {
+            let Some(color) = problem.attributes.background.map(hsla) else { continue };
+            let (start, end) = problem.span;
+            let is_selected = self.selection.is_some_and(|selection| selection.0 <= start && end <= selection.1);
+            if is_selected || painted.contains(&problem.span) || start.line > last || end.line < first {
+                continue;
+            }
+            painted.push(problem.span);
+            for row in self.rows(start, end, first, last, bounds, text_area, true, window) {
+                placeholders.retain(|other| *other != row);
+                let place = Bounds::from_corners(point(px(row.left), px(row.top)), point(px(row.right), px(row.bottom)));
+                window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+                    window.paint_quad(fill(place, color));
+                    if let Some(color) = cx.theme().scheme_color("FOLDED_TEXT_BORDER_COLOR") {
+                        window.paint_quad(gpui::outline(place, color, gpui::BorderStyle::Solid).border_widths(PLACEHOLDER_BORDER));
+                    }
+                });
+            }
+        }
+        placeholders
+    }
+
+    /// The backgrounds of the problems outside of placeholders, the topmost last.
     pub(super) fn paint_diagnostic_backgrounds(
         &self,
         bounds: Bounds<Pixels>,
@@ -550,7 +625,7 @@ impl Frame {
         // One shape for each color (`HighlighterVisualModel`); a place after a line's end has its own.
         let mut styles: Vec<(Hsla, Vec<Row>)> = Vec::new();
         let mut after_ends = Vec::new();
-        for painted in self.diagnostics.iter().rev() {
+        for painted in self.problems(false) {
             let Some(color) = painted.attributes.background.map(hsla) else { continue };
             let (start, end) = painted.span;
             if start.line > last || end.line < first {
@@ -572,10 +647,13 @@ impl Frame {
         }
     }
 
-    /// The effects of the problems on a line, under its text: `x_for_column` gives a column's place in
+    /// The effects of the problems and of `styles` on a line, under its text: `x_for_column` gives a column's place in
     /// the window (`EditorPainter.paintTextEffect`, at whole positions from the text area's left).
-    pub(super) fn paint_diagnostic_effects(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn paint_effects(
         &self,
+        problems: &[PaintedDiagnostic],
+        styles: &[highlighting::Styled],
         line: usize,
         top: Pixels,
         text_x: Pixels,
@@ -583,13 +661,12 @@ impl Frame {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if self.diagnostics.is_empty() {
-            return;
-        }
         let len = self.document.line_len(line);
+        let first = self.document.char_index(line, 0);
+        let placeholders: Vec<_> = self.placeholders(line..line + 1).into_iter().map(|at| at.start - first..at.end - first).collect();
         let mut segments = Vec::new();
         let mut after_end = Vec::new();
-        for painted in &self.diagnostics {
+        for painted in problems {
             let (start, end) = painted.span;
             let Some((effect, color)) = effect_of(&painted.attributes).zip(painted.attributes.effect_color) else { continue };
             if start.line > line || end.line < line {
@@ -598,7 +675,18 @@ impl Frame {
             let from = if start.line == line { start.column } else { 0 };
             let to = if end.line == line { end.column } else { len };
             let segment = Segment { from, to, effect, color: hsla(color) };
-            if painted.after_end_of_line { after_end.push(segment) } else { slip_under(&mut segments, segment) }
+            if painted.after_end_of_line {
+                after_end.push(segment);
+            } else {
+                slip_under(&mut segments, segment, if painted.on_placeholder { &[] } else { &placeholders });
+            }
+        }
+        // The syntax's are the lowest.
+        for (from, to, color) in highlighting::underlined(styles, first, len) {
+            slip_under(&mut segments, Segment { from, to, effect: Effect::LineUnderscore, color }, &placeholders);
+        }
+        if segments.is_empty() && after_end.is_empty() {
+            return;
         }
         let effect_metrics = text_effect::Metrics {
             family: &cx.theme().editor_font_family.clone(),
@@ -633,13 +721,16 @@ mod tests {
     fn a_problem_shows_where_none_above_it_does() {
         let of = |from, to, effect| Segment { from, to, effect, color: gpui::red() };
         let mut segments = Vec::new();
-        slip_under(&mut segments, of(5, 8, Effect::WaveUnderscore));
-        slip_under(&mut segments, of(10, 12, Effect::WaveUnderscore));
-        slip_under(&mut segments, of(6, 11, Effect::StrikeThrough));
-        slip_under(&mut segments, of(2, 14, Effect::LineUnderscore));
+        slip_under(&mut segments, of(5, 8, Effect::WaveUnderscore), &[]);
+        slip_under(&mut segments, of(10, 12, Effect::WaveUnderscore), &[]);
+        slip_under(&mut segments, of(6, 11, Effect::StrikeThrough), &[]);
+        slip_under(&mut segments, of(2, 14, Effect::LineUnderscore), &[]);
         let lines: Vec<_> = segments.iter().filter(|s| s.effect == Effect::LineUnderscore).map(|s| (s.from, s.to)).collect();
         assert_eq!(lines, [(2, 5), (8, 10), (12, 14)]);
         assert!(segments.contains(&of(6, 11, Effect::StrikeThrough)));
+        slip_under(&mut segments, of(14, 20, Effect::LineUnderscore), &[13..15, 17..18]);
+        let lines: Vec<_> = segments.iter().filter(|s| s.effect == Effect::LineUnderscore && s.from > 12).map(|s| (s.from, s.to)).collect();
+        assert_eq!(lines, [(15, 17), (18, 20)]);
     }
 
     #[test]

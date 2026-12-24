@@ -10,6 +10,8 @@ mod client;
 mod code_actions;
 mod code_lens;
 mod completion;
+mod document_colors;
+mod document_links;
 mod document_symbols;
 mod documentation;
 mod documents;
@@ -35,6 +37,8 @@ pub use client::{Client, Event, Failure, Handler, Hover, Progress, Response, Ser
 pub use code_actions::{Action, ActionsOfKind, SourceAction};
 pub use code_lens::{CodeLens, LensAction};
 pub use completion::{Suggestion, SuggestionDetails, Suggestions};
+pub use document_colors::DocumentColor;
+pub use document_links::{DocumentLink, LinkTarget};
 pub use document_symbols::FileSymbol;
 pub use documentation::{Documentation, DocumentationLayout};
 pub use documents::Highlighting;

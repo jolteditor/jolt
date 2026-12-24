@@ -608,6 +608,8 @@ impl<'a> Finder<'a> {
                 }
             }
             "block_quote" => self.add_lines(range, None, format!("block quote: {}", short(text))),
+            // Of a definition, `[name]: address`.
+            "link_destination" => self.link(node),
             "pipe_table" => self.add_lines(range, Some(FoldKind::Table), format!("table: {}", short(text))),
             "fenced_code_block" => self.add_lines(range, Some(FoldKind::CodeFence), short(text)),
             _ => {}
@@ -878,8 +880,9 @@ mod tests {
         let expected = [" > ...", "color: red > ...", "&amp; > &", "> > ...", "{ > {...}"];
         assert_eq!(shown("a.html", html), expected);
         assert_eq!(shown("a.html", "<title>a &amp; b</title><textarea>&lt;</textarea>"), [""; 0]);
-        let markdown = "# One\n\nText\n\n## Two\n\n- a\n- b\n\n[c](https://example.com)\n";
-        let expected = ["# One > h1: # One", "## Two > h2: ## Two", "- a > unordered list: - a\n- b", "https://example.com > ..."];
+        let markdown = "# One\n\nText\n\n## Two\n\n- a\n- b\n\n[c](https://example.com)\n\n[d]: https://a.b\n";
+        let links = ["https://example.com > ...", "https://a.b > ..."];
+        let expected = [&["# One > h1: # One", "## Two > h2: ## Two", "- a > unordered list: - a\n- b"][..], &links].concat();
         assert_eq!(shown("a.md", markdown), expected);
     }
 

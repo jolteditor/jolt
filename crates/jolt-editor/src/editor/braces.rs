@@ -45,19 +45,13 @@ impl Editor {
     }
 
     /// The pair over the text, below everything else that is above the problems.
-    pub(super) fn painted_braces(&self, span: impl Fn((Position, Position)) -> Span, cx: &App) -> Vec<diagnostics::PaintedDiagnostic> {
+    pub(super) fn painted_braces(&self, place: diagnostics::Place, cx: &App) -> Vec<diagnostics::PaintedDiagnostic> {
         let theme = cx.theme();
         let paint = |(range, matched): &(Range<usize>, bool)| {
             let key = if *matched { "MATCHED_BRACE_ATTRIBUTES" } else { "UNMATCHED_BRACE_ATTRIBUTES" };
-            Some(diagnostics::PaintedDiagnostic {
-                span: span((self.position_of(range.start), self.position_of(range.end))),
-                after_end_of_line: false,
-                attributes: theme.scheme_attributes(key)?.clone(),
-            })
+            diagnostics::PaintedDiagnostic::new(range, diagnostics::Folded::Hidden, theme.scheme_attributes(key)?, place)
         };
-        let painted = self.highlighted_braces(cx).braces.iter().filter_map(paint).collect::<Vec<_>>();
-        // One in a collapsed region has no place of its own.
-        painted.into_iter().filter(|painted| painted.span.0 != painted.span.1).collect()
+        self.highlighted_braces(cx).braces.iter().filter_map(paint).collect()
     }
 
     /// Match Brace, for every caret.

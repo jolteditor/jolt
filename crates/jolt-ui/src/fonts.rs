@@ -11,6 +11,9 @@ pub const UI_FONT_FAMILY: &str = "Inter";
 /// The family name of the bundled editor font.
 pub const EDITOR_FONT_FAMILY: &str = "JetBrains Mono";
 
+/// `JBUIScale.DEF_SYSTEM_FONT_SIZE`, which `computeSystemFontDataForMacOs` changes: what `getFontScale` is relative to.
+pub const SYSTEM_FONT_SIZE: f32 = if cfg!(target_os = "macos") { 13. } else { 12. };
+
 const FONTS: &[&[u8]] = &[
     include_bytes!("../fonts/inter/Inter-Regular.otf"),
     include_bytes!("../fonts/inter/Inter-Italic.otf"),

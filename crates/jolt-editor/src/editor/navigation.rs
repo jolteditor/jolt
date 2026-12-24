@@ -81,6 +81,8 @@ impl Navigation {
 struct Link {
     action: &'static str,
     range: Range<usize>,
+    /// It has a hint.
+    has_hint: bool,
 }
 
 /// `getCtrlMouseAction`: the one action that a click with these keys performs, if it leads somewhere.
@@ -105,16 +107,34 @@ impl Editor {
 
     pub(super) fn close_link(&mut self, cx: &mut Context<Self>) {
         self.navigation.pending = None;
-        if self.navigation.link.take().is_some() {
+        if let Some(link) = self.navigation.link.take() {
+            if link.has_hint {
+                self.hint = None;
+            }
             cx.notify();
         }
+    }
+
+    /// `highlightAndHint`: shows a link that the mouse is over at `offset`, and what it leads to.
+    fn show_link(&mut self, action: &'static str, range: Range<usize>, hint: Option<SharedString>, offset: usize, cx: &mut Context<Self>) {
+        self.navigation.pending = None;
+        if self.navigation.link.as_ref().is_some_and(|link| link.action == action && link.range == range) {
+            return;
+        }
+        self.close_link(cx);
+        let hint = hint.filter(|_| !self.is_hover_shown());
+        self.navigation.link = Some(Link { action, range, has_hint: hint.is_some() });
+        if let Some(hint) = hint {
+            self.show_hint(EditorHint::new(hint, HintPosition::Above), offset, cx);
+        }
+        cx.notify();
     }
 
     /// `CtrlMouseHandler2.mouseMoved`.
     pub(super) fn on_link_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.update_hint_link(event.position, event.modifiers, window, cx);
         self.update_hovered_lens(Some(event.position).filter(|_| event.pressed_button.is_none()), cx);
-        if event.pressed_button.is_some() || self.navigation.provider.is_none() {
+        if event.pressed_button.is_some() {
             return;
         }
         let action = action_of(event.modifiers, MouseButton::Left, cx);
@@ -145,15 +165,25 @@ impl Editor {
         if self.navigation.pending.as_ref().is_some_and(|(asked, at, _)| (*asked, *at) == (action, offset)) {
             return;
         }
+        if let Some((range, hint)) = self.web_target(action, offset, cx) {
+            return self.show_link(action, range, Some(hint), offset, cx);
+        }
         let asked = self.navigation.provider.clone().and_then(|provider| provider.link(action, offset, cx));
-        let Some(asked) = asked else { return self.close_link(cx) };
+        let Some(asked) = asked else {
+            return match self.known_target(action, offset, cx) {
+                Some((range, hint)) => self.show_link(action, range, hint, offset, cx),
+                None => self.close_link(cx),
+            };
+        };
         let task = cx.spawn(async move |this, cx| {
             let found = asked.await;
             this.update(cx, |this, cx| {
-                this.navigation.pending = None;
                 let len = this.document.len_chars();
-                this.navigation.link = found.filter(|range| !range.is_empty() && range.end <= len).map(|range| Link { action, range });
-                cx.notify();
+                let found = found.filter(|range| !range.is_empty() && range.end <= len).map(|range| (range, None));
+                match found.or_else(|| this.known_target(action, offset, cx)) {
+                    Some((range, hint)) => this.show_link(action, range, hint, offset, cx),
+                    None => this.close_link(cx),
+                }
             })
             .ok();
         });
@@ -180,6 +210,11 @@ impl Editor {
 
     pub(super) fn go(&mut self, action: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         self.navigation.over_hint = self.hint.is_some() || self.hint_hidden;
+        if links::follows_links(action)
+            && let Some(link) = self.web_link_at(self.caret_offset())
+        {
+            return cx.open_url(&link.address);
+        }
         match self.navigation.provider.clone() {
             Some(provider) => {
                 let (offset, editor) = (self.caret_offset(), cx.entity());
@@ -196,10 +231,18 @@ impl Editor {
         self.navigation.over_hint
     }
 
+    pub(super) fn no_declaration(&mut self, cx: &mut Context<Self>) {
+        self.information_hint("Cannot find declaration to go to", cx);
+    }
+
     /// What an action that leads nowhere says: `notifyNowhereToGo`, `GotoImplementationHandler.getNotFoundMessage`.
     pub fn nowhere_to_go(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            "GotoDeclaration" | "GotoDeclarationOnly" => self.information_hint("Cannot find declaration to go to", cx),
+            "GotoDeclaration" | "GotoDeclarationOnly" => {
+                if !self.follow_known_link(window, cx) {
+                    self.no_declaration(cx);
+                }
+            }
             // FindBundle `find.no.usages.at.cursor.error`.
             "FindUsages" | "ShowUsages" => self.error_hint(
                 "Cannot search for usages from this location.\nPlace the caret on the element to find usages for and try again.",

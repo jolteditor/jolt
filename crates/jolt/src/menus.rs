@@ -243,6 +243,21 @@ fn install(cx: &mut App) {
             .collect()
     })));
     let clicks = keymap_system.clone();
+    cx.set_global(jolt_ui::popup_menu::ActionClickTexts(std::rc::Rc::new(move |id| {
+        let click = clicks.keymap.clicks(id).first()?;
+        let modifiers = jolt_ui::popup_menu::mac_shortcut_text(&[(click.ctrl, click.alt, click.shift, click.meta, "")]);
+        // KeyMapBundle's `mouse.click.shortcut.text` and `mouse.double.click.shortcut.text`.
+        let double = if click.clicks > 1 { "Double " } else { "" };
+        let button = match click.button {
+            1 => "",
+            2 => "Middle-",
+            3 => "Right-",
+            4 => "Button 4 ",
+            _ => "Button 5 ",
+        };
+        Some(format!("{modifiers}{double}{button}Click"))
+    })));
+    let clicks = keymap_system.clone();
     cx.set_global(jolt_ui::popup_menu::ActionClicks(std::rc::Rc::new(move |modifiers, button, clicked| {
         let button = match button {
             gpui::MouseButton::Left => 1,

@@ -54,6 +54,7 @@ pub(crate) mod inlay_hints;
 pub(crate) mod inspection_popup;
 mod light_bulb;
 mod line_ends;
+pub(crate) mod links;
 pub(crate) mod live_templates;
 mod mouse_carets;
 pub(crate) mod navigation;
@@ -477,14 +478,24 @@ impl EditorKind {
     }
 }
 
+/// The hint showing.
+struct ShownHint {
+    hint: EditorHint,
+    /// The character that it is for.
+    offset: usize,
+    /// Where it points in the text's width, if not at the character.
+    x: Option<f32>,
+    /// Hides it on a key.
+    _keys: gpui::Subscription,
+}
+
 pub struct Editor {
     whole_occurrence: bool,
     wrap_occurrence: bool,
     layout: projection::Layout,
     secondary: Vec<Span>,
     column_mode: bool,
-    /// The hint showing, the character offset it is for, and what hides it on a key.
-    hint: Option<(EditorHint, usize, gpui::Subscription)>,
+    hint: Option<ShownHint>,
     /// The key pressed now has hidden a hint.
     hint_hidden: bool,
     balloons: LabelBalloons<Self>,
@@ -524,6 +535,7 @@ pub struct Editor {
     parts_changed: Option<Vec<(usize, usize, usize)>>,
     action_provider: Option<context_actions::ActionProvider>,
     navigation: navigation::Navigation,
+    links: links::Links,
     own_decorations: decorations::OwnDecorations,
     semantics: semantic::Semantics,
     refactoring: Option<Rc<dyn renaming::RefactoringProvider>>,
@@ -692,6 +704,18 @@ struct VisibleSearch {
     selected: Vec<Span>,
     excluded: Vec<Span>,
     current: Option<Span>,
+}
+
+impl VisibleSearch {
+    /// Takes those that are all in folded text, which `placeholder` gives the place of. They show on the placeholder instead.
+    fn take_folded(&mut self, placeholder: impl Fn(Span) -> Option<Span>) -> Vec<Span> {
+        let folded: Vec<_> = self.matches.iter().filter_map(|&span| placeholder(span)).collect();
+        for spans in [&mut self.matches, &mut self.fills, &mut self.selected, &mut self.excluded] {
+            spans.retain(|&span| placeholder(span).is_none());
+        }
+        self.current = self.current.filter(|&span| placeholder(span).is_none());
+        folded
+    }
 }
 
 /// The selection to come back to (`EditorSearchSession`'s start session markers): the last one the search itself
@@ -1349,6 +1373,7 @@ impl Editor {
             templates: Vec::new(),
             parts_changed: None,
             navigation: Default::default(),
+            links: Default::default(),
             own_decorations: Default::default(),
             semantics: Default::default(),
             refactoring: None,
@@ -1454,6 +1479,7 @@ impl Editor {
         self.diagnostics = source.diagnostics.clone();
         self.take_names(source);
         self.take_inlay_hints(source);
+        self.take_links(source);
         self.take_code_lenses(source);
         self.undo.clone_from(&source.undo);
         self.redo.clone_from(&source.redo);
@@ -2544,6 +2570,11 @@ impl Editor {
 
     /// `HintManagerImpl.showEditorHint` with `HIDE_BY_ANY_KEY`, at the character `offset`.
     pub(crate) fn show_hint(&mut self, hint: EditorHint, offset: usize, cx: &mut Context<Self>) {
+        self.show_hint_at(hint, offset, None, cx);
+    }
+
+    /// The same, pointing at a place `x` in the text's width.
+    fn show_hint_at(&mut self, hint: EditorHint, offset: usize, x: Option<f32>, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let keys = cx.intercept_keystrokes(move |_, _, cx| {
             this.update(cx, |this, cx| {
@@ -2555,7 +2586,7 @@ impl Editor {
             })
             .ok();
         });
-        self.hint = Some((hint, offset, keys));
+        self.hint = Some(ShownHint { hint, offset, x, _keys: keys });
         cx.notify();
     }
 
@@ -2579,9 +2610,10 @@ impl Editor {
     }
 
     fn render_hint(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (hint, offset, _) = self.hint.as_ref()?;
+        let ShownHint { hint, offset, x: pointed, .. } = self.hint.as_ref()?;
         let hint = hint.clone();
         let (x, y) = self.hint_place(*offset, cx);
+        let x = pointed.unwrap_or(x);
         let (gutter, scroll, line_height) = (px(self.gutter(cx).width), self.scroll, self.metrics(cx).line_height as f32);
         let this = cx.weak_entity();
         Some(jolt_ui::size_aware::with_allocation(move |bounds, window, cx| {
@@ -3096,6 +3128,7 @@ impl Editor {
         self.excluded = moved_ranges(&self.excluded, &change);
         self.move_diagnostics(&change);
         self.move_names(&change);
+        self.move_links(&change);
         self.occurrences.follow(&change);
         self.expanded_from = None;
         self.close_link(cx);
@@ -3798,7 +3831,7 @@ impl Editor {
 
     fn frame(&self, window: &Window, cx: &Context<Self>) -> Frame {
         self.device_scale.set(window.scale_factor());
-        let search = self.visible_search(cx);
+        let mut search = self.visible_search(cx);
         let expanded_from = self.expanded_from.as_ref().map(|from| from.range);
         let theme = cx.theme();
         let metrics = self.metrics(cx);
@@ -3806,6 +3839,17 @@ impl Editor {
         let projection = self.projection(cx);
         let pos = |q| projection.as_ref().map_or(q, |p| p.visual(q));
         let span = |(a, b)| (pos(a), pos(b));
+        let place = |range: &std::ops::Range<usize>, folded| match projection.as_ref().and_then(|p| p.placeholder_around(range)) {
+            Some(placeholder) => (folded == diagnostics::Folded::Shown).then_some((placeholder, true)),
+            None => Some((span((self.position_of(range.start), self.position_of(range.end))), false)),
+        };
+        let folded_matches = match &projection {
+            Some(projection) if projection.has_folds() => search.take_folded(|span| {
+                let range = self.char_index(span.0)..self.char_index(span.1);
+                Some(place(&range, diagnostics::Folded::Shown)?.0).filter(|_| projection.placeholder_around(&range).is_some())
+            }),
+            _ => Vec::new(),
+        };
         let mut colors = Colors::new(theme);
         if self.excerpt.is_some() {
             (colors.caret_row, colors.separator, colors.right_margin, colors.line_number_on_caret_row) = (None, None, None, None);
@@ -3880,7 +3924,7 @@ impl Editor {
             right_margin: if self.kind == EditorKind::Example { usage_example::RIGHT_MARGIN } else { self.document.right_margin() },
             highlights: self.highlights.clone(),
             names: self.names(),
-            diagnostics: self.painted_diagnostics(&span, cx),
+            diagnostics: self.painted_diagnostics(folded_matches, &place, cx),
             tag_lines: self.tag_lines(&pos, cx),
             brace_lines: self
                 .highlighted_braces(cx)
@@ -4060,6 +4104,8 @@ impl Render for Editor {
         self.watch_occurrences(cx);
         self.watch_names(cx);
         self.watch_inlay_hints(cx);
+        self.watch_colors(cx);
+        self.watch_links(cx);
         self.watch_code_lenses(cx);
         self.watch_folding(cx);
         self.follow_rows(cx);
@@ -4521,6 +4567,7 @@ impl Frame {
         // Find matches, then the selection, over the caret row in the text area (`EditorPainter`
         // with rounded, hugging highlighting; the selection's layer is above the matches').
         let folded = cx.theme().scheme_attributes("FOLDED_TEXT_ATTRIBUTES");
+        let placeholders = self.paint_placeholder_problems(placeholders, bounds, text_area, (first, last), window, cx);
         if let Some(color) = folded.and_then(|folded| folded.background) {
             self.fill_rows(&placeholders, hsla(color), text_area, window);
         }
@@ -4688,9 +4735,9 @@ impl Frame {
                         .paint_quad(fill(Bounds::new(point(left, line_top(start)), size(px(1.), line_top(end) - line_top(start))), color));
                 }
             }
-            let mut styles = self.with_diagnostic_colors(self.syntax_styles(first..last, text_area.size.width, cx), first..last);
-            let (unsigned, wrap_signs, sign_color) = self.wrap_signs(styles, first..last, cx);
-            styles = self.with_placeholders(unsigned, first..last, cx);
+            let styles = self.with_diagnostic_colors(self.syntax_styles(first..last, text_area.size.width, cx), first..last, false);
+            let styles = self.with_diagnostic_colors(self.with_placeholders(styles, first..last, cx), first..last, true);
+            let (mut styles, wrap_signs, sign_color) = self.wrap_signs(styles, first..last, cx);
             if let Some(color) = self.colors.search_result_text {
                 let matches = self
                     .matches
@@ -4716,7 +4763,7 @@ impl Frame {
                     lenses.paint(row, left, top, self.metrics.ascent, is_selected, window, cx);
                     continue;
                 }
-                self.paint_diagnostic_effects(line, line_top(line), text_x, x_for_column, window, cx);
+                self.paint_effects(&self.diagnostics, &styles, line, line_top(line), text_x, x_for_column, window, cx);
                 if !embedded && decorations.whitespaces {
                     let source =
                         self.document.line_slice(line, display.first_column, display.first_column + display.starts.len().saturating_sub(1));
@@ -4920,7 +4967,12 @@ impl Frame {
                     let styles = self.with_placeholders(styles, line..line + 1, cx);
                     let shaped = self.shape_line(line, &display, &styles, window);
                     let base = f32::from(top) as i32 + self.metrics.ascent;
+                    let x_for_column = |column: usize, past_hints: bool| {
+                        let x = if past_hints { DisplayLine::x_past_hints } else { DisplayLine::x_for_column };
+                        text_x + x(&display, column, &shaped, &self.metrics)
+                    };
                     window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+                        self.paint_effects(&[], &styles, line, top, text_x, x_for_column, window, cx);
                         let origin = point(text_x + display.x, text_metrics.top_for_baseline(base));
                         shaped.paint(origin, text_metrics.line_height(), window, cx);
                         for (gap, left) in display.placed_gaps(&shaped, &self.metrics) {

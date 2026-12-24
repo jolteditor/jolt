@@ -13,7 +13,7 @@ use jolt_lsp::Client;
 use jolt_ui::documentation_pane::Documentation;
 
 use crate::editor_area::EditorArea;
-use crate::language_servers::{LanguageServers, shown_documentation};
+use crate::language_servers::{LanguageServers, answers_of, shown_documentation};
 
 pub(crate) struct Hints {
     pub servers: WeakEntity<LanguageServers>,
@@ -25,32 +25,17 @@ pub(crate) struct Hints {
 
 impl InlayHintProvider for Hints {
     fn hints(&self, cx: &mut App) -> Option<Task<Option<Vec<InlayHint>>>> {
-        let servers = self.servers.upgrade()?;
-        let asked: Vec<_> = servers
-            .read(cx)
-            .runs_of(&self.path)
-            .filter_map(|(_, client)| {
-                let (hints, client) = (client.inlay_hints(&self.path)?, client.clone());
-                Some(async move { Some(hints.await?.into_iter().map(|hint| (client.clone(), hint)).collect::<Vec<_>>()) })
-            })
-            .collect();
-        if asked.is_empty() {
-            return None;
-        }
-        let answers = cx.background_spawn(futures::future::join_all(asked));
+        let answers = answers_of(&self.servers, &self.path, Client::inlay_hints, cx)?;
         let known = self.found.clone();
         Some(cx.spawn(async move |_| {
-            let answers = answers.await;
-            if answers.iter().all(Option::is_none) {
-                return None;
-            }
-            let mut found: Vec<_> = answers.into_iter().flatten().flatten().collect();
+            let mut found = answers.await?;
             found.sort_by_key(|(_, hint)| hint.offset);
             let shown = found.iter().enumerate().map(|(id, (_, hint))| InlayHint {
                 offset: hint.offset,
                 parts: hint.parts.iter().map(|part| part.clone().into()).collect(),
                 padding: hint.padding,
                 id,
+                color: None,
             });
             let shown = shown.collect();
             *known.borrow_mut() = found;

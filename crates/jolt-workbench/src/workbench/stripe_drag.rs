@@ -607,7 +607,7 @@ pub(super) fn split_placeholder(theme: &Theme) -> Div {
                     let segments = [Segment::Move(from.0, from.1), Segment::Line(to.0, to.1)];
                     paint_path(
                         &segments,
-                        Paint { fill: None, stroke: Some(stroke), normalize: jolt_ui::java2d::StrokeControl::Default },
+                        Paint { fill: None, stroke: Some(stroke), normalize: jolt_ui::java2d::StrokeControl::Unsmoothed },
                         bounds,
                         window,
                         cx,

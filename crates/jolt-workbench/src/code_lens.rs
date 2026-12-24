@@ -14,7 +14,7 @@ use jolt_editor::{CodeLens, CodeLensProvider, Editor};
 use jolt_lsp::{Client, LensAction};
 
 use crate::editor_area::EditorArea;
-use crate::language_servers::LanguageServers;
+use crate::language_servers::{LanguageServers, answers_of};
 
 pub(crate) struct Lenses {
     pub servers: WeakEntity<LanguageServers>,
@@ -26,26 +26,10 @@ pub(crate) struct Lenses {
 
 impl CodeLensProvider for Lenses {
     fn lenses(&self, cx: &mut App) -> Option<Task<Option<Vec<CodeLens>>>> {
-        let servers = self.servers.upgrade()?;
-        let asked: Vec<_> = servers
-            .read(cx)
-            .runs_of(&self.path)
-            .filter_map(|(_, client)| {
-                let (lenses, client) = (client.code_lenses(&self.path)?, client.clone());
-                Some(async move { Some(lenses.await?.into_iter().map(|lens| (client.clone(), lens)).collect::<Vec<_>>()) })
-            })
-            .collect();
-        if asked.is_empty() {
-            return None;
-        }
-        let answers = cx.background_spawn(futures::future::join_all(asked));
+        let answers = answers_of(&self.servers, &self.path, Client::code_lenses, cx)?;
         let known = self.found.clone();
         Some(cx.spawn(async move |_| {
-            let answers = answers.await;
-            if answers.iter().all(Option::is_none) {
-                return None;
-            }
-            let found: Vec<_> = answers.into_iter().flatten().flatten().collect();
+            let found = answers.await?;
             let shown = found.iter().enumerate();
             let shown = shown.map(|(id, (_, lens))| CodeLens { range: lens.range.clone(), text: lens.text.clone().into(), id }).collect();
             *known.borrow_mut() = found;

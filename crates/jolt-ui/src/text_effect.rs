@@ -126,8 +126,7 @@ pub fn paint(
                 let path = wave.path(origin + image, y, start - image, end - image);
                 let clip = Bounds::new(point(px(origin + start), px(y)), size(px(end - start), px(height)));
                 // `HiDPIScaledGraphics` sets up `GraphicsUtil.setupAAPainting`.
-                let normalize = if scale > 1. { StrokeControl::Normalize } else { StrokeControl::Default };
-                let paint = Paint { fill: None, stroke: Some(Stroke::new(color, wave.stroke)), normalize };
+                let paint = Paint { fill: None, stroke: Some(Stroke::new(color, wave.stroke)), normalize: StrokeControl::Normalize };
                 java2d::paint_path(&path, paint, clip, window, cx);
                 start = end;
             }

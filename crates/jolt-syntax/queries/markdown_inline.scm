@@ -8,4 +8,4 @@
 (link_text) @markdown.link
 (link_label) @keyword
 (link_destination) @markdown.destination
-(uri_autolink) @markdown.link
+[(uri_autolink) (email_autolink)] @markdown.link

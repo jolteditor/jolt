@@ -148,6 +148,33 @@ pub(crate) struct LanguageServers {
     events: async_channel::Sender<(usize, Event)>,
 }
 
+/// Asks all the servers of a file something that they answer with a list, if there are any to ask. The answer has none if none of them
+/// can say now.
+pub(crate) fn answers_of<T, F>(
+    servers: &gpui::WeakEntity<LanguageServers>,
+    path: &Path,
+    ask: impl Fn(&Client, &Path) -> Option<F>,
+    cx: &App,
+) -> Option<Task<Option<Vec<(Client, T)>>>>
+where
+    T: Send + 'static,
+    F: Future<Output = Option<Vec<T>>> + Send + 'static,
+{
+    let servers = servers.upgrade()?;
+    let asked = servers.read(cx).runs_of(path).filter_map(|(_, client)| {
+        let (answer, client) = (ask(client, path)?, client.clone());
+        Some(async move { Some(answer.await?.into_iter().map(|found| (client.clone(), found)).collect::<Vec<_>>()) })
+    });
+    let asked: Vec<_> = asked.collect();
+    if asked.is_empty() {
+        return None;
+    }
+    Some(cx.background_spawn(async move {
+        let answers = futures::future::join_all(asked).await;
+        answers.iter().any(Option::is_some).then(|| answers.into_iter().flatten().flatten().collect())
+    }))
+}
+
 impl LanguageServers {
     pub fn new(
         root: PathBuf,
@@ -293,6 +320,13 @@ impl LanguageServers {
                 path: file.clone(),
                 found: Default::default(),
             });
+            let links = Rc::new(crate::document_links::Links {
+                servers: cx.weak_entity(),
+                editors: self.editors.downgrade(),
+                path: file.clone(),
+                found: Default::default(),
+            });
+            let colors = crate::document_links::colors(cx.weak_entity(), file.clone());
             let folding = Rc::new(crate::folding::Ranges { servers: cx.weak_entity(), path: file.clone() });
             let (this, leveled) = (cx.weak_entity(), file.clone());
             let level_handler: jolt_editor::LevelHandler =
@@ -313,7 +347,9 @@ impl LanguageServers {
                 editor.set_command_provider(Some(commands));
                 editor.set_semantic_provider(Some(names));
                 editor.set_inlay_hint_provider(Some(hints));
+                editor.set_color_provider(Some(colors));
                 editor.set_code_lens_provider(Some(lenses));
+                editor.set_link_provider(Some(links));
                 editor.set_folding_provider(Some(folding));
             });
         }
@@ -325,7 +361,9 @@ impl LanguageServers {
             editor.update(cx, |editor, cx| {
                 editor.refresh_names(cx);
                 editor.refresh_inlay_hints(cx);
+                editor.refresh_colors(cx);
                 editor.refresh_code_lenses(cx);
+                editor.refresh_links(cx);
                 editor.refresh_folding(cx);
             });
         }

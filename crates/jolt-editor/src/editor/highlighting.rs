@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use gpui::{FontStyle, FontWeight, UnderlineStyle};
+use gpui::{FontStyle, FontWeight};
 use jolt_theme::{EffectType, FontStyle as SchemeFontStyle, TextAttributes};
 use jolt_ui::documentation_pane::CodeSpan;
 
@@ -29,7 +29,15 @@ pub(super) struct Styled {
     range: Range<usize>,
     color: Option<Hsla>,
     font_style: SchemeFontStyle,
-    underline: Option<UnderlineStyle>,
+    /// The color of a line under them.
+    underline: Option<Hsla>,
+}
+
+/// The columns of a line of `len` characters from `first` on that `styles` underline, with the color.
+pub(super) fn underlined(styles: &[Styled], first: usize, len: usize) -> impl Iterator<Item = (usize, usize, Hsla)> {
+    let styles = &styles[styles.partition_point(|style| style.range.end <= first)..];
+    let styles = styles.iter().take_while(move |style| style.range.start < first + len);
+    styles.filter_map(move |style| Some((style.range.start.max(first) - first, style.range.end.min(first + len) - first, style.underline?)))
 }
 
 #[cfg(test)]
@@ -222,10 +230,7 @@ impl Frame {
                 continue;
             };
             let color = attributes.foreground.map(hsla);
-            let underline = (attributes.effect_type == EffectType::LineUnderscore)
-                .then_some(attributes.effect_color)
-                .flatten()
-                .map(|effect| UnderlineStyle { thickness: px(1.), color: Some(hsla(effect)), wavy: false });
+            let underline = (attributes.effect_type == EffectType::LineUnderscore).then_some(attributes.effect_color).flatten().map(hsla);
             let shown = match &self.projection {
                 Some(projection) => projection.shown_ranges(span.range.clone()),
                 None => vec![span.range.clone()],
@@ -282,7 +287,7 @@ impl Frame {
                 font,
                 color: style.and_then(|style| style.color).unwrap_or(self.colors.text),
                 background_color: None,
-                underline: style.and_then(|style| style.underline),
+                underline: None,
                 strikethrough: None,
             }
         };

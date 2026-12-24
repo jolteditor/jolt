@@ -482,6 +482,7 @@ impl Workbench {
         });
         let tab_menu = cx.subscribe_in(&editors, window, |this, _, event: &crate::editor_area::EditorAreaEvent, window, cx| match event {
             crate::editor_area::EditorAreaEvent::VcsChanged => this.refresh_vcs(cx),
+            crate::editor_area::EditorAreaEvent::SelectInProject(folder) => this.select_in_project(folder, window, cx),
             crate::editor_area::EditorAreaEvent::FilesChanged => {
                 this.project_view.update(cx, |view, cx| view.refresh(cx));
                 this.refresh_vcs(cx);

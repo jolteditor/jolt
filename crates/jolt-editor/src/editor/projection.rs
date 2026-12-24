@@ -341,6 +341,24 @@ impl Projection {
         let folds = self.folds.0[first..].iter().map(|(fold, at)| (fold.clone(), shown(at)));
         folds.take_while(|(_, shown)| shown.start < r.end).collect()
     }
+    pub fn has_folds(&self) -> bool {
+        !self.folds.0.is_empty()
+    }
+    /// Where the placeholder shows of the fold that all of the characters `r` are in, which may begin and end with it
+    /// (`EditorPainter.collectVisibleInnerHighlighters`).
+    pub fn placeholder_around(&self, r: &Range<usize>) -> Option<(Position, Position)> {
+        let first = self.folds.0.partition_point(|(fold, _)| fold.end < r.end);
+        let (_, at) = self.folds.0[first..].iter().take(2).find(|(fold, _)| fold.start <= r.start && r.end <= fold.end)?;
+        // An empty one right after a fold isn't in it.
+        if r.is_empty() && self.folds.backward(at.end) == r.start {
+            return None;
+        }
+        let place = |at| {
+            let (line, column) = self.doc.position_of(at);
+            Position { line, column }
+        };
+        Some((place(self.wraps.forward(at.start)), place(self.wraps.forward(at.end - 1) + 1)))
+    }
     pub fn visual(&self, p: Position) -> Position {
         let i = self.source.char_index(p.line, p.column);
         let (line, column) = self.doc.position_of(self.wraps.forward(self.folds.forward(i)));
@@ -568,6 +586,13 @@ mod tests {
         assert_eq!(p.logical(Position { line: 0, column: 5 }), Position { line: 1, column: 2 });
         assert_eq!(p.placeholders(0..9), [(2..6, 2..5)]);
         assert!(p.placeholders(0..2).is_empty() && p.placeholders(5..9).is_empty());
+        let at = |column| Position { line: 0, column };
+        for inside in [2..6, 2..3, 4..6, 3..3] {
+            assert_eq!(p.placeholder_around(&inside), Some((at(2), at(5))), "{inside:?}");
+        }
+        for outside in [1..3, 5..7, 0..1, 6..7, 6..6] {
+            assert_eq!(p.placeholder_around(&outside), None, "{outside:?}");
+        }
     }
 
     #[test]

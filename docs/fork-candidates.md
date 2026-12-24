@@ -119,14 +119,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   measures.
 - **Fork:** one text measure for every component.
 
-### Stroke normalization depends on the hint and the scale
+### Stroke normalization depends on antialiasing and the scale
 
-- **IntelliJ:** strokes painted with `VALUE_STROKE_NORMALIZE` (`GraphicsUtil.setupAAPainting`: label
-  tags, diff dividers, combo arrows) move to device pixel centers at every scale; strokes painted
-  without a hint (the log graph, balloons, breadcrumb separators) move at 1x only. At 2x the log
-  graph's 3-device-pixel lines and the balloon outline sit on whole pixels and come out half-covered
-  at their edges, and the same kind of line looks crisp in one place and soft in another.
-- **Jolt:** `java2d::StrokeControl` (`Pure`, `Default`, `Normalize`) and `java2d::normalizes`.
+- **IntelliJ:** antialiased strokes move to device pixel centers at every scale, unless the painter asks for
+  `VALUE_STROKE_PURE`. At 2x a stroke a logical pixel wide then covers one device pixel and half of each beside it, so
+  balloon outlines, color swatches and breadcrumb separators are soft. Strokes without antialiasing do so at 1x only, and
+  are crisp at both.
+- **Jolt:** `java2d::StrokeControl` (`Pure`, `Unsmoothed`, `Normalize`) and `java2d::normalizes`.
 - **Fork:** snap every stroke so that its edges fall on device pixels (by its width in device
   pixels), at every scale.
 
@@ -1508,6 +1507,29 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   outer list's (`YAMLCopyPasteProcessor.fixOffset`). It also does that in the value of an item's key (`- run: `).
 - **Jolt:** the same, in `Code::pasted_in_yaml` (`crates/jolt-editor/src/smart_keys/yaml_pasting.rs`).
 - **Fork:** the innermost hyphen, and no items for the value of a key.
+
+### Web addresses are found by different rules in each language
+
+- **IntelliJ:** each language has its own rule for which texts may hold addresses. In JSON an address as a property's value is a link,
+  but one in an array isn't (`JsonWebReferenceContributor`). An address that starts with `HTTPS://` isn't found, and one that
+  starts with `www.` only in Markdown (`URLUtil`, `IssueNavigationConfiguration`).
+- **Jolt:** the same, in `address_parts` (`crates/jolt-syntax/src/addresses.rs`) and `web_links`
+  (`crates/jolt-editor/src/web_links.rs`).
+- **Fork:** one rule for every comment and string.
+
+### A highlighted placeholder has slivers beside its border
+
+- **IntelliJ:** the background of a placeholder with a search match is filled up to the fraction of a pixel, and its border isn't
+  (`EditorPainter.paintFoldingBackground`), so on some lines a column of the background shows outside of the border.
+- **Jolt:** both end at the same pixel (`paint_placeholder_problems` in `crates/jolt-editor/src/editor/diagnostics.rs`).
+- **Fork:** nothing to do.
+
+### Problems around folded text stop at its placeholder
+
+- **IntelliJ:** an error that goes on at both sides of folded text isn't shown on the placeholder, and neither is one that starts in it,
+  while one that is all in it is (`EditorPainter.getInnerHighlighterAttributes`).
+- **Jolt:** the same, by `PaintedDiagnostic::on_placeholder`.
+- **Fork:** go through the placeholder.
 
 ### The mouse wheel steps a spinner by three
 

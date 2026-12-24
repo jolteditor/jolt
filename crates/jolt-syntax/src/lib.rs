@@ -2,6 +2,7 @@
 //! grammars (a deliberate difference: see `docs/architecture.md`). The colors are still the editor
 //! color scheme's, by IntelliJ's keys.
 
+mod addresses;
 mod commands;
 mod elements;
 mod folding;
@@ -27,6 +28,7 @@ use std::time::{Duration, Instant};
 use ropey::Rope;
 use tree_sitter::{InputEdit, Node, ParseOptions, Parser, Point, QueryCursor, StreamingIterator as _, Tree};
 
+pub use addresses::Addresses;
 pub use commands::Subject;
 pub use elements::{Element, ElementKind};
 pub use folding::{Fold, FoldKind};
@@ -210,7 +212,12 @@ fn paint(
     while let Some(found_match) = matches.next() {
         for capture in found_match.captures() {
             if let Some(keys) = config.keys[capture.index as usize] {
-                found.push((capture.node.byte_range(), found_match.pattern_index, keys));
+                let mut range = capture.node.byte_range();
+                // Markdown's `<address>`: the brackets aren't part of the token (`MarkdownTokenTypes.AUTOLINK`).
+                if matches!(capture.node.kind(), "uri_autolink" | "email_autolink") {
+                    range = range.start + 1..range.end - 1;
+                }
+                found.push((range, found_match.pattern_index, keys));
                 // `XmlNsPrefixAnnotator`.
                 if let Some(prefix) = markup::prefix(rope, capture.node) {
                     found.push((prefix, found_match.pattern_index, &["XML_NS_PREFIX", "DEFAULT_INSTANCE_FIELD"]));

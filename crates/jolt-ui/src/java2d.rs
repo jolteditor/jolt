@@ -83,11 +83,9 @@ pub struct Paint {
 pub enum StrokeControl {
     /// `VALUE_STROKE_PURE`, or a shape that is only filled: never normalized.
     Pure,
-    /// `VALUE_STROKE_DEFAULT`, the hint a painter that sets none has: normalized at 1x only (see
-    /// [`normalizes`]).
-    Default,
-    /// `VALUE_STROKE_NORMALIZE` set by the painter (`GraphicsUtil.setupAAPainting`): normalized at
-    /// every scale.
+    /// A painter that doesn't smooth shapes (`KEY_ANTIALIASING` is off): see [`normalizes`].
+    Unsmoothed,
+    /// `VALUE_STROKE_NORMALIZE` (`GraphicsUtil.setupAAPainting`), or no hint, with antialiasing: normalized at every scale.
     Normalize,
 }
 
@@ -96,7 +94,7 @@ impl StrokeControl {
     pub fn applies(self, scale: f32) -> bool {
         match self {
             StrokeControl::Pure => false,
-            StrokeControl::Default => normalizes(scale),
+            StrokeControl::Unsmoothed => normalizes(scale),
             StrokeControl::Normalize => true,
         }
     }
@@ -154,17 +152,14 @@ pub fn normalize(v: f32) -> f32 {
     v.floor() + 0.5
 }
 
-/// Whether strokes drawn with the default stroke hint at `scale` device pixels a pixel are
-/// normalized: at 1x only. On a Retina screen the reference build's strokes painted without a
-/// hint stay where their coordinates put them (a stroke 3 device pixels wide at a whole pixel
-/// covers half of each pixel beside its middle two), where at 1x, or with `VALUE_STROKE_NORMALIZE`
-/// set, they move to pixel centers.
+/// Whether strokes drawn without antialiasing at `scale` device pixels a pixel cover the pixels at their coordinates: at 1x only.
+/// Above it a line a logical pixel wide is centered on its coordinate, and covers as many whole device pixels before it as after it.
 pub fn normalizes(scale: f32) -> bool {
     scale == 1.
 }
 
 /// `Graphics.drawRect(0, 0, width - 1, height - 1)` with the default stroke (1 wide, default
-/// hint) around a box, as its edges' extents in logical pixels: normalized at 1x, each edge is the
+/// hint, no antialiasing) around a box, as its edges' extents in logical pixels: normalized at 1x, each edge is the
 /// row or column of pixels inside the box; above it the stroke straddles the outline, so the top
 /// and left edges show their inner half (a device pixel at 2x) and the right and bottom ones lie
 /// half a pixel in from the box's sides, a whole pixel wide.

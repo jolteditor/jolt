@@ -205,6 +205,18 @@ impl ActionShortcuts {
     }
 }
 
+/// The text of an action's first mouse shortcut (`KeymapUtil.getMouseShortcutText`).
+#[derive(Clone)]
+pub struct ActionClickTexts(pub std::rc::Rc<dyn Fn(&str) -> Option<String>>);
+
+impl gpui::Global for ActionClickTexts {}
+
+impl ActionClickTexts {
+    pub fn text(id: &str, cx: &App) -> Option<String> {
+        cx.try_global::<Self>().and_then(|texts| (texts.0)(id))
+    }
+}
+
 /// The actions that a click of a mouse button with some keys down performs (`Keymap.getActionIds`).
 #[derive(Clone)]
 pub struct ActionClicks(pub ActionsOfClick);

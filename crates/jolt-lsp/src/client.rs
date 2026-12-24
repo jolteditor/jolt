@@ -1055,6 +1055,8 @@ fn client_capabilities() -> ClientCapabilities {
             references: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
             document_highlight: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
             document_symbol: Some(crate::document_symbols::capabilities()),
+            document_link: Some(crate::document_links::capabilities()),
+            color_provider: Some(DocumentColorClientCapabilities { dynamic_registration: Some(false) }),
             hover: Some(HoverClientCapabilities {
                 dynamic_registration: Some(false),
                 content_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),

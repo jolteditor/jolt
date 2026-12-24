@@ -144,7 +144,7 @@ impl Editor {
             .filter(|event| window.is_window_active() && event.pressed_button.is_none() && !event.modifiers.modified())
             .and_then(|event| self.offset_under(event.position, window, cx));
         let Some(offset) = offset else { return self.close_hover(cx) };
-        let (problem, element) = (self.problem_at(offset), self.hovered_word(offset));
+        let (problem, element) = (self.problem_at(offset, cx), self.hovered_word(offset));
         let settings = CodeEditingSettings::get(cx);
         let provider = self.hover.provider.clone().filter(|_| element.is_some() && settings.documentation_on_hover);
         let delay = Duration::from_millis(settings.tooltip_delay.into());
@@ -277,7 +277,7 @@ impl Editor {
     fn show_hover(&mut self, hover: Hover, window: &mut Window, cx: &mut Context<Self>) {
         self.close_popup(cx);
         let Hover { offset, documentation, fix, keep, stripe } = hover;
-        let problem = stripe.as_ref().map(|(problem, _)| problem.clone()).or_else(|| self.problem_at(offset));
+        let problem = stripe.as_ref().map(|(problem, _)| problem.clone()).or_else(|| self.problem_at(offset, cx));
         if problem.is_none() && documentation.is_none() {
             return;
         }
@@ -494,6 +494,10 @@ impl Editor {
     /// Whether the mouse, at `location` on the screen, goes to a popup there.
     pub(super) fn is_moving_to_popup(&mut self, location: Point<Pixels>, popup: Bounds<Pixels>) -> bool {
         self.hover.tracker.is_moving_towards(location, Some(popup))
+    }
+
+    pub(super) fn is_hover_shown(&self) -> bool {
+        self.hover.current.is_some()
     }
 
     pub(super) fn awaits_popup(&self) -> bool {

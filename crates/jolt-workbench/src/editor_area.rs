@@ -303,6 +303,8 @@ pub enum EditorAreaEvent {
     SavedAll(Vec<PathBuf>),
     /// Search Everywhere's files with a name.
     FindFile(String),
+    /// A link to a folder was followed.
+    SelectInProject(PathBuf),
     /// Files were made, renamed or deleted.
     FilesChanged,
     /// A file's document took the text the file has now.

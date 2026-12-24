@@ -19,6 +19,7 @@ use crate::balloon::{self, Position};
 use crate::color_util::blend_colors_in_rgb;
 use crate::editor_hint;
 use crate::ide_tooltip::contains;
+use crate::java2d::{self, Paint, Segment, Stroke, StrokeControl};
 use crate::text_metrics::java_string_width;
 use crate::theme::{ActiveTheme, Theme};
 use crate::wrapped_text::{Line, Run, height, layout_spaced, text_at};
@@ -131,9 +132,6 @@ impl ParameterInfo {
             blend_colors_in_rgb(background, base, (opacity as f64 / 100.).clamp(0., 1.))
         };
         let separator = theme.color_or("ToolTip.separatorColor", if theme.is_dark() { 0x545658 } else { 0xD1D1D1 });
-        // Without stroke normalization a line is centered on its coordinate.
-        let shift = if crate::java2d::normalizes(window.scale_factor()) { 0. } else { 0.5 };
-
         let count = laid_out.len();
         let mut total = 0.;
         let mut rows = div().w(px(row_width)).flex().flex_col();
@@ -166,8 +164,17 @@ impl ParameterInfo {
                 );
             }
             if index + 1 < count {
-                let line = div().absolute().left(px(PADDING - shift)).top(px(y - 1. - shift)).w(px(row_width - 2. * PADDING + 1.));
-                row = row.child(line.h(px(1.)).bg(separator));
+                // `drawLine`, whose ends stick out by half its width.
+                let line = canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, cx| {
+                        let (left, y) = (f32::from(bounds.left()) + 1., f32::from(bounds.top()) + 1.);
+                        let path = [Segment::Move(left, y), Segment::Line(f32::from(bounds.right()) - 1., y)];
+                        let paint = Paint { fill: None, stroke: Some(Stroke::new(separator, 1.)), normalize: StrokeControl::Normalize };
+                        java2d::paint_path(&path, paint, bounds, window, cx);
+                    },
+                );
+                row = row.child(line.absolute().left(px(PADDING - 1.)).top(px(y - 2.)).w(px(row_width - 2. * PADDING + 2.)).h(px(3.)));
             }
             total += y;
             rows = rows.child(row.w(px(row_width)).h(px(y)).children(texts));

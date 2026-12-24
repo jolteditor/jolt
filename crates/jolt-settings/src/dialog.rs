@@ -1008,8 +1008,11 @@ impl SettingsDialog {
                         let tip = f32::from(bounds.origin.x) + tip;
                         let clip = gpui::Bounds::from_corners(point(px(tip - 2.), px(top)), point(px(tip + 2.), px(top + 23.)));
                         let path = [Segment::Move(tip - 9., top), Segment::Line(tip, top + 11.5), Segment::Line(tip - 9., top + 23.)];
-                        let paint =
-                            Paint { fill: None, stroke: Some(Stroke::new(color, 1.)), normalize: jolt_ui::java2d::StrokeControl::Default };
+                        let paint = Paint {
+                            fill: None,
+                            stroke: Some(Stroke::new(color, 1.)),
+                            normalize: jolt_ui::java2d::StrokeControl::Normalize,
+                        };
                         jolt_ui::java2d::paint_path(&path, paint, clip, window, cx);
                     }
                 },

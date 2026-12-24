@@ -23,6 +23,7 @@ mod diagnostics;
 mod dialogs;
 mod diff_viewer;
 mod diff_window;
+mod document_links;
 mod documentation_popup;
 mod editor_actions;
 mod editor_area;

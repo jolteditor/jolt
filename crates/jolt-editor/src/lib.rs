@@ -39,6 +39,7 @@ pub mod surrounding;
 mod text_actions;
 pub mod text_field;
 pub mod unwrapping;
+mod web_links;
 
 pub use annotation::{AnnotationColumn, GutterAnnotation};
 pub use document::{Document, Opened};
@@ -52,8 +53,9 @@ pub use editor::folding::{ACTIONS as FOLDING_ACTIONS, FoldingKind, FoldingProvid
 pub use editor::font_size::FontSizeToReset;
 pub use editor::highlighting::code_spans;
 pub use editor::hover_popup::{DocumentationProvider, HoverDocumentation};
-pub use editor::inlay_hints::{InlayHint, InlayHintProvider};
+pub use editor::inlay_hints::{ColorProvider, InlayHint, InlayHintProvider};
 pub use editor::inspection_popup::{HighlightLevel, InspectionWidget, LevelHandler};
+pub use editor::links::{LinkProvider, TextLink};
 pub use editor::navigation::{NAVIGATION, NavigationProvider, USAGES};
 pub use editor::occurrences::{Occurrence, OccurrenceProvider};
 pub use editor::offered_commands::{CommandPreview, CommandProvider, CommandRequest, FoundCommand};

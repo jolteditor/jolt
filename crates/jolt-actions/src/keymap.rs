@@ -355,6 +355,11 @@ impl ResolvedKeymap {
         self.mouse.iter().filter(move |(_, list)| list.contains(&shortcut)).map(|(id, _)| id.as_str())
     }
 
+    /// The clicks that perform an action.
+    pub fn clicks(&self, action_id: &str) -> &[MouseShortcut] {
+        self.mouse.get(action_id).map(Vec::as_slice).unwrap_or_default()
+    }
+
     pub fn shortcuts(&self, action_id: &str) -> &[Shortcut] {
         self.shortcuts.get(action_id).map(Vec::as_slice).unwrap_or_default()
     }

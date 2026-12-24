@@ -72,7 +72,7 @@ impl Editor {
         found
     }
 
-    pub(super) fn painted_tags(&self, span: impl Fn((Position, Position)) -> Span, cx: &App) -> Vec<diagnostics::PaintedDiagnostic> {
+    pub(super) fn painted_tags(&self, place: diagnostics::Place, cx: &App) -> Vec<diagnostics::PaintedDiagnostic> {
         let tags = self.highlighted_tags(cx);
         let (settings, theme) = (EditorSettings::get(cx).tag_tree, cx.theme());
         let colors = if tags.len() > 1 {
@@ -86,14 +86,10 @@ impl Editor {
         let mut painted = Vec::new();
         for (tag, color) in tags.iter().zip(colors) {
             for range in [&tag.start, &tag.end].into_iter().flatten() {
-                painted.push(diagnostics::PaintedDiagnostic {
-                    span: span((self.position_of(range.start), self.position_of(range.end))),
-                    after_end_of_line: false,
-                    attributes: jolt_theme::TextAttributes { background: Some(color), ..Default::default() },
-                });
+                let attributes = jolt_theme::TextAttributes { background: Some(color), ..Default::default() };
+                painted.extend(diagnostics::PaintedDiagnostic::new(range, diagnostics::Folded::Hidden, &attributes, place));
             }
         }
-        painted.retain(|painted| painted.span.0 != painted.span.1);
         painted
     }
 
