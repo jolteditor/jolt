@@ -25,6 +25,7 @@ pub const DEFAULT_WEIGHT: f32 = 0.33;
 pub struct ToolWindowInfo {
     pub id: &'static str,
     pub title: SharedString,
+    /// Its 20 pixel icon.
     pub icon: &'static str,
     pub anchor: Anchor,
     /// Shares the docking area with the other tool window of the same anchor (the second half).
@@ -38,8 +39,6 @@ pub struct ToolWindowInfo {
     /// Its button is on a stripe (`isShowStripeButton`); the others are listed under the stripe's
     /// More button until they are shown.
     pub on_stripe: bool,
-    /// The icon its list rows show (the tool window's 16 pixel icon).
-    pub small_icon: &'static str,
     /// It shows in a window of its own (`ToolWindowType.FLOATING`), whether shown or hidden.
     pub floating: bool,
     /// Where its floating window was last (`WindowInfo.floatingBounds`).
@@ -62,7 +61,6 @@ impl ToolWindowInfo {
             empty_text: "Nothing to show".into(),
             top_toolbar: false,
             on_stripe: true,
-            small_icon: icon,
             floating: false,
             floating_bounds: None,
             weight: DEFAULT_WEIGHT,
@@ -77,9 +75,8 @@ impl ToolWindowInfo {
     }
 
     /// Registered without a stripe button (`isShowStripeButton` false in the default layout).
-    fn off_stripe(mut self, small_icon: &'static str) -> Self {
+    fn off_stripe(mut self) -> Self {
         self.on_stripe = false;
-        self.small_icon = small_icon;
         self
     }
 
@@ -93,6 +90,11 @@ impl ToolWindowInfo {
         self
     }
 
+    /// Its 16 pixel icon, which lists show.
+    pub fn small_icon(&self) -> SharedString {
+        icon_of_size(self.icon, 16)
+    }
+
     fn visible(mut self) -> Self {
         self.visible = true;
         self
@@ -102,6 +104,12 @@ impl ToolWindowInfo {
         self.empty_text = text.into();
         self
     }
+}
+
+/// `loadIconCustomVersionOrScale`: `icon`, a 20 pixel one, for a place `size` pixels large. Its 16 pixel version is the plain one,
+/// which other sizes are scaled from.
+pub fn icon_of_size(icon: &'static str, size: i32) -> SharedString {
+    if size == 20 { icon.into() } else { icon.replace("@20x20", "").into() }
 }
 
 pub const PROJECT: &str = "Project";
@@ -137,15 +145,12 @@ pub fn default_layout() -> Vec<ToolWindowInfo> {
         ToolWindowInfo::new("Services", "Services", toolwindows::SERVICES, Bottom).empty_text("No services configured"),
         // The platform's tool windows without a stripe button until shown: their contents are
         // not ported yet.
-        ToolWindowInfo::new("Bookmarks", "Bookmarks", "expui/toolwindows/bookmarks@20x20.svg", Left)
-            .off_stripe("expui/toolwindows/bookmarks.svg"),
-        ToolWindowInfo::new(FIND, "Find", "expui/toolwindows/find@20x20.svg", Bottom).off_stripe("expui/toolwindows/find.svg"),
+        ToolWindowInfo::new("Bookmarks", "Bookmarks", "expui/toolwindows/bookmarks@20x20.svg", Left).off_stripe(),
+        ToolWindowInfo::new(FIND, "Find", "expui/toolwindows/find@20x20.svg", Bottom).off_stripe(),
         // `HierarchyBrowserManager` registers it.
-        ToolWindowInfo::new(HIERARCHY, "Hierarchy", "expui/toolwindows/hierarchy@20x20.svg", Right)
-            .off_stripe("expui/toolwindows/hierarchy.svg")
-            .top_toolbar(),
-        ToolWindowInfo::new("Run", "Run", "expui/toolwindows/run@20x20.svg", Bottom).off_stripe("expui/toolwindows/run.svg"),
-        ToolWindowInfo::new("Debug", "Debug", "expui/toolwindows/debug@20x20.svg", Bottom).off_stripe("expui/toolwindows/debug.svg"),
-        ToolWindowInfo::new("TODO", "TODO", "expui/toolwindows/todo@20x20.svg", Bottom).off_stripe("expui/toolwindows/todo.svg"),
+        ToolWindowInfo::new(HIERARCHY, "Hierarchy", "expui/toolwindows/hierarchy@20x20.svg", Right).off_stripe().top_toolbar(),
+        ToolWindowInfo::new("Run", "Run", "expui/toolwindows/run@20x20.svg", Bottom).off_stripe(),
+        ToolWindowInfo::new("Debug", "Debug", "expui/toolwindows/debug@20x20.svg", Bottom).off_stripe(),
+        ToolWindowInfo::new("TODO", "TODO", "expui/toolwindows/todo@20x20.svg", Bottom).off_stripe(),
     ]
 }

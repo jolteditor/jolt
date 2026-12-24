@@ -75,6 +75,7 @@ pub(crate) use frame_options::{COLUMN_MODE, WIDGETS_GROUP, is_widget_on, status_
 pub use frame_options::{choose_frame_option, frame_option};
 mod problems;
 mod stripe_drag;
+mod stripes;
 mod transfers;
 mod usages;
 pub struct Workbench {
@@ -106,6 +107,8 @@ pub struct Workbench {
     header_menu_tool: Option<&'static str>,
     /// A tool window dragged by its stripe button or header (`ToolWindowDragHelper`).
     stripe_drag: Option<stripe_drag::StripeDrag>,
+    /// The side the dragged More button would go to.
+    more_drag: Option<Anchor>,
     /// The modifier that shows the hidden tool window bars, and the modifiers now down.
     stripe_keys: frame_options::StripeKeys,
     modifiers: gpui::Modifiers,
@@ -128,6 +131,9 @@ pub struct Workbench {
     /// Where the left button went down on a stripe button, which its drag keeps under the pointer
     /// (`setInitialOffsetFromStripeButton`).
     stripe_press: Option<gpui::Point<Pixels>>,
+    /// The width of the bar being resized less the mouse's distance from the frame's edge, from the first move of the drag on
+    /// (`ResizeStripeManager.myDelta`).
+    bar_drag_offset: Option<i32>,
     /// The popup a main toolbar button opened.
     toolbar_popup: Option<jolt_ui::list_popup::PopupWindow>,
     /// Waits for documentation to show.
@@ -156,6 +162,7 @@ pub struct Workbench {
     pub(crate) nav_bar: Entity<crate::nav_bar::NavBar>,
     problems_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip,
     stripe_bounds: StripeBounds,
+    stripe_buttons: StripeButtons,
     /// A fetch runs (`GitFetchSupport.isFetchRunning`), which disables Fetch.
     fetching: bool,
     _subscriptions: Vec<Subscription>,
@@ -251,6 +258,7 @@ impl Workbench {
         let notifications = cx.new(|cx| NotificationBalloons::new(window, cx));
         let tool_window_balloon = cx.new(|_| ToolWindowBalloon::default());
         let stripe_bounds = StripeBounds::default();
+        let stripe_buttons = StripeButtons::default();
         cx.default_global::<WindowBalloons>().0.insert(
             window_id,
             WindowNotifications {
@@ -258,6 +266,7 @@ impl Workbench {
                 root: root.clone(),
                 tool_window_balloon: tool_window_balloon.downgrade(),
                 stripe_bounds: stripe_bounds.clone(),
+                stripe_buttons: stripe_buttons.clone(),
             },
         );
         cx.on_release(move |_, cx| {
@@ -609,6 +618,7 @@ impl Workbench {
             context_menu: jolt_ui::popup_menu::ContextMenu::default(),
             header_menu_tool: None,
             stripe_drag: None,
+            more_drag: None,
             stripe_keys: Default::default(),
             modifiers: Default::default(),
             active_stack: Vec::new(),
@@ -619,6 +629,7 @@ impl Workbench {
             frame_title: None,
             island_bounds: Default::default(),
             stripe_press: None,
+            bar_drag_offset: None,
             toolbar_popup: None,
             quick_documentation: None,
             quick_definition: None,
@@ -637,6 +648,7 @@ impl Workbench {
             nav_bar,
             problems_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip::new(cx),
             stripe_bounds,
+            stripe_buttons,
             fetching: false,
             _subscriptions: vec![
                 subscription,
@@ -939,7 +951,7 @@ impl Workbench {
             .map(|tw| ToolItem {
                 id: tw.id,
                 title: tw.title.clone(),
-                icon: tw.small_icon,
+                icon: tw.small_icon(),
                 shortcut: jolt_ui::popup_menu::ActionShortcuts::text(&action_id(tw.id), cx),
                 mnemonic: None,
             })
@@ -2190,13 +2202,7 @@ impl Workbench {
                 MenuEntry::Separator,
                 MenuEntry::Item(dock),
                 MenuEntry::Separator,
-                // `ToolWindowShowNamesAction`: the stripe buttons' names under their icons.
-                MenuEntry::Item(MenuItem {
-                    enabled: false,
-                    unported: true,
-                    icon: MenuIcon::Unchecked,
-                    ..MenuItem::new("ToolWindowShowNamesAction", "Show Tool Window Names")
-                }),
+                stripes::show_names_entry(cx),
             ]);
         }
         // `ActionPlaces.TOOLWINDOW_POPUP`, `TOOLWINDOW_HEADER_EMPTY_SPACE_POPUP` and
@@ -2388,6 +2394,10 @@ impl Workbench {
         }
         if id == "DockPinnedMode" {
             self.redock(tool, window, cx);
+            return;
+        }
+        if id == stripes::SHOW_NAMES {
+            choose_frame_option(id, cx);
             return;
         }
         if let Some(&(_, side, split)) = window_actions::PLACES.iter().find(|place| place.0 == id) {
@@ -3820,274 +3830,6 @@ impl Workbench {
         visible
     }
 
-    fn render_stripe(&self, side: Anchor, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let left = side == Anchor::Left;
-        // The left stripe also holds the bottom tool windows; split bottom ones go right.
-        let (top_anchor, bottom_split) = if left { (Anchor::Left, false) } else { (Anchor::Right, true) };
-        // The dragged tool window leaves its stripe while it moves (`startDrag`).
-        let dragged = self.stripe_drag.as_ref().map(|drag| drag.id);
-        let target = self.stripe_drag.as_ref().and_then(|drag| drag.target);
-        let on_stripe = |tw: &&ToolWindowInfo| tw.on_stripe && self.available(tw) && Some(tw.id) != dragged;
-        let dropping_here = target.is_some_and(|t| t.anchor == top_anchor);
-        let top: Vec<_> = self.tool_windows.iter().filter(|tw| tw.anchor == top_anchor && !tw.split).filter(on_stripe).collect();
-        let top_split: Vec<_> = self.tool_windows.iter().filter(|tw| tw.anchor == top_anchor && tw.split).filter(on_stripe).collect();
-        // The bottom group stacks up from the bottom edge: the first tool window is lowest.
-        let bottom: Vec<_> =
-            self.tool_windows.iter().filter(|tw| tw.anchor == Anchor::Bottom && tw.split == bottom_split).filter(on_stripe).rev().collect();
-        // `MoreSquareStripeButton.isAvailable`: while some tool window has no stripe button.
-        let more = left && self.tool_windows.iter().any(|tw| !tw.on_stripe);
-
-        let cell = tool_window::stripe::button_size(theme);
-        let mut stripe = div()
-            // The stripe's border toward the content: 1px, transparent in Islands; the right
-            // stripe's is at its left (`ToolWindowRightToolbar`'s `customLineLeft`).
-            .w(cell.width + px(1.))
-            .when(!left, |d| d.pl(px(1.)))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .when(!theme.is_islands(), |d| d.bg(tool_window::stripe::background(theme)))
-            // `ToolWindowToolbar`'s top wrapper: a line along its top in the main toolbar's border
-            // color (transparent in Islands) over the top buttons.
-            .child(div().w(cell.width).h(px(1.)).flex_none().bg(main_toolbar_theme::border_color(theme)))
-            .children(self.stripe_group_elements(top, (top_anchor, false), target, left, window, cx))
-            // `getButtonsToLayOut`: during a drag the separator shows even without split buttons,
-            // in its drag-and-drop color, with the empty half's placeholder below it.
-            // (`processDrop`: the stripe the drop goes to).
-            .when(!top_split.is_empty() || dropping_here, |d| d.child(stripe_separator(theme, left, dropping_here && top_split.is_empty())))
-            .when(dropping_here && top_split.is_empty() && target.is_none_or(|t| (t.anchor, t.split) != (top_anchor, true)), |d| {
-                d.child(stripe_drag::split_placeholder(theme))
-            })
-            .children(self.stripe_group_elements(top_split, (top_anchor, true), target, left, window, cx));
-        if more {
-            // `ShowMoreToolWindowsAction`: lists those without a stripe button, beside the stripe
-            // level with the button.
-            let bounds = self.stripe_bounds.clone();
-            // `MoreSquareStripeButton.updateToolTipText`: beside the button, at once.
-            let help = HelpTooltip::new(
-                ActionTexts::message("messages.UIBundle", "tool.window.new.stripe.more.title", &[], cx).unwrap_or_default(),
-            )
-            .location(if left { jolt_ui::help_tooltip::Alignment::Right } else { jolt_ui::help_tooltip::Alignment::Left })
-            .initial_delay(std::time::Duration::ZERO)
-            .hide_delay(std::time::Duration::ZERO);
-            stripe = stripe.child(
-                help.wrap(
-                    stripe_cell(theme, left)
-                        .id("stripe-more-cell")
-                        .relative()
-                        .child(
-                            gpui::canvas(move |cell, _, _| _ = bounds.borrow_mut().insert(MORE_TOOL_WINDOWS, cell), |_, _, _, _| {})
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full(),
-                        )
-                        .child(
-                            ActionButton::new("stripe-more", general::MORE_HORIZONTAL_20)
-                                .size(stripe_button_size(theme, left))
-                                .icon_size(tool_window::stripe::icon_size(theme))
-                                .radius(tool_window::stripe::button_radius(theme))
-                                .hover_background(tool_window::stripe::button_hover_background(theme))
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.show_more_tool_windows(window, cx))),
-                        ),
-                    "stripe-more-cell",
-                ),
-            );
-        }
-        // The bottom group stacks up from the bottom: its visual order is the reverse of its own.
-        let bottom = self.stripe_group_elements(bottom, (Anchor::Bottom, bottom_split), target, left, window, cx);
-        let columns = self.stripe_bounds.clone();
-        let column_id = if left { stripe_drag::LEFT_COLUMN } else { stripe_drag::RIGHT_COLUMN };
-        stripe
-            .relative()
-            // The column's bounds, for the drop zones (`StripeV2.containsPoint`).
-            .child(
-                gpui::canvas(move |bounds, _, _| _ = columns.borrow_mut().insert(column_id, bounds), |_, _, _, _| {})
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-            )
-            .child(div().flex_1())
-            .children(bottom)
-    }
-
-    /// A stripe group's buttons top to bottom, with the dragged button's slot when the drop goes
-    /// there (`AbstractDroppableStripe.layoutDragButton`).
-    fn stripe_group_elements(
-        &self,
-        group: Vec<&ToolWindowInfo>,
-        (anchor, split): (Anchor, bool),
-        target: Option<stripe_drag::DropTarget>,
-        left: bool,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Vec<gpui::AnyElement> {
-        let theme = cx.theme();
-        let mut elements: Vec<gpui::AnyElement> = group.into_iter().map(|tw| self.stripe_button(tw, left, window, cx)).collect();
-        if let Some(target) = target.filter(|t| t.anchor == anchor && t.split == split) {
-            let slot = stripe_drag::drop_slot(theme, left);
-            // A slot of the empty split half shows the placeholder over it.
-            let slot = if split && anchor != Anchor::Bottom && elements.is_empty() {
-                slot.relative().child(stripe_drag::split_placeholder(theme).absolute().top_0().left_0())
-            } else {
-                slot
-            };
-            elements.insert(target.slot.min(elements.len()), slot.into_any_element());
-        }
-        elements
-    }
-
-    /// `ShowMoreToolWindowsAction`: the tool windows without a stripe button
-    /// (`ToolWindowsGroup.getToolWindowActions` skipping those shown), by their ⌘ digit and then
-    /// their id, at least 300 wide, at the stripe's right edge level with the More button.
-    /// Choosing one shows it, which puts its button on its stripe.
-    fn show_more_tool_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, PopupWindow};
-        const MIN_POPUP_WIDTH: f32 = 300.;
-        let Some(button) = self.stripe_bounds.borrow().get(MORE_TOOL_WINDOWS).copied() else { return };
-        let mut windows: Vec<(&'static str, SharedString, &'static str, Option<SharedString>)> = self
-            .tool_windows
-            .iter()
-            .filter(|tw| !tw.on_stripe && self.has_window(tw, cx))
-            .map(|tw| (tw.id, tw.title.clone(), tw.small_icon, ActionShortcuts::text(&window_actions::activate_action(tw.id), cx)))
-            .collect();
-        // `comparingMnemonic`: the ⌘ digit's, then the id ignoring case.
-        windows.sort_by_cached_key(|(id, ..)| {
-            (window_actions::tool_window_digit(&window_actions::activate_action(id), cx), id.to_lowercase())
-        });
-        let entries = windows
-            .into_iter()
-            .map(|(id, title, icon, shortcut)| ListEntry::Item(ListItem { icon: Some(icon.into()), shortcut, ..ListItem::new(id, title) }))
-            .collect();
-        let origin = window.bounds().origin + gpui::point(button.left() + button.size.width + px(1.), button.top());
-        let workbench = cx.weak_entity();
-        let handle = window.window_handle();
-        let popup = PopupWindow::open(
-            None,
-            entries,
-            ListStyle { min_width: MIN_POPUP_WIDTH, ..Default::default() },
-            origin,
-            window,
-            move |id, cx| {
-                cx.update_window(handle, |_, window, cx| {
-                    workbench
-                        .update(cx, |this, cx| {
-                            if let Some(tw) = this.tool_windows.iter_mut().find(|tw| tw.id == id.as_ref()) {
-                                tw.on_stripe = true;
-                                let id = tw.id;
-                                this.show_tool_window(id, window, cx);
-                            }
-                        })
-                        .ok();
-                })
-                .ok();
-            },
-            cx,
-        );
-        self.toolbar_popup = Some(popup);
-    }
-
-    /// A tool window's stripe button (`SquareStripeButtonLook`): selected while the tool window is
-    /// active, pushed while it is visible without focus.
-    /// A stripe button, marked as unported while its tool window has no content.
-    fn stripe_button(&self, tw: &ToolWindowInfo, left: bool, window: &Window, cx: &Context<Self>) -> gpui::AnyElement {
-        let unported = !crate::tool_window::has_content(tw.id);
-        jolt_ui::unported::wrap(self.stripe_button_inner(tw, left, window, cx), unported)
-    }
-
-    fn stripe_button_inner(&self, tw: &ToolWindowInfo, left: bool, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let id = tw.id;
-        let active = tw.visible && self.is_active(id, window, cx);
-        let bounds = self.stripe_bounds.clone();
-        let (workbench, drag_icon) = (cx.weak_entity(), tw.icon);
-        // `SquareStripeButton.updateToolTipText`: the title and the activation action's shortcut
-        // (`ActivateToolWindowAction.getActionIdForToolWindow`), beside the button (the whole
-        // cell) on the stripe's inner side, shown and hidden at once.
-        let help = jolt_ui::help_tooltip::HelpTooltip::new(tw.title.clone())
-            .shortcut(jolt_ui::popup_menu::ActionShortcuts::text(&format!("Activate{}ToolWindow", id.replace(' ', "")), cx))
-            .location(if left { jolt_ui::help_tooltip::Alignment::Right } else { jolt_ui::help_tooltip::Alignment::Left })
-            .initial_delay(std::time::Duration::ZERO)
-            .hide_delay(std::time::Duration::ZERO);
-        let cell_id = SharedString::from(format!("drag-{id}"));
-        let cell = stripe_cell(theme, left)
-            .id(cell_id.clone())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, _, _| this.stripe_press = Some(event.position)),
-            )
-            // `ToolWindowDragHelper.startDrag`: the button's image where the button was, the point
-            // pressed under the pointer. gpui starts the drag a few pixels on, from where it is then.
-            .on_drag(docking::ToolDrag(id), move |_, offset, window, cx| {
-                let grab = workbench
-                    .update(cx, |this, cx| {
-                        let cell = this.stripe_bounds.borrow().get(id).copied();
-                        let grab = match (this.stripe_press, cell) {
-                            (Some(press), Some(cell)) => press - cell.origin,
-                            _ => offset,
-                        };
-                        this.start_stripe_drag(id, grab, cx);
-                        grab
-                    })
-                    .unwrap_or(offset);
-                // `initialOffset`: from the image, which is the button inside its icon padding.
-                let padding = tool_window::stripe::icon_padding(cx.theme(), left);
-                stripe_drag::StripeDragImage::start(drag_icon, left, grab - gpui::point(padding.left, padding.top), offset, window, cx)
-            })
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                    this.tool_options(id, ToolMenu::Stripe, event.position, window, cx)
-                }),
-            )
-            .relative()
-            // Where the button is, for the balloons that point at it.
-            .child(
-                gpui::canvas(
-                    move |cell, _, _| {
-                        bounds.borrow_mut().insert(id, cell);
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            )
-            .child(
-                ActionButton::new(SharedString::from(format!("stripe-{id}")), tw.icon)
-                    .draggable()
-                    // `ProblemsViewIconUpdater`: a badge while there are errors in the project.
-                    .badge(
-                        (id == layout::PROBLEMS && self.problems_view.read(cx).count(crate::problems_view::Tab::ProjectErrors) > 0).then(
-                            || {
-                                // `JBUI.CurrentTheme.IconBadge.ERROR`.
-                                theme.color_or("IconBadge.errorBackground", if theme.is_dark() { 0xDB5C5C } else { 0xE55765 })
-                            },
-                        ),
-                    )
-                    .size(stripe_button_size(theme, left))
-                    .icon_size(tool_window::stripe::icon_size(theme))
-                    .radius(tool_window::stripe::button_radius(theme))
-                    .hover_background(tool_window::stripe::button_hover_background(theme))
-                    .selected(
-                        active,
-                        tool_window::stripe::button_selected_background(theme),
-                        tool_window::stripe::button_selected_foreground(theme),
-                    )
-                    .pushed(
-                        tw.visible,
-                        tool_window::stripe::button_pushed_background(theme),
-                        tool_window::stripe::button_pushed_border(theme),
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.stripe_button_clicked(id, window, cx))),
-            );
-        help.wrap(cell, cell_id)
-    }
-
     /// A tool window: header with title and actions over its content.
     pub(super) fn render_tool_window(&self, tw: &ToolWindowInfo, window: &Window, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
@@ -4121,17 +3863,13 @@ impl Workbench {
             // The header drags too (`isHeaderDraggingEnabled`), with the stripe button's image a
             // quarter of its size from the pointer (`startDrag`'s `initialOffset`).
             .when(!in_float, |header| {
-                let (workbench, drag_icon, cell) = (cx.weak_entity(), tw.icon, tool_window::stripe::button_size(theme));
-                let left = tw.anchor != Anchor::Right && !(tw.anchor == Anchor::Bottom && tw.split);
+                let (workbench, drag_icon) = (cx.weak_entity(), stripes::bar_icon(tw.icon, theme));
+                let (metrics, button) = self.button_metrics(tw, cx);
+                let area = metrics.area(button);
                 header.on_drag(docking::ToolDrag(id), move |_, offset, window, cx| {
-                    let padding = tool_window::stripe::icon_padding(cx.theme(), left);
-                    let grab = gpui::point(
-                        padding.left + ((cell.width - padding.left - padding.right) / 4.).floor(),
-                        padding.top + ((cell.height - padding.top - padding.bottom) / 4.).floor(),
-                    );
-                    workbench.update(cx, |this, cx| this.start_stripe_drag(id, grab, cx)).ok();
-                    let padding = tool_window::stripe::icon_padding(cx.theme(), left);
-                    stripe_drag::StripeDragImage::start(drag_icon, left, grab - gpui::point(padding.left, padding.top), offset, window, cx)
+                    let grab = gpui::point((area.width / 4.).floor(), (area.height / 4.).floor());
+                    workbench.update(cx, |this, cx| this.start_stripe_drag(id, metrics.area_origin() + grab, cx)).ok();
+                    stripe_drag::StripeDragImage::start(drag_icon.clone(), area, grab, offset, window, cx)
                 })
             })
             // `ToolWindowContentUi`'s `PopupHandler` on the header's empty space and title.
@@ -4597,39 +4335,6 @@ fn main_toolbar_menu(color_index: usize) -> Vec<jolt_ui::popup_menu::MenuEntry> 
     ]
 }
 
-/// The cell of a stripe button, with the stripe's padding around the button.
-fn stripe_cell(theme: &Theme, left: bool) -> Div {
-    let cell = tool_window::stripe::button_size(theme);
-    let padding = tool_window::stripe::icon_padding(theme, left);
-    div().w(cell.width).h(cell.height).flex_none().pt(padding.top).pl(padding.left).pb(padding.bottom).pr(padding.right)
-}
-
-/// `StripeButtonSeparator`, between a stripe's buttons and those of its split half: 11 pixels high,
-/// with a 24 pixel line at half its height, centered between the buttons' icon paddings.
-/// During a drop it takes `ToolWindow.Stripe.DragAndDrop.separatorColor` when the drop added it
-/// (`dndState`, `stripeSeparatorColor`).
-fn stripe_separator(theme: &Theme, left: bool, drop_added: bool) -> Div {
-    const HEIGHT: f32 = 11.;
-    const LINE_WIDTH: f32 = 24.;
-    let cell = tool_window::stripe::button_size(theme);
-    let padding = tool_window::stripe::icon_padding(theme, left);
-    let area = f32::from(cell.width - padding.left - padding.right);
-    let x = f32::from(padding.left) + ((area - LINE_WIDTH) / 2.).floor();
-    div().w(cell.width).h(px(HEIGHT)).flex_none().relative().child(
-        div().absolute().left(px(x)).top(px((HEIGHT / 2.).floor())).w(px(LINE_WIDTH)).h(px(1.)).bg(if drop_added {
-            theme.color_or("ToolWindow.Stripe.DragAndDrop.separatorColor", 0x548AF7)
-        } else {
-            tool_window::stripe::separator(theme)
-        }),
-    )
-}
-
-fn stripe_button_size(theme: &Theme, left: bool) -> Pixels {
-    let cell = tool_window::stripe::button_size(theme);
-    let padding = tool_window::stripe::icon_padding(theme, left);
-    (cell.width - padding.left - padding.right).min(cell.height - padding.top - padding.bottom)
-}
-
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // `ProblemsView.createListener`: docked at a side, its parts are above each other.
@@ -4658,8 +4363,9 @@ impl Render for Workbench {
             self.frame_title = Some((tab, title));
         }
         // A drag gpui ended without a drop here (`processDragCancel`).
-        if self.stripe_drag.is_some() && !cx.has_active_drag() {
+        if !cx.has_active_drag() {
             self.stripe_drag = None;
+            self.more_drag = None;
         }
         let blocker = jolt_ui::dialog::input_blocker(window, cx);
         let status_bar = frame_options::options(cx).status_bar.then(|| self.render_status_bar(window, cx));
@@ -4710,6 +4416,7 @@ impl Render for Workbench {
         };
         // The islands keep their gap from an edge without a bar.
         let (left_side, right_side) = self.side_widths(cx);
+        self.update_stripe_buttons(cx);
         let left_stripe = self.shows_stripe(Anchor::Left, cx).then(|| self.render_stripe(Anchor::Left, window, cx));
         let right_stripe = self.shows_stripe(Anchor::Right, cx).then(|| self.render_stripe(Anchor::Right, window, cx));
         let bottom_gap = if status_bar.is_some() { px(0.) } else { status_bar_height(cx) };
@@ -4728,9 +4435,16 @@ impl Render for Workbench {
                 this.stripe_drag_moved(id, event.event.position, window, cx)
             }))
             .on_drop(cx.listener(|this, _: &docking::ToolDrag, window, cx| this.stripe_drag_dropped(None, window, cx)))
+            .on_drag_move(cx.listener(|this, event: &gpui::DragMoveEvent<stripe_drag::MoreDrag>, window, cx| {
+                this.more_button_dragged(event.event.position.x, window, cx)
+            }))
+            .on_drop(cx.listener(|this, _: &stripe_drag::MoreDrag, _, cx| this.more_button_dropped(cx)))
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| this.stripe_drag_dropped(Some(event.position), window, cx)),
+                cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
+                    this.more_button_dropped(cx);
+                    this.stripe_drag_dropped(Some(event.position), window, cx)
+                }),
             )
             // `IdeMouseEventDispatcher`: the keymap's actions for the buttons that go back and forward.
             .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(Self::side_button_pressed))
@@ -4903,7 +4617,7 @@ impl Render for Workbench {
                     .children(right_stripe),
             )
             .children(status_bar)
-            .children(self.render_stripe_drag_overlay(cx))
+            .children(self.render_stripe_drag_overlay(window, cx))
             .children(self.context_menu.render(window))
             .children(blocker)
     }
@@ -4950,6 +4664,15 @@ fn project_do_not_ask(root: &Path) -> Vec<String> {
 /// The stripe buttons' bounds in the window, by tool window.
 type StripeBounds = std::rc::Rc<std::cell::RefCell<HashMap<&'static str, gpui::Bounds<Pixels>>>>;
 
+/// A tool window's button for what is told in the window: its stripe, and whether it has one at all.
+struct StripeButton {
+    anchor: Anchor,
+    on_stripe: bool,
+}
+
+/// Each tool window's button.
+type StripeButtons = std::rc::Rc<std::cell::RefCell<HashMap<&'static str, StripeButton>>>;
+
 /// What a project window shows notifications in.
 #[derive(Clone)]
 struct WindowNotifications {
@@ -4957,6 +4680,7 @@ struct WindowNotifications {
     root: PathBuf,
     tool_window_balloon: gpui::WeakEntity<ToolWindowBalloon>,
     stripe_bounds: StripeBounds,
+    stripe_buttons: StripeButtons,
 }
 
 /// The notifications of each project window, for notifications from anywhere in the window.
@@ -5274,8 +4998,6 @@ fn can_show(notification: &Notification, root: &Path, cx: &App) -> bool {
 
 /// The tool window that `VcsNotifier.toolWindowNotification`'s group ("Vcs Messages") shows in.
 const VCS_TOOL_WINDOW: &str = "Version Control";
-/// The stripe bounds' key for the More button.
-const MORE_TOOL_WINDOWS: &str = "<more tool windows>";
 
 /// `StringUtil.capitalizeWords(text, true)`: each word's first letter upper case, words split at
 /// whitespace.
@@ -5372,17 +5094,16 @@ pub(crate) fn notify_success_with_links(
     if !can_show(&notification, &target.root, cx) {
         return;
     }
-    let button = target.stripe_bounds.borrow().get(VCS_TOOL_WINDOW).copied();
-    let Some(button) = button else {
+    // `canShowNotification`: only a tool window with a stripe button.
+    if !target.stripe_buttons.borrow().get(VCS_TOOL_WINDOW).is_some_and(|button| button.on_stripe) {
         target.balloons.update(cx, |balloons, cx| balloons.notify(notification, cx)).ok();
         return;
-    };
+    }
     let text = if title.is_empty() { message.to_owned() } else { format!("{title}\n{message}") };
-    // `notifySquareButtonByBalloon`: at the button's right edge, half its height down.
-    let point = gpui::point(button.right(), button.top() + px((f32::from(button.size.height) as i32 / 2) as f32));
+    let place = stripes::balloon_target(VCS_TOOL_WINDOW, &target.stripe_bounds, &target.stripe_buttons);
     target
         .tool_window_balloon
-        .update(cx, |balloon, cx| balloon.show(text.into(), jolt_ui::tool_window_balloon::MessageType::Info, links, point, cx))
+        .update(cx, |balloon, cx| balloon.show(None, text.into(), jolt_ui::tool_window_balloon::MessageType::Info, links, place, cx))
         .ok();
 }
 

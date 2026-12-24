@@ -82,7 +82,7 @@ pub(crate) struct FileItem {
 pub(crate) struct ToolItem {
     pub id: &'static str,
     pub title: SharedString,
-    pub icon: &'static str,
+    pub icon: SharedString,
     pub shortcut: Option<SharedString>,
     pub mnemonic: Option<char>,
 }
@@ -1282,7 +1282,7 @@ mod tests {
 
     #[test]
     fn tool_windows_get_keys() {
-        let tool = |id: &'static str| ToolItem { id, title: id.into(), icon: "", shortcut: None, mnemonic: None };
+        let tool = |id: &'static str| ToolItem { id, title: id.into(), icon: "".into(), shortcut: None, mnemonic: None };
         let mut tools: Vec<_> = ["Terminal", "Project", "Tests", "Commit", "TODO"].map(tool).into();
         assign_mnemonics(&mut tools, |id| match id {
             "Project" => Some('1'),

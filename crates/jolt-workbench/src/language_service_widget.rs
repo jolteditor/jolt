@@ -22,7 +22,7 @@ use jolt_ui::popup_menu::{ActionTexts, ContextMenu};
 use jolt_ui::{ActiveTheme as _, FontMetrics, IconRow, icon, icon_row, live_indicator, warning_badge};
 
 use crate::language_servers::{Service, lang_message};
-use crate::status_bar::{WIDGET_INSETS, framed, text_at_baseline};
+use crate::status_bar::{framed, text_at_baseline, widget_insets};
 use crate::workbench::Workbench;
 
 /// `maxIconsInStatusBar`.
@@ -81,7 +81,8 @@ impl StatusIcon {
             let half = ((size.width + ICON_TEXT_GAP) / 2.).floor();
             ((size.width / 2.).floor() - half, (size.width / 2.).floor() + half)
         };
-        let insets = (WIDGET_INSETS.left + WIDGET_INSETS.right) as f32;
+        let insets = widget_insets(theme);
+        let insets = (insets.left + insets.right) as f32;
         let text_width =
             jolt_ui::text_metrics::java_string_width(&self.text, &window.text_style().font(), crate::status_bar::font(cx).0, window);
         let width = (insets + f32::from(text_width) + size.width).max(height as f32) - insets;

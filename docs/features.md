@@ -123,7 +123,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Sync theme with OS](#sync-theme-with-os) | Switching between light and dark with the system | Partial |
 | Tree indent guides and smaller indents | Tree appearance options | Ported |
 | Tool window layouts | Side by side, widescreen, sizes; named layouts | Ported (see [Tool windows](#tool-windows)) |
-| Tool window names | Names under stripe icons | Todo (option in Settings, not applied) |
+| Tool window names | Names under stripe icons, bars resized by dragging | Ported (see [Tool windows](#tool-windows)) |
 | Project colors and full path in title | Toolbar tint per project, full path in the window title | Todo (options in Settings, not applied) |
 | Different tool window background | Separate background for tool windows | Todo (option in Settings, not applied) |
 | Zoom IDE | Scaling the whole UI | Todo |
@@ -454,6 +454,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     resizes both, and each keeps its share while the other is hidden.
   - Settings | Appearance: side-by-side layout on the left and right, widescreen layout, remember size for each tool window.
     "Move to" names and icons, and the drop areas, follow them.
+  - Show Tool Window Names in Settings and in the bars' and buttons' menus. The bars are resized by dragging, from 40 (33 in
+    compact mode) to 100 px, and keep their widths.
+  - The More button moves to the other bar by its menu or by dragging. A "nothing found" balloon points at its tool window's
+    button on either bar, or shows without a pointer while the bars are hidden.
   - Window | Layouts: named layouts of all projects, with the settings above. New, Save, Restore (⇧F12), Rename, Delete, and the
     default one. A project opened for the first time gets the active layout.
   - The areas keep their size when the frame is resized, and their dividers stop 30 px from the other side.
@@ -464,18 +468,18 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   maximizing, at the dividers' limits, and without the bars or the status bar; in every arrangement of up to five tool windows,
   from 640×480 to 1200×800, after switching between arrangements and layouts. Every drop area in four arrangements. The Layouts
   menu's entries; the New, Rename and Delete dialogs with and without their errors.
+  The bars with and without names, at both width limits, normal and compact, light and dark: buttons, slots in 16 drags, menus,
+  tooltips, the balloon on each bar and without one.
 - **Not checked:** the held ⌘ against the reference; maximizing a floating window; Windows and Linux.
 - **Missing:**
   - The lists of tabs other than the Project view's (Show List of Tabs). Layouts in Quick Switch Scheme (⌃`).
-  - Marked: Dock Unpinned, Undock, Window, Speed Search, Show Tool Window Names, Help,
+  - Marked: Dock Unpinned, Undock, Window, Speed Search, Help,
     Show on Double-Click, Configure Local Changes.
   - Header gap for window buttons is IntelliJ's fallback 78 (the reference's runtime reports 84), so
     the title sits 6 px left.
   - Windows: IntelliJ's own undecorated frame.
   - Dragged away from stripes the image stays the button's (IntelliJ shows a thumbnail).
-  - The More button can't be dragged to the other side; Escape doesn't cancel a drag; a floating
-    window can't be dragged onto a stripe.
-  - Stripe tooltips show at the pointer, not beside the button.
+  - Escape doesn't cancel a drag; a floating window can't be dragged onto a stripe.
 - **Differs:**
   - The system's continuous corner curves vs Jolt's circular ones (a few pixels).
   - Restoring a layout that also turns widescreen off keeps the width of a side two tool windows shared; IntelliJ's comes out at
@@ -576,8 +580,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 #### Compact mode
 
 - **Works:** the theme's compact values, the main toolbar's height and the Islands tab offsets.
-- **Missing:** where Jolt lacks the component (stripe names, update badges, editor notification
-  panels).
+- **Missing:** where Jolt lacks the component (update badges, editor notification panels). The smaller font of the main toolbar,
+  tool window titles and editor tabs, the smaller icons in the main toolbar, and the editor's narrower gutter.
+- **Checked:** the tool window bars and the status bar.
 
 #### Sync theme with OS
 
@@ -2509,7 +2514,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   Save); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.
-  - Appearance: 10 of 18 options saved but not applied; zoom and antialiasing not saved;
+  - Appearance: 9 of 18 options saved but not applied; zoom and antialiasing not saved;
     Background Image and the color scheme gear do nothing.
   - Editor Appearance: rendered documentation and focus on the current declaration are left out.
   - System Settings: only the idle time, saving when switching applications, syncing in the background and when switching

@@ -20,6 +20,13 @@ platform/icons/src/expui/toolwindows/todo@20x20.svg
 platform/icons/src/expui/toolwindows/toolWindowAskAI@20x20.svg
 plugins/terminal/resources/icons/expui/toolwindow/terminal@20x20.svg
 
+# Their 16 pixel versions, for the compact mode and lists; more are below.
+platform/icons/src/expui/toolwindows/project.svg
+platform/icons/src/expui/toolwindows/commit.svg
+platform/icons/src/expui/toolwindows/notifications.svg
+plugins/terminal/resources/icons/expui/toolwindow/terminal.svg
+platform/icons/src/expui/general/moreHorizontal.svg
+
 # Main toolbar
 platform/icons/src/expui/general/search@20x20.svg
 platform/icons/src/expui/general/settings@20x20.svg

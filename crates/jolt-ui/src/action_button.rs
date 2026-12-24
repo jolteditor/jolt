@@ -49,6 +49,7 @@ pub fn warning_badge(theme: &crate::Theme) -> Hsla {
 }
 
 type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+type LabelBuilder = std::rc::Rc<dyn Fn(SharedString) -> gpui::AnyElement>;
 type BoundsHandler = std::rc::Rc<dyn Fn(&gpui::Bounds<Pixels>, &mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement, Clone)]
@@ -62,6 +63,10 @@ pub struct ActionButton {
     icon: SharedString,
     icon_size: Pixels,
     size: Option<Pixels>,
+    area: Option<gpui::Size<Pixels>>,
+    /// The height the icon is centered in, from the button's top, where a label is below it.
+    icon_area: Option<Pixels>,
+    label: Option<LabelBuilder>,
     radius: Option<Pixels>,
     hover_background: Option<Hsla>,
     pressed_background: Option<Hsla>,
@@ -90,6 +95,20 @@ impl ActionButton {
         self
     }
 
+    /// A button that isn't a square, its icon in the middle in whole pixels (`IconLook.getIconPosition`).
+    pub fn area(mut self, area: gpui::Size<Pixels>) -> Self {
+        self.area = Some(area);
+        self
+    }
+
+    /// Something below the icon, over the button's background, given the button's group for what changes with the mouse. The icon
+    /// is centered in the button's first `icon_area` pixels.
+    pub fn label(mut self, icon_area: Pixels, label: impl Fn(SharedString) -> gpui::AnyElement + 'static) -> Self {
+        self.icon_area = Some(icon_area);
+        self.label = Some(std::rc::Rc::new(label));
+        self
+    }
+
     /// Marks the control as shown but not working yet (`crate::unported`).
     pub fn unported(mut self) -> Self {
         self.unported = true;
@@ -106,6 +125,9 @@ impl ActionButton {
             icon: icon.into(),
             icon_size: px(16.),
             size: None,
+            area: None,
+            icon_area: None,
+            label: None,
             radius: None,
             hover_background: None,
             pressed_background: None,
@@ -269,8 +291,8 @@ impl ActionButton {
         // A toolbar's button (`ActionToolbarImpl`): the minimum button size and its insets, 26 by
         // 24, with the look's background and border inside the insets (`ActionButtonLook`). A
         // button given its own size (a stripe's, the main toolbar's) fills it.
-        let (width, height, inset_x, inset_y) = match self.size {
-            Some(size) => (size, size, px(0.), px(0.)),
+        let (width, height, inset_x, inset_y) = match self.area.or(self.size.map(|size| gpui::size(size, size))) {
+            Some(area) => (area.width, area.height, px(0.), px(0.)),
             None if self.vertical => (
                 px(crate::action_toolbar::BUTTON_HEIGHT),
                 px(crate::action_toolbar::BUTTON_WIDTH),
@@ -317,7 +339,16 @@ impl ActionButton {
             button = help.install_on(button, self.id.clone(), window, cx);
         }
         let disabled = self.disabled;
+        // `IconLook.getIconPosition`, and the default size's icon by the flex layout.
+        let icon_place = self.area.map(|area| {
+            let middle = |length: Pixels| ((length - icon_size) / 2.).floor();
+            gpui::point(middle(area.width), middle(self.icon_area.unwrap_or(area.height)))
+        });
+        let label = self.label.map(|label| label(group.clone()));
         let with_mark = move |icon: crate::Icon| -> gpui::AnyElement {
+            if let Some(place) = icon_place {
+                return div().absolute().left(place.x).top(place.y).child(icon).into_any_element();
+            }
             let Some(shift) = dropdown else { return icon.into_any_element() };
             let mark = crate::icon(crate::icons::general::DROPDOWN).size(icon_size).disabled(disabled);
             div()
@@ -368,7 +399,7 @@ impl ActionButton {
                 .child(gpui::canvas(move |area, _, _| painted.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
                 .on_click(move |_, window, cx| handler(&bounds.get(), window, cx));
         }
-        button.child(with_mark(icon))
+        button.child(with_mark(icon)).children(label)
     }
 }
 

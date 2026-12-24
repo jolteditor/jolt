@@ -57,11 +57,13 @@ impl LayoutAppearance {
 
     /// `applyTo`.
     fn apply_to(self, options: &mut AppearanceOptions) {
+        if let Some(show) = self.show_names.filter(|show| *show != options.tool_window_names) {
+            options.show_tool_window_names(show);
+        }
         for (saved, option) in [
             (self.left_side_by_side, &mut options.left_layout),
             (self.right_side_by_side, &mut options.right_layout),
             (self.widescreen, &mut options.widescreen_layout),
-            (self.show_names, &mut options.tool_window_names),
             (self.hide_stripes.map(|hide| !hide), &mut options.tool_window_bars),
             (self.remember_sizes, &mut options.remember_sizes),
         ] {

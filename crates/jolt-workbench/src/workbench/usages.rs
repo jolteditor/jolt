@@ -180,17 +180,11 @@ impl Workbench {
                 }),
             });
         }
-        let bounds = self.stripe_bounds.clone();
-        // The Find button, which may only just have come to the stripe, or else More's.
-        let target = move || {
-            let bounds = bounds.borrow();
-            let button = bounds.get(layout::FIND).or_else(|| bounds.get(MORE_TOOL_WINDOWS))?;
-            Some(gpui::point(button.right(), button.top() + px((f32::from(button.size.height) as i32 / 2) as f32)))
-        };
+        let target = stripes::balloon_target(layout::FIND, &self.stripe_bounds, &self.stripe_buttons);
         self.tool_window_balloon.update(cx, |balloon, cx| {
             // `AllIcons.Actions.Find`.
             let icon = Some("expui/general/search.svg".into());
-            balloon.show_with_icon(icon, text.into(), MessageType::Info, links, std::rc::Rc::new(target), cx)
+            balloon.show(icon, text.into(), MessageType::Info, links, target, cx)
         });
     }
 

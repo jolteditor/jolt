@@ -49,9 +49,18 @@ pub(super) struct StripeDrag {
     pub position: Point<Pixels>,
     /// The pointer's offset in the dragged image's stripe cell (`initialOffset`).
     pub grab: Point<Pixels>,
+    /// All the button takes in its stripe, and where the part that its image shows starts there.
+    pub button: gpui::Size<Pixels>,
+    image: Bounds<Pixels>,
     pub target: Option<DropTarget>,
+    /// The stripe that has room for the button: its own at first, then the one it was over at the last move
+    /// (`AbstractDroppableStripe.isDroppingButton`).
+    roomy: Option<(Anchor, bool)>,
     pub tooltip: Option<Entity<DropTooltip>>,
 }
+
+/// The More button being dragged to the other bar.
+pub(super) struct MoreDrag;
 
 /// Where a dragged tool window would go: its side and half (`setSideToolAndAnchor`), its place
 /// among that group's buttons top to bottom, and the area it would dock in.
@@ -121,30 +130,23 @@ impl DropArea {
 /// `ToolWindow.Button.DragAndDrop.buttonFloatingBackground`, the size of the button's area inside
 /// the icon padding.
 struct StripeButtonImage {
-    icon: &'static str,
-    left: bool,
-}
-
-impl StripeButtonImage {
-    fn size(theme: &Theme, left: bool) -> gpui::Size<Pixels> {
-        let cell = tool_window::stripe::button_size(theme);
-        let padding = tool_window::stripe::icon_padding(theme, left);
-        size(cell.width - padding.left - padding.right, cell.height - padding.top - padding.bottom)
-    }
+    icon: SharedString,
+    area: gpui::Size<Pixels>,
 }
 
 impl Render for StripeButtonImage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let area = Self::size(theme, self.left);
+        let area = self.area;
+        // `paintDraggingButton`: in the middle, in whole pixels, without the button's name.
+        let icon_size = tool_window::stripe::icon_size(theme);
+        let (x, y) = (((area.width - icon_size) / 2.).floor(), ((area.height - icon_size) / 2.).floor());
         div()
             .w(area.width)
             .h(area.height)
             .bg(theme.color_or("ToolWindow.Button.DragAndDrop.buttonFloatingBackground", 0x393B40))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(icon(self.icon).size(tool_window::stripe::icon_size(theme)))
+            .relative()
+            .child(div().absolute().left(x).top(y).child(icon(self.icon.clone()).size(icon_size)))
     }
 }
 
@@ -153,7 +155,7 @@ impl Render for StripeButtonImage {
 pub(super) struct StripeDragImage {
     image: Entity<StripeButtonImage>,
     popup: Option<std::rc::Rc<DragWindow>>,
-    left: bool,
+    area: gpui::Size<Pixels>,
     grab: Point<Pixels>,
     /// Where gpui holds the drag, from the pointer.
     offset: Point<Pixels>,
@@ -161,23 +163,23 @@ pub(super) struct StripeDragImage {
 
 impl StripeDragImage {
     pub fn start(
-        icon: &'static str,
-        left: bool,
+        icon: SharedString,
+        area: gpui::Size<Pixels>,
         grab: Point<Pixels>,
         offset: Point<Pixels>,
         window: &Window,
         cx: &mut App,
     ) -> Entity<Self> {
-        let image = cx.new(|_| StripeButtonImage { icon, left });
+        let image = cx.new(|_| StripeButtonImage { icon, area });
         cx.new(|cx| {
             // `isRoundedTabDuringDrag`: round corners with the islands (`PopupCornerType.RoundedWindow`),
             // and a dialog's shadow.
             let theme = cx.theme();
             let radius = theme.is_islands().then(|| popup_window::corner_radius(popup_window::PopupCornerType::RoundedWindow, cx));
             let look = DragLook { opacity: THUMB_OPACITY, shadow: true, radius };
-            let bounds = Bounds::new(window.mouse_position() - grab, StripeButtonImage::size(theme, left));
+            let bounds = Bounds::new(window.mouse_position() - grab, area);
             let popup = DragWindow::open_at(image.clone(), bounds, look, window, cx);
-            Self { image, popup, left, grab, offset }
+            Self { image, popup, area, grab, offset }
         })
     }
 }
@@ -185,7 +187,7 @@ impl StripeDragImage {
 impl Render for StripeDragImage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // `relocateImageView`: drawn again on each move of the drag.
-        let size = StripeButtonImage::size(cx.theme(), self.left);
+        let size = self.area;
         if let Some(popup) = &self.popup {
             popup.place(window, Bounds::new(window.mouse_position() - self.grab, size), cx);
         }
@@ -230,7 +232,11 @@ impl Workbench {
 
     /// The drag starts: its image's offset, and the button hidden from its stripe (`startDrag`).
     pub(super) fn start_stripe_drag(&mut self, id: &'static str, grab: Point<Pixels>, cx: &mut Context<Self>) {
-        self.stripe_drag = Some(StripeDrag { id, position: Point::default(), grab, target: None, tooltip: None });
+        let Some(tool) = self.tool_windows.iter().find(|tool| tool.id == id) else { return };
+        let (metrics, button) = self.button_metrics(tool, cx);
+        let image = Bounds::new(metrics.area_origin(), metrics.area(button));
+        let roomy = Some((tool.anchor, tool.split));
+        self.stripe_drag = Some(StripeDrag { id, position: Point::default(), grab, button, image, target: None, roomy, tooltip: None });
         cx.notify();
     }
 
@@ -241,6 +247,7 @@ impl Workbench {
         if drag.position != position || drag.target != target {
             drag.position = position;
             drag.target = target;
+            drag.roomy = target.map(|target| (target.anchor, target.split));
             self.relocate_drop_tooltip(window, cx);
             cx.notify();
         }
@@ -330,7 +337,9 @@ impl Workbench {
         let bounds = self.stripe_bounds.borrow();
         let (left_column, right_column) = (*bounds.get(LEFT_COLUMN)?, *bounds.get(RIGHT_COLUMN)?);
         drop(bounds);
-        let cell = tool_window::stripe::button_size(theme);
+        let dragged = f32::from(self.button_metrics(tool, cx).1.height);
+        // The groups' buttons without the dragged one, by their heights.
+        let heights = |anchor, split| self.button_heights(&self.stripe_group(anchor, split, Some(id)), cx);
         let (left_size, right_size, bottom_size) = self.fitted_sizes(window, cx);
         let shown = |anchor| !self.visible(anchor).is_empty();
         let default = px(DEFAULT_TOOL_WINDOW_SIZE);
@@ -367,7 +376,7 @@ impl Workbench {
                 // A quarter of the window above the status bar, as high as the shown bottom tool
                 // window and at least the stripe and 40.
                 Anchor::Bottom => {
-                    let stripe_height = cell.height * self.stripe_group(Anchor::Bottom, split, Some(id)).len() as f32;
+                    let stripe_height = px(heights(Anchor::Bottom, split).iter().sum());
                     let height = (if shown(Anchor::Bottom) { bottom_size } else { default }).max(stripe_height + px(BOTTOM_ZONE_EXTRA));
                     let viewport = window.viewport_size();
                     let x = if split { viewport.width / 2. } else { px(0.) };
@@ -386,30 +395,20 @@ impl Workbench {
         let y = position.y.clamp(column.top(), column.bottom());
         let (layout_split, slot) = match anchor {
             Anchor::Bottom => {
-                let group = self.stripe_group(Anchor::Bottom, stripe_split, Some(id));
-                let top = column.bottom() - cell.height * group.len() as f32;
-                let slot = (0..group.len()).find(|&i| y - (top + cell.height * i as f32) < cell.height / 2.).unwrap_or(group.len());
-                (stripe_split, slot)
+                let group = heights(Anchor::Bottom, stripe_split);
+                // The stripe is as high as its buttons and the room for the dragged one.
+                let roomy = self.stripe_drag.as_ref().is_some_and(|drag| drag.roomy == Some((anchor, stripe_split)));
+                let height = group.iter().sum::<f32>() + if roomy { dragged } else { 0. };
+                let mut y = (f32::from(y - column.bottom()) + height).max(0.);
+                let slot = group.iter().position(|height| {
+                    let is_before = y < (height / 2.).floor();
+                    y -= height;
+                    is_before
+                });
+                (stripe_split, slot.unwrap_or(group.len()))
             }
-            side => {
-                // The top part: its buttons, the separator the drop shows, the split half's.
-                let top_group = self.stripe_group(side, false, Some(id));
-                let split_group = self.stripe_group(side, true, Some(id));
-                let mut each = column.top() + px(1.);
-                match (0..top_group.len()).find(|&i| y - (each + cell.height * i as f32) < cell.height / 2.) {
-                    Some(slot) => (false, slot),
-                    None => {
-                        each += cell.height * top_group.len() as f32;
-                        if y - each < px(SEPARATOR_HEIGHT) / 2. {
-                            (false, top_group.len())
-                        } else {
-                            each += px(SEPARATOR_HEIGHT);
-                            let slot = (0..split_group.len()).find(|&i| y - (each + cell.height * i as f32) < cell.height / 2.);
-                            (true, slot.unwrap_or(split_group.len()))
-                        }
-                    }
-                }
-            }
+            // The stripe starts below its border.
+            side => stripes::side_slot(f32::from(y - column.top()) - 1., &heights(side, false), &heights(side, true), dragged),
         };
         // `getSideDropTarget`: over the toolbar, the stripe's side unless the area has two tool
         // windows; away from it, the half under the pointer.
@@ -477,21 +476,10 @@ impl Workbench {
 
     /// Where a tip `tip` large goes for the drop on `target`: beside the image, on the side away
     /// from the target's edge.
-    fn drop_tooltip_bounds(&self, drag: &StripeDrag, target: DropTarget, tip: gpui::Size<Pixels>, cx: &App) -> Bounds<Pixels> {
-        let theme = cx.theme();
-        let cell = tool_window::stripe::button_size(theme);
+    fn drop_tooltip_bounds(&self, drag: &StripeDrag, target: DropTarget, tip: gpui::Size<Pixels>) -> Bounds<Pixels> {
         let left_side = matches!((target.anchor, target.split), (Anchor::Left, _) | (Anchor::Bottom, false));
         // The image is the dragged button's area, inside its own stripe's icon padding.
-        let source_left = self
-            .tool_windows
-            .iter()
-            .find(|tw| tw.id == drag.id)
-            .is_none_or(|tw| tw.anchor == Anchor::Left || (tw.anchor == Anchor::Bottom && !tw.split));
-        let padding = tool_window::stripe::icon_padding(theme, source_left);
-        let image = Bounds::new(
-            drag.position - drag.grab + point(padding.left, padding.top),
-            size(cell.width - padding.left - padding.right, cell.height - padding.top - padding.bottom),
-        );
+        let image = Bounds::new(drag.position - drag.grab + drag.image.origin, drag.image.size);
         let y = image.top() + px((f32::from(image.size.height - tip.height) / 2.).trunc());
         let x = if left_side { image.right() + px(TOOLTIP_GAP) } else { image.left() - px(TOOLTIP_GAP) - tip.width };
         Bounds::new(point(x, y), tip)
@@ -508,7 +496,7 @@ impl Workbench {
                 Some(tooltip) => {
                     let (tip, popup) = (tooltip.read(cx).tip.clone(), tooltip.read(cx).popup.clone());
                     let size = tip.read(cx).size(window, cx);
-                    let bounds = self.drop_tooltip_bounds(drag, target, size, cx);
+                    let bounds = self.drop_tooltip_bounds(drag, target, size);
                     if let Some(popup) = popup {
                         popup.place(window, bounds, cx);
                     }
@@ -516,7 +504,7 @@ impl Workbench {
                 }
                 None => {
                     let size = TipPanel(title.clone().into()).size(window, cx);
-                    let bounds = self.drop_tooltip_bounds(drag, target, size, cx);
+                    let bounds = self.drop_tooltip_bounds(drag, target, size);
                     DropTooltip::show(title, bounds, window, cx)
                 }
             }
@@ -529,62 +517,52 @@ impl Workbench {
     /// The drop's highlights over the frame: the area the tool window would dock in
     /// (`DropAreaHighlightComponent` in `ToolWindow.DragAndDrop.areaBackground`, rounded as the
     /// islands are) and the tooltip naming it beside the dragged image (`getDropTooltipTitle`).
-    pub(super) fn render_stripe_drag_overlay(&self, cx: &App) -> Option<AnyElement> {
+    pub(super) fn render_stripe_drag_overlay(&self, window: &Window, cx: &App) -> Option<AnyElement> {
+        let theme = cx.theme();
+        if let Some(side) = self.more_drag {
+            // `relocate`: a third of the frame at the side the More button would go to.
+            let frame = window.viewport_size();
+            let width = (frame.width / 3.).floor();
+            let x = if side == Anchor::Left { px(0.) } else { px(1.) + (frame.width * 2. / 3.).floor() };
+            let area = Bounds::new(point(x, px(0.)), size(width, frame.height));
+            return Some(div().absolute().top_0().left_0().size_full().child(drop_highlight(area, theme)).into_any_element());
+        }
         let drag = self.stripe_drag.as_ref()?;
         let target = drag.target?;
-        let theme = cx.theme();
-        let area_background = theme.color_or("ToolWindow.DragAndDrop.areaBackground", 0x366ACF);
-        // `createDropAreaShape` with `TabsUtil.getDropAreaArc`: the islands' arc, a diameter, none
-        // without islands.
-        let arc = if theme.is_islands() { px(theme.int("Island.arc", 16) as f32) / 2. } else { px(0.) };
         // The tip, where it can't have a window.
         let tooltip = drag.tooltip.as_ref().map(|tooltip| tooltip.read(cx)).filter(|tooltip| tooltip.popup.is_none());
         let tooltip = tooltip.map(|tooltip| {
-            let bounds = self.drop_tooltip_bounds(drag, target, gpui::Size::default(), cx);
+            let bounds = self.drop_tooltip_bounds(drag, target, gpui::Size::default());
             div().absolute().left(bounds.left()).top(bounds.top()).child(tooltip.tip.clone())
         });
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .child(
-                    div()
-                        .absolute()
-                        .left(target.area.left())
-                        .top(target.area.top())
-                        .w(target.area.size.width)
-                        .h(target.area.size.height)
-                        .rounded(arc)
-                        .bg(area_background),
-                )
-                .children(tooltip)
-                .into_any_element(),
-        )
+        Some(div().absolute().top_0().left_0().size_full().child(drop_highlight(target.area, theme)).children(tooltip).into_any_element())
     }
 }
 
-/// The slot a dropped button would take in its stripe (`AbstractDroppableStripe.paintComponent`):
-/// `ToolWindow.Button.DragAndDrop.buttonDropBackground` inside the icon padding, rounded as the
-/// buttons are.
-pub(super) fn drop_slot(theme: &Theme, left: bool) -> Div {
-    let background = theme.color_or("ToolWindow.Button.DragAndDrop.buttonDropBackground", 0x35538F);
-    stripe_cell(theme, left).child(div().size_full().rounded(tool_window::stripe::button_radius(theme)).bg(background))
+/// `DropAreaHighlightComponent`: `area` in the drop's color, rounded as the islands are.
+fn drop_highlight(area: Bounds<Pixels>, theme: &Theme) -> Div {
+    // `createDropAreaShape` with `TabsUtil.getDropAreaArc`: the islands' arc, a diameter, none
+    // without islands.
+    let arc = if theme.is_islands() { px(theme.int("Island.arc", 16) as f32) / 2. } else { px(0.) };
+    div()
+        .absolute()
+        .left(area.left())
+        .top(area.top())
+        .w(area.size.width)
+        .h(area.size.height)
+        .rounded(arc)
+        .bg(theme.color_or("ToolWindow.DragAndDrop.areaBackground", 0x366ACF))
 }
 
-/// The empty split half's placeholder below a separator shown for the drop
-/// (`AbstractDroppableStripe.paintComponent`): a 30 pixel square of four lines in
-/// `ToolWindow.Button.DragAndDrop.buttonDropBorderColor`, each dashed 4 on, 4 off from its start
-/// with square caps, centered across the stripe (`(width - size) / 2`) and in a button's height
-/// below the separator.
-pub(super) fn split_placeholder(theme: &Theme) -> Div {
-    let cell = tool_window::stripe::button_size(theme);
+/// The empty half's mark beside a separator shown for the drop (`AbstractDroppableStripe.paintComponent`): a 30 pixel square of four
+/// lines in `ToolWindow.Button.DragAndDrop.buttonDropBorderColor`, each dashed 4 on, 4 off from its start with square caps, centered
+/// in the room `button` for the dropped button.
+pub(super) fn empty_half(button: gpui::Size<Pixels>, theme: &Theme) -> Div {
     let border = theme.color_or("ToolWindow.Button.DragAndDrop.buttonDropBorderColor", 0x548AF7);
     let size = SPLIT_PLACEHOLDER_SIZE;
-    let x = ((f32::from(cell.width) - size) / 2.).floor();
-    let y = ((f32::from(cell.height) - size) / 2.).floor();
-    div().w(cell.width).h(cell.height).flex_none().child(
+    let x = ((f32::from(button.width) - size) / 2.).trunc();
+    let y = ((f32::from(button.height) - size) / 2.).trunc();
+    div().w(button.width).h(button.height).flex_none().child(
         gpui::canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {

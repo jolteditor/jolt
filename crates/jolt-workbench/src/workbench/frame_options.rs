@@ -93,6 +93,7 @@ pub(crate) fn is_widget_on(id: &str, cx: &App) -> bool {
 pub fn frame_option(id: &str, cx: &App) -> Option<bool> {
     match id {
         "ViewToolButtons" => Some(options(cx).tool_window_bars),
+        stripes::SHOW_NAMES => Some(options(cx).tool_window_names),
         "ViewStatusBar" => Some(options(cx).status_bar),
         _ => match id.strip_prefix(TOGGLE_WIDGET) {
             Some(widget) => WIDGETS.iter().find(|factory| factory.id == widget && factory.ported).map(|_| is_widget_on(widget, cx)),
@@ -110,6 +111,7 @@ pub fn choose_frame_option(id: &str, cx: &mut App) -> bool {
     let mut options = options(cx);
     match id {
         "ViewToolButtons" => options.tool_window_bars = !on,
+        stripes::SHOW_NAMES => options.show_tool_window_names(!on),
         "ViewStatusBar" => options.status_bar = !on,
         _ => {
             let widget = id.strip_prefix(TOGGLE_WIDGET).and_then(|id| WIDGETS.iter().find(|widget| widget.id == id));
@@ -197,7 +199,7 @@ pub(super) fn status_bar_menu(editor: Option<bool>, hovered: Option<&str>, cx: &
 
 /// `Islands.emptyGap`: the room the islands keep at a side of the window without a bar there
 /// (`updateToolWindowPaneBorders`, `onStatusBarVisibilityChanged`).
-fn empty_gap(theme: &Theme) -> Pixels {
+pub(super) fn empty_gap(theme: &Theme) -> Pixels {
     if theme.is_islands() { px(theme.int("Islands.emptyGap", 4) as f32) } else { px(0.) }
 }
 
@@ -216,22 +218,17 @@ impl Workbench {
             return false;
         }
         let left = side == Anchor::Left;
-        // `MoreSquareStripeButton`, on the left stripe.
-        left && self.tool_windows.iter().any(|tw| !tw.on_stripe)
-            || self.tool_windows.iter().any(|tw| {
-                let at = tw.anchor == side || tw.anchor == Anchor::Bottom && tw.split != left;
-                at && tw.on_stripe && self.available(tw)
-            })
+        self.has_more_button(side)
+            || self.tool_windows.iter().any(|tw| stripes::is_on_left_bar(tw) == left && tw.on_stripe && self.available(tw))
             // The dropped button may go to an empty one.
             || self.stripe_drag.is_some()
     }
 
     /// The room at the frame's sides: the stripes', or without one the gap there.
     pub(super) fn side_widths(&self, cx: &App) -> (Pixels, Pixels) {
-        let theme = cx.theme();
         let width = |side| {
             // The stripe's border toward the content is a pixel wide.
-            if self.shows_stripe(side, cx) { tool_window::stripe::button_size(theme).width + px(1.) } else { empty_gap(theme) }
+            if self.shows_stripe(side, cx) { self.bar_metrics(side == Anchor::Left, cx).width + px(1.) } else { empty_gap(cx.theme()) }
         };
         (width(Anchor::Left), width(Anchor::Right))
     }

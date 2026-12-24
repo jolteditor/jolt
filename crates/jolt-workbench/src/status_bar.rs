@@ -23,8 +23,6 @@ const ICON: i32 = 16;
 const MIN_ICON_HEIGHT: i32 = 20;
 /// `JBUI.Borders.empty(0, 10)` around the status bar's content.
 const HORIZONTAL_PADDING: f32 = 10.;
-/// `JBUI.CurrentTheme.StatusBar.Widget.border()` in the New UI.
-pub(crate) const WIDGET_INSETS: Insets = Insets::new(6, 8, 6, 8);
 /// `CodeStyleStatusBarPanel`'s strut, between its icon and its text.
 const INDENT_STRUT: f32 = 4.;
 /// The corner arc of a hovered widget (`WidgetEffectRenderer.paintHover`).
@@ -65,7 +63,12 @@ pub(crate) type WidgetBounds = std::rc::Rc<std::cell::RefCell<std::collections::
 /// `TextPanel.computeTextHeight()` with the widget insets.
 pub(crate) fn height(cx: &App) -> f32 {
     let (_, metrics) = font(cx);
-    (cx.theme().int("StatusBar.topBorderWidth", 1) + content_height(&metrics)) as f32
+    (cx.theme().int("StatusBar.topBorderWidth", 1) + content_height(&metrics, cx.theme())) as f32
+}
+
+/// `JBUI.CurrentTheme.StatusBar.Widget.border()` in the New UI.
+pub(crate) fn widget_insets(theme: &Theme) -> Insets {
+    theme.defaults().insets("StatusBar.Widget.widgetInsets").unwrap_or(Insets::new(6, 8, 6, 8))
 }
 
 /// `WidgetEffectRenderer.calcHoverInsetsCorrection`: how far the hover background is from a widget's
@@ -73,12 +76,13 @@ pub(crate) fn height(cx: &App) -> f32 {
 /// widget's content.
 pub(crate) fn hover_insets(theme: &Theme) -> Insets {
     let hover = theme.defaults().insets("StatusBar.Widget.hoverInsets").unwrap_or(Insets::new(3, 4, 1, 4));
+    let own = widget_insets(theme);
     let correct = |own: i32, hover: i32| (own - hover).max(0);
     Insets::new(
-        correct(WIDGET_INSETS.top, hover.top),
-        correct(WIDGET_INSETS.left, hover.left),
-        correct(WIDGET_INSETS.bottom, hover.bottom),
-        correct(WIDGET_INSETS.right, hover.right),
+        correct(own.top, hover.top),
+        correct(own.left, hover.left),
+        correct(own.bottom, hover.bottom),
+        correct(own.right, hover.right),
     )
 }
 
@@ -88,8 +92,9 @@ pub(crate) fn font(cx: &App) -> (gpui::Pixels, FontMetrics) {
     (size, FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx))
 }
 
-fn content_height(metrics: &FontMetrics) -> i32 {
-    MIN_ICON_HEIGHT.max(metrics.height + WIDGET_INSETS.top + WIDGET_INSETS.bottom)
+fn content_height(metrics: &FontMetrics, theme: &Theme) -> i32 {
+    let insets = widget_insets(theme);
+    MIN_ICON_HEIGHT.max(metrics.height + insets.top + insets.bottom)
 }
 
 pub(crate) fn render(
@@ -103,7 +108,7 @@ pub(crate) fn render(
 ) -> impl IntoElement + use<> {
     let (font_size, metrics) = font(cx);
     let top_border = cx.theme().int("StatusBar.topBorderWidth", 1);
-    let content_height = content_height(&metrics);
+    let content_height = content_height(&metrics, cx.theme());
     bounds.borrow_mut().clear();
     let shown: Vec<_> = widgets.into_iter().filter(|widget| crate::workbench::is_widget_on(widget.factory(), cx)).collect();
     let widgets: Vec<_> = shown
@@ -229,7 +234,7 @@ fn centered_icon(path: &'static str, height: i32) -> Div {
 /// A widget around its content: its insets, and its look while hovered.
 pub(crate) fn framed(item: gpui::Stateful<Div>, height: i32, content: gpui::AnyElement, cx: &App) -> gpui::Stateful<Div> {
     let theme = cx.theme();
-    let hover_insets = hover_insets(theme);
+    let (insets, hover_insets) = (widget_insets(theme), hover_insets(theme));
     let hover_background = status_bar::widget_hover_background(theme);
     let hover_foreground = status_bar::widget_hover_foreground(theme);
     let foreground = status_bar::widget_foreground(theme);
@@ -238,8 +243,8 @@ pub(crate) fn framed(item: gpui::Stateful<Div>, height: i32, content: gpui::AnyE
         .h(px(height as f32))
         .flex()
         .flex_none()
-        .pl(px(WIDGET_INSETS.left as f32))
-        .pr(px(WIDGET_INSETS.right as f32))
+        .pl(px(insets.left as f32))
+        .pr(px(insets.right as f32))
         .text_color(foreground)
         .hover(move |s| s.text_color(hover_foreground))
         .child(

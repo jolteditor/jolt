@@ -50,6 +50,10 @@ pub struct AppearanceOptions {
     pub smaller_indents: bool,
     pub tool_window_bars: bool,
     pub tool_window_names: bool,
+    /// How wide the tool window bars are while they show the names (`toolWindowLeftSideCustomWidth`,
+    /// `toolWindowRightSideCustomWidth`), none without them.
+    pub left_bar_width: u32,
+    pub right_bar_width: u32,
     pub left_layout: bool,
     pub right_layout: bool,
     pub widescreen_layout: bool,
@@ -90,6 +94,8 @@ impl Default for AppearanceOptions {
             smaller_indents: false,
             tool_window_bars: true,
             tool_window_names: false,
+            left_bar_width: 0,
+            right_bar_width: 0,
             left_layout: false,
             right_layout: false,
             widescreen_layout: false,
@@ -109,6 +115,25 @@ impl Global for AppearanceOptions {}
 const REMEMBER_SIZES: &str = "remember_size_for_each_tool_window";
 
 impl AppearanceOptions {
+    /// `ResizeStripeManager.applyShowNames`: turning the tool windows' names on or off, which gives the bars their first width.
+    pub fn show_tool_window_names(&mut self, on: bool) {
+        const WIDTH: u32 = 59;
+        self.tool_window_names = on;
+        self.left_bar_width = if on { WIDTH } else { 0 };
+        self.right_bar_width = self.left_bar_width;
+    }
+
+    /// These options as the page has them, with the bars' widths as they are now, which aren't on the page.
+    fn on_top_of(&self, current: &Self) -> Self {
+        let mut options = self.clone();
+        if options.tool_window_names != current.tool_window_names {
+            options.show_tool_window_names(options.tool_window_names);
+        } else {
+            (options.left_bar_width, options.right_bar_width) = (current.left_bar_width, current.right_bar_width);
+        }
+        options
+    }
+
     pub fn to_json(&self) -> Map<String, Value> {
         let mut map = Map::new();
         map.insert("different_tool_window_background".into(), Value::Bool(self.different_tool_window_background));
@@ -125,6 +150,8 @@ impl AppearanceOptions {
         map.insert("smaller_indents".into(), Value::Bool(self.smaller_indents));
         map.insert("tool_window_bars".into(), Value::Bool(self.tool_window_bars));
         map.insert("tool_window_names".into(), Value::Bool(self.tool_window_names));
+        map.insert("left_tool_window_bar_width".into(), Value::from(self.left_bar_width));
+        map.insert("right_tool_window_bar_width".into(), Value::from(self.right_bar_width));
         map.insert("left_layout".into(), Value::Bool(self.left_layout));
         map.insert("right_layout".into(), Value::Bool(self.right_layout));
         map.insert("widescreen_layout".into(), Value::Bool(self.widescreen_layout));
@@ -198,6 +225,9 @@ impl AppearanceOptions {
         }
         if let Some(value) = map.get("tool_window_names").and_then(Value::as_bool) {
             options.tool_window_names = value;
+            let width = |key: &str| map.get(key).and_then(Value::as_u64).and_then(|width| u32::try_from(width).ok()).unwrap_or(0);
+            options.left_bar_width = width("left_tool_window_bar_width");
+            options.right_bar_width = width("right_tool_window_bar_width");
         }
         if let Some(value) = map.get("left_layout").and_then(Value::as_bool) {
             options.left_layout = value;
@@ -365,10 +395,10 @@ impl AppearancePage {
         let font_modified =
             custom.enabled != current.enabled || (custom.enabled && (custom.family != current.family || custom.size != current.size));
         let sync = crate::theme_sync::ThemeSync::get(cx);
-        (!self.sync && self.theme_id(cx) != theme.id())
-            || self.sync != sync.enabled
-            || font_modified
-            || self.options != cx.try_global::<AppearanceOptions>().cloned().unwrap_or_default()
+        (!self.sync && self.theme_id(cx) != theme.id()) || self.sync != sync.enabled || font_modified || {
+            let current = cx.try_global::<AppearanceOptions>().cloned().unwrap_or_default();
+            self.options.on_top_of(&current) != current
+        }
     }
 
     pub fn apply(&mut self, cx: &mut Context<Self>) {
@@ -400,6 +430,7 @@ impl AppearancePage {
             theme.ui_font_family = family;
             theme.ui_font_size = px(size);
         });
+        self.options = self.options.on_top_of(&cx.try_global::<AppearanceOptions>().cloned().unwrap_or_default());
         cx.set_global(self.options.clone());
         // The editor color scheme follows the theme.
         let scheme = SharedString::from(cx.theme().id().to_owned());
@@ -446,7 +477,6 @@ const UNAPPLIED: &[&str] = &[
     "full-path",
     "project-colors",
     "keep-popups",
-    "tw-names",
     "mnemonics-controls",
     "mnemonics-menu",
     "menu-icons",

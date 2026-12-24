@@ -257,15 +257,17 @@ fn fit_splitter(first: Pixels, last: Pixels, total: Pixels) -> (Pixels, Pixels) 
     (shrink(first, ratio), shrink(last, 1. - ratio))
 }
 
-/// The divider being dragged, by the docked area it resizes, or splits.
+/// The divider being dragged, by what it resizes, or splits.
 #[derive(Clone, Copy)]
 pub(super) enum DraggedDivider {
     Area(Anchor),
     Split(Anchor),
+    /// The edge of the tool window bar at a side.
+    Bar(Anchor),
 }
 
 /// gpui draws a view under the cursor while dragging; dividers show nothing.
-struct DividerDrag;
+pub(super) struct DividerDrag;
 
 impl Render for DividerDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -472,6 +474,7 @@ impl Workbench {
         let viewport = window.viewport_size();
         let (left, right) = self.side_widths(cx);
         match *event.drag(cx) {
+            DraggedDivider::Bar(side) => self.drag_bar(side, position.x, window, cx),
             DraggedDivider::Area(anchor) => {
                 let size = match anchor {
                     Anchor::Left => position.x - left,

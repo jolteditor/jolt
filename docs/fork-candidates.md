@@ -1549,6 +1549,21 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   has no width. Jolt: `render_docked` in `crates/jolt-workbench/src/workbench/docked_areas.rs`. A fork should take them in the
   whole zone around the line.
 
+### A cut-off tool window name fades to the wrong color
+
+- **IntelliJ:** the end of a name too long for its bar fades to the bar's plain color, or the button's when it is hovered or selected,
+  over the project color's gradient behind the bar (`SquareStripeButtonLookHorizontalText.paintIcon`). The last pixels stand out.
+- **Jolt:** the same (`workbench/stripes.rs`, `fade`).
+- **Fork:** fade the text's own opacity.
+
+### The balloon of a tool window without a button
+
+- **IntelliJ:** with the More button on the right bar the balloon points at the button's far edge, the frame's. It doesn't fit there, so
+  it loses its pointer and covers the button. While the bars are hidden it is off the middle by the gap at the frame's side, counted
+  twice (`ToolWindowManagerNotifications.findBallonAlignment`, `createPositionTracker`).
+- **Jolt:** the same (`workbench/stripes.rs`, `balloon_target`).
+- **Fork:** point at the button's near edge; center it.
+
 ### Restoring a layout measures tool windows in the middle of a change
 
 - **IntelliJ:** when a layout turns the widescreen arrangement off and hides one of two tool windows at a side, the other one takes

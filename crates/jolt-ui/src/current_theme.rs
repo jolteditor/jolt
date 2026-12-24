@@ -287,9 +287,16 @@ pub mod tool_window {
         }
 
         /// Space between the cell edge and the button's background, for the left or right stripe.
-        pub fn icon_padding(t: &Theme, left: bool) -> Edges<Pixels> {
-            let key = if left { "StripeToolbar.Button.leftStripeIcon.padding" } else { "StripeToolbar.Button.rightStripeIcon.padding" };
-            t.insets(key, Insets::all(5))
+        pub fn icon_padding(t: &Theme, left: bool, names: bool) -> Edges<Pixels> {
+            let side = if left { "left" } else { "right" };
+            let with_name = if names { "WithName" } else { "" };
+            t.insets(&format!("StripeToolbar.Button.{side}StripeIcon{with_name}.padding"), Insets::all(5))
+        }
+
+        /// `stripeToolbarTextOffset`: how far a button's name is off the middle.
+        pub fn text_offset(t: &Theme, left: bool) -> f32 {
+            let side = if left { "left" } else { "right" };
+            t.int(&format!("StripeToolbar.Button.{side}StripeTextOffset"), 0) as f32
         }
 
         pub fn button_radius(t: &Theme) -> Pixels {
