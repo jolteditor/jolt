@@ -31,10 +31,6 @@ use crate::CodeFoldingSettings;
 const PLACEHOLDER: &str = "...";
 /// `AllIcons.Gutter.Fold`, 9 by 9.
 const ARROW_SIZE: f32 = 9.;
-/// As for the names' colors.
-const DELAY: Duration = Duration::from_millis(300);
-const RETRY_DELAY: Duration = Duration::from_secs(1);
-const RETRIES: usize = 5;
 /// `FoldingPopupManager.TOOLTIP_DELAY_MS`.
 const POPUP_DELAY: Duration = Duration::from_millis(300);
 /// `EditorFragmentHint.LINE_BORDER_THICKNESS` and `EMPTY_BORDER_THICKNESS`.
@@ -475,11 +471,9 @@ type Known = (ropey::Rope, usize, usize, usize);
 #[derive(Default)]
 pub(super) struct Folding {
     provider: Option<Rc<dyn FoldingProvider>>,
-    asked: Option<ropey::Rope>,
-    /// The settings then.
+    asking: asking::Asking,
+    /// The settings when it was asked.
     asked_with: CodeFoldingSettings,
-    request: Option<Task<()>>,
-    failures: usize,
     /// Whether what was found was taken once, collapsed as by default.
     applied: bool,
     /// Where the caret was that a collapsed region hides, and where it is now (`SAVED_CARET_POSITION`).
@@ -506,12 +500,12 @@ struct FoldedText {
 impl Editor {
     pub fn set_folding_provider(&mut self, provider: Option<Rc<dyn FoldingProvider>>) {
         self.folding.provider = provider;
-        (self.folding.asked, self.folding.request) = (None, None);
+        self.folding.asking.stop();
     }
 
     /// Asks again though the text is the same.
     pub fn refresh_folding(&mut self, cx: &mut Context<Self>) {
-        (self.folding.asked, self.folding.failures) = (None, 0);
+        self.folding.asking.restart();
         cx.notify();
     }
 
@@ -547,20 +541,13 @@ impl Editor {
         // `applyCodeFoldingSettingsChanges`.
         let settings = CodeFoldingSettings::get(cx);
         if self.folding.asked_with != settings {
-            (self.folding.asked, self.folding.asked_with) = (None, settings);
+            self.folding.asking.restart();
+            self.folding.asked_with = settings;
         }
-        if self.folding.asked.as_ref().is_some_and(|text| text.is_instance(self.document.rope())) {
-            return;
-        }
-        let delay = match self.folding.asked {
-            _ if self.folding.failures > 0 => RETRY_DELAY,
-            Some(_) => DELAY,
-            None => Duration::ZERO,
-        };
-        let text = self.document.rope().clone();
-        self.folding.asked = Some(text.clone());
+        let shown = self.document.rope().clone();
+        let Some((text, delay)) = self.folding.asking.next(&shown) else { return };
         let (provider, syntax) = (self.folding.provider.clone(), self.document.syntax().cloned());
-        self.folding.request = Some(cx.spawn(async move |this, cx| {
+        self.folding.asking.request = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             let rope = text.clone();
             let parsed = cx.background_spawn(async move { syntax.map(|syntax| found_in_tree(&syntax, &rope)).unwrap_or_default() }).await;
@@ -578,17 +565,10 @@ impl Editor {
                 if !text.is_instance(this.document.rope()) {
                     return;
                 }
-                match found {
-                    Some(found) => {
-                        this.folding.failures = 0;
-                        this.take_found(completed(found, parsed, &text), cx);
-                    }
-                    None if this.folding.failures < RETRIES => {
-                        this.folding.failures += 1;
-                        this.folding.asked = None;
-                        cx.notify();
-                    }
-                    None => this.take_found(parsed, cx),
+                match (this.folding.asking.asks_again(found.is_some()), found) {
+                    (_, Some(found)) => this.take_found(completed(found, parsed, &text), cx),
+                    (true, None) => cx.notify(),
+                    (false, None) => this.take_found(parsed, cx),
                 }
             })
             .ok();

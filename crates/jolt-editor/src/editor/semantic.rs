@@ -1,7 +1,5 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
-// - platform/lsp-impl/src/impl/features/highlighting/LspSemanticTokensCache.kt
-// - platform/lsp-impl/src/impl/features/highlightingCommon/LspHighlightingCache.kt
+// Modified by the Jolt authors: ported to Rust from platform/lsp-impl/src/impl/features/highlighting/LspSemanticTokensCache.kt.
 
 //! Colors by what names mean, over those of the syntax. They come a little after the text has
 //! changed, and follow it until then.
@@ -11,12 +9,6 @@ use std::ops::Range;
 use jolt_syntax::Span;
 
 use super::*;
-
-/// `DaemonCodeAnalyzerSettings.AUTO_REPARSE_DELAY`.
-const DELAY: Duration = Duration::from_millis(300);
-/// When to ask again after no answer, and how often.
-const RETRY_DELAY: Duration = Duration::from_secs(1);
-const RETRIES: usize = 5;
 
 /// Knows what the names in the file are.
 pub trait SemanticProvider {
@@ -29,10 +21,7 @@ pub trait SemanticProvider {
 pub(super) struct Semantics {
     provider: Option<Rc<dyn SemanticProvider>>,
     names: Rc<Vec<Span>>,
-    /// The text last asked about.
-    asked: Option<ropey::Rope>,
-    failures: usize,
-    request: Option<gpui::Task<()>>,
+    asking: asking::Asking,
 }
 
 fn is_name_part(character: char) -> bool {
@@ -104,7 +93,7 @@ impl Editor {
 
     /// Asks again though the text is the same: the provider knows more now.
     pub fn refresh_names(&mut self, cx: &mut Context<Self>) {
-        (self.semantics.asked, self.semantics.failures) = (None, 0);
+        self.semantics.asking.restart();
         cx.notify();
     }
 
@@ -136,45 +125,13 @@ impl Editor {
     /// Asks about the text shown, if it isn't the one asked about before.
     pub(super) fn watch_names(&mut self, cx: &mut Context<Self>) {
         let Some(provider) = self.semantics.provider.clone() else { return };
-        if self.semantics.asked.as_ref().is_some_and(|text| text.is_instance(self.document.rope())) {
-            return;
-        }
-        let delay = if self.semantics.failures > 0 {
-            RETRY_DELAY
-        } else if self.semantics.asked.is_some() {
-            DELAY
-        } else {
-            Duration::ZERO
+        let show = |this: &mut Self, names: Vec<Span>, cx: &mut Context<Self>| {
+            if *this.semantics.names != names {
+                this.semantics.names = Rc::new(names);
+                cx.notify();
+            }
         };
-        let text = self.document.rope().clone();
-        self.semantics.asked = Some(text.clone());
-        self.semantics.request = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(delay).await;
-            // What is asked hears of the text's last change first.
-            let Ok(Some(asked)) = this.update(cx, |_, cx| provider.names(cx)) else { return };
-            let names = asked.await;
-            this.update(cx, |this, cx| {
-                if !text.is_instance(this.document.rope()) {
-                    return;
-                }
-                match names {
-                    Some(names) => {
-                        this.semantics.failures = 0;
-                        if *this.semantics.names != names {
-                            this.semantics.names = Rc::new(names);
-                            cx.notify();
-                        }
-                    }
-                    None if this.semantics.failures < RETRIES => {
-                        this.semantics.failures += 1;
-                        this.semantics.asked = None;
-                        cx.notify();
-                    }
-                    None => {}
-                }
-            })
-            .ok();
-        }));
+        self.ask_about_text(|this| &mut this.semantics.asking, move |cx| provider.names(cx), show, cx);
     }
 }
 

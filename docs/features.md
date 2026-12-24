@@ -1825,7 +1825,7 @@ IntelliJ's command completion. `command_completion.rs` and `editor/offered_comma
   - Long signatures break after commas; more than about 20 rows scroll.
   - Below the line when the suggestions are above it.
 - **Missing:**
-  - Going through overloads by ⌥⇧↑ and ⌥⇧↓.
+  - Going through overloads by keys, which IntelliJ has for Java only and with an option that is off by default.
   - A window of its own over or under the suggestions when it fits nowhere else.
   - A parameter's documentation, which servers send and IntelliJ doesn't show either.
 - **Differs:** all of a server's signatures show with the matching one marked, as for Java; IntelliJ shows

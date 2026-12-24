@@ -25,11 +25,6 @@ use jolt_ui::text_metrics::java_string_width;
 
 use super::*;
 
-/// As for the hints in the lines.
-const DELAY: Duration = Duration::from_millis(300);
-const RETRY_DELAY: Duration = Duration::from_secs(1);
-const RETRIES: usize = 5;
-
 /// The room that `CodeVisionVisionTextPainter` gives the line under a hovered lens.
 const UNDERLINE_HEIGHT: f32 = 5.;
 
@@ -60,10 +55,7 @@ pub(super) struct CodeLenses {
     provider: Option<Rc<dyn CodeLensProvider>>,
     /// Sorted by line.
     lenses: Rc<Vec<CodeLens>>,
-    /// The text last asked about.
-    asked: Option<ropey::Rope>,
-    failures: usize,
-    request: Option<gpui::Task<()>>,
+    asking: asking::Asking,
     /// The one under the mouse.
     hovered: Option<usize>,
     menu: ContextMenu,
@@ -177,7 +169,7 @@ impl Editor {
 
     /// Asks again though the text is the same.
     pub fn refresh_code_lenses(&mut self, cx: &mut Context<Self>) {
-        (self.code_lenses.asked, self.code_lenses.failures) = (None, 0);
+        self.code_lenses.asking.restart();
         cx.notify();
     }
 
@@ -419,45 +411,13 @@ impl Editor {
     pub(super) fn watch_code_lenses(&mut self, cx: &mut Context<Self>) {
         let Some(provider) = self.code_lenses.provider.clone() else { return };
         if !crate::GeneralSettings::get(cx).shows_code_lenses() {
-            (self.code_lenses.asked, self.code_lenses.request) = (None, None);
+            self.code_lenses.asking.stop();
             if self.has_lens_rows() {
                 self.show_code_lenses(Vec::new(), cx);
             }
             return;
         }
-        if self.code_lenses.asked.as_ref().is_some_and(|text| text.is_instance(self.document.rope())) {
-            return;
-        }
-        let delay = match self.code_lenses.asked {
-            _ if self.code_lenses.failures > 0 => RETRY_DELAY,
-            Some(_) => DELAY,
-            None => Duration::ZERO,
-        };
-        let text = self.document.rope().clone();
-        self.code_lenses.asked = Some(text.clone());
-        self.code_lenses.request = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(delay).await;
-            let Ok(Some(asked)) = this.update(cx, |_, cx| provider.lenses(cx)) else { return };
-            let lenses = asked.await;
-            this.update(cx, |this, cx| {
-                if !text.is_instance(this.document.rope()) {
-                    return;
-                }
-                match lenses {
-                    Some(lenses) => {
-                        this.code_lenses.failures = 0;
-                        this.show_code_lenses(lenses, cx);
-                    }
-                    None if this.code_lenses.failures < RETRIES => {
-                        this.code_lenses.failures += 1;
-                        this.code_lenses.asked = None;
-                        cx.notify();
-                    }
-                    None => {}
-                }
-            })
-            .ok();
-        }));
+        self.ask_about_text(|this| &mut this.code_lenses.asking, move |cx| provider.lenses(cx), Self::show_code_lenses, cx);
     }
 }
 

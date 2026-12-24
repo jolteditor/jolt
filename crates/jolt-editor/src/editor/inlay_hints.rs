@@ -36,10 +36,6 @@ const BACKGROUND_ALPHA: f32 = 0.55;
 const TEXT_INSET: i32 = 1;
 /// `LspInlayApplier.BULK_THRESHOLD`: more changes at once leave the caret alone.
 const BULK_THRESHOLD: usize = 100;
-/// As for the names' colors.
-const DELAY: Duration = Duration::from_millis(300);
-const RETRY_DELAY: Duration = Duration::from_secs(1);
-const RETRIES: usize = 5;
 
 /// The [`InlayHint::id`] of the text about filtering commands, which is no one's.
 const FILTER_HINT: usize = usize::MAX - 1;
@@ -74,10 +70,7 @@ pub(super) struct InlayHints {
     provider: Option<Rc<dyn InlayHintProvider>>,
     hints: Rc<Vec<InlayHint>>,
     widths: std::cell::RefCell<Option<(gpui::Font, Pixels, Rc<Vec<f32>>)>>,
-    /// The text last asked about.
-    asked: Option<ropey::Rope>,
-    failures: usize,
-    request: Option<gpui::Task<()>>,
+    asking: asking::Asking,
     /// How many of the hints at the caret's place are before it (`myVisualColumnAdjustment`).
     past: Option<(Position, usize)>,
     /// The hint under the mouse and the part of it.
@@ -288,7 +281,7 @@ impl Editor {
 
     /// Asks again though the text is the same.
     pub fn refresh_inlay_hints(&mut self, cx: &mut Context<Self>) {
-        (self.inlay_hints.asked, self.inlay_hints.failures) = (None, 0);
+        self.inlay_hints.asking.restart();
         cx.notify();
     }
 
@@ -526,48 +519,13 @@ impl Editor {
     pub(super) fn watch_inlay_hints(&mut self, cx: &mut Context<Self>) {
         let Some(provider) = self.inlay_hints.provider.clone() else { return };
         if !self.are_hints_shown(cx) {
-            self.inlay_hints.asked = None;
-            self.inlay_hints.request = None;
+            self.inlay_hints.asking.stop();
             if !self.inlay_hints.hints.is_empty() {
                 self.show_inlay_hints(Vec::new(), cx);
             }
             return;
         }
-        if self.inlay_hints.asked.as_ref().is_some_and(|text| text.is_instance(self.document.rope())) {
-            return;
-        }
-        let delay = if self.inlay_hints.failures > 0 {
-            RETRY_DELAY
-        } else if self.inlay_hints.asked.is_some() {
-            DELAY
-        } else {
-            Duration::ZERO
-        };
-        let text = self.document.rope().clone();
-        self.inlay_hints.asked = Some(text.clone());
-        self.inlay_hints.request = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(delay).await;
-            let Ok(Some(asked)) = this.update(cx, |_, cx| provider.hints(cx)) else { return };
-            let hints = asked.await;
-            this.update(cx, |this, cx| {
-                if !text.is_instance(this.document.rope()) {
-                    return;
-                }
-                match hints {
-                    Some(hints) => {
-                        this.inlay_hints.failures = 0;
-                        this.show_inlay_hints(hints, cx);
-                    }
-                    None if this.inlay_hints.failures < RETRIES => {
-                        this.inlay_hints.failures += 1;
-                        this.inlay_hints.asked = None;
-                        cx.notify();
-                    }
-                    None => {}
-                }
-            })
-            .ok();
-        }));
+        self.ask_about_text(|this| &mut this.inlay_hints.asking, move |cx| provider.hints(cx), Self::show_inlay_hints, cx);
     }
 
     /// Whether a point in the window is in the room a hint takes in its line, which is no text (`EditorUtil.isPointOverText`).

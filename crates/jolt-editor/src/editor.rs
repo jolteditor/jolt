@@ -29,6 +29,7 @@
 //! A text editor: the gutter with line numbers, then the text, painted for the visible lines only
 //! so the cost does not grow with the file.
 
+mod asking;
 mod braces;
 mod carets;
 pub(crate) mod code_lens;
