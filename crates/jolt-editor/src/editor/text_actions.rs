@@ -140,7 +140,7 @@ impl Editor {
                 if let Some((range, text, wrapped)) = text_actions::fill_paragraph(&self.document, caret, self.document.right_margin()) {
                     let caret = wrapped.unwrap_or_else(|| (caret.max(range.start) - range.start).min(text.chars().count()));
                     self.secondary.clear();
-                    self.replace_at_carets(vec![Change { range, text, caret: Some(caret), anchor: None }], false, cx);
+                    self.replace_at_carets(vec![Change { range, text, caret: Some(caret), selects: None }], false, cx);
                 }
             }
             _ => {}
@@ -172,7 +172,7 @@ impl Editor {
     }
 
     fn delete_at_carets(&mut self, ranges: Vec<Range<usize>>, cx: &mut Context<Self>) {
-        let changes = ranges.into_iter().map(|range| Change { range, text: String::new(), caret: Some(0), anchor: None }).collect();
+        let changes = ranges.into_iter().map(|range| Change { range, text: String::new(), caret: Some(0), selects: None }).collect();
         self.replace_at_carets(changes, false, cx);
     }
 
@@ -196,12 +196,14 @@ impl Editor {
             self.secondary.clear();
             // What is selected stays so, but for what is cut.
             let edit = [(range.clone(), String::new())];
-            let caret = self.position_of(range.start);
-            let anchor = self.anchor.map(|anchor| crate::comments::follow(&edit, self.char_index(anchor), false));
+            let own = self.own_caret().moved(|at| crate::comments::follow(&edit, self.char_index(at), false));
             let mut after = (*self.document).clone();
             after.replace(range.start, range.end, "");
-            let anchor = anchor.map(|anchor| after.position_of(anchor)).map(|(line, column)| Position { line, column });
-            self.edit_with_caret(range.start, range.end, String::new(), false, Some((caret, anchor.filter(|anchor| *anchor != caret))), cx);
+            let own = own.with_caret(range.start).moved(|at| {
+                let (line, column) = after.position_of(at);
+                Position { line, column }
+            });
+            self.edit_with_caret(range.start, range.end, String::new(), false, Some(own), cx);
         }
         self.kill = Some(kill);
     }
@@ -211,14 +213,19 @@ impl Editor {
         let changes: Vec<_> = if spans.iter().all(Range::is_empty) {
             let caret = |span: Range<usize>| {
                 let (range, text, caret) = text_actions::transpose(&self.document, span.start).unwrap_or((span, String::new(), 0));
-                Change { range, text, caret: Some(caret), anchor: None }
+                Change { range, text, caret: Some(caret), selects: None }
             };
             spans.into_iter().map(caret).collect()
         } else if spans.len() > 1 && !spans.iter().any(Range::is_empty) {
             // Several selections change places, each going to the next one's.
             let mut texts: Vec<_> = spans.iter().map(|span| self.document.text(span.start, span.end)).collect();
             texts.rotate_right(1);
-            let change = |(range, text): (_, String)| Change { range, caret: Some(text.chars().count()), text, anchor: Some(0) };
+            let change = |(range, text): (_, String)| Change {
+                range,
+                caret: Some(text.chars().count()),
+                selects: Some((0, text.chars().count() as isize)),
+                text,
+            };
             spans.into_iter().zip(texts).map(change).collect()
         } else {
             return;
@@ -269,39 +276,51 @@ impl Editor {
             let (line, column) = after.position_of(offset);
             Position { line, column }
         };
-        let carets = carets.into_iter().map(|[a, b]| (position(a), position(b))).collect();
+        let carets: Vec<_> = carets.into_iter().map(|[a, b]| (position(a), position(b))).collect();
         let (range, text) = crate::line_actions::merged(&self.document, &edits).unwrap_or_default();
-        if !self.replace_and_place(range, text, carets, false, cx) {
-            cx.notify();
+        if !self.replace_and_place(range, text, carets.clone(), false, cx) {
+            let primary = carets.len() - 1;
+            self.put_carets(carets, primary);
+            self.move_caret(self.caret, cx);
         }
     }
 
     /// Enter with the caret staying where it is; from the indentation, a line before with the same.
     fn split_line(&mut self, cx: &mut Context<Self>) {
         self.document.parse(Some(highlighting::PARSE_BUDGET));
-        let selections: Vec<_> = self.ranges().into_iter().map(|(a, b)| self.char_index(a)..self.char_index(b)).collect();
+        let mut carets = self.carets();
+        carets.sort_by_key(|own| own.selection());
         let settings = SmartKeysSettings::get(cx);
-        let change = |selection: Range<usize>| {
-            let at = self.position_of(selection.start);
+        let change = |own: CaretState| {
+            let at = own.caret;
+            let own = own.moved(|at| self.char_index(at));
+            let selection = own.selection().0..own.selection().1;
             let before = self.document.line_slice(at.line, 0, at.column);
-            if before.chars().all(char::is_whitespace) && selection.is_empty() {
-                let start = selection.start - at.column;
-                return Change { range: start..start, text: before + "\n", caret: Some(at.column), anchor: None };
+            if before.chars().all(char::is_whitespace) {
+                // What is selected stays so, with its text.
+                let start = own.caret - at.column;
+                let added = at.column as isize + 1;
+                let from = |offset: usize, shifts: bool| offset as isize - start as isize + if shifts { added } else { 0 };
+                let selects = own.span().map(|(first, last)| (from(first, first >= start), from(last, last > start)));
+                return Change { range: start..start, text: before + "\n", caret: Some(at.column), selects };
             }
             let enter = Code::new(&self.document, selection.clone(), settings).enter(selection.clone());
             // What Enter deletes before the caret, blanks, takes it along.
             let caret = selection.start.max(enter.range.start) - enter.range.start;
             let kept = enter.text.chars().take_while(|c| *c != '\n').count();
-            Change { range: enter.range, text: enter.text, caret: Some(caret.min(kept)), anchor: None }
+            // The marker of a caret that goes with the selection around it still says where it was.
+            let caret = if own.is_inside() { own.caret - enter.range.start.min(own.caret) } else { caret.min(kept) };
+            Change { range: enter.range, text: enter.text, caret: Some(caret), selects: None }
         };
-        let changes: Vec<_> = selections.into_iter().map(change).collect();
+        let changes: Vec<_> = carets.into_iter().map(change).collect();
         self.replace_at_carets(changes, false, cx);
     }
 
     /// Enter at the line's start, then End on the blank line it leaves.
     fn start_line_before(&mut self, cx: &mut Context<Self>) {
         let settings = SmartKeysSettings::get(cx);
-        let starts: Vec<_> = self.ranges().iter().map(|span| self.document.char_index(span.1.line, 0)).collect();
+        let mut starts: Vec<_> = self.carets().iter().map(|own| self.document.char_index(own.caret.line, 0)).collect();
+        starts.sort_unstable();
         let indent = |start: usize| {
             let mut after = (*self.document).clone();
             after.replace(start, start, "\n");
@@ -313,26 +332,34 @@ impl Editor {
             .map(|start| {
                 let indent = indent(start).unwrap_or_default();
                 let caret = Some(indent.chars().count());
-                Change { range: start..start, text: indent + "\n", caret, anchor: None }
+                Change { range: start..start, text: indent + "\n", caret, selects: None }
             })
             .collect();
         self.replace_at_carets(changes, false, cx);
     }
 
     fn duplicate_lines(&mut self, cx: &mut Context<Self>) {
-        let changes: Vec<_> = self
-            .ranges()
+        let mut carets = self.carets();
+        carets.sort_by_key(|caret| caret.selection());
+        let changes: Vec<_> = carets
             .into_iter()
-            .map(|(a, b)| {
-                let last = b.line - usize::from(b.column == 0 && b.line > a.line);
-                let (start, ends) = (self.document.char_index(a.line, 0), last + 1 == self.document.line_count());
+            .map(|own| {
+                let (a, b) = own.selection();
+                let (first, last) = self.layout.folds.joined_lines(&self.document, crate::line_actions::lines((a, b)));
+                let (start, ends) = (self.document.char_index(first, 0), last + 1 == self.document.line_count());
                 let end = if ends { self.document.len_chars() } else { self.document.char_index(last + 1, 0) };
                 let copied = self.document.text(start, end);
                 let length = copied.chars().count();
                 let first = usize::from(ends);
-                let caret = first + if a == b { self.char_index(b) - start } else { length };
+                // The caret goes as far as the selection.
+                let caret = first + self.char_index(own.caret) - start;
                 let text = if ends { format!("\n{copied}") } else { copied };
-                Change { range: end..end, text, caret: Some(caret), anchor: (a != b).then_some(first) }
+                Change {
+                    range: end..end,
+                    text,
+                    caret: Some(caret),
+                    selects: own.selects().then_some((first as isize, (first + length) as isize)),
+                }
             })
             .collect();
         self.replace_at_carets(changes, false, cx);
@@ -342,20 +369,20 @@ impl Editor {
     pub(super) fn toggle_case(&mut self, cx: &mut Context<Self>) {
         self.document.parse(Some(highlighting::PARSE_BUDGET));
         self.block_to_carets();
-        let camel = SmartKeysSettings::get(cx).camel_words;
-        // Each with whether its caret is at its start.
-        let own = (self.anchor.unwrap_or(self.caret), self.caret);
+        let settings = SmartKeysSettings::get(cx);
         let mut ranges: Vec<_> = self
-            .secondary
-            .iter()
-            .chain([&own])
-            .map(|(anchor, caret)| {
-                let (anchor, caret) = (self.char_index(*anchor), self.char_index(*caret));
-                if anchor == caret {
-                    (crate::extend_selection::extended(&self.document, caret, caret..caret, camel), Some(caret))
-                } else {
-                    (anchor.min(caret)..anchor.max(caret), (caret < anchor).then_some(caret))
-                }
+            .carets()
+            .into_iter()
+            .map(|own| {
+                let own = own.moved(|at| self.char_index(at));
+                let range = own.span().map_or_else(
+                    || {
+                        let word = crate::extend_selection::extended(&self.document, own.caret, own.caret..own.caret, &settings);
+                        self.layout.folds.whole(word)
+                    },
+                    |(start, end)| start..end,
+                );
+                (range, own)
             })
             .collect();
         ranges.sort_by_key(|(range, _)| range.start);
@@ -366,13 +393,13 @@ impl Editor {
         let mut added = 0isize;
         let edits: Vec<_> = ranges
             .into_iter()
-            .map(|(range, caret)| {
+            .map(|(range, own)| {
                 let text = crate::line_actions::in_case(doc, &range, lower);
                 let start = range.start.saturating_add_signed(added);
                 added += text.chars().count() as isize - range.len() as isize;
                 let end = range.end.saturating_add_signed(added);
-                let caret = caret.map_or(end, |caret| (caret - range.start + start).min(end));
-                carets.push(if caret == start { (end, start) } else { (start, end) });
+                // The caret stays where it is.
+                carets.push(CaretState::selecting((start, end), (own.caret - range.start + start).min(end)).staying_as(own));
                 (range, text)
             })
             .collect();
@@ -383,14 +410,12 @@ impl Editor {
             let (line, column) = after.position_of(offset);
             Position { line, column }
         };
-        let carets: Vec<_> = carets.into_iter().map(|(a, b)| (position(a), position(b))).collect();
-        if !self.replace_and_place(range, text, carets.clone(), false, cx)
-            && let Some((last, others)) = carets.split_last()
-        {
+        let carets: Vec<_> = carets.into_iter().map(|caret| caret.moved(position)).collect();
+        if !self.replace_and_place(range, text, carets.clone(), false, cx) {
             // Nothing to change is selected all the same.
-            self.secondary = others.to_vec();
-            self.anchor = Some(last.0);
-            self.move_caret(last.1, cx);
+            let primary = carets.len() - 1;
+            self.put_carets(carets, primary);
+            self.move_caret(self.caret, cx);
         }
     }
 
@@ -400,8 +425,7 @@ impl Editor {
             return self.information_hint("All lines already have requested indentation", cx);
         };
         // A selection's end in the indentation goes to the line's start, a caret stays where it can.
-        let selected = self.selection().is_some();
-        let moved = |at: Position| {
+        let moved = |at: Position, selected: bool| {
             let Some((range, new)) = edits.iter().find(|(range, _)| range.start == self.document.char_index(at.line, 0)) else { return at };
             let (old, new) = (range.len(), new.chars().count());
             Position {
@@ -415,8 +439,13 @@ impl Editor {
                 ..at
             }
         };
-        let mut carets: Vec<_> = self.secondary.iter().map(|(a, b)| (moved(*a), moved(*b))).collect();
-        carets.push((moved(self.anchor.unwrap_or(self.caret)), moved(self.caret)));
+        let follow = |own: CaretState| match own.span() {
+            Some((start, end)) => {
+                CaretState::selecting((moved(start, true), moved(end, true)), moved(own.caret, own.caret == own.end)).staying_as(own)
+            }
+            None => CaretState::at(moved(own.caret, false)),
+        };
+        let carets = self.carets().into_iter().map(follow).collect();
         self.replace_and_place(range, text, carets, false, cx);
         // `hint.text.changed.indentation.in`, whose choice leaves the number out.
         self.information_hint(if edits.len() == 1 { "Changed indentation in line" } else { "Changed indentation in lines" }, cx);
@@ -449,7 +478,7 @@ impl Editor {
                 let single = id == "EditorSelectSingleLineAtCaret";
                 let lines = |(a, b): Span| {
                     let first = if single { b.line } else { a.line };
-                    (Position { line: first, column: 0 }, self.line_range(b.line).1)
+                    (self.line_range(first).0, self.line_range(b.line).1)
                 };
                 let own = self.selection().filter(|_| !single).unwrap_or((self.caret, self.caret));
                 let ((start, end), secondary) = (lines(own), self.secondary.iter().map(|(a, b)| lines((*a.min(b), *a.max(b)))).collect());
@@ -459,9 +488,9 @@ impl Editor {
                 self.merge_carets();
             }
             "EditorSwapSelectionBoundaries" => {
-                if let Some(anchor) = self.anchor {
-                    self.anchor = Some(self.caret);
-                    self.move_caret(anchor, cx);
+                let own = self.own_caret();
+                if let Some((start, end)) = own.span() {
+                    self.move_to(own.with_caret(if own.caret == start { end } else { start }), cx);
                 }
             }
             "EditorMoveToPageTop" | "EditorMoveToPageBottom" => {

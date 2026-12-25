@@ -10,6 +10,7 @@ use std::ops::Range;
 
 use jolt_syntax::{Between, Indent, Moved, Movement};
 
+use crate::editor::caret_state::CaretState;
 use crate::line_actions::{Replacement, line_end, lines, separator, transform};
 use crate::{Document, Position};
 
@@ -178,7 +179,7 @@ pub(crate) fn change(doc: &Document, caret: Position, selection: Option<(Positio
         }
     }
     let mut change = Change {
-        replacement: Replacement { start: doc.char_index(first, 0), end: line_end(doc, end - 1), text, caret, anchor: None },
+        replacement: Replacement { start: doc.char_index(first, 0), end: line_end(doc, end - 1), text, after: CaretState::at(caret) },
         places: Places { first, lines: places },
     };
     // Relative to the lines that move.
@@ -192,11 +193,13 @@ pub(crate) fn change(doc: &Document, caret: Position, selection: Option<(Positio
         // Whole lines stay selected from their start.
         if selection.is_some() && at.column == 0 { Position { column: 0, ..to } } else { to }
     };
-    let anchor = selection.map(|(a, b)| place(if caret == a { b } else { a }));
-    let caret = place(caret);
-    change.replacement.caret = caret;
-    change.replacement.anchor = anchor;
+    let after = state(caret, selection).moved(place);
+    change.replacement.after = after;
     Some(change)
+}
+
+fn state(caret: Position, selection: Option<(Position, Position)>) -> CaretState {
+    selection.map_or(CaretState::at(caret), |selection| CaretState::selecting(selection, caret))
 }
 
 /// The bytes selected, or where the caret is.
@@ -228,8 +231,7 @@ pub(crate) fn element_change(doc: &Document, caret: Position, selection: Option<
         let line = after.char_to_line(offset);
         Position { line, column: offset - after.line_to_char(line) }
     };
-    let anchor = selection.map(|(a, b)| place(if caret == a { b } else { a }));
-    Some(Replacement { start: first.start, end: second.end, text, caret: place(caret), anchor })
+    Some(Replacement { start: first.start, end: second.end, text, after: state(caret, selection).moved(place) })
 }
 
 #[cfg(test)]
@@ -277,11 +279,12 @@ mod tests {
         let start = at(marks[0]);
         let end = marks.get(1).map_or(start, |end| at(end - 1));
         let Some(change) = change(&doc, end, (start != end).then_some((start, end))) else { return text.to_owned() };
-        let Replacement { start, end, text, caret, anchor } = change;
+        let Replacement { start, end, text, after } = change;
         doc.replace(start, end, &text);
         let mut result: Vec<_> = doc.rope().chars().collect();
-        let mut marks: Vec<_> = [Some(caret), anchor].into_iter().flatten().map(|at| doc.char_index(at.line, at.column)).collect();
+        let mut marks: Vec<_> = [after.lead, after.caret].map(|at| doc.char_index(at.line, at.column)).to_vec();
         marks.sort();
+        marks.dedup();
         for mark in marks.into_iter().rev() {
             result.insert(mark, '|');
         }

@@ -396,8 +396,7 @@ struct Run {
     /// The steps to undo that were there before.
     steps: usize,
     before: Arc<Document>,
-    caret_before: Position,
-    anchor_before: Option<Position>,
+    caret_before: CaretState,
     /// What it changed: from here, and up to so many characters before the end.
     first: usize,
     rest: usize,
@@ -584,8 +583,7 @@ impl Editor {
             let run = Run {
                 steps: self.undo.len(),
                 before: self.document.clone(),
-                caret_before: self.caret,
-                anchor_before: self.anchor,
+                caret_before: self.own_caret(),
                 first: place.start,
                 rest: self.document.len_chars() - place.end,
                 typing: false,
@@ -606,8 +604,14 @@ impl Editor {
 
     /// `isCaretOutsideCurrentSegment`.
     pub(super) fn is_in_variable(&self) -> bool {
-        let place = self.templates.last().map(Template::current_place);
-        self.secondary.is_empty() && place.is_some_and(|place| (place.start..=place.end).contains(&self.caret_offset()))
+        self.secondary.is_empty() && self.variable_at_caret().is_some()
+    }
+
+    /// `getCurrentVariableRange`, with the caret in it or at its ends.
+    pub(super) fn variable_at_caret(&self) -> Option<Span> {
+        let place = self.templates.last()?.current_place();
+        let around = (place.start..=place.end).contains(&self.caret_offset());
+        around.then(|| (self.position_of(place.start), self.position_of(place.end)))
     }
 
     /// `TemplateState.gotoEnd`.
@@ -670,6 +674,7 @@ impl Editor {
     /// Backspace before its place and Delete after it.
     pub(super) fn before_template_edit(&mut self, start: usize, end: usize, typing: bool, cx: &mut Context<Self>) {
         let (caret, steps, inside) = (self.caret_offset(), self.undo.len(), self.is_in_variable());
+        let caret_before = self.own_caret();
         let Some(template) = self.templates.last_mut() else { return };
         let place = template.current_place();
         let erases = self.anchor.is_none() && start < end && (end == caret && caret == place.start || start == caret && caret == place.end);
@@ -688,8 +693,7 @@ impl Editor {
             template.run = Some(Run {
                 steps,
                 before: self.document.clone(),
-                caret_before: self.caret,
-                anchor_before: self.anchor,
+                caret_before,
                 first: start,
                 rest: self.document.len_chars() - end,
                 typing,
@@ -722,8 +726,7 @@ impl Editor {
         let place = template.current_place();
         let edits: Vec<_> = changes.iter().map(|(index, text)| (template.places.segments[*index].clone(), text.clone())).collect();
         let first = edits.first().map_or(place.start, |(first, _)| first.start.min(place.start));
-        let caret = offset_after(self.char_index(self.caret), &edits);
-        let anchor = self.anchor.map(|anchor| offset_after(self.char_index(anchor), &edits));
+        let own = self.own_caret().moved(|at| offset_after(self.char_index(at), &edits));
         self.without_scrolling(|this| {
             for ((index, text), (place, _)) in changes.iter().zip(&edits).rev() {
                 if let Some(template) = this.templates.last_mut() {
@@ -732,8 +735,7 @@ impl Editor {
                 this.apply(place.start, place.end, text, None, cx);
             }
         });
-        self.caret = self.position_of(caret);
-        self.anchor = anchor.map(|anchor| self.position_of(anchor)).filter(|anchor| *anchor != self.caret);
+        self.put_own_caret(own.moved(|at| self.position_of(at)));
         if let Some(template) = self.templates.last_mut() {
             template.writing = None;
             let last = changes.last().map_or(0, |(index, _)| template.places.segments[*index].end);
@@ -741,7 +743,7 @@ impl Editor {
         }
         run.first = run.first.min(first);
         run.caret = self.caret;
-        self.join_steps(run.steps, &run.before, (run.first, run.rest), (run.caret_before, run.anchor_before), (self.caret, self.anchor));
+        self.join_steps(run.steps, &run.before, (run.first, run.rest), run.caret_before, self.own_caret());
         run
     }
 

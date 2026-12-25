@@ -530,7 +530,7 @@ pub fn debug_carets(window: &mut gpui::Window, cx: &mut App) -> Result<String, S
     Ok(editor.update(cx, |editor, cx| {
         let mut carets = editor.perform_all(&[], window, cx);
         let own = carets.pop();
-        carets.sort_by_key(|caret| caret.1);
+        carets.sort_by_key(|caret| caret[1]);
         serde_json::json!([editor.text(), carets, own]).to_string()
     }))
 }
@@ -571,11 +571,13 @@ pub fn debug_typing(window: &mut gpui::Window, text: &str, keys: &str, actions: 
             let length = editor.document().len_chars();
             editor.replace_text(0, length, &text.replace('|', ""), cx);
             editor.type_at(caret, anchor, keys, window, cx);
+        } else {
+            editor.type_keys(keys, window, cx);
         }
         if !actions.is_empty() {
             let mut carets = editor.perform_all(actions, window, cx);
             let own = carets.pop();
-            carets.sort_by_key(|caret| caret.1);
+            carets.sort_by_key(|caret| caret[1]);
             return serde_json::json!([editor.text(), carets, own]).to_string();
         }
         let mut text: Vec<char> = editor.text().chars().collect();

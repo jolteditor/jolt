@@ -104,10 +104,10 @@ impl EditorArea {
     pub(super) fn act_on_selected_changes(&mut self, id: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let Some((path, editor)) = self.active_editor() else { return cx.propagate() };
         // Disabled, it leaves its shortcut to the other actions that have it.
-        if !editor.read(cx).is_some_change_selected(cx) {
+        if !editor.read(cx).is_some_change_selected() {
             return cx.propagate();
         }
-        let changes = editor.read(cx).selected_changes(cx);
+        let changes = editor.read(cx).selected_changes();
         let (Some(first), Some(last), Some(base)) = (changes.first(), changes.last(), self.line_status.bases.get(&path).cloned().flatten())
         else {
             return;

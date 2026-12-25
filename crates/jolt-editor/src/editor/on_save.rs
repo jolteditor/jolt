@@ -204,16 +204,16 @@ impl Editor {
             let line = at.line.min(after.line_count() - 1);
             Position { line, column: if line < at.line { after.line_len(line) } else { at.column.min(after.line_len(line)) } }
         };
-        let others: Vec<_> = self.secondary.iter().map(|&(a, b)| (stay(a), stay(b))).collect();
-        let (caret, anchor) = (stay(self.caret), self.anchor.map(stay));
+        let others: Vec<_> = self.other_carets().into_iter().map(|own| own.moved(stay)).collect();
+        let own = self.own_caret().moved(stay);
         let (scroll, preferred, reveal) = (self.scroll, self.preferred_column, self.reveal_column);
         let (steps, programmatic) = (self.undo.len(), std::mem::replace(&mut self.programmatic, true));
         let before = self.undo.last().and_then(|edit| edit.command);
-        self.edit_with_caret(range.start, range.end, text, false, Some((caret, anchor)), cx);
+        self.edit_with_caret(range.start, range.end, text, false, Some(own), cx);
         self.programmatic = programmatic;
-        self.secondary = others;
+        self.put_other_carets(others.clone());
         if let Some(edit) = self.undo.get_mut(steps..).and_then(|edits| edits.last_mut()) {
-            edit.extra_after = self.secondary.clone();
+            edit.extra_after = others;
             if transparent {
                 edit.transparent = steps > 0;
                 edit.command = before;

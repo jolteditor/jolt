@@ -195,7 +195,7 @@ impl Editor {
         }
         let (Some(first), Some(last)) = (renaming.places.first(), renaming.places.last()) else { return };
         let changed = (first.start, self.document.len_chars() - last.end);
-        self.join_steps(renaming.steps, &renaming.before, changed, (renaming.caret_before, None), (self.caret, None));
+        self.join_steps(renaming.steps, &renaming.before, changed, CaretState::at(renaming.caret_before), CaretState::at(self.caret));
     }
 
     /// Makes what was done since there were `steps` to undo, when the text was `before`, one step. It changed the text from
@@ -205,8 +205,8 @@ impl Editor {
         steps: usize,
         before: &Document,
         changed: (usize, usize),
-        caret_before: (Position, Option<Position>),
-        after: (Position, Option<Position>),
+        caret_before: CaretState,
+        after: CaretState,
     ) {
         let (start, rest) = changed;
         self.undo.truncate(steps);
@@ -216,8 +216,7 @@ impl Editor {
             start,
             removed: before.text(start, before.len_chars() - rest),
             inserted: self.document.text(start, self.document.len_chars() - rest),
-            caret_before: caret_before.0,
-            anchor_before: caret_before.1,
+            caret_before,
             after: Some(after),
             typing: false,
             command: None,
@@ -239,8 +238,7 @@ impl Editor {
         let place = |index: usize| renaming.places[index].clone();
         let mut edits: Vec<_> = places.map(place).map(|place| (place, text.to_owned())).collect();
         edits.retain(|(place, text)| self.document.text(place.start, place.end) != *text);
-        let caret = offset_after(self.char_index(self.caret), &edits);
-        let anchor = self.anchor.map(|anchor| offset_after(self.char_index(anchor), &edits));
+        let own = self.own_caret().moved(|at| offset_after(self.char_index(at), &edits));
         self.without_scrolling(|this| {
             if edits.len() <= MOST_APART {
                 for (Range { start, end }, text) in edits.iter().rev() {
@@ -250,8 +248,7 @@ impl Editor {
                 this.apply_together(&edits, cx);
             }
         });
-        self.caret = self.position_of(caret);
-        self.anchor = anchor.map(|anchor| self.position_of(anchor)).filter(|anchor| *anchor != self.caret);
+        self.put_own_caret(own.moved(|at| self.position_of(at)));
     }
 
     /// Makes the edits as one change from the first to the last.

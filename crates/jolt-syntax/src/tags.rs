@@ -222,7 +222,8 @@ impl Syntax {
             "style_element" => leaf.kind() == "raw_text",
             "attribute" | "jsx_attribute" => {
                 let name = node.child(0).filter(|name| at >= name.end_byte());
-                name.is_some_and(|name| ["class", "className"].iter().any(|class| rope.byte_slice(name.byte_range()) == *class))
+                let name = name.map(|name| rope.byte_slice(name.byte_range()).to_string());
+                name.is_some_and(|name| ["class", "className"].iter().any(|class| name.eq_ignore_ascii_case(class)))
             }
             _ => false,
         })

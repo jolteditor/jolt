@@ -15,14 +15,13 @@ pub(super) struct Change {
     pub text: String,
     /// Where in the text a caret goes, if one does.
     pub caret: Option<usize>,
-    /// The other end of its selection.
-    pub anchor: Option<usize>,
+    /// What it selects, from the text's start on, or before it.
+    pub selects: Option<(isize, isize)>,
 }
 
 impl Editor {
     pub(super) fn ranges(&self) -> Vec<Span> {
-        let mut ranges: Vec<_> = self.secondary.iter().map(|(a, b)| (*a.min(b), *a.max(b))).collect();
-        ranges.push(self.selection().unwrap_or((self.caret, self.caret)));
+        let mut ranges: Vec<_> = self.carets().into_iter().map(CaretState::selection).collect();
         ranges.sort_unstable();
         ranges.dedup();
         ranges
@@ -32,14 +31,15 @@ impl Editor {
         self.ranges().into_iter().map(|(a, b)| self.document.text(self.char_index(a), self.char_index(b))).collect::<Vec<_>>().join("\n")
     }
 
-    pub(super) fn promote(&mut self, span: Span, cx: &mut Context<Self>) {
+    /// Adds a caret as the primary one.
+    pub(super) fn promote(&mut self, caret: impl Into<CaretState>, cx: &mut Context<Self>) {
+        let (own, caret) = (self.own_caret(), caret.into());
         self.column_mode = false;
-        if self.caret == span.1 && self.anchor.unwrap_or(self.caret) == span.0 {
+        if own == caret {
             return;
         }
-        self.secondary.push((self.anchor.unwrap_or(self.caret), self.caret));
-        self.anchor = (span.0 != span.1).then_some(span.0);
-        self.move_caret(span.1, cx);
+        self.secondary.push(own.pair());
+        self.move_to(caret, cx);
     }
 
     /// Removes the caret at a place, or adds one, unless another one's selection is there. Whether it added one.
@@ -50,7 +50,7 @@ impl Editor {
             self.without_scrolling(|this| this.pop_caret(cx));
         } else if self.secondary.len() + 1 >= MAX_CARET_COUNT {
             self.max_carets_hint(cx);
-        } else if !self.carets().into_iter().any(|other| each_caret::overlap((p, p), other)) {
+        } else if !self.carets().into_iter().any(|other| CaretState::at(p).overlaps(other)) {
             self.without_scrolling(|this| this.promote((p, p), cx));
             return true;
         }
@@ -59,9 +59,9 @@ impl Editor {
     }
 
     pub(super) fn pop_caret(&mut self, cx: &mut Context<Self>) {
-        if let Some((a, b)) = self.secondary.pop() {
-            self.anchor = (a != b).then_some(a);
-            self.move_caret(b, cx);
+        if let Some(last) = self.other_carets().pop() {
+            self.secondary.pop();
+            self.move_to(last, cx);
         }
     }
 
@@ -73,13 +73,17 @@ impl Editor {
             if a == b {
                 return;
             }
-            self.anchor = Some(a);
-            self.move_caret(b, cx);
+            self.move_to(CaretState::selecting((a, b), self.caret), cx);
             if !all {
                 return;
             }
         }
         let (start, end) = self.selected_chars();
+        // `selectSearchResultInEditor`: each caret is as far in what it selects as this one.
+        let shift = self.caret_offset().clamp(start, end) - start;
+        let selecting =
+            |this: &Self, (start, end): (usize, usize)| ((this.position_of(start), this.position_of(end)), this.position_of(start + shift));
+        let restored = |(selection, caret)| CaretState::selecting(selection, caret).restored();
         let query = self.document.text(start, end);
         let options = SearchOptions { case_sensitive: true, whole_words: self.whole_occurrence, ..Default::default() };
         if !all {
@@ -89,11 +93,10 @@ impl Editor {
             return;
         };
         let mut matches = search.find_all(&self.document, MATCHES_LIMIT);
-        if all && let Some((a, b)) = matches.pop() {
-            self.secondary = matches.into_iter().map(|(a, b)| (self.position_of(a), self.position_of(b))).collect();
-            self.anchor = Some(self.position_of(a));
-            self.move_caret(self.position_of(b), cx);
-            return;
+        if all && let Some(last) = matches.pop() {
+            let others: Vec<_> = matches.into_iter().map(|found| restored(selecting(self, found))).collect();
+            self.put_other_carets(others);
+            return self.move_to(restored(selecting(self, last)), cx);
         }
         if !all {
             let from = if retry { 0 } else { end };
@@ -117,7 +120,8 @@ impl Editor {
                 }
                 continue;
             }
-            self.promote(span, cx);
+            let (selection, caret) = selecting(self, (a, b));
+            self.promote(CaretState::selecting(selection, caret), cx);
             if !all {
                 break;
             }
@@ -159,7 +163,7 @@ impl Editor {
                 insert = format!("\n{indent}");
             }
             let caret = Some(insert.chars().count());
-            changes.push(Change { range: start..end, text: insert, caret, anchor: None });
+            changes.push(Change { range: start..end, text: insert, caret, selects: None });
         }
         self.replace_at_carets(changes, id == "type" && !text.contains('\n'), cx);
     }
@@ -173,7 +177,7 @@ impl Editor {
         let mut offsets = vec![];
         let mut pos = first;
         let mut parts = Vec::new();
-        for Change { range: std::ops::Range { start: a, end: b }, text: s, caret, anchor } in changes {
+        for Change { range: std::ops::Range { start: a, end: b }, text: s, caret, selects } in changes {
             if a < cursor {
                 continue;
             }
@@ -181,7 +185,10 @@ impl Editor {
             value.push_str(&s);
             parts.push((a, b, s.chars().count()));
             pos += a - cursor;
-            offsets.extend(caret.map(|caret| (pos + anchor.unwrap_or(caret), pos + caret)));
+            offsets.extend(caret.map(|caret| {
+                let selected = |(start, end)| (pos.saturating_add_signed(start), pos.saturating_add_signed(end));
+                selects.map_or(CaretState::at(pos + caret), |selects| CaretState::selecting(selected(selects), pos + caret))
+            }));
             pos += s.chars().count();
             cursor = b;
         }
@@ -189,12 +196,11 @@ impl Editor {
         after.replace(first, cursor, &value);
         let carets = offsets
             .into_iter()
-            .map(|(anchor, caret)| {
-                let position = |offset| {
-                    let (line, column) = after.position_of(offset);
+            .map(|caret| {
+                caret.moved(|offset| {
+                    let (line, column) = after.position_of(offset.min(after.len_chars()));
                     Position { line, column }
-                };
-                (position(anchor), position(caret))
+                })
             })
             .collect::<Vec<_>>();
         self.parts_changed = Some(parts);
@@ -203,26 +209,26 @@ impl Editor {
         changed
     }
 
-    /// One undoable replacement, with the carets after it, each with its selection's other end before it.
-    pub(super) fn replace_and_place(
+    /// One undoable replacement, with the carets after it, the primary one last.
+    pub(super) fn replace_and_place<C: Into<CaretState>>(
         &mut self,
         range: std::ops::Range<usize>,
         value: String,
-        mut carets: Vec<Span>,
+        carets: Vec<C>,
         typing: bool,
         cx: &mut Context<Self>,
     ) -> bool {
         let std::ops::Range { start: first, end: cursor } = range;
+        let mut carets: Vec<CaretState> = carets.into_iter().map(Into::into).collect();
         carets.dedup();
-        let (anchor, primary) = carets.pop().unwrap();
-        let anchor = (anchor != primary).then_some(anchor);
+        let primary = carets.pop().unwrap();
         if self.document.text(first, cursor) == value {
             return false;
         }
-        self.edit_with_caret(first, cursor, value, false, Some((primary, anchor)), cx);
-        self.secondary = carets;
+        self.edit_with_caret(first, cursor, value, false, Some(primary), cx);
+        self.put_other_carets(carets.clone());
         let mut edit = self.undo.pop().expect("changed text recorded above");
-        edit.extra_after = self.secondary.clone();
+        edit.extra_after = carets;
         edit.typing = typing;
         // Consecutive typing replaces the span from the first through the last caret.
         // Preserve the first edit's original selection and all intervening text for undo.
@@ -231,7 +237,8 @@ impl Editor {
             && last.typing
             && last.extra_after == edit.extra_before
             && !last.extra_after.is_empty()
-            && last.after == Some((edit.caret_before, None))
+            && last.after == Some(edit.caret_before)
+            && !edit.caret_before.selects()
             && edit.start >= last.start
             && edit.start + edit.removed.chars().count() == last.start + last.inserted.chars().count()
         {

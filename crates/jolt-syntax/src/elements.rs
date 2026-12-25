@@ -6,6 +6,9 @@
 // - java/java-frontback-impl/src/com/intellij/codeInsight/editorActions/wordSelection/MethodCallSelectioner.java
 // - java/java-frontback-impl/src/com/intellij/codeInsight/editorActions/wordSelection/ReferenceSelectioner.java
 // - java/java-frontback-impl/src/com/intellij/codeInsight/editorActions/wordSelection/TypeCastSelectioner.java
+// - xml/xml-common/src/com/intellij/codeInsight/editorActions/HtmlSelectioner.java
+// - xml/xml-common/src/com/intellij/codeInsight/editorActions/XmlTagSelectioner.java
+// - xml/xml-common/src/com/intellij/codeInsight/editorActions/XmlTokenSelectioner.java
 
 //! The parts of a text that its syntax tree has around a place, as Extend Selection wants them. They stand for the PSI
 //! elements that IntelliJ's selectioners ask, told apart by the names that the grammars have in common.
@@ -16,6 +19,7 @@ use std::sync::PoisonError;
 use tree_sitter::{Node, Tree};
 
 use crate::Syntax;
+use crate::markup::{self, Tag, tag};
 use crate::typing::{Literal, is_interpolation, literal};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +36,8 @@ pub enum ElementKind {
     Declaration,
     /// A field, a constant or another declaration outside of code.
     Field,
+    /// Text between tags, whose `run` goes on over entities and white space.
+    Text,
     Other,
 }
 
@@ -40,7 +46,7 @@ pub enum ElementKind {
 pub struct Element {
     pub range: Range<usize>,
     pub kind: ElementKind,
-    /// What is in its brackets.
+    /// What is in its brackets; for text, itself where each part between white space is a token (HTML, not XML).
     pub inner: Option<Range<usize>>,
     /// It with the statements around it that no blank line separates.
     pub group: Option<Range<usize>>,
@@ -121,6 +127,10 @@ pub(crate) fn is_call(node: Node) -> bool {
 /// Nodes that IntelliJ's trees don't have.
 fn is_extra(node: Node) -> bool {
     let Some(parent) = node.parent() else { return false };
+    // An element's own tags, and in XML what is between them.
+    if markup::is_element(parent) && !markup::is_element(node) && (tag(node).is_some() || node.kind() == "content") {
+        return true;
+    }
     let is = |field| parent.child_by_field_name(field) == Some(node);
     node.kind() == "variable_declarator" && parent.kind() == "local_variable_declaration"
         || node.kind() == "finally_clause"
@@ -163,7 +173,7 @@ fn parts(node: Node) -> Vec<Range<usize>> {
 }
 
 /// `IfStatementSelectioner`, `TypeCastSelectioner` and `CaseStatementsSelectioner`.
-fn branches(node: Node) -> Vec<Range<usize>> {
+fn branches(node: Node, text: &impl Fn(usize) -> Option<u8>) -> Vec<Range<usize>> {
     if node.kind() == "switch_label" {
         let colon = node.next_sibling().filter(|colon| colon.kind() == ":");
         return colon.map(|colon| node.start_byte()..colon.end_byte()).into_iter().collect();
@@ -174,6 +184,9 @@ fn branches(node: Node) -> Vec<Range<usize>> {
         let (_, end) = joined(node, |_, _| false, |label, next| is_case(next) && case_statements(label).is_none());
         let statements = case_statements(end).map(|(first, last)| first.start_byte()..last.end_byte());
         return statements.into_iter().chain([labels.start_byte()..end.end_byte()]).collect();
+    }
+    if markup::is_element(node) {
+        return of_tags(node, text);
     }
     if node.kind().contains("cast_expression") {
         let brackets = child(node, &["("]).zip(child(node, &[")"]));
@@ -189,6 +202,35 @@ fn branches(node: Node) -> Vec<Range<usize>> {
         ranges.extend(nested.child_by_field_name("consequence").map(|then| from..then.end_byte()));
     }
     ranges
+}
+
+/// `HtmlSelectioner.addTagSelection`: an element, what is between its tags, and its tags. In XML not the tags, but the element
+/// with each comment before it (`XmlTagSelectioner`).
+fn of_tags(node: Node, text: &impl Fn(usize) -> Option<u8>) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let (opening, closing) = (markup::opening(node), markup::closing(node));
+    let opening = opening.filter(|opening| tag(*opening) == Some(Tag::Start));
+    let between = opening.zip(closing).map(|(opening, closing)| opening.end_byte()..closing.start_byte());
+    ranges.extend(between.filter(|between| !between.is_empty()));
+    if node.child(0).is_none_or(|first| !matches!(first.kind(), "STag" | "EmptyElemTag")) {
+        ranges.insert(0, range(node, text));
+        ranges.extend([opening, closing].into_iter().flatten().map(|tag| tag.byte_range()));
+        return ranges;
+    }
+    let is_blank = |node: Node| markup::is_text(node) && node.byte_range().all(|at| text(at).is_some_and(|c| c.is_ascii_whitespace()));
+    let before = std::iter::successors(node.prev_sibling(), |node| node.prev_sibling());
+    let comments = before.take_while(|node| is_comment(*node) || is_blank(*node)).filter(|node| is_comment(*node));
+    ranges.extend(comments.map(|comment| comment.start_byte()..node.end_byte()));
+    ranges
+}
+
+/// Text between tags with the entities and the white space in and around it, which IntelliJ's trees have as one element.
+fn text_run(node: Node) -> Range<usize> {
+    let goes_on = |node: &Node| markup::is_text(*node) || matches!(node.kind(), "entity" | "EntityRef" | "CharRef");
+    let before = std::iter::successors(node.prev_sibling(), |node| node.prev_sibling()).find(|node| !goes_on(node));
+    let after = std::iter::successors(node.next_sibling(), |node| node.next_sibling()).find(|node| !goes_on(node));
+    let around = node.parent().map_or(node.byte_range(), |parent| parent.byte_range());
+    before.map_or(around.start, |node| node.end_byte())..after.map_or(around.end, |node| node.start_byte())
 }
 
 fn is_comment(node: Node) -> bool {
@@ -207,6 +249,8 @@ pub(crate) fn kind(node: Node) -> ElementKind {
     let types = ["function", "method", "class", "interface", "constructor", "struct", "enum", "trait", "impl_item", "mod_item", "module"];
     if !node.is_named() {
         ElementKind::Token
+    } else if markup::is_text(node) {
+        ElementKind::Text
     } else if brackets(node).is_some() {
         if has(&["argument", "parameter"]) { ElementKind::List } else { ElementKind::Block }
     } else if declares
@@ -263,7 +307,7 @@ pub(crate) fn joined(node: Node, before: impl Fn(Node, Node) -> bool, after: imp
 }
 
 fn element(node: Node, text: &impl Fn(usize) -> Option<u8>) -> Element {
-    let branches = branches(node);
+    let branches = branches(node, text);
     // A case with the labels before it.
     let own = branches.last().filter(|_| is_case(node)).cloned().unwrap_or(range(node, text));
     let kind = kind(node);
@@ -289,9 +333,11 @@ fn element(node: Node, text: &impl Fn(usize) -> Option<u8>) -> Element {
             let attached = |one: Node, sibling: Node| near(one, sibling) && is_attached(sibling);
             Some(span(joined(node, attached, |_, _| false)))
         }
+        ElementKind::Text => Some(text_run(node)),
         _ => None,
     };
-    Element { range: own, kind, inner: inner(node), group, parts: parts(node), branches, run }
+    let inner = if kind == ElementKind::Text { (node.kind() != "CharData").then(|| node.byte_range()) } else { inner(node) };
+    Element { range: own, kind, inner, group, parts: parts(node), branches, run }
 }
 
 /// With `outermost`, from the largest node that starts at the byte.
@@ -321,9 +367,9 @@ fn add(tree: &Tree, byte: usize, outermost: bool, text: &impl Fn(usize) -> Optio
         }
         let mut element = element(at, text);
         if element.kind == ElementKind::Token
-            && at.parent().is_some_and(|parent| has_statements(parent) || kind(parent) == ElementKind::Block)
+            && at.parent().is_some_and(|parent| has_statements(parent) || kind(parent) == ElementKind::Block || tag(parent).is_some())
         {
-            // A block's braces are no element to select.
+            // A block's braces and a tag's angle brackets are no elements to select.
             element.range = byte..byte;
         }
         found.push(element);
@@ -392,5 +438,31 @@ mod tests {
         let found = elements("a.java", "class A {\n    // a |b\n\n    // c\n}");
         assert_eq!(found[0].2, "// a b\n\n    // c");
         assert_eq!(elements("a.rs", "const A: &str = \"a|\\n\";")[0].1, "\"a\\n\"");
+    }
+
+    #[test]
+    fn tags_have_what_is_between_them() {
+        let found = |name: &str, text: &str| {
+            let at = text.find('|').unwrap();
+            let rope = Rope::from_str(&text.replace('|', ""));
+            let syntax = Syntax::new(crate::Language::for_path(Path::new(name)).unwrap());
+            syntax.parse(&rope, None);
+            let shown = |range: &Range<usize>| rope.byte_slice(range.clone()).to_string();
+            let elements = syntax.elements(&rope, at, false).into_iter();
+            let parts = |element: Element| {
+                let branches: Vec<_> = element.branches.iter().map(shown).collect();
+                (element.kind, element.run.as_ref().map(shown).unwrap_or_default(), branches)
+            };
+            elements.map(parts).collect::<Vec<_>>()
+        };
+        let strings = |all: &[&str]| all.iter().map(|text| text.to_string()).collect::<Vec<_>>();
+        let html = found("a.html", "<div>\n  a |b &amp; c <br>\n</div>");
+        assert_eq!(html[0], (ElementKind::Text, "\n  a b &amp; c ".into(), Vec::new()));
+        let parts = ["<div>\n  a b &amp; c <br>\n</div>", "\n  a b &amp; c <br>\n", "<div>", "</div>"];
+        assert_eq!(html[1..], [(ElementKind::Other, String::new(), strings(&parts))]);
+        let xml = found("a.xml", "<a><!-- 1 -->x<!-- 2 --> <!-- 3 -->\n<b>|c</b></a>");
+        assert_eq!(xml[0], (ElementKind::Text, "c".into(), Vec::new()));
+        assert_eq!(xml[1].2, strings(&["c", "<!-- 3 -->\n<b>c</b>", "<!-- 2 --> <!-- 3 -->\n<b>c</b>"]));
+        assert_eq!(xml.len(), 3);
     }
 }

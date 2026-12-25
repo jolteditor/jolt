@@ -28,6 +28,11 @@ impl Editor {
         self.anchor = None;
         self.move_caret(self.position_of(offset), cx);
         self.anchor = anchor.map(|anchor| self.position_of(anchor));
+        self.type_keys(keys, window, cx);
+    }
+
+    /// For the debug port: types keys at the carets there are.
+    pub fn type_keys(&mut self, keys: &str, window: &mut Window, cx: &mut Context<Self>) {
         for key in keys.chars() {
             self.document.parse(None);
             let id = match key {
@@ -106,15 +111,18 @@ impl Editor {
         }
     }
 
-    /// For the debug port: performs actions, and gives every caret with its selection's other end, by offset, the primary one last.
-    pub fn perform_all(&mut self, ids: &[String], window: &mut Window, cx: &mut Context<Self>) -> Vec<(usize, usize)> {
+    /// For the debug port: performs actions, and gives every caret by offset, the primary one last: its selection's end that
+    /// stays, its place, and its selection's start and end.
+    pub fn perform_all(&mut self, ids: &[String], window: &mut Window, cx: &mut Context<Self>) -> Vec<[usize; 4]> {
         for id in ids {
             self.document.parse(None);
             self.perform(&PerformAction { id: id.clone().into() }, window, cx);
         }
-        let mut carets: Vec<_> = self.secondary.iter().map(|(a, b)| (self.char_index(*a), self.char_index(*b))).collect();
-        carets.push((self.anchor.map_or(self.caret_offset(), |anchor| self.char_index(anchor)), self.caret_offset()));
-        carets
+        let offsets = |own: CaretState| {
+            let (own, (start, end)) = (own.moved(|at| self.char_index(at)), own.selection());
+            [own.lead, own.caret, self.char_index(start), self.char_index(end)]
+        };
+        self.carets().into_iter().map(offsets).collect()
     }
 
     /// For the debug port: each caret's row and column, by offset, and how many rows there are.
@@ -149,16 +157,33 @@ impl Editor {
 
     /// What the keys' rules say for each caret; none if they have nothing for any.
     fn smart_edits(&mut self, rule: impl Fn(&Code, Range<usize>, bool) -> Option<SmartEdit>, cx: &App) -> Option<Vec<Option<SmartEdit>>> {
+        let selections = self.ranges().into_iter().map(|(a, b)| self.char_index(a)..self.char_index(b)).collect();
+        self.smart_edits_at(selections, rule, cx)
+    }
+
+    /// [`Self::smart_edits`] as if the carets selected the ranges.
+    fn smart_edits_at(
+        &mut self,
+        selections: Vec<Range<usize>>,
+        rule: impl Fn(&Code, Range<usize>, bool) -> Option<SmartEdit>,
+        cx: &App,
+    ) -> Option<Vec<Option<SmartEdit>>> {
         if self.one_line || self.viewer || self.block().is_some() {
             return None;
         }
         self.document.parse(Some(highlighting::PARSE_BUDGET));
-        let selections: Vec<_> = self.ranges().into_iter().map(|(a, b)| self.char_index(a)..self.char_index(b)).collect();
         let carets = selections.first()?.start..selections.last()?.end;
         let code = Code::new(&self.document, carets, SmartKeysSettings::get(cx));
-        // Several selections all have their carets at the end.
-        let forward = !self.secondary.is_empty() || self.anchor.is_none_or(|anchor| anchor <= self.caret);
-        let edits: Vec<_> = selections.into_iter().map(|selection| rule(&code, selection, forward)).collect();
+        // From their ends that stay (`ltrSelection`).
+        let backward: Vec<_> = self.carets().into_iter().filter(|own| own.selects() && own.lead != own.selection().0).collect();
+        let backward: Vec<_> = backward.into_iter().map(|own| self.char_index(own.selection().0)).collect();
+        let edits: Vec<_> = selections
+            .into_iter()
+            .map(|selection| {
+                let forward = selection.is_empty() || !backward.contains(&selection.start);
+                rule(&code, selection, forward)
+            })
+            .collect();
         edits.iter().any(Option::is_some).then_some(edits)
     }
 
@@ -193,15 +218,11 @@ impl Editor {
         let edits = match id {
             "EditorEnter" => self.smart_edits(|code, selection, _| Some(code.enter(selection)), cx),
             "EditorStartNewLine" => {
-                let ends: Vec<_> =
-                    self.ranges().iter().map(|(_, b)| self.document.char_index(b.line, self.document.line_len(b.line))).collect();
-                self.smart_edits(
-                    |code, selection, _| {
-                        let end = *ends.iter().find(|end| **end >= selection.end)?;
-                        Some(code.enter(end..end))
-                    },
-                    cx,
-                )
+                // At the end of each caret's line, whatever is selected.
+                let mut ends: Vec<_> =
+                    self.carets().iter().map(|own| crate::line_actions::line_end(&self.document, own.caret.line)).collect();
+                ends.sort_unstable();
+                self.smart_edits_at(ends.into_iter().map(|end| end..end).collect(), |code, end, _| Some(code.enter(end)), cx)
             }
             "EditorBackSpace" => self.smart_edits(|code, selection, _| code.backspace(Some(selection).filter(Range::is_empty)?.start), cx),
             "EditorTab" => return self.tab_out(cx),
@@ -264,11 +285,14 @@ impl Editor {
                     let (line, column) = after.position_of(edit.range.start + offset);
                     Position { line, column }
                 };
-                let after = (position(edit.caret), edit.anchor.map(position).filter(|_| edit.anchor != Some(edit.caret)));
+                let after = (position(edit.anchor.unwrap_or(edit.caret)), position(edit.caret)).into();
                 self.edit_with_caret(edit.range.start, edit.range.end, edit.text, typing, Some(after), cx);
             }
             Err(edits) => {
-                let change = |edit: SmartEdit| Change { range: edit.range, text: edit.text, caret: Some(edit.caret), anchor: edit.anchor };
+                let change = |edit: SmartEdit| {
+                    let selects = edit.anchor.map(|anchor| (anchor.min(edit.caret) as isize, anchor.max(edit.caret) as isize));
+                    Change { range: edit.range, text: edit.text, caret: Some(edit.caret), selects }
+                };
                 self.replace_at_carets(edits.into_iter().map(change).collect(), typing, cx);
             }
         }
@@ -337,17 +361,18 @@ impl Editor {
                 let (line, column) = after.position_of(offset.saturating_add_signed(shift));
                 Position { line, column }
             };
-            let anchor = self.anchor.map(moved);
-            let caret = moved(self.caret);
-            self.replace_and_place(whole, text, vec![(anchor.unwrap_or(caret), caret)], false, cx);
+            self.replace_and_place(whole, text, vec![self.own_caret().moved(moved)], false, cx);
         }
     }
 
     /// Comment with Line Comment and with Block Comment.
     pub(super) fn toggle_comments(&mut self, lines: bool, again: bool, cx: &mut Context<Self>) {
         self.document.parse(None);
-        let selections: Vec<_> = self.ranges().into_iter().map(|(a, b)| self.char_index(a)..self.char_index(b)).collect();
-        let backward = self.secondary.is_empty() && self.anchor.is_some_and(|anchor| anchor > self.caret);
+        let mut carets = self.carets();
+        carets.sort_by_key(|own| own.selection());
+        carets.dedup_by_key(|own| own.selection());
+        let offsets = |(a, b)| self.char_index(a)..self.char_index(b);
+        let selections: Vec<_> = carets.iter().map(|own| offsets(own.selection())).collect();
         let commented = if lines {
             comments::toggle_lines(&self.document, &selections, again)
         } else {
@@ -362,19 +387,23 @@ impl Editor {
                 let (line, column) = after.position_of(offset.min(after.len_chars()));
                 Position { line, column }
             };
-            let carets = places.into_iter().map(|place| match place {
+            let on_line = |line: usize, column: usize| Position { line, column: column.min(after.line_len(line)) };
+            let selected = |range: Range<usize>, caret| CaretState::selecting((position(range.start), position(range.end)), caret);
+            let carets = carets.into_iter().zip(places).map(|(own, place)| match place {
                 comments::Place::Below(offset) => {
                     let caret = position(offset);
-                    let line = caret.line + 1;
-                    let below =
-                        Position { line, column: caret.column.min(if line < after.line_count() { after.line_len(line) } else { 0 }) };
-                    let caret = if line < after.line_count() { below } else { caret };
-                    (caret, caret)
+                    let below = caret.line + 1;
+                    CaretState::at(if below < after.line_count() { on_line(below, caret.column) } else { caret })
                 }
-                comments::Place::Selection(range) if backward => (position(range.end), position(range.start)),
-                comments::Place::Selection(range) => (position(range.start), position(range.end)),
+                comments::Place::Selection(range) if range.is_empty() => CaretState::at(position(range.end)),
+                comments::Place::Selection(range) => {
+                    selected(range, position(comments::follow(&edits, self.char_index(own.caret), false))).staying_as(own)
+                }
+                comments::Place::Wrapped(range, (lines, columns)) => {
+                    selected(range, on_line(own.caret.line + lines, own.caret.column + columns))
+                }
             });
-            let carets = carets.collect();
+            let carets: Vec<_> = carets.collect();
             self.replace_and_place(whole, value, carets, false, cx);
         }
         if let Some((warning, place)) = warning {

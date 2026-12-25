@@ -14,6 +14,8 @@
 // - java/java-frontback-impl/src/com/intellij/codeInsight/editorActions/wordSelection/LiteralSelectioner.java
 // - java/java-frontback-impl/src/com/intellij/codeInsight/editorActions/wordSelection/MethodOrClassSelectioner.java
 // - java/java-frontback-impl/src/com/intellij/codeInsight/editorActions/wordSelection/DocCommentSelectioner.java
+// - xml/xml-common/src/com/intellij/codeInsight/editorActions/HtmlSelectioner.java
+// - xml/xml-common/src/com/intellij/codeInsight/editorActions/XmlLineSelectioner.java
 
 //! What Extend Selection selects next, in the syntax tree of any language.
 
@@ -22,14 +24,14 @@ use std::ops::Range;
 use jolt_syntax::{Element, ElementKind};
 use jolt_ui::words::{CharClass, char_class, hump_at};
 
-use crate::Document;
+use crate::{Document, SmartKeysSettings};
 
 /// `findSentenceRange` looks this far.
 const SENTENCE_LIMIT: usize = 1000;
 
 struct Text<'a> {
     doc: &'a Document,
-    camel: bool,
+    settings: &'a SmartKeysSettings,
 }
 
 /// Smallest first: the ranges of each element around the place, from the innermost.
@@ -40,9 +42,9 @@ fn contains(outer: &Range<usize>, inner: &Range<usize>) -> bool {
 }
 
 /// What to select in place of `selection`, for a caret that was at `caret` before the first selection.
-pub(crate) fn extended(doc: &Document, caret: usize, selection: Range<usize>, camel: bool) -> Range<usize> {
+pub(crate) fn extended(doc: &Document, caret: usize, selection: Range<usize>, settings: &SmartKeysSettings) -> Range<usize> {
     let mut best = 0..doc.len_chars();
-    for ranges in ranges(doc, caret, &selection, camel) {
+    for ranges in ranges(doc, caret, &selection, settings) {
         let before = best.clone();
         for range in ranges {
             if contains(&range, &selection) && range != selection && contains(&best, &range) {
@@ -58,10 +60,10 @@ pub(crate) fn extended(doc: &Document, caret: usize, selection: Range<usize>, ca
 }
 
 /// The largest that `selection` contains with the caret; none if that is all.
-pub(crate) fn shrunk(doc: &Document, caret: usize, selection: Range<usize>, camel: bool) -> Option<Range<usize>> {
+pub(crate) fn shrunk(doc: &Document, caret: usize, selection: Range<usize>, settings: &SmartKeysSettings) -> Option<Range<usize>> {
     let mut best: Option<Range<usize>> = None;
     let empty = caret..caret;
-    for range in ranges(doc, caret, &empty, camel).into_iter().flatten() {
+    for range in ranges(doc, caret, &empty, settings).into_iter().flatten() {
         let has_caret = range.start <= caret && caret <= range.end;
         if contains(&selection, &range) && range != selection && has_caret && best.as_ref().is_none_or(|best| contains(&range, best)) {
             best = Some(range);
@@ -70,8 +72,8 @@ pub(crate) fn shrunk(doc: &Document, caret: usize, selection: Range<usize>, came
     best.filter(|range| !range.is_empty())
 }
 
-fn ranges(doc: &Document, caret: usize, selection: &Range<usize>, camel: bool) -> Vec<Ranges> {
-    let text = Text { doc, camel };
+fn ranges(doc: &Document, caret: usize, selection: &Range<usize>, settings: &SmartKeysSettings) -> Vec<Ranges> {
+    let text = Text { doc, settings };
     if doc.len_chars() == 0 {
         return Vec::new();
     }
@@ -97,6 +99,14 @@ fn ranges(doc: &Document, caret: usize, selection: &Range<usize>, camel: bool) -
         let mut ranges = text.of(element, offset, to_chars);
         if index == 0 && element.kind != ElementKind::Comment {
             ranges.extend(text.words(offset));
+            // `addClassAttributeRanges`: a class with its hyphens.
+            let is_css = syntax.is_css_name(doc.rope(), doc.char_to_byte(offset));
+            if let Some(name) = text.word(offset, |c| c == '-').filter(|_| is_css) {
+                // `getMinimalTextRangeLength`, which is one less than the name's.
+                let least = name.len() - 1;
+                ranges.push(name);
+                ranges.retain(|range| range.len() >= least || !settings.tags.whole_css_names);
+            }
         }
         found.push(ranges);
     }
@@ -199,7 +209,7 @@ impl Text<'_> {
     fn words(&self, offset: usize) -> Ranges {
         let mut ranges = Vec::new();
         let Some(word) = self.word(offset, |_| false) else { return ranges };
-        if self.camel {
+        if self.settings.camel_words {
             let (start, end) = hump_at(|at| self.at(at), word.start, word.end, offset);
             // `getCamelSelectionRange`: not one letter.
             if start + 1 < end {
@@ -218,6 +228,12 @@ impl Text<'_> {
         }
         let start = (0..offset).rev().take_while(|at| part(*at)).last().unwrap_or(offset);
         Some(start..(offset..self.doc.len_chars()).find(|at| !part(*at)).unwrap_or(self.doc.len_chars()))
+    }
+
+    /// What is between white space around the offset.
+    fn unspaced(&self, offset: usize, within: &Range<usize>) -> Range<usize> {
+        let start = (within.start..offset).rev().take_while(|at| !self.is_space(*at)).last().unwrap_or(offset);
+        start..(offset..within.end).find(|at| self.is_space(*at)).unwrap_or(within.end)
     }
 
     fn of(&self, element: &Element, offset: usize, to_chars: impl Fn(&Range<usize>) -> Range<usize>) -> Ranges {
@@ -266,6 +282,13 @@ impl Text<'_> {
                 let mut ranges: Ranges = self.quoted(&range).into_iter().collect();
                 ranges.extend(self.whole_lines_or_ends(range));
                 ranges
+            }
+            ElementKind::Text => {
+                let token = inner.into_iter().flat_map(|within| self.whole_lines_or_ends(self.unspaced(offset, &within)));
+                // `XmlLineSelectioner`: the line, if there is only text on it.
+                let line = self.doc.position_of(offset).0;
+                let line = self.doc.char_index(line, 0)..self.doc.char_index(line, self.doc.line_len(line));
+                token.chain(run.filter(|run| contains(run, &line)).map(|_| line)).collect()
             }
             ElementKind::Other => self.whole_lines_or_ends(range),
         });
@@ -435,6 +458,10 @@ mod tests {
     use super::*;
 
     /// What is selected step by step from the bar on, until it is everything; each has to shrink back.
+    fn humps() -> SmartKeysSettings {
+        SmartKeysSettings { camel_words: true, ..Default::default() }
+    }
+
     fn steps(name: &str, text: &str) -> Vec<String> {
         let caret = text.find('|').unwrap();
         let mut doc = Document::from_text(&text.replacen('|', "", 1));
@@ -443,7 +470,7 @@ mod tests {
         let mut selection = caret..caret;
         let mut found = Vec::new();
         while selection != (0..doc.len_chars()) {
-            let next = extended(&doc, caret, selection.clone(), true);
+            let next = extended(&doc, caret, selection.clone(), &humps());
             assert!(contains(&next, &selection) && next != selection);
             selection = next;
             found.push(doc.text(selection.start, selection.end));
@@ -510,8 +537,26 @@ mod tests {
         let mut doc = Document::from_text("fn f() { g(ab); }\n");
         doc.set_language(std::path::Path::new("a.rs"));
         doc.parse(None);
-        assert_eq!(shrunk(&doc, 12, 9..15, true), Some(9..14));
-        assert_eq!(shrunk(&doc, 12, 9..14, true), Some(11..13));
-        assert_eq!(shrunk(&doc, 12, 11..13, true), None);
+        assert_eq!(shrunk(&doc, 12, 9..15, &humps()), Some(9..14));
+        assert_eq!(shrunk(&doc, 12, 9..14, &humps()), Some(11..13));
+        assert_eq!(shrunk(&doc, 12, 11..13, &humps()), None);
+    }
+
+    /// Checked against the reference, as the rest of this file's HTML and XML.
+    #[test]
+    fn grows_through_tags() {
+        let first = |name: &str, text: &str, count: usize| steps(name, text)[..count].to_vec();
+        let text = "<div>\n  a foo.b|ar-baz, qux &amp; more\n\n  other text\n</div>\n";
+        let content = "\n  a foo.bar-baz, qux &amp; more\n\n  other text\n";
+        let line = "  a foo.bar-baz, qux &amp; more";
+        assert_eq!(first("a.html", text, 4), ["bar", "foo.bar-baz,", line, content]);
+        assert_eq!(first("a.xml", text, 3), ["bar", line, content]);
+        let text = "<div>\n  <a class=\"foo-b|ar b\">x</a>\n</div>\n";
+        let tag = "<a class=\"foo-bar b\">";
+        let rest = [&format!("{tag}x</a>"), &format!("  {tag}x</a>\n"), &format!("\n  {tag}x</a>\n")].map(|text| text.to_string());
+        let start = ["foo-bar", "foo-bar b", "\"foo-bar b\"", "class=\"foo-bar b\"", tag].map(str::to_string);
+        assert_eq!(first("a.html", text, 8), [&start[..], &rest[..]].concat());
+        assert_eq!(first("a.html", "<div>|</div>\n<p></p>\n", 2), ["<div>", "<div></div>"]);
+        assert_eq!(first("a.xml", "<a>\n  <!-- 1 -->\n  <b>c|</b>\n</a>\n", 4)[3], "  <!-- 1 -->\n  <b>c</b>\n");
     }
 }

@@ -140,7 +140,7 @@ impl Editor {
         let mut selections: Vec<Span> =
             look.matches.iter().map(|range| (self.position_of(range.start), self.position_of(range.end))).collect();
         frame.selection = selections.pop();
-        frame.secondary = selections;
+        frame.other_selections = selections;
         // `setCaretsAndSelections` leaves the caret at the last one's end.
         frame.caret = frame.selection.map_or(Position::default(), |(_, end)| end);
         frame.canvas(gutter, true).into_any_element()

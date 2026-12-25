@@ -122,6 +122,9 @@ pub struct GutterLayout {
     /// Where the line number area starts.
     pub line_numbers_x: f32,
     pub line_numbers_width: f32,
+    /// Where the annotations' area ends, and from where to where a click is on the line numbers, their gaps included.
+    annotations_end: f32,
+    line_numbers_area: (f32, f32),
     pub width: f32,
     pub separator_x: f32,
     /// Where the icons area starts, and its width.
@@ -131,6 +134,20 @@ pub struct GutterLayout {
     extra_right_width: f32,
     /// The gap after them all.
     last_gap: f32,
+}
+
+/// What a place in the gutter is, for the mouse (`EditorMouseEventArea`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GutterArea {
+    Annotations,
+    LineNumbers,
+    LineMarkers,
+    /// `FOLDING_OUTLINE_AREA`, beside the text past the separator (`isInsideGutterWhitespaceArea`).
+    Folding {
+        beside_text: bool,
+    },
+    /// A gap without a kind.
+    Gap,
 }
 
 /// The folding area and the extra right free painters', at the editor's scale.
@@ -157,7 +174,8 @@ impl GutterLayout {
         scale: GutterScale,
     ) -> Self {
         let (folding_width, extra_right_width) = right_areas(scale);
-        let line_numbers_x = annotations.area_width(scale.gaps) + scale.gaps.before_line_numbers;
+        let annotations_end = annotations.area_width(scale.gaps);
+        let line_numbers_x = annotations_end + scale.gaps.before_line_numbers;
         let line_numbers_width = scale.icon_width(BREAKPOINT_ICON_WIDTH).max(max_line_number_width);
         let icons_x = line_numbers_x + line_numbers_width + scale.gaps.after_line_numbers;
         let gap = if file_editor { scale.width(scale.gaps.after_icons) } else { 0. };
@@ -166,6 +184,8 @@ impl GutterLayout {
             annotations_width: annotations.width,
             line_numbers_x,
             line_numbers_width,
+            annotations_end,
+            line_numbers_area: (annotations_end, icons_x),
             width,
             separator_x: width - SEPARATOR_INSET,
             icons_x,
@@ -187,6 +207,22 @@ impl GutterLayout {
     /// The extra right free painters area's width (`getExtraRightFreePaintersAreaWidth`).
     pub fn extra_right_free_painters_width(&self) -> f32 {
         self.extra_right_width
+    }
+
+    /// `getEditorMouseAreaByOffset`: each area up to and with its right edge.
+    pub fn area_at(&self, x: f32) -> GutterArea {
+        let (folding, folding_width) = self.folding_area();
+        if x <= self.annotations_end {
+            GutterArea::Annotations
+        } else if self.line_numbers_area.0 < x && x <= self.line_numbers_area.1 {
+            GutterArea::LineNumbers
+        } else if folding < x && x <= folding + folding_width {
+            GutterArea::Folding { beside_text: x > self.separator_x }
+        } else if x <= self.width - self.last_gap && self.icons_x < self.width {
+            GutterArea::LineMarkers
+        } else {
+            GutterArea::Gap
+        }
     }
 
     /// Where the folding area starts, and how wide it is.
@@ -235,6 +271,11 @@ impl GutterLayout {
     pub fn with_extra_width(self, extra: f32, distraction_free: bool) -> Self {
         Self {
             line_numbers_x: self.line_numbers_x + if distraction_free { extra } else { 0. },
+            line_numbers_area: if distraction_free {
+                (self.line_numbers_area.0 + extra, self.line_numbers_area.1 + extra)
+            } else {
+                self.line_numbers_area
+            },
             icons_x: self.icons_x + extra,
             width: self.width + extra,
             separator_x: self.separator_x + extra,
@@ -249,6 +290,8 @@ impl GutterLayout {
         Self {
             annotations_width: 0.,
             line_numbers_x: gaps.before_line_numbers,
+            annotations_end: 0.,
+            line_numbers_area: (0., gaps.before_line_numbers + self.line_numbers_width),
             width,
             separator_x: width - SEPARATOR_INSET,
             icons_x: width,
@@ -263,6 +306,8 @@ impl GutterLayout {
             annotations_width: 0.,
             line_numbers_x: 0.,
             line_numbers_width: 0.,
+            annotations_end: 0.,
+            line_numbers_area: (0., 0.),
             width: 0.,
             separator_x: 0.,
             icons_x: 0.,
@@ -290,6 +335,8 @@ impl GutterLayout {
             annotations_width: annotations.width,
             line_numbers_x: area,
             line_numbers_width: 0.,
+            annotations_end: area,
+            line_numbers_area: (area, area),
             width,
             separator_x: width - SEPARATOR_INSET,
             icons_x: area,
@@ -318,6 +365,17 @@ mod tests {
         assert_eq!(layout.width, 67.);
         assert_eq!(layout.separator_x, 64.);
         assert_eq!(layout.line_numbers_x + layout.line_numbers_width, 22.);
+    }
+
+    #[test]
+    fn places_are_in_their_areas() {
+        let layout = GutterLayout::new(14., Annotations::default());
+        let folding = GutterArea::Folding { beside_text: false };
+        let areas = [1., 4., 5., 26., 27., 47., 48., 58., 59., 66., 67.].map(|x| layout.area_at(x));
+        use GutterArea::{Annotations as A, Gap, LineMarkers as M, LineNumbers as N};
+        assert_eq!(areas, [A, A, N, N, M, M, folding, folding, M, M, Gap]);
+        let only_folding = GutterLayout::only_folding(GutterScale::ONE);
+        assert_eq!([4., 10.].map(|x| only_folding.area_at(x)), [folding, GutterArea::Folding { beside_text: true }]);
     }
 
     #[test]

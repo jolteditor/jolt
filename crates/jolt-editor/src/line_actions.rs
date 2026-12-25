@@ -17,14 +17,14 @@
 
 use std::ops::Range;
 
+use crate::editor::caret_state::CaretState;
 use crate::{Document, Position};
 
 pub(crate) struct Replacement {
     pub start: usize,
     pub end: usize,
     pub text: String,
-    pub caret: Position,
-    pub anchor: Option<Position>,
+    pub after: CaretState,
 }
 
 type Selection = Option<(Position, Position)>;
@@ -43,28 +43,25 @@ pub(crate) fn separator(doc: &Document, line: usize) -> String {
     doc.text(line_end(doc, line), doc.char_index(line + 1, 0))
 }
 
-pub(crate) fn duplicate(doc: &Document, caret: Position, selection: Selection) -> Replacement {
+/// What is selected, or the caret's line with those that show with it, from the first to the last of `lines`.
+pub(crate) fn duplicate(doc: &Document, caret: Position, selection: Selection, lines: (usize, usize)) -> Replacement {
     if let Some((a, b)) = selection {
         let end = offset(doc, b);
         let column = if a.line == b.line { b.column + (b.column - a.column) } else { b.column };
-        return Replacement {
-            start: end,
-            end,
-            text: doc.text(offset(doc, a), end),
-            caret: Position { line: b.line + (b.line - a.line), column },
-            anchor: Some(b),
-        };
+        let after = (b, Position { line: b.line + (b.line - a.line), column }).into();
+        return Replacement { start: end, end, text: doc.text(offset(doc, a), end), after };
     }
-    let line = caret.line;
-    let (end, text) = if line + 1 < doc.line_count() {
-        let end = doc.char_index(line + 1, 0);
-        (end, doc.text(doc.char_index(line, 0), end))
+    let (first, last) = lines;
+    let start = doc.char_index(first, 0);
+    let (end, text) = if last + 1 < doc.line_count() {
+        let end = doc.char_index(last + 1, 0);
+        (end, doc.text(start, end))
     } else {
-        let mut text = if line == 0 { "\n".to_owned() } else { separator(doc, line - 1) };
-        text.push_str(&doc.line(line));
+        let mut text = if last == 0 { "\n".to_owned() } else { separator(doc, last - 1) };
+        text.push_str(&doc.text(start, doc.len_chars()));
         (doc.len_chars(), text)
     };
-    Replacement { start: end, end, text, caret: Position { line: line + 1, ..caret }, anchor: None }
+    Replacement { start: end, end, text, after: CaretState::at(Position { line: caret.line + last + 1 - first, ..caret }) }
 }
 
 /// Replacements in order as a single one.
@@ -86,11 +83,10 @@ pub(crate) fn blanks(width: usize, tabs: bool, tab: usize) -> String {
 
 /// Moves the lines of the carets and selections by a level (`IndentSelectionAction.doIndent`,
 /// `UnindentSelectionAction`): what replaces what, and the selections after it.
-#[allow(clippy::type_complexity)]
-pub(crate) fn indent(doc: &Document, spans: &[(Position, Position)], back: bool) -> (Range<usize>, String, Vec<(Position, Position)>) {
+pub(crate) fn indent(doc: &Document, carets: &[CaretState], back: bool) -> (Range<usize>, String, Vec<CaretState>) {
     let (level, tabs) = doc.indent_style();
-    let own: Vec<_> = spans.iter().map(|&(a, b)| lines((a.min(b), a.max(b)))).collect();
-    let mut after = spans.to_vec();
+    let own: Vec<_> = carets.iter().map(|caret| lines(caret.selection())).collect();
+    let mut after = carets.to_vec();
     let mut edits = Vec::new();
     let mut done = std::collections::BTreeSet::new();
     for line in own.iter().flat_map(|&(first, last)| first..=last) {
@@ -99,7 +95,7 @@ pub(crate) fn indent(doc: &Document, spans: &[(Position, Position)], back: bool)
         }
         let text = doc.line(line);
         let mut end = text.chars().take_while(|c| matches!(c, ' ' | '\t')).count();
-        let caret = spans.iter().map(|span| span.1).find(|caret| caret.line == line);
+        let caret = carets.iter().map(|caret| caret.caret).find(|caret| caret.line == line);
         // On a blank line only what is before the caret counts.
         if let Some(caret) = caret.filter(|caret| end == doc.line_len(line) && caret.column < end) {
             end = caret.column;
@@ -107,16 +103,17 @@ pub(crate) fn indent(doc: &Document, spans: &[(Position, Position)], back: bool)
         let width = doc.visual_column(line, end);
         let new = blanks(if back { width.saturating_sub(level) } else { width + level }, tabs, doc.tab_size());
         let length = new.chars().count();
-        for (index, span) in after.iter_mut().enumerate() {
-            let (start, stop) = (span.0.min(span.1), span.0.max(span.1));
+        for (index, state) in after.iter_mut().enumerate() {
+            let (start, stop) = state.selection();
             // Whole lines stay selected from the first one's start.
             let whole = start != stop && start.column == 0 && (stop.column == 0 || offset(doc, stop) == doc.len_chars());
             let first = own[index].0 == line;
-            for at in [&mut span.0, &mut span.1].into_iter().filter(|at| at.line == line) {
-                if !(whole && first && at.column == 0) {
-                    at.column = if at.column >= end { at.column - end + length } else { at.column.min(length) };
-                }
-            }
+            let place = |at: Position| match at {
+                at if at.line != line => at,
+                at if at.column >= end => Position { column: at.column - end + length, ..at },
+                at => Position { column: at.column.min(length), ..at },
+            };
+            *state = if whole && first { CaretState::selecting((start, place(stop)), place(state.caret)) } else { state.moved(place) };
         }
         let start = doc.char_index(line, 0);
         edits.push((start..start + end, new));
@@ -131,8 +128,8 @@ pub(crate) fn lines((a, b): (Position, Position)) -> (usize, usize) {
     (a.line, b.line - usize::from(b.column == 0 && b.line > a.line))
 }
 
-pub(crate) fn delete(doc: &Document, caret: Position, selection: Selection) -> Replacement {
-    let (first, last) = lines(selection.unwrap_or((caret, caret)));
+/// The lines from `first` to `last`, for a caret that shows in the column `visual`.
+pub(crate) fn delete(doc: &Document, (first, last): (usize, usize), visual: usize) -> Replacement {
     let (start, end, target) = if last + 1 < doc.line_count() {
         (doc.char_index(first, 0), doc.char_index(last + 1, 0), last + 1)
     } else {
@@ -143,7 +140,6 @@ pub(crate) fn delete(doc: &Document, caret: Position, selection: Selection) -> R
     let column = if start == 0 && end == doc.len_chars() {
         0
     } else {
-        let visual = doc.visual_column(caret.line, caret.column);
         let mut x = 0;
         doc.line_slice(target, 0, visual)
             .chars()
@@ -153,7 +149,7 @@ pub(crate) fn delete(doc: &Document, caret: Position, selection: Selection) -> R
             })
             .count()
     };
-    Replacement { start, end, text: String::new(), caret: Position { line, column }, anchor: None }
+    Replacement { start, end, text: String::new(), after: CaretState::at(Position { line, column }) }
 }
 
 /// The column after a character at `column`, with tabs of `tab` columns.
@@ -201,15 +197,15 @@ pub(crate) fn permute(doc: &Document, caret: Position, selection: Selection, id:
         }
         text.push_str(row);
     }
-    let anchor = selection.map(|_| {
-        target = if last + 1 < doc.line_count() {
+    let after = selection.map_or(CaretState::at(target), |_| {
+        let end = if last + 1 < doc.line_count() {
             Position { line: last + 1, column: 0 }
         } else {
             Position { line: last, column: rows[last - first].1.chars().count() }
         };
-        Position { line: first, column: 0 }
+        (Position { line: first, column: 0 }, end).into()
     });
-    Some(Replacement { start: doc.char_index(first, 0), end: line_end(doc, last), text, caret: target, anchor })
+    Some(Replacement { start: doc.char_index(first, 0), end: line_end(doc, last), text, after })
 }
 
 /// `ToggleCaseAction.toCase`: not the escapes in strings.
@@ -230,8 +226,6 @@ pub(crate) fn in_case(doc: &Document, range: &std::ops::Range<usize>, lower: boo
 
 pub(crate) fn transform(doc: &Document, caret: Position, selection: Selection, id: &str) -> Option<Replacement> {
     let (mut first, mut last) = lines(selection.unwrap_or((caret, caret)));
-    let mut after = caret;
-    let mut anchor = selection.map(|(a, b)| if caret == a { b } else { a });
     let moving = matches!(id, "MoveLineUp" | "MoveLineDown");
     let down = id == "MoveLineDown";
     if moving {
@@ -245,17 +239,15 @@ pub(crate) fn transform(doc: &Document, caret: Position, selection: Selection, i
         } else {
             first = first.checked_sub(1)?;
         }
-        for p in std::iter::once(&mut after).chain(anchor.iter_mut()) {
-            if down && p.line + 1 == doc.line_count() {
-                p.column = doc.line(last - 1).chars().count();
-            } else {
-                p.line = if down { p.line + 1 } else { p.line - 1 };
-            }
-        }
     }
     if !moving {
         return None;
     }
+    let place = |at: Position| match at.line + 1 {
+        below if down => Position { line: below, ..at },
+        _ => Position { line: at.line.saturating_sub(1), ..at },
+    };
+    let after = selection.map_or(CaretState::at(caret), |selection| CaretState::selecting(selection, caret)).moved(place);
     let mut rows: Vec<_> = (first..=last).map(|i| doc.line(i)).collect();
     if down {
         rows.rotate_right(1)
@@ -269,14 +261,18 @@ pub(crate) fn transform(doc: &Document, caret: Position, selection: Selection, i
         }
         text.push_str(row);
     }
-    Some(Replacement { start: doc.char_index(first, 0), end: line_end(doc, last), text, caret: after, anchor })
+    // `insertLineBreakInTheEndIfMissing`.
+    if last + 1 == doc.line_count() {
+        text.push_str(&separator(doc, first));
+    }
+    Some(Replacement { start: doc.char_index(first, 0), end: line_end(doc, last), text, after })
 }
 
 #[test]
 fn transformations_keep_boundaries() {
     let doc = Document::from_text("a\r\n  b\r\nc");
     let p = Position { line: 1, column: 2 };
-    for (id, expected) in [("MoveLineUp", "  b\r\na\r\nc"), ("MoveLineDown", "a\r\nc\r\n  b")] {
+    for (id, expected) in [("MoveLineUp", "  b\r\na\r\nc"), ("MoveLineDown", "a\r\nc\r\n  b\r\n")] {
         let mut out = doc.clone();
         let change = transform(&doc, p, None, id).unwrap();
         out.replace(change.start, change.end, &change.text);
@@ -295,16 +291,17 @@ mod tests {
 
     fn result(mut doc: Document, change: Replacement) -> (String, Position, Option<Position>) {
         doc.replace(change.start, change.end, &change.text);
-        (doc.contents(), change.caret, change.anchor)
+        (doc.contents(), change.after.caret, change.after.selects().then_some(change.after.lead))
     }
 
     #[test]
     fn lines_are_indented_in_the_texts_own_style() {
         let indented = |text: &str, spans: &[(Position, Position)], back| {
             let mut doc = Document::from_text(text);
-            let (range, new, after) = indent(&doc, spans, back);
+            let carets: Vec<_> = spans.iter().map(|span| (*span).into()).collect();
+            let (range, new, after) = indent(&doc, &carets, back);
             doc.replace(range.start, range.end, &new);
-            (doc.contents(), after)
+            (doc.contents(), after.into_iter().map(CaretState::pair).collect::<Vec<_>>())
         };
         let spaces = "a\n  b\n    c\n  d\n";
         let (text, after) = indented(spaces, &[(pos(1, 0), pos(3, 0))], false);
@@ -320,21 +317,21 @@ mod tests {
     #[test]
     fn duplicate_selection_and_final_line() {
         let doc = Document::from_text("αbc\r\ndef");
-        let copy = duplicate(&doc, pos(0, 1), Some((pos(0, 1), pos(1, 2))));
+        let copy = duplicate(&doc, pos(0, 1), Some((pos(0, 1), pos(1, 2))), (0, 1));
         assert_eq!(result(doc.clone(), copy), ("αbc\r\ndebc\r\ndef".into(), pos(2, 2), Some(pos(1, 2))));
-        let copy = duplicate(&doc, pos(1, 2), None);
+        let copy = duplicate(&doc, pos(1, 2), None, (1, 1));
         assert_eq!(result(doc, copy), ("αbc\r\ndef\r\ndef".into(), pos(2, 2), None));
         let doc = Document::from_text("");
-        let copy = duplicate(&doc, pos(0, 0), None);
+        let copy = duplicate(&doc, pos(0, 0), None, (0, 0));
         assert_eq!(result(doc, copy), ("\n".into(), pos(1, 0), None));
     }
 
     #[test]
     fn delete_keeps_visual_column_and_excludes_next_line() {
         let doc = Document::from_text("\tx\r\nxyz\r\nabcdef");
-        let cut = delete(&doc, pos(0, 1), Some((pos(0, 1), pos(2, 0))));
+        let cut = delete(&doc, lines((pos(0, 1), pos(2, 0))), doc.visual_column(0, 1));
         assert_eq!(result(doc.clone(), cut), ("abcdef".into(), pos(0, 4), None));
-        let cut = delete(&doc, pos(2, 5), None);
+        let cut = delete(&doc, (2, 2), 5);
         assert_eq!(result(doc, cut), ("\tx\r\nxyz".into(), pos(1, 3), None));
     }
 

@@ -433,7 +433,7 @@ impl Editor {
     /// Redo puts the caret where it is now.
     fn keep_caret_in_step(&mut self) {
         if let Some(step) = self.undo.last_mut() {
-            step.after = Some((self.caret, None));
+            step.after = Some(caret_state::CaretState::at(self.caret));
         }
     }
 

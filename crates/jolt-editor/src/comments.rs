@@ -21,8 +21,10 @@ type Edits = Vec<(Range<usize>, String)>;
 pub(crate) enum Place {
     /// The line below the offset, in its column.
     Below(usize),
-    /// The selection's start and end, or a caret where they are equal.
+    /// The selection's start and end, with the caret where the edits leave it, or a caret where they are equal.
     Selection(Range<usize>),
+    /// The selection of a new block comment, with the caret this many lines and columns from where it was.
+    Wrapped(Range<usize>, (usize, usize)),
 }
 
 /// Why a selection isn't commented, or what was done with the comments in it.
@@ -419,7 +421,8 @@ pub(crate) fn toggle_lines(document: &Document, selections: &[Range<usize>], aga
     }
     let moves = !blocks.iter().any(|block| block.selections.len() > 1 && block.first != block.last);
     let edits = &result.edits;
-    let tracked = |selection: &Range<usize>| Place::Selection(follow(edits, selection.start, true)..follow(edits, selection.end, true));
+    // A range marker doesn't grow by what is put at its ends.
+    let tracked = |selection: &Range<usize>| Place::Selection(follow(edits, selection.start, true)..follow(edits, selection.end, false));
     for block in &blocks {
         let last = &selections[*block.selections.last()?];
         for selection in block.selections.iter().map(|index| &selections[*index]) {
@@ -442,8 +445,11 @@ pub(crate) fn toggle_lines(document: &Document, selections: &[Range<usize>], aga
                 // `RESTORE_SELECTION` where whole lines are selected.
                 let end = comments.end(comments.line(selection.end.saturating_sub(1))) + 1;
                 let whole = selection.start == start && selection.end == end;
-                let from = if whole { follow(edits, selection.start, false) } else { follow(edits, selection.start, true) };
-                Place::Selection(from..follow(edits, selection.end, !whole))
+                if whole {
+                    Place::Selection(follow(edits, selection.start, false)..follow(edits, selection.end, false))
+                } else {
+                    tracked(selection)
+                }
             });
         }
     }
@@ -463,6 +469,7 @@ pub(crate) fn toggle_blocks(document: &Document, selections: &[Range<usize>]) ->
     for selection in selections {
         let from = result.edits.len();
         let mut place = None;
+        let mut wrapped = None;
         let range = comments.commented_range(selection, &found, prefix, suffix);
         let around = range.filter(|range| {
             let selection = if selection.is_empty() { range } else { selection };
@@ -478,11 +485,14 @@ pub(crate) fn toggle_blocks(document: &Document, selections: &[Range<usize>]) ->
         } else if selection.is_empty() {
             result.edits.push((selection.clone(), format!("{prefix}{suffix}")));
             place = Some(prefix.chars().count());
-        } else if found.iter().any(|comment| {
-            // `breaksExistingComment`: a line's comment goes on to the line's end.
-            comment.start < selection.start && (selection.start < comment.end || selection.start == comment.end && is_line(comment))
-                || comment.start < selection.end && selection.end < comment.end
-        }) {
+        } else if prefix != "<!--"
+            && found.iter().any(|comment| {
+                // `breaksExistingComment`, not where the language has no `CodeDocumentationAwareCommenter`, as HTML and XML: a line's
+                // comment goes on to the line's end.
+                comment.start < selection.start && (selection.start < comment.end || selection.start == comment.end && is_line(comment))
+                    || comment.start < selection.end && selection.end < comment.end
+            })
+        {
             result.warning = Some((Warning::IntersectsComment, None));
         } else {
             let inside = selection.start..selection.end.saturating_sub(suffix.chars().count() - 1);
@@ -501,6 +511,7 @@ pub(crate) fn toggle_blocks(document: &Document, selections: &[Range<usize>]) ->
                 }
                 let whole = (selection.start == 0 || comments.at(selection.start - 1) == Some('\n'))
                     && (selection.end == document.len_chars() || comments.at(selection.end - 1) == Some('\n'));
+                wrapped = Some(if whole { (1, 0) } else { (0, prefix.chars().count()) });
                 if whole {
                     comments.wrap(selection.clone(), &format!("{prefix}\n"), &format!("{suffix}\n"), Some(&found), &mut result.edits);
                 } else {
@@ -508,16 +519,17 @@ pub(crate) fn toggle_blocks(document: &Document, selections: &[Range<usize>]) ->
                 }
             }
         }
-        kept.push((selection, place, result.edits.len() > from));
+        kept.push((selection, place, wrapped.filter(|_| result.edits.len() > from)));
     }
-    for (selection, place, changed) in kept {
+    for (selection, place, wrapped) in kept {
         let start = follow(&result.edits, selection.start, false);
-        result.places.push(Place::Selection(match place {
-            Some(length) => start + length..start + length,
+        let end = follow(&result.edits, selection.end, true);
+        result.places.push(match (place, wrapped) {
+            (Some(length), _) => Place::Selection(start + length..start + length),
             // What was commented stays selected with its comment.
-            None if changed && !selection.is_empty() => start..follow(&result.edits, selection.end, true),
-            None => follow(&result.edits, selection.start, true)..follow(&result.edits, selection.end, true),
-        }));
+            (None, Some(moved)) => Place::Wrapped(start..end, moved),
+            (None, None) => Place::Selection(follow(&result.edits, selection.start, true)..end),
+        });
     }
     if let Some((_, Some(offset))) = &mut result.warning {
         *offset = follow(&result.edits, *offset, true);
@@ -551,7 +563,7 @@ mod tests {
         let mut chars: Vec<char> = document.text(0, document.len_chars()).chars().collect();
         match &done.places[0] {
             Place::Below(offset) => chars.insert(*offset, 'v'),
-            Place::Selection(range) => {
+            Place::Selection(range) | Place::Wrapped(range, _) => {
                 chars.insert(range.end, '|');
                 if !range.is_empty() {
                     chars.insert(range.start, '|');

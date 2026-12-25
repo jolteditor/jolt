@@ -125,17 +125,20 @@ impl Editor {
             }
             return self.show_not_found(&model.query, (forward, model.forward), again, caret, cx);
         };
-        // The caret keeps its side of a selection as long as the match.
-        let at_start = selection_start != selection_end && selection_end - selection_start == end - start && caret == selection_start;
-        let (anchor, target) = if at_start { (end, start) } else { (start, end) };
-        let (anchor, target) = (self.position_of(anchor), self.position_of(target));
+        // The caret keeps its place in a selection as long as the match.
+        let shift = if selection_start != selection_end && selection_end - selection_start == end - start {
+            self.caret_offset().clamp(selection_start, selection_end) - selection_start
+        } else {
+            end - start
+        };
+        let found = caret_state::CaretState::selecting((start, end), start + shift).moved(|at| self.position_of(at));
+        let target = found.caret;
         // Another caret there already: this one stays.
         if self.caret == target || self.secondary.iter().any(|span| span.1 == target) {
             return cx.notify();
         }
         let down = caret < start;
-        self.anchor = (anchor != target).then_some(anchor);
-        self.caret = target;
+        self.put_own_caret(found);
         self.preferred_column = None;
         self.layout.reveal(end);
         for offset in [end, start, end] {

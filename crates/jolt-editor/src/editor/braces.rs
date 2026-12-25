@@ -62,12 +62,13 @@ impl Editor {
             let target = braces::match_target(&editor.document, editor.char_index(caret), block);
             target.map(|target| editor.position_of(target))
         };
-        let others = self.secondary.iter().map(|&(start, end)| target(self, end).map_or((start, end), |to| (to, to))).collect();
+        let others = self.other_carets().into_iter().map(|own| target(self, own.caret).map_or(own, caret_state::CaretState::at));
+        let others: Vec<_> = others.collect();
         if let Some(to) = target(self, self.caret) {
             self.preferred_column = None;
             self.set_caret(to, false, cx);
         }
-        self.secondary = others;
+        self.put_other_carets(others);
         cx.notify();
     }
 

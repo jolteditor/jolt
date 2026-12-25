@@ -92,8 +92,13 @@ fn moved(pasted: SmartEdit, to: usize, text: &str, from: Option<(usize, usize)>)
     let pasted = if overlaps { SmartEdit::new(to..to, text.to_owned(), text.chars().count()) } else { pasted };
     // Its indentation stands for the one that was there.
     let indent = if pasted.range.is_empty() { 0 } else { pasted.text.chars().take_while(|c| matches!(c, ' ' | '\t')).count() };
-    let mut changes = vec![Change { range: pasted.range, text: pasted.text, caret: Some(indent), anchor: Some(pasted.caret) }];
-    changes.extend(from.map(|(start, end)| Change { range: start..end, text: String::new(), caret: None, anchor: None }));
+    let mut changes = vec![Change {
+        range: pasted.range,
+        text: pasted.text,
+        caret: Some(indent),
+        selects: Some((indent as isize, pasted.caret as isize)),
+    }];
+    changes.extend(from.map(|(start, end)| Change { range: start..end, text: String::new(), caret: None, selects: None }));
     changes.sort_by_key(|change| change.range.start);
     changes
 }

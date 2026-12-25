@@ -5,6 +5,8 @@
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorGutterComponentImpl.java (the folding outline)
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorImpl.java (presses on an arrow and a placeholder)
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/FoldingPopupManager.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/CaretImpl.java (doSetSelection)
+// - platform/platform-impl/src/com/intellij/openapi/editor/ex/util/EditorUtil.java (calcSurroundingRange)
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/DocumentFragmentTooltipRenderer.java
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/EditorFragmentHint.java
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/EditorFragmentComponent.java
@@ -175,6 +177,27 @@ impl Folds {
     pub fn collapsed_at(&self, offset: usize) -> Option<Range<usize>> {
         let hides = self.0.iter().filter(|region| region.collapsed && region.range.contains(&offset));
         hides.min_by_key(|region| (region.range.start, std::cmp::Reverse(region.range.end))).map(|region| region.range.clone())
+    }
+
+    /// `EditorUtil.calcSurroundingRange`: some lines with those that folded text joins to them.
+    pub fn joined_lines(&self, doc: &Document, (mut first, mut last): (usize, usize)) -> (usize, usize) {
+        let line = |at: usize| doc.position_of(at).0;
+        while let Some(before) = self.collapsed_at(doc.char_index(first, 0)).map(|fold| line(fold.start)).filter(|line| *line < first) {
+            first = before;
+        }
+        while let Some(after) =
+            self.collapsed_at(doc.char_index(last, doc.line_len(last))).map(|fold| line(fold.end)).filter(|line| *line > last)
+        {
+            last = after;
+        }
+        (first, last)
+    }
+
+    /// `CaretImpl.doSetSelection`: what is selected with all of the folded text that its ends are in.
+    pub fn whole(&self, selected: Range<usize>) -> Range<usize> {
+        let first = self.collapsed_at(selected.start).map_or(selected.start, |fold| fold.start);
+        let last = self.collapsed_at(selected.end).filter(|fold| fold.start < selected.end);
+        first..last.map_or(selected.end, |fold| fold.end)
     }
 
     /// Expands what hides `offset`. Whether there was something.
@@ -644,27 +667,23 @@ impl Editor {
         let hides = |this: &Self, place: Position| this.layout.folds.hiding(this.char_index(place)).map(|region| region.range.start);
         let hidden_at = hides(self, origin).map(|start| self.position_of(start));
         let caret = hidden_at.unwrap_or(origin);
+        let own = self.own_caret();
         if caret != self.caret {
-            self.anchor = None;
             self.beside_wrap = None;
             self.preferred_column = None;
             self.set_past_hints(0);
         }
-        if self.anchor.is_some_and(|anchor| hides(self, anchor).is_some()) {
-            self.anchor = None;
-        }
-        self.caret = caret;
+        // `onFoldProcessingEnd`: a selection with an end that isn't shown goes.
+        let shown = |this: &Self, own: CaretState, caret: Position| {
+            let (start, end) = own.selection();
+            if hides(this, start).or(hides(this, end)).is_some() { CaretState::at(caret) } else { own.with_caret(caret) }
+        };
+        self.put_own_caret(shown(self, own, caret));
         self.folding.saved_caret = hidden_at.map(|shown| (origin, shown));
-        let secondary: Vec<_> = self
-            .secondary
-            .iter()
-            .map(|&(anchor, caret)| match (hides(self, caret), hides(self, anchor)) {
-                (None, None) => (anchor, caret),
-                (Some(start), _) => (self.position_of(start), self.position_of(start)),
-                (None, Some(_)) => (caret, caret),
-            })
-            .collect();
-        self.secondary = secondary;
+        let others = self.other_carets().into_iter();
+        let others: Vec<_> =
+            others.map(|own| shown(self, own, hides(self, own.caret).map_or(own.caret, |start| self.position_of(start)))).collect();
+        self.put_other_carets(others);
         self.merge_carets();
 
         if keep {
@@ -698,7 +717,8 @@ impl Editor {
         }
         let offset = self.caret_offset();
         let line = self.line_chars(self.caret.line);
-        let carets: Vec<_> = self.carets().into_iter().map(|(_, caret)| (self.char_index(caret), self.line_chars(caret.line))).collect();
+        let carets: Vec<_> =
+            self.carets().into_iter().map(|caret| (self.char_index(caret.caret), self.line_chars(caret.caret.line))).collect();
         let selection = self.selection().map(|(start, end)| self.char_index(start)..self.char_index(end));
         let docs: Vec<_> = match id {
             "ExpandDocComments" | "CollapseDocComments" => {
@@ -1150,6 +1170,23 @@ mod tests {
         assert!(folds.reveal(3));
         assert_eq!(collapsed(&folds), [6..9, 20..30]);
         assert!(!folds.reveal(6));
+    }
+
+    #[test]
+    fn folded_text_joins_lines() {
+        let doc = Document::from_text("one\ntwo\nthree\nfour\nfive");
+        // "wo\nth" and "ree\nfo", side by side in the third line, and "one" in its own.
+        let mut folds = folds(&[0..3, 5..10, 10..16]);
+        assert_eq!(folds.joined_lines(&doc, (1, 1)), (1, 1));
+        folds.set(&[0, 1, 2], true);
+        assert_eq!(folds.joined_lines(&doc, (0, 0)), (0, 0));
+        for line in 1..=3 {
+            assert_eq!(folds.joined_lines(&doc, (line, line)), (1, 3), "line {line}");
+        }
+        assert_eq!(folds.joined_lines(&doc, (0, 2)), (0, 3));
+        assert_eq!(folds.joined_lines(&doc, (4, 4)), (4, 4));
+        // A selection's end right before folded text stays there.
+        assert_eq!([folds.whole(6..12), folds.whole(4..5), folds.whole(4..6)], [5..16, 4..5, 4..10]);
     }
 
     #[test]

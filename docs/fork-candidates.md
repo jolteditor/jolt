@@ -605,6 +605,34 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 ## Editing
 
+### A fast drag from the gutter's icons selects from the old caret
+
+- **IntelliJ:** a drag from the icon area selects from the start of the pressed line, but notes that only while the pointer is
+  over the gutter (`myDragOnGutterSelectionStartLine` in `EditorImpl.processMouseDragged`). If the first move already lands in
+  the text, it selects from where the caret was.
+- **Jolt:** `drag_from_gutter` in `crates/jolt-editor/src/editor/gutter_mouse.rs`.
+- **Fork:** always from the pressed line.
+
+### Moving a last line without a line break adds one
+
+- **IntelliJ:** Move Line Up on the text's last line first gives it a line break (`insertLineBreakInTheEndIfMissing`), and keeps it.
+- **Jolt:** `crates/jolt-editor/src/line_actions.rs`.
+- **Fork:** leave the text's end as it was.
+
+### A new block comment leaves the caret inside of its selection
+
+- **IntelliJ:** the comment's signs are put around the selection, which grows by them, but the caret stays before the last one
+  (`CommentByBlockCommentHandler`), so the next move with Shift starts from the other end or from there.
+- **Jolt:** `crates/jolt-editor/src/comments.rs`.
+- **Fork:** move the caret to the selection's end.
+
+### A comment in HTML is commented out again
+
+- **IntelliJ:** Comment with Block Comment on the selected text of a comment wraps it once more (`<!-- <!--one--> -->`), which isn't
+  valid HTML. Languages with a `CodeDocumentationAwareCommenter` refuse.
+- **Jolt:** `crates/jolt-editor/src/comments.rs`.
+- **Fork:** refuse in HTML too.
+
 ### Sort Lines compares UTF-16 code units
 
 - **IntelliJ** uses Java's natural string order in `SortLinesAction.java` (`Arrays.parallelSort`).
@@ -894,6 +922,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   comment's text at the asterisks: `** Adds. `.
 - **Jolt:** `paragraph` and `doc_comment_text` in `extend_selection.rs`.
 - **Fork:** the last paragraph; the text without asterisks.
+
+### Extend Selection drops short class names with hyphens
+
+- **IntelliJ:** a whole class name such as `a-b` is a step of its own only if it is long enough, and the least length is taken
+  from the character after the next one (`HtmlSelectioner.getMinimalTextRangeLength`), so it is one too short.
+- **Jolt:** `crates/jolt-editor/src/extend_selection.rs`.
+- **Fork:** always the whole name.
 
 ### Convert Indents counts from where the selection starts
 

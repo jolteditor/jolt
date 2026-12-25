@@ -26,8 +26,8 @@ pub(super) struct KeptPosition {
 
 /// Where the carets, the selections and the kept row go when the text changes.
 pub(super) struct Followed {
-    /// The selections' anchors and the carets, the main one last.
-    spans: Vec<(usize, usize)>,
+    /// The carets with what they select, the main one last.
+    carets: Vec<CaretState<usize>>,
     /// The kept row's place and its height in the view.
     kept: Option<(usize, Pixels)>,
     scroll: Point<Pixels>,
@@ -76,22 +76,22 @@ impl Editor {
     /// Where the carets and the view will be after `edits`, made in order and apart from each other.
     pub(super) fn before_edits(&self, edits: &[(Range<usize>, String)], cx: &App) -> Followed {
         let place = |offset: usize| self.follow_edit_points(offset, edits);
-        let follow = |(anchor, caret): Span| {
-            let (anchor, caret) = (self.char_index(anchor), self.char_index(caret));
-            if anchor == caret {
-                return (place(caret), place(caret));
-            }
+        let follow = |own: CaretState| {
+            let own = own.moved(|at| self.char_index(at));
             // From the last, so that the others' places stay as they are.
-            let selected = edits.iter().rev().try_fold(anchor.min(caret)..anchor.max(caret), |selected, (range, text)| {
-                moved(selected, range, text.chars().count()).filter(|range| !range.is_empty())
+            let selected = own.span().and_then(|(start, end)| {
+                edits.iter().rev().try_fold(start..end, |selected, (range, text)| {
+                    moved(selected, range, text.chars().count()).filter(|range| !range.is_empty())
+                })
             });
             match selected {
-                Some(selected) if anchor < caret => (selected.start, selected.end),
-                Some(selected) => (selected.end, selected.start),
-                None => (place(caret), place(caret)),
+                Some(selected) if own.caret == own.selection().1 => (selected.start, selected.end).into(),
+                Some(selected) if own.caret == own.selection().0 => (selected.end, selected.start).into(),
+                Some(selected) => CaretState::selecting((selected.start, selected.end), place(own.caret)).staying_as(own),
+                None => CaretState::at(place(own.caret)),
             }
         };
-        let spans = self.secondary.iter().copied().chain([(self.anchor.unwrap_or(self.caret), self.caret)]).map(follow).collect();
+        let carets = self.carets().into_iter().map(follow).collect();
         let position = self.save_position(cx);
         // A change at the caret doesn't move the view, those before it do.
         let kept = position.first.map_or(self.caret_offset(), |first| self.char_index(first));
@@ -108,26 +108,22 @@ impl Editor {
             // An invalid marker: the view stays.
             (Some(_), Some(_)) => None,
         };
-        Followed { spans, kept, scroll: self.scroll_target() }
+        Followed { carets, kept, scroll: self.scroll_target() }
     }
 
     /// [`Self::before_edits`] with a rule of its own for where a place in the text goes.
     pub(super) fn before_change(&self, place: impl Fn(usize) -> usize, cx: &App) -> Followed {
-        let spans = self.secondary.iter().copied().chain([(self.anchor.unwrap_or(self.caret), self.caret)]);
-        let spans = spans.map(|(anchor, caret)| (place(self.char_index(anchor)), place(self.char_index(caret)))).collect();
+        let carets = self.carets().into_iter().map(|own| own.moved(|at| place(self.char_index(at)))).collect();
         let position = self.save_position(cx);
         let kept = position.first.map_or(self.caret_offset(), |first| self.char_index(first));
-        Followed { spans, kept: Some((place(kept), position.shift)), scroll: self.scroll_target() }
+        Followed { carets, kept: Some((place(kept), position.shift)), scroll: self.scroll_target() }
     }
 
     /// The carets and the view go to where [`Self::before_edits`] said.
     pub(super) fn after_edits(&mut self, followed: Followed, cx: &App) {
-        let mut spans: Vec<Span> =
-            followed.spans.iter().map(|&(anchor, caret)| (self.position_of(anchor), self.position_of(caret))).collect();
-        if let Some((anchor, caret)) = spans.pop() {
-            (self.anchor, self.caret) = ((anchor != caret).then_some(anchor), caret);
-        }
-        self.secondary = spans;
+        let carets: Vec<_> = followed.carets.iter().map(|own| own.moved(|at| self.position_of(at))).collect();
+        let primary = carets.len() - 1;
+        self.put_carets(carets, primary);
         self.merge_carets();
         self.keep_view(&followed, cx);
     }
@@ -300,7 +296,7 @@ mod tests {
             let mut after = |from, to, edits: &[(Range<usize>, &str)]| {
                 editor.select_range(from, to, cx);
                 let edits: Vec<_> = edits.iter().map(|(range, text)| (range.clone(), text.to_string())).collect();
-                editor.before_edits(&edits, cx).spans[0]
+                editor.before_edits(&edits, cx).carets[0].pair()
             };
             // In what is replaced: it stays, or goes to the new text's end.
             assert_eq!(after(5, 5, &[(4..7, "2")]), (5, 5));

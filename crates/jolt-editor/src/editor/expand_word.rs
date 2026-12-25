@@ -162,8 +162,8 @@ impl Editor {
         self.close_completion(cx);
         let caret = self.caret_offset();
         let mut carets = self.carets();
-        carets.sort_by_key(|(_, caret)| *caret);
-        let places: Vec<_> = carets.iter().map(|(_, caret)| *caret).collect();
+        carets.sort_by_key(|caret| caret.caret);
+        let places: Vec<_> = carets.iter().map(|caret| caret.caret).collect();
         let known = self.expanded.take().filter(|known| known.text.is_instance(self.document.rope()) && known.carets == places);
         let (prefix, last, start) = match known {
             Some(known) => (known.prefix, Some(known.last), known.start),
@@ -191,11 +191,16 @@ impl Editor {
         let text = variant.as_ref().map_or(&prefix, |variant| &variant.word).clone();
         let typed = caret - start;
         let length = text.chars().count();
-        let change = |((other, _), at): (&Span, &usize)| {
+        let change = |(own, at): (&CaretState, &usize)| {
             // What is selected after the caret stays so.
-            let selected = self.char_index(*other).checked_sub(*at).filter(|selected| *selected > 0);
+            let selected = self.char_index(own.selection().1).checked_sub(*at).filter(|selected| *selected > 0);
             let range = at.saturating_sub(typed)..*at;
-            Change { range, text: text.clone(), caret: Some(length), anchor: selected.map(|selected| length + selected) }
+            Change {
+                range,
+                text: text.clone(),
+                caret: Some(length),
+                selects: selected.map(|selected| (length as isize, (length + selected) as isize)),
+            }
         };
         let changes: Vec<_> = carets.iter().zip(&offsets).map(change).collect();
         let primary = offsets.iter().position(|offset| *offset == caret).unwrap_or(0);
@@ -224,7 +229,7 @@ impl Editor {
             self.expanded_from = Some(ExpandedFrom { range, _keys: keys });
             self.update_stripe_marks(cx);
         }
-        let mut carets: Vec<_> = self.carets().into_iter().map(|(_, caret)| caret).collect();
+        let mut carets: Vec<_> = self.carets().into_iter().map(|caret| caret.caret).collect();
         carets.sort();
         let start = self.caret_offset().saturating_sub(length);
         self.expanded = Some(Expansion { prefix, last: variant, start, text: self.document.rope().clone(), carets });

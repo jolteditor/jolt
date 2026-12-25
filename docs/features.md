@@ -825,7 +825,13 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Home goes to the text, then the line's start; End skips trailing spaces first (Smart Home).
   - Page Up and Down scroll a page, then move the caret; the end of the text is centered; Select All
     leaves the view.
+  - Select All, Select Line, a triple click, commenting and Copy with nothing selected leave the caret where it is. Moves and
+    selections go on from there, or from the selection's ends, as in IntelliJ.
   - Dragging a selection past an edge scrolls, faster farther away; clicks never scroll.
+  - In the gutter: a click leaves the caret alone (in distraction free mode it selects the line), and with Shift it selects up
+    to the line. Dragging over line numbers selects whole lines, from the icons the text from the line's start.
+  - Line actions take lines joined by folded text as one.
+  - Selected text has the color scheme's own text color, if it sets one.
   - What changes the text elsewhere (a rollback, a quick fix, another half of a split, undo) leaves the caret and selection
     with their text and the caret's row at its height; with the caret out of view, the first row.
   - Copy or Cut with nothing selected takes the caret's line; Paste then puts it above the caret's line.
@@ -858,17 +864,21 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Checked:** moves by words against the reference in Java: all 30 choices of stops, 1976 moves, none differ.
 - **Checked:** the text actions against the reference: 38 places in Java each, Fill Paragraph in plain text.
 - **Checked:** the scrolling actions against the reference: 25 in a row, with the same scroll and caret after each.
+- **Checked:** carets inside of selections against the reference: 3,300 sequences of moves, edits, undo and comments in plain
+  text, Java and HTML (2 differ, by which end stays), 189 keys typed over a selection, 77 clicks and drags, 44 in the gutter
+  (also over folded and wrapped lines, and in distraction free mode), 192 line actions on folded lines (4 differ, by the
+  caret's place), and the looks of 10 selections.
 - **Not checked:** these with several carets; dragging over wrapped or folded lines; the outline against the reference.
 - **Differs:**
   - Pasted code keeps its own shape below the first line; IntelliJ's formatter indents each line anew.
   - Lines copied with several carets and nothing selected go above the caret's line as they are; IntelliJ indents all
     but the first by the caret's column.
-  - After Copy with nothing selected the caret is at the line's start; in IntelliJ it stays.
   - Start New Line Before leaves a blank line as it is; IntelliJ fills it with the indentation.
   - Unique Lines keeps the right lines selected, and the caret in its line.
   - Cut to Line End at the text's end leaves the clipboard alone.
 - **Missing:**
   - Fill Paragraph in Markdown, Python and other code.
+  - Breakpoints on line numbers, and the option for it; the gutter's clicks count on them.
   - Dragging text to and from other apps and other windows; the outline sliding back after a drop that did nothing.
   - Colors with copied text on Linux and Windows (the clipboard gets plain text); colors in text dragged or pasted.
   - Java's text blocks and JSON, Markdown and Python's own paste rules.
@@ -1096,6 +1106,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Options on Settings > Editor > General: every line, or none; removing blank lines at the end; ending with a line
     break. Also there: scroll offsets and jumps, minimizing scrolling, and a page of space below the text.
   - Markdown keeps its trailing spaces, as they can be line breaks.
+  - A file's indentation is found from its text, but not in plain text files, as in IntelliJ.
 - **Checked:** Tab, Indent and Unindent against the reference in Java with 4 spaces, one caret (94 cases); the 10 that
   differ are Indent Selection with nothing selected, which can't be invoked there. Other styles, several carets and
   saving only in Jolt.
@@ -1278,8 +1289,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Markdown's `[//]: # (…)` form for lines with `-->` in them.
   - The language at the caret, such as a script in HTML: the file's own is used.
   - Folded regions aren't taken as a whole.
-- **Checked:** against the reference: 108 cases in Java (none differ), 38 in HTML (one: a selection ending at the
-  line's end leaves the new `-->` out) and 28 in Python (block comments only). Several carets and undo in Jolt.
+- **Checked:** against the reference: 348 cases in Java (one differs, by which end of a selection stays), 158 in HTML
+  (none) and 28 in Python (block comments only). Several carets and undo in Jolt.
 - **Not checked:** the hint against the reference, and the shortcuts as the system sends them (the screen was
   locked).
 - **Not checked:** other languages against the reference; the page in dark; input methods.
@@ -1298,9 +1309,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - A middle click goes to the declaration, as the macOS keymap has it.
 - **Checked:** against the reference: 858 sequences of actions in three texts; 53 clicks and drags, with tabs, short lines and
     the gutter; the speed of scrolling past the edge; a rectangle's look.
-- **Differs:**
-  - A caret is always at an end of its selection, so what follows Extend Selection may start elsewhere.
-  - Move Line with selections that share a line: IntelliJ leaves carets outside of what they select.
 - **Missing:**
   - Sort, Reverse and Unique Lines leave only one caret.
   - Carets in folded text.
@@ -1401,8 +1409,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - An edit wraps only the lines it changed.
   - End goes to the row's end, then the line's; Home to the row's text, the start of its indentation, then the line's text.
     The caret can stand at a row's end, or in the space around a wrap, as when moving up and down.
-- **Checked:** where rows break and start against the reference, in a `.txt` file; indented lists; 754 moves in wrapped lines (3 differ,
-    by Extend Selection's caret), clicks and drags; the signs' places.
+- **Checked:** where rows break and start against the reference, in a `.txt` file; indented lists; 754 moves in wrapped lines (3 differed,
+    by Extend Selection's caret, which stays now), clicks and drags; the signs' places.
 - **Differs:** the sign before a row is a column wide, a pixel more than IntelliJ's; files over 2.5 MB don't wrap by
   themselves.
 - **Missing:** showing whitespace in wrapped rows marks their indentation too; an edit in wrapped lines in a split
@@ -1468,7 +1476,7 @@ What the language servers tell about a declaration, in a row of its own above it
 - **Missing:**
   - Indent guides don't highlight the caret's block.
   - Sticky lines follow indentation, not code structure; off by default, not clickable, no line
-    numbers, hidden with soft wraps or folds, no settings.
+    numbers, hidden with soft wraps or folds, no settings. They don't show what is selected.
 
 #### Clipboard history
 
@@ -1491,14 +1499,15 @@ What the language servers tell about a declaration, in a row of its own above it
     - Strings and lists without their brackets, calls with their names, ends of qualified names.
     - Statements up to blank lines, `if` with and without `else`, `for` headers, cases with their labels.
     - Declarations with their comments and attributes, then with the blank lines after them.
+  - In HTML and XML: lines of text, all of an element's content, its tags, the element; class names with their hyphens.
   - In prose and comments: what is in quotes or brackets, sentences, paragraphs.
-  - White space around the caret; several carets; Shrink Selection goes the same way back.
+  - White space around the caret; several carets; Shrink Selection goes the same way back. The caret stays where it is.
 - **Checked:** against the reference, step by step from about 180 places in Java and 52 in plain text; shrinking in 189
-  cases, but for a doc comment's `/**`.
-- **Differs:** the caret moves to the selection's end; in IntelliJ it stays.
+  cases, but for a doc comment's `/**`; 56 sequences in HTML and XML (2 differ: file paths, below).
 - **Missing:**
   - `int x, y;` as one field and a comment after a block on its line (IntelliJ's Java parser has them so).
   - Tags and signs in doc comments; the lines of an indent guide from white space beside it.
+  - The parts of a file path in an attribute, such as `src`.
 - **Not checked:** other languages have no reference; their steps come from the same rules.
 
 #### Editor tabs and splits
@@ -2797,6 +2806,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   at the start, in the middle and at the end of a file, light and dark. Not checked: a popup wider or
   taller than the window; markers in wrapped lines against the reference; Rollback Lines with several carets.
 - **Missing:**
+  - Rollback Lines and Show Diff for Lines in the sides of a comparison that can be edited.
   - The changelists group does nothing (no changelists); the message isn't kept across restarts;
     the balloon's Edit Commit Message link.
   - Settings | Version Control with its Gutter options (markers in the gutter, in the error stripe, white space), all on here.

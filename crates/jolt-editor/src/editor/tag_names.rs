@@ -80,12 +80,10 @@ impl Editor {
         let before = self.document.text(other.start, other.end);
         if name != before {
             let edits = [(other.clone(), name.clone())];
-            let (caret_before, anchor_before) = (self.caret, self.anchor);
-            let caret = offset_after(self.char_index(self.caret), &edits);
-            let anchor = self.anchor.map(|anchor| offset_after(self.char_index(anchor), &edits));
+            let caret_before = self.own_caret();
+            let own = caret_before.moved(|at| offset_after(self.char_index(at), &edits));
             self.without_scrolling(|this| this.apply(other.start, other.end, &name, None, cx));
-            self.caret = self.position_of(caret);
-            self.anchor = anchor.map(|anchor| self.position_of(anchor)).filter(|anchor| *anchor != self.caret);
+            self.put_own_caret(own.moved(|at| self.position_of(at)));
             self.undo.push(Edit {
                 extra_before: Vec::new(),
                 extra_after: Vec::new(),
@@ -93,8 +91,7 @@ impl Editor {
                 removed: before,
                 inserted: name.clone(),
                 caret_before,
-                anchor_before,
-                after: Some((self.caret, self.anchor)),
+                after: Some(self.own_caret()),
                 typing: false,
                 command: None,
                 transparent: true,

@@ -11,30 +11,20 @@ use crate::line_status::{LineStatusRange, is_selected_by_line, ranges_for_lines}
 
 impl Editor {
     /// The lines of the selections, and those shown in the carets' rows; past the last line at the end of the text.
-    fn selected_lines(&self, cx: &App) -> Vec<std::ops::Range<usize>> {
+    fn selected_lines(&self) -> Vec<std::ops::Range<usize>> {
         let (lines, end) = (self.document.line_count(), self.document.len_chars());
-        let projection = self.projection(cx);
-        // `EditorUtil.calcSurroundingRange`.
-        let shown_with = |caret: Position| match projection.as_deref() {
-            Some(view) => {
-                let row = view.visual(caret).line;
-                let line_of = |row: usize| {
-                    if row < view.doc.line_count() { view.logical(Position { line: row, column: 0 }).line } else { lines - 1 }
-                };
-                let first = line_of(row);
-                first..line_of(row + 1).max(first + 1)
-            }
-            None => caret.line..caret.line + 1,
-        };
         let mut selected = Vec::new();
-        for (anchor, caret) in self.carets() {
-            let last = if anchor == caret {
-                selected.push(shown_with(caret));
-                caret
-            } else {
-                let (from, to) = (anchor.min(caret), anchor.max(caret));
-                selected.push(from.line..to.line + 1);
-                to
+        for own in self.carets() {
+            let last = match own.span() {
+                Some((from, to)) => {
+                    selected.push(from.line..to.line + 1);
+                    to
+                }
+                None => {
+                    let (first, last) = self.layout.folds.joined_lines(&self.document, (own.caret.line, own.caret.line));
+                    selected.push(first..last + 1);
+                    own.caret
+                }
             };
             if self.char_index(last) == end {
                 selected.push(lines..lines + 1);
@@ -44,13 +34,13 @@ impl Editor {
     }
 
     /// The changes in the lines of the carets and selections (`LineStatusTrackerI.getRangesForLines`).
-    pub fn selected_changes(&self, cx: &App) -> Vec<LineStatusRange> {
-        ranges_for_lines(&self.line_status(), &self.selected_lines(cx))
+    pub fn selected_changes(&self) -> Vec<LineStatusRange> {
+        ranges_for_lines(&self.line_status(), &self.selected_lines())
     }
 
     /// `LineStatusActionBase.isSomeChangeSelected`: a selection or several carets count without a look at their lines.
-    pub fn is_some_change_selected(&self, cx: &App) -> bool {
-        self.line_status.is_some() && (!self.secondary.is_empty() || self.selection().is_some() || !self.selected_changes(cx).is_empty())
+    pub fn is_some_change_selected(&self) -> bool {
+        self.line_status.is_some() && (!self.secondary.is_empty() || self.selection().is_some() || !self.selected_changes().is_empty())
     }
 
     /// `DiffUtil.moveCaretToLineRangeIfNeeded`.
@@ -74,8 +64,8 @@ mod tests {
         let range = |line1, line2| LineStatusRange { line1, line2, vcs_line1: line1, vcs_line2: line1 + 1 };
         let found = |editor: &mut Editor, from: usize, to: usize, cx: &mut Context<Editor>| {
             editor.select_range(from, to, cx);
-            let lines: Vec<_> = editor.selected_changes(cx).iter().map(|range| range.line1).collect();
-            (lines, editor.is_some_change_selected(cx))
+            let lines: Vec<_> = editor.selected_changes().iter().map(|range| range.line1).collect();
+            (lines, editor.is_some_change_selected())
         };
         window
             .update(cx, |editor, _, cx| {

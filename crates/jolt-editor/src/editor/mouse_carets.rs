@@ -21,7 +21,7 @@ pub(super) struct Press {
     /// `myLastMousePressedLocation`.
     from: Place,
     /// `myCaretStateBeforeLastPress`: the carets that the dragged ones are added to.
-    before: Vec<Span>,
+    before: Vec<CaretState>,
     /// `myLastPressCreatedCaret`.
     created: bool,
     /// `myCurrentDragIsSubstantial`.
@@ -126,8 +126,7 @@ impl Editor {
     pub(super) fn press_carets(&mut self, event: &MouseDownEvent, window: &Window, cx: &mut Context<Self>) -> bool {
         let clicks = event.click_count;
         let created = clicks > 1 && self.press.as_ref().is_some_and(|press| press.created);
-        let (bounds, _) = self.painted.get();
-        let in_gutter = event.position.x - bounds.origin.x < px(self.gutter(cx).width);
+        let in_gutter = self.gutter_area(event.position, cx).is_some();
         let gesture =
             if self.embedded.is_some() || in_gutter { Gesture::default() } else { Gesture::of(event.modifiers, event.button, cx) };
         let press = Press {
@@ -148,7 +147,7 @@ impl Editor {
         let position = self.position_at(event.position, window, cx);
         if gesture.rectangle_to {
             // From the first caret's selection to here.
-            let (anchor, _) = self.carets()[0];
+            let anchor = self.carets()[0].lead;
             let anchor = (anchor.line, crate::column::logical(&self.document, anchor));
             let end = (from.0, crate::column::logical(&self.document, position));
             let spans = rectangle(&self.document, anchor, end);
@@ -157,10 +156,14 @@ impl Editor {
             let created = self.click_caret(position, cx);
             self.press.as_mut().unwrap().created = created;
         } else if created && event.button == MouseButton::Left {
-            let (start, end) = if clicks == 2 { self.clicked_word(position, cx) } else { self.line_range(position.line) };
-            self.drag = Some(if clicks == 2 { Granularity::Word(start, end) } else { Granularity::Line(position.line) });
-            self.anchor = Some(start);
-            self.without_scrolling(|this| this.move_caret(end, cx));
+            if clicks == 2 {
+                let (start, end) = self.clicked_word(position, cx);
+                self.drag = Some(Granularity::Word(start, end));
+                self.anchor = Some(start);
+                self.without_scrolling(|this| this.move_caret(end, cx));
+            } else {
+                self.select_clicked_line(position, cx);
+            }
             self.merge_carets();
         }
         true
@@ -188,8 +191,8 @@ impl Editor {
         if !gesture.rectangle && !gesture.toggle {
             self.press.as_mut().unwrap().target = None;
             // The primary caret goes on from the first one's selection (`getLeadCaret`).
-            if let Some((anchor, _)) = self.secondary.first() {
-                self.anchor = Some(*anchor);
+            if let Some(first) = self.secondary.first() {
+                self.anchor = Some(first.0);
             }
             return false;
         }
@@ -229,12 +232,12 @@ impl Editor {
         let Some((target, is_rectangle)) = press.target else { return };
         let mut spans = press.before.clone();
         if is_rectangle {
-            spans.extend(rectangle(&self.document, press.from, target));
+            spans.extend(rectangle(&self.document, press.from, target).into_iter().map(CaretState::from));
         } else {
             let tab = self.document.tab_size();
             let at = |place: Place| Position { line: place.0, column: character(&self.document.line(place.0), place.1, false, tab) };
             let to = at(target);
-            spans.push(match self.drag {
+            let span = match self.drag {
                 Some(Granularity::Word(start, end)) => {
                     if to < start {
                         (end, to)
@@ -247,13 +250,14 @@ impl Editor {
                     if to < start { (end, Position { column: 0, ..to }) } else { (start, self.line_range(to.max(end).line).1) }
                 }
                 _ => (at(press.from), to),
-            });
+            };
+            spans.push(span.into());
         }
         self.set_dragged_carets(spans, cx);
     }
 
     /// `setCaretsAndSelections`: the last one is the primary one.
-    fn set_dragged_carets(&mut self, mut spans: Vec<Span>, cx: &mut Context<Self>) {
+    fn set_dragged_carets<C: Into<CaretState>>(&mut self, mut spans: Vec<C>, cx: &mut Context<Self>) {
         if spans.len() > MAX_CARET_COUNT {
             spans.truncate(MAX_CARET_COUNT);
             self.max_carets_hint(cx);

@@ -31,25 +31,18 @@ fn text_per_caret(text: &str, copied: Option<&[(usize, usize)]>, count: usize) -
 }
 
 impl Editor {
-    /// `prepareSelectionToCopy`: with nothing selected, the lines of the carets are. Whether nothing was.
+    /// `prepareSelectionToCopy`: with nothing selected, the lines of the carets are, which stay where they are. Whether nothing
+    /// was.
     fn select_lines_to_copy(&mut self, cx: &mut Context<Self>) -> bool {
         if self.selection().is_some() || self.secondary.iter().any(|(anchor, caret)| anchor != caret) {
             return false;
         }
-        let column = self.preferred_column;
-        // The caret stays in its line.
-        let lines = |this: &Self, caret: Position| {
-            let (start, end) = this.line_range(caret.line);
-            (end, start)
-        };
-        for index in 0..self.secondary.len() {
-            self.secondary[index] = lines(self, self.secondary[index].1);
-        }
-        let (anchor, caret) = lines(self, self.caret);
-        self.without_scrolling(|this| this.set_caret(caret, false, cx));
-        self.anchor = (anchor != caret).then_some(anchor);
+        let mut carets: Vec<_> =
+            self.carets().into_iter().map(|own| CaretState::selecting(self.line_range(own.caret.line), own.caret)).collect();
+        let own = carets.pop().expect("the primary caret");
+        self.put_other_carets(carets);
+        self.put_own_caret(own);
         self.merge_carets();
-        self.preferred_column = column;
         cx.notify();
         true
     }
@@ -84,6 +77,7 @@ impl Editor {
 
     pub(super) fn copy(&mut self, id: &str, cx: &mut Context<Self>) {
         let cuts = id == "$Cut";
+        let (own, others, steps) = (self.own_caret(), self.other_carets(), self.undo.len());
         let lines = self.select_lines_to_copy(cx);
         // `getSelectedTextForClipboard`.
         let (mut text, mut carets, mut length, mut raw) = (String::new(), Vec::new(), 0, None);
@@ -132,6 +126,13 @@ impl Editor {
         } else {
             self.many_edit("$Cut", "", cx);
         }
+        // Undo goes back to before the command (`CommandBuilder.commandStarted`), when the lines weren't selected.
+        if lines
+            && self.undo.len() > steps
+            && let Some(cut) = self.undo.last_mut()
+        {
+            (cut.caret_before, cut.extra_before) = (own, others);
+        }
     }
 
     /// What pasting `text` over a range does.
@@ -160,7 +161,7 @@ impl Editor {
         } else {
             self.pasted(start..end, &text, copied.as_ref().and_then(|copied| copied.raw.as_deref()), cx)
         };
-        let change = Change { range: edit.range, text: edit.text, caret: Some(edit.caret), anchor: None };
+        let change = Change { range: edit.range, text: edit.text, caret: Some(edit.caret), selects: None };
         // `SmartEdit::caret` may be past the text, in what follows it.
         let caret = change.range.start + edit.caret;
         if !self.replace_at_carets(vec![Change { caret: Some(change.text.chars().count()), ..change }], false, cx) {
@@ -168,7 +169,7 @@ impl Editor {
         }
         self.without_scrolling(|this| this.set_caret(this.position_of(caret), false, cx));
         if let Some(edit) = self.undo.last_mut() {
-            edit.after = Some((self.caret, None));
+            edit.after = Some(caret_state::CaretState::at(self.caret));
         }
         self.scroll_to_caret(cx);
     }
@@ -177,7 +178,7 @@ impl Editor {
         let ranges = self.ranges().into_iter().zip(parts);
         let changes = ranges.map(|((start, end), text)| {
             let caret = Some(text.chars().count());
-            Change { range: self.char_index(start)..self.char_index(end), text, caret, anchor: None }
+            Change { range: self.char_index(start)..self.char_index(end), text, caret, selects: None }
         });
         self.replace_at_carets(changes.collect(), false, cx);
     }
@@ -194,7 +195,7 @@ impl Editor {
                 let above = changes.len() - 1;
                 changes[above].text += &format!("{part}\n");
             } else {
-                changes.push(Change { range: start..start, text: format!("{part}\n"), caret: None, anchor: None });
+                changes.push(Change { range: start..start, text: format!("{part}\n"), caret: None, selects: None });
             }
             line = Some(at.line);
         }
@@ -223,7 +224,25 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::text_per_caret;
+    use super::{super::*, text_per_caret};
+
+    #[gpui::test]
+    fn a_line_to_copy_is_selected_around_the_caret(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let document = Arc::new(Document::from_text("one\ntwo\nthree"));
+        let window = cx.add_window(|window, cx| Editor::new(document, window, cx));
+        window
+            .update(cx, |editor, _, cx| {
+                let at = |line, column| Position { line, column };
+                editor.put_carets(vec![(at(0, 1), at(0, 1)), (at(1, 2), at(1, 2))], 1);
+                assert!(editor.select_lines_to_copy(cx));
+                let carets: Vec<_> = editor.carets().iter().map(|own| (own.caret, own.selection())).collect();
+                assert_eq!(carets, [(at(0, 1), (at(0, 0), at(1, 0))), (at(1, 2), (at(1, 0), at(2, 0)))]);
+                // What is selected now is what a second Copy takes.
+                assert!(!editor.select_lines_to_copy(cx));
+            })
+            .expect("the window");
+    }
 
     #[test]
     fn carets_share_the_text() {

@@ -90,7 +90,7 @@ impl Done {
         let grown: isize = done[..index].iter().map(Self::growth).sum();
         now.replace(range.start, range.end, &text);
         let was = |at: usize| at.saturating_add_signed(-grown);
-        let new = Self { at: range.start, change: Change { range: was(range.start)..was(range.end), text, caret, anchor: None } };
+        let new = Self { at: range.start, change: Change { range: was(range.start)..was(range.end), text, caret, selects: None } };
         let growth = new.growth();
         done[index..].iter_mut().for_each(|done| done.at = done.at.saturating_add_signed(growth));
         done.insert(index, new);
@@ -210,7 +210,7 @@ impl Editor {
     fn expand_each(&self, placed: impl Fn(&Document, usize) -> Option<Placed>, cx: &App) -> Vec<Change> {
         let settings = SmartKeysSettings::get(cx);
         let clipboard = jolt_ui::clipboard::read(cx).unwrap_or_default();
-        let mut carets: Vec<_> = self.carets().iter().map(|(_, caret)| self.char_index(*caret)).collect();
+        let mut carets: Vec<_> = self.carets().iter().map(|caret| self.char_index(caret.caret)).collect();
         carets.sort_unstable();
         let mut now = Document::clone(&self.document);
         let mut done: Vec<Done> = Vec::new();
@@ -342,8 +342,8 @@ impl Editor {
         let end = end_of(&expanded);
         let edits = expanded.edits.iter().chain(&edit);
         let mut changes: Vec<_> =
-            edits.map(|(range, text)| Change { range: range.clone(), text: text.clone(), caret: None, anchor: None }).collect();
-        changes.push(Change { range, text: expanded.text.clone(), caret: Some(end), anchor: None });
+            edits.map(|(range, text)| Change { range: range.clone(), text: text.clone(), caret: None, selects: None }).collect();
+        changes.push(Change { range, text: expanded.text.clone(), caret: Some(end), selects: None });
         changes.sort_by_key(|change| (change.range.start, change.range.end));
         self.anchor = None;
         self.replace_at_carets(changes, false, cx);

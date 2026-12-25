@@ -122,8 +122,7 @@ impl Block {
             start: doc.char_index(self.first, 0),
             end: doc.char_index(self.last, doc.line_len(self.last)),
             text,
-            caret,
-            anchor: (uniform && self.first != self.last).then_some(anchor),
+            after: if uniform && self.first != self.last { (anchor, caret).into() } else { (caret, caret).into() },
         }
     }
 }
@@ -142,8 +141,7 @@ mod tests {
             assert_eq!(block.copy(&doc), "ine\nine");
             let edit = block.replace(&doc, "π", false, false);
             assert_eq!(edit.text, "lπ1\nlπ2");
-            assert_eq!(edit.caret, p(b.line, 2));
-            assert_eq!(edit.anchor, Some(p(a.line, 2)));
+            assert_eq!(edit.after.pair(), (p(a.line, 2), p(b.line, 2)));
         }
     }
     #[test]
