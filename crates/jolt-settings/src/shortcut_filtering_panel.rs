@@ -220,7 +220,6 @@ impl Render for ShortcutFilteringPanel {
         let theme = cx.theme();
         let title = TitlePanel::new(message("filter.settings.popup.title", cx), true)
             .render(width, window, cx)
-            .bg(theme.color_chain(&["Popup.Header.activeBackground", "Popup.background"], 0x26282C))
             .id("title")
             // `setMovable(true)`.
             .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.start_window_move());

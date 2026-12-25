@@ -13,11 +13,11 @@ impl EditorArea {
     /// Lets files be dropped on a group's `pane`.
     pub(super) fn opens_dropped_files(&self, side: usize, pane: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
         let (area, external) = (cx.weak_entity(), cx.weak_entity());
-        jolt_ui::tree::takes_rows(pane, move |paths: &[PathBuf], window, cx| {
+        let pane = jolt_ui::tree::takes_rows(pane, move |paths: &[PathBuf], window, cx| {
             area.update(cx, |area, cx| area.open_dropped(paths, side, window, cx)).ok();
-        })
-        .on_drop(move |paths: &gpui::ExternalPaths, window, cx| {
-            external.update(cx, |area, cx| area.open_dropped(paths.paths(), side, window, cx)).ok();
+        });
+        jolt_ui::file_drop::on_files_dropped(pane, move |paths, window, cx| {
+            external.update(cx, |area, cx| area.open_dropped(paths, side, window, cx)).ok();
         })
     }
 

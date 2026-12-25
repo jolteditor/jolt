@@ -139,7 +139,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Missing:**
   - The non-Islands themes (Dark, Light, Darcula) still get rounded island panels; IntelliJ draws
     islands only when the theme asks for them.
-  - View > Appearance > Theme lists only the two Islands themes.
 
 #### Excluded folders
 
@@ -478,11 +477,14 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Works:**
   - Rows, chevrons, the rounded selection joined across adjacent selected rows.
   - Single and multiple selection: Cmd/Ctrl click toggles, Shift click extends from the anchor.
-  - Up, Down, Home, End, Left, Right, Enter, and Cmd+A (Ctrl+A off macOS) selecting every row.
-  - Clicks select without scrolling the row into view; keys scroll to it.
+  - Up, Down, Page Up, Page Down, Home, End, Left, Right, Enter, and Cmd+A (Ctrl+A off macOS) selecting every row; with Shift the
+    moves extend the selection. The keys are the keymap's.
+  - Clicks select without scrolling the row into view; keys scroll to it, at the first and last row with the space around them.
+  - A right click below the rows opens the menu for what is selected.
+  - The hint with a cut-off row's text goes with its tree.
   - Hover follows the mouse only (a key press leaves it).
-- **Checked:** the Select Paths to Filter by dialog.
-- **Missing:** Shift with the arrows, Home and End doesn't extend the selection.
+- **Checked:** the Select Paths to Filter by dialog; the keys in the Project, Bookmarks and Keymap trees.
+- **Not checked:** the keys in the Structure, Find and Hierarchy trees.
 
 #### Speed search
 
@@ -546,11 +548,13 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 #### Tool windows
 
 - **Works:**
-  - Project, Commit, Git, Find and Problems have content; the others are empty and marked.
+  - Project, Commit, Git, Find, Problems, Structure, Hierarchy and Bookmarks have content; the others are empty and marked.
   - Gear, header, tab and stripe menus list IntelliJ's entries: Dock Pinned, Float, Move to and Hide
     work.
-  - Floating windows (`FloatingDecorator`) with the full header (in the title bar row on macOS),
-    remembered bounds, kept floating when hidden.
+  - Floating windows (`FloatingDecorator`) with the full header (in the title bar row on macOS), its menus and the rows',
+    remembered bounds, kept floating when hidden. The first time they are as large as they were docked.
+  - The macOS window buttons sit where the Java runtime puts them, in the frame and floating windows, normal and compact.
+  - The line under a header, and the paler header in light themes.
   - Hide All (⇧⌘F12), which brings them back when chosen again, also after a restart; Hide Side, Bottom and Active (⇧Esc);
     Jump to Last (F12); Close Active Tab (⌃⇧F4); Maximize (⇧⌘') and Stretch (⌃⌥ and an arrow).
   - View | Appearance | Tool Window Bars hides the bars. ⌘ pressed twice and held shows them for as long.
@@ -574,13 +578,12 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   menu's entries; the New, Rename and Delete dialogs with and without their errors.
   The bars with and without names, at both width limits, normal and compact, light and dark: buttons, slots in 16 drags, menus,
   tooltips, the balloon on each bar and without one.
-- **Not checked:** the held ⌘ against the reference; maximizing a floating window; Windows and Linux.
+- **Not checked:** the held ⌘ against the reference; maximizing a floating window; the window buttons at other zoom levels and in
+  real full screen; Windows and Linux.
 - **Missing:**
   - The lists of tabs other than the Project view's (Show List of Tabs).
   - Marked: Dock Unpinned, Undock, Window, Speed Search, Help,
     Show on Double-Click, Configure Local Changes.
-  - Header gap for window buttons is IntelliJ's fallback 78 (the reference's runtime reports 84), so
-    the title sits 6 px left.
   - Windows: IntelliJ's own undecorated frame.
   - Dragged away from stripes the image stays the button's (IntelliJ shows a thumbnail).
   - Escape doesn't cancel a drag; a floating window can't be dragged onto a stripe.
@@ -2219,20 +2222,33 @@ What the language servers tell about a declaration, in a row of its own above it
   - They stay with their line as the text changes, here or on disk, and with a file or folder that is renamed or moved. One whose
     line is gone waits, grey, for its text to come back.
   - Kept with the project, with its lists and which is the default one.
+  - The Bookmarks tool window (`bookmarks/view.rs`): the lists, their files, folders with what is in them, and lines, under their
+    file or not. A preview beside them, also while docked at the bottom.
+    - Making, renaming, sorting, deleting and choosing the default list; moving rows by ⌥⇧↑ and ⌥⇧↓ or by dragging them, dropping
+      files and tabs on a list; opening all of a list; stepping through them (⌥⌘↓ and ⌥⌘↑).
+    - The gear menu's options: grouping lines, the preview, opening with one click or in the preview tab, asking before lists are
+      deleted or a letter is moved.
+    - Speed search, tooltips, Select In | Bookmarks, and the text for an empty window with its links.
+  - ⌘F3 shows the same tree and preview in a popup that keeps its size; the letters and digits go to their bookmark there.
+    Go to Mnemonic Bookmark lists only those with one.
 - **Missing:**
-  - The Bookmarks tool window is empty. ⌘F3 shows a plain list. The popup to go to a letter or digit.
   - Alt or ⌃⌥ with a letter for the buttons of the ⌥F3 popup.
-  - Icons, and the click to toggle one, in comparisons and in Find in Files' preview.
+  - Icons, and the click to toggle one, in comparisons.
+  - The empty window's help link does nothing.
 - **Checked** against the reference:
   - The gutter, stripe and tooltips, light and dark, with folded and wrapped lines, long texts and four font sizes; the ⌥F3 popup;
     the four dialogs; the menus.
   - 28 edits and 6 changes on disk: the same bookmarks but for what is under Differs. 20 jumps, toggles and clicks.
+  - The tool window docked left and at the bottom and floating, light and dark: rows, header, menus, options, every key, drags and
+    drops, the preview, empty. The two popups with their keys. Find in Files' preview with bookmarks.
   - In Jolt only: the ⌥F3 popup's keys, renaming and moving files, detached windows.
 - **Differs:**
+  - Expand All stops at 20,000 rows; IntelliJ goes on through every folder in the lists.
+  - What a folder in a list holds is always in the Project view's order; IntelliJ's is so only once that window was open.
   - Joining lines and typing over several of them remember the text that was there; IntelliJ some text from the middle of the change.
   - A taken letter or digit asks too when there are several lists; IntelliJ fails to add it then.
   - ⌘-click below the text does nothing; IntelliJ marks a line that doesn't exist.
-- **Not checked:** the popup's edges on screen (it was locked).
+- **Not checked:** the popups' edges on screen; the drag image; the preview of a Java file.
 
 #### Project view
 
@@ -2244,7 +2260,7 @@ What the language servers tell about a declaration, in a row of its own above it
   - After a move or rename the selection stays where it was, or goes to the row beside it. Empty folders have no arrow.
 - **Missing:**
   - Compare takes only the clicked file.
-  - Shift with the arrows doesn't extend the selection.
+  - No menu for "Scratches and Consoles", nor with nothing selected.
   - The "Add File to Git" question after a file is made, copied or moved.
   - Find Usages, Reformat, Local History, Apply Patch and most of the Git submenu are disabled.
   - Safe delete looks for no usages. Deleting read-only files asks nothing.
@@ -2258,14 +2274,14 @@ What the language servers tell about a declaration, in a row of its own above it
 - **Works** (`workbench/select_in.rs`, `file_path_popup.rs`), for the editor's file or what is selected in the Project view,
   the navigation bar, and the Commit and Structure tool windows:
   - Select In… (⌥F1, Navigate menu): Project View, File Structure (selects the symbol the caret is in), Navigation Bar, Commit,
-    Web Browser (after saving) and Reveal in Finder. What can't show the file is disabled.
+    Bookmarks, Web Browser (after saving) and Reveal in Finder. What can't show the file is disabled.
   - Project View's ⋮ or Right lists Project, Packages and Scope, and Scope's the scopes that have the file. Chosen itself, it
     keeps the pane that shows if that has the file, else takes another scope for a scope, else Project.
   - File Path (⌥⌘F12, Navigate menu and the Open In menus): the file and the folders it is in; the one chosen shows in Finder.
   - Keys: 1 to 9, 0, then letters choose; Left and Escape go back a step. A click elsewhere closes all steps.
   - Select Opened File, the Project view's button, goes to a scope that has the file; it hides while the view follows the editor.
     Select File in Project View from Search Everywhere.
-- **Missing:** Bookmarks and Terminal, which Jolt doesn't have as tool windows yet (marked). IntelliJ also lists Coverage,
+- **Missing:** Terminal, which Jolt doesn't have as a tool window yet (marked). IntelliJ also lists Coverage,
   Project Structure and Maven, from Java's plugins.
 - **Checked:** against the reference, light: both popups and their steps (sizes, places, pixels) for an untracked and a changed
   file and a folder, from the editor, the Project view and the Commit window; where Project View, Navigation Bar, Commit and
@@ -3185,7 +3201,6 @@ Apache 2.0.
 - **Missing:**
   - Grouping and details visibility last only for the session.
   - Show Diff Preview, Revert Selected Changes and Show History for Revision are marked.
-  - Shift with the arrows doesn't extend the changes' selection.
 
 **Graph**
 

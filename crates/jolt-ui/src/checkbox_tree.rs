@@ -420,7 +420,7 @@ impl<T: TreeId> Render for CheckboxTreePopup<T> {
         let content = div()
             .relative()
             .size_full()
-            .bg(theme.color_or("Tree.background", 0x191A1C))
+            .bg(crate::current_theme::tree::background(theme))
             .font(crate::fonts::ui_font(&theme.ui_font_family))
             .text_size(theme.ui_font_size)
             .child(crate::scrollbar::pane_border(self.tree.clone(), window, cx))

@@ -242,7 +242,7 @@ pub(crate) fn bookmark_open_tabs(manager: &Manager, files: Vec<PathBuf>, window:
 }
 
 /// `ChooseBookmarkTypeAction`.
-fn choose_sign(manager: &Manager, bookmark: Bookmark, place: PopupPlace, window: &mut Window, cx: &mut App) {
+pub(super) fn choose_sign(manager: &Manager, bookmark: Bookmark, place: PopupPlace, window: &mut Window, cx: &mut App) {
     let model = manager.read(cx).bookmarks();
     let kind = model.kind(&bookmark);
     let description = model.first_description(&bookmark).unwrap_or_default();
@@ -275,14 +275,29 @@ fn choose_sign(manager: &Manager, bookmark: Bookmark, place: PopupPlace, window:
 
 /// `EditBookmarkAction`.
 fn edit(manager: &Manager, bookmark: Bookmark, window: &mut Window, cx: &mut App) {
-    let model = manager.read(cx).bookmarks();
-    let Some(group) = model.groups_of(&bookmark).first().copied() else { return };
-    let description = model.description(group, &bookmark).unwrap_or_default();
+    let group = manager.read(cx).bookmarks().groups_of(&bookmark).first().copied();
+    if let Some(group) = group {
+        describe(manager, group, bookmark, window, cx);
+    }
+}
+
+/// `BookmarkListProvider.performEdit`: asks for the description that a bookmark has in a list. One that isn't in it, a file
+/// shown to hold its lines, is added.
+pub(super) fn describe(manager: &Manager, group: GroupId, bookmark: Bookmark, window: &mut Window, cx: &mut App) {
+    let description = manager.read(cx).bookmarks().description(group, &bookmark);
     let title = message(BUNDLE, "action.bookmark.edit.description.dialog.title", &[], cx);
     let text = message(BUNDLE, "action.bookmark.edit.description.dialog.message", &[], cx);
     let manager = manager.clone();
-    let named = move |text: String, cx: &mut App| set_description(&manager, &bookmark, &text, false, cx);
-    InputDialogOptions::new(title, text).initial(&description).show(window, named, cx);
+    let is_known = description.is_some();
+    let named = move |text: String, cx: &mut App| {
+        manager.update(cx, |manager, cx| {
+            manager.change(cx, |model| match is_known {
+                true => model.set_description(group, &bookmark, &text),
+                false => _ = model.add(group, bookmark.clone(), BookmarkType::DEFAULT, Some(text)),
+            })
+        })
+    };
+    InputDialogOptions::new(title, text).initial(&description.unwrap_or_default()).show(window, named, cx);
 }
 
 /// Runs an action on bookmarks; false for another. `selected` is the text selected in the editor it runs in, and `place`

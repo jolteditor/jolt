@@ -6,7 +6,7 @@
 // - platform/platform-impl/src/com/intellij/ui/TreeSpeedSearch.java
 
 use super::*;
-use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuIcon, MenuItem, present};
+use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuIcon, present};
 use jolt_ui::speed_search::SpeedSearchHost as _;
 
 /// The options that turn something on and off.
@@ -81,12 +81,7 @@ impl ProjectView {
             true
         });
         entries.push(MenuEntry::Separator);
-        let mut search = MenuItem::new("SpeedSearch", "Speed Search");
-        search.icon = MenuIcon::Path("expui/general/search.svg".into());
-        // SpeedSearchAction.update appends ActionsBundle's shortcutTextSuffix to Find.
-        search.shortcut = jolt_ui::popup_menu::ActionShortcuts::text("Find", cx).map(|key| format!("{key} or any symbol").into());
-        search.enabled = !self.is_empty(cx);
-        entries.push(MenuEntry::Item(search));
+        entries.push(crate::context_menus::speed_search_entry(!self.is_empty(cx), cx));
         entries.push(MenuEntry::Separator);
         entries
     }

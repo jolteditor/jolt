@@ -35,6 +35,7 @@ pub mod editor_notification_panel;
 pub mod elements_chooser;
 pub mod expandable_items;
 pub mod field_extensions;
+pub mod file_drop;
 pub mod filter_component;
 pub mod fonts;
 pub mod form;

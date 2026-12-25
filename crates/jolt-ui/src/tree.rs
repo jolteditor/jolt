@@ -1,8 +1,11 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/ui.tree/src/com/intellij/ui/tree/ui/DefaultTreeUI.java (row and selection painting)
+// - platform/ui.tree/src/com/intellij/ui/tree/ui/TreeAction.java
+// - platform/ui.tree/src/com/intellij/ui/TreeActions.java
 // - platform/ui.tree/src/com/intellij/ui/tree/ui/Control.java
 // - platform/ui.tree/src/com/intellij/ui/tree/ui/ClassicPainter.java (control and renderer offsets)
+// - platform/ui.tree/src/com/intellij/ui/tree/AsyncTreeModel.java (children that change places)
 // - platform/ui.tree/src/com/intellij/ui/tree/RestoreSelectionListener.java
 // - platform/platform-api/src/com/intellij/ui/treeStructure/Tree.java (selection on right click)
 // - platform/platform-api/src/com/intellij/ui/AutoScrollToSourceHandler.kt
@@ -23,7 +26,7 @@
 
 mod dragging;
 
-pub use dragging::{Dragging, FilesDrop, TreeDrop, takes_rows};
+pub use dragging::{AtRow, DraggedOver, Dragging, DropPlace, FilesDrop, TreeDrop, takes_rows};
 
 use std::collections::HashSet;
 use std::hash::Hash;
@@ -44,9 +47,32 @@ use crate::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchI
 use crate::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 use crate::{ActiveTheme, icon};
 
-actions!(tree, [SelectPrevious, SelectNext, SelectFirst, SelectLast, SelectAll, ExpandSelected, CollapseSelected, ActivateSelected]);
+actions!(
+    tree,
+    [SelectPrevious, SelectNext, SelectFirst, SelectLast, SelectAll, ExpandSelected, CollapseSelected, ActivateSelected, PageUp, PageDown]
+);
 
-const KEY_CONTEXT: &str = "Tree";
+/// The key context of a focused tree, where the keymap's moves (`ACTIONS`) are bound too.
+pub const KEY_CONTEXT: &str = "Tree";
+
+/// `TreeActions`, by whose shortcuts the keymap moves a tree's selection. (Those `TreeAction` has no counterpart of, such
+/// as `Tree-selectChildExtendSelection`, do nothing.)
+pub const ACTIONS: [&str; 14] = [
+    "Tree-selectFirst",
+    "Tree-selectFirstExtendSelection",
+    "Tree-selectLast",
+    "Tree-selectLastExtendSelection",
+    "Tree-selectPrevious",
+    "Tree-selectPreviousExtendSelection",
+    "Tree-selectNext",
+    "Tree-selectNextExtendSelection",
+    "Tree-selectParent",
+    "Tree-selectChild",
+    "Tree-scrollUpChangeSelection",
+    "Tree-scrollUpExtendSelection",
+    "Tree-scrollDownChangeSelection",
+    "Tree-scrollDownExtendSelection",
+];
 
 /// The keys of every tree (Swing's `BasicTreeUI` input map: `selectPrevious`, `selectNext`,
 /// `selectFirst`, `selectLast`, `selectChild`, `selectParent`; Enter as IntelliJ's trees use it).
@@ -57,6 +83,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", SelectNext, Some(KEY_CONTEXT)),
         KeyBinding::new("home", SelectFirst, Some(KEY_CONTEXT)),
         KeyBinding::new("end", SelectLast, Some(KEY_CONTEXT)),
+        KeyBinding::new("pageup", PageUp, Some(KEY_CONTEXT)),
+        KeyBinding::new("pagedown", PageDown, Some(KEY_CONTEXT)),
         KeyBinding::new("right", ExpandSelected, Some(KEY_CONTEXT)),
         KeyBinding::new("left", CollapseSelected, Some(KEY_CONTEXT)),
         KeyBinding::new("enter", ActivateSelected, Some(KEY_CONTEXT)),
@@ -360,8 +388,12 @@ pub struct Tree<T: TreeId> {
     view_height: f32,
     /// The row to bring to the middle once the view's height is known (`showRowCentered`).
     center_row: Option<usize>,
-    /// The row to scroll to once the rows are laid out (`TreeUtil.scrollToVisible`).
-    visible_row: Option<usize>,
+    /// The row to scroll to once the rows are laid out, and whether to the middle (`TreeUtil.scrollToVisible`).
+    visible_row: Option<(usize, bool)>,
+    /// Whether the last frame has scrolled to `visible_row` already.
+    scrolled_again: bool,
+    /// `isHorizontalAutoScrollingEnabled`.
+    scrolls_sideways: bool,
     actionable: Option<Rc<RowCheck<T>>>,
     single_click_dirs: bool,
     /// `ChangesTree`: a double click on any row activates it, a folder's too, and toggles none
@@ -369,6 +401,7 @@ pub struct Tree<T: TreeId> {
     double_click_any_row: bool,
     smart_expander: bool,
     restores_selection: bool,
+    collapses_moved: bool,
     /// `JTree.getShowsRootHandles`.
     root_handles: bool,
     /// A row's own background, under the selection (`Tree.getFileColorFor`).
@@ -541,11 +574,14 @@ impl<T: TreeId> Tree<T> {
             view_height: 0.,
             center_row: None,
             visible_row: None,
+            scrolled_again: false,
+            scrolls_sideways: true,
             actionable: None,
             single_click_dirs: false,
             double_click_any_row: false,
             smart_expander: false,
             restores_selection: false,
+            collapses_moved: false,
             root_handles: true,
             row_background: None,
             empty_text: None,
@@ -638,10 +674,19 @@ impl<T: TreeId> Tree<T> {
         Some((widest, if content < right { (content + margin).min(right) } else { content }))
     }
 
-    /// Where the rows are scrolled to and the size of their view, as the list last laid them out.
+    /// How large the tree is with `rows` rows in view, for a popup that holds it (`getPreferredScrollableViewportSize`).
+    pub fn preferred_size(&self, rows: usize, window: &Window, cx: &App) -> gpui::Size<f32> {
+        let layout = self.layout();
+        let width = self.cell_width.as_ref();
+        let right = |row: &TreeRow<T>| layout.renderer_x(row.depth) + width.map_or(0., |width| width(row, window, cx)) + layout.inset_right;
+        let widest = self.rows.iter().map(right).fold(0., f32::max);
+        gpui::size(widest.ceil(), layout.inset_top + rows as f32 * layout.row_height + layout.inset_bottom)
+    }
+
+    /// Where the rows are scrolled to and the size of the viewport, the tree's insets included, as last laid out.
     fn view(&self) -> (Point<Pixels>, gpui::Size<Pixels>) {
-        let handle = self.scroll_handle.0.borrow();
-        (handle.base_handle.offset(), handle.last_item_size.map(|size| size.item).unwrap_or_default())
+        let base = &self.scroll_handle.0.borrow().base_handle;
+        (base.offset(), base.bounds().size)
     }
 
     /// Whether a scroll bar's thumb is being dragged (`JScrollBar.getValueIsAdjusting`), during which the width stays.
@@ -666,6 +711,12 @@ impl<T: TreeId> Tree<T> {
 
     pub fn style(mut self, style: TreeStyle) -> Self {
         self.style = style;
+        self
+    }
+
+    /// Whether the tree scrolls sideways to a row it goes to (`setHorizontalAutoScrollingEnabled`).
+    pub fn scrolls_sideways(mut self, on: bool) -> Self {
+        self.scrolls_sideways = on;
         self
     }
 
@@ -839,6 +890,12 @@ impl<T: TreeId> Tree<T> {
         offset < top + layout.row_height && top < offset + self.view_height
     }
 
+    /// `AsyncTreeModel`: nodes that change places with others below the same one are collapsed.
+    pub fn collapses_moved(mut self) -> Self {
+        self.collapses_moved = true;
+        self
+    }
+
     /// `RestoreSelectionListener`: when all that was selected has gone, the nearest node above it is selected.
     pub fn restores_selection(mut self) -> Self {
         self.restores_selection = true;
@@ -884,19 +941,39 @@ impl<T: TreeId> Tree<T> {
     /// Replaces the structure, keeping the expansion and the selection where their nodes remain.
     pub fn set_roots(&mut self, roots: Vec<TreeNode<T>>, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.roots, roots);
+        if self.collapses_moved {
+            let mut moved = HashSet::new();
+            moved_nodes(&before, &self.roots, &mut moved);
+            self.expanded.retain(|id| !moved.contains(id));
+            // The others stay selected; the lead alone is selected again when none are left.
+            if self.selected.iter().chain(&self.also_selected).any(|id| !moved.contains(id)) {
+                self.also_selected.retain(|id| !moved.contains(id));
+                if self.selected.take_if(|id| moved.contains(id)).is_some() {
+                    self.selected = self.also_selected.pop();
+                }
+            } else {
+                self.also_selected.clear();
+            }
+        }
         self.rebuild_rows();
         // `removeDescendantSelectedPaths`: what has gone isn't selected any more, and the last one left leads if the lead has.
         let roots = &self.roots;
-        self.also_selected.retain(|id| contains(roots, id));
+        let mut gone: Vec<T> = self.also_selected.extract_if(.., |id| !contains(roots, id)).collect();
         self.anchor.take_if(|id| !contains(roots, id));
-        if let Some(gone) = self.selected.take_if(|id| !contains(roots, id)) {
+        if let Some(lead) = self.selected.take_if(|id| !contains(roots, id)) {
+            gone.push(lead);
             self.selected = self.also_selected.pop();
             if self.selected.is_none() && self.restores_selection {
-                // The nearest node above it that is left, or the first one.
-                let mut above = Vec::new();
-                path_to(&before, &gone, &mut above);
-                let left = above.into_iter().rev().find(|id| self.rows.iter().any(|row| row.id == *id));
-                self.selected = left.or_else(|| self.rows.first().map(|row| row.id.clone()));
+                // The nearest node above that is left, of the one that goes last (`AsyncTreeModel` updates a node's children
+                // before theirs), or the first one.
+                let left = |id: &T| {
+                    let mut above = Vec::new();
+                    path_to(&before, id, &mut above);
+                    let mut shown = above.iter().rev().filter_map(|id| self.rows.iter().position(|row| row.id == *id));
+                    shown.next().map(|index| (self.rows[index].depth, index))
+                };
+                let left = gone.iter().filter_map(left).max().map_or(0, |(_, index)| index);
+                self.selected = self.rows.get(left).map(|row| row.id.clone());
                 self.anchor = self.selected.clone();
                 cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
             }
@@ -1015,10 +1092,19 @@ impl<T: TreeId> Tree<T> {
     /// TreeUtil.collapseAll(strict=false, keepSelectionLevel=1). With a single
     /// top-level node, keep it open and normalize the selection to its first child level.
     pub fn collapse_to_top(&mut self, cx: &mut Context<Self>) {
+        self.collapse(self.roots.len() == 1, cx);
+    }
+
+    /// `TreeUtil.collapseAll(strict = true, keepSelectionLevel = 1)`, as `DefaultTreeExpander` does it: every node, and what
+    /// was selected gives way to the top one it is in.
+    pub fn collapse_all_to_top(&mut self, cx: &mut Context<Self>) {
+        self.collapse(false, cx);
+    }
+
+    fn collapse(&mut self, keep_root: bool, cx: &mut Context<Self>) {
         if self.rows.len() <= 1 {
             return;
         }
-        let keep_root = self.roots.len() == 1;
         let level = if keep_root { 2 } else { 1 };
         let selected = self.selected_index().and_then(|i| self.rows[..=i].iter().rev().find(|r| r.depth <= level)).map(|r| r.id.clone());
         self.expanded.clear();
@@ -1094,29 +1180,49 @@ impl<T: TreeId> Tree<T> {
     /// Selects a node, expanding those it is in, and scrolls to it both ways (`setSelectionPath` and
     /// `Tree.scrollPathToVisible`).
     pub fn select_visible_path(&mut self, id: T, cx: &mut Context<Self>) {
+        self.select_and_scroll(id, false, cx);
+    }
+
+    /// The same with the row in the middle of the view, even if it is in view already.
+    pub fn select_path_in_middle(&mut self, id: T, cx: &mut Context<Self>) {
+        self.select_and_scroll(id, true, cx);
+    }
+
+    fn select_and_scroll(&mut self, id: T, centered: bool, cx: &mut Context<Self>) {
         self.expand_to(&id, cx);
         self.set_selected(Some(id), false, cx);
-        self.visible_row = self.selected_index();
+        self.visible_row = self.selected_index().map(|index| (index, centered));
         cx.notify();
     }
 
     /// `TreeUtil.internalScroll` in a view of the size `view`: shows a row with two rows above and below it, or in the
-    /// middle of a low view, and its renderer from its control on, as far as half the view's width.
-    fn scroll_to_visible(&self, index: usize, view: gpui::Size<Pixels>, bar_room: f32, window: &Window, cx: &App) {
+    /// middle if `centered` or the view is low, and its renderer from its control on, as far as half the view's width
+    /// or all of it.
+    fn scroll_to_visible(&self, (index, centered): (usize, bool), view: gpui::Size<Pixels>, bar_room: f32, window: &Window, cx: &App) {
         let Some(row) = self.rows.get(index) else { return };
         let base = self.scroll_handle.0.borrow().base_handle.clone();
         let (width, height) = (f32::from(view.width), f32::from(view.height));
         let tree_height = height + f32::from(base.max_offset().y);
         let row_height = self.layout.row_height;
 
-        let left = (self.layout.renderer_x(row.depth) - CONTROL_ROOM).max(0.);
-        let renderer = self.cell_width.as_ref().map_or(0., |cell_width| cell_width(row, window, cx));
-        let shown = if left > 0. { (renderer + CONTROL_ROOM).min((width / 2.).floor()) } else { width };
+        let (left, shown) = if self.scrolls_sideways || centered {
+            let left = (self.layout.renderer_x(row.depth) - CONTROL_ROOM).max(0.);
+            let renderer = self.cell_width.as_ref().map_or(0., |cell_width| cell_width(row, window, cx));
+            let most = if centered { width } else { (width / 2.).floor() };
+            (left, if left > 0. { (renderer + CONTROL_ROOM).min(most) } else { width })
+        } else {
+            (-f32::from(base.offset().x), width)
+        };
         let (mut top, mut bottom) = (self.layout.inset_top + index as f32 * row_height, row_height);
         bottom += top;
         if height > row_height && height < tree_height {
-            let room = if height < row_height * 5. { ((height - row_height) / 2.).floor() } else { row_height * 2. };
-            (top, bottom) = ((top - room).max(0.), (bottom + room).min(tree_height));
+            let (above, shown) = if centered || height < row_height * 5. {
+                (((height - row_height) / 2.).floor(), height)
+            } else {
+                (row_height * 2., row_height * 5.)
+            };
+            let first = top - above;
+            (top, bottom) = (first.max(0.), (first + shown).min(tree_height));
         }
         // `JBViewport.scrollRectToVisible`: a horizontal bar over the rows leaves them its room.
         bottom += bar_room;
@@ -1236,8 +1342,88 @@ impl<T: TreeId> Tree<T> {
             if self.actionable(row) && !self.popup && self.selected.as_ref() != Some(&id) {
                 cx.emit(AutoScrollToSource { id: id.clone(), clicked: false });
             }
-            self.select(Some(id), cx);
+            // `TreeAction.select`, which `WideSelectionTreeUI` doesn't have.
+            if self.popup || self.style != TreeStyle::Default {
+                return self.select(Some(id), cx);
+            }
+            self.set_selected(Some(id), false, cx);
+            self.visible_row = self.selected_index().map(|index| (index, false));
+            cx.notify();
         }
+    }
+
+    /// `TreeAction.select`, extending the selection from its anchor if `extend`.
+    fn go_to(&mut self, index: usize, extend: bool, cx: &mut Context<Self>) {
+        if !extend || !self.multiple || self.popup {
+            return self.select_index(index, cx);
+        }
+        if index < self.rows.len() {
+            self.extend_to(index, cx);
+            self.visible_row = Some((index, false));
+        }
+    }
+
+    /// Selects the rows from the anchor to this one, which leads (`setSelectionInterval`), or the row alone where the anchor
+    /// doesn't show.
+    fn extend_to(&mut self, index: usize, cx: &mut Context<Self>) {
+        let lead = self.rows[index].id.clone();
+        let anchor = self.anchor.as_ref().and_then(|anchor| self.rows.iter().position(|row| &row.id == anchor));
+        let Some(anchor) = anchor else { return self.set_selected(Some(lead), false, cx) };
+        let range = anchor.min(index)..=anchor.max(index);
+        self.also_selected = self.rows[range].iter().map(|row| row.id.clone()).filter(|id| *id != lead).collect();
+        self.selected = Some(lead);
+        cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
+        cx.notify();
+    }
+
+    /// One of `ACTIONS`, for the keymap.
+    fn perform_action(&mut self, action: &crate::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action.id.as_ref() {
+            "Tree-selectFirst" => self.select_first(&SelectFirst, window, cx),
+            "Tree-selectFirstExtendSelection" => self.go_to(0, true, cx),
+            "Tree-selectLast" => self.select_last(&SelectLast, window, cx),
+            "Tree-selectLastExtendSelection" => self.go_to(self.rows.len().saturating_sub(1), true, cx),
+            "Tree-selectPrevious" => self.select_previous(&SelectPrevious, window, cx),
+            "Tree-selectPreviousExtendSelection" => self.step(false, true, cx),
+            "Tree-selectNext" => self.select_next(&SelectNext, window, cx),
+            "Tree-selectNextExtendSelection" => self.step(true, true, cx),
+            "Tree-selectParent" => self.collapse_selected(&CollapseSelected, window, cx),
+            "Tree-selectChild" => self.expand_selected(&ExpandSelected, window, cx),
+            "Tree-scrollUpChangeSelection" => self.page(false, false, cx),
+            "Tree-scrollUpExtendSelection" => self.page(false, true, cx),
+            "Tree-scrollDownChangeSelection" => self.page(true, false, cx),
+            "Tree-scrollDownExtendSelection" => self.page(true, true, cx),
+            _ => cx.propagate(),
+        }
+    }
+
+    /// `TreeAction.lineDown` and `lineUp`.
+    fn step(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
+        if let Some(next) = self.step_from(self.selected_index(), down) {
+            self.go_to(next, extend, cx);
+        }
+    }
+
+    /// `TreeAction.pageDown` and `pageUp`: a view's rows further, less four.
+    fn page(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
+        let last = self.rows.len().saturating_sub(1);
+        let Some(lead) = self.selected_index() else { return self.go_to(if down { last } else { 0 }, extend, cx) };
+        let (row_height, inset) = (self.layout.row_height, self.layout.inset_top);
+        let top = inset + lead as f32 * row_height;
+        let height = (self.view_height - row_height * 4.).max(1.);
+        let at = if down { top + row_height + height } else { top - height };
+        let next = (((at - inset) / row_height).floor().max(0.) as usize).min(last);
+        if next != lead {
+            self.go_to(next, extend, cx);
+        }
+    }
+
+    fn page_up(&mut self, _: &PageUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.page(false, false, cx);
+    }
+
+    fn page_down(&mut self, _: &PageDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.page(true, false, cx);
     }
 
     /// The next row that can be selected, down or up from `from`; a popup's tree cycles round
@@ -1251,7 +1437,8 @@ impl<T: TreeId> Tree<T> {
         for _ in 0..count {
             let next = match (index, down) {
                 (None, true) => 0,
-                (None, false) => count - 1,
+                (None, false) if self.popup => count - 1,
+                (None, false) => 0,
                 (Some(i), true) if i + 1 < count => i + 1,
                 (Some(_), true) if self.popup => 0,
                 (Some(i), true) => return from.filter(|_| i + 1 >= count),
@@ -1271,18 +1458,14 @@ impl<T: TreeId> Tree<T> {
         if self.search_navigate("down", cx) {
             return;
         }
-        if let Some(next) = self.step_from(self.selected_index(), true) {
-            self.select_index(next, cx);
-        }
+        self.step(true, false, cx);
     }
 
     fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
         if self.search_navigate("up", cx) {
             return;
         }
-        if let Some(previous) = self.step_from(self.selected_index(), false) {
-            self.select_index(previous, cx);
-        }
+        self.step(false, false, cx);
     }
 
     fn select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
@@ -1361,35 +1544,34 @@ impl<T: TreeId> Tree<T> {
         cx.notify();
     }
 
-    /// `selectChild`: expands a collapsed node, or moves into an expanded one.
+    /// `TreeAction.selectChild`: expands a collapsed node, or goes to the row after an expanded one or a leaf.
     fn expand_selected(&mut self, _: &ExpandSelected, _: &mut Window, cx: &mut Context<Self>) {
         // `SearchField.processKeyEvent`: Left and Right close the popup and go on.
         self.hide_search(cx);
-        let Some(index) = self.selected_index() else { return };
+        let Some(index) = self.selected_index() else { return self.select_index(0, cx) };
         let row = self.rows[index].clone();
-        if row.leaf {
+        if row.leaf && self.popup {
             // A popup's leaf opens (its submenu).
-            if self.popup {
-                cx.emit(TreeEvent::Opened(row.id));
-            }
-            return;
-        }
-        if !row.expanded {
+            cx.emit(TreeEvent::Opened(row.id));
+        } else if !row.leaf && !row.expanded {
             self.set_expanded(row.id, true, cx);
-        } else if self.rows.get(index + 1).is_some_and(|next| next.depth > row.depth) {
+        } else if index + 1 < self.rows.len() {
             self.select_index(index + 1, cx);
         }
     }
 
-    /// `selectParent`: collapses an expanded node, or moves to the parent.
+    /// `TreeAction.selectParent`: collapses an expanded node, or goes to the parent; from a top row to the expanded one
+    /// before it, else to the first.
     fn collapse_selected(&mut self, _: &CollapseSelected, _: &mut Window, cx: &mut Context<Self>) {
         self.hide_search(cx);
-        let Some(index) = self.selected_index() else { return };
+        let Some(index) = self.selected_index() else { return self.select_index(0, cx) };
         let row = self.rows[index].clone();
         if row.expanded {
             self.set_expanded(row.id, false, cx);
         } else if let Some(parent) = self.rows[..index].iter().rposition(|r| r.depth + 1 == row.depth) {
             self.select_index(parent, cx);
+        } else if !self.popup && index > 0 {
+            self.select_index(self.rows[..index].iter().rposition(|row| row.expanded).unwrap_or(0), cx);
         }
     }
 
@@ -1433,11 +1615,9 @@ impl<T: TreeId> Tree<T> {
         if self.multiple && !self.popup && (toggle || event.modifiers.shift) {
             let lead = row.id.clone();
             if event.modifiers.shift {
-                let from = self.anchor.as_ref().and_then(|anchor| self.rows.iter().position(|r| &r.id == anchor)).unwrap_or(index);
-                let (start, end) = (from.min(index), from.max(index));
-                self.also_selected = self.rows[start..=end].iter().map(|r| r.id.clone()).filter(|id| *id != lead).collect();
-                self.selected = Some(lead.clone());
-            } else if self.is_selected(&lead) {
+                return self.extend_to(index, cx);
+            }
+            if self.is_selected(&lead) {
                 // A toggled lead hands over to another selected row.
                 if self.selected.as_ref() == Some(&lead) {
                     self.selected = self.also_selected.pop();
@@ -1838,6 +2018,37 @@ fn path_to<T: Clone + PartialEq>(nodes: &[TreeNode<T>], id: &T, path: &mut Vec<T
     false
 }
 
+/// The nodes, with what is below them, that changed places with others below the same one, from `old` to `new`:
+/// `AsyncTreeModel` takes those out and puts them in again (`getIntersection` has the ones that stay).
+fn moved_nodes<T: TreeId>(old: &[TreeNode<T>], new: &[TreeNode<T>], moved: &mut HashSet<T>) {
+    /// Those of `nodes` that come one after the other among the `others` too (`getIntersectionCount`).
+    fn in_order<'a, T: TreeId>(nodes: &'a [TreeNode<T>], others: &[TreeNode<T>]) -> HashSet<&'a T> {
+        let places: std::collections::HashMap<_, _> = others.iter().enumerate().map(|(index, node)| (&node.id, index)).collect();
+        let (mut next, mut found) = (0, HashSet::new());
+        for node in nodes {
+            if let Some(&place) = places.get(&node.id).filter(|place| **place >= next) {
+                next = place + 1;
+                found.insert(&node.id);
+            }
+        }
+        found
+    }
+    fn take<T: TreeId>(node: &TreeNode<T>, moved: &mut HashSet<T>) {
+        moved.insert(node.id.clone());
+        node.children.iter().for_each(|child| take(child, moved));
+    }
+    let (by_new, by_old) = (in_order(new, old), in_order(old, new));
+    let stay = if by_new.len() > by_old.len() { by_new } else { by_old };
+    let left: std::collections::HashMap<_, _> = new.iter().map(|node| (&node.id, node)).collect();
+    for node in old {
+        match left.get(&node.id) {
+            Some(now) if stay.contains(&node.id) => moved_nodes(&node.children, &now.children, moved),
+            Some(_) => take(node, moved),
+            None => {}
+        }
+    }
+}
+
 fn contains<T: PartialEq>(nodes: &[TreeNode<T>], id: &T) -> bool {
     find(nodes, id).is_some()
 }
@@ -1919,6 +2130,9 @@ impl<T: TreeId> Tree<T> {
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::select_first))
             .on_action(cx.listener(Self::select_last))
+            .on_action(cx.listener(Self::page_up))
+            .on_action(cx.listener(Self::page_down))
+            .on_action(cx.listener(Self::perform_action))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::expand_selected))
             .on_action(cx.listener(Self::collapse_selected))
@@ -1974,16 +2188,19 @@ impl<T: TreeId> Tree<T> {
                                 cx.notify();
                             }
                             if tree.view_height > 0.
-                                && let Some(index) = tree.visible_row.take()
+                                && let Some((index, centered)) = tree.visible_row.take()
                             {
                                 if !was_shown {
                                     tree.scroll_before_shown(index);
                                 }
                                 let view = gpui::size(bounds.size.width - bar_room, bounds.size.height - horizontal_room);
                                 let room = room_under_bar(content_width.is_some_and(|width| px(width) > view.width));
-                                tree.scroll_to_visible(index, view, f32::from(room), window, cx);
-                                // The rows get that room with the next frame.
-                                tree.visible_row = (room != under_bar).then_some(index);
+                                tree.scroll_to_visible((index, centered), view, f32::from(room), window, cx);
+                                // The rows get that room with the next frame, as they may from others coming into view, which
+                                // `TreeUtil.scrollToVisible` follows by scrolling again 5 ms later.
+                                let others = !tree.scrolled_again && tree.widest.is_some() && tree.view() != tree.measured_view;
+                                tree.scrolled_again = others;
+                                tree.visible_row = (room != under_bar || others).then_some((index, centered));
                                 cx.notify();
                             }
                             tree.view_right = Some(bounds.right() - bar_room);
@@ -2131,5 +2348,23 @@ mod tests {
         assert_eq!(changes.renderer_x(2), 50.);
         assert_eq!(changes.control_x(1), 12.);
         assert_eq!(changes.renderer_x(3) - changes.control_x(3), 19.);
+    }
+
+    #[test]
+    fn moved_nodes_are_those_out_of_order() {
+        let nodes = |ids: &[u32]| ids.iter().map(|id| TreeNode::branch(*id, vec![TreeNode::leaf(id * 10)])).collect::<Vec<_>>();
+        let moved = |old: &[u32], new: &[u32]| {
+            let mut moved = HashSet::new();
+            moved_nodes(&nodes(old), &nodes(new), &mut moved);
+            let mut moved: Vec<_> = moved.into_iter().collect();
+            moved.sort_unstable();
+            moved
+        };
+        assert!(moved(&[1, 2, 3], &[1, 4, 3]).is_empty());
+        // Of two that change places the first stays.
+        assert_eq!(moved(&[1, 2], &[2, 1]), [2, 20]);
+        // One that goes from the front to the back moves, rather than those it passes.
+        assert_eq!(moved(&[1, 2, 3, 4], &[2, 3, 4, 1]), [1, 10]);
+        assert_eq!(moved(&[1, 2, 3, 4], &[4, 1, 2, 3]), [4, 40]);
     }
 }

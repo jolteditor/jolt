@@ -354,7 +354,12 @@ pub struct ExpandableItemsHandler<K> {
     was_focused: bool,
     /// Its window never has the focus, so that it isn't needed (`CompletionExtender.onFocusLost`).
     ignores_focus: bool,
+    /// Tells when the owner is no longer drawn.
+    drawn: Option<(gpui::EntityId, gpui::Subscription)>,
 }
+
+/// A state of the owner's, which goes with the first frame without the owner.
+struct Drawn;
 
 impl<K> Default for ExpandableItemsHandler<K> {
     fn default() -> Self {
@@ -366,6 +371,7 @@ impl<K> Default for ExpandableItemsHandler<K> {
             enabled: true,
             was_focused: false,
             ignores_focus: false,
+            drawn: None,
         }
     }
 }
@@ -473,7 +479,7 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
 
     /// The owner's focus listener: losing the focus, or its window losing it, hides the hint
     /// (`onFocusLost`, `MovablePopup.onAncestorFocusLost`), gaining it shows the key's again
-    /// (`updateCurrentSelection`). `focused` is the owner's focus in an active window.
+    /// (`updateCurrentSelection`). `focused` is the owner's focus in an active window. The owner calls this as it renders.
     pub fn focus_changed<V: 'static>(
         &mut self,
         focused: bool,
@@ -482,6 +488,7 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
+        self.hide_with_owner(handler, window, cx);
         if focused == std::mem::replace(&mut self.was_focused, focused) {
             return;
         }
@@ -489,6 +496,16 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
             self.selection_change(self.key.clone(), true, focused, handler, details, window, cx);
         } else {
             self.hide_hint(cx);
+        }
+    }
+
+    /// The owner's component and hierarchy listeners: hidden, it takes the hint with it (`componentHidden`,
+    /// `hierarchyChanged`). For each render of an owner that doesn't call [`Self::focus_changed`].
+    pub fn hide_with_owner<V: 'static>(&mut self, handler: HandlerOf<V, K>, window: &mut Window, cx: &mut Context<V>) {
+        let drawn = window.use_keyed_state("expandable-items", cx, |_, _| Drawn);
+        if self.drawn.as_ref().is_none_or(|(id, _)| *id != drawn.entity_id()) {
+            let released = cx.observe_release(&drawn, move |view, _, cx| handler(view).hide_hint(cx));
+            self.drawn = Some((drawn.entity_id(), released));
         }
     }
 

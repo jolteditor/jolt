@@ -717,7 +717,7 @@ impl KeymapPage {
         cx.subscribe_in(&self.tree, window, |this, _, event: &TreeEvent<String>, window, cx| match event {
             TreeEvent::Activated(_) => this.show_popup(Some(window.mouse_position()), window, cx),
             TreeEvent::Entered(_) => this.show_popup(None, window, cx),
-            TreeEvent::ContextMenu { id: Some(_), position } => this.show_menu(*position, window, cx),
+            TreeEvent::ContextMenu { position, .. } => this.show_menu(*position, window, cx),
             _ => {}
         })
         .detach();

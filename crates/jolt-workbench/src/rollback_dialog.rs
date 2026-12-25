@@ -85,7 +85,7 @@ impl RollbackDialog {
                 Some(view) => view.read(cx).cell(&row.id, state, view.downgrade(), cx),
                 None => jolt_ui::tree::paint_nothing(),
             };
-            let mut tree = Tree::new(TreeLayout::from_theme(cx), renderer, cx);
+            let mut tree = Tree::new(TreeLayout::from_theme(cx), renderer, cx).scrolls_sideways(false);
             tree.set_search_text(move |id: &NodeId| search_texts.borrow().get(id).cloned().unwrap_or_default());
             tree
         });

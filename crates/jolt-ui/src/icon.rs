@@ -3,7 +3,7 @@
 // - platform/core-ui/src/ui/BadgeIcon.kt
 // - platform/core-ui/src/ui/BadgeDotProvider.kt
 // - platform/core-ui/src/ui/icons/HoledIcon.kt
-// - platform/core-ui/src/util/IconUtil.kt (colorize)
+// - platform/core-ui/src/util/IconUtil.kt (colorize, desaturate)
 
 //! Icons: SVGs from `jolt-icons`, recolored for the active theme and rasterized at the
 //! window's scale factor. gpui's own `svg()` element paints a single color, which would flatten
@@ -47,6 +47,8 @@ struct Style {
     tint: Option<u32>,
     /// Some tones brighter, or darker below 0 (`IconUtil.brighter`).
     tones: i32,
+    /// In grays (`IconUtil.desaturate`).
+    desaturated: bool,
     /// The icon drawn over it (`LayeredIcon`).
     mark: Option<&'static str>,
     /// The color of the dot in its corner (`BadgeIcon`), as `0xRRGGBBAA`.
@@ -84,6 +86,7 @@ fn icon_svg(path: &str, style: Style, cx: &App) -> Option<Vec<u8>> {
     let svg = match style.tint {
         Some(rgba) => jolt_icons::colorize(&svg, color_from_u32(rgba)).into_owned(),
         None if style.tones != 0 => jolt_icons::brighten(&svg, style.tones).into_owned(),
+        None if style.desaturated => jolt_icons::desaturate(&svg).into_owned(),
         None => svg.into_owned(),
     };
     let svg = match style.mark.and_then(|mark| icon_svg(mark, Style::default(), cx)) {
@@ -328,14 +331,20 @@ impl Icon {
         self
     }
 
-    /// Adds a dot in `color` at the top right, the icon cut out around it
-    /// (`IconManager.withIconBadge`). The dot reaches past the icon, which grows by that.
     /// `IconLoader.getDarkIcon`: as in a dark theme, for a selection's background.
     pub fn dark(mut self) -> Self {
         self.style.dark = true;
         self
     }
 
+    /// Draws the icon in grays (`IconUtil.desaturate`).
+    pub fn desaturated(mut self, desaturated: bool) -> Self {
+        self.style.desaturated = desaturated;
+        self
+    }
+
+    /// Adds a dot in `color` at the top right, the icon cut out around it
+    /// (`IconManager.withIconBadge`). The dot reaches past the icon, which grows by that.
     pub fn badge(mut self, color: Hsla) -> Self {
         self.style.badge = Some(color_to_u32(color));
         self

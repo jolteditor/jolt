@@ -136,6 +136,10 @@ impl Workbench {
                 let (path, start) = self.structure_view.read(cx).selected_place(cx)?;
                 Some(Target { item: file(path), caret: Some(start) })
             }
+            Some(layout::BOOKMARKS) => {
+                let file = self.bookmarks_view.read(cx).selected_files(cx).into_iter().next()?;
+                Some(Target { item: of_path(file), caret: None })
+            }
             Some(_) => None,
             None => {
                 let editors = self.editors.read(cx);

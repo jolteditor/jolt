@@ -46,6 +46,19 @@ pub fn brighten(svg: &[u8], tones: i32) -> Cow<'_, [u8]> {
     })
 }
 
+/// An SVG's colors as grays (`IconUtil.desaturate`'s `DesaturationFilter`).
+pub fn desaturate(svg: &[u8]) -> Cow<'_, [u8]> {
+    map_colors(svg, |own| {
+        let gray = gray_of(own.r, own.g, own.b);
+        Some(Color::rgba(gray, gray, gray, own.a))
+    })
+}
+
+/// A color's gray: halfway between its strongest and its weakest channel.
+pub fn gray_of(r: u8, g: u8, b: u8) -> u8 {
+    ((u16::from(r.max(g).max(b)) + u16::from(r.min(g).min(b))) / 2) as u8
+}
+
 /// Replaces the hex colors of the `fill`, `stroke` and `stop-color` attributes with what `map`
 /// returns for them; `None` keeps a color.
 pub(crate) fn map_colors<'a>(svg: &'a [u8], map: impl Fn(Color) -> Option<Color>) -> Cow<'a, [u8]> {

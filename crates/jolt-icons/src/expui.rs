@@ -115,5 +115,13 @@ icons! {
         ARCHIVE = "expui/fileTypes/archive.svg",
         CONFIG = "expui/fileTypes/config.svg",
         EDITOR_CONFIG = "expui/fileTypes/editorConfig.svg",
+        PYTHON = "com/jetbrains/python/parser/expui/python.svg",
+        C = "expui/fileTypes/c.svg",
+        CPP = "expui/fileTypes/cpp.svg",
+        C_SHARP = "expui/fileTypes/Csharp.svg",
+        GO = "language/go.svg",
+        PHP = "language/php.svg",
+        RUBY = "language/ruby.svg",
+        RUST = "language/rust.svg",
     }
 }

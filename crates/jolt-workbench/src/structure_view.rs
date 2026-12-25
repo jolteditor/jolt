@@ -357,6 +357,11 @@ impl StructureView {
         self.path.as_deref()
     }
 
+    /// Whether the tree is scrolled away from its top.
+    pub fn is_scrolled(&self, cx: &App) -> bool {
+        self.tree.read(cx).is_scrolled()
+    }
+
     /// Where a popup for the selection goes, in the window.
     pub fn popup_location(&self, cx: &App) -> Option<gpui::Point<gpui::Pixels>> {
         self.tree.read(cx).popup_location()
@@ -424,11 +429,7 @@ impl StructureView {
             }
             entries.push(MenuEntry::Separator);
         }
-        let mut search = MenuItem::new("SpeedSearch", ActionTexts::text("SpeedSearch", None, cx).unwrap_or_default());
-        search.icon = MenuIcon::Path("expui/general/search.svg".into());
-        search.shortcut = ActionShortcuts::text("Find", cx).map(|key| format!("{key} or any symbol").into());
-        search.set_enabled(!tree.rows().is_empty());
-        entries.push(MenuEntry::Item(search));
+        entries.push(crate::context_menus::speed_search_entry(!tree.rows().is_empty(), cx));
         entries
     }
 

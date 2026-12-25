@@ -348,13 +348,15 @@ impl SearchPopup {
 
 /// `SpeedSearchUtil.applySpeedSearchHighlighting(…, mainTextOnly = true, …)`: the matches of the
 /// speed search's pattern (`matchingFragments`) in the cell's main text, its first `main_fragments`
-/// fragments, marked as search matches. A cell without a speed search going is returned as it is.
+/// fragments, marked as search matches. Without main text (0) all of it counts, as in `SimpleColoredComponent.getCharSequence`.
+/// A cell without a speed search going is returned as it is.
 pub fn highlight(
     cell: crate::colored_text::ColoredCell,
     main_fragments: usize,
     matcher: Option<&MinusculeMatcher>,
 ) -> crate::colored_text::ColoredCell {
     let Some(matcher) = matcher else { return cell };
+    let main_fragments = if main_fragments == 0 { usize::MAX } else { main_fragments };
     let text = cell.main_text(main_fragments);
     match matcher.matching_fragments(&text) {
         Some(fragments) => {

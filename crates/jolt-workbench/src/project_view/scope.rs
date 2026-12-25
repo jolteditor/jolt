@@ -175,20 +175,22 @@ impl Model {
     pub fn children(&self, path: &Path) -> Vec<(PathBuf, bool)> {
         let mut entries = list_dir(path);
         entries.retain(|(p, d)| self.accepts(p, *d));
-        entries.sort_by_cached_key(|(path, dir)| {
+        self.sort(&mut entries);
+        entries
+    }
+
+    /// `GroupByTypeComparator`: in the order the view sorts by, then by name (`FileNameComparator`).
+    pub fn sort(&self, entries: &mut Vec<(PathBuf, bool)>) {
+        let key = |(path, dir): &(PathBuf, bool)| {
             let ext = path.extension().filter(|_| self.sort == Sort::Type).map(|s| s.to_owned());
             let modified =
                 if matches!(self.sort, Sort::Newest | Sort::Oldest) { path.metadata().and_then(|m| m.modified()).ok() } else { None };
-            (
-                !self.mix_folders && !dir,
-                ext.is_none(),
-                ext,
-                (self.sort == Sort::Newest).then_some(std::cmp::Reverse(modified)),
-                modified,
-                path.file_name().map(|n| n.to_string_lossy().to_lowercase()),
-            )
-        });
-        entries
+            (!self.mix_folders && !dir, ext.is_none(), ext, (self.sort == Sort::Newest).then_some(std::cmp::Reverse(modified)), modified)
+        };
+        let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let mut keyed: Vec<_> = entries.drain(..).map(|entry| (key(&entry), name(&entry.0), entry)).collect();
+        keyed.sort_by(|(a, first, _), (b, second, _)| a.cmp(b).then_with(|| jolt_ui::strings::file_name_compare(first, second)));
+        entries.extend(keyed.into_iter().map(|(_, _, entry)| entry));
     }
 }
 
@@ -210,19 +212,19 @@ mod tests {
     fn type_order_and_folder_grouping() {
         let root = std::env::temp_dir().join(format!("jolt-sort-{}", std::process::id()));
         std::fs::create_dir_all(root.join("folder")).unwrap();
-        for file in ["b.rs", "a.txt"] {
+        for file in ["b.rs", "a.txt", "B10.rs"] {
             std::fs::write(root.join(file), "").unwrap();
         }
         let mut model = Model::default();
         let order = |m: &Model| {
             m.children(&root).into_iter().map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>()
         };
-        assert_eq!(order(&model), ["folder", "a.txt", "b.rs"]);
+        assert_eq!(order(&model), ["folder", "a.txt", "b.rs", "B10.rs"]);
         model.sort = Sort::Type;
-        assert_eq!(order(&model), ["folder", "b.rs", "a.txt"]);
+        assert_eq!(order(&model), ["folder", "b.rs", "B10.rs", "a.txt"]);
         model.sort = Sort::Name;
         model.mix_folders = true;
-        assert_eq!(order(&model), ["a.txt", "b.rs", "folder"]);
+        assert_eq!(order(&model), ["a.txt", "b.rs", "B10.rs", "folder"]);
         std::fs::remove_dir_all(root).unwrap();
     }
 

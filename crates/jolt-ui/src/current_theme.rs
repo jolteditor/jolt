@@ -653,6 +653,10 @@ pub mod list {
 pub mod tree {
     use super::*;
 
+    pub fn background(t: &Theme) -> Hsla {
+        t.color_or("Tree.background", 0x191A1C)
+    }
+
     pub fn row_height(t: &Theme) -> Pixels {
         t.px("Tree.rowHeight", 24)
     }

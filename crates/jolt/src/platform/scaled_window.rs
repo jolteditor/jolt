@@ -27,6 +27,8 @@ pub(super) struct ScaledWindow {
     /// Whether the window says it is in full screen, for tests, which are to leave the user's screen alone
     /// (`JOLT_FAKE_FULL_SCREEN`).
     fake_full_screen: Option<Cell<bool>>,
+    /// Whether the app places the system's window buttons, in a title bar of its own.
+    places_buttons: bool,
     executor: ForegroundExecutor,
 }
 
@@ -106,7 +108,7 @@ fn unscaled_input(mut input: PlatformInput) -> PlatformInput {
 }
 
 impl ScaledWindow {
-    pub fn new(inner: Box<dyn PlatformWindow>, executor: ForegroundExecutor) -> Self {
+    pub fn new(inner: Box<dyn PlatformWindow>, places_buttons: bool, executor: ForegroundExecutor) -> Self {
         let size = Cell::new((inner.content_size(), inner.scale_factor()));
         let resized = Rc::new(OnResize { callback: RefCell::new(None), size });
         let rescaled: Rc<dyn Fn()> = Rc::new({
@@ -115,7 +117,15 @@ impl ScaledWindow {
         });
         ide_scale::on_change(&rescaled);
         let fakes = cfg!(feature = "debug-port") && std::env::var_os("JOLT_FAKE_FULL_SCREEN").is_some();
-        Self { inner, resized, _rescaled: rescaled, fake_full_screen: fakes.then(Cell::default), executor }
+        Self { inner, resized, _rescaled: rescaled, fake_full_screen: fakes.then(Cell::default), places_buttons, executor }
+    }
+
+    /// Keeps the window buttons where the app has them, except in full screen, where they are in the system's own bar.
+    fn space_buttons(&self) {
+        #[cfg(target_os = "macos")]
+        if self.places_buttons && !self.inner.is_fullscreen() {
+            super::window_buttons::space(self.inner.as_ref());
+        }
     }
 }
 
@@ -228,6 +238,34 @@ impl PlatformWindow for ScaledWindow {
         self.inner.set_input_region(region.as_deref())
     }
 
+    // The system may lay its title bar out for each of these, and in between.
+    fn draw(&self, scene: &Scene) {
+        self.space_buttons();
+        self.inner.draw(scene);
+    }
+
+    fn set_title(&mut self, title: &str) {
+        self.inner.set_title(title);
+        self.space_buttons();
+    }
+
+    fn set_edited(&mut self, edited: bool) {
+        self.inner.set_edited(edited);
+        self.space_buttons();
+    }
+
+    fn set_document_path(&self, path: Option<&Path>) {
+        self.inner.set_document_path(path);
+        self.space_buttons();
+    }
+
+    // The buttons are the system's, whose size stays.
+    #[cfg(target_os = "macos")]
+    fn set_traffic_light_position(&self, position: Point<Pixels>) {
+        self.inner.set_traffic_light_position(position);
+        self.space_buttons();
+    }
+
     fn set_client_inset(&self, inset: Pixels) {
         self.inner.set_client_inset(inset * factor())
     }
@@ -274,21 +312,16 @@ impl PlatformWindow for ScaledWindow {
         fn on_key_down_before_native_view(&self, callback: Box<dyn FnMut(KeyDownEvent) -> bool>);
         fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
         fn on_button_layout_changed(&self, callback: Box<dyn FnMut()>);
-        fn draw(&self, scene: &Scene);
         fn schedule_frame(&self);
         fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
         fn is_subpixel_rendering_supported(&self) -> bool;
         fn get_title(&self) -> String;
         fn tabbed_windows(&self) -> Option<Vec<SystemWindowTab>>;
         fn tab_bar_visible(&self) -> bool;
-        fn set_document_path(&self, path: Option<&Path>);
         fn can_preview_files(&self) -> bool;
         fn preview_file(&self, path: &Path, dismiss: Vec<KeybindingKeystroke>);
         fn toggle_simple_fullscreen(&self);
         fn is_simple_fullscreen(&self) -> bool;
-        // The buttons are the system's, whose size stays.
-        #[cfg(target_os = "macos")]
-        fn set_traffic_light_position(&self, position: Point<Pixels>);
         #[cfg(target_os = "macos")]
         fn set_native_titlebar_visibility(&self, visible: bool);
         fn show_character_palette(&self);
@@ -335,8 +368,6 @@ impl PlatformWindow for ScaledWindow {
         fn set_input_handler(&mut self, handler: PlatformInputHandler);
         fn take_input_handler(&mut self) -> Option<PlatformInputHandler>;
         fn set_text_input_configuration(&mut self, configuration: TextInputConfiguration);
-        fn set_title(&mut self, title: &str);
-        fn set_edited(&mut self, edited: bool);
         fn set_app_id(&mut self, app_id: &str);
         fn map_window(&mut self) -> Result<()>;
     }

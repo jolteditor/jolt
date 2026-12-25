@@ -551,7 +551,8 @@ impl State {
                     return jolt_workbench::debug_put_caret(window, line.split_once(' ').map_or("", |(_, rest)| rest), cx);
                 }
                 // bookmarks [[[LINE,TYPE,DESCRIPTION|null],...]]: the project's lists of bookmarks. With an argument, first makes
-                // a single list "t" with these bookmarks of the selected file.
+                // a single list "t" with these bookmarks of the selected file, or with an object the lists it has, as stored:
+                // {"groups": [{"name", "isDefault", "bookmarks": [{"type", "description", "path", "line", "invalid"}, ...]}, ...]}.
                 "bookmarks" => return jolt_workbench::debug_bookmarks(window, line.split_once(' ').map(|(_, rest)| rest), cx),
                 // navbar: the navigation bar's items, the selected one in brackets, and what its popup lists.
                 "navbar" => return jolt_workbench::debug_nav_bar(window, cx),

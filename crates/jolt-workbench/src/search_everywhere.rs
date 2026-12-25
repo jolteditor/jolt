@@ -1357,7 +1357,7 @@ impl SearchEverywhere {
             tab => {
                 // `getEmptyResultInfo`: what can be tried, two to a line.
                 let (widens, filtered, finds) = (self.can_widen(), self.hidden.is_active(tab, cx), tab != ACTIONS);
-                let mut line = StatusLine { fragments: Vec::new() };
+                let mut line = StatusLine { icon: None, fragments: Vec::new() };
                 if widens {
                     line = line.append_text(set_scope, cx);
                     line.fragments.extend(link(format!(" {all_places}"), widen).fragments);
@@ -1372,7 +1372,7 @@ impl SearchEverywhere {
                 }
                 let mut printed = widens as u32 + filtered as u32;
                 if printed >= 2 {
-                    lines.push(std::mem::replace(&mut line, StatusLine { fragments: Vec::new() }));
+                    lines.push(std::mem::replace(&mut line, StatusLine { icon: None, fragments: Vec::new() }));
                     printed = 0;
                 }
                 // `canBeShownInFindResults`: not for actions.
@@ -1389,7 +1389,7 @@ impl SearchEverywhere {
                         line = line.append_text(format!(" ({shortcut})"), cx);
                     }
                     if printed + 1 >= 2 {
-                        lines.push(std::mem::replace(&mut line, StatusLine { fragments: Vec::new() }));
+                        lines.push(std::mem::replace(&mut line, StatusLine { icon: None, fragments: Vec::new() }));
                     }
                     line = line.append_text(format!(" {}", ide_message("searcheverywhere.to.perform.fulltext.search", cx)), cx);
                 }

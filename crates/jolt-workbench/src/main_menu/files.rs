@@ -243,6 +243,7 @@ impl FileState {
             // `FindInPathAction`: in any project.
             "FindInPath" | "ReplaceInPath" => {}
             "BookmarkOpenTabs" => item.enabled = self.editor.is_some(),
+            "ShowTypeBookmarks" => item.enabled = !self.signs.is_empty(),
             "GotoNextBookmark" | "GotoPreviousBookmark" | "GotoNextBookmarkInEditor" | "GotoPreviousBookmarkInEditor" => {
                 item.enabled = self.bookmark_targets.contains(&id);
             }

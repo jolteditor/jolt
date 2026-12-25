@@ -120,9 +120,12 @@ pub const PROBLEMS: &str = "Problems View";
 /// `ToolWindowId.STRUCTURE_VIEW`.
 pub const STRUCTURE: &str = "Structure";
 
+/// `ToolWindowId.BOOKMARKS`.
+pub const BOOKMARKS: &str = "Bookmarks";
+
 /// Whether Jolt has a tool window's content; the others show their empty text.
 pub fn has_content(id: &str) -> bool {
-    matches!(id, PROJECT | "Commit" | "Version Control" | FIND | HIERARCHY | PROBLEMS | STRUCTURE)
+    matches!(id, PROJECT | "Commit" | "Version Control" | FIND | HIERARCHY | PROBLEMS | STRUCTURE | BOOKMARKS)
 }
 
 /// The default New UI layout (`addPlatformDefaultsV2`), limited to the tool windows that ship
@@ -138,9 +141,9 @@ pub fn default_layout() -> Vec<ToolWindowInfo> {
         ToolWindowInfo::new(PROBLEMS, "Problems", toolwindows::PROBLEMS, Bottom),
         ToolWindowInfo::new("Terminal", "Terminal", toolwindows::TERMINAL, Bottom),
         ToolWindowInfo::new("Services", "Services", toolwindows::SERVICES, Bottom).empty_text("No services configured"),
-        // The platform's tool windows without a stripe button until shown: their contents are
-        // not ported yet.
-        ToolWindowInfo::new("Bookmarks", "Bookmarks", "expui/toolwindows/bookmarks@20x20.svg", Left).off_stripe(),
+        // The platform's tool windows without a stripe button until shown.
+        // `secondary` in `intellij.platform.bookmarks.xml`.
+        ToolWindowInfo::new(BOOKMARKS, "Bookmarks", "expui/toolwindows/bookmarks@20x20.svg", Left).split().off_stripe(),
         ToolWindowInfo::new(FIND, "Find", "expui/toolwindows/find@20x20.svg", Bottom).off_stripe(),
         // `HierarchyBrowserManager` registers it.
         ToolWindowInfo::new(HIERARCHY, "Hierarchy", "expui/toolwindows/hierarchy@20x20.svg", Right).off_stripe().top_toolbar(),

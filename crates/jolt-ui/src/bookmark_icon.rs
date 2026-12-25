@@ -34,21 +34,27 @@ pub fn path(sign: Option<char>, size: BookmarkIconSize) -> &'static str {
     }
 }
 
-#[derive(IntoElement)]
+#[derive(IntoElement, Clone)]
 pub struct BookmarkIcon {
     sign: Option<char>,
     size: BookmarkIconSize,
     side: f32,
+    desaturated: bool,
 }
 
 impl BookmarkIcon {
     pub fn new(sign: Option<char>, size: BookmarkIconSize) -> Self {
-        Self { sign, size, side: size.side() }
+        Self { sign, size, side: size.side(), desaturated: false }
     }
 
     /// Scaled to `side`, as an editor with a larger font does.
     pub fn scaled(self, side: f32) -> Self {
         Self { side, ..self }
+    }
+
+    /// In grays, for a bookmark that is no longer valid (`IconUtil.desaturate`).
+    pub fn desaturated(self, desaturated: bool) -> Self {
+        Self { desaturated, ..self }
     }
 }
 
@@ -57,12 +63,18 @@ const SIGN_HEIGHT: f32 = 0.75;
 
 impl RenderOnce for BookmarkIcon {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let icon = crate::icon(path(self.sign, self.size));
+        let icon = crate::icon(path(self.sign, self.size)).desaturated(self.desaturated);
         let Some(sign) = self.sign else { return div().flex_none().size(px(self.side)).child(icon.size(px(self.side))) };
         let theme = cx.theme();
         // `EditorColorsUtil.getColor(null, MNEMONIC_ICON_FOREGROUND)`: the theme's color, not the scheme's.
         let default = if theme.is_dark() { 0xBBBBBB } else { 0x000000 };
-        let color = theme.color_or("Bookmark.Mnemonic.iconForeground", default);
+        let mut color = theme.color_or("Bookmark.Mnemonic.iconForeground", default);
+        if self.desaturated {
+            let channel = |value: f32| (value * 255.).round() as u8;
+            let rgba = gpui::Rgba::from(color);
+            let gray = f32::from(jolt_icons::gray_of(channel(rgba.r), channel(rgba.g), channel(rgba.b))) / 255.;
+            color = gpui::Rgba { r: gray, g: gray, b: gray, a: rgba.a }.into();
+        }
         // `EditorFontType.PLAIN.globalFont`.
         let font = theme.editor_font();
         let side = self.side;

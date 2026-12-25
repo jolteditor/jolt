@@ -98,6 +98,19 @@ impl PartialEq for Bookmark {
     }
 }
 
+impl Eq for Bookmark {}
+
+impl std::hash::Hash for Bookmark {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.path().hash(state);
+        match self {
+            Self::File(_) => {}
+            Self::Line(line) => line.line.hash(state),
+            Self::Invalid(invalid) => (invalid.line, &invalid.expected_text).hash(state),
+        }
+    }
+}
+
 impl Bookmark {
     pub fn line(path: impl Into<PathBuf>, line: usize) -> Self {
         Self::Line(LineBookmark { path: path.into(), line, expected_text: None, memorial_key: None })
@@ -278,11 +291,21 @@ impl Bookmarks {
         Value::Array(groups.collect())
     }
 
-    /// For the debug port: a single list with these bookmarks of a file.
-    pub fn set_only(&mut self, name: &str, path: &Path, lines: Vec<(usize, String, Option<String>)>) {
+    fn clear(&mut self) {
         for group in self.groups.iter().map(|group| group.id).collect::<Vec<_>>() {
             self.remove_group(group);
         }
+    }
+
+    /// For the debug port: the lists that `state` holds, as stored, instead of those there are.
+    pub fn replace(&mut self, state: &Value) {
+        self.clear();
+        self.load(state);
+    }
+
+    /// For the debug port: a single list with these bookmarks of a file.
+    pub fn set_only(&mut self, name: &str, path: &Path, lines: Vec<(usize, String, Option<String>)>) {
+        self.clear();
         let Some(group) = self.add_group(name, false) else { return };
         for (line, kind, description) in lines.into_iter().rev() {
             self.add(group, Bookmark::line(path, line), BookmarkType::from_name(&kind), description);

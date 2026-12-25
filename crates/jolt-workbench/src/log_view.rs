@@ -441,7 +441,7 @@ impl GitLogView {
                 }
             };
             // `TreeHoverListener` and `SmartExpander`, as `BranchesTreeComponent` installs them.
-            Tree::new(branches_layout, renderer, cx).hover_painting(true).smart_expander(true)
+            Tree::new(branches_layout, renderer, cx).hover_painting(true).smart_expander(true).scrolls_sideways(false)
         });
         // The changes browser's tree (`ChangesTree`, the theme's tree insets) in its scroll pane,
         // which keeps a pixel at its top.
@@ -461,7 +461,7 @@ impl GitLogView {
                 // `ChangesBrowserNodeRenderer`: the speed search's matches in all the text.
                 jolt_ui::tree::paint_element(jolt_ui::speed_search::highlight(cell, usize::MAX, state.speed_search.as_deref()))
             };
-            let mut tree = Tree::new(changes_layout, renderer, cx);
+            let mut tree = Tree::new(changes_layout, renderer, cx).scrolls_sideways(false);
             // `ChangesTree`'s speed search, by the nodes' texts (a change by its file name).
             let texts = search_texts.clone();
             tree.set_search_text(move |id: &NodeId| texts.borrow().get(id).cloned().unwrap_or_default());
@@ -483,12 +483,13 @@ impl GitLogView {
         });
         // The branches tree's popup (`BranchesTreeComponent`'s `Git.Branch` actions for the ref) and
         // the changes browser's (`Vcs.RepositoryChangesBrowserMenu`).
-        cx.subscribe(&branches_tree, |this: &mut Self, _, event: &jolt_ui::tree::TreeEvent<String>, cx| {
+        cx.subscribe(&branches_tree, |this: &mut Self, tree, event: &jolt_ui::tree::TreeEvent<String>, cx| {
             // The branches toolbar's actions follow the tree's selection.
             if let jolt_ui::tree::TreeEvent::SelectionChanged(_) = event {
                 cx.notify();
             }
-            if let jolt_ui::tree::TreeEvent::ContextMenu { id: Some(id), position } = event
+            if let jolt_ui::tree::TreeEvent::ContextMenu { id, position } = event
+                && let Some(id) = id.as_ref().or(tree.read(cx).selected()).cloned()
                 && let Some((group, name)) = id.split_once('/')
             {
                 let kind = match group {
@@ -504,9 +505,10 @@ impl GitLogView {
             }
         })
         .detach();
-        cx.subscribe(&changes_tree, |this: &mut Self, _, event: &jolt_ui::tree::TreeEvent<NodeId>, cx| match event {
-            jolt_ui::tree::TreeEvent::ContextMenu { id, position } => {
-                cx.emit(LogRequest::ChangesMenu { selected: id.is_some(), position: *position });
+        cx.subscribe(&changes_tree, |this: &mut Self, tree, event: &jolt_ui::tree::TreeEvent<NodeId>, cx| match event {
+            jolt_ui::tree::TreeEvent::ContextMenu { position, .. } => {
+                let selected = tree.read(cx).selected().is_some();
+                cx.emit(LogRequest::ChangesMenu { selected, position: *position });
             }
             // A double click or Enter (`setDoubleClickAndEnterKeyHandler`): the diff, when there
             // is one to show (`canShowDiff`).

@@ -169,7 +169,7 @@ impl UsageView {
         cx.subscribe(&tree, |this, _, event: &TreeEvent<NodeId>, cx| match event {
             TreeEvent::Activated(id) => this.open(*id, true, cx),
             TreeEvent::SelectionChanged(id) => this.selection_changed(*id, cx),
-            TreeEvent::ContextMenu { id: Some(_), position } => cx.emit(UsageViewEvent::ContextMenu(*position)),
+            TreeEvent::ContextMenu { position, .. } => cx.emit(UsageViewEvent::ContextMenu(*position)),
             _ => {}
         })
         .detach();
@@ -203,6 +203,11 @@ impl UsageView {
 
     pub fn searches_for(&self) -> &UsageSearch {
         &self.search
+    }
+
+    /// Whether the tree is scrolled away from its top.
+    pub fn is_scrolled(&self, cx: &App) -> bool {
+        self.tree.read(cx).is_scrolled()
     }
 
     pub fn is_searching(&self) -> bool {

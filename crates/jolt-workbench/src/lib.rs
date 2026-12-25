@@ -143,6 +143,7 @@ pub const SPEED_SEARCH_KEY_CONTEXTS: [&str; 1] = [log_view::FILTER_POPUP_KEY_CON
 pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
     vec![
         (jolt_ui::list_selection::SCROLLING_KEY_CONTEXT, jolt_ui::list_selection::ACTIONS.iter().map(|(id, _)| *id).collect()),
+        (jolt_ui::tree::KEY_CONTEXT, jolt_ui::tree::ACTIONS.to_vec()),
         (jolt_editor::SEARCH_BAR_KEY_CONTEXT, jolt_editor::SEARCH_BAR_ACTIONS.to_vec()),
         (jolt_editor::SEARCH_BAR_FIELD_KEY_CONTEXT, jolt_editor::SEARCH_BAR_ACTIONS.to_vec()),
         (log_view::TABLE_KEY_CONTEXT, log_view::TABLE_ACTIONS.to_vec()),
@@ -275,10 +276,24 @@ pub(crate) fn reopen_project(path: PathBuf, frame: gpui::AnyWindowHandle, cx: &m
     });
 }
 
-/// Where the window buttons go in a title bar row of `height`: centered in it vertically. They are the system's, which places them
-/// in its own units.
+/// The distance from one of macOS's window buttons to the next in a title bar of the app's own, in the system's units
+/// (see `traffic_light_position`).
+pub const WINDOW_BUTTON_SPACING: f32 = 20.;
+
+/// Where the window buttons go in a title bar row of `height`: the first one's center is as far from the row's left as from
+/// its top and bottom. They are the system's, which places them in its own units. The runtime IntelliJ runs on places them
+/// (`WindowDecorations.CustomTitleBar`).
 pub(crate) fn traffic_light_position(height: gpui::Pixels) -> gpui::Point<gpui::Pixels> {
-    point(px(14.), (height * jolt_ui::ide_scale::factor() - px(14.)) / 2.)
+    /// How large macOS draws them.
+    const BUTTON: gpui::Pixels = px(14.);
+    let inset = (height * jolt_ui::ide_scale::factor() - BUTTON) / 2.;
+    point(inset, inset)
+}
+
+/// The width such a row keeps for them (`CustomTitleBar.getLeftInset`, which `macTitleBarGeometry` takes): as much after the
+/// last one as before the first.
+pub(crate) fn window_buttons_inset(height: gpui::Pixels) -> gpui::Pixels {
+    (height + px(2. * WINDOW_BUTTON_SPACING / jolt_ui::ide_scale::factor())).ceil()
 }
 
 /// The projects on their way to a window: asked about, or their window opening.
@@ -543,7 +558,10 @@ pub fn debug_bookmarks(window: &mut gpui::Window, lines: Option<&str>, cx: &mut 
     let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let manager = area.read(cx).bookmarks().clone();
-    if let Some(lines) = lines {
+    if let Some(lists) = lines.filter(|lines| lines.starts_with('{')) {
+        let lists = serde_json::from_str(lists).map_err(|error| error.to_string())?;
+        manager.update(cx, |manager, cx| manager.change(cx, |model| model.replace(&lists)));
+    } else if let Some(lines) = lines {
         let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no file")?;
         let lines: Vec<(usize, String, Option<String>)> = serde_json::from_str(lines).map_err(|error| error.to_string())?;
         manager.update(cx, |manager, cx| manager.change(cx, |model| model.set_only("t", &path, lines)));

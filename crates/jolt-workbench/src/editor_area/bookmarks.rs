@@ -88,9 +88,15 @@ impl EditorArea {
     }
 
     /// `GutterLineBookmarkRenderer.getClickAction` and `getMiddleButtonClickAction`, or `BookmarksApi.addBookmark`.
-    pub(super) fn bookmark_clicked(&mut self, editor: &Entity<Editor>, line: usize, click: BookmarkClick, cx: &mut Context<Self>) {
-        let Some(path) = self.path_of(editor) else { return };
-        let (area, editor) = (cx.weak_entity(), editor.clone());
+    pub(crate) fn bookmark_clicked(
+        &mut self,
+        editor: &Entity<Editor>,
+        path: &Path,
+        line: usize,
+        click: BookmarkClick,
+        cx: &mut Context<Self>,
+    ) {
+        let (area, editor, path) = (cx.weak_entity(), editor.clone(), path.to_path_buf());
         cx.defer(move |cx| {
             cx.with_window(editor.entity_id(), |window, cx| {
                 let id = if click == BookmarkClick::Edit { "EditBookmark" } else { "ToggleBookmark" };

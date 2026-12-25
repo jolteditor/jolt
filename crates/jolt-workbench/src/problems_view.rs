@@ -640,11 +640,7 @@ impl ProblemsView {
         }
         entries.push(toggle(SHOW_PREVIEW, previews, has_file));
         entries.push(MenuEntry::Separator);
-        let mut search = MenuItem::new("SpeedSearch", "Speed Search");
-        search.icon = MenuIcon::Path("expui/general/search.svg".into());
-        search.shortcut = jolt_ui::popup_menu::ActionShortcuts::text("Find", cx).map(|key| format!("{key} or any symbol").into());
-        search.set_enabled(!tree.rows().is_empty());
-        entries.push(MenuEntry::Item(search));
+        entries.push(crate::context_menus::speed_search_entry(!tree.rows().is_empty(), cx));
         entries.push(MenuEntry::Separator);
         entries
     }

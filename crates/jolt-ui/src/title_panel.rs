@@ -97,7 +97,7 @@ impl TitlePanel {
 
     /// The header, `width` wide.
     pub fn render(self, width: f32, window: &Window, cx: &App) -> Div {
-        let (_, metrics) = Self::bold(cx);
+        let (font, metrics) = Self::bold(cx);
         let insets = insets(cx);
         let height = insets.top + metrics.height + insets.bottom;
         // `SwingUtilities.layoutCompoundLabel`: the icon and text, as one, centered in the view,
@@ -112,9 +112,16 @@ impl TitlePanel {
         } else {
             cx.theme().color_chain(&["Popup.Header.inactiveForeground", "Label.disabledForeground"], 0x5A5D63)
         };
+        // `CaptionPanel.paintComponent`: `JBUI.CurrentTheme.Popup.headerBackground`.
+        let background = if self.active {
+            cx.theme().color_or("Popup.Header.activeBackground", 0xE6E6E6)
+        } else {
+            cx.theme().color_or("Popup.Header.inactiveBackground", 0xEDEDED)
+        };
         div()
             .h(px(height as f32))
             .w(px(width))
+            .bg(background)
             .relative()
             .child(
                 div()
@@ -123,7 +130,8 @@ impl TitlePanel {
                     .top(metrics.top_for_baseline(metrics.label_baseline(insets.top, metrics.height)))
                     .line_height(metrics.line_height())
                     .whitespace_nowrap()
-                    .font_weight(FontWeight::BOLD)
+                    .font(font)
+                    .text_size(cx.theme().ui_font_size)
                     .text_color(color)
                     .child(self.title),
             )

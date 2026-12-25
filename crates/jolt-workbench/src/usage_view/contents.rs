@@ -116,6 +116,11 @@ impl UsageViews {
         }
     }
 
+    /// Whether the tool window's header has a line below: with several tabs, or over a scrolled tree.
+    pub fn has_header_line(&self, cx: &App) -> bool {
+        self.contents.tabs.len() > 1 || self.contents.selected().is_some_and(|tab| tab.view.read(cx).is_scrolled(cx))
+    }
+
     /// Every view, those without a tab yet too.
     pub fn views(&self) -> impl Iterator<Item = &Entity<UsageView>> {
         self.contents.tabs.iter().chain(self.starting.iter().map(|(tab, _)| tab)).map(|tab| &tab.view)

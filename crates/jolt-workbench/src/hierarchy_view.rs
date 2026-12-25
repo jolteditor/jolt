@@ -253,7 +253,7 @@ impl HierarchyView {
         cx.subscribe(&tree, move |this, _, event: &TreeEvent<usize>, cx| match event {
             TreeEvent::Activated(id) => this.open(*id, true, cx),
             TreeEvent::ExpansionChanged(id) => this.ask_under(relation, *id, cx),
-            TreeEvent::ContextMenu { id: Some(_), position } => cx.emit(HierarchyEvent::ContextMenu(*position)),
+            TreeEvent::ContextMenu { position, .. } => cx.emit(HierarchyEvent::ContextMenu(*position)),
             _ => {}
         })
         .detach();

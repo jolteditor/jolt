@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/toolWindow/ToolWindowPane.kt
 // - platform/platform-impl/src/com/intellij/toolWindow/ToolWindowPaneState.kt
+// - platform/platform-impl/src/com/intellij/toolWindow/ToolWindowHeader.kt (paintComponent)
 // - platform/platform-impl/src/com/intellij/toolWindow/toolwindow.kt (isUltrawideLayout)
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/ToolWindowManagerImpl.kt (activateToolWindow, getAdjustedRatio)
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/ToolWindowManagerDecorators.kt (movedOrResized)
@@ -418,6 +419,22 @@ impl Workbench {
             across
         };
         width < NARROW_HEADER
+    }
+
+    /// `ToolWindowHeader.paintComponent` in the New UI: a line along the header's last row for a tool window at the bottom,
+    /// one with several tabs, one whose content starts with a toolbar, or one scrolled away from its top.
+    pub(super) fn has_header_line(&self, tool: &ToolWindowInfo, cx: &App) -> bool {
+        tool.anchor == Anchor::Bottom
+            || tool.top_toolbar
+            || match tool.id {
+                layout::PROJECT => self.project_view.read(cx).is_scrolled(cx),
+                layout::STRUCTURE => self.structure_view.read(cx).is_scrolled(cx),
+                layout::BOOKMARKS => self.bookmarks_view.read(cx).is_scrolled(cx),
+                layout::FIND => self.usage_views.read(cx).has_header_line(cx),
+                // Several tabs, and the filters of the log or, at a side, the problems' toolbar above.
+                layout::PROBLEMS | "Version Control" => true,
+                _ => false,
+            }
     }
 
     /// The tool windows docked at `anchor`, above or beside each other when one is split.

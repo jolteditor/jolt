@@ -35,7 +35,7 @@ use crate::bookmarks::BookmarkState;
 use gpui::App;
 use jolt_git::{FileStatus, Repository, RepositoryState};
 use jolt_ui::input_popup::InputMessage;
-use jolt_ui::popup_menu::{ActionGroups, ActionTexts, MenuEntry, MenuIcon, MenuItem, present};
+use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, ActionTexts, MenuEntry, MenuIcon, MenuItem, present};
 
 /// The selection a popup menu acts on (`CommonDataKeys.VIRTUAL_FILE`) and what the IDE knows about
 /// it.
@@ -401,6 +401,59 @@ pub(crate) fn structure_view_menu(context: &FileContext, selected: bool, cx: &Ap
         }
         _ => present_symbol(item, context, &git_group),
     })
+}
+
+/// `ActionPlaces.BOOKMARKS_VIEW_POPUP`.
+const BOOKMARKS_VIEW_POPUP: &str = "BookmarksPopup";
+
+/// The Bookmarks tool window's popup menu (`ContextMenuActionGroup`), with `context` for the file that is selected.
+pub(crate) fn bookmarks_menu(view: &crate::bookmarks::BookmarksView, context: Option<&FileContext>, cx: &App) -> Vec<MenuEntry> {
+    if let Some(context) = context.filter(|_| view.is_in_folder(cx)) {
+        return bookmarked_folder_menu(context, cx);
+    }
+    let mut entries = ActionGroups::entries_at("Bookmarks.ToolWindow.PopupMenu", BOOKMARKS_VIEW_POPUP, cx);
+    if !view.is_list_selected(cx) {
+        for group in ["AnalyzeMenu", "ProjectViewPopupMenuRunGroup", "VersionControlsGroup"] {
+            entries.push(MenuEntry::Separator);
+            entries.extend(ActionGroups::entries_at(group, BOOKMARKS_VIEW_POPUP, cx));
+        }
+    }
+    let git_group = ActionGroups::entries_at("Git.ContextMenu", BOOKMARKS_VIEW_POPUP, cx);
+    present(entries, &|item| match item.id.as_ref() {
+        id if id.starts_with("BookmarksView.") || id == "OpenBookmarkGroup" => view.present(item, cx),
+        _ => context.is_some_and(|context| present_project_view(item, context, &[], &git_group)),
+    })
+}
+
+/// The menu of what is inside a bookmarked folder: the Project view's, with what the Bookmarks view gives no data for
+/// disabled (`BookmarksView.uiDataSnapshot`, `AnActionEvent.contextBookmark`).
+fn bookmarked_folder_menu(context: &FileContext, cx: &App) -> Vec<MenuEntry> {
+    let new_group = ActionGroups::entries_at("NewGroup", BOOKMARKS_VIEW_POPUP, cx);
+    let git_group = ActionGroups::entries_at("Git.ContextMenu", BOOKMARKS_VIEW_POPUP, cx);
+    present(ActionGroups::entries_at("ProjectViewPopupMenu", BOOKMARKS_VIEW_POPUP, cx), &|item| match item.id.as_ref() {
+        // `BookmarksDeleteProvider` deletes bookmarks only.
+        "$Delete" => false,
+        "$Cut" | "$Copy" | "PasteGroup" | "popup@ExpandableBookmarkContextMenu" => {
+            present_project_view(item, context, &new_group, &git_group);
+            item.set_enabled(false);
+            true
+        }
+        id if crate::bookmarks::is_action(id) => {
+            item.set_enabled(false);
+            true
+        }
+        _ => present_project_view(item, context, &new_group, &git_group),
+    })
+}
+
+/// Speed Search in the options of a tool window with a tree (`TreeSpeedSearch`, `SpeedSearchAction`).
+pub(crate) fn speed_search_entry(enabled: bool, cx: &App) -> MenuEntry {
+    let mut search = MenuItem::new("SpeedSearch", ActionTexts::text("SpeedSearch", None, cx).unwrap_or_default());
+    search.icon = MenuIcon::Path("expui/general/search.svg".into());
+    // `SpeedSearchAction.update` appends ActionsBundle's `action.SpeedSearch.shortcutTextSuffix` to Find's.
+    search.shortcut = ActionShortcuts::text("Find", cx).map(|key| format!("{key} or any symbol").into());
+    search.set_enabled(enabled);
+    MenuEntry::Item(search)
 }
 
 /// An action on a server's symbol in the file `context` is about, which does nothing where it would act on the symbol.

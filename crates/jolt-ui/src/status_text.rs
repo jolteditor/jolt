@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use gpui::{AnyElement, App, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Size, Styled, Window, div, prelude::*, px};
 
-use crate::colored_text::{IPAD_LEFT, TEXT_BORDER};
+use crate::colored_text::{ICON_SIZE, ICON_TEXT_GAP, IPAD_LEFT, TEXT_BORDER};
 use crate::current_theme::window as window_theme;
 use crate::text_metrics::java_text_width;
 use crate::{ActiveTheme, FontMetrics};
@@ -56,21 +56,28 @@ pub struct StatusFragment {
     pub on_click: Option<ClickHandler>,
 }
 
-/// A line of the status text, a `SimpleColoredComponent` of fragments one after the other.
+/// A line of the status text, a `SimpleColoredComponent` of an icon, if any, and fragments one after the other.
 pub struct StatusLine {
+    pub icon: Option<SharedString>,
     pub fragments: Vec<StatusFragment>,
 }
 
 impl StatusLine {
     /// A line in the grayed attributes (`StatusText.DEFAULT_ATTRIBUTES`).
     pub fn text(text: impl Into<SharedString>, cx: &App) -> Self {
-        Self { fragments: Vec::new() }.append_text(text, cx)
+        Self { icon: None, fragments: Vec::new() }.append_text(text, cx)
+    }
+
+    /// The line with an icon before its text.
+    pub fn with_icon(mut self, path: impl Into<SharedString>) -> Self {
+        self.icon = Some(path.into());
+        self
     }
 
     /// A link line (`SimpleTextAttributes.LINK_PLAIN_ATTRIBUTES`, `JBUI.CurrentTheme.Link`).
     pub fn link(text: impl Into<SharedString>, on_click: impl Fn(&mut Window, &mut App) + 'static, cx: &App) -> Self {
         let color = cx.theme().color_or("Link.activeForeground", 0x548AF7);
-        Self { fragments: vec![StatusFragment { text: text.into(), color, on_click: Some(Rc::new(on_click)) }] }
+        Self { icon: None, fragments: vec![StatusFragment { text: text.into(), color, on_click: Some(Rc::new(on_click)) }] }
     }
 
     /// The line with grayed text after it (`appendSecondaryText` with `DEFAULT_ATTRIBUTES`).
@@ -98,27 +105,39 @@ pub fn status_lines(lines: Vec<StatusLine>, owner: Size<f32>, above_center: bool
         .map(|line| line.fragments.iter().map(|fragment| java_text_width(&fragment.text, &font, theme.ui_font_size, window)).collect())
         .collect();
     // Each line's `SimpleColoredComponent` size, then the column's.
-    let line_width = |text_width: f32| (IPAD_LEFT as i32 * 2 + BORDER * 2) + text_width.ceil() as i32;
-    let line_height = IPAD_Y * 2 + BORDER * 2 + metrics.height;
-    let column_width = widths.iter().map(|width| line_width(width.iter().sum())).max().unwrap_or(0);
-    let column_height = line_height * lines.len() as i32 + Y_GAP * lines.len().saturating_sub(1) as i32;
+    let icon_width = |line: &StatusLine| if line.icon.is_some() { ICON_SIZE + ICON_TEXT_GAP } else { 0. };
+    let line_width = |line: &StatusLine, widths: &[f32]| {
+        (IPAD_LEFT as i32 * 2 + BORDER * 2) + icon_width(line) as i32 + widths.iter().sum::<f32>().ceil() as i32
+    };
+    let line_height = |line: &StatusLine| {
+        IPAD_Y * 2 + BORDER * 2 + if line.icon.is_some() { metrics.height.max(ICON_SIZE as i32) } else { metrics.height }
+    };
+    let column_width = lines.iter().zip(&widths).map(|(line, widths)| line_width(line, widths)).max().unwrap_or(0);
+    let column_height = lines.iter().map(line_height).sum::<i32>() + Y_GAP * lines.len().saturating_sub(1) as i32;
     let x = (owner.width as i32 - column_width) / 2;
     let y = (owner.height as i32 - column_height) / if above_center { 3 } else { 2 };
-    let baseline = metrics.colored_component_baseline(line_height);
+    let mut next_top = 0;
     div()
         .absolute()
         .left(px(x as f32))
         .top(px(y as f32))
         .children(lines.into_iter().zip(widths).enumerate().map(|(index, (line, widths))| {
-            let own = line_width(widths.iter().sum());
-            let top = (line_height + Y_GAP) * index as i32;
-            let mut x = IPAD_LEFT + TEXT_BORDER;
+            let (own, height) = (line_width(&line, &widths), line_height(&line));
+            let top = next_top;
+            next_top += height + Y_GAP;
+            let baseline = metrics.colored_component_baseline(height);
+            let icon_left = IPAD_LEFT + TEXT_BORDER;
+            let mut x = icon_left + icon_width(&line);
             div()
                 .absolute()
                 .left(px(((column_width - own) / 2) as f32))
                 .top(px(top as f32))
                 .w(px(own as f32))
-                .h(px(line_height as f32))
+                .h(px(height as f32))
+                .children(line.icon.map(|path| {
+                    let top = (height - ICON_SIZE as i32) / 2;
+                    div().absolute().left(px(icon_left)).top(px(top as f32)).size(px(ICON_SIZE)).child(crate::icon(path))
+                }))
                 .children(line.fragments.into_iter().zip(widths).enumerate().map(|(fragment_index, (fragment, width))| {
                     let left = x;
                     x += width;

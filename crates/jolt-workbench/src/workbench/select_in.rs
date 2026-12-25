@@ -27,7 +27,6 @@ pub(super) const PROJECT_VIEW: &str = "ProjectView";
 /// Before the names of the Project view's panes.
 const PANE: &str = "Pane:";
 const SCOPE: &str = "Scope";
-const BOOKMARKS: &str = "Bookmarks";
 const NAV_BAR: &str = "NavBar";
 const BROWSER: &str = "WebBrowser";
 const FILE_MANAGER: &str = "FileManager";
@@ -82,8 +81,10 @@ impl Workbench {
         let project =
             ListItem::new(PROJECT_VIEW, crate::main_menu::message("messages.ProjectConceptBundle", "select.in.item.project.view", &[], cx));
         let project = group(project.enabled(!shows_it.is_empty()), project_view_items(&shows_it, cx), cx);
-        // Jolt has no Bookmarks tool window and no terminal yet.
-        let bookmarks = ListItem::new(BOOKMARKS, crate::main_menu::message("messages.BookmarkBundle", "select.in.target.name", &[], cx));
+        let bookmarks =
+            ListItem::new(layout::BOOKMARKS, crate::main_menu::message("messages.BookmarkBundle", "select.in.target.name", &[], cx));
+        let bookmarks = bookmarks.enabled(self.bookmarks_view.read(cx).has_file(path));
+        // Jolt has no terminal yet.
         let terminal = ListItem::new(TERMINAL, "Terminal");
         // `ChangeListManager.getStatus`: anything but an unchanged file.
         let is_changed = || {
@@ -94,7 +95,7 @@ impl Workbench {
         let commit = ListItem::new(COMMIT, "Commit").enabled(self.trusted && is_changed());
         [
             self.with_tool_window_icon(project, layout::PROJECT),
-            self.with_tool_window_icon(bookmarks.enabled(false).unported(), BOOKMARKS),
+            self.with_tool_window_icon(bookmarks, layout::BOOKMARKS),
             self.with_tool_window_icon(
                 ListItem::new(layout::STRUCTURE, message("select.in.file.structure", cx)).enabled(!is_plain),
                 layout::STRUCTURE,
@@ -141,6 +142,11 @@ impl Workbench {
                 }
                 self.show_tool_window(layout::STRUCTURE, window, cx);
                 self.structure_view.update(cx, |view, cx| view.show_current(path, cx));
+            }
+            // `BookmarksSelectInTarget`.
+            layout::BOOKMARKS => {
+                self.show_tool_window(layout::BOOKMARKS, window, cx);
+                self.bookmarks_view.update(cx, |view, cx| view.select_file(path, cx));
             }
             NAV_BAR => self.nav_bar.update(cx, |bar, cx| bar.select_last(window, cx)),
             COMMIT => {
@@ -209,6 +215,8 @@ impl Workbench {
             self.structure_view.read(cx).popup_location(cx)
         } else if has_focus(self.commit_view.focus_handle(cx)) {
             self.commit_view.read(cx).changes_popup_location(cx)
+        } else if has_focus(self.bookmarks_view.focus_handle(cx)) {
+            self.bookmarks_view.read(cx).popup_location(cx)
         } else {
             let editors = self.editors.read(cx);
             let path = editors.active_path().map(|path| self.root.join(path));

@@ -234,7 +234,8 @@ impl CommitView {
                 Some(view) => view.read(cx).change_cell(&row.id, state, view.downgrade(), cx),
                 None => jolt_ui::tree::paint_nothing(),
             };
-            let mut tree = Tree::new(changes_layout, renderer, cx);
+            // `ChangesTree` doesn't scroll sideways to a row.
+            let mut tree = Tree::new(changes_layout, renderer, cx).scrolls_sideways(false);
             tree.set_cell_width(move |row, window, cx| {
                 width_view.upgrade().map_or(0., |view| view.read(cx).change_cell_width(&row.id, window, cx))
             });
@@ -257,7 +258,7 @@ impl CommitView {
         cx.subscribe(&changes_tree, |this, _, event: &TreeEvent<Node>, cx| match event {
             TreeEvent::Activated(Node::Change(_) | Node::Unversioned(_)) => this.show_diff(cx),
             TreeEvent::SelectionChanged(_) => this.update_preview(cx),
-            TreeEvent::ContextMenu { id: Some(_), position } => cx.emit(ShowChangesMenu { position: *position }),
+            TreeEvent::ContextMenu { position, .. } => cx.emit(ShowChangesMenu { position: *position }),
             _ => {}
         })
         .detach();
@@ -269,7 +270,7 @@ impl CommitView {
                 Some(view) => view.read(cx).stage_cell(&row.id, state, view.downgrade(), window, cx),
                 None => jolt_ui::tree::paint_nothing(),
             };
-            let mut tree = Tree::new(stage_layout, renderer, cx).smart_expander(true);
+            let mut tree = Tree::new(stage_layout, renderer, cx).smart_expander(true).scrolls_sideways(false);
             tree.set_cell_width(move |row, window, cx| {
                 width_view.upgrade().map_or(0., |view| view.read(cx).stage_cell_width(&row.id, window, cx))
             });
@@ -287,7 +288,7 @@ impl CommitView {
                 }
             }
             TreeEvent::SelectionChanged(_) => this.update_preview(cx),
-            TreeEvent::ContextMenu { id: Some(_), position } => cx.emit(ShowStageMenu { position: *position }),
+            TreeEvent::ContextMenu { position, .. } => cx.emit(ShowStageMenu { position: *position }),
             _ => {}
         })
         .detach();

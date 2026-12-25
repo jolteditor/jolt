@@ -507,6 +507,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   writes nothing.
 - **Fork:** derive the colour from the project (a hash of its path or name) unless the user chose one.
 
+### The split of two docked windows drifts
+
+- **IntelliJ:** each time a second tool window shows on a side, the share it had is taken half a pixel too large to get the same size
+  back (`ToolWindowManagerImpl.getAdjustedRatio`), and saved. The divider moves by a pixel with every showing.
+- **Jolt:** the same (`adjusted_ratio` in `crates/jolt-workbench/src/workbench/docked_areas.rs`).
+- **Fork:** save the share only when the user drags the divider.
+
 ### Tool window header buttons 26×24
 
 - **IntelliJ:** the header toolbar buttons are 26×24, while other toolbar buttons are square, so the
@@ -977,6 +984,33 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   doesn't enable it again (`GroupInputDialog.kt`).
 - **Jolt:** the same (`crates/jolt-workbench/src/bookmarks/group_dialogs.rs`).
 - **Fork:** check the name as it is typed.
+
+### The Bookmarks window lists text that is gone
+
+- **IntelliJ:** the grey bookmarks that wait for a deleted line's text have rows of their own, and one takes the selection when it
+  appears (`LineBookmarkProvider.kt`, `ui/tree/GroupNode.kt`).
+- **Jolt:** the same (`crates/jolt-workbench/src/bookmarks/tree.rs`).
+- **Fork:** leave them out, or show them apart.
+
+### Stepping to a bookmark expands all before it
+
+- **IntelliJ:** the search for a bookmark's row walks into everything its list holds before it, which `TreeUtil.promiseMakeVisible`
+  expands on the way (`ui/GroupBookmarkVisitor.kt`). A folder at the top of a list opens whenever a later row is selected.
+- **Jolt:** the same (`BookmarksView::select`).
+- **Fork:** expand the row's own parents only.
+
+### Rows collapse when they change places
+
+- **IntelliJ:** sorting a list or moving a file in it collapses the rows that moved: `AsyncTreeModel` takes them out and adds them.
+- **Jolt:** the same (`Tree::collapses_moved`), for the Bookmarks tree.
+- **Fork:** keep what is expanded by the row, not by its place.
+
+### Enter and Escape close the Bookmarks popup early
+
+- **IntelliJ:** Enter on a list or folder in the ⌘F3 popup expands it and closes the popup, as the listener that closes it is told of
+  every Enter. Escape closes it even while its speed search is open, which elsewhere it ends first (`ShowLineBookmarksAction.kt`).
+- **Jolt:** the same (`crates/jolt-workbench/src/bookmarks/popups.rs`).
+- **Fork:** close it only when it goes somewhere; let Escape end the search first.
 
 ### Closed tabs are forgotten at a restart
 

@@ -140,7 +140,7 @@ impl ProjectView {
         );
         cx.subscribe(&tree, |_, _, event: &jolt_ui::tree::TreeDrop<PathBuf>, cx| cx.emit(event.clone())).detach();
         cx.subscribe(&tree, |_, _, event: &jolt_ui::tree::FilesDrop<PathBuf>, cx| cx.emit(event.clone())).detach();
-        cx.subscribe(&tree, |this, _, event: &TreeEvent<PathBuf>, cx| match event {
+        cx.subscribe(&tree, |this, tree, event: &TreeEvent<PathBuf>, cx| match event {
             // Folders load their children when they expand.
             TreeEvent::ExpansionChanged(_) => this.rebuild(cx),
             // A folder without children is a leaf like a file, but doesn't open.
@@ -149,9 +149,11 @@ impl ProjectView {
                 this.navigation = None;
                 cx.emit(OpenFile(path.clone()))
             }
+            // Below the rows it is for what is selected.
             TreeEvent::ContextMenu { id, position } => {
+                let id = id.as_ref().or(tree.read(cx).selected()).cloned();
                 if !id.as_ref().is_some_and(|p| p.as_os_str().is_empty()) {
-                    cx.emit(ShowContextMenu { path: id.clone(), position: *position })
+                    cx.emit(ShowContextMenu { path: id, position: *position })
                 }
             }
             TreeEvent::SelectionChanged(_) => cx.notify(),
@@ -197,6 +199,16 @@ impl ProjectView {
         view
     }
 
+    /// How the view orders files, by its options.
+    pub(crate) fn order(&self) -> (Sort, bool) {
+        (self.model.sort, self.model.mix_folders)
+    }
+
+    /// Puts files and folders in the view's order.
+    pub(crate) fn sort_files(&self, entries: &mut Vec<(PathBuf, bool)>) {
+        self.model.sort(entries);
+    }
+
     fn update_presentation(&mut self, cx: &App) {
         let options = jolt_settings::ProjectProperties::get(&self.root, "projectView").unwrap_or_default();
         self.model.compact = options["compactDirectories"].as_bool().unwrap_or(false);
@@ -232,7 +244,7 @@ impl ProjectView {
         }
     }
 
-    /// Whether the tree is scrolled away from its top, which draws the header's bottom line.
+    /// Whether the tree is scrolled away from its top.
     pub fn is_scrolled(&self, cx: &App) -> bool {
         self.tree.read(cx).is_scrolled()
     }
@@ -369,6 +381,11 @@ impl ProjectView {
         self.expansion = None;
         self.tree.update(cx, |tree, cx| tree.collapse_to_top(cx));
         self.rebuild(cx);
+    }
+
+    /// `DefaultTreeExpander.canExpandSelected`: whether anything is selected, Scratches and Consoles too.
+    pub fn can_expand_selected(&self, cx: &App) -> bool {
+        self.tree.read(cx).selected().is_some()
     }
 
     /// DefaultTreeExpander.expandSelected and TreeUtil.promiseExpandRecursively
@@ -571,18 +588,45 @@ fn project_cell(
     let foreground = tree_theme::foreground(theme);
     let is_root = row.id == root;
     let is_cut = rows.cut.contains(&row.id);
-    let name = if is_root {
-        root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string())
-    } else {
-        rows.name(&row.id)
-    };
     let file = row.leaf && !rows.empty_folders.contains(&row.id) || rows.files_with_children.contains(&row.id);
-    let excluded = height != 0. && !is_root && rows.exclusions.is_excluded(&row.id, !file);
-    let node_icon = if row.id.as_os_str().is_empty() {
-        "expui/fileTypes/scratches.svg"
+    let cell = if row.id.as_os_str().is_empty() {
+        ColoredCell::new(height).icon("expui/fileTypes/scratches.svg")
     } else if is_root {
-        nodes::MODULE
-    } else if !file && excluded {
+        ColoredCell::new(height).icon(nodes::MODULE)
+    } else {
+        file_cell(&row.id, file, &rows.exclusions, height)
+    };
+    if is_root {
+        let color = if is_cut { gpui::rgb(CUT).into() } else { foreground };
+        let name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string());
+        cell.append(Fragment::bold(name, color)).append(Fragment::new(location.clone(), window::info_foreground(theme)))
+    } else {
+        let name = rows.name(&row.id);
+        // `ProjectViewNode.getFileStatus`: a file's name in its status's color; folders keep theirs
+        // (`SHOW_DIRECTORIES_WITH_CHANGED_DESCENDANTS` is off).
+        let color = if is_cut { gpui::rgb(CUT).into() } else { file_color(&row.id, file, cx) };
+        let cell = cell.append(Fragment::new(name, color));
+        if let Some(details) = rows.details.get(&row.id) {
+            let muted = theme.color_chain(&["Component.infoForeground"], if theme.is_dark() { 0x787878 } else { 0x999999 });
+            cell.append(Fragment::new("  ", foreground)).append(Fragment::new(details.clone(), muted).smaller())
+        } else {
+            cell
+        }
+    }
+}
+
+/// A file's name in its status's color (`ProjectViewNode.getFileStatus`), or a folder's in the tree's.
+pub(crate) fn file_color(path: &Path, file: bool, cx: &App) -> gpui::Hsla {
+    match crate::commit_view::FileStatuses::of(path, cx) {
+        Some(status) if file => crate::commit_view::status_color(status, cx.theme()),
+        _ => tree_theme::foreground(cx.theme()),
+    }
+}
+
+/// The cell of a file or folder with its icon, before its name. A `height` of 0 only measures it.
+pub(crate) fn file_cell(path: &Path, file: bool, exclusions: &Exclusions, height: f32) -> ColoredCell {
+    let excluded = height != 0. && exclusions.is_excluded(path, !file);
+    let icon = if !file && excluded {
         // `SourceRootIconProvider.getIconIfExcluded`.
         nodes::EXCLUDE_ROOT
     } else if !file {
@@ -592,32 +636,14 @@ fn project_cell(
         // contents for painted rows, never while measuring the entire tree.
         file_types::ANY_TYPE
     } else {
-        file_icon_for(&row.id)
+        file_icon_for(path)
     };
-    let mut cell = ColoredCell::new(height).icon(node_icon);
+    let cell = ColoredCell::new(height).icon(icon);
     // `calcFileLayerIcon`: a mark on an excluded file, unless its folder shows it.
-    if excluded && file && !row.id.parent().is_some_and(|parent| rows.exclusions.is_excluded(parent, true)) {
-        cell = cell.icon_layer(nodes::EXCLUDED_FROM_COMPILE);
+    if excluded && file && !path.parent().is_some_and(|parent| exclusions.is_excluded(parent, true)) {
+        return cell.icon_layer(nodes::EXCLUDED_FROM_COMPILE);
     }
-    if is_root {
-        let color = if is_cut { gpui::rgb(CUT).into() } else { foreground };
-        cell.append(Fragment::bold(name, color)).append(Fragment::new(location.clone(), window::info_foreground(theme)))
-    } else {
-        // `ProjectViewNode.getFileStatus`: a file's name in its status's color; folders keep theirs
-        // (`SHOW_DIRECTORIES_WITH_CHANGED_DESCENDANTS` is off).
-        let color = match crate::commit_view::FileStatuses::of(&row.id, cx) {
-            _ if is_cut => gpui::rgb(CUT).into(),
-            Some(status) if file => crate::commit_view::status_color(status, theme),
-            _ => foreground,
-        };
-        let cell = cell.append(Fragment::new(name, color));
-        if let Some(details) = rows.details.get(&row.id) {
-            let muted = theme.color_chain(&["Component.infoForeground"], if theme.is_dark() { 0x787878 } else { 0x999999 });
-            cell.append(Fragment::new("  ", foreground)).append(Fragment::new(details.clone(), muted).smaller())
-        } else {
-            cell
-        }
-    }
+    cell
 }
 
 /// File names IntelliJ hides by default (`FileTypeManagerImpl.DEFAULT_IGNORED`).

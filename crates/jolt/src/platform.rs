@@ -2,6 +2,8 @@
 //! UI does (see `jolt_ui::integer_metrics`) and native resize handling on macOS.
 
 mod scaled_window;
+#[cfg(target_os = "macos")]
+mod window_buttons;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -134,6 +136,7 @@ impl Platform for JoltPlatform {
     }
 
     fn open_window(&self, handle: AnyWindowHandle, options: WindowParams) -> anyhow::Result<Box<dyn PlatformWindow>> {
+        let places_buttons = options.titlebar.as_ref().is_some_and(|titlebar| titlebar.traffic_light_position.is_some());
         let window = self.inner.open_window(handle, scaled_window::window_params(options))?;
         #[cfg(target_os = "macos")]
         if let Some(view) = native_view(window.as_ref()) {
@@ -144,7 +147,7 @@ impl Platform for JoltPlatform {
             // (especially the project widget) don't move between submissions.
             view.setLayerContentsPlacement(objc2_app_kit::NSViewLayerContentsPlacement::TopLeft);
         }
-        Ok(Box::new(scaled_window::ScaledWindow::new(window, self.foreground_executor())))
+        Ok(Box::new(scaled_window::ScaledWindow::new(window, places_buttons, self.foreground_executor())))
     }
 
     fn window_appearance(&self) -> WindowAppearance {

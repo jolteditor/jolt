@@ -13,6 +13,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{App, FontWeight, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px};
 
+use crate::bookmark_icon::BookmarkIcon;
 use crate::{ActiveTheme, FontMetrics, icon};
 
 /// `myIpad`'s left inset (`JBInsets.create(1, 2)`).
@@ -265,6 +266,8 @@ fn fragments_width_in(texts: &[Fragment], cell_font: &CellFont, window: &Window)
 #[derive(IntoElement, Clone)]
 pub struct ColoredCell {
     icon: Option<SharedString>,
+    /// Before the icon, or without one (`RowIcon`).
+    bookmark: Option<BookmarkIcon>,
     /// Draws the icon's shapes in a color.
     icon_stroke: Option<Hsla>,
     /// The icon's slot, in which it is centered and which stays without one (a `LayeredIcon` over an
@@ -290,6 +293,7 @@ impl ColoredCell {
     pub fn new(height: f32) -> Self {
         Self {
             icon: None,
+            bookmark: None,
             icon_stroke: None,
             icon_slot: None,
             icon_layer: None,
@@ -351,6 +355,12 @@ impl ColoredCell {
 
     pub fn icon(mut self, path: impl Into<SharedString>) -> Self {
         self.icon = Some(path.into());
+        self
+    }
+
+    /// A bookmark's icon before the cell's own.
+    pub fn bookmark(mut self, icon: BookmarkIcon) -> Self {
+        self.bookmark = Some(icon);
         self
     }
 
@@ -434,7 +444,9 @@ impl ColoredCell {
 
     /// Where the text starts in this cell.
     pub fn text_left(&self) -> f32 {
-        Self::text_x_after(self.ipad.0, self.icon_slot.or(self.icon.is_some().then_some(ICON_SIZE)), self.icon_gap) + self.border
+        let icons = usize::from(self.icon.is_some()) + usize::from(self.bookmark.is_some());
+        let icon = self.icon_slot.or((icons > 0).then_some(icons as f32 * ICON_SIZE));
+        Self::text_x_after(self.ipad.0, icon, self.icon_gap) + self.border
     }
 
     /// The cell's preferred height (`SimpleColoredComponent.computePreferredHeight`) without an
@@ -468,6 +480,7 @@ impl RenderOnce for ColoredCell {
         let text_x = self.text_left();
         let icon_x = self.ipad.0 + self.icon_slot.map_or(0., |slot| ((slot - ICON_SIZE) / 2.).trunc());
         let icon_y = top + ((inner as i32 - ICON_SIZE as i32) / 2) as f32;
+        let after_bookmark = if self.bookmark.is_some() { ICON_SIZE } else { 0. };
         // `doPaintText` draws the plain fragments first, then in a second pass each search match's
         // highlight and its text over it (`JBColor(Gray._50, Gray._0)`), the highlight covering
         // the edges of the glyphs around it. Each pass lays every fragment out, the other pass's
@@ -503,6 +516,7 @@ impl RenderOnce for ColoredCell {
         div()
             .relative()
             .size_full()
+            .children(self.bookmark.map(|icon| div().absolute().left(px(icon_x)).top(px(icon_y)).child(icon)))
             .children(
                 self.icon
                     .map(|path| match self.icon_stroke {
@@ -511,7 +525,7 @@ impl RenderOnce for ColoredCell {
                     })
                     .into_iter()
                     .chain(self.icon_layer.map(icon))
-                    .map(|icon| div().absolute().left(px(icon_x)).top(px(icon_y)).child(icon)),
+                    .map(|icon| div().absolute().left(px(icon_x + after_bookmark)).top(px(icon_y)).child(icon)),
             )
             .child(place(fragments_in(first_pass, &font, window, cx)))
             .children(highlights)

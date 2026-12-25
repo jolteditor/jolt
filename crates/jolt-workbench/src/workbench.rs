@@ -62,6 +62,7 @@ use crate::hierarchy_view::HierarchyViews;
 use crate::usage_view::UsageViewEvent;
 use crate::usage_view::contents::{UsageViews, UsageViewsEvent};
 
+mod bookmarks;
 mod content_tabs;
 mod custom_layouts;
 mod docked_areas;
@@ -179,6 +180,9 @@ pub struct Workbench {
     /// Recent Files or the Switcher, while it shows.
     switcher: Option<Entity<crate::switcher::Switcher>>,
     recent_locations: Option<Entity<crate::recent_locations::RecentLocations>>,
+    /// The popup of the bookmarks, while it shows.
+    line_bookmarks: Option<Entity<crate::bookmarks::LineBookmarks>>,
+    bookmarks_view: Entity<crate::bookmarks::BookmarksView>,
     problems_view: Entity<crate::problems_view::ProblemsView>,
     structure_view: Entity<crate::structure_view::StructureView>,
     pub(crate) nav_bar: Entity<crate::nav_bar::NavBar>,
@@ -562,6 +566,7 @@ impl Workbench {
                 }
                 this.problems_view.update(cx, |view, cx| view.document_changed(path, editor, change, cx));
                 this.structure_view.update(cx, |view, cx| view.document_changed(path, cx));
+                this.bookmarks_view.update(cx, |view, cx| view.document_changed(path, editor, change, cx));
                 this.language_servers.update(cx, |servers, cx| servers.document_changed(path, change, cx));
                 crate::autosave::user_activity(cx);
             }
@@ -631,6 +636,9 @@ impl Workbench {
             cx.new(|cx| crate::structure_view::StructureView::new(root.clone(), &editors, language_servers.clone(), window, cx));
         cx.observe(&structure_view, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&structure_view, window, Self::structure_view_event).detach();
+        let bookmarks_view = cx.new(|cx| crate::bookmarks::BookmarksView::new(false, root.clone(), &editors, &project_view, window, cx));
+        cx.observe(&bookmarks_view, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&bookmarks_view, window, Self::bookmarks_view_event).detach();
         let nav_bar = Self::new_nav_bar(&root, &language_servers, window, cx);
 
         let mut workbench = Self {
@@ -698,6 +706,8 @@ impl Workbench {
             hierarchy_views,
             switcher: None,
             recent_locations: None,
+            line_bookmarks: None,
+            bookmarks_view,
             problems_view,
             structure_view,
             nav_bar,
@@ -2138,6 +2148,7 @@ impl Workbench {
         }
         self.editors.update(cx, |editors, cx| editors.changed_on_disk(&changes, window, cx));
         self.project_view.update(cx, |view, cx| view.files_changed(&changes, cx));
+        self.bookmarks_view.update(cx, |view, cx| view.files_changed(&changes, cx));
         self.language_servers.update(cx, |servers, cx| servers.files_changed(changes.clone(), cx));
         if changes.repository {
             self.refresh_branch(cx);
@@ -2272,6 +2283,7 @@ impl Workbench {
             layout::FIND => usages::usage_view_options(cx),
             layout::PROBLEMS => self.problems_view.read(cx).gear_entries(cx),
             layout::STRUCTURE => self.structure_view.read(cx).gear_entries(cx),
+            layout::BOOKMARKS => self.bookmarks_view.read(cx).gear_entries(kind == ToolMenu::Gear, place, cx),
             "Commit" => jolt_ui::popup_menu::present(ActionGroups::entries_at("CommitView.GearActions", place, cx), &present_gear),
             VCS_TOOL_WINDOW => {
                 jolt_ui::popup_menu::present(ActionGroups::entries_at("LocalChangesView.GearActions", place, cx), &present_gear)
@@ -2391,6 +2403,9 @@ impl Workbench {
             return;
         }
         if tool == layout::STRUCTURE && self.structure_view.update(cx, |view, cx| view.perform(id, window, cx)) {
+            return;
+        }
+        if tool == layout::BOOKMARKS && self.bookmarks_view.update(cx, |view, cx| view.perform(id, window, cx)) {
             return;
         }
         if tool == layout::PROBLEMS {
@@ -2545,18 +2560,20 @@ impl Workbench {
         context
     }
 
+    /// [`Self::file_context`] of a file that is selected with others.
+    fn selection_context(&self, path: PathBuf, selection: Vec<PathBuf>, cx: &App) -> FileContext {
+        let mut context = self.file_context(path, cx);
+        if selection.len() > 1 && selection.contains(&context.path) {
+            context.bookmark = self.bookmark_state(&selection, cx);
+            context.selection = selection;
+        }
+        context
+    }
+
     /// The Project view's popup menu for a file or folder (`ProjectViewPopupMenu`), its actions run
     /// on that file.
     fn show_file_menu(&mut self, path: PathBuf, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let in_view = |this: &Self, path: PathBuf, cx: &App| {
-            let selection = this.project_view.read(cx).selection(cx);
-            let mut context = this.file_context(path, cx);
-            if selection.len() > 1 && selection.contains(&context.path) {
-                context.bookmark = this.bookmark_state(&selection, cx);
-                context.selection = selection;
-            }
-            context
-        };
+        let in_view = |this: &Self, path: PathBuf, cx: &App| this.selection_context(path, this.project_view.read(cx).selection(cx), cx);
         let context = in_view(self, path.clone(), cx);
         let entries = move |this: &Self, cx: &App| {
             let mut entries = context_menus::project_view_menu(&in_view(this, path.clone(), cx), cx);
@@ -2862,6 +2879,8 @@ impl Workbench {
             "SearchEverywhere" => self.show_search_everywhere("AllTab", window, cx),
             "RecentFiles" | "RecentChangedFiles" | "Switcher" => self.show_switcher(id, window, cx),
             "RecentLocations" => self.show_recent_locations(false, window, cx),
+            "ShowBookmarks" => self.show_line_bookmarks(window, cx),
+            "ShowTypeBookmarks" => self.show_sign_bookmarks(window, cx),
             "ShowNavBar" => self.show_nav_bar(window, cx),
             crate::file_structure_popup::ACTION => self.show_file_structure(window, cx),
             crate::documentation_popup::ACTION => self.show_documentation(window, cx),
@@ -3774,6 +3793,8 @@ impl Workbench {
             Some(self.problems_view.focus_handle(cx))
         } else if id == layout::STRUCTURE {
             Some(self.structure_view.focus_handle(cx))
+        } else if id == layout::BOOKMARKS {
+            Some(self.bookmarks_view.focus_handle(cx))
         } else {
             self.focus_handles.get(id).cloned()
         }
@@ -3937,10 +3958,7 @@ impl Workbench {
         // `ToolWindowHeader`, a `BorderLayout`: the toolbar at the east keeps its preferred width
         // against the right edge, overflowing past the left one when the header is narrower; the
         // title and the content tabs take what is left, clipped to it, down to nothing.
-        // `ToolWindowHeader.paintComponent` in the New UI: a line along the header's last row for a
-        // tool window at the bottom, one whose content starts with a toolbar, or one scrolled
-        // away from its top.
-        let bottom_line = tw.anchor == Anchor::Bottom || tw.top_toolbar || (is_project && self.project_view.read(cx).is_scrolled(cx));
+        let bottom_line = self.has_header_line(tw, cx);
         // In a floating window the header is the window's title bar row on macOS
         // (`mergeToolWindowHeaderIntoMacTitleBar`): it leaves the window buttons their gap and
         // moves the window, a double click zooming it.
@@ -3972,16 +3990,14 @@ impl Workbench {
                 // `EmptyBorder(0, leadingInset - headerX, 0, 0)`: with Islands the header starts
                 // after its holder's inset.
                 let header_x = if theme.is_islands() { islands::tool_window_insets(theme).left } else { px(0.) };
-                header.pl((px(crate::main_toolbar::mac_window_buttons_gap()) - header_x).max(px(0.))).on_mouse_down(
-                    MouseButton::Left,
-                    |event: &gpui::MouseDownEvent, window, _| {
-                        if event.click_count == 2 {
-                            window.titlebar_double_click();
-                        } else {
-                            window.start_window_move();
-                        }
-                    },
-                )
+                let leading = crate::window_buttons_inset(docking::title_bar_height(theme));
+                header.pl((leading - header_x).max(px(0.))).on_mouse_down(MouseButton::Left, |event: &gpui::MouseDownEvent, window, _| {
+                    if event.click_count == 2 {
+                        window.titlebar_double_click();
+                    } else {
+                        window.start_window_move();
+                    }
+                })
             })
             .h(header_height)
             .flex_none()
@@ -4155,7 +4171,7 @@ impl Workbench {
                                         None => tooltip,
                                     }
                                 })
-                                .disabled(self.project_view.read(cx).selected(cx).is_none())
+                                .disabled(!self.project_view.read(cx).can_expand_selected(cx))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.activate(layout::PROJECT, window, cx);
                                     this.project_view.update(cx, |view, cx| view.expand_selected(cx))
@@ -4180,6 +4196,7 @@ impl Workbench {
                                 .on_click(cx.listener(|this, _, window, cx| this.show_hidden_problems_tabs(window, cx))),
                         )
                     })
+                    .when(id == layout::BOOKMARKS, |toolbar| toolbar.children(self.bookmarks_title_actions(cx)))
                     // `updateHeaderActions`: sorting, filters and groups, of which a server's symbols have none.
                     .when(id == layout::STRUCTURE && self.structure_view.read(cx).has_structure(), |toolbar| {
                         toolbar.child(
@@ -4220,7 +4237,11 @@ impl Workbench {
                             )
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.hide_tool_window(id, window, cx))),
                     ),
-            );
+            )
+            // `ToolWindowHeader.paintChildren`: a white wash over all of it in a light theme, active or not in the New UI.
+            .when(!theme.is_dark(), |header| {
+                header.child(div().absolute().top_0().left_0().size_full().bg(gpui::white().opacity(30. / 255.)))
+            });
 
         let content = if is_project {
             self.project_view.clone().into_any_element()
@@ -4234,6 +4255,8 @@ impl Workbench {
             self.problems_view.clone().into_any_element()
         } else if id == layout::STRUCTURE {
             self.structure_view.clone().into_any_element()
+        } else if id == layout::BOOKMARKS {
+            self.bookmarks_view.clone().into_any_element()
         } else if id == "Version Control" {
             let mut content = div().size_full();
             if let Some(handle) = self.focus_handles.get(id) {
@@ -4436,6 +4459,9 @@ impl Render for Workbench {
         // `ProblemsView.createListener`: docked at a side, its parts are above each other.
         let at_side = self.tool_windows.iter().any(|tool| tool.id == layout::PROBLEMS && tool.anchor != Anchor::Bottom);
         self.problems_view.update(cx, |view, cx| view.set_vertical(at_side, cx));
+        let bookmarks = self.tool_windows.iter().find(|tool| tool.id == layout::BOOKMARKS);
+        let (shown, at_side) = bookmarks.map_or((false, true), |tool| (tool.visible, tool.anchor != Anchor::Bottom));
+        self.bookmarks_view.update(cx, |view, cx| view.set_docked(shown, at_side, cx));
         self.update_structure_target(window, cx);
         self.update_nav_bar(window, cx);
         self.update_docked_areas(window, cx);
@@ -4659,6 +4685,12 @@ impl Render for Workbench {
                     && let Some(view) = this.hierarchy_views.read(cx).contents().selected().map(|tab| tab.view.clone())
                     && view.update(cx, |view, cx| view.perform(&action.id, window, cx))
                 {
+                    return;
+                }
+                if matches!(action.id.as_ref(), "NextOccurence" | "PreviousOccurence")
+                    && this.tool_windows.iter().any(|tw| tw.id == layout::BOOKMARKS && tw.visible)
+                {
+                    this.bookmarks_view.update(cx, |view, cx| view.perform(&action.id, window, cx));
                     return;
                 }
                 match action.id.as_ref() {

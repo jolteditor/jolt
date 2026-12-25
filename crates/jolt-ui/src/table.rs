@@ -455,6 +455,7 @@ impl Table {
     fn expandable_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.focus_handle.is_focused(window) && window.is_window_active();
         self.expandable.focus_changed(focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
+        self.header_expandable.hide_with_owner(|this| &mut this.header_expandable, window, cx);
         let selected = self.selection.single_row();
         let seen = (selected, self.selected_column, self.row_count);
         if seen != self.expandable_seen {

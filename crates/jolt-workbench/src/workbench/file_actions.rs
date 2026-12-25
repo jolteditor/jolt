@@ -40,7 +40,7 @@ pub(super) fn bookmark_of(files: &[PathBuf]) -> Option<BookmarkContext> {
 
 impl Workbench {
     /// The files that actions act on (`VIRTUAL_FILE_ARRAY`), and whether they are the editor's: those selected in the
-    /// Project view, the navigation bar, or the Commit or Structure tool window while it has the focus, else the selected
+    /// Project view, the navigation bar, or the Commit, Structure or Bookmarks tool window while it has the focus, else the selected
     /// editor's.
     fn current_files(&self, window: &Window, cx: &App) -> (Vec<PathBuf>, bool) {
         if self.project_view.focus_handle(cx).contains_focused(window, cx) {
@@ -55,6 +55,9 @@ impl Workbench {
         if self.structure_view.focus_handle(cx).contains_focused(window, cx) {
             return (self.structure_view.read(cx).path().map(Path::to_path_buf).into_iter().collect(), false);
         }
+        if self.bookmarks_view.focus_handle(cx).contains_focused(window, cx) {
+            return (self.bookmarks_view.read(cx).selected_files(cx), false);
+        }
         let in_tool_window = self.tool_windows.iter().any(|tool| tool.visible && self.is_active(tool.id, window, cx));
         let editor = self.editors.read(cx).active_path().filter(|_| !in_tool_window).map(|path| self.root.join(path));
         (editor.into_iter().collect(), !in_tool_window)
@@ -66,8 +69,11 @@ impl Workbench {
     }
 
     /// What the actions on bookmarks are on: the files selected in the Project view while it has the focus, else the line at
-    /// the editor's caret (`contextBookmark`, `contextBookmarks`).
+    /// the editor's caret (`contextBookmark`, `contextBookmarks`). The Bookmarks tool window has none.
     fn bookmark_context(&self, window: &Window, cx: &App) -> Option<BookmarkContext> {
+        if self.bookmarks_view.focus_handle(cx).contains_focused(window, cx) {
+            return None;
+        }
         if !self.project_view.focus_handle(cx).contains_focused(window, cx) {
             return self.editors.read(cx).bookmark_context(cx);
         }

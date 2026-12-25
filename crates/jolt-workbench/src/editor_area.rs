@@ -411,7 +411,11 @@ impl EditorArea {
         !tab.is_diff() && self.is_path_non_project(&self.root.join(&tab.path))
     }
 
-    fn is_path_non_project(&self, path: &Path) -> bool {
+    pub(crate) fn exclusions(&self) -> &std::sync::Arc<crate::analysis_ignore::Exclusions> {
+        &self.exclusions
+    }
+
+    pub(crate) fn is_path_non_project(&self, path: &Path) -> bool {
         if path.starts_with(&self.root) {
             self.exclusions.is_excluded(path, false)
         } else {
@@ -853,7 +857,11 @@ impl EditorArea {
                             });
                         });
                     }
-                    EditorEvent::BookmarkClicked { line, click } => this.bookmark_clicked(&editor, *line, *click, cx),
+                    EditorEvent::BookmarkClicked { line, click } => {
+                        if let Some(path) = this.path_of(&editor) {
+                            this.bookmark_clicked(&editor, &path, *line, *click, cx)
+                        }
+                    }
                     EditorEvent::PreviewCommand(selected) => {
                         let Some(path) = this.path_of(&editor) else { return };
                         this.command_preview.show(path, selected.clone(), cx);

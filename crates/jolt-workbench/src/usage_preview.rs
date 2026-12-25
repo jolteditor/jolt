@@ -1,9 +1,11 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-// Modified by the Jolt authors: ported to Rust from platform/usageView-impl/src/com/intellij/usages/impl/UsagePreviewPanel.kt.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/usageView-impl/src/com/intellij/usages/impl/UsagePreviewPanel.kt
+// - platform/lang-impl/src/com/intellij/ui/preview/DescriptorPreview.kt
 
 //! The preview of the selected usages (`UsagePreviewPanel`), in Find in Files' popup and in the
 //! Find tool window, and of Search Everywhere's selected result: an editor on their file, the usages highlighted and the first centered, or
-//! what to do to see one.
+//! what to do to see one. Also the preview of the selected bookmark (`DescriptorPreview`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,6 +40,8 @@ pub(crate) enum Previewed {
     SeveralProblems,
     /// Usages in one file, by their places in it.
     Usages(Arc<PathBuf>, Vec<(usize, usize)>),
+    /// A file, at a line of it if there is one (`OpenFileDescriptor`).
+    Place(Arc<PathBuf>, Option<usize>),
 }
 
 impl Previewed {
@@ -57,8 +61,15 @@ impl Previewed {
 
     fn path(&self) -> Option<&Arc<PathBuf>> {
         match self {
-            Self::Usages(path, _) => Some(path),
+            Self::Usages(path, _) | Self::Place(path, _) => Some(path),
             _ => None,
+        }
+    }
+
+    fn usages(&self) -> &[(usize, usize)] {
+        match self {
+            Self::Usages(_, usages) => usages,
+            _ => &[],
         }
     }
 }
@@ -89,6 +100,8 @@ enum PreviewKind {
     Renderer,
     /// In a viewer, without a line marker area.
     Viewer,
+    /// In a viewer that fills the panel (`DescriptorPreview.preparePreviewEditor`).
+    Descriptor,
 }
 
 pub(crate) struct UsagePreview {
@@ -108,6 +121,8 @@ pub(crate) struct UsagePreview {
     job: Option<Task<()>>,
     /// The reading of the editor's change markers.
     markers: Option<Task<()>>,
+    /// Shows the file's bookmarks as they change.
+    bookmarks: Option<gpui::Subscription>,
 }
 
 impl UsagePreview {
@@ -124,17 +139,23 @@ impl UsagePreview {
             problems: Default::default(),
             job: None,
             markers: None,
+            bookmarks: None,
         }
     }
 
-    /// The preview of `SePopupContentPane.createUsagePreviewPanel`, whose editors are renderers.
     /// A panel that waits for the first selection.
     pub fn before_selection(area: WeakEntity<EditorArea>) -> Self {
         Self { previewed: Previewed::NotYet, ..Self::new(area) }
     }
 
+    /// The preview of `SePopupContentPane.createUsagePreviewPanel`, whose editors are renderers.
     pub fn renderer(area: WeakEntity<EditorArea>) -> Self {
         Self { kind: PreviewKind::Renderer, ..Self::new(area) }
+    }
+
+    /// `DescriptorPreview`, for a [`Previewed::Place`].
+    pub fn descriptor(area: WeakEntity<EditorArea>) -> Self {
+        Self { kind: PreviewKind::Descriptor, ..Self::new(area) }
     }
 
     /// A panel made without `isEditor`, whose editors are viewers.
@@ -157,7 +178,12 @@ impl UsagePreview {
         self.job = Some(cx.spawn(async move |this, cx| {
             let document = cx.background_spawn(async move { load(&path, &buffers) }).await;
             this.update(cx, |this, cx| {
-                this.document = document;
+                // A file read again keeps its editor if its text is the same.
+                let same = this.editor.as_ref().map(|(shown, _)| shown).filter(|shown| {
+                    let is_shown = this.shown.as_ref().and_then(Previewed::path) == this.previewed.path();
+                    is_shown && document.as_ref().is_some_and(|document| shown.same_text(document))
+                });
+                this.document = same.cloned().or(document);
                 cx.notify();
             })
             .ok();
@@ -223,7 +249,7 @@ impl UsagePreview {
     /// (`createEditor`), the usages highlighted and the first centered (`highlight`); and its VCS
     /// change markers, as every editor of a tracked file has.
     fn update_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(document), Previewed::Usages(path, usages)) = (self.document.clone(), self.previewed.clone()) else { return };
+        let (Some(document), Some(path)) = (self.document.clone(), self.previewed.path().cloned()) else { return };
         let editor = match &self.editor {
             Some((shown, editor)) if Arc::ptr_eq(shown, &document) => editor.clone(),
             _ => {
@@ -237,6 +263,7 @@ impl UsagePreview {
                             editor.set_viewer(true, cx);
                             editor.hide_line_markers(cx);
                         }
+                        PreviewKind::Descriptor => editor.set_viewer(true, cx),
                     }
                     let handler = self.area.upgrade().map(|area| ReadonlyStatusHandler::of(&area, cx));
                     let access = handler.map(|handler| std::rc::Rc::new(FileAccess { handler, path: path.to_path_buf() }) as _);
@@ -250,6 +277,10 @@ impl UsagePreview {
                 // Made with `isEditor`: its editor edits the file's document.
                 let file = path.clone();
                 cx.subscribe(&editor, move |this, editor, event: &jolt_editor::EditorEvent, cx| {
+                    if let jolt_editor::EditorEvent::BookmarkClicked { line, click } = event {
+                        let clicked = this.area.update(cx, |area, cx| area.bookmark_clicked(&editor, &file, *line, *click, cx));
+                        return clicked.unwrap_or_default();
+                    }
                     if let jolt_editor::EditorEvent::UndoCommand { id, redo } = event {
                         let (area, editor, id, redo) = (this.area.clone(), editor.clone(), *id, *redo);
                         cx.defer(move |cx| {
@@ -274,21 +305,40 @@ impl UsagePreview {
                 self.editor = Some((document.clone(), editor.clone()));
                 self.shown = None;
                 self.markers = Some(Self::mark(&editor, &path, &document, cx));
+                self.show_bookmarks(&editor, &path, cx);
                 editor
             }
         };
         let length = document.len_chars();
-        let usages: Vec<_> = usages.iter().map(|&(start, end)| (start.min(length), end.min(length))).collect();
+        let usages: Vec<_> = self.previewed.usages().iter().map(|&(start, end)| (start.min(length), end.min(length))).collect();
         self.show_replacement(&document, &editor, &usages, cx);
         if self.shown.as_ref() == Some(&self.previewed) {
             return;
         }
         Self::highlight(&editor, &usages, cx);
         // The first usage is highlighted last, so that the caret ends up there.
-        if let Some(&(_, end)) = usages.first() {
-            editor.update(cx, |editor, cx| editor.move_caret_and_center(end, cx));
+        let caret = match &self.previewed {
+            // `OpenFileDescriptor.navigateIn`, which does nothing without a place.
+            Previewed::Place(_, line) => line.map(|line| document.char_index(line.min(document.line_count() - 1), 0)),
+            _ => usages.first().map(|&(_, end)| end),
+        };
+        if let Some(caret) = caret {
+            editor.update(cx, |editor, cx| editor.move_caret_and_center(caret, cx));
         }
         self.shown = Some(self.previewed.clone());
+    }
+
+    /// The gutter shows the file's bookmarks, as every editor on its document does.
+    fn show_bookmarks(&mut self, editor: &Entity<Editor>, path: &Arc<PathBuf>, cx: &mut Context<Self>) {
+        let Some(area) = self.area.upgrade() else { return };
+        let manager = area.read(cx).bookmarks().clone();
+        let (path, editor) = (path.clone(), editor.downgrade());
+        let show = move |manager: &Entity<crate::bookmarks::BookmarksManager>, cx: &mut App| {
+            let shown = manager.read(cx).in_gutter(&path, cx);
+            editor.update(cx, |editor, cx| editor.set_bookmarks(shown, cx)).ok();
+        };
+        show(&manager, cx);
+        self.bookmarks = Some(cx.observe(&manager, move |_, manager, cx| show(&manager, cx)));
     }
 
     /// `EditorColors.SEARCH_RESULT_ATTRIBUTES` over the usages, on `ADDITIONAL_SYNTAX`.
@@ -313,15 +363,26 @@ impl UsagePreview {
     /// The document of `path` changed, here, in an editor or by a replacement: the preview shows
     /// it, the usages following the change (their range markers).
     pub fn document_changed(&mut self, path: &Path, source: &Entity<Editor>, change: &DocumentChange, cx: &mut Context<Self>) {
+        let (before, after) = (self.document.clone(), source.read(cx).document().clone());
         let follow = |previewed: &mut Previewed| {
-            let Previewed::Usages(shown, usages) = previewed else { return false };
-            if shown.as_path() != path {
+            if previewed.path().is_none_or(|shown| shown.as_path() != path) {
                 return false;
             }
-            for (start, end) in usages {
-                // A usage whose text is gone has no place left.
-                let range = jolt_editor::apply_change(*start..*end, change).unwrap_or_default();
-                (*start, *end) = (range.start, range.end);
+            match previewed {
+                Previewed::Usages(_, usages) => {
+                    for (start, end) in usages {
+                        // A usage whose text is gone has no place left.
+                        let range = jolt_editor::apply_change(*start..*end, change).unwrap_or_default();
+                        (*start, *end) = (range.start, range.end);
+                    }
+                }
+                Previewed::Place(_, Some(line)) => {
+                    let start = before.as_ref().map(|before| before.char_index((*line).min(before.line_count() - 1), 0));
+                    if let Some(moved) = start.and_then(|start| jolt_editor::apply_change(start..start, change)) {
+                        *line = after.position_of(moved.start).0;
+                    }
+                }
+                _ => {}
             }
             true
         };
@@ -330,15 +391,16 @@ impl UsagePreview {
         if !follow(shown) {
             return;
         }
-        let (Some(Previewed::Usages(path, usages)), Some((_, editor))) = (self.shown.clone(), self.editor.clone()) else { return };
-        let document = source.read(cx).document().clone();
+        let (Some(shown), Some((_, editor))) = (self.shown.clone(), self.editor.clone()) else { return };
+        let Some(path) = shown.path().cloned() else { return };
+        let (usages, document) = (shown.usages(), after);
         if !Arc::ptr_eq(editor.read(cx).document(), &document) {
             editor.update(cx, |editor, cx| editor.sync_document(source, cx));
         }
         self.document = Some(document.clone());
         self.editor = Some((document.clone(), editor.clone()));
-        Self::highlight(&editor, &usages, cx);
-        self.show_replacement(&document, &editor, &usages, cx);
+        Self::highlight(&editor, usages, cx);
+        self.show_replacement(&document, &editor, usages, cx);
         self.markers = Some(Self::mark(&editor, &path, &document, cx));
         cx.notify();
     }
@@ -365,7 +427,7 @@ impl Render for UsagePreview {
             });
         }
         let content = match &self.previewed {
-            Previewed::Usages(..) => self.editor.as_ref().map(|(_, editor)| editor.clone().into_any_element()),
+            Previewed::Usages(..) | Previewed::Place(..) => self.editor.as_ref().map(|(_, editor)| editor.clone().into_any_element()),
             // The panel's empty text: UsageViewBundle `select.the.usage.to.preview`,
             // `usage.preview.isnt.available`, or `several.occurrences.selected`, its second line
             // secondary text.

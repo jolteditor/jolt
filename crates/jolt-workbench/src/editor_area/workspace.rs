@@ -7,7 +7,6 @@
 use super::*;
 use jolt_editor::ViewState;
 use jolt_settings::ProjectProperties;
-use jolt_ui::list_popup::{ListEntry, ListItem};
 use serde_json::{Value, json};
 type Location = (PathBuf, usize);
 const KEY: &str = "editor.workspace";
@@ -265,67 +264,18 @@ impl EditorArea {
         if self.go_to_bookmark_action(id, window, cx) {
             return true;
         }
-        let mut targets: Vec<(PathBuf, Option<usize>)> = vec![];
-        let title = match id {
-            "ReopenClosedTab" => {
-                self.reopen_closed(window, cx);
-                return true;
-            }
-            "Back" | "Forward" => {
-                self.go_to_place(id == "Back", window, cx);
-                return true;
-            }
-            "JumpToLastChange" | "JumpToNextChange" => {
-                self.go_to_edit(id == "JumpToNextChange", window, cx);
-                return true;
-            }
+        match id {
+            "ReopenClosedTab" => self.reopen_closed(window, cx),
+            "Back" | "Forward" => self.go_to_place(id == "Back", window, cx),
+            "JumpToLastChange" | "JumpToNextChange" => self.go_to_edit(id == "JumpToNextChange", window, cx),
             "BookmarkOpenTabs" => {
                 let files: Vec<_> = self.tabs.iter().filter(|tab| !tab.is_diff()).map(|tab| tab.path.clone()).collect();
                 if !files.is_empty() {
                     crate::bookmarks::bookmark_open_tabs(&self.bookmarks, files, window, cx);
                 }
-                return true;
-            }
-            "ShowBookmarks" => {
-                let lines = self.bookmarks.read(cx).bookmarks().bookmarks().filter_map(crate::bookmarks::Bookmark::as_line);
-                targets.extend(lines.map(|bookmark| (bookmark.path.clone(), Some(bookmark.line))));
-                "Bookmarks"
             }
             _ => return false,
-        };
-        let mut entries: Vec<_> = targets
-            .iter()
-            .enumerate()
-            .map(|(i, (p, n))| {
-                let name = p.strip_prefix(&self.root).unwrap_or(p).display().to_string();
-                let label = match n {
-                    None => name,
-                    Some(n) => format!("{name}:{}", n + 1),
-                };
-                ListEntry::Item(ListItem::new(i.to_string(), label))
-            })
-            .collect();
-        if entries.is_empty() {
-            entries.push(ListEntry::Item(ListItem::new("empty", "Nothing to show").enabled(false)))
         }
-        let size = window.viewport_size();
-        let pos = point(size.width / 2., size.height / 2.);
-        ContextMenu::show_list(
-            self,
-            |a| &mut a.context_menu,
-            Some(title.into()),
-            entries,
-            pos,
-            move |a, id, window, cx| {
-                if let Ok(i) = id.parse::<usize>()
-                    && let Some((path, pos)) = targets.get(i)
-                {
-                    a.jump(path.clone(), *pos, window, cx);
-                }
-            },
-            window,
-            cx,
-        );
         true
     }
 }

@@ -30,9 +30,8 @@ uuid = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSView", "objc2-quartz-core"] }
-# The debug port's fake activation (`fakeactive`).
+# The window buttons' places, the menu bar's native items and the debug port.
 objc2 = "0.6"
-# The debug port's window button frames (`buttons`).
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"] }
 
 [features]

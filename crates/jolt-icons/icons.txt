@@ -275,3 +275,14 @@ platform/icons/src/expui/toolwindows/hierarchy@20x20.svg
 # Quick Definition's toolbar
 platform/icons/src/expui/actions/playBack.svg
 platform/icons/src/expui/actions/playForward.svg
+
+# Files of the languages whose support isn't the platform's: Python's own (PythonParserIcons.PythonFile), and what the
+# platform has for the plugins of the others (AllIcons.FileTypes and AllIcons.Language)
+python/python-parser/resources/icons/com/jetbrains/python/parser/expui/python.svg
+platform/icons/src/expui/fileTypes/c.svg
+platform/icons/src/expui/fileTypes/cpp.svg
+platform/icons/src/expui/fileTypes/Csharp.svg
+platform/icons/src/language/go.svg
+platform/icons/src/language/php.svg
+platform/icons/src/language/ruby.svg
+platform/icons/src/language/rust.svg

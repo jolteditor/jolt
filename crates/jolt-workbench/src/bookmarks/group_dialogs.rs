@@ -43,7 +43,6 @@ pub(super) enum Asked {
     /// `GroupSelectDialog`, among these lists.
     Select(Vec<GroupId>),
     /// `GroupRenameDialog`.
-    #[allow(dead_code)]
     Rename(GroupId),
 }
 

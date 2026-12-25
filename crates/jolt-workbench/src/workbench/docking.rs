@@ -13,7 +13,15 @@ pub(super) struct ToolDrag(pub &'static str);
 pub(super) struct Detached {
     tool: &'static str,
     owner: gpui::WeakEntity<Workbench>,
+    /// How high its title bar row was when the window buttons went to their places.
+    title_bar_height: Pixels,
 }
+
+/// The title bar row the header makes on macOS (`toolWindowTitleBarContent`): from the window's top to the header's bottom.
+pub(super) fn title_bar_height(theme: &Theme) -> Pixels {
+    floating_insets(theme).top + tool_window::header_height(theme)
+}
+
 impl Detached {
     fn new(tool: &'static str, owner: gpui::WeakEntity<Workbench>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // It shows the workbench's state, so it redraws as that changes.
@@ -31,26 +39,34 @@ impl Detached {
             });
         })
         .detach();
-        Self { tool, owner }
+        Self { tool, owner, title_bar_height: title_bar_height(cx.theme()) }
     }
 }
+/// `IslandsUICustomization.decorateAndReturnHolder`: the holder keeps its insets (`Island.ToolWindow.insets`) in every
+/// mode, and paints the island border only for a docked tool window (`type.isInternal`).
+fn floating_insets(theme: &Theme) -> gpui::Edges<Pixels> {
+    if theme.is_islands() { islands::tool_window_insets(theme) } else { gpui::Edges::default() }
+}
+
 impl Render for Detached {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tool = self.tool;
-        let decorator = self
+        // The workbench's menus open from this window as well.
+        let (decorator, menu) = self
             .owner
             .update(cx, |workbench, cx| {
-                let tw = workbench.tool_windows.iter().find(|tw| tw.id == tool).cloned()?;
-                Some(workbench.render_tool_window(&tw, window, cx))
+                let tw = workbench.tool_windows.iter().find(|tw| tw.id == tool).cloned();
+                (tw.map(|tw| workbench.render_tool_window(&tw, window, cx)), workbench.context_menu.render(window))
             })
-            .ok()
-            .flatten();
+            .unwrap_or_default();
         let blocker = jolt_ui::dialog::input_blocker(window, cx);
         let theme = cx.theme();
-        // `IslandsUICustomization.decorateAndReturnHolder`: the holder keeps its insets
-        // (`Island.ToolWindow.insets`) in every mode, and paints the island border only for a
-        // docked tool window (`type.isInternal`).
-        let insets = if theme.is_islands() { islands::tool_window_insets(theme) } else { gpui::Edges::default() };
+        let insets = floating_insets(theme);
+        // The compact mode has another header.
+        let height = title_bar_height(theme);
+        if std::mem::replace(&mut self.title_bar_height, height) != height && cfg!(target_os = "macos") {
+            window.set_traffic_light_position(crate::traffic_light_position(height));
+        }
         div()
             .size_full()
             .pt(insets.top)
@@ -78,6 +94,7 @@ impl Render for Detached {
                 });
             }))
             .children(decorator)
+            .children(menu)
             .children(blocker)
     }
 }
@@ -140,6 +157,9 @@ impl Workbench {
         // `setExternalDecoratorBounds`: the bounds it last had, else its docked size centered on the frame.
         let bounds = tool.floating_bounds.map(area_from_screen).unwrap_or_else(|| {
             let docked = self.docked_sizes.borrow().get(id).copied();
+            // `InternalDecoratorImpl.getSize`, with the island's holder in it.
+            let insets = floating_insets(cx.theme());
+            let docked = docked.map(|inner| inner + gpui::size(insets.left + insets.right, insets.top + insets.bottom));
             let size = docked.unwrap_or_else(|| {
                 let mut size = window.viewport_size();
                 match tool.anchor {
@@ -148,8 +168,9 @@ impl Workbench {
                 }
                 size
             });
+            // `setLocationRelativeTo`, in whole units.
             let bounds = Bounds::centered_at(window.bounds().center(), size);
-            Bounds::new(point(bounds.origin.x.round(), bounds.origin.y.round()), bounds.size)
+            Bounds::new(point(bounds.origin.x.floor(), bounds.origin.y.floor()), bounds.size)
         });
         // `visibleWindowBounds = bounds`: the tool window keeps them from the start.
         if let Some(tool) = self.tool_windows.iter_mut().find(|t| t.id == id) {
@@ -163,7 +184,7 @@ impl Workbench {
                 title: Some(tool.title.clone()),
                 // On macOS the header is the title bar row (`mergeToolWindowHeaderIntoMacTitleBar`).
                 appears_transparent: merged,
-                traffic_light_position: merged.then(|| crate::traffic_light_position(tool_window::header_height(cx.theme()))),
+                traffic_light_position: merged.then(|| crate::traffic_light_position(title_bar_height(cx.theme()))),
             }),
             app_owns_titlebar_drag: merged,
             // A dialog the frame owns (`FloatingDecorator` is a `JDialog`): a normal window, which the

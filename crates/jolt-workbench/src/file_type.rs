@@ -72,24 +72,24 @@ static UNKNOWN: FileType = text("UNKNOWN", file_types::ANY_TYPE, &[]).shown_as("
 
 static TYPES: [FileType; 28] = [
     text("AnalysisIgnore", file_types::IGNORED, &[]).file_names(&[".analysisignore"]),
-    text("C", file_types::TEXT, &["c"]),
-    text("C#", file_types::TEXT, &["cs"]),
-    text("C++", file_types::TEXT, &["cpp", "cc", "cxx", "c++", "h", "hpp", "hh", "hxx", "h++", "inl", "ipp", "tpp", "cppm", "ixx"]),
+    text("C", file_types::C, &["c"]),
+    text("C#", file_types::C_SHARP, &["cs"]),
+    text("C++", file_types::CPP, &["cpp", "cc", "cxx", "c++", "h", "hpp", "hh", "hxx", "h++", "inl", "ipp", "tpp", "cppm", "ixx"]),
     text("CSS", file_types::CSS, &["css"]),
     text("EditorConfig", file_types::EDITOR_CONFIG, &[]).shown_as("File containing settings for editor").file_names(&[".editorconfig"]),
     text("GitIgnore file", file_types::IGNORED, &[]).shown_as(".gitignore (GitIgnore)").file_names(&[".gitignore"]),
-    text("Go", file_types::TEXT, &["go"]),
+    text("Go", file_types::GO, &["go"]),
     text("HTML", file_types::HTML, &["html", "htm", "xhtml"]),
     text("IgnoreLang file", file_types::IGNORED, &[]).shown_as(".ignore (IgnoreLang)").file_names(&[".ignore", ".dockerignore"]),
     text("JAVA", file_types::JAVA, &["java"]).shown_as("Java"),
     text("JavaScript", file_types::JAVASCRIPT, &["js", "mjs", "cjs", "jsx"]),
     text("JSON", file_types::JSON, &["json", "jsonc", "webmanifest"]).file_names(&[".prettierrc", ".eslintrc", ".babelrc"]),
     text("Markdown", file_types::MARKDOWN, &["md", "markdown"]),
-    text("PHP", file_types::TEXT, &["php", "phtml"]),
+    text("PHP", file_types::PHP, &["php", "phtml"]),
     text("Properties", file_types::PROPERTIES, &["properties"]),
-    text("Python", file_types::TEXT, &["py", "pyi", "pyw"]),
-    text("Ruby", file_types::TEXT, &["rb", "rake", "gemspec"]).file_names(&["gemfile", "rakefile", "podfile"]),
-    text("Rust", file_types::TEXT, &["rs"]),
+    text("Python", file_types::PYTHON, &["py", "pyi", "pyw"]),
+    text("Ruby", file_types::RUBY, &["rb", "rake", "gemspec"]).file_names(&["gemfile", "rakefile", "podfile"]),
+    text("Rust", file_types::RUST, &["rs"]),
     text("Shell Script", file_types::SHELL, &["sh", "bash", "zsh"]).file_names(&[
         ".bashrc",
         ".bash_profile",
@@ -195,7 +195,8 @@ mod tests {
     /// A language with highlighting has a file type.
     #[test]
     fn languages_have_types() {
-        for file_type in TYPES.iter().filter(|file_type| file_type.icon == file_types::TEXT) {
+        let mut files = TYPES.iter().filter(|file_type| file_type.is_language() && file_type.name != "Properties");
+        for file_type in &mut files {
             for extension in file_type.extensions {
                 let file = format!("a.{extension}");
                 assert!(jolt_syntax::Language::for_path(Path::new(&file)).is_some(), "{file}");

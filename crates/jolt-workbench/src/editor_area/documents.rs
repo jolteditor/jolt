@@ -80,6 +80,18 @@ impl EditorArea {
         }
     }
 
+    /// The same for a line, whose start the caret goes to.
+    pub(crate) fn show_line(&mut self, path: PathBuf, line: Option<usize>, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_place(path.clone(), None, preview, window, cx);
+        if let (Some(line), Some(editor)) = (line, self.cached_editor(&path)) {
+            editor.update(cx, |editor, cx| {
+                let document = editor.document();
+                let start = document.char_index(line.min(document.line_count() - 1), 0);
+                editor.move_caret_and_center(start, cx)
+            });
+        }
+    }
+
     /// Goes to a place that a language server tells (`LspDefinitionNavigationTarget.navigationRequest`).
     pub(crate) fn navigate_to_target(&mut self, target: &jolt_lsp::Target, window: &mut Window, cx: &mut Context<Self>) {
         self.navigate_to_place(target, true, window, cx);
