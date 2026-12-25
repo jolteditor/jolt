@@ -3375,6 +3375,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "uuid",
+ "windows 0.62.2",
 ]
 
 [[package]]
