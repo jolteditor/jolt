@@ -59,6 +59,7 @@ const IMPLEMENTED: &[&str] = &[
     "PreviousTab",
     "NextTab",
     "SplitVertically",
+    "TabList",
     "SplitHorizontally",
     "MoveTabRight",
     "MoveTabDown",

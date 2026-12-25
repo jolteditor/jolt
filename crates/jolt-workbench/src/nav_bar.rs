@@ -801,7 +801,7 @@ impl Render for NavBar {
             .when(floating, |bar| bar.bg(theme.color_chain(&["StatusBar.Breadcrumbs.floatingBackground", "List.background"], 0x2B2D30)))
             // `NavBarBorder.paintBorder`.
             .when(place == Place::Top && line > 0., |bar| bar.child(div().absolute().top_0().left_0().w_full().h(px(line)).bg(line_color)))
-            .child(self.scroll_bar.decorate(row, &self.scroll, px(0.), None, cx))
+            .child(self.scroll_bar.decorate(row, &self.scroll, cx))
             .children(self.context_menu.render(window))
     }
 }

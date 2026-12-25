@@ -4463,7 +4463,7 @@ impl Render for Workbench {
             jolt_ui::current_theme::editor_tabs::background(cx.theme()),
             self.editors.read(cx).fills(),
             // The tabs above the editors, in the first splits.
-            IslandCorners { window: background, gradient, top: jolt_settings::TabOptions::get(cx).placement != 0 },
+            IslandCorners { window: background, gradient },
             self.editors.clone(),
         )
         .flex_1()

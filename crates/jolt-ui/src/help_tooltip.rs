@@ -61,6 +61,8 @@ impl Alignment {
 #[derive(Clone)]
 pub struct HelpTooltip {
     title: SharedString,
+    /// A title that depends on where in its owner the pointer is.
+    title_at: Option<TitleAt>,
     shortcut: Option<SharedString>,
     /// The shortcut is a gray remark instead.
     remark: bool,
@@ -71,10 +73,28 @@ pub struct HelpTooltip {
     hide_delay: Duration,
 }
 
+/// The title for a point in the owner, or none where it has no tooltip (`JComponent.getToolTipText(MouseEvent)`).
+pub type TitleAt = std::rc::Rc<dyn Fn(Point<Pixels>) -> Option<SharedString>>;
+
 impl HelpTooltip {
+    /// A component's own tooltip text (`setToolTipText`, shown by `HelpTooltipManager`), by the place of the pointer. One that
+    /// shows already keeps its text when the pointer goes on to another part.
+    pub fn by_place(title_at: impl Fn(Point<Pixels>) -> Option<SharedString> + 'static) -> Self {
+        Self { title_at: Some(std::rc::Rc::new(title_at)), ..Self::new("") }
+    }
+
+    /// The tooltip with the pointer at `mouse` in its owner.
+    fn at(&self, mouse: Point<Pixels>) -> Option<std::borrow::Cow<'_, Self>> {
+        match &self.title_at {
+            Some(title_at) => title_at(mouse).map(|title| std::borrow::Cow::Owned(Self { title, title_at: None, ..self.clone() })),
+            None => Some(std::borrow::Cow::Borrowed(self)),
+        }
+    }
+
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
             title: title.into(),
+            title_at: None,
             shortcut: None,
             remark: false,
             description: None,
@@ -159,15 +179,27 @@ impl HelpTooltip {
                 let (state, tooltip) = (state.clone(), tooltip.clone());
                 move |hovered, window, cx| {
                     let mouse = window.mouse_position();
-                    state.update(
-                        cx,
-                        |state, cx| if *hovered { state.mouse_entered(&tooltip, mouse, cx) } else { state.mouse_exited(&tooltip, cx) },
-                    )
+                    state.update(cx, |state, cx| match *hovered {
+                        true if tooltip.at(mouse - state.owner.origin).is_some() => state.mouse_entered(&tooltip, mouse, cx),
+                        true => {}
+                        false => state.mouse_exited(&tooltip, cx),
+                    })
                 }
             })
             .on_mouse_move({
-                let state = state.clone();
-                move |event, _, cx| state.update(cx, |state, cx| state.mouse_moved(event.position, cx))
+                let (state, tooltip) = (state.clone(), tooltip.clone());
+                move |event, _, cx| {
+                    state.update(cx, |state, cx| match (tooltip.at(event.position - state.owner.origin).is_some(), state.hovered) {
+                        (true, true) => state.mouse_moved(event.position, cx),
+                        (true, false) => state.mouse_entered(&tooltip, event.position, cx),
+                        // `IdeTooltipManager.hideCurrentNow`: over a part of its own.
+                        (false, true) => {
+                            state.hovered = false;
+                            state.hide_popup(true, cx)
+                        }
+                        (false, false) => {}
+                    })
+                }
             })
             .capture_any_mouse_down({
                 let state = state.clone();
@@ -288,6 +320,8 @@ struct State {
     owner: Bounds<Pixels>,
     popup: Option<Popup>,
     hovered: bool,
+    /// Where the pointer was last.
+    pointer: Point<Pixels>,
     initial_show_scheduled: bool,
     /// The owner was pressed since the pointer came: a popup showing now is its own (`setMasterPopup`).
     pressed: bool,
@@ -298,6 +332,7 @@ struct State {
 impl State {
     fn mouse_entered(&mut self, tooltip: &HelpTooltip, mouse: Point<Pixels>, cx: &mut Context<Self>) {
         self.hovered = true;
+        self.pointer = mouse;
         self.pressed = false;
         // `mouseEntered`: a popup still showing (the pointer came back before it hid) is
         // cancelled, its window closed.
@@ -317,6 +352,7 @@ impl State {
     /// `mouseMoved`: once the first show has run, a move asks again; a tooltip already showing
     /// stays, but the request replaces its dismissal.
     fn mouse_moved(&mut self, mouse: Point<Pixels>, cx: &mut Context<Self>) {
+        self.pointer = mouse;
         if self.hovered && !self.initial_show_scheduled {
             self.schedule_show(mouse, RESHOW_DELAY, cx);
         }
@@ -388,6 +424,7 @@ impl State {
             return;
         };
         let (owner, mouse, showing) = (popup.owner, popup.mouse, self.shown);
+        let Some(tooltip) = tooltip.at(self.pointer - owner.origin).map(|tooltip| std::rc::Rc::new(tooltip.into_owned())) else { return };
         let state = cx.weak_entity();
         cx.defer(move |cx| {
             let opened = cx.update_window(owner_window, |_, window, cx| {
@@ -562,6 +599,8 @@ struct TipLayout {
 /// A line of the tooltip: the title's or a paragraph's, its shortcut at the end of the title's
 /// last line.
 struct TipRow {
+    /// What the title begins with in italics (`<i>`), a run of its own.
+    slanted: Option<SharedString>,
     text: SharedString,
     shortcut: Option<SharedString>,
     font_size: Pixels,
@@ -637,6 +676,7 @@ impl TipLayout {
         let gap = t.int("HelpTooltip.verticalGap", 4);
         // `HelpTooltip.maxWidth`: a label wider than this wraps in a `<div>` this wide.
         let max_width = px(t.int("HelpTooltip.maxWidth", 250) as f32);
+        let slanted = title.strip_prefix("<i>").and_then(|title| title.split_once("</i>")).map(|(slanted, _)| slanted);
         let mut rows = Vec::new();
         let mut width = px(0.);
         let mut multiline = false;
@@ -646,17 +686,30 @@ impl TipLayout {
             // The labels are HTML: each run of text is a view, whose width is rounded
             // (`FontMetrics.charsWidth`), and the shortcut is a run of its own (`getShortcutAsHtml`).
             let run = |text: &str| crate::text_metrics::java_text_width(text, &font, font_size, window).round();
+            let slanted_font = gpui::Font { style: gpui::FontStyle::Italic, ..font.clone() };
+            let slanted_run = |text: &str| crate::text_metrics::java_text_width(text, &slanted_font, font_size, window).round();
+            let slanted = slanted.filter(|_| rows.is_empty());
             let measure = |text: &str| {
+                let (start, text) = match slanted.and_then(|slanted| Some((slanted, text.strip_prefix(slanted)?))) {
+                    Some((slanted, text)) => (slanted_run(slanted), text),
+                    None => (0., text),
+                };
                 let key = shortcut.map_or("", |shortcut| shortcut.as_ref());
-                px(text.strip_suffix(key).map_or_else(|| run(text), |title| run(title) + run(key)))
+                px(start + text.strip_suffix(key).map_or_else(|| run(text), |title| run(title) + run(key)))
             };
             let mut wrapped = Vec::new();
             for line in lines {
                 if measure(&line) > max_width {
                     multiline = true;
-                    let lines = wrap(&line, max_width, &measure);
-                    width = lines.iter().map(|line| measure(line)).fold(width.max(max_width), Pixels::max);
-                    wrapped.extend(lines);
+                    // Swing's least width of a paragraph: the longest word of each of its runs, side by side.
+                    let longest = |text: &str, run: &dyn Fn(&str) -> f32| text.split(' ').map(run).fold(0., f32::max);
+                    let start = slanted.filter(|slanted| line.starts_with(*slanted)).unwrap_or("");
+                    let end = shortcut.filter(|shortcut| line.ends_with(shortcut.as_ref())).map_or("", |shortcut| shortcut.as_ref());
+                    let middle = &line[start.len()..line.len() - end.len()];
+                    let least = longest(start, &slanted_run) + longest(middle, &run) + longest(end, &run);
+                    let room = max_width.max(px(least));
+                    width = width.max(room);
+                    wrapped.extend(wrap(&line, room, &measure));
                 } else {
                     width = width.max(measure(&line));
                     wrapped.push(line);
@@ -675,13 +728,27 @@ impl TipLayout {
                     None => line,
                 };
                 let gap_before = if index == 0 && !rows.is_empty() { gap } else { 0 };
-                rows.push(TipRow { text: text.into(), shortcut: shortcut.cloned(), font_size, color, metrics, gap_before, link: false });
+                let slanted = slanted.filter(|slanted| index == 0 && text.starts_with(*slanted));
+                let text = text[slanted.map_or(0, str::len)..].to_owned();
+                let slanted = slanted.map(|slanted| slanted.to_owned().into());
+                rows.push(TipRow {
+                    slanted,
+                    text: text.into(),
+                    shortcut: shortcut.cloned(),
+                    font_size,
+                    color,
+                    metrics,
+                    gap_before,
+                    link: false,
+                });
             }
         };
         if !title.is_empty() {
+            let title =
+                title.strip_prefix("<i>").and_then(|title| title.split_once("</i>")).map_or(title.to_string(), |(a, b)| format!("{a}{b}"));
             let text = match shortcut {
                 Some(shortcut) => format!("{title}\u{a0}\u{a0}{shortcut}"),
-                None => title.to_string(),
+                None => title,
             };
             component(text.split("<br>").map(|line| line.trim().to_owned()).collect(), shortcut, header_size, foreground);
         }
@@ -745,7 +812,10 @@ impl TipLayout {
                         .child(format!("{}\u{a0}\u{a0}", row.text))
                         .child(div().text_color(shortcut_color).child(shortcut))
                         .into_any_element(),
-                    None => row.text.into_any_element(),
+                    None => match row.slanted {
+                        Some(slanted) => div().flex().child(div().italic().child(slanted)).child(row.text).into_any_element(),
+                        None => row.text.into_any_element(),
+                    },
                 };
                 let line = div()
                     .relative()

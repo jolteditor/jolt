@@ -43,8 +43,12 @@ mod line_status;
 mod places;
 pub(crate) use line_status::{changed_lines, line_status_ranges};
 mod storage;
+mod tab_layout;
+mod tab_strip;
 mod workspace;
 mod zoom_indicator;
+
+use tab_strip::TabButton;
 
 use std::path::{Path, PathBuf};
 
@@ -973,13 +977,18 @@ impl EditorArea {
         self.focus_active(window, cx);
     }
 
-    /// Closes the tabs `close` picks by index, keeping the others' order (`CloseAllEditorsAction.closeTabs`).
-    pub(crate) fn close_where(&mut self, side: usize, close: impl Fn(usize, &Path) -> bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Closes the tabs `close` picks by index of those that aren't pinned.
+    fn close_unpinned(&mut self, side: usize, close: impl Fn(usize, &Path) -> bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_where(side, |index, tab| !tab.pinned && close(index, &tab.path), window, cx);
+    }
+
+    /// Closes the tabs `close` picks, keeping the others' order (`CloseAllEditorsAction.closeTabs`).
+    fn close_where(&mut self, side: usize, close: impl Fn(usize, &EditorTab) -> bool, window: &mut Window, cx: &mut Context<Self>) {
         let doomed: Vec<PathBuf> = self
             .tabs
             .iter()
             .enumerate()
-            .filter(|(index, tab)| tab.in_side(side) && !tab.pinned && close(*index, &tab.path))
+            .filter(|(index, tab)| tab.in_side(side) && close(*index, tab))
             .map(|(_, tab)| tab.path.clone())
             .collect();
         for path in doomed {
@@ -1502,18 +1511,24 @@ impl EditorArea {
     pub(crate) fn tabs_state(&self, index: Option<usize>, cx: &App) -> crate::main_menu::TabsState {
         let mut state = crate::main_menu::TabsState { has_closed: self.has_closed(), ..Default::default() };
         let Some(index) = index.or(self.active) else { return state };
-        let Some((local, tabs, has_pins)) = self.group_tabs(index) else { return state };
-        let side = self.tabs[index].side;
+        let Some(tab) = self.tabs.get(index) else { return state };
+        let side = tab.side;
         // `CloseEditorsActionBase.getFilesToClose`.
-        let closes = |close: &dyn Fn(&EditorTab) -> bool| self.tabs.iter().any(|tab| tab.in_side(side) && !tab.pinned && close(tab));
-        state.index = local;
-        state.count = tabs.len();
+        let closes_in = |tabs: &[EditorTab], close: &dyn Fn(&EditorTab) -> bool| tabs.iter().any(|tab| tab.in_side(side) && close(tab));
+        let closes = |close: &dyn Fn(&EditorTab) -> bool| closes_in(&self.tabs, &|tab| !tab.pinned && close(tab));
+        state.count = self.tabs.iter().filter(|tab| tab.in_side(side)).count();
+        state.unpinned = closes(&|_| true);
+        state.before = closes_in(&self.tabs[..index], &|tab| !tab.pinned);
+        state.after = closes_in(&self.tabs[index + 1..], &|tab| !tab.pinned);
         state.unmodified = closes(&|tab| !is_changed(&tab.path, cx));
         state.read_only = closes(&|tab| tab.stamp.is_some_and(|stamp| stamp.readonly));
         state.preview = self.preview(index);
         state.pinned = self.pinned(index);
-        state.has_pins = has_pins;
+        state.has_pins = closes_in(&self.tabs, &|tab| tab.pinned);
+        state.vertical = TabOptions::get(cx).vertical();
         state.split = self.split() && self.groups.layout.contains(side);
+        state.groups = self.groups.count();
+        state.overflows = self.hides_tabs(side, cx);
         state
     }
 
@@ -1521,7 +1536,7 @@ impl EditorArea {
     pub(crate) fn close_unmodified(&mut self, side: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(side) = side.or_else(|| self.active.map(|index| self.tabs[index].side)) else { return };
         let changed: Vec<PathBuf> = self.tabs.iter().filter(|tab| is_changed(&tab.path, cx)).map(|tab| tab.path.clone()).collect();
-        self.close_where(side, |_, path| !changed.iter().any(|changed| changed == path), window, cx);
+        self.close_unpinned(side, |_, path| !changed.iter().any(|changed| changed == path), window, cx);
     }
     fn cancel_drag(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape"
@@ -1539,83 +1554,86 @@ impl EditorArea {
     /// A tab label (`EditorTabLabel`): the Islands rounded rectangle behind the file icon, name and
     /// close button. The label fills the tab row; its insets are negative vertically, and the
     /// content is centered in what they give (`Centerizer`).
-    fn render_tab(&self, index: usize, side: usize, active: bool, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+    ///
+    /// A tab is `given` its width when that may be less than it prefers, and is cut off at its left by `before`.
+    fn render_tab(
+        &self,
+        index: usize,
+        side: usize,
+        geometry: TabGeometry,
+        given: Option<Pixels>,
+        before: Pixels,
+        active: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let tab = self.tabs.get(index);
         let options = TabOptions::get(cx);
         let name = self.tab_title(index, cx);
         let selected = self.selected(side) == Some(index);
         let group = SharedString::from(format!("editor-tab-{side}-{index}"));
-        let preview = tab.is_some_and(|t| t.preview);
-        let geometry = TabGeometry::new(&name, TabKind::Strip { preview, badge: tab.is_some_and(|t| t.pinned || t.dirty()) }, window, cx);
 
         let text = if selected { editor_tabs::selected_foreground(theme, active) } else { editor_tabs::foreground(theme) };
-        // `EditorTabPresentationUtil.getFileForegroundColor`: the file's status color, if changed.
-        let text = match tab.and_then(|t| crate::commit_view::FileStatuses::of(&t.path, cx)) {
-            Some(status) => crate::commit_view::status_color(status, theme),
-            None => text,
-        };
+        let text = tab.and_then(|tab| status_color(tab, cx)).unwrap_or(text);
         let file = tab.map_or(DIFF_ICON, |tab| tab.icon);
-        let label = geometry.content(name.clone(), file, text, (!selected).then_some(group.clone()), cx);
-        let pill = jolt_ui::islands_tab::pill(
-            editor_tabs::row_height(theme),
-            TabOptions::get(cx).vertical(),
-            active,
-            selected,
-            tab.filter(|tab| self.is_non_project(tab)).map(|_| crate::project_view::non_project_color(cx)),
-            group.clone(),
-            theme,
-        );
-
         let pinned = tab.is_some_and(|t| t.pinned);
-        let dirty = tab.is_some_and(EditorTab::dirty);
+        let hovered = self.groups.hovered == Some((index, side));
+        let layout = geometry.layout(given, &options, pinned, hovered);
+        let color = tab.filter(|tab| self.is_non_project(tab)).map(|_| crate::project_view::non_project_color(cx));
+        // `paintFadeout`: over the start of a tab that is cut off there, over the end of a name that is cut off before its
+        // button, or of the whole tab.
+        let border = editor_tabs::TOP_BORDER;
+        let lines = border * if selected { 1. } else { 2. };
+        let whole = |color: Hsla| (color, border, geometry.height - lines - border * 2.);
+        let fade_at = |left: Pixels, angle: f32, (color, top, height): (Hsla, Pixels, Pixels)| {
+            let stops = (gpui::linear_color_stop(color.opacity(0.), 0.), gpui::linear_color_stop(color, 1.));
+            let place = div().absolute().left(left).w(editor_tabs::FADEOUT_WIDTH).top(top).h(height);
+            place.bg(gpui::linear_gradient(angle, stops.0, stops.1))
+        };
+        let start_fade = (before > px(0.)).then(|| fade_at(before, 270., whole(editor_tabs::background(theme))));
+        let fade = layout.fade.map(|end| match end {
+            TabFade::Name => {
+                let color = jolt_ui::islands_tab::composed_background(active, hovered, selected, color, theme);
+                let place = (color, geometry.component_y, geometry.component_height);
+                fade_at(layout.text_end - editor_tabs::FADEOUT_WIDTH, 90., place)
+            }
+            TabFade::Tab => fade_at(layout.width - editor_tabs::FADEOUT_WIDTH, 90., whole(editor_tabs::background(theme))),
+        });
+        let label = geometry.content(name.clone(), file, text, (!selected).then_some(group.clone()), cx);
+        let label = div().absolute().left_0().top_0().bottom_0().w(layout.text_end).overflow_hidden().child(label);
+        let pill = jolt_ui::islands_tab::pill(geometry.height, options.vertical(), active, selected, color, group.clone(), theme);
+        let pill = div().absolute().left_0().top_0().bottom_0().w(layout.pill_width).child(pill);
         // CloseTab.getIcon checks the action button's hover state independently
         // of the hover that reveals the button on an unselected tab.
-        let button_group = SharedString::from(format!("close-tab-{side}-{index}"));
-        let show_close = !pinned && options.close != 2;
-        let close = div()
-            .id(("close-tab", index))
-            .group(button_group.clone())
-            .absolute()
-            .left(geometry.close_x)
-            .top(geometry.icon_y)
-            .size(px(16.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(pinned, |d| d.child(icon("expui/general/pin.svg")))
-            .when(dirty, |d| {
-                let diameter = px(6.);
-                // CloseTab.BadgeDotProvider centers the pin's badge at (0.7, 0.2).
-                d.child(
-                    div()
-                        .absolute()
-                        .size(diameter)
-                        .rounded_full()
-                        .when(pinned, |dot| dot.left(px(16.) * 0.7 - diameter / 2.).top(px(16.) * 0.2 - diameter / 2.))
-                        .bg(theme.color_or("IconBadge.infoBackground", if theme.is_dark() { 0x548AF7 } else { 0x588CF3 }))
-                        .when(show_close, |dot| dot.group_hover(button_group.clone(), |s| s.invisible())),
-                )
-            })
-            .when(show_close, |d| {
-                d.when(!dirty, |d| {
-                    d.child(div().absolute().group_hover(button_group.clone(), |s| s.invisible()).child(icon(general::CLOSE_SMALL)))
-                })
-                .child(div().absolute().invisible().group_hover(button_group, |s| s.visible()).child(icon(general::CLOSE_SMALL_HOVERED)))
-            })
-            .when(!selected && !dirty && !pinned, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.choose_side(index, side);
-                if pinned {
-                    this.tab_action("PinActiveEditorTab", index, window, cx);
-                } else {
-                    this.close_label(index, window, cx)
-                }
-            }));
+        let button = tab.and_then(|tab| TabButton::of(tab, &options)).map(|button| {
+            let tooltip = button.tooltip(options.close, cx).map(jolt_ui::help_tooltip::HelpTooltip::new);
+            // The button is as tall as the tab (`TabLabel.actionPanel`).
+            let button_group = SharedString::from(format!("close-tab-{side}-{index}"));
+            let button = div()
+                .id(("close-tab", index))
+                .group(button_group.clone())
+                .absolute()
+                .left(layout.close_x)
+                .top_0()
+                .h_full()
+                .pt(geometry.icon_y)
+                .child(button.render(button_group, cx))
+                .when(!selected && !button.is_kept(), |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.press_tab_button(index, side, event.modifiers().alt, window, cx)
+                }));
+            match tooltip {
+                Some(tooltip) => tooltip.wrap(button, SharedString::from(format!("close-tab-tip-{side}-{index}"))).into_any_element(),
+                None => button.into_any_element(),
+            }
+        });
+        let button_place = button.is_some().then(|| layout.close_x..layout.close_x + TabGeometry::ICON_SIZE);
+        let tooltip = tab.map(|tab| self.tab_tooltip(tab, &name, &geometry, layout.text_end.min(layout.width), button_place, cx));
 
         let tab_bounds = self.tab_bounds.clone();
-        div()
+        let label_element = div()
             .id(("editor-tab", index))
             .when(tab.is_some(), |d| {
                 // GPUI copies the source cursor onto the active drag. Keep the
@@ -1642,8 +1660,20 @@ impl EditorArea {
             .group(group.clone())
             .relative()
             .flex_none()
-            .w(geometry.width)
-            .h(editor_tabs::row_height(theme))
+            .w(layout.width)
+            .h(geometry.height)
+            .when(given.is_some(), |d| d.overflow_hidden())
+            // `TabLabel.isHovered`, for a tab that is laid out in another way then. The tab's own hover is its tooltip's.
+            .children(layout.is_cut.then(|| {
+                div().id(("editor-tab-hover", index)).absolute().size_full().on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    if *over {
+                        this.groups.hovered = Some((index, side));
+                    } else if this.groups.hovered == Some((index, side)) {
+                        this.groups.hovered = None;
+                    }
+                    cx.notify();
+                }))
+            }))
             .child(
                 canvas(
                     |_, _, _| {},
@@ -1656,7 +1686,9 @@ impl EditorArea {
             )
             .child(pill)
             .child(label)
-            .when(options.close != 2 || pinned || dirty, |d| d.child(close))
+            .children(button)
+            .children(start_fade)
+            .children(fade)
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(move |this, _, window, cx| {
@@ -1691,88 +1723,11 @@ impl EditorArea {
                 }
                 this.choose_side(index, side);
                 this.activate(index, window, cx)
-            }))
-    }
-
-    /// The tab row: the labels from `FIRST_TAB_OFFSET`, overlapping by the border thickness
-    /// (`JBTabsImpl.tabHGap`), the entry point button (⋮) at the right end, and the border lines
-    /// of `JBEditorTabsBorder`.
-    fn render_tab_row(&self, side: usize, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let active = window.is_window_active()
-            && (self.groups.floating.contains_key(&side) || (side == self.side() && self.focus_handle.contains_focused(window, cx)));
-        let row_height = editor_tabs::row_height(theme);
-        let actions = editor_tabs::actions_insets(theme);
-        let button = px(jolt_ui::action_toolbar::BUTTON_HEIGHT);
-        let vertical = TabOptions::get(cx).vertical();
-        let below = TabOptions::get(cx).after() && !vertical;
-        // Above the editor the row holds the top border too (`JBEditorTabsBorder.effectiveBorder`).
-        let top = if vertical || below { px(0.) } else { editor_tabs::TOP_BORDER };
-        let bottom_line = !self.selected(side).and_then(|index| self.tabs.get(index)).is_some_and(|tab| {
-            let content = tab.mirrors.get(&side).filter(|_| tab.side != side).unwrap_or(&tab.content);
-            self.has_banner(tab, cx) || matches!(content, TabContent::Editor(editor) if editor.read(cx).has_search_bar())
-        });
-        let tabs: Vec<_> = (0..self.tabs.len())
-            .filter(|&i| self.tabs[i].in_side(side))
-            .map(|index| self.render_tab(index, side, active, window, cx))
-            .collect();
-        div()
-            .id("editor-tabs")
-            .relative()
-            .flex_none()
-            .when(!vertical, |d| d.h(top + row_height))
-            .when(vertical, |d| d.h_full().pt(row_height))
-            .child(
-                div()
-                    .id("editor-tab-labels")
-                    .when(!vertical, |d| {
-                        d.absolute()
-                            .top(top)
-                            .left(editor_tabs::FIRST_TAB_OFFSET)
-                            .right(actions.left + button + actions.right)
-                            .h(row_height)
-                            .overflow_x_scroll()
-                    })
-                    .when(vertical, |d| d.flex_col().h_full().overflow_y_scroll().pt(editor_tabs::side_tabs_top_inset(theme)))
-                    .flex()
-                    .gap(-editor_tabs::TOP_BORDER)
-                    .when_some(self.groups.scroll.get(&side), |d, h| d.track_scroll(h))
-                    .children(tabs),
-            )
-            // `JBEditorTabsBorder.paintBorder`: a line under the last row of labels, at the row height plus the first label's
-            // y less the thickness, or on top of a row below the editor. It is left out over a banner, whose
-            // editor has a border of its own, and over a find bar
-            // (`EditorTabbedContainer.shouldPaintBottomBorder`, `shouldPaintEditorTabsBottomBorder`).
-            .children((bottom_line || below).then(|| {
-                div()
-                    .absolute()
-                    .top(if below { px(0.) } else { row_height })
-                    .left_0()
-                    .right_0()
-                    .h(editor_tabs::TOP_BORDER)
-                    .bg(editor_tabs::under_tabs_border_color(theme))
-            }))
-            // `getEntryPointRect` then `centerEntryPointToolbarPosition`, which moves it 2px right.
-            .child(div().absolute().right(actions.right - px(2.)).top(top + ((row_height - button) / 2.).floor()).child(
-                ActionButton::new("editor-tabs-entry-point", general::MORE_VERTICAL).action("EditorTabsEntryPoint", None).on_click(
-                    cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        if let Some(index) = this.selected(side) {
-                            this.choose_side(index, side);
-                            this.tab_popup(index, event.position(), window, cx);
-                        }
-                    }),
-                ),
-            ))
-            .when_some(self.groups.bars.get(&side), |row, bar| {
-                let selected = self.selected(side).map(|i| self.tabs[..i].iter().filter(|t| t.in_side(side)).count());
-                bar.decorate(
-                    row,
-                    &self.groups.scroll[&side],
-                    if vertical { row_height } else { actions.left + button + actions.right },
-                    selected,
-                    cx,
-                )
-            })
+            }));
+        match tooltip {
+            Some(tooltip) => tooltip.wrap(label_element, SharedString::from(format!("editor-tab-tip-{side}-{index}"))).into_any_element(),
+            None => label_element.into_any_element(),
+        }
     }
 
     /// Whether the project isn't trusted, and the tab's file is an `.analysisignore` or an `.editorconfig` with something
@@ -1839,6 +1794,7 @@ impl EditorArea {
 
 impl Render for EditorArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_pinned_first();
         let vertical = TabOptions::get(cx).vertical();
         for side in self.tabs.iter().flat_map(|t| std::iter::once(t.side).chain(t.mirrors.keys().copied())) {
             self.groups.panes.entry(side).or_default();
@@ -1998,13 +1954,17 @@ impl EmptyTextStyle {
 
 #[derive(Clone, Copy)]
 enum TabKind {
-    Strip { preview: bool, badge: bool },
+    Strip { preview: bool, pinned: bool, dirty: bool },
     Drop,
 }
 
 /// Where the parts of a tab label go, from its top-left corner.
 struct TabGeometry {
     kind: TabKind,
+    insets: gpui::Edges<Pixels>,
+    /// The name's component (`SimpleColoredComponent`).
+    component_y: Pixels,
+    component_height: Pixels,
     height: Pixels,
     width: Pixels,
     icon_x: Pixels,
@@ -2015,24 +1975,76 @@ struct TabGeometry {
     close_x: Pixels,
 }
 
+/// Where a tab puts its parts in the width it is given (`TabLabel.TabLabelLayout`).
+struct TabLayout {
+    width: Pixels,
+    pill_width: Pixels,
+    /// Where the room for the name ends.
+    text_end: Pixels,
+    close_x: Pixels,
+    is_cut: bool,
+    fade: Option<TabFade>,
+}
+
+/// What fades out at the end of a cut off tab.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TabFade {
+    Name,
+    Tab,
+}
+
 impl TabGeometry {
+    fn layout(&self, given: Option<Pixels>, options: &TabOptions, pinned: bool, hovered: bool) -> TabLayout {
+        let width = given.unwrap_or(self.width);
+        let is_cut = width < self.width;
+        let button = if pinned || options.close != 2 { px(16.) } else { px(0.) };
+        let at_left = options.close == 1;
+        // A tab that isn't hovered keeps its parts where they go with enough room, cut off at its end (`layoutScrollable`).
+        // Else the button stays inside, and the name gives way (`BorderLayout`).
+        let is_natural = given.is_none() || (is_cut && (!hovered || !options.vertical()) && !pinned && options.close == 0);
+        if is_natural {
+            let fade = (width < self.width - editor_tabs::TOP_BORDER).then_some(TabFade::Tab);
+            return TabLayout { width, pill_width: self.width, text_end: self.width, close_x: self.close_x, is_cut, fade };
+        }
+        let content_end = width - self.insets.right - if at_left { px(0.) } else { button };
+        let close_x = if at_left { self.close_x } else { content_end };
+        let fade = (width < self.width - editor_tabs::TOP_BORDER).then_some(TabFade::Name);
+        TabLayout { width, pill_width: width, text_end: content_end, close_x, is_cut, fade }
+    }
+
+    /// The file's icon and the button.
+    const ICON_SIZE: Pixels = px(16.);
+
     fn new(name: &SharedString, kind: TabKind, window: &Window, cx: &App) -> Self {
         let theme = cx.theme();
         let font_size = editor_tabs::font_size(theme);
         let metrics = FontMetrics::new(&theme.ui_font_family, font_size, FontWeight::NORMAL, cx);
         let options = TabOptions::get(cx);
         let drop = matches!(kind, TabKind::Drop);
-        let insets = if drop && options.vertical() { editor_tabs::vertical_tab_insets(theme) } else { editor_tabs::tab_insets(theme) };
-        // JBTabsImpl.startDropOver paints at EditorTabLabel.getPreferredHeight,
+        // `editorTabLabelInsets`.
+        let insets = if options.vertical() { editor_tabs::vertical_tab_insets(theme) } else { editor_tabs::tab_insets(theme) };
+        // `EditorTabLabel.getPreferredHeight`, which tabs at a side keep; `JBTabsImpl.startDropOver` paints at it too,
         // before the strip layout stretches the label to the header height.
-        let row_height = if drop {
+        let row_height = if drop || options.vertical() {
             const UNSCALED_PREF_HEIGHT: Pixels = px(28.);
             UNSCALED_PREF_HEIGHT - insets.top - insets.bottom - editor_tabs::TOP_BORDER
         } else {
             editor_tabs::row_height(theme)
         };
-        let content = if drop { editor_tabs::no_action_insets(theme) } else { editor_tabs::content_insets(theme) };
-        let icon_size = px(16.);
+        // `JBUI.CurrentTheme.EditorTabs.tabContentInsets`, by whether and where there is a button (`TabLabel.actionsPosition`,
+        // `EditorTabLabel.isShowTabActions`).
+        let (pinned, dirty) = match kind {
+            TabKind::Strip { pinned, dirty, .. } => (pinned, dirty),
+            TabKind::Drop => (false, false),
+        };
+        let at_left = !drop && options.close == 1;
+        let content = match options.close {
+            _ if drop => editor_tabs::no_action_insets(theme),
+            2 if !pinned => editor_tabs::no_action_insets(theme),
+            1 => editor_tabs::left_content_insets(theme),
+            _ => editor_tabs::content_insets(theme),
+        };
+        let icon_size = Self::ICON_SIZE;
 
         // The label content (`SimpleColoredComponent`, no ipad) is as tall as the text or the
         // icon, centered in the label less its insets; the icon is centered in it too.
@@ -2044,27 +2056,28 @@ impl TabGeometry {
         let baseline = component_y + metrics.colored_component_baseline(component_height);
 
         // `SimpleColoredComponent.computePreferredSize` rounds the icon, gap and text width up; the
-        // text's width comes from integer metrics.
+        // text's width is the exact one, rounded up with them (all else is whole).
         let mut font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
         if matches!(kind, TabKind::Strip { preview: true, .. }) {
             font.style = gpui::FontStyle::Italic;
         }
-        let text_width = jolt_ui::text_metrics::java_string_width(name, &font, font_size, window);
+        let text_width = px(jolt_ui::text_metrics::java_text_width(name, &font, font_size, window).ceil());
 
         // The label's own text border (`SimpleColoredComponent.border`, `JBUI.Borders.empty(1)`,
         // which `label.border = null` leaves alone) adds a pixel on each side of the text.
-        let badge = matches!(kind, TabKind::Strip { badge: true, .. });
-        let start = insets.left + content.left;
-        let leading = if !drop && options.close == 1 { icon_size } else { px(0.) };
-        let icon_x = start + leading;
+        // The button is outside of the content's insets.
+        let icon_x = insets.left + if at_left { icon_size } else { px(0.) } + content.left;
         let text_x = icon_x + if options.icons { icon_size + editor_tabs::ICON_TEXT_GAP } else { px(0.) } + px(1.);
         let end = text_x + text_width + px(1.) + content.right;
-        let close_x = if options.close == 1 { start } else { end };
-        let trailing = if !drop && (options.close == 0 || (options.close == 2 && badge)) { icon_size } else { px(0.) };
+        let close_x = if at_left { insets.left } else { end };
+        let trailing = if !drop && (options.close == 0 || (options.close == 2 && (pinned || dirty))) { icon_size } else { px(0.) };
         let width = end + trailing + insets.right;
 
         Self {
             kind,
+            insets,
+            component_y: px(component_y as f32),
+            component_height: px(component_height as f32),
             height: row_height,
             width,
             icon_x,
@@ -2086,6 +2099,18 @@ impl TabGeometry {
         } else {
             text
         };
+        let name_in = |color: Hsla| {
+            div()
+                .absolute()
+                .left(self.text_x)
+                .top(self.text_top)
+                .when(matches!(self.kind, TabKind::Strip { preview: true, .. }), |d| d.italic())
+                .text_size(editor_tabs::font_size(theme))
+                .line_height(self.text_line_height)
+                .whitespace_nowrap()
+                .text_color(color)
+                .child(name.clone())
+        };
         div()
             .absolute()
             .size_full()
@@ -2100,21 +2125,10 @@ impl TabGeometry {
                         .child(icon(file)),
                 )
             })
-            .child(
-                // Text takes its color at layout, where only an element with an id knows of the hover.
-                div()
-                    .id("name")
-                    .absolute()
-                    .left(self.text_x)
-                    .top(self.text_top)
-                    .when(matches!(self.kind, TabKind::Strip { preview: true, .. }), |d| d.italic())
-                    .text_size(editor_tabs::font_size(theme))
-                    .line_height(self.text_line_height)
-                    .whitespace_nowrap()
-                    .text_color(color)
-                    .when_some(hover, |d, g| d.group_hover(g, move |s| s.text_color(text)))
-                    .child(name),
-            )
+            // Text takes its color at layout, which doesn't know what a turn of the wheel brings under the pointer: the name in
+            // its color under the pointer is another one.
+            .child(name_in(color).when_some(hover.clone(), |name, group| name.group_hover(group, |s| s.invisible())))
+            .children(hover.map(|group| name_in(text).invisible().group_hover(group, |s| s.visible())))
     }
 }
 
@@ -2133,6 +2147,11 @@ fn content_changed(old: Option<FileStamp>, new: Option<FileStamp>) -> bool {
     old.map(|s| (s.modified, s.len)) != new.map(|s| (s.modified, s.len))
 }
 
+/// `EditorTabPresentationUtil.getFileForegroundColor`: the color of the status of a tab's file, if it is changed.
+fn status_color(tab: &EditorTab, cx: &App) -> Option<Hsla> {
+    Some(crate::commit_view::status_color(crate::commit_view::FileStatuses::of(&tab.path, cx)?, cx.theme()))
+}
+
 /// `FileEditorManager.isChanged`: neither unchanged in version control nor unversioned.
 fn is_changed(path: &Path, cx: &App) -> bool {
     matches!(crate::commit_view::FileStatuses::of(path, cx), Some(Some(_)))
@@ -2141,6 +2160,53 @@ fn is_changed(path: &Path, cx: &App) -> bool {
 fn stamp(path: &Path) -> Option<FileStamp> {
     let metadata = std::fs::metadata(path).ok()?;
     Some(FileStamp { modified: metadata.modified().ok()?, len: metadata.len(), readonly: metadata.permissions().readonly() })
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    /// A tab 100 wide with its button at 78, or on the left.
+    fn tab(close: usize) -> (TabGeometry, TabOptions) {
+        let geometry = TabGeometry {
+            kind: TabKind::Drop,
+            insets: gpui::Edges { left: px(6.), right: px(6.), ..Default::default() },
+            component_y: px(0.),
+            component_height: px(19.),
+            height: px(41.),
+            width: px(100.),
+            icon_x: px(10.),
+            icon_y: px(12.),
+            text_x: px(31.),
+            text_top: px(12.),
+            text_line_height: px(16.),
+            close_x: if close == 1 { px(6.) } else { px(78.) },
+        };
+        (geometry, TabOptions { placement: 1, close, ..Default::default() })
+    }
+
+    fn cut(close: usize, pinned: bool, hovered: bool) -> (f32, f32, Option<TabFade>) {
+        let (geometry, options) = tab(close);
+        let layout = geometry.layout(Some(px(80.)), &options, pinned, hovered);
+        (layout.text_end.into(), layout.close_x.into(), layout.fade)
+    }
+
+    #[test]
+    fn a_cut_off_tab_keeps_its_button_in_view_once_hovered() {
+        let (geometry, options) = tab(0);
+        assert_eq!(geometry.layout(None, &options, false, true).fade, None);
+        assert_eq!(cut(0, false, false), (100., 78., Some(TabFade::Tab)));
+        assert_eq!(cut(0, false, true), (58., 58., Some(TabFade::Name)));
+        assert_eq!(cut(0, true, false), (58., 58., Some(TabFade::Name)));
+    }
+
+    #[test]
+    fn a_name_has_the_room_of_a_button_on_the_other_side_or_of_none() {
+        assert_eq!(cut(1, false, false), (74., 6., Some(TabFade::Name)));
+        assert_eq!(cut(2, false, false).0, 74.);
+        // A pin shows without close buttons too.
+        assert_eq!(cut(2, true, false).0, 58.);
+    }
 }
 
 #[cfg(test)]

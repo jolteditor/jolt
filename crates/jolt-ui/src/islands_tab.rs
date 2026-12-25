@@ -21,6 +21,23 @@ pub fn pill_rows(height: Pixels, side: bool, theme: &Theme) -> (Pixels, Pixels) 
     ((v_offset / 2.).floor(), height - v_offset)
 }
 
+/// `IslandsTabPainter.getEditorTabComposedBgColor`: what a tab's background looks like, opaque, which the end of its name fades to.
+pub fn composed_background(active: bool, hovered: bool, selected: bool, color: Option<Hsla>, theme: &Theme) -> Hsla {
+    let fill = editor_tabs::pill_colors(theme, active, hovered, selected).0.unwrap_or(gpui::transparent_black());
+    let fill = match color {
+        Some(color) if selected => {
+            if active {
+                color
+            } else {
+                color.alpha(COLOR_TAB_ALPHA)
+            }
+        }
+        Some(color) => alpha_blending(fill, color),
+        None => fill,
+    };
+    alpha_blending(fill, editor_tabs::background(theme))
+}
+
 /// The pill of a tab label `height` tall, filled and outlined for the tab's state, to put first in
 /// the label (absolutely, `getHOffsetUnscaled` in from its sides). With the mouse over `group`, the
 /// label's group, it takes the hovered colors.

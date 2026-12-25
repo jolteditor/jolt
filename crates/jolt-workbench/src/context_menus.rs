@@ -609,14 +609,22 @@ pub(crate) struct TabContext {
 /// An editor tab's popup menu (`IdeActions.GROUP_EDITOR_TAB_POPUP`).
 pub(crate) fn editor_tab_menu(context: &TabContext, cx: &App) -> Vec<MenuEntry> {
     let git_group = ActionGroups::entries_at("Git.ContextMenu", "EditorTabPopup", cx);
-    present(ActionGroups::entries_at("EditorTabPopupMenu", "EditorTabPopup", cx), &|item| present_editor_tab(item, context, &git_group))
+    present(ActionGroups::entries_at("EditorTabPopupMenu", "EditorTabPopup", cx), &|item| present_editor_tab(item, context, &git_group, cx))
 }
 
-fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[MenuEntry]) -> bool {
+fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[MenuEntry], cx: &App) -> bool {
     if let Some(enabled) = context.tabs.enabled(&item.id) {
+        let enabled = enabled
+            && match item.id.as_ref() {
+                // `CloseAllUnpinnedEditorsAction.isActionEnabled`: from a popup menu, only where some are pinned.
+                "CloseAllUnpinnedEditors" => context.tabs.has_pins,
+                // `SplitterAction.UnsplitAll.update`.
+                "UnsplitAll" => context.tabs.groups > 2,
+                _ => true,
+            };
         item.set_enabled(enabled);
-        if item.id == "PinActiveEditorTab" {
-            item.text = if context.tabs.pinned { "Unpin Tab" } else { "Pin Tab" }.into();
+        if let Some(text) = context.tabs.text(&item.id, cx) {
+            item.text = text.into();
         }
         // `CloseEditorsActionBase.update`: from a popup menu, shown only while it has tabs to close.
         return enabled || matches!(item.id.as_ref(), "CloseContent" | "CloseAllEditorsButActive" | "CloseAllEditors");
@@ -1419,5 +1427,5 @@ fn copy_row(
             .child(label(copied.into(), copied_x, info))
             .into_any_element()
     };
-    jolt_ui::list_popup::CustomRow { height, width: 0., selection: None, render: std::rc::Rc::new(render) }
+    jolt_ui::list_popup::CustomRow { height, width: 0., selection: None, inset: None, background: None, render: std::rc::Rc::new(render) }
 }

@@ -236,5 +236,5 @@ fn row(target: &TargetPresentation, rows: TargetRows, list_width: &Rc<Cell<f32>>
             .children(target.location_icon.map(|icon| div().absolute().right(px(right)).top(px(icon_y)).child(jolt_ui::icon(icon))))
             .into_any_element()
     };
-    CustomRow { height: layout.height as f32, width, selection: None, render: Rc::new(render) }
+    CustomRow { height: layout.height as f32, width, selection: None, inset: None, background: None, render: Rc::new(render) }
 }

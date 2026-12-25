@@ -1,0 +1,195 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-api/src/com/intellij/ui/tabs/impl/singleRow/SingleRowLayout.java
+// - platform/platform-api/src/com/intellij/ui/tabs/impl/singleRow/ScrollableSingleRowLayout.java
+// - platform/platform-api/src/com/intellij/ui/tabs/impl/singleRow/SingleRowLayoutStrategy.java
+// - platform/platform-api/src/com/intellij/ui/tabs/impl/singleRow/SingleRowPassInfo.java
+// - platform/platform-api/src/com/intellij/ui/tabs/impl/JBTabsImpl.kt (ScrollBarActivityTracker, updateScrollBarModel)
+
+//! Where the labels of a group's tabs go along their row or column: how far it scrolls, which labels are cut off, and which
+//! count as hidden.
+
+use std::ops::Range;
+use std::time::Duration;
+
+use jolt_ui::action_toolbar::BUTTON_WIDTH;
+
+/// `DEADZONE_FOR_DECLARE_TAB_HIDDEN`: a tab cut off by no more than this isn't hidden.
+const HIDDEN_DEADZONE: f32 = 10.;
+/// `JBTabsImpl.tabHGap`: labels overlap by the border's thickness.
+const OVERLAP: f32 = 1.;
+/// `Vertical.getAdditionalLength`: the room below the last tab in a column, for the buttons there.
+const SIDE_ADDITIONAL_LENGTH: f32 = 32.;
+/// `ScrollBarActivityTracker.RELAYOUT_DELAY`.
+pub(super) const RELAYOUT_DELAY: Duration = Duration::from_millis(2000);
+
+/// Tabs in a row above or below the editor, or in a column beside it.
+pub(super) struct SingleRow {
+    pub vertical: bool,
+    /// The room for the row or column.
+    pub room: f32,
+    /// Before the first label.
+    pub start: f32,
+    /// `getActionsInsets` before and after the buttons.
+    pub actions: (f32, f32),
+    /// The labels' preferred lengths.
+    pub labels: Vec<f32>,
+}
+
+impl SingleRow {
+    /// `SingleRowLayoutStrategy.getToFitLength`: the buttons beside a row take their room; those below a column don't.
+    fn to_fit(&self) -> f32 {
+        if self.vertical { self.room - self.start } else { self.room - BUTTON_WIDTH - self.actions.0 - self.actions.1 }
+    }
+
+    /// `calculateRequiredLength`.
+    pub fn required(&self) -> f32 {
+        let labels: f32 = self.labels.iter().map(|length| length - OVERLAP).sum();
+        self.start + labels + if self.vertical { SIDE_ADDITIONAL_LENGTH } else { 0. }
+    }
+
+    /// Whether the labels don't fit, which shows the button that lists the hidden ones (`layoutMoreButton`).
+    pub fn overflows(&self) -> bool {
+        self.required() > self.to_fit()
+    }
+
+    /// `getMoreRectAxisSize`: the list button's room in a row, a toolbar of one button (`JBTabsImpl.moreToolbarPreferredSize`).
+    fn more(&self) -> f32 {
+        if self.vertical { 0. } else { BUTTON_WIDTH }
+    }
+
+    /// Where the labels end (`applyTabLayout`).
+    pub fn end(&self) -> f32 {
+        self.to_fit() - if self.overflows() { self.more() } else { 0. }
+    }
+
+    /// `SingleRowPassInfo.getScrollExtent`: how much of the length the scroll bar shows.
+    pub fn extent(&self) -> f32 {
+        if self.vertical {
+            return self.room;
+        }
+        let buttons = if self.overflows() { 2. * BUTTON_WIDTH } else { BUTTON_WIDTH };
+        self.room - self.actions.1 - buttons - self.actions.0
+    }
+
+    /// How far it scrolls. The layout lets the labels go further (`clampScrollOffsetToBounds`), but the scroll bar's model
+    /// takes that back.
+    pub fn most(&self) -> f32 {
+        if self.overflows() { (self.required() - self.extent()).max(0.) } else { 0. }
+    }
+
+    /// `doScrollToSelectedTab`. It leaves out what is before the first label, so a tab scrolled to at the end is cut off by it.
+    pub fn scrolled_to(&self, selected: usize, offset: f32) -> f32 {
+        let before: f32 = self.labels[..selected].iter().map(|length| length - OVERLAP).sum();
+        let length = self.labels[selected] - OVERLAP;
+        let most = self.to_fit() - self.more();
+        let position = before - offset;
+        let offset = if position < 0. || (position + length > most && length >= most) {
+            before
+        } else if position + length > most {
+            before + length - most
+        } else {
+            offset
+        };
+        offset.clamp(0., self.most())
+    }
+
+    /// `layoutLabels`: where each label starts and ends; none after the first that doesn't fit.
+    pub fn places(&self, offset: f32) -> Vec<Option<Range<f32>>> {
+        let (overflows, end) = (self.overflows(), self.end());
+        let mut position = self.start - offset;
+        let mut stopped = false;
+        let place = |length: &f32| {
+            if stopped {
+                return None;
+            }
+            stopped = overflows && position + length > end;
+            let cut = if stopped && !self.vertical { end } else { position + length };
+            let place = position..cut.max(position);
+            position = place.end - OVERLAP;
+            Some(place)
+        };
+        self.labels.iter().map(place).collect()
+    }
+
+    /// `isTabHidden`: cut off by more than a little.
+    pub fn is_hidden(&self, index: usize, place: Option<&Range<f32>>) -> bool {
+        place.is_none_or(|place| place.start < -HIDDEN_DEADZONE || place.end - place.start < self.labels[index] - HIDDEN_DEADZONE)
+    }
+}
+
+/// `JBTabsImpl.groupPinnedFirst` (the advanced setting `editor.keep.pinned.tabs.on.left`, on by default): which tabs change
+/// places. A pinned one doesn't go before the others: it takes the place of the first that isn't pinned, which takes its.
+pub(super) fn pinned_first(pinned: &[bool]) -> Vec<(usize, usize)> {
+    let mut swaps = vec![];
+    let mut first_other = None;
+    for (place, &pinned) in pinned.iter().enumerate() {
+        match first_other.as_mut() {
+            Some(first) if pinned => {
+                swaps.push((*first, place));
+                *first += 1;
+            }
+            None if !pinned => first_other = Some(place),
+            _ => {}
+        }
+    }
+    swaps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pinned_tab_changes_places_with_the_first_other_one() {
+        assert_eq!(pinned_first(&[true, true, false]), []);
+        assert_eq!(pinned_first(&[true, false, false, true]), [(1, 3)]);
+        assert_eq!(pinned_first(&[false, true, true]), [(0, 1), (1, 2)]);
+    }
+
+    /// Eleven tabs in a frame 800 wide, as IntelliJ lays them out.
+    fn row() -> SingleRow {
+        let labels = [98., 91., 96., 86., 90., 86., 98., 96., 100., 98., 93.].to_vec();
+        SingleRow { vertical: false, room: 720., start: 3., actions: (5., 8.), labels }
+    }
+
+    #[test]
+    fn a_row_that_fits_neither_scrolls_nor_cuts() {
+        let row = SingleRow { room: 1120., ..row() };
+        assert!(!row.overflows());
+        assert_eq!(row.most(), 0.);
+        assert_eq!(row.scrolled_to(10, 0.), 0.);
+        assert_eq!(row.places(0.)[1], Some(100. ..191.));
+        assert!((0..11).all(|index| !row.is_hidden(index, row.places(0.)[index].as_ref())));
+    }
+
+    #[test]
+    fn scrolls_to_the_selected_tab_and_lists_the_hidden_ones() {
+        let row = row();
+        assert_eq!((row.end(), row.extent()), (655., 655.));
+        let offset = row.scrolled_to(9, 0.);
+        let places = row.places(offset);
+        // Cut off by what is before the first label.
+        assert_eq!(places[9].as_ref().map(|place| place.end), Some(655.));
+        assert_eq!(places[9].as_ref().map(|place| place.end - place.start), Some(94.));
+        assert_eq!(places[10], None);
+        let hidden: Vec<_> = (0..11).filter(|&index| row.is_hidden(index, places[index].as_ref())).collect();
+        assert_eq!(hidden, [0, 1, 2, 10]);
+        // A tab in view stays where it is; one before it comes to the start.
+        assert_eq!(row.scrolled_to(6, offset), offset);
+        assert_eq!(row.scrolled_to(1, offset), 97.);
+    }
+
+    #[test]
+    fn a_column_keeps_the_label_at_its_end_whole() {
+        let column = SingleRow { vertical: true, room: 390., start: 0., actions: (4., 4.), labels: vec![39.; 12] };
+        assert!(column.overflows());
+        assert_eq!(column.most(), 12. * 38. + 32. - 390.);
+        let places = column.places(0.);
+        assert_eq!(places[9], Some(342. ..381.));
+        assert_eq!(places[10], Some(380. ..419.));
+        assert_eq!(places[11], None);
+        assert!(!column.is_hidden(10, places[10].as_ref()));
+        assert_eq!(column.scrolled_to(11, 0.), 12. * 38. - 390.);
+    }
+}

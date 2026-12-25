@@ -813,52 +813,29 @@ impl TabsScrollBar {
     pub fn vertical(&self) -> bool {
         self.vertical
     }
-    pub fn decorate(
-        &self,
-        row: gpui::Stateful<gpui::Div>,
-        handle: &ScrollHandle,
-        end: Pixels,
-        selected: Option<usize>,
-        cx: &App,
-    ) -> gpui::Stateful<gpui::Div> {
+
+    /// The bar as thick as it is, to be put along the tabs' side. Its owner tells it the scrolled range and when to show.
+    pub fn track(&self) -> gpui::Div {
+        let track = div().absolute().child(self.bar.clone());
+        if self.vertical { track.w(self.thickness) } else { track.h(self.thickness) }
+    }
+
+    /// Adds the bar along what `handle` scrolls sideways in `row`, and shows it while the pointer is over it.
+    pub fn decorate(&self, row: gpui::Stateful<gpui::Div>, handle: &ScrollHandle, cx: &App) -> gpui::Stateful<gpui::Div> {
         let bar = self.bar.clone();
         let range = bar.read(cx).range();
         let handle = handle.clone();
-        let vertical = self.vertical;
-        let thickness = self.thickness;
-        let track = div()
-            .absolute()
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |_, _, window, _| {
-                        let size = handle.bounds().size;
-                        let max = handle.max_offset();
-                        let offset = handle.offset();
-                        let (viewport, extra, offset) =
-                            if vertical { (size.height, max.y, -offset.y) } else { (size.width, max.x, -offset.x) };
-                        // ScrollableSingleRowLayout.doScrollToSelectedTab also runs
-                        // when the strip shrinks. GPUI now has the new child bounds.
-                        if range.get().viewport != viewport
-                            && extra > px(0.)
-                            && let Some(index) = selected
-                        {
-                            handle.scroll_to_item(index);
-                            window.request_animation_frame();
-                        }
-                        range.set(ScrollRange { content: viewport + extra, viewport, offset })
-                    },
-                )
-                .absolute()
-                .size_full(),
-            )
-            .child(bar.clone());
-        let track = match (vertical, self.at_top) {
-            (true, _) => track.top(end).right_0().bottom_0().w(thickness),
-            (false, true) => track.left_0().top_0().right(end).h(thickness),
-            (false, false) => track.left_0().bottom_0().right(end).h(thickness),
-        };
-        row.on_hover(move |on, _, cx| Self::toggle(&bar, *on, cx)).child(track)
+        let measure = canvas(
+            |_, _, _| {},
+            move |_, _, _, _| {
+                let (viewport, extra) = (handle.bounds().size.width, handle.max_offset().x);
+                range.set(ScrollRange { content: viewport + extra, viewport, offset: -handle.offset().x })
+            },
+        );
+        let track = self.track().left_0().right_0();
+        let track = if self.at_top { track.top_0() } else { track.bottom_0() };
+        // Before the bar, which paints by it.
+        row.child(measure.absolute().size_full()).on_hover(move |on, _, cx| Self::toggle(&bar, *on, cx)).child(track)
     }
 }
 

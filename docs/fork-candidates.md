@@ -752,6 +752,34 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Fork** could set the longer edge to the intended size directly and round
   only the shorter edge.
 
+### A tab scrolled to at the end is cut off
+
+- **IntelliJ:** `ScrollableSingleRowLayout.doScrollToSelectedTab` leaves out the 3 pixels before the first tab, so a tab
+  selected beyond the end of the row stops 3 pixels too early, with its end faded.
+- **Jolt:** `SingleRow::scrolled_to` in `crates/jolt-workbench/src/editor_area/tab_layout.rs`.
+- **Fork:** count them, so that the selected tab shows whole.
+
+### A pinned tab changes places with another
+
+- **IntelliJ:** `JBTabsImpl.groupPinnedFirst` swaps a pinned tab with the first one that isn't, which lands where the pinned
+  one was, often far from its neighbors.
+- **Jolt:** `pinned_first` in `tab_layout.rs`.
+- **Fork:** move the pinned tab, and keep the others in their order.
+
+### Unsplitting reverses the other group's tabs
+
+- **IntelliJ:** `EditorWindow.unsplit` adds each tab of the other group right after the selected one, so they come out in
+  the opposite order.
+- **Jolt:** `"Unsplit"` in `crates/jolt-workbench/src/editor_area/groups.rs`.
+- **Fork:** keep their order, and leave them on the side they were on.
+
+### A tab's tooltip stays the icon's
+
+- **IntelliJ:** `HelpTooltipManager` sets the new title when the pointer moves on from a tab's icon to its name, but the
+  tooltip that shows keeps the icon's text.
+- **Jolt:** `HelpTooltip::by_place` in `crates/jolt-ui/src/help_tooltip.rs`.
+- **Fork:** show the new text, or one tooltip with both.
+
 ### An editor drag label uses the dialog color and loses tab actions
 
 - **Community** creates a temporary tab with the presentation text and icon in

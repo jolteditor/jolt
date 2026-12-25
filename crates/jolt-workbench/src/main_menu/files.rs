@@ -47,18 +47,27 @@ pub(crate) struct FileState {
 /// What the actions on the selected editor tab see.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct TabsState {
-    pub index: usize,
     /// The tabs beside it, itself included.
     pub count: usize,
+    /// Whether some of them aren't pinned, and whether such ones come before and after it.
+    pub unpinned: bool,
+    pub before: bool,
+    pub after: bool,
     /// Whether some of them that aren't pinned have no changes in version control, and are read-only.
     pub unmodified: bool,
     pub read_only: bool,
+    /// The tabs are at a side.
+    pub vertical: bool,
     /// Whether a closed tab can open again.
     pub has_closed: bool,
     pub preview: bool,
     pub pinned: bool,
     pub split: bool,
+    /// How many groups of tabs there are (`EditorsSplitters.getSplitCount`).
+    pub groups: usize,
     pub has_pins: bool,
+    /// The tabs don't fit.
+    pub overflows: bool,
 }
 
 impl TabsState {
@@ -69,32 +78,50 @@ impl TabsState {
             // `CloseAllEditorsButActiveAction`.
             "CloseAllEditorsButActive" | "MoveTabRight" | "MoveTabDown" => self.count > 1,
             "CloseAllUnmodifiedEditors" => self.unmodified,
-            "CloseAllUnpinnedEditors" => self.has_pins,
-            "CloseAllToTheLeft" => self.index > 0,
-            "CloseAllToTheRight" => self.index + 1 < self.count,
+            "CloseAllUnpinnedEditors" => self.unpinned,
+            "CloseAllToTheLeft" => self.before,
+            "CloseAllToTheRight" => self.after,
             "CloseAllReadonly" => self.read_only,
             "MoveEditorToOppositeTabGroup" | "OpenEditorInOppositeTabGroup" | "ChangeSplitOrientation" | "Unsplit" | "UnsplitAll" => {
                 self.split
             }
             "KeepTabOpen" => self.preview,
+            // `TabListAction`.
+            "TabList" => self.overflows,
             "ReopenClosedTab" => self.has_closed,
             _ => return None,
         })
     }
 
+    /// The text of an action whose text depends on them (`CloseEditorsActionBase.getPresentationText`, `PinActiveTabAction`,
+    /// `CloseAllEditorsToTheLeftAction.getAlternativeTextKey`).
+    pub fn text(&self, id: &str, cx: &App) -> Option<String> {
+        let key = match (id, self.split) {
+            ("PinActiveEditorTab", _) if self.pinned => "action.unpin.tab",
+            ("PinActiveEditorTab", _) => "action.pin.tab",
+            ("CloseAllEditors", true) => "action.close.all.editors.in.tab.group",
+            ("CloseAllUnmodifiedEditors", true) => "action.close.all.unmodified.editors.in.tab.group",
+            ("CloseAllUnmodifiedEditors", false) => "action.close.all.unmodified.editors",
+            ("CloseAllUnpinnedEditors", true) => "action.close.all.unpinned.editors.in.tab.group",
+            ("CloseAllUnpinnedEditors", false) => "action.close.all.unpinned.editors",
+            ("CloseAllReadonly", true) => "action.close.all.readonly.editors.in.tab.group",
+            ("CloseAllReadonly", false) => "action.close.all.readonly.editors",
+            ("CloseAllToTheLeft", _) if self.vertical => "action.close.all.editors.above",
+            ("CloseAllToTheRight", _) if self.vertical => "action.close.all.editors.below",
+            _ => return None,
+        };
+        Some(message("messages.IdeBundle", key, &[], cx)).filter(|text| !text.is_empty())
+    }
+
     pub(super) fn present(&self, id: &str, text: &str, cx: &App) -> Option<MenuPresentation> {
         let mut item = MenuPresentation::new(text, self.enabled(id)?);
+        if let Some(text) = self.text(id, cx) {
+            item.text = text;
+        }
         match id {
-            "ReopenClosedTab" => item.visible = item.enabled,
+            "ReopenClosedTab" | "TabList" => item.visible = item.enabled,
             // `PinActiveTabAction`.
-            "PinActiveEditorTab" => {
-                (item.visible, item.checked) = (item.enabled, self.pinned);
-                item.text = message("messages.IdeBundle", if self.pinned { "action.unpin.tab" } else { "action.pin.tab" }, &[], cx);
-            }
-            "CloseAllReadonly" => {
-                let group = if self.split { "action.close.all.readonly.editors.in.tab.group" } else { "action.close.all.readonly.editors" };
-                item.text = message("messages.IdeBundle", group, &[], cx);
-            }
+            "PinActiveEditorTab" => (item.visible, item.checked) = (item.enabled, self.pinned),
             // They are for more than one group of tabs only.
             "MoveEditorToOppositeTabGroup" | "OpenEditorInOppositeTabGroup" => item.visible = item.enabled,
             _ => {}
@@ -285,7 +312,7 @@ mod tests {
         assert_eq!(one.enabled("CloseContent"), Some(true));
         assert_eq!(one.enabled("CloseAllEditorsButActive"), Some(false));
         assert_eq!(one.enabled("CloseAllToTheRight"), Some(false));
-        let first = TabsState { count: 2, ..Default::default() };
+        let first = TabsState { count: 2, after: true, ..Default::default() };
         assert_eq!(first.enabled("CloseAllToTheLeft"), Some(false));
         assert_eq!(first.enabled("CloseAllToTheRight"), Some(true));
         assert_eq!(first.enabled("Unsplit"), Some(false));

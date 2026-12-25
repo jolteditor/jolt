@@ -425,6 +425,11 @@ pub mod editor_tabs {
         edges(Insets::new(0, 5, 0, 8))
     }
 
+    /// `JBTabsImpl.getActionsInsets` for tabs at a side in the New UI.
+    pub fn side_actions_insets(_t: &Theme) -> Edges<Pixels> {
+        edges(Insets::new(4, 8, 4, 3))
+    }
+
     /// `EditorTabs.tabInsets`: the tab label's insets (negative vertically in the New UI).
     pub fn tab_insets(t: &Theme) -> Edges<Pixels> {
         t.insets("EditorTabs.tabInsets", Insets::new(-7, 8, -7, 8))
@@ -434,6 +439,11 @@ pub mod editor_tabs {
     /// is on the right.
     pub fn content_insets(t: &Theme) -> Edges<Pixels> {
         t.insets("EditorTabs.tabContentActionsRightInsets", Insets::new(0, 4, 0, 6))
+    }
+
+    /// `EditorTabs.tabContentActionsLeftInsets`: the same with the button on the left.
+    pub fn left_content_insets(t: &Theme) -> Edges<Pixels> {
+        t.insets("EditorTabs.tabContentActionsLeftInsets", Insets::new(0, 6, 0, 0))
     }
 
     /// `EditorTabbedContainer`'s `iconTextGap`.
@@ -522,6 +532,14 @@ pub mod editor_tabs {
             4.
         })
     }
+
+    /// `JBTabsImpl.DEFAULT_MAX_TAB_WIDTH` and `MIN_TAB_WIDTH`: how wide tabs at a side get, unless their divider was dragged, and
+    /// the least it can be dragged to.
+    pub const SIDE_TABS_LIMIT: Pixels = px(300.);
+    pub const SIDE_TABS_MINIMUM: f32 = 75.;
+
+    /// `ide.editor.tabs.fadeout.width`: the end of a cut off tab that fades out.
+    pub const FADEOUT_WIDTH: Pixels = px(10.);
 
     /// `IslandsUICustomization.getSingleRowTabInsets`: tabs at a side in compact mode start this
     /// far down.

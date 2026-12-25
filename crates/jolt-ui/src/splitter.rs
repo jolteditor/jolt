@@ -23,11 +23,10 @@ pub const PLAIN_DIVIDER_WIDTH: f32 = 7.;
 /// `ide.splitter.mouseZone`: how far from the divider a drag starts.
 const MOUSE_ZONE: f32 = 6.;
 
-/// The proportion set by the user and whether a drag is underway.
+/// The proportion set by the user.
 #[derive(Default)]
 struct SplitterState {
     proportion: Option<f32>,
-    dragging: bool,
 }
 
 #[derive(IntoElement)]
@@ -210,85 +209,131 @@ impl RenderOnce for Splitter {
             } else {
                 (px(first_size - MOUSE_ZONE + 1.), px(2. * MOUSE_ZONE - 1. + divider_size))
             };
-            let pressed = state.clone();
-            let (centered, moved_to) = (self.on_moved.clone(), self.on_moved);
-            let on_dragged = self.on_dragged;
-            let zone = div()
-                .id(self.id.clone())
-                .absolute()
-                .cursor(if vertical { CursorStyle::ResizeUpDown } else { CursorStyle::ResizeLeftRight })
-                .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                    cx.stop_propagation();
-                    pressed.update(cx, |state, cx| {
-                        if event.click_count == 2 {
-                            state.proportion = Some(0.5);
-                        } else {
-                            state.dragging = true;
-                        }
-                        cx.notify();
-                    });
-                    if event.click_count == 2
-                        && let Some(on_moved) = &centered
-                    {
-                        on_moved(0.5, cx);
+            let (on_moved, on_dragged) = (self.on_moved, self.on_dragged);
+            container.child(first).child(line).child(second).child(DividerZone {
+                id: self.id,
+                vertical,
+                start: zone_start,
+                size: zone_size,
+                divider_width,
+                minimums: (first_minimum, second_minimum),
+                set_proportion: std::rc::Rc::new(move |proportion, by, cx| {
+                    state.update(cx, |state, _| state.proportion = Some(proportion));
+                    let handler = if by == DividerMove::Dragged { &on_dragged } else { &on_moved };
+                    if let Some(handler) = handler {
+                        handler(proportion, cx);
                     }
+                }),
+            })
+        })
+    }
+}
+
+/// How a divider came to where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DividerMove {
+    /// It is being dragged.
+    Dragged,
+    /// It was let go there.
+    Dropped,
+    /// A double click put it in the middle.
+    Centered,
+}
+
+type ProportionHandler = std::rc::Rc<dyn Fn(f32, DividerMove, &mut App)>;
+
+/// `OnePixelDivider`'s mouse handling, for a component that lays out the parts itself (`Splittable`): the zone that takes the
+/// drag. It lies over all of a relatively positioned parent, after the parts.
+#[derive(IntoElement)]
+pub struct DividerZone {
+    id: ElementId,
+    vertical: bool,
+    start: gpui::Pixels,
+    size: gpui::Pixels,
+    divider_width: f32,
+    minimums: (f32, f32),
+    set_proportion: ProportionHandler,
+}
+
+impl DividerZone {
+    /// The zone around a line one pixel wide at `x` that splits the parent's width, each part of which keeps at least `minimum`
+    /// (`getMinProportion`). `set_proportion` takes the first part's share.
+    pub fn beside(
+        id: impl Into<ElementId>,
+        x: gpui::Pixels,
+        minimum: f32,
+        set_proportion: impl Fn(f32, DividerMove, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            vertical: false,
+            start: x - px(MOUSE_ZONE - 1.),
+            size: px(2. * MOUSE_ZONE - 1.),
+            divider_width: 0.,
+            minimums: (minimum, minimum),
+            set_proportion: std::rc::Rc::new(set_proportion),
+        }
+    }
+}
+
+impl RenderOnce for DividerZone {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self { id, vertical, start, size, divider_width, minimums, set_proportion } = self;
+        // Where a drag has brought it, if one is underway.
+        let drag = window.use_keyed_state(ElementId::from((id.clone(), "drag")), cx, |_, _| None::<Option<f32>>);
+        let (pressed, centered) = (drag.clone(), set_proportion.clone());
+        let zone = div()
+            .id(id)
+            .absolute()
+            .cursor(if vertical { CursorStyle::ResizeUpDown } else { CursorStyle::ResizeLeftRight })
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                cx.stop_propagation();
+                if event.click_count == 2 {
+                    centered(0.5, DividerMove::Centered, cx);
+                } else {
+                    pressed.write(cx, Some(None));
+                }
+                window.refresh();
+            });
+        let zone = if vertical { zone.left_0().right_0().top(start).h(size) } else { zone.top_0().bottom_0().left(start).w(size) };
+        let follow = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                if drag.read(cx).is_none() {
+                    return;
+                }
+                let (moved, dragged) = (drag.clone(), set_proportion.clone());
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble || event.pressed_button != Some(MouseButton::Left) {
+                        return;
+                    }
+                    let (position, thickness) = if vertical {
+                        (event.position.y - bounds.origin.y, bounds.size.height)
+                    } else {
+                        (event.position.x - bounds.origin.x, bounds.size.width)
+                    };
+                    let proportion =
+                        drag_proportion_with_divider(f32::from(position), f32::from(thickness), minimums.0, minimums.1, divider_width);
+                    moved.write(cx, Some(Some(proportion)));
+                    dragged(proportion, DividerMove::Dragged, cx);
                     window.refresh();
                 });
-            let zone = if vertical {
-                zone.left_0().right_0().top(zone_start).h(zone_size)
-            } else {
-                zone.top_0().bottom_0().left(zone_start).w(zone_size)
-            };
-            let dragged = state.clone();
-            container.child(first).child(line).child(second).child(zone).child(
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, cx| {
-                        if !dragged.read(cx).dragging {
-                            return;
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        if let Some(Some(proportion)) = drag.read(cx).clone() {
+                            set_proportion(proportion, DividerMove::Dropped, cx);
                         }
-                        let moved = dragged.clone();
-                        let on_dragged = on_dragged.clone();
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                            if phase != DispatchPhase::Bubble || event.pressed_button != Some(MouseButton::Left) {
-                                return;
-                            }
-                            let (position, thickness) = if vertical {
-                                (event.position.y - bounds.origin.y, bounds.size.height)
-                            } else {
-                                (event.position.x - bounds.origin.x, bounds.size.width)
-                            };
-                            let proportion = drag_proportion_with_divider(
-                                f32::from(position),
-                                f32::from(thickness),
-                                first_minimum,
-                                second_minimum,
-                                divider_width,
-                            );
-                            moved.update(cx, |state, _| state.proportion = Some(proportion));
-                            if let Some(on_dragged) = &on_dragged {
-                                on_dragged(proportion, cx);
-                            }
-                            window.refresh();
-                        });
-                        let released = dragged.clone();
-                        window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
-                            if phase == DispatchPhase::Bubble {
-                                released.update(cx, |state, _| state.dragging = false);
-                                if let (Some(on_moved), Some(proportion)) = (&moved_to, released.read(cx).proportion) {
-                                    on_moved(proportion, cx);
-                                }
-                                window.refresh();
-                            }
-                        });
-                    },
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            )
-        })
+                        drag.write(cx, None);
+                        window.refresh();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        div().absolute().top_0().left_0().size_full().child(zone).child(follow)
     }
 }
 

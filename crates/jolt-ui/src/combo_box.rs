@@ -651,7 +651,14 @@ impl ComboBox {
                     div().size_full().px(px(x)).py(px(y)).child(row).into_any_element()
                 };
                 let render = std::rc::Rc::new(render);
-                entry.custom = Some(crate::list_popup::CustomRow { height: swing_popup_row(cx), width: 0., selection: None, render });
+                entry.custom = Some(crate::list_popup::CustomRow {
+                    height: swing_popup_row(cx),
+                    width: 0.,
+                    selection: None,
+                    inset: None,
+                    background: None,
+                    render,
+                });
             }
             entries.push(ListEntry::Item(entry));
         }

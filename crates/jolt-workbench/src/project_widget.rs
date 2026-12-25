@@ -186,6 +186,8 @@ fn project_row(project: &Project, window: &Window, cx: &App) -> ListEntry {
             width,
             // `ListPluginComponent.SELECTION_COLOR`.
             selection: Some(theme.color_or("Plugins.lightSelectionBackground", 0x464A4D)),
+            inset: None,
+            background: None,
             render: std::rc::Rc::new(render),
         }),
         ..ListItem::new(format!("{PROJECT_ROW}{}", project.path.display()), project.name.clone())

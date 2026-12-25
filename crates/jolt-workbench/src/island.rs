@@ -21,12 +21,11 @@ use jolt_ui::current_theme::islands;
 use crate::main_toolbar::FrameGradient;
 
 /// What the corners outside of the editors' island are filled with, over what the editors paint there (`paintIslandAreaRaw`):
-/// the window color, or the project's gradient. A row of tabs on top doesn't reach the corners there.
+/// the window color, or the project's gradient.
 #[derive(Clone, Copy)]
 pub struct IslandCorners {
     pub window: Hsla,
     pub gradient: Option<FrameGradient>,
-    pub top: bool,
 }
 
 /// A tool window island around `content`, filled with `background`.
@@ -163,9 +162,6 @@ impl Geometry {
         let (x0, y0) = (bounds.origin.x + quarter, bounds.origin.y + quarter);
         let (x1, y1) = (x0 + bounds.size.width, y0 + bounds.size.height);
         for (x, y, right, down) in [(x0, y0, 1., 1.), (x1, y0, -1., 1.), (x1, y1, -1., -1.), (x0, y1, 1., -1.)] {
-            if y == y0 && !corners.top {
-                continue;
-            }
             // From the pixels' edge, which the corner itself is a quarter pixel inside of.
             let edge = point(x - quarter, y - quarter);
             let mut path = PathBuilder::fill();

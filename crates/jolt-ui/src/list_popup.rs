@@ -84,6 +84,9 @@ pub struct CustomRow {
     pub height: f32,
     pub width: f32,
     pub selection: Option<gpui::Hsla>,
+    /// The selection's distance to the sides, where it isn't the list's.
+    pub inset: Option<f32>,
+    pub background: Option<gpui::Hsla>,
     pub render: std::rc::Rc<dyn Fn(bool, &mut Window, &mut App) -> gpui::AnyElement>,
 }
 
@@ -2122,12 +2125,14 @@ impl Render for ListPopup {
                     let custom = item.custom.clone().expect("a custom row");
                     let selected = self.selected == Some(index) && item.enabled;
                     let content = (custom.render)(selected, window, cx);
+                    let selection_inset = custom.inset.unwrap_or(selection_inset);
                     div()
                         .id(("list-popup-item", index))
                         .relative()
                         .when(item.unported && crate::unported::enabled(), |row| row.child(crate::unported::overlay()))
                         .h(px(custom.height))
                         .w(px(width))
+                        .when_some(custom.background, |row, color| row.bg(color))
                         .when(selected, |row| {
                             row.child(
                                 div()
@@ -2568,6 +2573,7 @@ pub struct PopupWindow {
     handle: std::rc::Rc<std::cell::Cell<Option<gpui::WindowHandle<ListPopup>>>>,
     /// Not closed yet, also while its window is still to come.
     open: std::rc::Rc<std::cell::Cell<bool>>,
+    popup: gpui::Entity<ListPopup>,
 }
 
 impl PopupWindow {
@@ -2654,6 +2660,7 @@ impl PopupWindow {
         on_close: impl FnOnce(Option<SharedString>, &mut App) + 'static,
         cx: &mut App,
     ) -> Self {
+        let shown = popup.clone();
         let size = popup.read(cx).size_for_window(parent, cx);
         let origin = crate::popup_window::fitted(origin, size, parent, cx);
         let origin = crate::popup_window::shown_at(origin, crate::popup_window::default_content_border(cx));
@@ -2750,7 +2757,7 @@ impl PopupWindow {
             }
         })
         .detach();
-        Self { handle, open }
+        Self { handle, open, popup: shown }
     }
 
     /// Opens a row's other actions beside it. What is chosen there is chosen from the popup too.
@@ -2787,6 +2794,13 @@ impl PopupWindow {
 
     pub fn is_open(&self) -> bool {
         self.open.get()
+    }
+
+    /// Closes the popup, as when it is dismissed (`JBPopup.cancel`).
+    pub fn close(self, cx: &mut App) {
+        if self.is_open() {
+            self.popup.update(cx, |_, cx| cx.emit(ListPopupEvent::Dismissed));
+        }
     }
 
     /// The popup's window, once open.

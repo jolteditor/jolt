@@ -400,6 +400,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Title, shortcut and description, wrapped at `HelpTooltip.maxWidth`.
   - A window of its own with the system's outline and shadow.
   - Links below the description keep the tooltip up while hovered.
+  - Plain tooltip texts (`setToolTipText`), also by the place in their owner (`HelpTooltip::by_place`).
 - **Checked:** position and pixels on the Project header, Commit view, Git log, Git tool window
   header, main toolbar, stripes, editor tabs, status bar, Search Everywhere header, branches popup,
   Find in Files field, line status popup, diff toolbar, find bar, and the Rollback, Push and Stash
@@ -1465,9 +1466,25 @@ What the language servers tell about a declaration, in a row of its own above it
   - The tab menu; 7 of IntelliJ's tab options in Settings.
   - Tabs, the frame's title and detached windows' titles show the folders that differ for open files
     of the same name (`UniqueNameEditorTabTitleProvider`), unless turned off.
-- **Checked:** the names in the tabs. Settings row and detached windows in Jolt only.
+  - Tabs above, below, left or right of the editor, or none; a column at a side is as wide as its widest tab and gets
+    narrower by dragging its edge (75 at least), which each group remembers.
+  - Tabs that don't fit scroll with the wheel or the thin bar over them, and go back to the selected one 2 s after the
+    pointer left. Those cut off fade out; a hovered or pinned one in a column keeps its button and fades its name.
+  - The arrow button and Window | Editor Tabs | Show Hidden Tabs list the hidden ones, with their close and pin buttons.
+  - Pinned tabs come first. Unpinning by the pin; ⌥-click on the close button closes the others.
+  - Tooltips: the file's path, with "Preview Tab" before it; what its icon stands for over that; the button's.
+  - Close All Tabs also closes pinned ones; the other close actions keep them. Their texts in splits and for a column.
+- **Checked** against the reference: rows and columns at each side, scrolled, hovered, cut off, pinned, split, with the
+  button right, left and hidden, without icons, light and compact; the hidden tabs' list; tooltips; the tab menu's entries;
+  the order after pinning and unsplitting. In Jolt only: ⌥-click, the names' settings row and detached windows.
+- **Not checked:** the list's edges on screen, tabs with a file color, dragging tabs in a column, Linux and Windows.
+- **Differs:** a file pinned in one group is pinned in the others too.
 - **Missing:**
-  - Next and Previous Splitter, Maximize Editor in Split, Stretch Split, Tab List.
+  - A tab dragged along the row doesn't move the others out of its way as it goes.
+  - Tabs in several rows, pinned tabs in a row of their own, sorting by name, opening new tabs at the end, "Mark modified"
+    with an asterisk, turning tooltips off, and the page's closing policy.
+  - The buttons for editor and preview beside a Markdown file's tabs.
+  - Next and Previous Splitter, Maximize Editor in Split, Stretch Split.
   - Detached windows hold a single tab: no dropping other tabs in, no splits; only closing, saving,
     encoding, pinning, Go to Line and Copy Reference are handled there.
 

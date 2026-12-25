@@ -68,7 +68,7 @@ impl EditorArea {
             &self.root,
             KEY,
             json!({
-                "tabs":tabs, "active":active, "layout":self.groups.layout, "next":self.groups.next,
+                "tabs":tabs, "active":active, "layout":self.groups.layout, "sideTabs":self.groups.tab_limits, "next":self.groups.next,
                 "selected":self.groups.selected, "recent":self.history.recent, "changed":self.history.changed, "bookmarks":self.history.bookmarks,
                 "back":self.places.back_places().take(KEPT_PLACES).collect::<Vec<_>>(),
                 "closed":self.closed.iter().rev().take(RECENT_FILES).collect::<Vec<_>>(),
@@ -112,6 +112,7 @@ impl EditorArea {
                 }
             }
         }
+        self.groups.tab_limits = serde_json::from_value(data["sideTabs"].clone()).unwrap_or_default();
         self.groups.selected = serde_json::from_value(data["selected"].clone()).unwrap_or_default();
         if let Some(old) = data["selected"].as_array() {
             for (n, path) in old.iter().enumerate() {

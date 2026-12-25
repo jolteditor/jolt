@@ -83,6 +83,14 @@ impl Layout {
             Self::Split { children, .. } => children.iter().for_each(|child| child.leaves(sides)),
         }
     }
+    /// The groups that join `side` when it is unsplit, or `side` and then each splitter around it (`EditorWindow.unsplitAll`).
+    fn siblings(&self, side: usize) -> Vec<usize> {
+        let Self::Split { children, .. } = self else { return Vec::new() };
+        let own = usize::from(!children[0].contains(side));
+        let mut siblings = children[own].siblings(side);
+        children[1 - own].leaves(&mut siblings);
+        siblings
+    }
     /// `rightSplitTargetOf`: the group that a file opened from `side` in the right split goes to.
     /// That is the last sibling when it `shows` the file, otherwise the first group in the second
     /// half of the splitter that `side` is the first half of. `None`: a new split.
@@ -136,11 +144,22 @@ pub(super) struct Groups {
     pub panes: BTreeMap<usize, std::rc::Rc<std::cell::Cell<gpui::Size<Pixels>>>>,
     pub bars: BTreeMap<usize, jolt_ui::scrollbar::TabsScrollBar>,
     pub scroll: BTreeMap<usize, gpui::ScrollHandle>,
+    pub activity: BTreeMap<usize, tab_strip::TabsActivity>,
     pub selected: BTreeMap<usize, PathBuf>,
+    /// How wide the tabs at a side get in each group, where their divider was dragged (`SIDE_TABS_SIZE_LIMIT_KEY`).
+    pub tab_limits: BTreeMap<usize, f32>,
+    /// The tab under the mouse and its group, when the tab is cut off.
+    pub hovered: Option<(usize, usize)>,
     /// The editors' backgrounds, which the island around them paints.
     pub fills: crate::island::IslandFills,
 }
 impl Groups {
+    /// How many groups the editor area is split into.
+    pub fn count(&self) -> usize {
+        let mut sides = Vec::new();
+        self.layout.leaves(&mut sides);
+        sides.len()
+    }
     fn add(&mut self, side: usize, down: bool, before: bool) -> usize {
         self.next += 1;
         self.layout.split(side, self.next, down, before);
@@ -371,8 +390,7 @@ impl EditorArea {
     }
     pub(super) fn select_group(&mut self, i: usize) {
         if let Some(t) = self.tabs.get(i) {
-            let local = self.tabs[..i].iter().filter(|other| other.in_side(t.side)).count();
-            self.groups.scroll.entry(t.side).or_default().scroll_to_item(local);
+            self.groups.activity.entry(t.side).or_default().selected();
             if !t.is_diff() {
                 self.history.visit(&t.path);
             }
@@ -389,6 +407,7 @@ impl EditorArea {
         self.groups.panes.retain(|n, _| used(*n));
         self.groups.bars.retain(|n, _| used(*n));
         self.groups.scroll.retain(|n, _| used(*n));
+        self.groups.activity.retain(|n, _| used(*n));
         self.groups.selected.retain(|side, path| self.tabs.iter().any(|t| t.in_side(*side) && t.path == *path));
     }
     pub(crate) fn split(&self) -> bool {
@@ -399,21 +418,6 @@ impl EditorArea {
     }
     pub(crate) fn pinned(&self, i: usize) -> bool {
         self.tabs.get(i).is_some_and(|t| t.pinned)
-    }
-    pub(crate) fn group_tabs(&self, i: usize) -> Option<(usize, Vec<PathBuf>, bool)> {
-        let side = self.tabs.get(i)?.side;
-        let index = self.tabs[..i].iter().filter(|t| t.in_side(side)).count();
-        let mut pinned = false;
-        let paths = self
-            .tabs
-            .iter()
-            .filter(|t| t.in_side(side))
-            .map(|t| {
-                pinned |= t.pinned;
-                t.path.clone()
-            })
-            .collect();
-        Some((index, paths, pinned))
     }
     pub(crate) fn tab_location(&self, path: &Path) -> Option<(usize, usize)> {
         self.tabs.iter().enumerate().find(|(_, tab)| tab.path == path).map(|(i, tab)| (i, tab.side))
@@ -537,15 +541,16 @@ impl EditorArea {
                 self.tabs[i].pinned ^= true;
             }
             "KeepTabOpen" => self.tabs[i].preview = false,
-            "CloseAllUnpinnedEditors" => self.close_where(side, |_, _| true, window, cx),
+            "TabList" => self.show_hidden_tabs(side, None, window, cx),
+            "CloseAllUnpinnedEditors" => self.close_unpinned(side, |_, _| true, window, cx),
             // `CloseEditorsActionBase` and its subclasses, on the tab's group: from the tab's
             // menu, the Window > Editor Tabs menu or a shortcut.
             "CloseContent" => self.close_tab(i, window, cx),
-            "CloseAllEditorsButActive" => self.close_where(side, |other, _| other != i, window, cx),
+            "CloseAllEditorsButActive" => self.close_unpinned(side, |other, _| other != i, window, cx),
             "CloseAllEditors" => self.close_where(side, |_, _| true, window, cx),
-            "CloseAllToTheLeft" => self.close_where(side, |other, _| other < i, window, cx),
-            "CloseAllToTheRight" => self.close_where(side, |other, _| other > i, window, cx),
-            "CloseAllReadonly" => self.close_where(
+            "CloseAllToTheLeft" => self.close_unpinned(side, |other, _| other < i, window, cx),
+            "CloseAllToTheRight" => self.close_unpinned(side, |other, _| other > i, window, cx),
+            "CloseAllReadonly" => self.close_unpinned(
                 side,
                 |_, path| std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly()),
                 window,
@@ -593,6 +598,13 @@ impl EditorArea {
                 } else {
                     return false;
                 };
+                // `EditorWindow.unsplit`: each tab the group doesn't have is added after its selected one, so that the last one
+                // comes first, and the pinned ones are put first after each.
+                let mut added: Vec<PathBuf> = Vec::new();
+                for other in branch.siblings(side) {
+                    let new = self.tabs.iter().filter(|tab| tab.in_side(other) && !tab.in_side(side) && !added.contains(&tab.path));
+                    added.extend(new.map(|tab| tab.path.clone()).collect::<Vec<_>>());
+                }
                 for t in &mut self.tabs {
                     let mut removed = None;
                     if !t.in_side(side)
@@ -612,6 +624,17 @@ impl EditorArea {
                     }
                 }
                 *branch = Layout::Leaf(side);
+                let selected = self.tabs[i].path.clone();
+                let (mut moved, tabs): (Vec<_>, Vec<_>) =
+                    std::mem::take(&mut self.tabs).into_iter().partition(|tab| added.contains(&tab.path));
+                moved.sort_by_key(|tab| added.iter().position(|path| *path == tab.path));
+                self.tabs = tabs;
+                self.active = self.tabs.iter().position(|tab| tab.path == selected);
+                for tab in moved {
+                    self.tabs.insert(self.active.map_or(0, |active| active + 1), tab);
+                    self.keep_pinned_first();
+                }
+                let i = self.active.unwrap_or(0);
                 self.normalize_groups();
                 self.activate(i, window, cx);
                 self.trim_group(side, cx);
@@ -670,6 +693,7 @@ impl EditorArea {
         } else {
             div().size_full().flex().flex_col().children(banners).child(div().flex_1().min_h_0().child(content)).into_any_element()
         };
+        let divider = selected.and_then(|_| self.tabs_divider(side, window, cx));
         div().size_full().min_h_0().min_w_0().child(
             div()
                 .id(("editor-group", side))
@@ -693,7 +717,7 @@ impl EditorArea {
                     d.when(!above, |d| d.pt(editor_tabs::TOP_BORDER))
                         .child(div().absolute().top_0().left_0().right_0().h(editor_tabs::TOP_BORDER).bg(color))
                 })
-                .when(!options.hidden() && selected.is_some(), |d| d.child(self.render_tab_row(side, window, cx)))
+                .when(!options.hidden() && selected.is_some(), |d| d.child(self.render_tabs(side, window, cx)))
                 .child(
                     div()
                         .flex_1()
@@ -734,6 +758,7 @@ impl EditorArea {
                             d.child(gpui::deferred(zone.overlay(cx)))
                         }),
                 )
+                .children(divider)
                 .on_drop(cx.listener(move |this, drag: &DragTab, window, cx| {
                     if this.groups.floating.contains_key(&side) {
                         this.groups.drag = None;
@@ -762,7 +787,9 @@ impl EditorArea {
         let Layout::Split { id, down, ratio, children } = node else { return self.pane(node.first(), window, cx) };
         let (id, down, ratio) = (*id, *down, relative(*ratio));
         let first = self.render_layout(&children[0], window, cx);
-        let border = cx.theme().color_chain(&["EditorPane.splitBorder", "Component.borderColor"], 0x393B40);
+        // `EditorsSplitters.createSplitter`: with `JBColor.border()` by default.
+        let border =
+            cx.theme().color_chain(&["EditorPane.splitBorder", "Borders.color"], if cx.theme().is_dark() { 0x323232 } else { 0xC0C0C0 });
         // OnePixelDivider.isInDragZone, registry key ide.splitter.mouseZone.
         let zone = px(6.);
         let handle = div()
@@ -832,6 +859,15 @@ mod tests {
         assert_eq!(restored.opposite(0), Some(top));
         assert!(restored.prune(&|n| n == top));
         assert_eq!(restored, Layout::Leaf(top));
+    }
+    #[test]
+    fn the_nearest_groups_join_first_when_all_are_unsplit() {
+        let mut groups = Groups::default();
+        let right = groups.add(0, false, false);
+        let lower = groups.add(right, true, false);
+        assert_eq!(groups.layout.siblings(lower), [right, 0]);
+        assert_eq!(groups.layout.siblings(0), [right, lower]);
+        assert_eq!(groups.layout.parent(right).unwrap().siblings(right), [lower]);
     }
     #[test]
     fn a_right_split_reuses_the_group_on_the_right() {
