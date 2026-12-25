@@ -2,20 +2,24 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/JBTabsImpl.kt
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/JBEditorTabsBorder.kt
+// - platform/platform-api/src/com/intellij/ui/tabs/impl/TabLabel.kt
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/TabSideSplitter.java
+// - platform/platform-api/src/com/intellij/ui/tabs/impl/singleRow/SingleRowLayout.java
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/singleRow/SingleRowLayoutStrategy.java
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorTabbedContainer.kt
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/tabActions/CloseTab.kt
 // - platform/platform-impl/src/com/intellij/ide/actions/TabListAction.java
 
 //! The row or column of a group's tabs, scrolled by the wheel or the thin bar over it, with its buttons: the tabs' actions, and
 //! the list of the tabs that don't fit.
 
-use gpui::{AnyElement, StatefulInteractiveElement as _};
+use gpui::{Point, StatefulInteractiveElement as _};
 use jolt_ui::list_popup::{CustomRow, ListEntry, ListItem, ListPopup, ListStyle, PopupWindow};
 use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::scrollbar::{ScrollRange, TabsScrollBar};
 use jolt_ui::size_aware::with_allocation;
 
+use super::tab_drag::{self, DROP_TOLERANCE};
 use super::tab_layout::{self, SingleRow};
 use super::*;
 
@@ -32,17 +36,37 @@ pub(super) struct TabsActivity {
     /// How far the last layout was scrolled, and whether the bar's thumb was being dragged then.
     offset: f32,
     adjusting: bool,
+    model: tab_layout::ScrollModel,
     /// The row's or column's bounds in the window, and whether the tabs don't fit there.
     bounds: Bounds<Pixels>,
     overflows: bool,
     /// The popup with the hidden tabs.
     list: Option<PopupWindow>,
+    /// `JBTabsImpl.scrollBarOn`.
+    shows_bar: bool,
 }
 
 impl TabsActivity {
     /// `doSetSelected`: the pointer doesn't keep a tab that was just selected out of view.
     pub fn selected(&mut self) {
         self.inside = false;
+    }
+
+    /// `toggleScrollBar`.
+    fn toggle_bar(&mut self, bar: &TabsScrollBar, on: bool, cx: &mut App) {
+        if std::mem::replace(&mut self.shows_bar, on) != on {
+            TabsScrollBar::toggle(bar.bar(), on, cx);
+        }
+    }
+
+    /// `isInsideTabsArea`, with a point over the group.
+    fn is_beside(&self, position: Point<Pixels>, options: &TabOptions) -> bool {
+        match (options.vertical(), options.after()) {
+            (false, false) => position.y <= self.bounds.bottom(),
+            (false, true) => position.y >= self.bounds.top(),
+            (true, false) => position.x <= self.bounds.right(),
+            (true, true) => position.x >= self.bounds.left(),
+        }
     }
 
     /// `setRecentlyActive`: the labels stay where they were scrolled to for a while.
@@ -120,8 +144,9 @@ impl TabButton {
         })
     }
 
-    /// Its icon, which changes with the pointer over the button, a `group`.
-    pub fn render(self, group: SharedString, cx: &App) -> gpui::Div {
+    /// Its icon, which changes with a `hover` of the button.
+    pub fn render(self, hover: impl Into<Hover>, cx: &App) -> gpui::Div {
+        let hover = hover.into();
         let theme = cx.theme();
         let size = px(16.);
         let dot = self.dirty.then(|| {
@@ -133,13 +158,13 @@ impl TabButton {
                 .rounded_full()
                 .when(self.pinned, |dot| dot.left(size * 0.7 - diameter / 2.).top(size * 0.2 - diameter / 2.))
                 .bg(theme.color_or("IconBadge.infoBackground", if theme.is_dark() { 0x548AF7 } else { 0x588CF3 }))
-                .when(self.closes, |dot| dot.group_hover(group.clone(), |s| s.invisible()))
+                .when(self.closes, |dot| hover.clone().style(dot, |s| s.invisible()))
         });
         let cross = (self.closes && !self.dirty)
-            .then(|| div().absolute().group_hover(group.clone(), |s| s.invisible()).child(icon(general::CLOSE_SMALL)));
+            .then(|| hover.clone().style(div().absolute(), |s| s.invisible()).child(icon(general::CLOSE_SMALL)));
         let hovered = self
             .closes
-            .then(|| div().absolute().invisible().group_hover(group.clone(), |s| s.visible()).child(icon(general::CLOSE_SMALL_HOVERED)));
+            .then(|| hover.clone().style(div().absolute().invisible(), |s| s.visible()).child(icon(general::CLOSE_SMALL_HOVERED)));
         div()
             .relative()
             .size(size)
@@ -159,7 +184,131 @@ fn icon_description(icon: &str, cx: &App) -> Option<SharedString> {
     ActionTexts::message("messages.IdeBundle", &format!("icon.{name}.tooltip"), &[], cx)
 }
 
+/// A label of a group: a tab's, or the one that shows where a dragged tab would go (`JBTabsImpl.dropInfo`).
+pub(super) struct StripLabel {
+    /// The tab's place in the area's list.
+    pub tab: Option<usize>,
+    pub geometry: TabGeometry,
+}
+
+/// A group's labels where they are laid out, along the axis of the row from the start of the tabs.
+pub(super) struct Strip {
+    pub row: SingleRow,
+    pub labels: Vec<StripLabel>,
+    pub places: Vec<Option<std::ops::Range<f32>>>,
+    /// In the window.
+    bounds: Bounds<Pixels>,
+}
+
+impl Strip {
+    pub fn label_of(&self, tab: usize) -> Option<usize> {
+        self.labels.iter().position(|label| label.tab == Some(tab))
+    }
+
+    /// The width given to a label of a row that is cut off.
+    pub fn given(&self, place: &std::ops::Range<f32>, geometry: &TabGeometry) -> Option<Pixels> {
+        let width = px(place.end - place.start);
+        (width < geometry.width).then_some(width)
+    }
+
+    /// Where a point of the window is.
+    pub fn along(&self, position: Point<Pixels>) -> f32 {
+        let by = position - self.bounds.origin;
+        if self.row.vertical { (by.y + editor_tabs::TOP_BORDER).into() } else { by.x.into() }
+    }
+
+    /// `ScreenUtil.moveToFit` in `SingleRowPassInfo.getHeaderRectangle`: where a label that goes to `start` stays among the
+    /// others, or before the end of the row.
+    pub fn fit(&self, start: f32, length: f32) -> f32 {
+        let first = self.places.first().and_then(Option::as_ref).map_or(0., |place| place.start);
+        let last = self.places.iter().flatten().next_back().map_or(0., |place| place.end);
+        let end = if self.row.vertical { last } else { self.row.room };
+        start.min(end - length).max(first)
+    }
+
+    /// `SingleRowLayoutStrategy.isDragOut`: whether a label that ends at `end` leaves its row, dragged by `by`, or its column,
+    /// `width` wide.
+    pub fn is_drag_out(&self, end: f32, by: Point<Pixels>, width: Pixels) -> bool {
+        // `Vertical.isDragOut` looks at the motion across the column here as well.
+        if end + f32::from(by.x) < 0. || end > self.row.room {
+            return true;
+        }
+        let height = self.labels.first().map_or(px(0.), |label| label.geometry.height);
+        let (aside, size) = if self.row.vertical { (by.x, width) } else { (by.y, height) };
+        aside.abs() > size * tab_drag::OUT_RATIO
+    }
+
+    /// `JBTabsImpl.getDropIndexFor`: before which tab, not counting the label for the dragged one, a drop at a point goes.
+    pub fn drop_index(&self, position: Point<Pixels>, column_width: Pixels) -> Option<usize> {
+        let tabs = self.labels.iter().filter(|label| label.tab.is_some()).count();
+        let target = self.labels.iter().position(|label| label.tab.is_none());
+        let at = self.along(position);
+        let by = position - self.bounds.origin;
+        // `adjustDropPoint`: beside the row, but not far, is in it.
+        let height = self.labels.first().map_or(px(0.), |label| label.geometry.height);
+        let (across, size) = if self.row.vertical { (by.x, column_width) } else { (by.y, height) };
+        let tolerance = px(DROP_TOLERANCE);
+        if across >= -tolerance && across <= size + tolerance {
+            let is_there = |place: &Option<std::ops::Range<f32>>| place.as_ref().is_some_and(|place| place.contains(&at));
+            if let Some(label) = self.places.iter().position(is_there) {
+                return Some(if target.is_some_and(|target| target < label) { label - 1 } else { label });
+            }
+        }
+        // `isAfterLastTab`: in the rest of the row, but not over its buttons.
+        let last = self.labels.iter().rposition(|label| label.tab.is_some())?;
+        let end = self.places[last].as_ref()?.end;
+        let buttons = if self.row.overflows() { 2. * f32::from(BUTTON_WIDTH) } else { BUTTON_WIDTH.into() };
+        let over_buttons = if self.row.vertical {
+            let bottom = self.row.room - self.row.actions.1;
+            at >= bottom - f32::from(BUTTON_HEIGHT) && at < bottom && f32::from(column_width - by.x) <= buttons
+        } else {
+            let right = self.row.room - self.row.actions.1;
+            at >= right - buttons && at < right && across >= px(0.) && across < size
+        };
+        let is_beside = across >= -tolerance && across < size + tolerance;
+        (!over_buttons && at >= end && at < self.row.room && is_beside).then_some(tabs)
+    }
+}
+
 impl EditorArea {
+    /// The `HoverListener` of the tabs, during a drag: shows the scroll bar of the group whose tabs are at a point, and hides that of
+    /// the one the pointer was `over`. Returns the group there.
+    pub(super) fn drag_over_tabs(
+        &mut self,
+        over: Option<usize>,
+        position: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let options = TabOptions::get(cx);
+        let mut panes = self.groups.panes.iter().filter(|(side, _)| self.groups.is_in(**side, window));
+        let now = panes.find(|(_, pane)| pane.get().contains(&position)).map(|(&side, _)| side);
+        for side in over.filter(|_| over != now).into_iter().chain(now) {
+            let Some(bar) = self.groups.bars.get(&side) else { continue };
+            let activity = self.groups.activity.entry(side).or_default();
+            let on = now == Some(side) && activity.is_beside(position, &options);
+            activity.toggle_bar(bar, on, cx);
+        }
+        now
+    }
+
+    /// After a drag, which leaves the tabs thinking that the pointer is where it was before (`addMouseMotionAwtListener`).
+    pub(super) fn point_at_tabs(&mut self, position: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let sides: Vec<_> = self.groups.bars.keys().copied().filter(|&side| self.groups.is_in(side, window)).collect();
+        for side in sides {
+            let Some(bar) = self.groups.bars.get(&side) else { continue };
+            let activity = self.groups.activity.entry(side).or_default();
+            let inside = activity.bounds.contains(&position);
+            if activity.inside != inside {
+                (activity.inside, activity.alarm) = (inside, None);
+                if !inside {
+                    activity.set_recently_active(side, cx);
+                }
+            }
+            activity.toggle_bar(bar, inside, cx);
+        }
+    }
+
     /// A tab's tooltip (`TabLabel.getToolTipText`): what its icon stands for over that, else the file's path
     /// (`FileEditorManagerImpl.getFileTooltipText`). The button at `button` has its own.
     pub(super) fn tab_tooltip(
@@ -212,30 +361,95 @@ impl EditorArea {
         }
     }
 
-    /// The labels of a group's tabs, with their tabs' places in the area's list.
-    fn geometries(&self, side: usize, window: &Window, cx: &App) -> Vec<(usize, TabGeometry)> {
-        let geometry = |index: usize| {
+    /// The labels of a group.
+    fn labels(&self, side: usize, window: &Window, cx: &App) -> Vec<StripLabel> {
+        let tabs: Vec<_> = (0..self.tabs.len()).filter(|&index| self.tabs[index].in_side(side)).collect();
+        let geometry = |index: usize, kind| TabGeometry::new(&self.tab_title(index, cx), kind, window, cx);
+        let label = |&index: &usize| {
             let tab = &self.tabs[index];
             let kind = TabKind::Strip { preview: tab.preview, pinned: tab.pinned, dirty: tab.dirty() };
-            (index, TabGeometry::new(&self.tab_title(index, cx), kind, window, cx))
+            StripLabel { tab: Some(index), geometry: geometry(index, kind) }
         };
-        (0..self.tabs.len()).filter(|&index| self.tabs[index].in_side(side)).map(geometry).collect()
+        let mut labels: Vec<_> = tabs.iter().map(label).collect();
+        let dragged = self.groups.dragged.as_ref().and_then(|drag| self.tabs.iter().position(|tab| tab.path == drag.path()));
+        if let Some(target) = self.groups.target.filter(|target| target.side == side)
+            && let Some(dragged) = dragged
+            && let Some(place) = target.label(tabs.len(), tabs.iter().position(|&tab| tab == dragged))
+        {
+            labels.insert(place, StripLabel { tab: None, geometry: geometry(dragged, TabKind::Drop) });
+        }
+        labels
+    }
+
+    /// The labels of a group where they were last laid out.
+    pub(super) fn strip(&self, side: usize, window: &Window, cx: &App) -> Option<Strip> {
+        let activity = self.groups.activity.get(&side)?;
+        let labels = self.labels(side, window, cx);
+        let row = Self::single_row(&labels, activity.bounds.size, cx);
+        let places = row.places(activity.offset);
+        Some(Strip { row, labels, places, bounds: activity.bounds })
+    }
+
+    /// For the debug port: each group's labels, those on top first, as `NAME@START+LENGTH`, the start along the row in the window.
+    /// `drop` is the one for a dragged tab.
+    pub(crate) fn describe_labels(&self, window: &Window, cx: &App) -> String {
+        let describe = |side: usize| {
+            let strip = self.strip(side, window, cx)?;
+            let origin: f32 =
+                if strip.row.vertical { strip.bounds.origin.y - editor_tabs::TOP_BORDER } else { strip.bounds.origin.x }.into();
+            let along = self.groups.dragged.as_ref().and_then(|drag| drag.label(side));
+            let mut labels: Vec<_> = strip
+                .labels
+                .iter()
+                .zip(&strip.places)
+                .filter_map(|(label, place)| {
+                    let place = place.as_ref()?;
+                    let Some(tab) = label.tab.map(|tab| &self.tabs[tab]) else {
+                        return Some((i64::MIN, format!("drop@{}+{}", origin + place.start, place.end - place.start)));
+                    };
+                    let moved = along.filter(|(path, _)| *path == tab.path).and_then(|(_, start)| start);
+                    let start = moved.unwrap_or(place.start);
+                    Some((tab.order, format!("{}@{}+{}", tab.name, origin + start, place.end - place.start)))
+                })
+                .collect();
+            labels.sort_by_key(|(order, _)| std::cmp::Reverse(*order));
+            Some(labels.into_iter().map(|(_, label)| label).collect::<Vec<_>>().join(" "))
+        };
+        self.groups.panes.keys().filter_map(|&side| describe(side)).collect::<Vec<_>>().join("\n")
+    }
+
+    /// `JBTabsImpl.getMinimumSize`: the least room for a group with its tabs. The editors ask for none (a banner would).
+    pub(super) fn minimum_size(&self, side: usize, window: &Window, cx: &App) -> gpui::Size<Pixels> {
+        let labels = self.labels(side, window, cx);
+        let border = editor_tabs::TOP_BORDER;
+        let height = labels.first().map_or(px(0.), |label| TabGeometry::preferred_height(&label.geometry.insets));
+        // `computeHeaderPreferredSize`: of a row with one tab, or of a column as wide as the widest; then `layoutInsets` on top, and
+        // a pixel more each way.
+        let mut widths = labels.iter().map(|label| label.geometry.width);
+        let (width, height) = if TabOptions::get(cx).vertical() {
+            (widths.fold(px(0.), Pixels::max) + border, height)
+        } else {
+            (widths.next().unwrap_or_default(), height + border)
+        };
+        gpui::size(width + px(1.), height + border + px(1.))
     }
 
     /// How wide the column of tabs at a side is: as wide as the widest, up to a limit that the divider beside them sets.
-    fn column_width(&self, side: usize, geometries: &[(usize, TabGeometry)]) -> Pixels {
+    pub(super) fn column_width(&self, side: usize, labels: &[StripLabel]) -> Pixels {
         let limit = self.groups.tab_limits.get(&side).map_or(editor_tabs::SIDE_TABS_LIMIT, |limit| px(*limit));
-        geometries.iter().map(|(_, tab)| tab.width).fold(px(0.), Pixels::max).min(limit)
+        let tabs = labels.iter().filter(|label| label.tab.is_some());
+        tabs.map(|label| label.geometry.width).fold(px(0.), Pixels::max).min(limit)
     }
 
     /// The labels' layout in `size`, which leaves out the border on top of a column (`JBEditorTabsBorder.effectiveBorder`); it
     /// counts as in `JBTabsImpl`, from that border.
-    fn single_row(geometries: &[(usize, TabGeometry)], size: gpui::Size<Pixels>, cx: &App) -> SingleRow {
+    fn single_row(labels: &[StripLabel], size: gpui::Size<Pixels>, cx: &App) -> SingleRow {
         let (theme, options) = (cx.theme(), TabOptions::get(cx));
         let insets = ButtonInsets::new(&options, theme).insets;
         let vertical = options.vertical();
         let border = f32::from(editor_tabs::TOP_BORDER);
-        let labels = geometries.iter().map(|(_, tab)| f32::from(if vertical { tab.height } else { tab.width })).collect();
+        let length = |tab: &TabGeometry| f32::from(if vertical { tab.height } else { tab.width });
+        let labels = labels.iter().map(|label| length(&label.geometry)).collect();
         if vertical {
             let start = border + f32::from(editor_tabs::side_tabs_top_inset(theme));
             let actions = (insets.top.into(), insets.bottom.into());
@@ -250,7 +464,7 @@ impl EditorArea {
         let (theme, options) = (cx.theme(), TabOptions::get(cx));
         let active = window.is_window_active()
             && (self.groups.floating.contains_key(&side) || (side == self.side() && self.focus_handle.contains_focused(window, cx)));
-        let geometries = self.geometries(side, window, cx);
+        let labels = self.labels(side, window, cx);
         let border = editor_tabs::TOP_BORDER;
         let line = div().absolute().bg(editor_tabs::under_tabs_border_color(theme));
         let place = div().absolute().left_0().right_0().bottom_0();
@@ -258,7 +472,7 @@ impl EditorArea {
         let (tabs, line, place) = if options.vertical() {
             let line = line.top_0().bottom_0().w(border);
             let line = if options.after() { line.left_0() } else { line.right_0() };
-            (tabs.h_full().w(self.column_width(side, &geometries)), Some(line), place.top_0())
+            (tabs.h_full().w(self.column_width(side, &labels)), Some(line), place.top_0())
         } else {
             let below = options.after();
             let row_height = editor_tabs::row_height(theme);
@@ -276,8 +490,8 @@ impl EditorArea {
             (tabs.h(top + row_height), line, place.top(top))
         };
         let owner = cx.weak_entity();
-        let labels = with_allocation(move |bounds, window, cx| {
-            let labels = owner.update(cx, |area, cx| area.render_labels(side, geometries, active, bounds, window, cx));
+        let labels = with_allocation(move |bounds, _, cx| {
+            let labels = owner.update(cx, |area, cx| area.render_labels(side, labels, active, bounds, cx));
             labels.unwrap_or_else(|_| gpui::Empty.into_any_element())
         });
         let Some(bar) = self.groups.bars.get(&side) else { return tabs };
@@ -288,21 +502,25 @@ impl EditorArea {
             (false, false) => bar.track().top(border).left_0().right_0(),
             (false, true) => bar.track().bottom_0().left_0().right_0(),
         };
-        let bar = bar.bar().clone();
         tabs.child(place.child(labels))
             .children(line)
             .child(track)
-            // `addMouseMotionAwtListener`: a motion tells that the pointer is over the tabs.
-            .on_mouse_move(cx.listener(move |area, _, _, _| {
+            // `addMouseMotionAwtListener`: a motion tells that the pointer is over the tabs, but not one of a drag.
+            .on_mouse_move(cx.listener(move |area, event: &gpui::MouseMoveEvent, _, _| {
                 let activity = area.groups.activity.entry(side).or_default();
-                if !activity.inside {
+                if !activity.inside && !event.dragging() {
                     (activity.inside, activity.alarm) = (true, None);
                 }
             }))
             .on_hover(cx.listener(move |area, over: &bool, _, cx| {
-                TabsScrollBar::toggle(&bar, *over, cx);
+                // GPUI hovers nothing during a drag; `drag_over_tabs` tells where a dragged tab is.
+                if cx.has_active_drag() || area.groups.dragged.as_ref().is_some_and(|drag| drag.has_started()) {
+                    return;
+                }
+                let Some(bar) = area.groups.bars.get(&side) else { return };
+                let activity = area.groups.activity.entry(side).or_default();
+                activity.toggle_bar(bar, *over, cx);
                 if !over {
-                    let activity = area.groups.activity.entry(side).or_default();
                     activity.inside = false;
                     activity.set_recently_active(side, cx);
                 }
@@ -311,8 +529,8 @@ impl EditorArea {
 
     /// How far the labels are scrolled now (`ScrollableSingleRowLayout.recomputeToLayout`): to the selected one, unless the
     /// pointer is over them or they were scrolled by hand a moment ago.
-    fn scroll_tabs(&mut self, side: usize, row: &SingleRow, active: bool, cx: &mut Context<Self>) -> f32 {
-        let selected = self.selected_label(side);
+    fn scroll_tabs(&mut self, side: usize, row: &SingleRow, labels: &[StripLabel], active: bool, cx: &mut Context<Self>) -> f32 {
+        let selected = self.selected(side).and_then(|selected| labels.iter().position(|label| label.tab == Some(selected)));
         let is_adjusting = self.groups.bars.get(&side).is_some_and(|bar| bar.bar().read(cx).is_adjusting());
         let handle = self.groups.scroll.entry(side).or_default().clone();
         let activity = self.groups.activity.entry(side).or_default();
@@ -326,13 +544,18 @@ impl EditorArea {
             activity.set_recently_active(side, cx);
         }
         activity.adjusting = is_adjusting;
-        let mut offset = current.clamp(0., row.most());
+        let mut offset = current.clamp(0., if is_adjusting { row.most() } else { row.layout_most() });
         if !activity.inside
             && !activity.recent
             && !is_adjusting
-            && let Some(selected) = selected.filter(|&it| it < row.labels.len())
+            && let Some(selected) = selected
         {
             offset = row.scrolled_to(selected, offset);
+        }
+        if is_adjusting {
+            activity.model.value = offset;
+        } else {
+            offset = activity.model.update(row, offset);
         }
         activity.offset = offset;
         if offset != current {
@@ -342,26 +565,37 @@ impl EditorArea {
         offset
     }
 
+    /// Lays a group's labels out as they are now, between two changes of them: that limits how far they are scrolled.
+    pub(super) fn settle_labels(&mut self, side: usize, window: &Window, cx: &mut Context<Self>) {
+        let Some(strip) = self.strip(side, window, cx) else { return };
+        let active = self.groups.activity.get(&side).is_some_and(|activity| activity.active);
+        self.scroll_tabs(side, &strip.row, &strip.labels, active, cx);
+    }
+
     /// The labels, as many as fit in `bounds`, and the buttons beside them.
     fn render_labels(
         &mut self,
         side: usize,
-        geometries: Vec<(usize, TabGeometry)>,
+        labels: Vec<StripLabel>,
         active: bool,
         bounds: Bounds<Pixels>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let options = TabOptions::get(cx);
         let vertical = options.vertical();
-        let row = Self::single_row(&geometries, bounds.size, cx);
-        let offset = self.scroll_tabs(side, &row, active, cx);
+        let row = Self::single_row(&labels, bounds.size, cx);
+        let offset = self.scroll_tabs(side, &row, &labels, active, cx);
         let overflows = row.overflows();
         let activity = self.groups.activity.entry(side).or_default();
         (activity.bounds, activity.overflows) = (bounds, overflows);
         if let Some(bar) = self.groups.bars.get(&side) {
-            let extent = px(row.extent());
-            bar.bar().read(cx).range().set(ScrollRange { content: extent + px(row.most()), viewport: extent, offset: px(offset) });
+            let tab_layout::ScrollModel { maximum, value, extent } = activity.model;
+            let range = ScrollRange { content: px(maximum), viewport: px(extent), offset: px(value) };
+            let is_changed = bar.bar().read(cx).range().replace(range) != range;
+            // `updateTabsOffsetFromScrollBar`.
+            if is_changed && !activity.adjusting {
+                activity.toggle_bar(bar, activity.inside, cx);
+            }
         }
         self.tab_bounds.borrow_mut().retain(|(_, group), _| *group != side);
         let size = bounds.size;
@@ -370,32 +604,55 @@ impl EditorArea {
         // `Vertical.getLayoutRec`: a tab in a column that reaches the buttons by more than that ends before them.
         let buttons = if overflows { BUTTON_WIDTH * 2. } else { BUTTON_WIDTH };
         let button_top = size.height - BUTTON_HEIGHT - insets.bottom;
-        let labels: Vec<_> = row
-            .places(offset)
-            .into_iter()
-            .zip(geometries)
-            .filter_map(|(place, (index, tab))| {
-                let place = place?;
-                let (start, end) = (px(place.start), px(place.end));
-                let given = if vertical {
-                    let shared = (end - border).min(button_top + BUTTON_HEIGHT) - (start - border).max(button_top);
-                    Some(if shared > tab.height * 0.4 { size.width - right - buttons - insets.left } else { size.width })
-                } else {
-                    (end - start < tab.width).then_some(end - start)
-                };
-                Some(self.render_tab(index, side, tab, given, (-start).max(px(0.)), active, window, cx))
-            })
-            .collect();
+        // A tab that is dragged along the row shows where it is instead of in its place (`moveDraggedTabLabel`), and stays the
+        // hovered one.
+        let dragged = self.groups.dragged.as_ref().and_then(|drag| drag.label(side));
+        let dragged = dragged.and_then(|(path, start)| {
+            let label = labels.iter().position(|label| label.tab.is_some_and(|tab| self.tabs[tab].path == path))?;
+            Some((label, start))
+        });
+        let mut shown = vec![];
+        for (label, (place, StripLabel { tab, geometry })) in row.places(offset).into_iter().zip(labels).enumerate() {
+            let Some(place) = place else { continue };
+            let (start, end) = (px(place.start), px(place.end));
+            let given = if vertical {
+                let shared = (end - border).min(button_top + BUTTON_HEIGHT) - (start - border).max(button_top);
+                Some(if shared > geometry.height * 0.4 { size.width - right - buttons - insets.left } else { size.width })
+            } else {
+                (end - start < geometry.width).then_some(end - start)
+            };
+            let (start, hover) = match dragged {
+                None => (start, None),
+                Some((dragged, moved)) if dragged == label => (moved.map_or(start, px), Some(Hover::Shown)),
+                Some(_) => (start, Some(Hover::Hidden)),
+            };
+            let (element, stacking) = match tab {
+                Some(index) => {
+                    let before = (-start).max(px(0.));
+                    (self.render_tab(index, side, geometry, given, before, active, hover, cx), self.tabs[index].order)
+                }
+                // It was added last (`startDropOver`).
+                None => {
+                    let height = if vertical { geometry.height } else { size.height };
+                    (self.render_drop_label(gpui::size(given.unwrap_or(geometry.width), height), cx), i64::MIN)
+                }
+            };
+            let position = div().absolute();
+            let position =
+                if vertical { position.left_0().top(start + px(offset) - border) } else { position.top_0().left(start + px(offset)) };
+            shown.push((stacking, position.child(element)));
+        }
+        shown.sort_by_key(|(stacking, _)| *stacking);
+        let labels = shown.into_iter().map(|(_, label)| label);
         let handle = self.groups.scroll.entry(side).or_default();
         let strip = div().id("editor-tab-labels").absolute().top_0().left_0().track_scroll(handle);
-        let content = div().flex_none().flex().gap(-border).children(labels);
+        let content = div().flex_none().relative().children(labels);
+        let most = px(row.most().max(offset));
         let strip = if vertical {
-            let content = content.flex_col().items_start().w_full().h(size.height + px(row.most())).pt(px(row.start) - border);
-            strip.right_0().bottom_0().overflow_y_scroll().child(content)
+            strip.right_0().bottom_0().overflow_y_scroll().child(content.w_full().h(size.height + most))
         } else {
-            // `layoutLabels`: they are cut off where the buttons start.
-            let content = content.h_full().w(px(row.end() + row.most())).pl(px(row.start));
-            strip.bottom_0().w(px(row.end())).overflow_x_scroll().child(content)
+            // `layoutLabels` cuts them off where the buttons start, but a dragged one goes on below the buttons.
+            strip.bottom_0().right_0().overflow_x_scroll().child(content.h_full().w(size.width + most))
         };
         // `getEntryPointRect`, `getMoreRect`.
         let centered = ((size.height - BUTTON_HEIGHT) / 2.).floor();
@@ -412,9 +669,24 @@ impl EditorArea {
             .into_any_element()
     }
 
-    /// The place of the selected tab among the group's.
-    fn selected_label(&self, side: usize) -> Option<usize> {
-        self.selected(side).map(|i| self.tabs[..i].iter().filter(|t| t.in_side(side)).count())
+    /// The label that shows where a dragged tab would go (`TabLabel.paint`); beside an editor it goes to no place in the row.
+    fn render_drop_label(&self, size: gpui::Size<Pixels>, cx: &App) -> AnyElement {
+        /// `getDropTargetTopOffset`, `getDropTargetBottomOffset`.
+        const TOP: Pixels = px(6.);
+        const BOTTOM: Pixels = px(6. * 2. + 1.);
+        let theme = cx.theme();
+        let label = div().w(size.width).h(size.height);
+        if self.groups.target.is_none_or(|target| target.zone.is_some()) {
+            return label.into_any_element();
+        }
+        let area = div().size_full().bg(tab_drag::drop_area_background(theme));
+        // `IslandsUICustomization.isRoundedTabDuringDrag`.
+        let area = if theme.is_islands() {
+            area.mt(TOP).h(size.height - BOTTOM).rounded(jolt_ui::current_theme::main_toolbar::button_radius(theme))
+        } else {
+            area
+        };
+        label.child(area).into_any_element()
     }
 
     /// The button with the tabs' actions (`JBTabsImpl.entryPointToolbar`).
@@ -443,15 +715,15 @@ impl EditorArea {
 
     /// `JBTabsImpl.showListPopup`: the tabs out of view, those after the ones in view under a line; `at` selects a row.
     pub(super) fn show_hidden_tabs(&mut self, side: usize, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let geometries = self.geometries(side, window, cx);
+        let labels = self.labels(side, window, cx);
         let (bounds, active) = self.groups.activity.get(&side).map(|activity| (activity.bounds, activity.active)).unwrap_or_default();
-        let row = Self::single_row(&geometries, bounds.size, cx);
+        let row = Self::single_row(&labels, bounds.size, cx);
         if TabOptions::get(cx).hidden() || !row.overflows() {
             return;
         }
-        let offset = self.scroll_tabs(side, &row, active, cx);
+        let offset = self.scroll_tabs(side, &row, &labels, active, cx);
         let places = row.places(offset);
-        let hidden: Vec<_> = (0..geometries.len()).filter(|&label| row.is_hidden(label, places[label].as_ref())).collect();
+        let hidden: Vec<_> = (0..labels.len()).filter(|&label| row.is_hidden(label, places[label].as_ref())).collect();
         if hidden.is_empty() {
             return;
         }
@@ -461,7 +733,7 @@ impl EditorArea {
             if position > 0 && after == Some(position) {
                 entries.push(ListEntry::Separator);
             }
-            entries.push(self.hidden_tab_row(geometries[label].0, side, position, window, cx));
+            entries.extend(labels[label].tab.map(|tab| self.hidden_tab_row(tab, side, position, window, cx)));
         }
         // `HIDDEN_INFOS_SELECT_INDEX_KEY`.
         let initial_index = at.map(|at| at.min(hidden.len() - 1));
@@ -609,11 +881,11 @@ impl EditorArea {
     /// The divider between the tabs at a side and the editor, in a group `room` wide (`TabSideSplitter`).
     pub(super) fn tabs_divider(&self, side: usize, window: &Window, cx: &Context<Self>) -> Option<jolt_ui::splitter::DividerZone> {
         let options = TabOptions::get(cx);
-        let room = self.groups.panes.get(&side)?.get().width;
+        let room = self.groups.panes.get(&side)?.get().size.width;
         if !options.vertical() || room <= px(0.) {
             return None;
         }
-        let width = self.column_width(side, &self.geometries(side, window, cx));
+        let width = self.column_width(side, &self.labels(side, window, cx));
         let at_right = options.after();
         // `JBTabsImpl.doLayout`: where the labels' rectangle ends, a pixel before the left ones do.
         let x = if at_right { room - width } else { width - editor_tabs::TOP_BORDER };

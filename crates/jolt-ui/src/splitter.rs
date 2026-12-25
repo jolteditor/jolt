@@ -38,6 +38,8 @@ pub struct Splitter {
     second: AnyElement,
     first_minimum: f32,
     second_minimum: f32,
+    /// The least and greatest proportion it can be set to (`myMinProp`, `myMaxProp`).
+    limits: (f32, f32),
     /// A divider of the splitter's own (`JBSplitter.createDivider`) and its width
     /// (`setDividerWidth`), dragged anywhere on it (`Splitter.DividerImpl`).
     divider: Option<(f32, AnyElement)>,
@@ -64,6 +66,7 @@ impl Splitter {
             second: second.into_any_element(),
             first_minimum: 0.,
             second_minimum: 0.,
+            limits: (0., 1.),
             divider: None,
             divider_color: None,
             blind_zone: (0., 0.),
@@ -107,6 +110,12 @@ impl Splitter {
     /// The divider of a `JBSplitter`, which shows nothing.
     pub fn plain_divider(self) -> Self {
         self.divider(PLAIN_DIVIDER_WIDTH, div())
+    }
+
+    /// Keeps the proportion between `least` and `most` (`setProportion`).
+    pub fn limits(mut self, least: f32, most: f32) -> Self {
+        self.limits = (least, most);
+        self
     }
 
     /// The components' minimum sizes along the split, which the splitter honors
@@ -175,6 +184,7 @@ impl RenderOnce for Splitter {
         let blind_zone = self.blind_zone;
         let vertical = self.vertical;
         let (first_minimum, second_minimum) = (self.first_minimum, self.second_minimum);
+        let (least, most) = self.limits;
         let (divider_width, custom) = match self.divider {
             Some((width, element)) => (width, Some(element)),
             None => (DIVIDER_WIDTH, None),
@@ -218,6 +228,7 @@ impl RenderOnce for Splitter {
                 divider_width,
                 minimums: (first_minimum, second_minimum),
                 set_proportion: std::rc::Rc::new(move |proportion, by, cx| {
+                    let proportion = proportion.clamp(least, most);
                     state.update(cx, |state, _| state.proportion = Some(proportion));
                     let handler = if by == DividerMove::Dragged { &on_dragged } else { &on_moved };
                     if let Some(handler) = handler {

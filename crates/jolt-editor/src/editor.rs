@@ -4353,8 +4353,9 @@ impl Render for Editor {
                                 .w(px(gutter.extra_right_free_painters_width()))
                                 // `EditorGutterComponentImpl.getGutterCursor`: a click does something here.
                                 .when(self.marker_hover_y.is_some_and(|y| !self.line_status_at(y, cx).is_empty()), |d| d.cursor_pointer())
+                                // `mouseMoved` isn't called while a button is held, as when a tab is dragged over here.
                                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                                    if this.marker_hover_y != Some(event.position.y) {
+                                    if event.pressed_button.is_none() && this.marker_hover_y != Some(event.position.y) {
                                         this.marker_hover_y = Some(event.position.y);
                                         cx.notify();
                                     }

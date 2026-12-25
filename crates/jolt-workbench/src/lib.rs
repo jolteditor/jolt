@@ -393,6 +393,14 @@ pub fn debug_diagnose(window: &gpui::Window, spec: &str, cx: &mut App) -> Result
     Ok(format!("ok {}", diagnostics.len()))
 }
 
+/// For the debug port: where the editor tabs of `window` are.
+pub fn debug_tabs(window: &gpui::Window, cx: &App) -> Result<String, String> {
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let area = workbench.read(cx).editors.read(cx);
+    let target = area.drop_target().map(|target| format!("\ntarget {target}")).unwrap_or_default();
+    Ok(area.describe_labels(window, cx) + &target)
+}
+
 /// For the debug port: what the language servers have found in the project of `window`, by file and server.
 pub fn debug_problems(window: &gpui::Window, cx: &App) -> Result<String, String> {
     let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;

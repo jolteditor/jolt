@@ -85,41 +85,19 @@ impl Render for Satellite {
                                 .border_x_1()
                                 .border_color(border)
                                 .bg(jolt_ui::current_theme::window::background(theme))
-                                .child(div().size_full().bg(editor_tabs::background(theme)).child(area.pane(side, window, cx)))
-                                .on_drag_move(cx.listener(move |area, event: &gpui::DragMoveEvent<groups::DragTab>, window, cx| {
-                                    if let Some(image) = &area.groups.image {
-                                        let _ = image.update(cx, |image, cx| image.follow(event.event.position, event.bounds, window, cx));
-                                    }
-                                }))
-                                .on_mouse_up_out(
-                                    MouseButton::Left,
-                                    cx.listener(move |area, event: &gpui::MouseUpEvent, window, cx| {
-                                        if area.groups.drag.take().is_some_and(|d| d.1 == side)
-                                            && cx.has_active_drag()
-                                            && area.over_main_editor(event.position, window, cx)
-                                        {
-                                            area.dock(side, source, cx);
-                                        }
-                                    }),
-                                ),
+                                .child(div().size_full().bg(editor_tabs::background(theme)).child(area.pane(side, window, cx))),
                         )
                         .child(crate::status_bar::render(None, widgets, &owner, None, &Default::default(), window, cx))
                         .children(area.context_menu.render(window))
-                        .children(blocker),
+                        .children(blocker)
+                        .child(tab_drag::listener(cx.weak_entity(), Some(source))),
                 )
             })
         });
         if frame.is_none() {
             window.defer(cx, |window, _| window.remove_window());
         }
-        div()
-            .size_full()
-            .overflow_hidden()
-            .on_action(cx.listener(Self::perform))
-            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                let _ = this.owner.update(cx, |area, cx| area.cancel_drag(event, window, cx));
-            }))
-            .children(frame)
+        div().size_full().overflow_hidden().on_action(cx.listener(Self::perform)).children(frame)
     }
 }
 impl EditorArea {
@@ -157,7 +135,7 @@ impl EditorArea {
         self.groups.floating.remove(&side);
         true
     }
-    fn dock(&mut self, side: usize, source: usize, cx: &mut Context<Self>) {
+    pub(super) fn dock(&mut self, side: usize, source: usize, cx: &mut Context<Self>) {
         let Some(i) = self.selected(side) else { return };
         self.groups.floating.remove(&side);
         let dest = if self.groups.layout.contains(source) { source } else { self.groups.layout.first() };
@@ -237,7 +215,7 @@ impl EditorArea {
             .groups
             .panes
             .get(&source)
-            .map(|s| s.get())
+            .map(|pane| pane.get().size)
             .filter(|s| s.width > px(0.) && s.height > px(0.))
             .unwrap_or(window.viewport_size());
         let pointer = position.unwrap_or_else(|| Bounds::new(gpui::Point::default(), window.viewport_size()).center());
@@ -269,6 +247,7 @@ impl EditorArea {
                     area.update(cx, |area, cx| {
                         let Some(i) = area.tabs.iter().position(|t| t.path == path && t.in_side(source)) else { return };
                         area.choose_side(i, source);
+                        area.select_neighbor(i, source);
                         let tab = &mut area.tabs[i];
                         tab.preview = false;
                         tab.side = side;

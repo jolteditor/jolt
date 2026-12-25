@@ -72,10 +72,14 @@ impl SingleRow {
         self.room - self.actions.1 - buttons - self.actions.0
     }
 
-    /// How far it scrolls. The layout lets the labels go further (`clampScrollOffsetToBounds`), but the scroll bar's model
-    /// takes that back.
+    /// How far the scroll bar scrolls it.
     pub fn most(&self) -> f32 {
         if self.overflows() { (self.required() - self.extent()).max(0.) } else { 0. }
+    }
+
+    /// `clampScrollOffsetToBounds`: how far the layout lets it go, which is further by what is beside the buttons.
+    pub fn layout_most(&self) -> f32 {
+        if self.overflows() { self.required() - self.to_fit() + self.more() + self.actions.0 + self.actions.1 } else { 0. }
     }
 
     /// `doScrollToSelectedTab`. It leaves out what is before the first label, so a tab scrolled to at the end is cut off by it.
@@ -91,7 +95,7 @@ impl SingleRow {
         } else {
             offset
         };
-        offset.clamp(0., self.most())
+        offset.clamp(0., self.layout_most())
     }
 
     /// `layoutLabels`: where each label starts and ends; none after the first that doesn't fit.
@@ -115,6 +119,28 @@ impl SingleRow {
     /// `isTabHidden`: cut off by more than a little.
     pub fn is_hidden(&self, index: usize, place: Option<&Range<f32>>) -> bool {
         place.is_none_or(|place| place.start < -HIDDEN_DEADZONE || place.end - place.start < self.labels[index] - HIDDEN_DEADZONE)
+    }
+}
+
+/// `JBTabsImpl.scrollBarModel`, a `BoundedRangeModel`: the value and the extent stay within the maximum, and each is set as far as
+/// the others let it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct ScrollModel {
+    pub maximum: f32,
+    pub value: f32,
+    pub extent: f32,
+}
+
+impl ScrollModel {
+    /// `updateScrollBarModel`: takes over how far the layout has scrolled `row`, or as much of it as the extent of the layout
+    /// before allows. So a row that shrinks scrolls no further than the bar does (`SingleRow::most`), but one that grows may stay
+    /// scrolled as far as its layout lets it, and then its extent is less.
+    pub fn update(&mut self, row: &SingleRow, offset: f32) -> f32 {
+        self.maximum = row.required();
+        self.extent = self.extent.min(self.maximum);
+        self.value = offset.min(self.maximum - self.extent).max(0.);
+        self.extent = row.extent().min(self.maximum - self.value);
+        self.value
     }
 }
 
@@ -178,6 +204,27 @@ mod tests {
         // A tab in view stays where it is; one before it comes to the start.
         assert_eq!(row.scrolled_to(6, offset), offset);
         assert_eq!(row.scrolled_to(1, offset), 97.);
+    }
+
+    #[test]
+    fn a_row_that_grows_stays_scrolled_beyond_its_end() {
+        let sized = |room| SingleRow { room, ..row() };
+        let mut model = ScrollModel::default();
+        let mut show = |room, offset: f32| {
+            let row = sized(room);
+            (model.update(&row, offset.min(row.layout_most())) - row.most(), row.extent() - model.extent)
+        };
+        // At its end.
+        let end = sized(720.).most();
+        assert_eq!(show(720., end), (0., 0.));
+        // It can't be scrolled further.
+        assert_eq!(show(720., end + 13.), (0., 0.));
+        // Wider by 5, then by 100: what is beside the buttons, 5 and 8, stays free.
+        assert_eq!(show(725., end), (5., 5.));
+        assert_eq!(show(825., end), (13., 13.));
+        assert_eq!(show(825., end), (13., 13.));
+        // Narrower again it stays where it was.
+        assert_eq!(show(720., end), (13. - 105., 0.));
     }
 
     #[test]

@@ -1,15 +1,16 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-api/src/com/intellij/ide/HelpTooltip.kt
+// - platform/platform-api/src/com/intellij/ide/HelpTooltipManager.java
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java
 // - platform/platform-impl/src/com/intellij/ide/IdeTooltipManager.kt
 
 use crate::popup_window::PopupCornerType;
 use crate::{ActiveTheme, Insets};
 use gpui::{
-    App, AppContext as _, Bounds, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, Point, SharedString,
-    StatefulInteractiveElement, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, canvas,
-    div, point, px, size,
+    App, AppContext as _, Bounds, Context, ElementId, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, Pixels, Point,
+    SharedString, StatefulInteractiveElement, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, canvas, div, point, px, size,
 };
 use std::time::Duration;
 
@@ -189,6 +190,10 @@ impl HelpTooltip {
             .on_mouse_move({
                 let (state, tooltip) = (state.clone(), tooltip.clone());
                 move |event, _, cx| {
+                    // `mouseMoved` isn't called while a button is held.
+                    if event.pressed_button.is_some() {
+                        return state.update(cx, |state, cx| state.hide_popup(true, cx));
+                    }
                     state.update(cx, |state, cx| match (tooltip.at(event.position - state.owner.origin).is_some(), state.hovered) {
                         (true, true) => state.mouse_moved(event.position, cx),
                         (true, false) => state.mouse_entered(&tooltip, event.position, cx),
@@ -202,8 +207,16 @@ impl HelpTooltip {
                 }
             })
             .capture_any_mouse_down({
-                let state = state.clone();
-                move |_, _, cx| state.update(cx, |state, _| state.pressed = true)
+                let (state, is_plain) = (state.clone(), tooltip.title_at.is_some());
+                move |_, _, cx| {
+                    state.update(cx, |state, cx| {
+                        state.pressed = true;
+                        // `IdeTooltipManager.eventDispatched`: a press ends a component's own tooltip, also one that hasn't shown yet.
+                        if is_plain {
+                            state.hide_popup(true, cx);
+                        }
+                    })
+                }
             })
             // `ActionButton.actionPerformed` hides it (`HelpTooltip.hide`).
             .on_click({
@@ -212,7 +225,25 @@ impl HelpTooltip {
             })
             .child({
                 let state = state.clone();
-                canvas(move |bounds, _, cx| state.update(cx, |state, _| state.owner = bounds), |_, _, _, _| {})
+                let paint = {
+                    let state = state.clone();
+                    move |_, _, window: &mut Window, cx: &mut App| {
+                        let shows = |state: &State| state.popup.is_some() || state.initial_show_scheduled;
+                        if !shows(state.read(cx)) {
+                            return;
+                        }
+                        // `IdeTooltipManager.eventDispatched`: so does a drag, wherever it has got to by then.
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                            if phase.capture() && event.pressed_button.is_some() && shows(state.read(cx)) {
+                                state.update(cx, |state, cx| {
+                                    state.hovered = state.owner.contains(&event.position);
+                                    state.hide_popup(true, cx);
+                                });
+                            }
+                        });
+                    }
+                };
+                canvas(move |bounds, _, cx| state.update(cx, |state, _| state.owner = bounds), paint)
                     .absolute()
                     .top_0()
                     .left_0()

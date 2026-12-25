@@ -955,6 +955,9 @@ impl Editor {
         let width = px(self.gutter(cx).width);
         let inside = if self.mirrored { event.position.x >= bounds.right() - width } else { event.position.x < bounds.left() + width };
         self.on_gutter_hover(inside, cx);
+        if event.pressed_button.is_some() {
+            return;
+        }
         let over = if inside { None } else { self.placeholder_at(event.position, window, cx) };
         self.hover_placeholder(over, window, cx);
     }

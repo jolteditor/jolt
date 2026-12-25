@@ -43,6 +43,7 @@ mod line_status;
 mod places;
 pub(crate) use line_status::{changed_lines, line_status_ranges};
 mod storage;
+mod tab_drag;
 mod tab_layout;
 mod tab_strip;
 mod workspace;
@@ -53,13 +54,14 @@ use tab_strip::TabButton;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, AppContext as _, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, TextAlign, TextRun, Window, canvas, div,
-    point, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, TextAlign, TextRun, Window,
+    canvas, div, point, prelude::FluentBuilder as _, px,
 };
 use jolt_editor::{Editor, EditorEvent, Opened};
 use jolt_settings::TabOptions;
 use jolt_ui::current_theme::{editor, editor_tabs};
+use jolt_ui::hover::Hover;
 use jolt_ui::icons::general;
 use jolt_ui::popup_menu::{ActionGroups, ContextMenu, MenuIcon, present};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
@@ -166,6 +168,8 @@ struct EditorTab {
     icon: &'static str,
     content: TabContent,
     stamp: Option<FileStamp>,
+    /// Which labels it covers: those with a lower number.
+    order: i64,
 }
 
 impl EditorTab {
@@ -182,6 +186,7 @@ impl EditorTab {
             file: None,
             icon: file_icon_for(&path),
             name: name.into(),
+            order: tab_drag::added_order(),
             content,
             stamp: stamp(&path),
             preview,
@@ -911,6 +916,9 @@ impl EditorArea {
         if index >= self.tabs.len() {
             return;
         }
+        for side in std::iter::once(self.tabs[index].side).chain(self.tabs[index].mirrors.keys().copied()).collect::<Vec<_>>() {
+            self.select_neighbor(index, side);
+        }
         let tab = self.tabs.remove(index);
         self.diffs_requested.remove(&tab.path);
         // A comparison doesn't open again (`EditorHistoryManager` keeps no `DiffVirtualFile`).
@@ -927,9 +935,12 @@ impl EditorArea {
         self.active = match self.active {
             _ if self.tabs.is_empty() => None,
             Some(active) if active == index && self.tabs.iter().any(|t| t.in_side(tab.side)) => {
-                let j = self.tabs.iter().enumerate().filter(|(_, t)| t.in_side(tab.side)).min_by_key(|(j, _)| j.abs_diff(index)).unwrap().0;
-                self.choose_side(j, tab.side);
-                Some(j)
+                self.active = None;
+                let selected = self.selected(tab.side);
+                if let Some(selected) = selected {
+                    self.choose_side(selected, tab.side);
+                }
+                selected
             }
             Some(active) if active > index => Some(active - 1),
             Some(active) => Some(active.min(self.tabs.len() - 1)),
@@ -993,6 +1004,7 @@ impl EditorArea {
             .collect();
         for path in doomed {
             if let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
+                self.select_neighbor(index, side);
                 if self.remove_view(index, side) {
                     self.normalize_groups();
                     continue;
@@ -1538,24 +1550,13 @@ impl EditorArea {
         let changed: Vec<PathBuf> = self.tabs.iter().filter(|tab| is_changed(&tab.path, cx)).map(|tab| tab.path.clone()).collect();
         self.close_unpinned(side, |_, path| !changed.iter().any(|changed| changed == path), window, cx);
     }
-    fn cancel_drag(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape"
-            && self.groups.image.as_ref().is_some_and(|image| image.upgrade().is_some())
-            && cx.stop_active_drag(window)
-        {
-            self.groups.image = None;
-            self.groups.drag = None;
-            self.groups.target = None;
-            cx.stop_propagation();
-            cx.notify();
-        }
-    }
 
     /// A tab label (`EditorTabLabel`): the Islands rounded rectangle behind the file icon, name and
     /// close button. The label fills the tab row; its insets are negative vertically, and the
     /// content is centered in what they give (`Centerizer`).
     ///
-    /// A tab is `given` its width when that may be less than it prefers, and is cut off at its left by `before`.
+    /// A tab is `given` its width when that may be less than it prefers, and is cut off at its left by `before`. It shows the
+    /// pointer's `hover` if none is given.
     fn render_tab(
         &self,
         index: usize,
@@ -1564,21 +1565,26 @@ impl EditorArea {
         given: Option<Pixels>,
         before: Pixels,
         active: bool,
-        window: &Window,
+        hover: Option<Hover>,
         cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> AnyElement {
         let theme = cx.theme();
         let tab = self.tabs.get(index);
         let options = TabOptions::get(cx);
         let name = self.tab_title(index, cx);
         let selected = self.selected(side) == Some(index);
-        let group = SharedString::from(format!("editor-tab-{side}-{index}"));
+        // By its file, as it keeps its state when it changes places.
+        let path = tab.map(|tab| tab.path.clone()).unwrap_or_default();
+        let id = |part: &str| SharedString::from(format!("{part}-{side}-{}", path.display()));
+        let group = id("editor-tab-group");
+        let hover = hover.unwrap_or(Hover::Of(group.clone()));
 
         let text = if selected { editor_tabs::selected_foreground(theme, active) } else { editor_tabs::foreground(theme) };
         let text = tab.and_then(|tab| status_color(tab, cx)).unwrap_or(text);
         let file = tab.map_or(DIFF_ICON, |tab| tab.icon);
         let pinned = tab.is_some_and(|t| t.pinned);
-        let hovered = self.groups.hovered == Some((index, side));
+        let is_hovered = self.groups.hovered.as_ref().is_some_and(|(hovered, group)| *hovered == path && *group == side);
+        let hovered = matches!(hover, Hover::Shown) || matches!(hover, Hover::Of(_)) && is_hovered;
         let layout = geometry.layout(given, &options, pinned, hovered);
         let color = tab.filter(|tab| self.is_non_project(tab)).map(|_| crate::project_view::non_project_color(cx));
         // `paintFadeout`: over the start of a tab that is cut off there, over the end of a name that is cut off before its
@@ -1591,7 +1597,7 @@ impl EditorArea {
             let place = div().absolute().left(left).w(editor_tabs::FADEOUT_WIDTH).top(top).h(height);
             place.bg(gpui::linear_gradient(angle, stops.0, stops.1))
         };
-        let start_fade = (before > px(0.)).then(|| fade_at(before, 270., whole(editor_tabs::background(theme))));
+        let start_fade = (before > px(0.) && before < layout.width).then(|| fade_at(before, 270., whole(editor_tabs::background(theme))));
         let fade = layout.fade.map(|end| match end {
             TabFade::Name => {
                 let color = jolt_ui::islands_tab::composed_background(active, hovered, selected, color, theme);
@@ -1600,32 +1606,34 @@ impl EditorArea {
             }
             TabFade::Tab => fade_at(layout.width - editor_tabs::FADEOUT_WIDTH, 90., whole(editor_tabs::background(theme))),
         });
-        let label = geometry.content(name.clone(), file, text, (!selected).then_some(group.clone()), cx);
+        let label = geometry.content(name.clone(), file, text, (!selected).then_some(hover.clone()), cx);
         let label = div().absolute().left_0().top_0().bottom_0().w(layout.text_end).overflow_hidden().child(label);
-        let pill = jolt_ui::islands_tab::pill(geometry.height, options.vertical(), active, selected, color, group.clone(), theme);
+        let pill = jolt_ui::islands_tab::pill(geometry.height, options.vertical(), active, selected, color, hover.clone(), theme);
         let pill = div().absolute().left_0().top_0().bottom_0().w(layout.pill_width).child(pill);
         // CloseTab.getIcon checks the action button's hover state independently
         // of the hover that reveals the button on an unselected tab.
         let button = tab.and_then(|tab| TabButton::of(tab, &options)).map(|button| {
             let tooltip = button.tooltip(options.close, cx).map(jolt_ui::help_tooltip::HelpTooltip::new);
             // The button is as tall as the tab (`TabLabel.actionPanel`).
-            let button_group = SharedString::from(format!("close-tab-{side}-{index}"));
+            let button_group = id("close-tab-group");
+            let is_kept = button.is_kept();
+            let button_hover = if matches!(hover, Hover::Of(_)) { button_group.clone().into() } else { Hover::Hidden };
             let button = div()
-                .id(("close-tab", index))
+                .id(id("close-tab"))
                 .group(button_group.clone())
                 .absolute()
                 .left(layout.close_x)
                 .top_0()
                 .h_full()
                 .pt(geometry.icon_y)
-                .child(button.render(button_group, cx))
-                .when(!selected && !button.is_kept(), |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
+                .child(button.render(button_hover, cx))
+                .when(!selected && !is_kept, |d| hover.style(d.invisible(), |s| s.visible()))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     this.press_tab_button(index, side, event.modifiers().alt, window, cx)
                 }));
             match tooltip {
-                Some(tooltip) => tooltip.wrap(button, SharedString::from(format!("close-tab-tip-{side}-{index}"))).into_any_element(),
+                Some(tooltip) => tooltip.wrap(button, id("close-tab-tip")).into_any_element(),
                 None => button.into_any_element(),
             }
         });
@@ -1634,28 +1642,20 @@ impl EditorArea {
 
         let tab_bounds = self.tab_bounds.clone();
         let label_element = div()
-            .id(("editor-tab", index))
+            .id(id("editor-tab"))
             .when(tab.is_some(), |d| {
                 // GPUI copies the source cursor onto the active drag. Keep the
                 // dialog's default arrow even over the editor's I-beam.
                 let d = d.cursor_default();
-                let d = d.drag_over::<groups::DragTab>(|d, _, _, cx| d.bg(cx.theme().color_or("DragAndDrop.areaBackground", 0x2E436E)));
                 let owner = cx.weak_entity();
-                d.when(jolt_ui::UiSettings::may_drag(window, cx), |d| {
+                // GPUI drags what has left its row.
+                d.when(self.groups.dragged.as_ref().is_some_and(|drag| drag.is_out(&path, side)), |d| {
                     d.on_drag(groups::DragTab(index, side), move |drag, offset, window, cx| {
                         let image = groups::DragImage::start(owner.clone(), *drag, name.clone(), file, offset, window, cx);
-                        let _ = owner.update(cx, |area, _| {
-                            area.groups.image = Some(image.downgrade());
-                            area.groups.drag = Some(*drag);
-                            area.groups.target = None
-                        });
+                        let _ = owner.update(cx, |area, _| area.groups.image = Some(image.downgrade()));
                         image
                     })
                 })
-                .on_drop(cx.listener(move |this, drag: &groups::DragTab, window, cx| {
-                    cx.stop_propagation();
-                    this.reorder(drag, index, side, window, cx)
-                }))
             })
             .group(group.clone())
             .relative()
@@ -1665,10 +1665,11 @@ impl EditorArea {
             .when(given.is_some(), |d| d.overflow_hidden())
             // `TabLabel.isHovered`, for a tab that is laid out in another way then. The tab's own hover is its tooltip's.
             .children(layout.is_cut.then(|| {
-                div().id(("editor-tab-hover", index)).absolute().size_full().on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                let place = (path.clone(), side);
+                div().id(id("editor-tab-hover")).absolute().size_full().on_hover(cx.listener(move |this, over: &bool, _, cx| {
                     if *over {
-                        this.groups.hovered = Some((index, side));
-                    } else if this.groups.hovered == Some((index, side)) {
+                        this.groups.hovered = Some(place.clone());
+                    } else if this.groups.hovered.as_ref() == Some(&place) {
                         this.groups.hovered = None;
                     }
                     cx.notify();
@@ -1689,6 +1690,10 @@ impl EditorArea {
             .children(button)
             .children(start_fade)
             .children(fade)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, _| this.press_tab(index, side, event.position, window)),
+            )
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(move |this, _, window, cx| {
@@ -1725,7 +1730,7 @@ impl EditorArea {
                 this.activate(index, window, cx)
             }));
         match tooltip {
-            Some(tooltip) => tooltip.wrap(label_element, SharedString::from(format!("editor-tab-tip-{side}-{index}"))).into_any_element(),
+            Some(tooltip) => tooltip.wrap(label_element, id("editor-tab-tip")).into_any_element(),
             None => label_element.into_any_element(),
         }
     }
@@ -1846,24 +1851,6 @@ impl Render for EditorArea {
                     this.escape_line_status_popup(window, cx);
                 }
             }))
-            .capture_key_down(cx.listener(Self::cancel_drag))
-            .on_drag_move(cx.listener(|area, event: &gpui::DragMoveEvent<groups::DragTab>, window, cx| {
-                if let Some(image) = &area.groups.image {
-                    let _ = image.update(cx, |image, cx| image.follow(event.event.position, event.bounds, window, cx));
-                }
-            }))
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|area, event: &gpui::MouseUpEvent, window, cx| {
-                    let Some(drag) = area.groups.drag.take() else { return };
-                    area.groups.target = None;
-                    if cx.has_active_drag() && !Bounds::new(gpui::Point::default(), window.viewport_size()).contains(&event.position) {
-                        area.choose_side(drag.0, drag.1);
-                        area.detach(drag.0, Some(event.position), window, cx);
-                    }
-                    cx.notify();
-                }),
-            )
             .track_focus(&self.focus_handle)
             .when(self.active_diff().is_some(), |d| {
                 d.on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
@@ -1881,6 +1868,7 @@ impl Render for EditorArea {
             .flex_col()
             .child(self.render_groups(window, cx))
             .children(self.context_menu.render(window))
+            .child(tab_drag::listener(cx.weak_entity(), None))
     }
 }
 
@@ -2015,6 +2003,11 @@ impl TabGeometry {
     /// The file's icon and the button.
     const ICON_SIZE: Pixels = px(16.);
 
+    fn preferred_height(insets: &gpui::Edges<Pixels>) -> Pixels {
+        const UNSCALED_PREF_HEIGHT: Pixels = px(28.);
+        UNSCALED_PREF_HEIGHT - insets.top - insets.bottom - editor_tabs::TOP_BORDER
+    }
+
     fn new(name: &SharedString, kind: TabKind, window: &Window, cx: &App) -> Self {
         let theme = cx.theme();
         let font_size = editor_tabs::font_size(theme);
@@ -2025,12 +2018,7 @@ impl TabGeometry {
         let insets = if options.vertical() { editor_tabs::vertical_tab_insets(theme) } else { editor_tabs::tab_insets(theme) };
         // `EditorTabLabel.getPreferredHeight`, which tabs at a side keep; `JBTabsImpl.startDropOver` paints at it too,
         // before the strip layout stretches the label to the header height.
-        let row_height = if drop || options.vertical() {
-            const UNSCALED_PREF_HEIGHT: Pixels = px(28.);
-            UNSCALED_PREF_HEIGHT - insets.top - insets.bottom - editor_tabs::TOP_BORDER
-        } else {
-            editor_tabs::row_height(theme)
-        };
+        let row_height = if drop || options.vertical() { Self::preferred_height(&insets) } else { editor_tabs::row_height(theme) };
         // `JBUI.CurrentTheme.EditorTabs.tabContentInsets`, by whether and where there is a button (`TabLabel.actionsPosition`,
         // `EditorTabLabel.isShowTabActions`).
         let (pinned, dirty) = match kind {
@@ -2089,7 +2077,7 @@ impl TabGeometry {
         }
     }
 
-    fn content(&self, name: SharedString, file: &'static str, text: Hsla, hover: Option<SharedString>, cx: &App) -> gpui::Div {
+    fn content(&self, name: SharedString, file: &'static str, text: Hsla, hover: Option<Hover>, cx: &App) -> gpui::Div {
         let theme = cx.theme();
         // EditorTabLabel.paintDimmed also applies to the temporary TabInfo.
         // It is never hovered, even when GPUI paints it under the pointer.
@@ -2115,20 +2103,14 @@ impl TabGeometry {
             .absolute()
             .size_full()
             .when(TabOptions::get(cx).icons, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left(self.icon_x)
-                        .top(self.icon_y)
-                        .when(dim, |d| d.opacity(editor_tabs::unselected_alpha(theme)))
-                        .when_some(hover.clone(), |d, g| d.group_hover(g, |s| s.opacity(1.)))
-                        .child(icon(file)),
-                )
+                let icon = div().absolute().left(self.icon_x).top(self.icon_y).child(icon(file));
+                let icon = icon.when(dim, |d| d.opacity(editor_tabs::unselected_alpha(theme)));
+                d.child(icon.when_some(hover.clone(), |icon, hover| hover.style(icon, |s| s.opacity(1.))))
             })
             // Text takes its color at layout, which doesn't know what a turn of the wheel brings under the pointer: the name in
             // its color under the pointer is another one.
-            .child(name_in(color).when_some(hover.clone(), |name, group| name.group_hover(group, |s| s.invisible())))
-            .children(hover.map(|group| name_in(text).invisible().group_hover(group, |s| s.visible())))
+            .child(name_in(color).when_some(hover.clone(), |name, hover| hover.style(name, |s| s.invisible())))
+            .children(hover.map(|hover| hover.style(name_in(text).invisible(), |s| s.visible())))
     }
 }
 

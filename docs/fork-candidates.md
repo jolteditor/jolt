@@ -759,6 +759,35 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `SingleRow::scrolled_to` in `crates/jolt-workbench/src/editor_area/tab_layout.rs`.
 - **Fork:** count them, so that the selected tab shows whole.
 
+### A row of tabs that gets wider leaves a gap at its end
+
+- **IntelliJ:** `ScrollableSingleRowLayout.clampScrollOffsetToBounds` counts what is beside the buttons twice. The scroll bar's
+  model corrects that, but only by the extent of the layout before, so a row scrolled to its end keeps 13 free pixels there
+  after its group or the window got wider.
+- **Jolt:** `SingleRow::layout_most` and `ScrollModel` in `crates/jolt-workbench/src/editor_area/tab_layout.rs`.
+- **Fork:** limit the row by its own length, and drop the model.
+
+### A dragged tab waits at the others' buttons
+
+- **IntelliJ:** `DragHelper.findLabel` finds no tab where the pointer's end of the dragged one is over a close button, so the two
+  don't change places there, though they do a few pixels before and after.
+- **Jolt:** `most_overlapping` in `crates/jolt-workbench/src/editor_area/tab_drag.rs`.
+- **Fork:** go by the tabs' places alone.
+
+### Dragging a tab out depends on the direction
+
+- **IntelliJ:** `SingleRowLayoutStrategy.Vertical.isDragOut` looks at the motion across a column where the end of the column is
+  meant, and in a row a tab dragged to the right stays in it, while one dragged past its left end leaves it.
+- **Jolt:** `Strip::is_drag_out` in `crates/jolt-workbench/src/editor_area/tab_strip.rs`.
+- **Fork:** let a tab leave by the same distance on each side.
+
+### The place after the last tab flickers
+
+- **IntelliJ:** the label for a dragged tab can make a full row overflow. The list button that comes then moves the row's end, so
+  that a pointer there is alternately after the last tab and beside the row.
+- **Jolt:** `Strip::drop_index` in `tab_strip.rs`.
+- **Fork:** find the place in the row as it is without that label.
+
 ### A pinned tab changes places with another
 
 - **IntelliJ:** `JBTabsImpl.groupPinnedFirst` swaps a pinned tab with the first one that isn't, which lands where the pinned

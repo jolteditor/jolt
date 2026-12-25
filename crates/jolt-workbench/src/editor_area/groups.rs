@@ -4,7 +4,6 @@
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorsSplitters.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/workspace/impl/ProjectEditorTreeSteps.kt
 // - platform/platform-api/src/com/intellij/openapi/ui/OnePixelDivider.java
-// - platform/platform-api/src/com/intellij/ui/tabs/TabsUtil.java
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/JBTabsImpl.kt
 // - platform/platform-impl/src/com/intellij/ui/docking/impl/DockManagerImpl.kt
 // - platform/platform-impl/src/com/intellij/openapi/application/impl/islands/IslandsUICustomization.kt
@@ -14,10 +13,14 @@
 // - platform/platform-impl/src/com/intellij/ide/actions/PinActiveTabAction.java
 
 use super::*;
-use gpui::{Div, DragMoveEvent, relative};
+use gpui::Div;
+use jolt_ui::splitter::Splitter;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// `EditorWindow.split`: the least part of the room that a side of a split keeps (`minProp`, and `maxProp` less than 1).
+const MIN_PROPORTION: f32 = 0.1;
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub(super) enum Layout {
@@ -77,7 +80,7 @@ impl Layout {
         let Self::Split { children, .. } = self.parent(side)? else { return None };
         Some(children[usize::from(children[0] == Self::Leaf(side))].first())
     }
-    fn leaves(&self, sides: &mut Vec<usize>) {
+    pub fn leaves(&self, sides: &mut Vec<usize>) {
         match self {
             Self::Leaf(n) => sides.push(*n),
             Self::Split { children, .. } => children.iter().for_each(|child| child.leaves(sides)),
@@ -108,7 +111,7 @@ impl Layout {
     fn resize(&mut self, target: usize, value: f32) {
         if let Self::Split { id, ratio, children, .. } = self {
             if *id == target {
-                *ratio = value.clamp(0.1, 0.9)
+                *ratio = value.clamp(MIN_PROPORTION, 1. - MIN_PROPORTION)
             } else {
                 for child in children.iter_mut() {
                     child.resize(target, value)
@@ -120,7 +123,7 @@ impl Layout {
         match self {
             Self::Leaf(n) => keep(*n),
             Self::Split { children, ratio, .. } => {
-                *ratio = ratio.clamp(0.1, 0.9);
+                *ratio = ratio.clamp(MIN_PROPORTION, 1. - MIN_PROPORTION);
                 let a = children[0].prune(keep);
                 let b = children[1].prune(keep);
                 if a != b {
@@ -137,11 +140,12 @@ pub(super) struct Groups {
     pub next: usize,
     pub main: Option<gpui::AnyWindowHandle>,
     pub floating: BTreeMap<usize, gpui::AnyWindowHandle>,
-    pub drag: Option<DragTab>,
+    pub dragged: Option<tab_drag::TabDrag>,
     pub image: Option<gpui::WeakEntity<DragImage>>,
-    pub target: Option<(usize, Zone)>,
+    /// Where the dragged tab would go now.
+    pub target: Option<tab_drag::DropPlace>,
     pub area: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
-    pub panes: BTreeMap<usize, std::rc::Rc<std::cell::Cell<gpui::Size<Pixels>>>>,
+    pub panes: BTreeMap<usize, std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>>,
     pub bars: BTreeMap<usize, jolt_ui::scrollbar::TabsScrollBar>,
     pub scroll: BTreeMap<usize, gpui::ScrollHandle>,
     pub activity: BTreeMap<usize, tab_strip::TabsActivity>,
@@ -149,7 +153,7 @@ pub(super) struct Groups {
     /// How wide the tabs at a side get in each group, where their divider was dragged (`SIDE_TABS_SIZE_LIMIT_KEY`).
     pub tab_limits: BTreeMap<usize, f32>,
     /// The tab under the mouse and its group, when the tab is cut off.
-    pub hovered: Option<(usize, usize)>,
+    pub hovered: Option<(PathBuf, usize)>,
     /// The editors' backgrounds, which the island around them paints.
     pub fills: crate::island::IslandFills,
 }
@@ -160,54 +164,18 @@ impl Groups {
         self.layout.leaves(&mut sides);
         sides.len()
     }
-    fn add(&mut self, side: usize, down: bool, before: bool) -> usize {
+    /// Whether a group is in `window`, the main one or its own.
+    pub fn is_in(&self, side: usize, window: &Window) -> bool {
+        self.floating.get(&side).copied().or(self.main) == Some(window.window_handle())
+    }
+    pub fn add(&mut self, side: usize, down: bool, before: bool) -> usize {
         self.next += 1;
         self.layout.split(side, self.next, down, before);
         self.next
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Zone {
-    Center,
-    Left,
-    Right,
-    Top,
-    Bottom,
-}
-impl Zone {
-    // TabsUtil.getDropSideFor partitions the rectangle into four trapezoids
-    // and a centre. Registry ide.tabbedPane.dragToSplitRatio defaults to 0.2.
-    fn at(x: f32, y: f32) -> Self {
-        [(1. - x, Self::Right), (x, Self::Left), (1. - y, Self::Bottom), (y, Self::Top)]
-            .into_iter()
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .filter(|(d, _)| *d < 0.2)
-            .map_or(Self::Center, |(_, z)| z)
-    }
-    fn overlay(self, cx: &App) -> Div {
-        let theme = cx.theme();
-        let fill = theme.color_or("DragAndDrop.areaBackground", if theme.is_dark() { 0x404A57 } else { 0x3D7DCC });
-        let half = relative(0.5);
-        let d = div().absolute().size_full().rounded(px(theme.int("Island.arc", 16) as f32 / 2.)).bg(fill);
-        match self {
-            Self::Left => d.top_0().left_0().w(half),
-            Self::Right => d.top_0().right_0().w(half),
-            Self::Top => d.left_0().top_0().h(half),
-            Self::Bottom => d.left_0().bottom_0().h(half),
-            Self::Center => d.top_0().left_0(),
-        }
-    }
-}
 #[derive(Clone, Copy)]
 pub(super) struct DragTab(pub usize, pub usize);
-struct Resize(usize);
-struct DividerImage;
-impl Render for DividerImage {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
-    }
-}
-
 // DockManagerImpl.MyDragSession preserves the component
 // aspect ratio with a 220-point longest edge and truncates both dimensions.
 fn thumbnail_size(size: gpui::Size<Pixels>) -> (gpui::Size<Pixels>, f32) {
@@ -304,11 +272,14 @@ impl DragImage {
             Self { label, popup, size, offset, source }
         })
     }
-    fn outside(position: gpui::Point<Pixels>, mut area: Bounds<Pixels>, window: &Window, cx: &App) -> bool {
-        // DockableEditorTabbedContainer.extendAcceptArea, TabsUtil.UNSCALED_DROP_TOLERANCE.
+    pub fn outside(position: gpui::Point<Pixels>, mut area: Bounds<Pixels>, window: &Window, cx: &App) -> bool {
+        // DockableEditorTabbedContainer.extendAcceptArea; without tabs it takes none.
         let opts = TabOptions::get(cx);
-        if !opts.vertical() && !opts.hidden() {
-            let tolerance = px(15.);
+        if opts.hidden() {
+            return true;
+        }
+        if !opts.vertical() {
+            let tolerance = px(tab_drag::DROP_TOLERANCE);
             if !opts.after() {
                 area.origin.y -= tolerance
             }
@@ -379,6 +350,21 @@ impl EditorArea {
         let saved = self.groups.selected.get(&side);
         self.tabs.iter().position(|t| t.in_side(side) && Some(&t.path) == saved).or_else(|| self.tabs.iter().rposition(|t| t.in_side(side)))
     }
+    /// The places of a group's tabs in the area's list.
+    pub(super) fn members(&self, side: usize) -> Vec<usize> {
+        (0..self.tabs.len()).filter(|&index| self.tabs[index].in_side(side)).collect()
+    }
+    /// Before the tab at `index` leaves the group `side`: selects the one beside it there, if it was.
+    pub(super) fn select_neighbor(&mut self, index: usize, side: usize) {
+        if self.selected(side) != Some(index) {
+            return;
+        }
+        let members = self.members(side);
+        let place = members.iter().position(|&member| member == index);
+        if let Some(neighbor) = place.and_then(|place| tab_drag::neighbor(&members, place)) {
+            self.groups.selected.insert(side, self.tabs[neighbor].path.clone());
+        }
+    }
     pub(super) fn choose_side(&mut self, i: usize, side: usize) {
         if let Some(t) = self.tabs.get_mut(i)
             && t.side != side
@@ -389,7 +375,8 @@ impl EditorArea {
         }
     }
     pub(super) fn select_group(&mut self, i: usize) {
-        if let Some(t) = self.tabs.get(i) {
+        if let Some(t) = self.tabs.get_mut(i) {
+            t.order = tab_drag::raised_order();
             self.groups.activity.entry(t.side).or_default().selected();
             if !t.is_diff() {
                 self.history.visit(&t.path);
@@ -445,6 +432,7 @@ impl EditorArea {
                 view: workspace::view(&tab.content, cx),
             });
         }
+        self.select_neighbor(i, side);
         if !self.remove_view(i, side) {
             return false;
         }
@@ -460,27 +448,6 @@ impl EditorArea {
         cx.notify();
         true
     }
-    pub(super) fn reorder(&mut self, drag: &DragTab, to: usize, side: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.groups.drag = None;
-        self.groups.target = None;
-        if self.groups.floating.contains_key(&side) {
-            return;
-        }
-        let from = drag.0;
-        if from >= self.tabs.len() {
-            return;
-        }
-        self.choose_side(from, drag.1);
-        let mut tab = self.tabs.remove(from);
-        tab.mirrors.remove(&side);
-        tab.side = side;
-        tab.preview = false;
-        let to = to.min(self.tabs.len());
-        self.tabs.insert(to, tab);
-        self.normalize_groups();
-        self.activate(to, window, cx)
-    }
-
     /// Opens the file in the split to the right of the current group (`EditorTabPlace.RightSplit`),
     /// with the caret at `offset` if there is one. The current group keeps its tab.
     pub(crate) fn open_in_right_split(&mut self, path: PathBuf, offset: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
@@ -700,7 +667,7 @@ impl EditorArea {
                 .relative()
                 .map(|pane| self.opens_dropped_files(side, pane, cx))
                 .when_some(self.groups.panes.get(&side).cloned(), |d, pane| {
-                    d.child(canvas(|_, _, _| {}, move |bounds, _, _, _| pane.set(bounds.size)).absolute().size_full())
+                    d.child(canvas(|_, _, _| {}, move |bounds, _, _, _| pane.set(bounds)).absolute().size_full())
                 })
                 .flex()
                 .when(!options.vertical() && !options.after(), |d| d.flex_col())
@@ -724,22 +691,6 @@ impl EditorArea {
                         .min_h_0()
                         .min_w_0()
                         .relative()
-                        .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DragTab>, _, cx| {
-                            let old = this.groups.target;
-                            if event.bounds.contains(&event.event.position) {
-                                let delta = event.event.position - event.bounds.origin;
-                                let zone = Zone::at(delta.x / event.bounds.size.width, delta.y / event.bounds.size.height);
-                                let same = event.drag(cx).1 == side;
-                                this.groups.target = (!(same
-                                    && (zone == Zone::Center || this.tabs.iter().filter(|t| t.in_side(side)).count() == 1)))
-                                    .then_some((side, zone));
-                            } else if old.is_some_and(|(n, _)| n == side) {
-                                this.groups.target = None
-                            }
-                            if this.groups.target != old {
-                                cx.notify()
-                            }
-                        }))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
@@ -753,31 +704,10 @@ impl EditorArea {
                                 }
                             }),
                         )
-                        .child(content)
-                        .when_some(self.groups.target.filter(|(n, _)| *n == side && cx.has_active_drag()), |d, (_, zone)| {
-                            d.child(gpui::deferred(zone.overlay(cx)))
-                        }),
+                        .child(content),
                 )
                 .children(divider)
-                .on_drop(cx.listener(move |this, drag: &DragTab, window, cx| {
-                    if this.groups.floating.contains_key(&side) {
-                        this.groups.drag = None;
-                        this.groups.target = None;
-                        return;
-                    }
-                    let Some((_, zone)) = this.groups.target.take().filter(|(n, _)| *n == side) else {
-                        if drag.1 != side {
-                            this.reorder(drag, this.tabs.len(), side, window, cx)
-                        }
-                        return;
-                    };
-                    let dest = if zone == Zone::Center {
-                        side
-                    } else {
-                        this.groups.add(side, matches!(zone, Zone::Top | Zone::Bottom), matches!(zone, Zone::Left | Zone::Top))
-                    };
-                    this.reorder(drag, drag.0, dest, window, cx)
-                })),
+                .children(self.drop_area(side, cx)),
         )
     }
     pub(super) fn render_groups(&self, window: &Window, cx: &Context<Self>) -> Div {
@@ -785,44 +715,41 @@ impl EditorArea {
     }
     fn render_layout(&self, node: &Layout, window: &Window, cx: &Context<Self>) -> Div {
         let Layout::Split { id, down, ratio, children } = node else { return self.pane(node.first(), window, cx) };
-        let (id, down, ratio) = (*id, *down, relative(*ratio));
-        let first = self.render_layout(&children[0], window, cx);
+        let (id, down) = (*id, *down);
         // `EditorsSplitters.createSplitter`: with `JBColor.border()` by default.
         let border =
             cx.theme().color_chain(&["EditorPane.splitBorder", "Borders.color"], if cx.theme().is_dark() { 0x323232 } else { 0xC0C0C0 });
-        // OnePixelDivider.isInDragZone, registry key ide.splitter.mouseZone.
-        let zone = px(6.);
-        let handle = div()
-            .id(("editor-divider", id))
-            .absolute()
-            .when(down, |d| d.top(-zone).left_0().h(zone * 2.).w_full().cursor_row_resize())
-            .when(!down, |d| d.left(-zone).top_0().w(zone * 2.).h_full().cursor_col_resize())
-            .on_drag(Resize(id), |_, _, _, cx| cx.new(|_| DividerImage));
-        let divider = div()
-            .relative()
-            .flex_none()
-            .bg(border)
-            .when(down, |d| d.h(px(1.)).w_full())
-            .when(!down, |d| d.w(px(1.)).h_full())
-            .child(gpui::deferred(handle));
-        div()
-            .min_w_0()
-            .min_h_0()
-            .size_full()
-            .flex()
-            .when(down, |d| d.flex_col())
-            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<Resize>, _, cx| {
-                if event.drag(cx).0 != id {
-                    return;
-                }
-                let delta = event.event.position - event.bounds.origin;
-                let size = event.bounds.size;
-                this.groups.layout.resize(id, if down { delta.y / size.height } else { delta.x / size.width });
-                cx.notify();
-            }))
-            .child(first.flex_none().when(down, |d| d.h(ratio)).when(!down, |d| d.w(ratio)))
-            .child(divider)
-            .child(self.render_layout(&children[1], window, cx).flex_1())
+        let [first, second] = children.each_ref().map(|child| self.render_layout(child, window, cx));
+        let along = |size: gpui::Size<Pixels>| f32::from(if down { size.height } else { size.width });
+        let [least_first, least_second] = children.each_ref().map(|child| along(self.minimum_size_of(child, window, cx)));
+        let (dragged, moved) = (cx.weak_entity(), cx.weak_entity());
+        let splitter = Splitter::new(("editor-splitter", id), down, *ratio, first, second)
+            .minimum_sizes(least_first, least_second)
+            .limits(MIN_PROPORTION, 1. - MIN_PROPORTION)
+            .divider_color(border)
+            .on_dragged(move |proportion, cx| {
+                let _ = dragged.update(cx, |area, cx| {
+                    area.groups.layout.resize(id, proportion);
+                    cx.notify();
+                });
+            })
+            .on_moved(move |proportion, cx| {
+                let _ = moved.update(cx, |area, cx| {
+                    area.groups.layout.resize(id, proportion);
+                    area.persist(cx);
+                    cx.notify();
+                });
+            });
+        div().size_full().child(splitter)
+    }
+    /// `Splitter.getMinimumSize`, or a group's.
+    fn minimum_size_of(&self, node: &Layout, window: &Window, cx: &App) -> gpui::Size<Pixels> {
+        let Layout::Split { down, children, .. } = node else { return self.minimum_size(node.first(), window, cx) };
+        let [first, second] = children.each_ref().map(|child| self.minimum_size_of(child, window, cx));
+        match down {
+            true => gpui::size(first.width.max(second.width), first.height + second.height + px(1.)),
+            false => gpui::size(first.width + second.width + px(1.), first.height.max(second.height)),
+        }
     }
 }
 
@@ -836,14 +763,6 @@ mod tests {
         // 1200 * (220.0 / 1200) is just below 220 in double precision.
         assert_eq!(thumbnail_size(size(800., 1200.)).0, size(146., 219.));
         assert_eq!(thumbnail_size(size(1200., 800.)).0, size(219., 146.));
-    }
-    #[test]
-    fn trapezoids_follow_the_closest_relative_edge() {
-        assert_eq!(Zone::at(0.05, 0.1), Zone::Left);
-        assert_eq!(Zone::at(0.3, 0.1), Zone::Top);
-        assert_eq!(Zone::at(0.3, 0.3), Zone::Center);
-        assert_eq!(Zone::at(0.85, 0.95), Zone::Bottom);
-        assert_eq!(Zone::at(0.85, 0.5), Zone::Right);
     }
     #[test]
     fn nested_split_survives_roundtrip_and_local_collapse() {

@@ -4,11 +4,12 @@
 //! `IslandsTabPainter.paintTab`: the rounded rectangle under a tab in the Islands themes, for the
 //! editor tabs and the content tabs of tool window headers alike.
 
-use gpui::{Div, Hsla, Pixels, SharedString, Styled, div, prelude::*, px};
+use gpui::{Div, Hsla, Pixels, Styled, div, prelude::*, px};
 
 use crate::Theme;
 use crate::color_util::alpha_blending;
 use crate::current_theme::editor_tabs;
+use crate::hover::Hover;
 
 /// `COLOR_TAB_ALPHA`: how much of a file's color a tab that isn't both selected and active takes.
 const COLOR_TAB_ALPHA: f32 = 0.4;
@@ -39,12 +40,12 @@ pub fn composed_background(active: bool, hovered: bool, selected: bool, color: O
 }
 
 /// The pill of a tab label `height` tall, filled and outlined for the tab's state, to put first in
-/// the label (absolutely, `getHOffsetUnscaled` in from its sides). With the mouse over `group`, the
-/// label's group, it takes the hovered colors.
+/// the label (absolutely, `getHOffsetUnscaled` in from its sides). With `hover`, that of the label's group, it takes the hovered
+/// colors.
 ///
 /// `color` is the file's color (`TabInfo.tabColor`): it tints an unselected tab's fill, and fills
 /// a smaller rectangle inside a selected tab's outline.
-pub fn pill(height: Pixels, side: bool, active: bool, selected: bool, color: Option<Hsla>, group: SharedString, theme: &Theme) -> Div {
+pub fn pill(height: Pixels, side: bool, active: bool, selected: bool, color: Option<Hsla>, hover: impl Into<Hover>, theme: &Theme) -> Div {
     let (top, pill_height) = pill_rows(height, side, theme);
     let h_offset = editor_tabs::pill_h_offset(theme, side);
     let (fill, border) = editor_tabs::pill_colors(theme, active, false, selected);
@@ -68,7 +69,7 @@ pub fn pill(height: Pixels, side: bool, active: bool, selected: bool, color: Opt
             // `getColoredTabBackground`.
             .bg(if active { color } else { color.alpha(COLOR_TAB_ALPHA) })
     });
-    div()
+    let pill = div()
         .absolute()
         .left(h_offset)
         .right(h_offset)
@@ -77,13 +78,13 @@ pub fn pill(height: Pixels, side: bool, active: bool, selected: bool, color: Opt
         .rounded(editor_tabs::pill_radius(theme))
         .border_1()
         .border_color(border.unwrap_or(gpui::transparent_black()))
-        .when_some(fill, |d, fill| d.bg(fill))
-        .group_hover(group, move |s| {
-            let s = s.border_color(hover_border.unwrap_or(gpui::transparent_black()));
-            match hover_fill {
-                Some(fill) => s.bg(fill),
-                None => s,
-            }
-        })
-        .children(inner)
+        .when_some(fill, |d, fill| d.bg(fill));
+    let pill = hover.into().style(pill, move |s| {
+        let s = s.border_color(hover_border.unwrap_or(gpui::transparent_black()));
+        match hover_fill {
+            Some(fill) => s.bg(fill),
+            None => s,
+        }
+    });
+    pill.children(inner)
 }

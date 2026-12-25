@@ -1472,15 +1472,30 @@ What the language servers tell about a declaration, in a row of its own above it
     pointer left. Those cut off fade out; a hovered or pinned one in a column keeps its button and fades its name.
   - The arrow button and Window | Editor Tabs | Show Hidden Tabs list the hidden ones, with their close and pin buttons.
   - Pinned tabs come first. Unpinning by the pin; ⌥-click on the close button closes the others.
+  - Dragging a tab along its row or column: the others make room for it as it goes. Dragged out, it goes to any place in a
+    row, to another group, to a side of an editor, which splits it, or into a window of its own; a label or a shaded area shows
+    where. Escape cancels it, and so does releasing ⌥ where only ⌥ may drag.
+  - A closed tab passes the selection to the one before it.
+  - The divider between groups sits on whole pixels and stops at the groups' least sizes.
   - Tooltips: the file's path, with "Preview Tab" before it; what its icon stands for over that; the button's.
   - Close All Tabs also closes pinned ones; the other close actions keep them. Their texts in splits and for a column.
 - **Checked** against the reference: rows and columns at each side, scrolled, hovered, cut off, pinned, split, with the
   button right, left and hidden, without icons, light and compact; the hidden tabs' list; tooltips; the tab menu's entries;
-  the order after pinning and unsplitting. In Jolt only: ⌥-click, the names' settings row and detached windows.
-- **Not checked:** the list's edges on screen, tabs with a file color, dragging tabs in a column, Linux and Windows.
-- **Differs:** a file pinned in one group is pinned in the others too.
+  the order after pinning and unsplitting; dragging along, out, between groups and into splits, with the tabs at each side,
+  pinned, cut off and scrolled, in light and dark; the divider at every step. In Jolt only: ⌥-click, the names' settings row,
+  detached windows, tooltips hiding on a press or a drag, and the new group taking the focus.
+- **Not checked:**
+  - On screen, as the screen was locked: the list's edges and the image of a dragged tab. The editor's scroll bar was
+    darker in the reference at times then, for no known reason.
+  - Tabs with a file color, themes without islands, Linux and Windows.
+- **Differs:**
+  - A file pinned in one group is pinned in the others too, and moving it in one group moves it in the others.
+  - Unsplitting beyond the tab limit closes the least recently used tabs; IntelliJ leaves out those added last.
+  - Opening a file that is open in a detached window goes to that window; IntelliJ opens it in the active group too, except from
+    the Switcher, navigation and comparisons.
+  - The tooltip over a read-only file's icon has fewer lines.
 - **Missing:**
-  - A tab dragged along the row doesn't move the others out of its way as it goes.
+  - A detached window's tab can only go back as a whole: not to a place or side of a group, nor into another window.
   - Tabs in several rows, pinned tabs in a row of their own, sorting by name, opening new tabs at the end, "Mark modified"
     with an asterisk, turning tooltips off, and the page's closing policy.
   - The buttons for editor and preview beside a Markdown file's tabs.

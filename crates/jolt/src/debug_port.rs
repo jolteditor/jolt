@@ -11,7 +11,7 @@
 //! - `menubar NAME`, `group ID`, `perform ID`: inspect the native menu, inspect an action group,
 //!   or dispatch a named action to the focused element.
 //! - `tabs NAME JSON`: sets an option of the Editor Tabs page, by its key in the settings, without saving it (`tabs placement "bottom"`), or
-//!   whether single clicks open preview tabs (`tabs preview true`).
+//!   whether single clicks open preview tabs (`tabs preview true`). `tabs places` tells where the labels are, and where a dragged tab would go.
 //! - `appearance NAME true|false`: turns an option of the Appearance page on or off, by its key in the settings, without saving it.
 //! - `openproject PATH`: opens another project, as Open does.
 //! - `unsaved`: the files with unsaved changes in the window's editors.
@@ -581,6 +581,7 @@ impl State {
                     cx.set_global(jolt_settings::AppearanceOptions::from_json(&options));
                     cx.refresh_windows();
                 }
+                "tabs" if args[..] == ["places"] => return jolt_workbench::debug_tabs(window, cx),
                 "tabs" => {
                     let [name, value] = args[..] else { return Err("expected NAME JSON".into()) };
                     if name == "preview" {
