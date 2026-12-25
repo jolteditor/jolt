@@ -81,6 +81,7 @@ More documentation:
   revisit them.
 - [`docs/fork-candidates.md`](docs/fork-candidates.md): IntelliJ quirks Jolt reproduces for now and
   could improve on later.
+- [`docs/distribution.md`](docs/distribution.md): the plan for packages, updates and package managers.
 
 ## The upstream reference
 
