@@ -1,11 +1,9 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/AnnotateToggleAction.java (doAnnotate, computeBgColors)
-// - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/AnnotationsSettings.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/AnnotationPresentation.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/FillerColumn.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/ShortNameType.kt
-// - platform/analysis-impl/src/com/intellij/codeHighlighting/ColorGenerator.java
 // - plugins/git4idea/backend/src/annotate/GitFileAnnotation.java
 
 //! "Annotate with Git Blame" (`AnnotateToggleAction` with Git's `GitFileAnnotation`): the gutter
@@ -16,12 +14,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Local, TimeZone as _};
 use gpui::{Hsla, SharedString};
-use jolt_editor::{AnnotationColumn, GutterAnnotation};
+use jolt_editor::{AnnotationColumn, GutterAnnotation, annotation_palette};
 use jolt_git::BlameLine;
 
-/// `AnnotationsSettings`: five anchor colors and four between each two.
-const ANCHORS: usize = 5;
-const COLORS_BETWEEN_ANCHORS: usize = 4;
 /// `FillerColumn.getWidth` in the New UI.
 const FILLER_WIDTH: f32 = 8.;
 
@@ -36,7 +31,7 @@ pub(crate) fn annotation(
     let color = |key: &str, fallback: u32| theme.scheme_color(key).unwrap_or_else(|| gpui::rgb(fallback).into());
     let normal = color("ANNOTATIONS_COLOR", 0x8D9199);
     let last = color("ANNOTATIONS_LAST_COMMIT_COLOR", 0xCED0D6);
-    let palette = ordered_colors(theme);
+    let palette = annotation_palette(theme.editor_scheme());
     let backgrounds = order_colors(lines, &palette);
 
     let mut date = Vec::with_capacity(lines.len());
@@ -63,43 +58,17 @@ pub(crate) fn annotation(
     }
     // The revision column is hidden by default and the extra column shows only with no other.
     let columns = vec![
-        AnnotationColumn { lines: Vec::new(), filler: Some(FILLER_WIDTH), margin: false },
-        AnnotationColumn { lines: date, filler: None, margin: true },
-        AnnotationColumn { lines: author, filler: None, margin: true },
+        AnnotationColumn { lines: Vec::new(), filler: Some(FILLER_WIDTH), ..Default::default() },
+        AnnotationColumn { lines: date, margin: true, ..Default::default() },
+        AnnotationColumn { lines: author, margin: true, ..Default::default() },
     ];
     GutterAnnotation { columns, foreground, background }
-}
-
-/// `AnnotationsSettings.getOrderedColors`: the scheme's anchor colors with colors between them
-/// (`ColorGenerator.generateLinearColorSequence`).
-fn ordered_colors(theme: &jolt_ui::Theme) -> Vec<[u8; 3]> {
-    let anchors: Vec<[u8; 3]> = (1..=ANCHORS)
-        .filter_map(|index| theme.scheme_color(&format!("VCS_ANNOTATIONS_COLOR_{index}")))
-        .map(|color| {
-            let rgba = color.to_rgb();
-            [(rgba.r * 255.).round() as u8, (rgba.g * 255.).round() as u8, (rgba.b * 255.).round() as u8]
-        })
-        .collect();
-    if anchors.len() < 2 {
-        return anchors;
-    }
-    let mut colors = vec![anchors[0]];
-    for pair in anchors.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
-        for i in 1..=COLORS_BETWEEN_ANCHORS {
-            let ratio = i as f32 / (COLORS_BETWEEN_ANCHORS + 1) as f32;
-            let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * ratio) as i32;
-            colors.push([mix(a[0], b[0]).clamp(0, 255) as u8, mix(a[1], b[1]).clamp(0, 255) as u8, mix(a[2], b[2]).clamp(0, 255) as u8]);
-        }
-        colors.push(b);
-    }
-    colors
 }
 
 /// `computeBgColors` by order (the default `ColorMode.ORDER`): the revisions from the newest
 /// commit date down (`GitRevisionsOrderProvider`, revisions of one date together), each group
 /// taking its place's share of the palette; none with fewer than two revisions.
-fn order_colors(lines: &[Option<BlameLine>], palette: &[[u8; 3]]) -> Option<HashMap<String, Hsla>> {
+fn order_colors(lines: &[Option<BlameLine>], palette: &[Hsla]) -> Option<HashMap<String, Hsla>> {
     if palette.is_empty() {
         return None;
     }
@@ -113,8 +82,7 @@ fn order_colors(lines: &[Option<BlameLine>], palette: &[[u8; 3]]) -> Option<Hash
     let groups: Vec<&Vec<&str>> = by_date.values().rev().collect();
     let mut colors = HashMap::new();
     for (index, revisions) in groups.iter().enumerate() {
-        let [r, g, b] = palette[palette.len() * index / groups.len()];
-        let color: Hsla = gpui::rgb(((r as u32) << 16) | ((g as u32) << 8) | b as u32).into();
+        let color = palette[palette.len() * index / groups.len()];
         for revision in revisions.iter() {
             colors.insert((*revision).to_owned(), color);
         }
@@ -181,7 +149,7 @@ mod tests {
             })
         };
         let lines = [line("old", 1), line("new", 2), line("old", 1)];
-        let palette: Vec<[u8; 3]> = (0..21).map(|i| [i as u8, 0, 0]).collect();
+        let palette: Vec<Hsla> = (0..21).map(|i| gpui::rgb(i << 16).into()).collect();
         let colors = order_colors(&lines, &palette).unwrap();
         // The newest takes the first color, the other of two the palette's middle (21 / 2).
         assert_eq!(colors["new"], Hsla::from(gpui::rgb(0x000000)));

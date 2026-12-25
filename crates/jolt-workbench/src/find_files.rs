@@ -329,7 +329,7 @@ impl Files {
 /// doesn't have.
 fn changed_lines(path: &std::path::Path, doc: &Document) -> Option<Vec<std::ops::Range<usize>>> {
     let ranges = crate::editor_area::line_status_ranges(path, &doc.contents())?;
-    Some(ranges.into_iter().map(|range| range.line1..range.line2).collect())
+    Some(ranges.into_iter().map(|marked| marked.range.line1..marked.range.line2).collect())
 }
 
 /// Whether the file at `path`, which the last commit doesn't have, is new to Git rather than

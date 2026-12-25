@@ -4,6 +4,7 @@
 //! The Settings dialog (`com.intellij.openapi.options.newEditor`) and its pages.
 
 pub mod actions_on_save;
+mod change_theme;
 pub mod default_exclusions;
 mod dialog;
 mod font_families;
@@ -37,6 +38,7 @@ use std::path::PathBuf;
 
 use gpui::{App, AppContext as _, Bounds, Global, SharedString, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, size};
 
+pub use change_theme::change_theme_if_necessary;
 pub use dialog::SettingsDialog;
 pub use pages::{
     AppearanceOptions, GeneralOptions, GitOptions, LIVE_TEMPLATES, NavBarLocation, edit_live_template, edit_postfix_template,

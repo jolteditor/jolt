@@ -43,9 +43,10 @@ pub mod text_field;
 pub mod unwrapping;
 mod web_links;
 
-pub use annotation::{AnnotationColumn, GutterAnnotation};
+pub use annotation::{AnnotationColumn, GAP_BETWEEN_ANNOTATIONS, GutterAnnotation, annotation_anchors, annotation_palette};
 pub use document::{Document, Opened};
 pub use editor::code_lens::{CodeLens, CodeLensProvider};
+pub use editor::color_sample::{ColorSample, SampleMark};
 pub use editor::completion::{CompletionDetails, CompletionItem, CompletionList, CompletionProvider};
 pub use editor::context_actions::{ActionProvider, ActionRequest, ChangedText, ContextAction, ShowQuickFixes};
 pub use editor::decorations::Decorations;

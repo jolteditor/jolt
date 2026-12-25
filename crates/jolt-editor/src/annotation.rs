@@ -2,17 +2,61 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorGutterComponentImpl.java (calcAnnotationsSize, paintAnnotations)
 // - platform/editor-ui-api/src/com/intellij/openapi/editor/TextAnnotationGutterProvider.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/AnnotationsSettings.java (getOrderedColors, getAnchorIndexes)
+// - platform/analysis-impl/src/com/intellij/codeHighlighting/ColorGenerator.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/impl/UpToDateLineNumberProviderImpl.java
 
 //! Text annotations in the gutter (`TextAnnotationGutterProvider`s), such as a VCS annotation's
 //! dates and authors: columns of text per line at the gutter's left, each line in its color over
 //! its background.
 
+use std::rc::Rc;
+
 use gpui::{App, Hsla, SharedString};
+use jolt_theme::{Color, EditorColorsScheme};
+use jolt_ui::text_metrics::java_string_width;
 
 use crate::gutter::Annotations;
+use crate::line_status::MarkedRange;
 
 /// `GAP_BETWEEN_ANNOTATIONS`: what a column using a margin adds after its widest text.
-const GAP_BETWEEN_ANNOTATIONS: f32 = 5.;
+pub const GAP_BETWEEN_ANNOTATIONS: f32 = 5.;
+
+/// `AnnotationsSettings`: five anchor colors and four between each two.
+const ANCHORS: usize = 5;
+const COLORS_BETWEEN_ANCHORS: usize = 4;
+
+/// The scheme's colors for the ages of lines, the anchors and those between them (`getOrderedColors`).
+pub fn annotation_palette(scheme: &EditorColorsScheme) -> Vec<Hsla> {
+    let anchors: Vec<Color> = anchors(scheme).map(|(_, color)| color).collect();
+    palette_of(&anchors).into_iter().map(jolt_ui::hsla).collect()
+}
+
+/// The numbers of the palette's anchors, each with the place it has in the palette (`getAnchorIndexes`).
+pub fn annotation_anchors(scheme: &EditorColorsScheme) -> Vec<(usize, usize)> {
+    anchors(scheme).enumerate().map(|(place, (number, _))| (number, place * (COLORS_BETWEEN_ANCHORS + 1))).collect()
+}
+
+/// The anchors that the scheme has a color for.
+fn anchors(scheme: &EditorColorsScheme) -> impl Iterator<Item = (usize, Color)> {
+    (1..=ANCHORS).filter_map(|number| Some((number, scheme.color(&format!("VCS_ANNOTATIONS_COLOR_{number}"))?)))
+}
+
+/// `ColorGenerator.generateLinearColorSequence`.
+fn palette_of(anchors: &[Color]) -> Vec<Color> {
+    // `JBColor.GRAY`.
+    let mut colors = vec![anchors.first().copied().unwrap_or(Color::rgb(128, 128, 128))];
+    for pair in anchors.windows(2) {
+        let (from, to) = (pair[0], pair[1]);
+        for step in 1..=COLORS_BETWEEN_ANCHORS {
+            let ratio = step as f32 / (COLORS_BETWEEN_ANCHORS + 1) as f32;
+            let mix = |from: u8, to: u8| (f32::from(from) + (f32::from(to) - f32::from(from)) * ratio) as u8;
+            colors.push(Color { r: mix(from.r, to.r), g: mix(from.g, to.g), b: mix(from.b, to.b), a: 255 });
+        }
+        colors.push(to);
+    }
+    colors
+}
 
 /// The annotations an editor shows: their columns, and for each line its text color and
 /// background, which all columns share.
@@ -23,68 +67,99 @@ pub struct GutterAnnotation {
     pub background: Vec<Option<Hsla>>,
 }
 
-/// A column (`TextAnnotationGutterProvider`): its text for each line, painted from its left edge
-/// (the New UI's left margin is 0), and whether it ends in the gap between annotations
+/// A column (`TextAnnotationGutterProvider`): its text for each line, painted `left_margin` from its left edge
+/// (`getLeftMargin`), and whether it ends in the gap between annotations
 /// (`useMargin`). A filler (`TextAnnotationGutterProvider.Filler`) has no text, only its width.
 #[derive(Clone, Debug, Default)]
 pub struct AnnotationColumn {
     pub lines: Vec<SharedString>,
     pub filler: Option<f32>,
     pub margin: bool,
+    pub left_margin: f32,
 }
 
-impl GutterAnnotation {
-    /// The columns' widths (`calcAnnotationsSize`): the widest text in the UI font (the New UI's
-    /// `JBFont.regular()`) with the gap when the column uses a margin, or a filler's width; a
-    /// column without text takes no room.
-    pub(crate) fn widths(&self, cx: &App) -> Vec<f32> {
+/// An editor's annotations, whose lines are those of the VCS's text: each line shown takes the one it is there, and a changed
+/// line has none (`UpToDateLineNumberProviderImpl`).
+#[derive(Clone)]
+pub(crate) struct ShownAnnotation {
+    annotation: Rc<GutterAnnotation>,
+    /// For each line of the document its line in the VCS's text.
+    lines: Rc<Vec<Option<usize>>>,
+    /// The width of each column's lines in the VCS's text.
+    text_widths: Rc<Vec<Vec<f32>>>,
+    /// The columns' widths (`calcAnnotationsSize`).
+    pub(crate) widths: Vec<f32>,
+}
+
+impl ShownAnnotation {
+    pub(crate) fn new(annotation: GutterAnnotation, changes: Option<&[MarkedRange]>, line_count: usize, cx: &App) -> Self {
         let theme = jolt_ui::ActiveTheme::theme(cx);
-        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-        let size = theme.ui_font_size;
-        let text_system = cx.text_system();
-        let id = text_system.resolve_font(&font);
-        // `stringWidth` of the font `getFontWithFallbackIfNeeded` gives, whose metrics are
-        // fractional: the advances' sum, truncated.
-        let width = |text: &str| -> f32 {
-            text.chars().map(|ch| text_system.advance(id, size, ch).map_or(0., |advance| f32::from(advance.width))).sum::<f32>().floor()
-        };
-        self.columns
-            .iter()
-            .map(|column| {
-                let widest = column.lines.iter().map(|text| width(text)).fold(0., f32::max);
-                let content = if widest > 0. { widest } else { column.filler.unwrap_or(0.) };
-                if content > 0. && column.margin { content + GAP_BETWEEN_ANNOTATIONS } else { content }
-            })
-            .collect()
+        // The New UI's `JBFont.regular()`.
+        let (font, size) = (jolt_ui::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size);
+        let width = |text: &SharedString| f32::from(java_string_width(text, &font, size, cx));
+        let text_widths = annotation.columns.iter().map(|column| column.lines.iter().map(width).collect()).collect();
+        let mut shown =
+            Self { annotation: Rc::new(annotation), lines: Rc::default(), text_widths: Rc::new(text_widths), widths: Vec::new() };
+        shown.set_changes(changes, line_count);
+        shown
     }
 
-    /// Follows an edit that replaced lines `first..=last` with `first` and `inserted` more: the
-    /// edited lines lose their annotation, as `UpToDateLineNumberProvider` maps changed lines to
-    /// none, and the lines after them move with the text.
+    /// Finds the lines again for a text with other changes, none for a file that isn't compared.
+    pub(crate) fn set_changes(&mut self, changes: Option<&[MarkedRange]>, line_count: usize) {
+        self.lines = Rc::new(lines_in_vcs(changes.unwrap_or_default(), line_count));
+        self.widths = self.column_widths();
+    }
+
+    /// The widest text shown with the gap when the column uses a margin, or a filler's width; a column without text takes no
+    /// room.
+    fn column_widths(&self) -> Vec<f32> {
+        let columns = self.annotation.columns.iter().zip(self.text_widths.iter());
+        let width = |(column, widths): (&AnnotationColumn, &Vec<f32>)| {
+            let shown = self.lines.iter().flatten().filter_map(|line| widths.get(*line));
+            let widest = shown.copied().fold(column.filler.unwrap_or(0.), f32::max);
+            if widest > 0. && column.margin { widest + GAP_BETWEEN_ANNOTATIONS } else { widest }
+        };
+        columns.map(width).collect()
+    }
+
+    /// Follows an edit that replaced lines `first..=last` with `first` and `inserted` more, until the text is compared again:
+    /// the edited lines are changed ones, and those after them move with the text.
     pub(crate) fn edit(&mut self, first: usize, last: usize, inserted: usize) {
-        fn splice<T: Clone>(lines: &mut Vec<T>, first: usize, last: usize, inserted: usize, empty: T) {
-            if first >= lines.len() {
-                return;
-            }
-            let end = (last + 1).min(lines.len());
-            lines.splice(first..end, std::iter::repeat_n(empty, inserted + 1));
+        if first < self.lines.len() {
+            let end = (last + 1).min(self.lines.len());
+            Rc::make_mut(&mut self.lines).splice(first..end, std::iter::repeat_n(None, inserted + 1));
         }
-        for column in &mut self.columns {
-            if !column.lines.is_empty() {
-                splice(&mut column.lines, first, last, inserted, SharedString::default());
-            }
-        }
-        let normal = self.foreground.first().copied().unwrap_or_default();
-        splice(&mut self.foreground, first, last, inserted, normal);
-        splice(&mut self.background, first, last, inserted, None);
+    }
+
+    pub(crate) fn columns(&self) -> impl DoubleEndedIterator<Item = (&AnnotationColumn, f32)> {
+        self.annotation.columns.iter().zip(self.widths.iter().copied())
+    }
+
+    /// A shown line's line in the VCS's text, with its text color and background.
+    pub(crate) fn line(&self, line: usize) -> Option<(usize, Hsla, Option<Hsla>)> {
+        let line = self.lines.get(line).copied().flatten()?;
+        Some((line, *self.annotation.foreground.get(line)?, self.annotation.background.get(line).copied().flatten()))
     }
 
     /// The area the gutter keeps for the columns: their total width, and the gap after them when
     /// the last column with any width uses a margin (`myGapAfterAnnotations`).
-    pub(crate) fn area(&self, widths: &[f32]) -> Annotations {
-        let gap = self.columns.iter().zip(widths).rev().find(|(_, width)| **width > 0.).is_some_and(|(column, _)| column.margin);
-        Annotations { width: widths.iter().sum(), gap }
+    pub(crate) fn area(&self) -> Annotations {
+        let gap = self.columns().rev().find(|(_, width)| *width > 0.).is_some_and(|(column, _)| column.margin);
+        Annotations { width: self.widths.iter().sum(), gap }
     }
+}
+
+/// `LineStatusTracker.transferLineToVcs` for each line, those within a change (`isLineModified`) having none.
+fn lines_in_vcs(changes: &[MarkedRange], line_count: usize) -> Vec<Option<usize>> {
+    let mut lines = Vec::with_capacity(line_count);
+    let (mut current, mut vcs) = (0, 0);
+    for MarkedRange { range, .. } in changes {
+        lines.extend((current..range.line1).map(|line| Some(line - current + vcs)));
+        lines.extend((range.line1..range.line2).map(|_| None));
+        (current, vcs) = (range.line2, range.vcs_line2);
+    }
+    lines.extend((current..line_count).map(|line| Some(line - current + vcs)));
+    lines
 }
 
 #[cfg(test)]
@@ -92,19 +167,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn colors_lie_between_the_anchors() {
+        let mut scheme = EditorColorsScheme::clone(&jolt_theme::load_editor_scheme("Default", jolt_theme::Os::Mac).unwrap());
+        assert_eq!(annotation_anchors(&scheme), [(1, 0), (2, 5), (3, 10), (4, 15), (5, 20)]);
+        assert_eq!(annotation_palette(&scheme).len(), 21);
+        scheme.set_color("VCS_ANNOTATIONS_COLOR_2", jolt_theme::OwnColor::Empty);
+        assert_eq!(annotation_anchors(&scheme), [(1, 0), (3, 5), (4, 10), (5, 15)]);
+        let palette = palette_of(&[Color::rgb(0, 0, 0), Color::rgb(100, 50, 9), Color::rgb(0, 0, 0)]);
+        assert_eq!(palette.len(), 11);
+        assert_eq!(palette[..3], [Color::rgb(0, 0, 0), Color::rgb(20, 10, 1), Color::rgb(40, 20, 3)]);
+        assert_eq!(palette_of(&[Color::BLACK]), [Color::BLACK]);
+        assert_eq!(palette_of(&[]), [Color::rgb(128, 128, 128)]);
+    }
+
+    #[test]
+    fn lines_are_those_of_the_vcs_text() {
+        // Line 1 differs in white space only, a line is new after "b", and "d" is gone.
+        let changes = crate::line_status::compute_marked("a\nb\nc\nd\ne\n", "a\n  b\nnew\nc\ne\n");
+        assert_eq!(lines_in_vcs(&changes, 6), [Some(0), None, None, Some(2), Some(4), Some(5)]);
+        assert_eq!(lines_in_vcs(&[], 2), [Some(0), Some(1)]);
+    }
+
+    #[test]
     fn edits_clear_the_changed_lines_and_move_the_rest() {
-        let text = |lines: &[&str]| lines.iter().map(|line| SharedString::from(line.to_string())).collect::<Vec<_>>();
-        let mut annotation = GutterAnnotation {
-            columns: vec![AnnotationColumn { lines: text(&["a", "b", "c", "d"]), filler: None, margin: true }],
-            foreground: vec![Hsla::default(); 4],
-            background: vec![None; 4],
+        let mut shown = ShownAnnotation {
+            annotation: Rc::default(),
+            lines: Rc::new((0..4).map(Some).collect()),
+            text_widths: Rc::default(),
+            widths: Vec::new(),
         };
         // A new line typed at the end of line 1: line 1 and the new line are changed.
-        annotation.edit(1, 1, 1);
-        assert_eq!(annotation.columns[0].lines, text(&["a", "", "", "c", "d"]));
+        shown.edit(1, 1, 1);
+        assert_eq!(*shown.lines, [Some(0), None, None, Some(2), Some(3)]);
         // Lines 2 to 3 joined: one changed line left.
-        annotation.edit(2, 3, 0);
-        assert_eq!(annotation.columns[0].lines, text(&["a", "", "", "d"]));
-        assert_eq!(annotation.foreground.len(), 4);
+        shown.edit(2, 3, 0);
+        assert_eq!(*shown.lines, [Some(0), None, None, Some(3)]);
     }
 }

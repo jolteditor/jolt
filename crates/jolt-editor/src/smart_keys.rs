@@ -1316,7 +1316,7 @@ mod tests {
         assert_eq!(enter("a.c", "#define A 1|"), "#define A 1\n|");
         assert_eq!(enter("a.cpp", "template <typename T>|"), "template <typename T>\n|");
         assert_eq!(enter("a.cs", "class A {\n    [B]|\n}"), "class A {\n    [B]\n    |\n}");
-        assert_eq!(enter("a.sh", "a &&|"), "a &&\n    |");
+        assert_eq!(enter("a.sh", "a &&|"), "a &&\n  |");
     }
 
     #[test]

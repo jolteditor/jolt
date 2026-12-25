@@ -24,3 +24,6 @@ XmlCoreBundle
 MarkdownBundle
 CodeVisionBundle
 LspBundle
+JsonBundle
+YAMLBundle
+PySyntaxBundle

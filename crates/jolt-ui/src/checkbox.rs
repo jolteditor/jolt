@@ -60,6 +60,8 @@ pub struct CheckBox {
     more_lines: Vec<SharedString>,
     /// The part of the text in bold (`<b>` in `<html>` text).
     bold: Option<std::ops::Range<usize>>,
+    /// The text's color while enabled, where it isn't the theme's (`setForeground`).
+    color: Option<gpui::Hsla>,
     /// Text after the label in a color of its own (`<font color>` in `<html>` text).
     note: Option<(SharedString, gpui::Hsla)>,
     on_toggle: Option<ToggleHandler>,
@@ -91,6 +93,7 @@ impl CheckBox {
             radio: false,
             more_lines: Vec::new(),
             bold: None,
+            color: None,
             note: None,
             on_toggle: None,
         }
@@ -110,6 +113,12 @@ impl CheckBox {
     /// Shows `range` of the text in bold (`<html>` text with `<b>`).
     pub fn bold(mut self, range: std::ops::Range<usize>) -> Self {
         self.bold = Some(range);
+        self
+    }
+
+    /// Shows the text in a color of its own (`setForeground`), or in the theme's; a disabled box's is always the theme's.
+    pub fn color(mut self, color: Option<gpui::Hsla>) -> Self {
+        self.color = color;
         self
     }
 
@@ -216,8 +225,10 @@ impl CheckBox {
         let width = ICON_SIZE + TEXT_GAP + pieces.last().map_or(0., |((_, _, x, width), _)| x + width);
         let theme = cx.theme();
         let icon = icon_path(self.radio, self.checked, self.enabled, focused);
-        let color =
-            if self.enabled { theme.color_or("CheckBox.foreground", 0xD1D3D9) } else { theme.color_or("CheckBox.disabledText", 0x4C4F56) };
+        let color = match self.enabled {
+            true => self.color.unwrap_or_else(|| theme.color_or("CheckBox.foreground", 0xD1D3D9)),
+            false => theme.color_or("CheckBox.disabledText", 0x4C4F56),
+        };
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         // `DarculaCheckBoxUI`: multi-line text goes at the icon's top (`verticalTextPosition TOP`),
         // and the two are centered in the box less its insets, which the text fills; one line is

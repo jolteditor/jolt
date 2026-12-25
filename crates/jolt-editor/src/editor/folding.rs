@@ -290,6 +290,13 @@ impl Folds {
         true
     }
 
+    /// Adds a collapsed region.
+    pub fn add_collapsed(&mut self, range: Range<usize>, placeholder: SharedString) {
+        if self.add(range.clone()) {
+            self.0.iter_mut().filter(|region| region.range == range).for_each(|region| region.placeholder = placeholder.clone());
+        }
+    }
+
     /// Collapses the first of some blocks that isn't yet; one made by hand for a block in it goes. Gives what is collapsed then.
     fn collapse_block(&mut self, blocks: impl Iterator<Item = Range<usize>>) -> Option<Range<usize>> {
         let (mut last, mut by_hand) = (None, None);
@@ -592,7 +599,8 @@ impl Editor {
 
     fn is_doc_comment(&self, range: &Range<usize>) -> bool {
         let spans = self.document.highlights(range.start..range.start + 1);
-        spans.iter().any(|span| span.keys.contains(&"DEFAULT_DOC_COMMENT"))
+        // YAML shows all its comments as those.
+        spans.iter().any(|span| span.keys.contains(&"DEFAULT_DOC_COMMENT") && span.keys[0] != "YAML_COMMENT")
     }
 
     fn take_found(&mut self, found: Vec<FoldingRange>, cx: &mut Context<Self>) {

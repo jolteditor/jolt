@@ -118,6 +118,13 @@ pub struct EditorGeneralPage {
     _subscriptions: Vec<Subscription>,
 }
 
+/// The schemes to copy with, by name and as shown: the bundled ones, then the user's own (`EditorColorsManager.getAllSchemes`).
+fn copied_schemes(cx: &App) -> Vec<(String, SharedString)> {
+    let bundled = jolt_theme::EDITOR_SCHEMES.into_iter().map(|(name, shown)| (name.to_owned(), shown.into()));
+    let schemes = jolt_ui::ColorSchemes::get(cx);
+    bundled.chain(schemes.own().map(|scheme| (scheme.name.clone(), scheme.name.clone().into()))).collect()
+}
+
 impl EditorGeneralPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let settings = GeneralSettings::get(cx);
@@ -127,10 +134,10 @@ impl EditorGeneralPage {
         let offsets = offsets(&mut settings.clone()).map(|value| field(&value.to_string(), cx));
         let wrap_indent = field(&settings.wrap_extra_indent.to_string(), cx);
         let strip = combo(STRIP.map(|(_, key)| key), usize::from(settings.on_save.strip == StripSpaces::Whole), cx);
-        let schemes = jolt_theme::EDITOR_SCHEMES.map(|(_, shown)| shown.into());
+        let (scheme_names, shown): (Vec<String>, Vec<SharedString>) = copied_schemes(cx).into_iter().unzip();
         let active = message(BUNDLE, "combobox.richcopy.color.scheme.active", cx);
-        let copied = jolt_theme::EDITOR_SCHEMES.iter().position(|(name, _)| settings.rich_copy_scheme.as_deref() == Some(*name));
-        let copy_scheme = std::iter::once(active).chain(schemes).collect();
+        let copied = scheme_names.iter().position(|name| settings.rich_copy_scheme.as_deref() == Some(name));
+        let copy_scheme = std::iter::once(active).chain(shown).collect();
         let copy_scheme = cx.new(|cx| {
             let mut combo = ComboBox::new(copy_scheme, copied.map_or(0, |index| index + 1), cx);
             combo.set_measured(ACTIVE_SCHEME);
@@ -154,8 +161,8 @@ impl EditorGeneralPage {
             page.settings.line_stops = LINE_STOPS[*index].0;
             cx.notify();
         }));
-        subscriptions.push(cx.subscribe(&copy_scheme, |page, _, ComboBoxEvent::Changed(index), cx| {
-            page.settings.rich_copy_scheme = index.checked_sub(1).map(|index| jolt_theme::EDITOR_SCHEMES[index].0.to_owned());
+        subscriptions.push(cx.subscribe(&copy_scheme, move |page, _, ComboBoxEvent::Changed(index), cx| {
+            page.settings.rich_copy_scheme = index.checked_sub(1).map(|index| scheme_names[index].clone());
             cx.notify();
         }));
         Self {

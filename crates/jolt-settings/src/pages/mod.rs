@@ -3,6 +3,7 @@
 mod actions_on_save;
 mod appearance;
 mod code_editing;
+pub mod color_scheme;
 mod completion;
 mod default_exclusions;
 mod editor_appearance;
@@ -21,14 +22,14 @@ mod smart_keys;
 mod tool_window_preview;
 mod web_smart_keys;
 
-use gpui::{AnyView, App, AppContext as _, Context, Entity};
+use gpui::{AnyView, App, AppContext as _, Context, Entity, EventEmitter, Render, SharedString, Window};
 
 use crate::SettingsDialog;
 
 pub use actions_on_save::ActionsOnSavePage;
 pub use appearance::{AppearanceOptions, AppearancePage, NavBarLocation};
 pub use code_editing::CodeEditingPage;
-pub use completion::{CompletionPage, CompletionPopupPage};
+pub use completion::{CompletionPage, CompletionPopupPage, GoToPage};
 pub use default_exclusions::{DefaultExclusionsPage, ID as DEFAULT_EXCLUSIONS};
 pub use editor_appearance::{EditorAppearanceOptions, EditorAppearancePage, set_shows_intention_preview, shows_intention_preview};
 pub use editor_general::EditorGeneralPage;
@@ -42,339 +43,348 @@ pub use postfix_templates::{PostfixTemplatesPage, edit_postfix_template};
 pub use smart_keys::SmartKeysPage;
 pub use web_smart_keys::WebSmartKeysPage;
 
-/// A page of the dialog (`Configurable`): created when first shown and kept until the dialog
-/// closes, so its edits survive switching pages.
-pub enum Page {
-    Keymap(Entity<keymap::KeymapPage>),
-    Appearance(Entity<AppearancePage>),
-    Tabs(Entity<TabsPage>),
-    EditorAppearance(Entity<EditorAppearancePage>),
-    Font(Entity<FontPage>),
-    Git(Entity<GitPage>),
-    Completion(Entity<CompletionPage>),
-    CompletionPopup(Entity<CompletionPopupPage>),
-    SmartKeys(Entity<SmartKeysPage>),
-    WebSmartKeys(Entity<WebSmartKeysPage>),
-    CodeFolding(Entity<CodeFoldingPage>),
-    EditorGeneral(Entity<EditorGeneralPage>),
-    CodeEditing(Entity<CodeEditingPage>),
-    General(Entity<GeneralPage>),
-    DefaultExclusions(Entity<DefaultExclusionsPage>),
-    InlayHints(Entity<InlayHintsPage>),
-    LiveTemplates(Entity<LiveTemplatesPage>),
-    PostfixTemplates(Entity<PostfixTemplatesPage>),
-    ActionsOnSave(Entity<ActionsOnSavePage>),
-}
-
 /// A page's margin: none, `(11, 16, 16, 16)`, or `(5, 16, 10, 16)` for a UI DSL page
 /// (`ConfigurableCardPanel`).
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Margin {
     None,
     Panel,
     Dsl,
 }
 
-/// A page's texts for the settings search.
-type SearchHits = fn(&mut App) -> Vec<gpui::SharedString>;
+/// A page of the dialog (`Configurable`): created when first shown and kept until the dialog
+/// closes, so its edits survive switching pages.
+pub trait SettingsPage: Render + Sized {
+    const MARGIN: Margin;
+    /// Whether it fills the dialog and scrolls its own content (`Configurable.NoScroll`).
+    const SCROLLS_ITSELF: bool = false;
+
+    /// Tells the page how wide it is shown.
+    fn set_width(&mut self, _: f32) {}
+
+    /// The width the page's rows need (its panel's preferred width): the page scrolls sideways when it is shown narrower. None
+    /// for a page whose rows fill the width they are given.
+    fn preferred_width(&self) -> f32 {
+        0.
+    }
+
+    fn is_modified(&self, cx: &App) -> bool;
+
+    /// The least width of a page that lays out by itself: the divider beside it goes no further.
+    fn minimum_width(&self, _: &Window, _: &App) -> f32 {
+        0.
+    }
+
+    /// Applies the page's changes, or tells why it can't (`ConfigurationException`).
+    fn apply(&mut self, cx: &mut Context<Self>) -> Result<(), SharedString>;
+
+    fn reset(&mut self, cx: &mut Context<Self>);
+
+    /// Shows what the settings search found on the page (`SearchableConfigurable.enableSearch`).
+    fn search(&mut self, _option: &str, _: &mut Context<Self>) {}
+
+    /// Re-renders the dialog when the page changes, for its Apply button.
+    fn observe(page: &Entity<Self>, cx: &mut Context<SettingsDialog>) {
+        cx.observe(page, |_, _, cx| cx.notify()).detach();
+    }
+}
+
+/// A [`SettingsPage`] of any kind, as the dialog keeps it.
+pub trait AnyPage {
+    fn view(&self) -> AnyView;
+    fn margin(&self) -> Margin;
+    fn scrolls_itself(&self) -> bool;
+    fn observe(&self, cx: &mut Context<SettingsDialog>);
+    fn set_width(&self, width: f32, cx: &mut App);
+    fn preferred_width(&self, cx: &App) -> f32;
+    fn minimum_width(&self, window: &Window, cx: &App) -> f32;
+    fn is_modified(&self, cx: &App) -> bool;
+    fn apply(&self, cx: &mut App) -> Result<(), SharedString>;
+    fn reset(&self, cx: &mut App);
+    fn search(&self, option: &str, cx: &mut App);
+}
+
+impl<P: SettingsPage> AnyPage for Entity<P> {
+    fn view(&self) -> AnyView {
+        self.clone().into()
+    }
+
+    fn margin(&self) -> Margin {
+        P::MARGIN
+    }
+
+    fn scrolls_itself(&self) -> bool {
+        P::SCROLLS_ITSELF
+    }
+
+    fn observe(&self, cx: &mut Context<SettingsDialog>) {
+        P::observe(self, cx);
+    }
+
+    fn set_width(&self, width: f32, cx: &mut App) {
+        self.update(cx, |page, _| SettingsPage::set_width(page, width));
+    }
+
+    fn preferred_width(&self, cx: &App) -> f32 {
+        SettingsPage::preferred_width(self.read(cx))
+    }
+
+    fn is_modified(&self, cx: &App) -> bool {
+        SettingsPage::is_modified(self.read(cx), cx)
+    }
+
+    fn apply(&self, cx: &mut App) -> Result<(), SharedString> {
+        self.update(cx, |page, cx| SettingsPage::apply(page, cx))
+    }
+
+    fn reset(&self, cx: &mut App) {
+        self.update(cx, |page, cx| SettingsPage::reset(page, cx));
+    }
+
+    fn search(&self, option: &str, cx: &mut App) {
+        self.update(cx, |page, cx| SettingsPage::search(page, option, cx));
+    }
+
+    fn minimum_width(&self, window: &Window, cx: &App) -> f32 {
+        SettingsPage::minimum_width(self.read(cx), window, cx)
+    }
+}
+
+/// Goes to the pages that a page's links ask for.
+fn follow_links<P: EventEmitter<GoToPage>>(page: &Entity<P>, cx: &mut Context<SettingsDialog>) {
+    cx.subscribe(page, |dialog, _, event: &GoToPage, cx| dialog.select(event.0, cx)).detach();
+}
+
+pub type Page = Box<dyn AnyPage>;
+
+/// Makes a page of a type with the methods named in the braces; the others stay the trait's.
+macro_rules! settings_page {
+    ($page:ty, $margin:ident $(, scrolls_itself: $scrolls:literal)? { $($method:ident)* } $($links:ident)?) => {
+        impl SettingsPage for $page {
+            const MARGIN: Margin = Margin::$margin;
+            $(const SCROLLS_ITSELF: bool = $scrolls;)?
+            settings_page!(@values);
+            $(settings_page!(@$method);)*
+            $(settings_page!(@$links);)?
+        }
+    };
+    (@values) => {
+        fn is_modified(&self, cx: &App) -> bool {
+            self.is_modified(cx)
+        }
+
+        fn apply(&mut self, cx: &mut Context<Self>) -> Result<(), SharedString> {
+            self.apply(cx);
+            Ok(())
+        }
+
+        fn reset(&mut self, cx: &mut Context<Self>) {
+            self.reset(cx);
+        }
+    };
+    (@set_width) => {
+        fn set_width(&mut self, width: f32) {
+            self.set_width(width);
+        }
+    };
+    // The page's links go to other pages (`GoToPage`).
+    (@with_links) => {
+        fn observe(page: &Entity<Self>, cx: &mut Context<SettingsDialog>) {
+            cx.observe(page, |_, _, cx| cx.notify()).detach();
+            follow_links(page, cx);
+        }
+    };
+    (@preferred_width) => {
+        fn preferred_width(&self) -> f32 {
+            self.preferred_width()
+        }
+    };
+    (@minimum_width) => {
+        fn minimum_width(&self, window: &Window, cx: &App) -> f32 {
+            self.minimum_width(window, cx)
+        }
+    };
+}
+
+settings_page!(AppearancePage, Dsl { set_width preferred_width } with_links);
+settings_page!(TabsPage, Dsl { set_width preferred_width });
+settings_page!(EditorAppearancePage, Dsl { set_width preferred_width });
+settings_page!(CompletionPopupPage, Dsl { set_width preferred_width });
+settings_page!(SmartKeysPage, Dsl { set_width preferred_width });
+settings_page!(WebSmartKeysPage, Dsl { set_width preferred_width });
+settings_page!(CodeFoldingPage, Dsl { set_width preferred_width });
+settings_page!(EditorGeneralPage, Dsl { set_width preferred_width });
+settings_page!(CodeEditingPage, Dsl { set_width preferred_width });
+settings_page!(GeneralPage, Dsl { set_width preferred_width });
+settings_page!(GitPage, Dsl { set_width });
+settings_page!(DefaultExclusionsPage, Dsl, scrolls_itself: true {});
+settings_page!(InlayHintsPage, Panel, scrolls_itself: true { set_width });
+settings_page!(PostfixTemplatesPage, Panel, scrolls_itself: true { set_width });
+// `Configurable.NoMargin` and `NoScroll`.
+settings_page!(FontPage, None, scrolls_itself: true {});
+settings_page!(keymap::KeymapPage, None, scrolls_itself: true { set_width minimum_width });
+settings_page!(color_scheme::ColorSchemesPage, None, scrolls_itself: true { set_width } with_links);
+settings_page!(ActionsOnSavePage, Panel, scrolls_itself: true {} with_links);
+
+impl SettingsPage for color_scheme::ColorSchemePage {
+    const MARGIN: Margin = Margin::Panel;
+    const SCROLLS_ITSELF: bool = true;
+
+    fn minimum_width(&self, window: &Window, cx: &App) -> f32 {
+        self.minimum_width(window, cx)
+    }
+
+    fn is_modified(&self, cx: &App) -> bool {
+        self.is_modified(cx)
+    }
+
+    fn apply(&mut self, cx: &mut Context<Self>) -> Result<(), SharedString> {
+        self.apply(cx);
+        Ok(())
+    }
+
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        self.reset(cx);
+    }
+
+    fn search(&mut self, option: &str, cx: &mut Context<Self>) {
+        self.select_option(option, cx);
+    }
+
+    fn observe(page: &Entity<Self>, cx: &mut Context<SettingsDialog>) {
+        cx.observe(page, |_, _, cx| cx.notify()).detach();
+        follow_links(page, cx);
+        cx.subscribe(page, |dialog, _, event: &color_scheme::GoToOption, cx| {
+            dialog.select(event.page, cx);
+            if let Some(page) = dialog.page::<Self>(event.page) {
+                page.update(cx, |page, cx| page.select_option(event.path, cx));
+            }
+        })
+        .detach();
+    }
+}
+
+impl SettingsPage for CompletionPage {
+    const MARGIN: Margin = Margin::Dsl;
+
+    fn is_modified(&self, _: &App) -> bool {
+        false
+    }
+
+    fn apply(&mut self, _: &mut Context<Self>) -> Result<(), SharedString> {
+        Ok(())
+    }
+
+    fn reset(&mut self, _: &mut Context<Self>) {}
+
+    fn observe(page: &Entity<Self>, cx: &mut Context<SettingsDialog>) {
+        follow_links(page, cx);
+    }
+}
+
+impl SettingsPage for LiveTemplatesPage {
+    const MARGIN: Margin = Margin::Panel;
+    const SCROLLS_ITSELF: bool = true;
+
+    fn set_width(&mut self, width: f32) {
+        self.set_width(width);
+    }
+
+    fn is_modified(&self, cx: &App) -> bool {
+        self.is_modified(cx)
+    }
+
+    fn apply(&mut self, cx: &mut Context<Self>) -> Result<(), SharedString> {
+        self.apply(cx)
+    }
+
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        self.reset(cx);
+    }
+
+    fn observe(page: &Entity<Self>, cx: &mut Context<SettingsDialog>) {
+        cx.observe(page, |dialog, _, cx| dialog.page_changed(cx)).detach();
+        cx.subscribe(page, |dialog, _, _: &live_templates::EditShortcut, cx| dialog.select_action(live_templates::SHORTCUT_ACTION, cx))
+            .detach();
+    }
+}
+
+/// A page Jolt has ported.
+struct PortedPage {
+    /// Its configurable id.
+    id: &'static str,
+    create: fn(&mut App) -> Page,
+    /// Its texts for the settings search.
+    search_hits: Option<fn(&mut App) -> Vec<SharedString>>,
+}
+
+/// How to create a page: with its type's `new`.
+fn create<P: SettingsPage>(new: impl FnOnce(&mut Context<P>) -> P, cx: &mut App) -> Page {
+    Box::new(cx.new(new))
+}
+
+/// The pages Jolt has ported, but for those of the color scheme ([`color_scheme::PAGES`]).
+const PORTED: [PortedPage; 20] = {
+    macro_rules! page {
+        ($id:expr, $new:expr $(, $hits:expr)?) => {
+            PortedPage { id: $id, create: |cx| create($new, cx), search_hits: page!(@ $($hits)?) }
+        };
+        (@) => {
+            None
+        };
+        (@ $hits:expr) => {
+            Some($hits)
+        };
+    }
+    [
+        page!("preferences.keymap", keymap::KeymapPage::new),
+        page!("preferences.lookFeel", AppearancePage::new, appearance::search_hits),
+        page!("editor.preferences.tabs", TabsPage::new, tabs::search_hits),
+        page!("editor.preferences.appearance", EditorAppearancePage::new, editor_appearance::search_hits),
+        page!(color_scheme::ID, color_scheme::ColorSchemesPage::new, color_scheme::root_search_hits),
+        page!("editor.preferences.fonts.default", FontPage::new, font::search_hits),
+        page!("vcs.Git", GitPage::new, git::search_hits),
+        page!(completion::ID, |_| CompletionPage, completion::search_hits),
+        page!(completion::POPUP_ID, CompletionPopupPage::new, completion::popup_search_hits),
+        page!(general::ID, GeneralPage::new, general::search_hits),
+        page!(smart_keys::ID, SmartKeysPage::new, smart_keys::search_hits),
+        page!(web_smart_keys::ID, WebSmartKeysPage::new, web_smart_keys::search_hits),
+        page!(folding::ID, CodeFoldingPage::new, folding::search_hits),
+        page!(editor_general::ID, EditorGeneralPage::new, editor_general::search_hits),
+        page!(code_editing::ID, CodeEditingPage::new, code_editing::search_hits),
+        page!(default_exclusions::ID, DefaultExclusionsPage::new, default_exclusions::search_hits),
+        page!(inlay_hints::ID, InlayHintsPage::new, inlay_hints::search_hits),
+        page!(live_templates::ID, LiveTemplatesPage::new, live_templates::search_hits),
+        page!(postfix_templates::ID, PostfixTemplatesPage::new, postfix_templates::search_hits),
+        page!(actions_on_save::ID, ActionsOnSavePage::new, actions_on_save::search_hits),
+    ]
+};
 
 /// The settings search's index of the pages Jolt has ported (`SearchableOptionsRegistrarImpl`).
 pub fn search_index(cx: &mut App) -> crate::search::SearchIndex {
     let mut index = crate::search::SearchIndex::default();
-    let pages: [(&'static str, SearchHits); 18] = [
-        ("preferences.lookFeel", appearance::search_hits),
-        ("editor.preferences.tabs", tabs::search_hits),
-        ("editor.preferences.appearance", editor_appearance::search_hits),
-        ("editor.preferences.fonts.default", font::search_hits),
-        ("vcs.Git", git::search_hits),
-        (completion::ID, completion::search_hits),
-        (completion::POPUP_ID, completion::popup_search_hits),
-        (general::ID, general::search_hits),
-        (smart_keys::ID, smart_keys::search_hits),
-        (web_smart_keys::ID, web_smart_keys::search_hits),
-        (folding::ID, folding::search_hits),
-        (editor_general::ID, editor_general::search_hits),
-        (code_editing::ID, code_editing::search_hits),
-        (default_exclusions::ID, default_exclusions::search_hits),
-        (inlay_hints::ID, inlay_hints::search_hits),
-        (live_templates::ID, live_templates::search_hits),
-        (postfix_templates::ID, postfix_templates::search_hits),
-        (actions_on_save::ID, actions_on_save::search_hits),
-    ];
-    for (id, hits) in pages {
-        for hit in hits(cx) {
-            index.add(id, &hit);
+    for page in &PORTED {
+        for hit in page.search_hits.map(|hits| hits(cx)).into_iter().flatten() {
+            index.add(page.id, &hit);
+        }
+    }
+    for page in &color_scheme::PAGES {
+        for hit in color_scheme::search_hits(page) {
+            index.add(page.id, &hit);
         }
     }
     index
 }
 
-/// Whether Jolt has ported the page of a configurable id (`Page::create` has it).
+/// Whether Jolt has ported the page of a configurable id.
 pub fn is_ported(id: &str) -> bool {
-    matches!(
-        id,
-        "preferences.keymap"
-            | "preferences.lookFeel"
-            | "editor.preferences.tabs"
-            | "editor.preferences.appearance"
-            | "editor.preferences.fonts.default"
-            | "vcs.Git"
-            | completion::ID
-            | completion::POPUP_ID
-            | smart_keys::ID
-            | web_smart_keys::ID
-            | folding::ID
-            | editor_general::ID
-            | code_editing::ID
-            | general::ID
-            | default_exclusions::ID
-            | inlay_hints::ID
-            | live_templates::ID
-            | postfix_templates::ID
-            | actions_on_save::ID
-    )
+    PORTED.iter().any(|page| page.id == id) || color_scheme::PAGES.iter().any(|page| page.id == id)
 }
 
-impl Page {
-    /// The page for a configurable id, if Jolt has ported it.
-    pub fn create(id: &str, cx: &mut App) -> Option<Self> {
-        match id {
-            "preferences.keymap" => Some(Self::Keymap(cx.new(keymap::KeymapPage::new))),
-            "preferences.lookFeel" => Some(Self::Appearance(cx.new(AppearancePage::new))),
-            "editor.preferences.tabs" => Some(Self::Tabs(cx.new(TabsPage::new))),
-            "editor.preferences.appearance" => Some(Self::EditorAppearance(cx.new(EditorAppearancePage::new))),
-            "editor.preferences.fonts.default" => Some(Self::Font(cx.new(FontPage::new))),
-            general::ID => Some(Self::General(cx.new(GeneralPage::new))),
-            completion::ID => Some(Self::Completion(cx.new(|_| CompletionPage))),
-            completion::POPUP_ID => Some(Self::CompletionPopup(cx.new(CompletionPopupPage::new))),
-            smart_keys::ID => Some(Self::SmartKeys(cx.new(SmartKeysPage::new))),
-            web_smart_keys::ID => Some(Self::WebSmartKeys(cx.new(WebSmartKeysPage::new))),
-            folding::ID => Some(Self::CodeFolding(cx.new(CodeFoldingPage::new))),
-            editor_general::ID => Some(Self::EditorGeneral(cx.new(EditorGeneralPage::new))),
-            code_editing::ID => Some(Self::CodeEditing(cx.new(CodeEditingPage::new))),
-            "vcs.Git" => Some(Self::Git(cx.new(GitPage::new))),
-            default_exclusions::ID => Some(Self::DefaultExclusions(cx.new(DefaultExclusionsPage::new))),
-            inlay_hints::ID => Some(Self::InlayHints(cx.new(InlayHintsPage::new))),
-            live_templates::ID => Some(Self::LiveTemplates(cx.new(LiveTemplatesPage::new))),
-            postfix_templates::ID => Some(Self::PostfixTemplates(cx.new(PostfixTemplatesPage::new))),
-            actions_on_save::ID => Some(Self::ActionsOnSave(cx.new(ActionsOnSavePage::new))),
-            _ => None,
-        }
+/// The page for a configurable id, if Jolt has ported it.
+pub fn create_page(id: &str, cx: &mut App) -> Option<Page> {
+    if let Some(info) = color_scheme::PAGES.iter().find(|page| page.id == id) {
+        return Some(create(|cx| color_scheme::ColorSchemePage::new(info, cx), cx));
     }
-
-    /// Whether the page fills the dialog and scrolls its own content (`Configurable.NoScroll`).
-    pub fn scrolls_itself(&self) -> bool {
-        matches!(
-            self,
-            Self::Keymap(_)
-                | Self::Font(_)
-                | Self::DefaultExclusions(_)
-                | Self::InlayHints(_)
-                | Self::LiveTemplates(_)
-                | Self::PostfixTemplates(_)
-                | Self::ActionsOnSave(_)
-        )
-    }
-
-    /// Re-renders the dialog when the page changes, for its Apply button.
-    pub fn observe(&self, cx: &mut Context<SettingsDialog>) {
-        match self {
-            Self::Appearance(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
-            Self::Tabs(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
-            Self::EditorAppearance(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
-            Self::CompletionPopup(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
-            Self::SmartKeys(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
-            Self::WebSmartKeys(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
-            Self::CodeFolding(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
-            Self::EditorGeneral(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
-            Self::CodeEditing(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
-            Self::Completion(page) => cx.subscribe(page, |dialog, _, event: &completion::GoToPage, cx| dialog.select(event.0, cx)).detach(),
-            Self::General(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
-            Self::Keymap(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
-            Self::Font(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
-            Self::Git(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
-            Self::DefaultExclusions(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
-            Self::InlayHints(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
-            Self::PostfixTemplates(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
-            Self::ActionsOnSave(page) => {
-                cx.observe(page, |_, _, cx| cx.notify()).detach();
-                cx.subscribe(page, |dialog, _, event: &completion::GoToPage, cx| dialog.select(event.0, cx)).detach();
-            }
-            Self::LiveTemplates(page) => {
-                cx.observe(page, |dialog, _, cx| dialog.page_changed(cx)).detach();
-                cx.subscribe(page, |dialog, _, _: &live_templates::EditShortcut, cx| {
-                    dialog.select_action(live_templates::SHORTCUT_ACTION, cx)
-                })
-                .detach();
-            }
-        }
-    }
-
-    pub fn view(&self) -> AnyView {
-        match self {
-            Self::Appearance(page) => page.clone().into(),
-            Self::Tabs(page) => page.clone().into(),
-            Self::EditorAppearance(page) => page.clone().into(),
-            Self::CompletionPopup(page) => page.clone().into(),
-            Self::SmartKeys(page) => page.clone().into(),
-            Self::WebSmartKeys(page) => page.clone().into(),
-            Self::CodeFolding(page) => page.clone().into(),
-            Self::EditorGeneral(page) => page.clone().into(),
-            Self::CodeEditing(page) => page.clone().into(),
-            Self::Completion(page) => page.clone().into(),
-            Self::General(page) => page.clone().into(),
-            Self::Keymap(page) => page.clone().into(),
-            Self::Font(page) => page.clone().into(),
-            Self::Git(page) => page.clone().into(),
-            Self::DefaultExclusions(page) => page.clone().into(),
-            Self::InlayHints(page) => page.clone().into(),
-            Self::LiveTemplates(page) => page.clone().into(),
-            Self::PostfixTemplates(page) => page.clone().into(),
-            Self::ActionsOnSave(page) => page.clone().into(),
-        }
-    }
-
-    /// Tells the page how wide it is shown.
-    pub fn set_width(&self, width: f32, cx: &mut App) {
-        match self {
-            Self::Appearance(page) => page.update(cx, |page, _| page.set_width(width)),
-            Self::Tabs(page) => page.update(cx, |page, _| page.set_width(width)),
-            Self::EditorAppearance(page) => page.update(cx, |page, _| page.set_width(width)),
-            Self::CompletionPopup(page) => page.update(cx, |page, _| page.set_width(width)),
-            Self::SmartKeys(page) => page.update(cx, |page, _| page.set_width(width)),
-            Self::WebSmartKeys(page) => page.update(cx, |page, _| page.set_width(width)),
-            Self::CodeFolding(page) => page.update(cx, |page, _| page.set_width(width)),
-            Self::EditorGeneral(page) => page.update(cx, |page, _| page.set_width(width)),
-            Self::CodeEditing(page) => page.update(cx, |page, _| page.set_width(width)),
-            Self::Completion(_) => {}
-            Self::General(page) => page.update(cx, |page, _| page.set_width(width)),
-            Self::Git(page) => page.update(cx, |page, _| page.set_width(width)),
-            Self::Keymap(page) => page.update(cx, |page, _| page.set_width(width)),
-            Self::InlayHints(page) => page.update(cx, |page, _| page.set_width(width)),
-            Self::LiveTemplates(page) => page.update(cx, |page, _| page.set_width(width)),
-            Self::PostfixTemplates(page) => page.update(cx, |page, _| page.set_width(width)),
-            Self::Font(_) | Self::DefaultExclusions(_) | Self::ActionsOnSave(_) => {}
-        }
-    }
-
-    /// The width the page's rows need (its panel's preferred width): the page scrolls sideways
-    /// when it is shown narrower. The Git page's rows fill the width they are given, and the Font
-    /// page doesn't scroll (`Configurable.NoScroll`).
-    pub fn preferred_width(&self, cx: &App) -> f32 {
-        match self {
-            Self::Appearance(page) => page.read(cx).preferred_width(),
-            Self::Tabs(page) => page.read(cx).preferred_width(),
-            Self::EditorAppearance(page) => page.read(cx).preferred_width(),
-            Self::CompletionPopup(page) => page.read(cx).preferred_width(),
-            Self::SmartKeys(page) => page.read(cx).preferred_width(),
-            Self::WebSmartKeys(page) => page.read(cx).preferred_width(),
-            Self::CodeFolding(page) => page.read(cx).preferred_width(),
-            Self::EditorGeneral(page) => page.read(cx).preferred_width(),
-            Self::CodeEditing(page) => page.read(cx).preferred_width(),
-            Self::Completion(_) => 0.,
-            Self::General(page) => page.read(cx).preferred_width(),
-            Self::Keymap(_)
-            | Self::Git(_)
-            | Self::Font(_)
-            | Self::DefaultExclusions(_)
-            | Self::InlayHints(_)
-            | Self::LiveTemplates(_)
-            | Self::PostfixTemplates(_)
-            | Self::ActionsOnSave(_) => 0.,
-        }
-    }
-
-    pub fn margin(&self) -> Margin {
-        match self {
-            Self::Tabs(_) => Margin::Dsl,
-            Self::Completion(_)
-            | Self::CompletionPopup(_)
-            | Self::SmartKeys(_)
-            | Self::WebSmartKeys(_)
-            | Self::CodeFolding(_)
-            | Self::EditorGeneral(_)
-            | Self::CodeEditing(_)
-            | Self::Appearance(_)
-            | Self::EditorAppearance(_)
-            | Self::General(_)
-            | Self::Git(_)
-            | Self::DefaultExclusions(_) => Margin::Dsl,
-            Self::InlayHints(_) | Self::LiveTemplates(_) | Self::PostfixTemplates(_) | Self::ActionsOnSave(_) => Margin::Panel,
-            // `Configurable.NoMargin` and `NoScroll`.
-            Self::Font(_) | Self::Keymap(_) => Margin::None,
-        }
-    }
-
-    pub fn is_modified(&self, cx: &App) -> bool {
-        match self {
-            Self::Appearance(page) => page.read(cx).is_modified(cx),
-            Self::Tabs(page) => page.read(cx).is_modified(cx),
-            Self::EditorAppearance(page) => page.read(cx).is_modified(cx),
-            Self::CompletionPopup(page) => page.read(cx).is_modified(cx),
-            Self::SmartKeys(page) => page.read(cx).is_modified(cx),
-            Self::WebSmartKeys(page) => page.read(cx).is_modified(cx),
-            Self::CodeFolding(page) => page.read(cx).is_modified(cx),
-            Self::EditorGeneral(page) => page.read(cx).is_modified(cx),
-            Self::CodeEditing(page) => page.read(cx).is_modified(cx),
-            Self::Completion(_) => false,
-            Self::General(page) => page.read(cx).is_modified(cx),
-            Self::Keymap(page) => page.read(cx).is_modified(cx),
-            Self::Font(page) => page.read(cx).is_modified(cx),
-            Self::Git(page) => page.read(cx).is_modified(cx),
-            Self::DefaultExclusions(page) => page.read(cx).is_modified(cx),
-            Self::InlayHints(page) => page.read(cx).is_modified(cx),
-            Self::LiveTemplates(page) => page.read(cx).is_modified(cx),
-            Self::PostfixTemplates(page) => page.read(cx).is_modified(cx),
-            Self::ActionsOnSave(page) => page.read(cx).is_modified(),
-        }
-    }
-
-    /// Applies the page's changes, or tells why it can't (`ConfigurationException`).
-    pub fn apply(&self, cx: &mut App) -> Result<(), gpui::SharedString> {
-        match self {
-            Self::Appearance(page) => page.update(cx, |page, cx| page.apply(cx)),
-            Self::Tabs(page) => page.update(cx, |page, cx| page.apply(cx)),
-            Self::EditorAppearance(page) => page.update(cx, |page, cx| page.apply(cx)),
-            Self::CompletionPopup(page) => page.update(cx, |page, cx| page.apply(cx)),
-            Self::SmartKeys(page) => page.update(cx, |page, cx| page.apply(cx)),
-            Self::WebSmartKeys(page) => page.update(cx, |page, cx| page.apply(cx)),
-            Self::CodeFolding(page) => page.update(cx, |page, cx| page.apply(cx)),
-            Self::EditorGeneral(page) => page.update(cx, |page, cx| page.apply(cx)),
-            Self::CodeEditing(page) => page.update(cx, |page, cx| page.apply(cx)),
-            Self::Completion(_) => {}
-            Self::General(page) => page.update(cx, |page, cx| page.apply(cx)),
-            Self::Keymap(page) => page.update(cx, |page, cx| page.apply(cx)),
-            Self::Font(page) => page.update(cx, |page, cx| page.apply(cx)),
-            Self::Git(page) => page.update(cx, |page, cx| page.apply(cx)),
-            Self::DefaultExclusions(page) => page.update(cx, |page, cx| page.apply(cx)),
-            Self::InlayHints(page) => page.update(cx, |page, cx| page.apply(cx)),
-            Self::LiveTemplates(page) => return page.update(cx, |page, cx| page.apply(cx)),
-            Self::PostfixTemplates(page) => page.update(cx, |page, cx| page.apply(cx)),
-            Self::ActionsOnSave(page) => page.update(cx, |page, cx| page.apply(cx)),
-        }
-        Ok(())
-    }
-
-    pub fn reset(&self, cx: &mut App) {
-        match self {
-            Self::Appearance(page) => page.update(cx, |page, cx| page.reset(cx)),
-            Self::Tabs(page) => page.update(cx, |page, cx| page.reset(cx)),
-            Self::EditorAppearance(page) => page.update(cx, |page, cx| page.reset(cx)),
-            Self::CompletionPopup(page) => page.update(cx, |page, cx| page.reset(cx)),
-            Self::SmartKeys(page) => page.update(cx, |page, cx| page.reset(cx)),
-            Self::WebSmartKeys(page) => page.update(cx, |page, cx| page.reset(cx)),
-            Self::CodeFolding(page) => page.update(cx, |page, cx| page.reset(cx)),
-            Self::EditorGeneral(page) => page.update(cx, |page, cx| page.reset(cx)),
-            Self::CodeEditing(page) => page.update(cx, |page, cx| page.reset(cx)),
-            Self::Completion(_) => {}
-            Self::General(page) => page.update(cx, |page, cx| page.reset(cx)),
-            Self::Keymap(page) => page.update(cx, |page, cx| page.reset(cx)),
-            Self::Font(page) => page.update(cx, |page, cx| page.reset(cx)),
-            Self::Git(page) => page.update(cx, |page, cx| page.reset(cx)),
-            Self::DefaultExclusions(page) => page.update(cx, |page, cx| page.reset(cx)),
-            Self::InlayHints(page) => page.update(cx, |page, cx| page.reset(cx)),
-            Self::LiveTemplates(page) => page.update(cx, |page, cx| page.reset(cx)),
-            Self::PostfixTemplates(page) => page.update(cx, |page, cx| page.reset(cx)),
-            Self::ActionsOnSave(page) => page.update(cx, |page, cx| page.reset(cx)),
-        }
-    }
+    PORTED.iter().find(|page| page.id == id).map(|page| (page.create)(cx))
 }

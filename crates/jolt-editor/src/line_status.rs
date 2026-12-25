@@ -12,6 +12,7 @@
 //! the gutter marks them in the New UI: rounded bars beside the folding outline.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 /// A changed range (`Range`): the document's lines `line1..line2` replace the base's
 /// `vcs_line1..vcs_line2`.
@@ -23,12 +24,38 @@ pub struct LineStatusRange {
     pub vcs_line2: usize,
 }
 
-/// `Range.getType`.
+/// `Range.getType`, `Range.InnerRange.getType`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RangeType {
     Inserted,
     Deleted,
     Modified,
+    /// Only the white space differs (an inner range's `EQUAL`).
+    Equal,
+}
+
+/// A part of a modified range (`Range.InnerRange`), its lines counted from the range's first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InnerRange {
+    pub line1: usize,
+    pub line2: usize,
+    pub kind: RangeType,
+}
+
+/// A changed range as the gutter marks it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarkedRange {
+    pub range: LineStatusRange,
+    /// Its parts, when lines that differ in white space only are told from the others.
+    pub inner: Option<Arc<[InnerRange]>>,
+    /// Marked by an outline (`DefaultLineFlags.isIgnored`).
+    pub is_ignored: bool,
+}
+
+impl From<LineStatusRange> for MarkedRange {
+    fn from(range: LineStatusRange) -> Self {
+        Self { range, inner: None, is_ignored: false }
+    }
 }
 
 impl LineStatusRange {
@@ -47,7 +74,7 @@ impl LineStatusRange {
         match self.kind() {
             RangeType::Inserted => "DIFF_INSERTED",
             RangeType::Deleted => "DIFF_DELETED",
-            RangeType::Modified => "DIFF_MODIFIED",
+            RangeType::Modified | RangeType::Equal => "DIFF_MODIFIED",
         }
     }
 }
@@ -59,9 +86,22 @@ impl RangeType {
             RangeType::Inserted => "ADDED_LINES_COLOR",
             RangeType::Deleted => "DELETED_LINES_COLOR",
             RangeType::Modified => "MODIFIED_LINES_COLOR",
+            RangeType::Equal => "WHITESPACES_MODIFIED_LINES_COLOR",
+        }
+    }
+
+    /// `LineStatusMarkerColorScheme.getIgnoredBorderColor`'s scheme key.
+    pub fn ignored_color_key(self) -> &'static str {
+        match self {
+            RangeType::Inserted => "IGNORED_ADDED_LINES_BORDER_COLOR",
+            RangeType::Deleted => "IGNORED_DELETED_LINES_BORDER_COLOR",
+            RangeType::Modified | RangeType::Equal => "IGNORED_MODIFIED_LINES_BORDER_COLOR",
         }
     }
 }
+
+/// The key of the outline around a block of changes (`LineStatusMarkerColorScheme.getBorderColor`), which most schemes leave out.
+pub const BORDER_COLOR_KEY: &str = "BORDER_LINES_COLOR";
 
 /// The rows a line shows in (`EditorUtil.logicalLineToYRange`): all of them, and those no other line shows in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +115,7 @@ pub struct LineRows {
 pub struct ChangedRows {
     pub rows: Range<usize>,
     pub kind: RangeType,
+    pub is_ignored: bool,
 }
 
 /// Changes that touch each other (`ChangesBlock`).
@@ -98,22 +139,25 @@ impl ChangesBlock {
             self.ranges.push(range);
         }
         let Some(last) = self.changes.pop() else { return self.changes.push(new) };
-        let merged = if last.kind == new.kind { last.kind } else { RangeType::Modified };
+        let kind = if last.kind == new.kind { last.kind } else { RangeType::Modified };
+        let is_ignored = last.is_ignored && new.is_ignored;
         if last.rows.is_empty() && new.rows.is_empty() {
-            self.changes.push(ChangedRows { kind: merged, ..last });
-        } else if last.kind == new.kind {
+            self.changes.push(ChangedRows { kind, is_ignored, ..last });
+        } else if last.rows.is_empty() && new.kind == RangeType::Equal || new.rows.is_empty() && last.kind == RangeType::Equal {
+            self.changes.extend([last, new]);
+        } else if last.kind == new.kind && last.is_ignored == new.is_ignored {
             let rows = last.rows.start.min(new.rows.start)..last.rows.end.max(new.rows.end);
-            self.changes.push(ChangedRows { rows, kind: merged });
+            self.changes.push(ChangedRows { rows, ..last });
         } else {
             let both = last.rows.start.max(new.rows.start)..last.rows.end.min(new.rows.end);
             if last.rows.start != both.start {
-                self.changes.push(ChangedRows { rows: last.rows.start..both.start, kind: last.kind });
+                self.changes.push(ChangedRows { rows: last.rows.start..both.start, ..last });
             }
             if both.start != both.end {
-                self.changes.push(ChangedRows { rows: both.clone(), kind: merged });
+                self.changes.push(ChangedRows { rows: both.clone(), kind, is_ignored });
             }
             if new.rows.end != both.end {
-                self.changes.push(ChangedRows { rows: both.end..new.rows.end, kind: new.kind });
+                self.changes.push(ChangedRows { rows: both.end..new.rows.end, ..new });
             }
         }
     }
@@ -121,48 +165,59 @@ impl ChangesBlock {
 
 /// `VisibleRangeMerger`: the changes among the `visible` lines, first and last, in blocks of those that touch. A row that
 /// several lines show in, as some are folded, is a modified one.
-pub fn visible_blocks(ranges: &[LineStatusRange], visible: (usize, usize), rows: impl Fn(usize) -> LineRows) -> Vec<ChangesBlock> {
+pub fn visible_blocks(ranges: &[MarkedRange], visible: (usize, usize), rows: impl Fn(usize) -> LineRows) -> Vec<ChangesBlock> {
     let mut blocks: Vec<ChangesBlock> = Vec::new();
-    let shown = ranges.iter().skip_while(|range| range.line2 < visible.0).take_while(|range| range.line1 <= visible.1 + 1);
-    for &range in shown {
+    let shown = ranges.iter().skip_while(|marked| marked.range.line2 < visible.0).take_while(|marked| marked.range.line1 <= visible.1 + 1);
+    for MarkedRange { range, inner, is_ignored } in shown {
         let mut append = |rows: Range<usize>, kind| {
             match blocks.last() {
                 Some(block) if block.changes.last().is_some_and(|last| last.rows.end >= rows.start) => {}
                 _ => blocks.push(ChangesBlock::default()),
             }
-            blocks.last_mut().expect("just added").append(range, ChangedRows { rows, kind });
+            let new = ChangedRows { rows, kind, is_ignored: *is_ignored };
+            blocks.last_mut().expect("just added").append(*range, new);
         };
-        let first = rows(range.line1);
-        let mut start = first.all.start;
-        let mut shared_start = first.own.map_or(first.all.end, |own| own.start) - start;
-        if range.line1 == range.line2 {
-            match shared_start {
-                0 => append(start..start, range.kind()),
-                rows => append(start..start + rows, RangeType::Modified),
+        match inner.as_ref().filter(|_| !is_ignored) {
+            Some(inner) => {
+                for part in inner.iter() {
+                    append_lines(range.line1 + part.line1..range.line1 + part.line2, part.kind, &rows, &mut append);
+                }
             }
-            continue;
-        }
-        let last = rows(range.line2 - 1);
-        let end = last.all.end;
-        let shared_end = end - last.own.map_or(last.all.start, |own| own.end);
-        if range.kind() == RangeType::Modified {
-            append(start..end, range.kind());
-            continue;
-        }
-        if shared_start != 0 && end - start > shared_start {
-            append(start..start + shared_start, RangeType::Modified);
-            start += shared_start;
-            shared_start = 0;
-        }
-        if shared_end != 0 && end - start > shared_end {
-            append(start..end - shared_end, range.kind());
-            append(end - shared_end..end, RangeType::Modified);
-        } else {
-            let shared = shared_start != 0 || shared_end != 0;
-            append(start..end, if shared { RangeType::Modified } else { range.kind() });
+            None => append_lines(range.line1..range.line2, range.kind(), &rows, &mut append),
         }
     }
     blocks
+}
+
+/// `VisibleRangeMerger.processLine`.
+fn append_lines(lines: Range<usize>, kind: RangeType, rows: &impl Fn(usize) -> LineRows, append: &mut impl FnMut(Range<usize>, RangeType)) {
+    let first = rows(lines.start);
+    let mut start = first.all.start;
+    let mut shared_start = first.own.map_or(first.all.end, |own| own.start) - start;
+    if lines.is_empty() {
+        return match shared_start {
+            0 => append(start..start, kind),
+            rows => append(start..start + rows, RangeType::Modified),
+        };
+    }
+    let last = rows(lines.end - 1);
+    let end = last.all.end;
+    let shared_end = end - last.own.map_or(last.all.start, |own| own.end);
+    if matches!(kind, RangeType::Modified | RangeType::Equal) {
+        return append(start..end, kind);
+    }
+    if shared_start != 0 && end - start > shared_start {
+        append(start..start + shared_start, RangeType::Modified);
+        start += shared_start;
+        shared_start = 0;
+    }
+    if shared_end != 0 && end - start > shared_end {
+        append(start..end - shared_end, kind);
+        append(end - shared_end..end, RangeType::Modified);
+    } else {
+        let is_shared = shared_start != 0 || shared_end != 0;
+        append(start..end, if is_shared { RangeType::Modified } else { kind });
+    }
 }
 
 /// `DiffUtil.isSelectedByLine`.
@@ -187,24 +242,52 @@ pub fn range_at(ranges: &[LineStatusRange], line: usize) -> Option<LineStatusRan
 
 /// The ranges once the text from line `first` to line `last` has been replaced by one with `inserted` line breaks, until the
 /// document is compared again: those after it move (`DocumentTracker.LineTracker.rangeChanged`), and what it replaced is gone.
-pub fn follow_edit(ranges: &[LineStatusRange], first: usize, last: usize, inserted: usize) -> Vec<LineStatusRange> {
+/// Those it is in lose their parts (`InnerRangesDocumentTrackerHandler.afterBulkRangeChange`).
+pub fn follow_edit(ranges: &[MarkedRange], first: usize, last: usize, inserted: usize) -> Vec<MarkedRange> {
     let moved = |line: usize| match line {
         line if line <= first => line,
         line if line > last => line - (last - first) + inserted,
         line => line.min(first + inserted + 1),
     };
-    let ranges = ranges.iter().map(|range| LineStatusRange { line1: moved(range.line1), line2: moved(range.line2), ..*range });
-    ranges.filter(|range| range.line1 != range.line2 || range.vcs_line1 != range.vcs_line2).collect()
+    let ranges = ranges.iter().map(|marked| {
+        let old = marked.range;
+        let is_touched = old.line1 <= last && first < old.line2;
+        let range = LineStatusRange { line1: moved(old.line1), line2: moved(old.line2), ..old };
+        MarkedRange { range, inner: marked.inner.clone().filter(|_| !is_touched), is_ignored: marked.is_ignored }
+    });
+    ranges.filter(|MarkedRange { range, .. }| range.line1 != range.line2 || range.vcs_line1 != range.vcs_line2).collect()
 }
 
 /// `RangesBuilder.createRanges`: the changed line ranges between the base and the document's
 /// text, line separators normalized as a document's are (`jolt_diff::line_status_ranges`).
 pub fn compute(base: &str, current: &str) -> Vec<LineStatusRange> {
-    let normalize = |text: &str| -> Vec<u16> { text.replace("\r\n", "\n").replace('\r', "\n").encode_utf16().collect() };
-    jolt_diff::line_status_ranges(&normalize(current), &normalize(base))
-        .into_iter()
-        .map(|range| LineStatusRange { line1: range.start2, line2: range.end2, vcs_line1: range.start1, vcs_line2: range.end1 })
-        .collect()
+    jolt_diff::line_status_ranges(&normalized(current), &normalized(base)).into_iter().map(of_change).collect()
+}
+
+/// The ranges for the gutter, with the parts of the modified ones (`isDetectWhitespaceChangedLines`, on by default).
+pub fn compute_marked(base: &str, current: &str) -> Vec<MarkedRange> {
+    let (base, current) = (normalized(base), normalized(current));
+    let changes = jolt_diff::line_status_ranges(&current, &base);
+    let parts = jolt_diff::line_status_inner_ranges(&current, &base, &changes);
+    let marked = changes.into_iter().zip(parts).map(|(change, parts)| {
+        let inner = parts.map(|parts| parts.into_iter().map(|(part, is_equal)| inner_range(part, is_equal)).collect());
+        MarkedRange { inner, ..of_change(change).into() }
+    });
+    marked.collect()
+}
+
+fn normalized(text: &str) -> Vec<u16> {
+    text.replace("\r\n", "\n").replace('\r', "\n").encode_utf16().collect()
+}
+
+fn of_change(change: jolt_diff::Range) -> LineStatusRange {
+    LineStatusRange { line1: change.start2, line2: change.end2, vcs_line1: change.start1, vcs_line2: change.end1 }
+}
+
+/// `RangesBuilder.getChangeType`.
+fn inner_range(part: jolt_diff::Range, is_equal: bool) -> InnerRange {
+    let kind = if is_equal { RangeType::Equal } else { of_change(part).kind() };
+    InnerRange { line1: part.start2, line2: part.end2, kind }
 }
 
 /// `Registry gutter.vcs.changes.width`'s default, the `Gutter.VcsChanges.width` theme key's.
@@ -227,7 +310,8 @@ mod tests {
         use RangeType::*;
         let range = |line1, line2, vcs_line1, vcs_line2| LineStatusRange { line1, line2, vcs_line1, vcs_line2 };
         let blocks = |ranges: &[LineStatusRange], rows: &dyn Fn(usize) -> LineRows| -> Vec<Vec<(Range<usize>, RangeType)>> {
-            let blocks = visible_blocks(ranges, (0, 100), rows).into_iter();
+            let ranges: Vec<_> = ranges.iter().copied().map(MarkedRange::from).collect();
+            let blocks = visible_blocks(&ranges, (0, 100), rows).into_iter();
             blocks.map(|block| block.changes.into_iter().map(|change| (change.rows, change.kind)).collect()).collect()
         };
         let plain = |line: usize| LineRows { all: line..line + 1, own: Some(line..line + 1) };
@@ -247,7 +331,7 @@ mod tests {
 
     #[test]
     fn a_block_is_under_the_pointer_near_deleted_lines() {
-        let deleted = ChangedRows { rows: 2..2, kind: RangeType::Deleted };
+        let deleted = ChangedRows { rows: 2..2, kind: RangeType::Deleted, is_ignored: false };
         let block = ChangesBlock { changes: vec![deleted], ranges: Vec::new() };
         let under = |y| block.is_under(y, 22.);
         assert_eq!([36., 37., 50., 51.].map(under), [false, true, true, false]);
@@ -255,7 +339,7 @@ mod tests {
 
     #[test]
     fn ranges_follow_an_edit() {
-        let range = |line1, line2, vcs_line1, vcs_line2| LineStatusRange { line1, line2, vcs_line1, vcs_line2 };
+        let range = |line1, line2, vcs_line1, vcs_line2| -> MarkedRange { LineStatusRange { line1, line2, vcs_line1, vcs_line2 }.into() };
         // The last line, which had been inserted, is taken back: lines 1 and 2 become one.
         assert_eq!(follow_edit(&[range(2, 3, 2, 2)], 1, 2, 0), []);
         // Two line breaks typed before a change, and after it.
@@ -263,6 +347,32 @@ mod tests {
         assert_eq!(follow_edit(&[range(4, 6, 4, 5)], 8, 8, 2), [range(4, 6, 4, 5)]);
         // Lines 3 to 7 are replaced by one line: what was changed among them ends with it.
         assert_eq!(follow_edit(&[range(2, 5, 2, 3), range(7, 9, 5, 5)], 3, 7, 0), [range(2, 4, 2, 3), range(4, 5, 5, 5)]);
+        // A range keeps its parts while the text changes elsewhere.
+        let parts = |at| MarkedRange { inner: Some([InnerRange { line1: 0, line2: 1, kind: RangeType::Equal }].into()), ..at };
+        assert_eq!(follow_edit(&[parts(range(4, 5, 4, 5))], 1, 1, 2), [parts(range(6, 7, 4, 5))]);
+        assert_eq!(follow_edit(&[parts(range(4, 5, 4, 5))], 4, 4, 0), [range(4, 5, 4, 5)]);
+    }
+
+    #[test]
+    fn white_space_changes_are_told_apart() {
+        use RangeType::*;
+        let parts = |base: &str, current: &str| -> Vec<_> {
+            let marked = compute_marked(base, current).into_iter();
+            marked
+                .map(|marked| marked.inner.map(|parts| parts.iter().map(|it| (it.line1..it.line2, it.kind)).collect::<Vec<_>>()))
+                .collect()
+        };
+        assert_eq!(parts("a\nb\nc\n", "a\n  b\nc\n"), [Some(vec![(0..1, Equal)])]);
+        assert_eq!(parts("a\nb\nx\nc\n", "a\nnew\n  b\nc\n"), [Some(vec![(0..1, Inserted), (1..2, Equal), (2..2, Deleted)])]);
+        assert_eq!(parts("a\nc\n", "a\nb\nc\n"), [None]);
+        let blocks = |marked: &[MarkedRange]| -> Vec<_> {
+            let blocks = visible_blocks(marked, (0, 100), |line| LineRows { all: line..line + 1, own: Some(line..line + 1) });
+            blocks.into_iter().flat_map(|block| block.changes).map(|change| (change.rows, change.kind)).collect()
+        };
+        let marked = compute_marked("a\nb\nx\nc\n", "a\nnew\n  b\nc\n");
+        assert_eq!(blocks(&marked), [(1..2, Inserted), (2..3, Equal), (3..3, Deleted)]);
+        let ignored = MarkedRange { is_ignored: true, ..marked[0].clone() };
+        assert_eq!(blocks(&[ignored]), [(1..3, Modified)]);
     }
 
     #[test]

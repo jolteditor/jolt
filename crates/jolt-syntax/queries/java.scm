@@ -11,4 +11,10 @@
 (field_declaration declarator: (variable_declarator name: (identifier) @property))
 (field_access field: (identifier) @property)
 ((identifier) @constant (#match? @constant "^_*[A-Z][A-Z\\d_]+$"))
+(block_comment) @comment.block
 ((block_comment) @comment.documentation (#match? @comment.documentation "^/\\*\\*[^/]"))
+(class_declaration name: (_) @type.definition)
+(record_declaration name: (_) @type.definition)
+(enum_declaration name: (_) @type.definition)
+(interface_declaration name: (_) @type.interface)
+(annotation_type_declaration name: (_) @type.interface)

@@ -23,10 +23,13 @@ use jolt_ui::dialog::{FocusNextComponent, FocusPreviousComponent};
 use jolt_ui::field_extensions::Extension;
 use jolt_ui::form::BorderedField;
 use jolt_ui::scrollbar::{self, Scrollbar};
+use jolt_ui::splitter::Splitter;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow, TreeStyle};
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, icon};
+
+use crate::storage::AppProperties;
 
 use crate::pages::Page;
 use crate::registry::{self, SettingsNode};
@@ -50,8 +53,11 @@ const RENDERER_INSET: f32 = 10.;
 const ICON_GAP: f32 = 4.;
 /// `SettingsTreeView` caps the width a row asks of the left panel.
 const MAX_ROW_WIDTH: f32 = 300.;
-/// The splitter's default proportion (`settings.editor.splitter.proportion`).
+/// The splitter's proportion (`SettingsEditor.SPLITTER_PROPORTION`) and its default.
+const PROPORTION_KEY: &str = "settings.editor.splitter.proportion";
 const PROPORTION: f32 = 0.2;
+/// The least width of the banner with its history buttons.
+const BANNER_MIN_WIDTH: f32 = 74.;
 /// The search panel's border above the tree (`SettingsEditor`: `empty(7, 5, 6, 5)`), around the
 /// search field.
 const SEARCH_PANEL_TOP: f32 = 7.;
@@ -122,6 +128,8 @@ pub struct SettingsDialog {
     /// The left panel's minimum width, which grows as rows wider than it are painted
     /// (`SettingsTreeView` raises the tree's minimum for each row it renders).
     tree_min_width: f32,
+    /// The left panel's share of the width.
+    proportion: f32,
     /// The pages shown so far (`ConfigurableEditor` builds them lazily and keeps them).
     pages: HashMap<&'static str, Page>,
     /// The settings search's index, and the pages the filter finds by their options
@@ -133,6 +141,8 @@ pub struct SettingsDialog {
     /// The filter the spotlight follows: the search's, 200 milliseconds after it last changed
     /// (`SpotlightPainter.updateLater`), with a count of the changes to tell the last one.
     spotlight_filter: String,
+    /// What each page looked for last (`configurableOption`).
+    searched: HashMap<&'static str, String>,
     filter_changes: usize,
     content_hits: (String, HashSet<&'static str>),
     /// The page's scroll pane and its bar.
@@ -184,6 +194,7 @@ impl SettingsDialog {
             search_index,
             spotlight_scrolls: Rc::new(std::cell::Cell::new(true)),
             spotlight_filter: String::new(),
+            searched: HashMap::new(),
             filter_changes: 0,
             content_hits: (String::new(), HashSet::new()),
             tree_view: tree_view.clone(),
@@ -199,6 +210,7 @@ impl SettingsDialog {
             search,
             focus_handle: cx.focus_handle(),
             tree_min_width: 0.,
+            proportion: AppProperties::get(PROPORTION_KEY).and_then(|value| value.as_f64()).map_or(PROPORTION, |value| value as f32),
             pages: HashMap::new(),
             _subscriptions: subscriptions,
         };
@@ -312,6 +324,7 @@ impl SettingsDialog {
             this.update(cx, |this, cx| {
                 if this.filter_changes == change {
                     this.spotlight_filter = this.filter(cx);
+                    this.search_page(cx);
                     cx.notify();
                 }
             })
@@ -344,6 +357,22 @@ impl SettingsDialog {
             }
         }
         cx.notify();
+    }
+
+    /// Has the page shown look for what is searched for, if it was not found by its name (`SpotlightPainter.update`).
+    fn search_page(&mut self, cx: &mut Context<Self>) {
+        let filter = self.spotlight_filter.clone();
+        let by_name = self.node(self.selected).is_some_and(|node| {
+            let hits = Hits { filter: &filter, content: &self.content_hits.1, path: find_by_path(&self.tree, &filter) };
+            !filter.is_empty() && hits.name_hit(node)
+        });
+        let before = self.searched.insert(self.selected, filter.clone());
+        if !by_name
+            && before.unwrap_or_default() != filter
+            && let Some(page) = self.pages.get(self.selected)
+        {
+            page.search(&filter, cx);
+        }
     }
 
     pub(crate) fn node(&self, id: &str) -> Option<&SettingsNode> {
@@ -394,6 +423,7 @@ impl SettingsDialog {
         });
         cx.set_global(LastPage(id));
         self.ensure_page(id, cx);
+        self.search_page(cx);
         self.history.truncate(self.history_index + 1);
         self.history.push(id);
         self.history_index = self.history.len() - 1;
@@ -403,19 +433,30 @@ impl SettingsDialog {
     /// Builds the page for `id` the first time it is shown; its changes update the dialog (the
     /// Apply button).
     fn ensure_page(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        use crate::pages::color_scheme;
         if self.pages.contains_key(id) {
             return;
         }
-        if let Some(page) = Page::create(id, cx) {
+        // The page of all the color pages is there with any of them, and knows of every scheme's changes
+        // (`ColorAndFontOptions`, whose children they are).
+        if color_scheme::PAGES.iter().any(|page| page.id == id) {
+            self.ensure_page(color_scheme::ID, cx);
+        }
+        if let Some(page) = crate::pages::create_page(id, cx) {
             page.observe(cx);
             self.pages.insert(id, page);
         }
     }
 
+    /// The page with `id`, which is one of the type `P`, if it was shown.
+    pub(crate) fn page<P: 'static>(&self, id: &str) -> Option<gpui::Entity<P>> {
+        self.pages.get(id)?.view().downcast().ok()
+    }
+
     /// `selectDefaultExclusion`: the line highlighted on the Default Exclusions page.
     pub(crate) fn select_default_exclusion(&mut self, line: &str, cx: &mut Context<Self>) {
         self.select(crate::pages::DEFAULT_EXCLUSIONS, cx);
-        if let Some(Page::DefaultExclusions(page)) = self.pages.get(crate::pages::DEFAULT_EXCLUSIONS) {
+        if let Some(page) = self.page::<crate::pages::DefaultExclusionsPage>(crate::pages::DEFAULT_EXCLUSIONS) {
             page.update(cx, |page, cx| page.highlight(line, cx));
         }
     }
@@ -456,7 +497,7 @@ impl SettingsDialog {
     pub(crate) fn select_action(&mut self, action: &str, cx: &mut Context<Self>) {
         const KEYMAP: &str = "preferences.keymap";
         self.select(KEYMAP, cx);
-        if let Some(Page::Keymap(page)) = self.pages.get(KEYMAP) {
+        if let Some(page) = self.page::<crate::pages::keymap::KeymapPage>(KEYMAP) {
             page.update(cx, |page, cx| page.select_action_when_shown(action, cx));
         }
     }
@@ -539,6 +580,40 @@ impl SettingsDialog {
 /// The page a settings path names (`findGroupsByPath`): its parts, split at " | " and without a
 /// leading "Jolt", "Settings", "Preferences" or "File | Settings", name nodes from the top level
 /// down, ignoring case; the last node matched is the hit.
+/// A description and links to pages, `width` wide (`createConfigurablesListPanel`).
+pub(crate) fn links_panel(
+    description: Option<SharedString>,
+    pages: &[(&'static str, SharedString)],
+    width: f32,
+    open: impl Fn(&'static str, &mut App) + Clone + 'static,
+    cx: &App,
+) -> gpui::Div {
+    let theme = cx.theme();
+    let link = theme.color_or("Link.activeForeground", 0x71A1FE);
+    let text = theme.color_or("Label.foreground", 0xD1D3D9);
+    // Lines are the font's height apart, as Swing's labels set them.
+    let line_height = px(FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx).height as f32);
+    let description = description
+        .map(|description| div().w(px(width)).pb(px(DESCRIPTION_GAP)).line_height(line_height).text_color(text).child(description));
+    let links = pages.iter().map(|(id, name)| {
+        let (id, open) = (*id, open.clone());
+        div()
+            .id(SharedString::from(format!("link-{id}")))
+            .h(line_height)
+            .line_height(line_height)
+            // `ActionLink`'s focus insets: a pixel each side of the text.
+            .px(px(1.))
+            .mb(px(LINK_GAP))
+            .text_color(link)
+            .cursor_pointer()
+            .hover(|style| style.underline())
+            .child(name.clone())
+            .on_click(move |_, _, cx| open(id, cx))
+    });
+    let links = div().pl(px(LINK_INDENT)).flex().flex_col().items_start().children(links);
+    div().flex().flex_col().children(description).child(links)
+}
+
 fn find_by_path(tree: &[SettingsNode], filter: &str) -> Option<&'static str> {
     path_hit(tree, filter).map(|(id, _)| id)
 }
@@ -769,8 +844,12 @@ impl Render for SettingsDialog {
             let bar = if bar_shown { f32::from(scrollbar::THICKNESS) } else { 0. };
             self.tree_min_width = self.tree_min_width.max((row_width + bar).min(MAX_ROW_WIDTH).ceil());
         }
-        let left_width = (PROPORTION * (width - 1.)).round().max(self.tree_min_width);
+        let page_min_width = self.pages.get(self.selected).map_or(0., |page| page.minimum_width(window, cx));
+        let page_min_width = page_min_width.max(BANNER_MIN_WIDTH).min((width - 1. - self.tree_min_width).max(0.));
+        let (left_width, _) = jolt_ui::splitter::layout(width, self.proportion, self.tree_min_width, page_min_width);
 
+        let left = self.render_left(rows, left_width, window, cx).into_any_element();
+        let (dragged, moved) = (cx.weak_entity(), cx.weak_entity());
         div()
             .id("settings")
             .key_context("SettingsDialog")
@@ -789,16 +868,14 @@ impl Render for SettingsDialog {
             .text_size(ui_size)
             .child(self.render_title_bar(cx))
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(self.render_left(rows, left_width, window, cx))
-                    .child(div().w(px(1.)).h_full().flex_none().bg(border))
-                    .child(
+                div().flex_1().min_h_0().child(
+                    Splitter::new(
+                        "settings-splitter",
+                        false,
+                        self.proportion,
+                        left,
                         div()
-                            .flex_1()
-                            .h_full()
+                            .size_full()
                             .min_w_0()
                             .flex()
                             .flex_col()
@@ -834,7 +911,22 @@ impl Render for SettingsDialog {
                                 }
                             })
                             .children(self.render_error(cx)),
-                    ),
+                    )
+                    .minimum_sizes(self.tree_min_width, page_min_width)
+                    .on_dragged(move |proportion, cx| {
+                        _ = dragged.update(cx, |this, cx| {
+                            this.proportion = proportion;
+                            cx.notify();
+                        })
+                    })
+                    .on_moved(move |proportion, cx| {
+                        _ = moved.update(cx, |this, cx| {
+                            this.proportion = proportion;
+                            cx.notify();
+                        });
+                        AppProperties::set(PROPORTION_KEY, serde_json::json!(proportion));
+                    }),
+                ),
             )
             .child(div().h(px(1.)).w_full().flex_none().bg(border))
             .child(self.render_buttons(cx))
@@ -953,7 +1045,9 @@ impl SettingsDialog {
         let family = theme.ui_font_family.clone();
         let size = theme.ui_font_size;
         let metrics = FontMetrics::new(&family, size, FontWeight::SEMIBOLD, cx);
-        let bold = gpui::Font { weight: FontWeight::SEMIBOLD, ..jolt_ui::fonts::ui_font(&family) };
+        // `Breadcrumbs.CrumbView.paint` draws the text itself (`Graphics.drawString`, whole-pixel
+        // advances), but `update` measures it with the component's metrics, as a label's.
+        let bold = gpui::Font { weight: FontWeight::SEMIBOLD, ..jolt_ui::fonts::integer_ui_font(&family) };
         // `Breadcrumbs`: each crumb's text 5 pixels into it and 5 into its painted bounds; 14
         // pixels from a text's end to the separator's tip and 10 from there to the next text.
         let baseline = 5 + 3 + metrics.ascent;
@@ -968,7 +1062,7 @@ impl SettingsDialog {
                 x += 14. + 10.;
             }
             let text_width = f32::from(java_string_width(&node.name, &bold, size, window));
-            banner = banner.child(text_at(x, baseline, node.name.clone(), FontWeight::SEMIBOLD, color, &metrics, cx));
+            banner = banner.child(text_at(x, baseline, node.name.clone(), FontWeight::SEMIBOLD, color, &metrics, cx).font(bold.clone()));
             x += text_width;
         }
         // Each crumb ends 14 pixels after its text.
@@ -1078,11 +1172,6 @@ impl SettingsDialog {
     /// The selected page: a group's description and links to its children
     /// (`ConfigurablesListPanel`); pages not ported yet are empty.
     fn render_page(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let link = theme.color_or("Link.activeForeground", 0x71A1FE);
-        let text = theme.color_or("Label.foreground", 0xD1D3D9);
-        // Lines are the font's height apart, as Swing's labels set them.
-        let line_height = px(FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx).height as f32);
         if let Some(page) = self.pages.get(self.selected) {
             page.set_width(width - 2. * PAGE_SIDE, cx);
             let view = page.view();
@@ -1095,37 +1184,13 @@ impl SettingsDialog {
                 }
             };
         }
-        let mut page = div().pt(px(PAGE_TOP)).px(px(PAGE_SIDE)).pb(px(16.)).flex().flex_col();
-        let Some(node) = self.node(self.selected) else { return page };
-        if node.is_group {
-            if let Some(description) = &node.description {
-                page = page.child(
-                    div()
-                        .w(px(width - 2. * PAGE_SIDE))
-                        .pb(px(DESCRIPTION_GAP))
-                        .line_height(line_height)
-                        .text_color(text)
-                        .child(description.clone()),
-                );
-            }
-            let links = node.children.iter().map(|child| {
-                let id = child.id;
-                div()
-                    .id(SharedString::from(format!("link-{id}")))
-                    .h(line_height)
-                    .line_height(line_height)
-                    // `ActionLink`'s focus insets: a pixel each side of the text.
-                    .px(px(1.))
-                    .mb(px(LINK_GAP))
-                    .text_color(link)
-                    .cursor_pointer()
-                    .hover(|style| style.underline())
-                    .child(child.name.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
-            });
-            page = page.child(div().pl(px(LINK_INDENT)).flex().flex_col().items_start().children(links));
-        }
-        page
+        let page = div().pt(px(PAGE_TOP)).px(px(PAGE_SIDE)).pb(px(16.));
+        let Some(node) = self.node(self.selected).filter(|node| node.is_group) else { return page };
+        let children: Vec<(&'static str, SharedString)> = node.children.iter().map(|child| (child.id, child.name.clone().into())).collect();
+        let description = node.description.clone().map(SharedString::from);
+        let this = cx.weak_entity();
+        let open = move |id: &'static str, cx: &mut App| _ = this.update(cx, |this, cx| this.select(id, cx));
+        page.child(links_panel(description, &children, width - 2. * PAGE_SIDE, open, cx))
     }
 
     /// The help button at the left; Cancel, Apply and OK at the right, 6 pixels apart.

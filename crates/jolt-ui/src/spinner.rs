@@ -16,7 +16,7 @@ use gpui::{
 };
 
 use crate::form::{BorderedField, FIELD_INSETS, field_height};
-use crate::text_field::TextField;
+use crate::text_field::{HorizontalAlignment, TextField};
 use crate::wheel::{SCROLL_AMOUNT, Wheel};
 use crate::{ActiveTheme as _, FontMetrics};
 
@@ -200,7 +200,7 @@ impl RenderOnce for Spinner {
         let baseline = EDITOR_TOP + (left_over + 1).div_euclid(2) + LINE_MARGIN + metrics.ascent;
         field.update(cx, |field, cx| {
             field.set_enabled(enabled, cx);
-            field.set_align_right(true);
+            field.set_alignment(HorizontalAlignment::Right);
             field.set_baseline(Some(baseline));
         });
         let arrow = |id: &'static str, top: f32, height: f32, steps: f64| {

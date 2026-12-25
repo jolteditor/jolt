@@ -224,10 +224,7 @@ impl Render for InlayHintsPage {
         let (first, divider) =
             jolt_ui::splitter::layout_with_divider(self.width, proportion, 0., 0., jolt_ui::splitter::PLAIN_DIVIDER_WIDTH);
         let details = selected.map(|node| self.render_details(node, self.width - first - divider, window, cx));
-        let border = cx.theme().color_or("Borders.color", 0x26282C);
-        // `DarculaScrollPaneBorder`.
-        let outline = jolt_ui::java2d::RectOutline::new(window.scale_factor());
-        let tree = div().relative().size_full().p(px(1.)).child(self.tree.clone()).children(outline.elements(border));
+        let tree = jolt_ui::scrollbar::pane_border(self.tree.clone(), window, cx);
         Splitter::new("inlay-hints-splitter", false, proportion, tree, div().size_full().children(details))
             .plain_divider()
             .on_moved(|proportion, _| AppProperties::set(PROPORTION_KEY, json!(proportion)))

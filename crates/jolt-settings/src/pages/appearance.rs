@@ -10,27 +10,26 @@
 //! uses them.
 
 use gpui::{
-    App, AppContext as _, BorrowAppContext as _, Context, Entity, Global, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, Window, div, px,
+    App, AppContext as _, BorrowAppContext as _, Context, Entity, EventEmitter, Global, IntoElement, ParentElement, Render, SharedString,
+    Styled, Subscription, Window, div, px,
 };
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::form::context_help;
 use jolt_ui::list_popup::{ListEntry, ListItem};
-use jolt_ui::{ActiveTheme, Theme};
+use jolt_ui::{ActiveTheme, ColorSchemes, Theme};
 
 use serde_json::{Map, Value};
 
-use super::tool_window_preview;
+use super::color_scheme::{ColorSchemesModel, ColorSchemesPanel};
+use super::{GoToPage, tool_window_preview};
 use crate::font_families::{self, FontList};
 use crate::form::{Cell, Row, SMALL_GAP, SMALL_ROW_GAP, layout};
 use crate::text::message;
 use crate::theme_sync::ThemeSync;
 
 const IDE: &str = "messages.IdeBundle";
-/// `EditableSchemesCombo.COMBO_WIDTH`.
-const SCHEMES_COMBO_WIDTH: f32 = 200.;
 /// `UISettings` font sizes (`UIUtil.getStandardFontSizes`).
 const FONT_SIZES: &[&str] = &["8", "9", "10", "11", "12", "14", "16", "18", "20", "22", "24", "26", "28", "36", "48", "72"];
 /// The two-column rows' gap (`RightGap.COLUMNS`).
@@ -273,14 +272,13 @@ impl CustomFont {
 
 pub struct AppearancePage {
     theme: Entity<ComboBox>,
-    scheme: Entity<ComboBox>,
+    scheme: Entity<ColorSchemesPanel>,
     font_family: Entity<ComboBox>,
     font_size: Entity<ComboBox>,
     families: Vec<SharedString>,
     custom_font: bool,
-    /// The editor color schemes by name, in the combo's order, and the one that was in use when it last showed it.
-    scheme_names: Vec<&'static str>,
-    scheme_in_use: String,
+    /// The editor color schemes, which the Color Scheme pages edit too.
+    schemes: Entity<ColorSchemesModel>,
     /// The popup of one of the two settings buttons.
     menu: Option<jolt_ui::list_popup::PopupChain>,
     options: AppearanceOptions,
@@ -311,13 +309,6 @@ fn theme_items(cx: &mut App) -> (Vec<&'static str>, Vec<SharedString>, Vec<(usiz
     let mut names: Vec<SharedString> = themes.into_iter().map(|theme| theme.name.into()).collect();
     names.push(message(IDE, "link.get.more.themes", cx));
     (ids, names, lines)
-}
-
-/// The gray text of the theme's own scheme in the list of schemes (`SchemesComboRenderer`).
-fn theme_defaults(schemes: &[&str], cx: &mut App) -> Vec<Option<SharedString>> {
-    let own = cx.theme().own_editor_scheme().to_owned();
-    let text = message(IDE, "scheme.theme.default", cx);
-    schemes.iter().map(|name| (*name == own).then(|| text.clone())).collect()
 }
 
 const PREFERRED_THEME: &str = "preferred.theme.text";
@@ -365,13 +356,16 @@ fn preferred_entries(group: Option<&str>, cx: &App) -> Vec<ListEntry> {
             let Some((_, dark)) = PREFERRED_SCHEMES.into_iter().find(|(key, _)| *key == group) else { return Vec::new() };
             let preferred = sync.scheme(dark, cx);
             let mut entries = Vec::new();
-            for group in jolt_theme::shown_editor_schemes(os) {
-                entries.push(ListEntry::Separator);
-                entries.extend(
-                    group
-                        .into_iter()
-                        .map(|(name, shown)| ListEntry::Item(ListItem::new(of(SCHEME_FOR, dark, name), shown).toggle(preferred == name))),
-                );
+            for group in ColorSchemes::shown(cx) {
+                // The user's own have a title, which a group's popup shows in its line.
+                entries.push(match group.custom {
+                    true => ListEntry::Header(ide_text("combobox.list.custom.section.title", cx)),
+                    false => ListEntry::Separator,
+                });
+                entries.extend(group.schemes.into_iter().map(|scheme| {
+                    let item = ListItem::new(of(SCHEME_FOR, dark, &scheme.name), scheme.shown);
+                    ListEntry::Item(item.toggle(preferred == scheme.name))
+                }));
             }
             jolt_ui::list_popup::trim_separators(entries)
         }
@@ -394,18 +388,7 @@ fn prefer(id: SharedString, cx: &mut App) {
     crate::save(cx);
 }
 
-/// `EditorSchemesPanel.createSchemeActions`; the Color Scheme page, exporting and importing aren't ported.
-fn scheme_actions(_: Option<&str>, cx: &App) -> Vec<ListEntry> {
-    let item = |id: &'static str, text: SharedString| ListItem::new(id, text).enabled(false).unported();
-    let application = |key: &'static str, values: &[&str]| crate::text::text("messages.ApplicationBundle", key, values, cx);
-    let kind = application("editbox.scheme.type.name", &[]);
-    vec![
-        ListEntry::Item(item("edit", ide_text("combobox.editor.color.scheme.edit", cx))),
-        ListEntry::Separator,
-        ListEntry::Item(item("export", application("settings.editor.scheme.export", &[])).submenu(true)),
-        ListEntry::Item(item("import", application("settings.editor.scheme.import", &[&kind])).submenu(true)),
-    ]
-}
+impl EventEmitter<GoToPage> for AppearancePage {}
 
 impl AppearancePage {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -418,22 +401,8 @@ impl AppearancePage {
             combo.set_separators(groups);
             combo
         });
-        // The editor color schemes (`EditorSchemesPanel`), their combo `EditableSchemesCombo.COMBO_WIDTH` wide, with a line between
-        // their groups (`SchemesCombo.resetGroupedSchemes`).
-        let groups = jolt_theme::shown_editor_schemes(jolt_theme::Os::current());
-        let line = groups.first().map_or(0, Vec::len);
-        let (scheme_names, shown): (Vec<_>, Vec<_>) = groups.into_iter().flatten().unzip();
-        let scheme_in_use = cx.theme().editor_scheme().name.clone();
-        let selected = scheme_names.iter().position(|name| *name == scheme_in_use).unwrap_or(0);
-        let defaults = theme_defaults(&scheme_names, cx);
-        let scheme = cx.new(|cx| {
-            let mut combo = ComboBox::new(shown.into_iter().map(SharedString::from).collect(), selected, cx);
-            combo.set_list_popup();
-            combo.set_separators(vec![(line, SharedString::default())]);
-            combo.set_width(SCHEMES_COMBO_WIDTH);
-            combo.set_secondary(defaults, cx);
-            combo
-        });
+        let schemes = ColorSchemesModel::shared(cx);
+        let scheme = cx.new(|cx| ColorSchemesPanel::new(true, cx));
         let custom = CustomFont::current(cx.theme());
         let families = font_families::names(FontList::Interface, Some(&custom.family), false, cx);
         let family_index = families.iter().position(|family| *family == custom.family).unwrap_or(0);
@@ -459,12 +428,14 @@ impl AppearancePage {
             combo.set_item_font(editor_font.0, editor_font.1);
             combo
         });
-        let mut subscriptions: Vec<_> = [&scheme, &font_family, &font_size, &zoom, &antialiasing_ide, &antialiasing_editor]
+        let mut subscriptions: Vec<_> = [&font_family, &font_size, &zoom, &antialiasing_ide, &antialiasing_editor]
             .into_iter()
             .map(|combo| cx.subscribe(combo, |_, _, _: &ComboBoxEvent, cx| cx.notify()))
             .collect();
         subscriptions.push(cx.subscribe(&theme, |page, _, _: &ComboBoxEvent, cx| page.switch_theme(cx)));
         subscriptions.push(cx.observe_global::<Theme>(Self::theme_changed));
+        subscriptions.push(cx.subscribe(&scheme, |_, _, event: &GoToPage, cx| cx.emit(GoToPage(event.0))));
+        subscriptions.push(cx.observe(&schemes, |_, _, cx| cx.notify()));
         Self {
             theme,
             scheme,
@@ -472,8 +443,7 @@ impl AppearancePage {
             font_size,
             families,
             custom_font: custom.enabled,
-            scheme_names,
-            scheme_in_use,
+            schemes,
             menu: None,
             options: cx.try_global::<AppearanceOptions>().cloned().unwrap_or_default(),
             zoom,
@@ -499,32 +469,13 @@ impl AppearancePage {
         });
     }
 
-    /// Shows the theme in use, and its scheme if that is another one now (`ColorAndFontOptions.editorColorSchemeChanged`).
+    /// Shows the theme in use.
     fn theme_changed(&mut self, cx: &mut Context<Self>) {
-        let theme = cx.theme();
-        let (id, scheme) = (theme.id().to_owned(), theme.editor_scheme().name.clone());
+        let id = cx.theme().id().to_owned();
         if let Some(index) = self.theme_ids.iter().position(|other| *other == id) {
             self.theme.update(cx, |combo, cx| combo.set_selected(index, cx));
         }
-        let defaults = theme_defaults(&self.scheme_names, cx);
-        self.scheme.update(cx, |combo, cx| combo.set_secondary(defaults, cx));
-        if self.scheme_in_use != scheme {
-            self.show_scheme(&scheme, cx);
-            self.scheme_in_use = scheme;
-        }
         cx.notify();
-    }
-
-    fn show_scheme(&mut self, name: &str, cx: &mut Context<Self>) {
-        if let Some(index) = self.scheme_names.iter().position(|other| *other == name) {
-            self.scheme.update(cx, |combo, cx| combo.set_selected(index, cx));
-        }
-    }
-
-    /// The scheme chosen, where it isn't the one in use.
-    fn chosen_scheme(&self, cx: &App) -> Option<&'static str> {
-        let chosen = self.scheme_names.get(self.scheme.read(cx).selected()).copied()?;
-        (chosen != cx.theme().editor_scheme().name).then_some(chosen)
     }
 
     /// The popup of one of the settings buttons, under it (`ActionButton.showActionGroupPopup`).
@@ -562,7 +513,7 @@ impl AppearancePage {
         let current = CustomFont::current(theme);
         let font_modified =
             custom.enabled != current.enabled || (custom.enabled && (custom.family != current.family || custom.size != current.size));
-        self.chosen_scheme(cx).is_some() || font_modified || {
+        self.schemes.read(cx).is_modified(cx) || font_modified || {
             let current = cx.try_global::<AppearanceOptions>().cloned().unwrap_or_default();
             self.options.on_top_of(&current) != current
         }
@@ -571,8 +522,8 @@ impl AppearancePage {
     pub fn apply(&mut self, cx: &mut Context<Self>) {
         let custom = self.custom(cx);
         // The theme stays, however dark or light the scheme is (`setShouldChangeLafIfNecessary(false)`).
-        if let Some(scheme) = self.chosen_scheme(cx) {
-            Theme::set_editor_scheme(scheme, cx);
+        if self.schemes.read(cx).is_modified(cx) {
+            self.schemes.update(cx, |schemes, cx| schemes.apply(false, cx));
         }
         let (family, size) = if custom.enabled {
             (custom.family.clone(), custom.size.parse::<f32>().unwrap_or(13.))
@@ -590,6 +541,7 @@ impl AppearancePage {
     }
 
     pub fn reset(&mut self, cx: &mut Context<Self>) {
+        self.schemes.update(cx, |schemes, cx| schemes.reset(cx));
         let fresh = Self::new(cx);
         *self = fresh;
         cx.notify();
@@ -638,11 +590,9 @@ impl Render for AppearancePage {
         // The size's, as every editable combo box's here, is the least a combo box has.
         let size_width = jolt_ui::combo_box::minimum_width(cx);
         self.font_size.update(cx, |combo, _| combo.set_width(size_width));
-        // While syncing, the theme and the scheme follow the system and their combos are disabled.
+        // While syncing, the theme follows the system and its combo is disabled.
         let syncing = ThemeSync::get(cx).enabled;
-        for combo in [&self.theme, &self.scheme] {
-            combo.update(cx, |combo, cx| combo.set_enabled(!syncing, cx));
-        }
+        self.theme.update(cx, |combo, cx| combo.set_enabled(!syncing, cx));
         let page = cx.weak_entity();
         let sync_check = CheckBox::new("sync", sync.clone(), syncing).on_toggle(move |checked, _, cx| {
             let page = page.clone();
@@ -653,14 +603,14 @@ impl Render for AppearancePage {
                 let scheme = cx.theme().editor_scheme().name.clone();
                 page.update(cx, |page, cx| {
                     if checked {
-                        page.show_scheme(&scheme, cx);
+                        page.schemes.update(cx, |schemes, cx| schemes.select(&scheme, cx));
                     }
                     cx.notify();
                 })
                 .ok();
             });
         });
-        let (preferred, actions) = (cx.weak_entity(), cx.weak_entity());
+        let preferred = cx.weak_entity();
         let theme_row = Row::labeled(
             message(IDE, "combobox.look.and.feel", cx),
             vec![
@@ -685,35 +635,9 @@ impl Render for AppearancePage {
         theme_cell.is_panel = true;
         theme_cell.align_top = true;
 
-        // `AbstractSchemesPanel.createControlsPanel`: the label, 10 pixels, the scheme combo, 4
-        // pixels, the toolbar of the scheme actions (`ShowSchemesActionsListAction`, a gear that
-        // shows them in a popup), and 9 pixels; centered across the row as `BoxLayout` centers.
-        const LABEL_GAP: f32 = 10.;
-        const TOOLBAR_GAP: f32 = 4.;
-        const AFTER_TOOLBAR: f32 = 9.;
-        let scheme_label = Cell::label(message(IDE, "combobox.editor.color.scheme", cx), window, cx);
-        let combo_x = scheme_label.width + LABEL_GAP;
-        let toolbar_x = combo_x + SCHEMES_COMBO_WIDTH + TOOLBAR_GAP;
-        let button_height = jolt_ui::action_toolbar::BUTTON_HEIGHT;
+        let schemes_width = self.scheme.read(cx).width(window, cx);
         let height = jolt_ui::combo_box::height(cx);
-        let label_top = ((height - scheme_label.height) / 2.).ceil();
-        let schemes_width = toolbar_x + jolt_ui::action_toolbar::BUTTON_WIDTH + AFTER_TOOLBAR;
-        let schemes = div()
-            .relative()
-            .w(px(schemes_width))
-            .h(px(height))
-            .child(div().absolute().left_0().top(px(label_top)).child(scheme_label.element))
-            .child(div().absolute().left(px(combo_x)).top_0().child(self.scheme.clone()))
-            .child(
-                div().absolute().left(px(toolbar_x)).top(px(((height - button_height) / 2.).floor())).child(
-                    jolt_ui::ActionButton::new("scheme-actions", "expui/general/settings.svg")
-                        .dropdown(true)
-                        .tooltip(message(IDE, "action.presentation.AbstractSchemesPanel.text", cx))
-                        .on_click_bounds(move |bounds, window, cx| {
-                            actions.update(cx, |page, cx| page.show_menu(bounds, scheme_actions, |_, _| {}, window, cx)).ok();
-                        }),
-                ),
-            );
+        let schemes = div().flex_none().w(px(schemes_width)).h(px(height)).child(self.scheme.clone());
         let mut schemes_cell = Cell::new(schemes, schemes_width, height, crate::form::Padding::default(), None);
         schemes_cell.is_panel = true;
         schemes_cell.align_top = true;

@@ -108,9 +108,24 @@ pub fn shown_themes(os: Os) -> Vec<Vec<ShownTheme>> {
     [islands, new_ui, classic].into_iter().filter(|group| !group.is_empty()).collect()
 }
 
-/// The editor color schemes the lists show, by name and as shown, in groups (`EditorColorSchemesSorterImpl.getOrderedSchemes` in
-/// the New UI): those of the first group of themes in its order, then the others by the name shown.
-pub fn shown_editor_schemes(os: Os) -> Vec<Vec<(&'static str, &'static str)>> {
+/// An editor color scheme the lists show: its name and how it shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownScheme {
+    pub name: String,
+    pub shown: String,
+}
+
+/// Some schemes of a list, with a line above unless they are the first ones.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SchemeGroup {
+    /// Whether they are the user's own, which have a title (`combobox.list.custom.section.title`).
+    pub custom: bool,
+    pub schemes: Vec<ShownScheme>,
+}
+
+/// The editor color schemes the lists show, in groups (`EditorColorSchemesSorterImpl.getOrderedSchemes` in the New UI): those of
+/// the first group of themes in its order, then the other bundled ones by the name shown, then the user's own `custom` by name.
+pub fn shown_editor_schemes(custom: &crate::UserSchemes, os: Os) -> Vec<SchemeGroup> {
     const DARCULA_FAMILY: [&str; 2] = ["Darcula", "Darcula Contrast"];
     let mut others = crate::EDITOR_SCHEMES.to_vec();
     let mut first = Vec::new();
@@ -129,7 +144,15 @@ pub fn shown_editor_schemes(os: Os) -> Vec<Vec<(&'static str, &'static str)>> {
         }
     }
     others.sort_by_key(|(_, shown)| *shown);
-    [first, others].into_iter().filter(|group| !group.is_empty()).collect()
+    let bundled = |group: Vec<(&str, &str)>| {
+        let schemes = group.into_iter().map(|(name, shown)| ShownScheme { name: name.to_owned(), shown: shown.to_owned() });
+        SchemeGroup { custom: false, schemes: schemes.collect() }
+    };
+    let mut own: Vec<_> = custom.own().map(|scheme| ShownScheme { name: scheme.name.clone(), shown: scheme.name.clone() }).collect();
+    // `EditorColorSchemesComparator`.
+    own.sort_by_key(|scheme| scheme.name.to_lowercase());
+    let groups = [bundled(first), bundled(others), SchemeGroup { custom: true, schemes: own }];
+    groups.into_iter().filter(|group| !group.schemes.is_empty()).collect()
 }
 
 pub fn find_bundled_theme(id: &str) -> Option<&'static BundledTheme> {
@@ -212,9 +235,20 @@ mod tests {
 
     #[test]
     fn editor_schemes_are_listed_as_the_themes_are() {
-        let groups = shown_editor_schemes(Os::Mac);
-        let names: Vec<Vec<&str>> = groups.iter().map(|group| group.iter().map(|(_, shown)| *shown).collect()).collect();
-        assert_eq!(names, [vec!["Islands Dark", "Light", "Darcula", "Darcula Contrast", "High contrast"], vec!["Classic Light", "Dark"]]);
+        let names = |custom: &crate::UserSchemes| -> Vec<Vec<String>> {
+            let groups = shown_editor_schemes(custom, Os::Mac).into_iter();
+            groups.map(|group| group.schemes.into_iter().map(|scheme| scheme.shown).collect()).collect()
+        };
+        let bundled = [vec!["Islands Dark", "Light", "Darcula", "Darcula Contrast", "High contrast"], vec!["Classic Light", "Dark"]];
+        let mut custom = crate::UserSchemes::default();
+        assert_eq!(names(&custom), bundled);
+        let dark = crate::load_editor_scheme("Dark", Os::Mac).unwrap();
+        custom.put(dark.copy_as("one"));
+        custom.put(dark.copy_as("Two"));
+        custom.put(dark.copy_as("One more"));
+        // A changed copy of a bundled scheme takes its place.
+        custom.put(std::sync::Arc::new(dark).editable());
+        assert_eq!(names(&custom), [&bundled[..], &[vec!["one", "One more", "Two"]]].concat());
     }
 
     #[test]

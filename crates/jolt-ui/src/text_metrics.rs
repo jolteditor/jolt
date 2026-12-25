@@ -9,6 +9,10 @@
 
 use gpui::{App, FontWeight, Pixels, SharedString, px};
 
+/// The room a text pane has for its caret at the right of its text, shown or not (`Caret.width`, as Swing's text UI sizes
+/// the pane and lays its lines out).
+pub const TEXT_PANE_CARET_WIDTH: f32 = 1.;
+
 /// A font's metrics in whole pixels, rounded as Java's font metrics round them: a value is rounded
 /// up once its fraction reaches 0.05 (`(int) (value + 0.95)`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -329,6 +333,18 @@ pub fn pixel_bounds(text: &str, font: &gpui::Font, size: Pixels, window: &gpui::
         let (left, top) = (left.floor(), top.floor());
         gpui::Bounds::new(gpui::point(left, top), gpui::size(right.ceil() - left, bottom.ceil() - top))
     })
+}
+
+/// `text` with "..." in place of its middle if it is longer than that, with `suffix` characters of its end
+/// (`StringUtil.shortenTextWithEllipsis`).
+pub fn shorten_with_ellipsis(text: &str, longest: usize, suffix: usize) -> String {
+    const DOTS: &str = "...";
+    let count = text.chars().count();
+    if count <= longest {
+        return text.to_owned();
+    }
+    let prefix = longest.saturating_sub(suffix + DOTS.len());
+    text.chars().take(prefix).chain(DOTS.chars()).chain(text.chars().skip(count - suffix)).collect()
 }
 
 /// Text clipped as Swing's `layoutCompoundLabel` shows text too wide for its label (which the

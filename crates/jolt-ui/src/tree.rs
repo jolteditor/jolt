@@ -38,6 +38,7 @@ use gpui::{
 
 use crate::current_theme::tree;
 use crate::icons::general;
+use crate::list_selection::position_adjustment;
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use crate::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
 use crate::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
@@ -72,6 +73,14 @@ const SEPARATOR_INSET: f32 = 8.;
 
 /// `DefaultTreeUI.HORIZONTAL_SELECTION_OFFSET`.
 pub const HORIZONTAL_SELECTION_OFFSET: f32 = 12.;
+/// The width of a row's control as `TreeUtil.internalScroll` has it.
+const CONTROL_ROOM: f32 = 20.;
+
+/// `JTree.getVisibleRowCount`'s default: the least number of rows that a tree's width goes by.
+const VISIBLE_ROW_COUNT: usize = 20;
+
+/// `ide.tree.preferable.right.margin`, in percent of the view's width.
+const PREFERABLE_RIGHT_MARGIN: f32 = 25.;
 /// How far the selection reaches past a long renderer's end (`DefaultTreeUI`'s `rendererRight`).
 const RENDERER_SELECTION_GAP: f32 = 4.;
 /// `ClassicPainter.GAP`: the least space between the expand control and the renderer.
@@ -235,6 +244,24 @@ pub struct CellState {
     pub row_height: f32,
 }
 
+impl CellState {
+    /// The state to measure a row's cell in.
+    pub fn measuring<T>(row: &TreeRow<T>, row_height: f32) -> Self {
+        Self {
+            index: 0,
+            depth: row.depth,
+            leaf: row.leaf,
+            expanded: false,
+            selected: false,
+            focused: false,
+            lead: false,
+            speed_search: None,
+            hovered: false,
+            row_height,
+        }
+    }
+}
+
 /// A row's cell: the renderer reads what the cell shows and returns the painter that draws it, the
 /// element filling the renderer's bounds, from its offset to the row's right end (the whole row in
 /// the wide style). The painter must draw from what the renderer read, never reading an entity:
@@ -333,6 +360,8 @@ pub struct Tree<T: TreeId> {
     view_height: f32,
     /// The row to bring to the middle once the view's height is known (`showRowCentered`).
     center_row: Option<usize>,
+    /// The row to scroll to once the rows are laid out (`TreeUtil.scrollToVisible`).
+    visible_row: Option<usize>,
     actionable: Option<Rc<RowCheck<T>>>,
     single_click_dirs: bool,
     /// `ChangesTree`: a double click on any row activates it, a folder's too, and toggles none
@@ -355,16 +384,15 @@ pub struct Tree<T: TreeId> {
     /// The renderer's preferred width for a row, which makes the tree as wide as its widest row and
     /// scroll sideways when that is wider than the view (`BasicTreeUI.getPreferredSize`).
     cell_width: Option<Rc<CellWidth<T>>>,
-    cache_width: bool,
     /// The renderers end at the view's right edge however wide they would be, and the tree doesn't
     /// scroll sideways (`RenderingHelper` with `HORIZONTAL_SCROLLBAR_NEVER`); an expanded one is
     /// drawn in full.
     shrinks: bool,
     /// Rows that Enter reports rather than toggles (an action registered on the tree with Enter).
     enter_rows: Option<Rc<RowCheck<T>>>,
-    measured: Option<MeasuredTree>,
-    /// The rows' width at the last render, the widest row's.
-    content_width: Option<f32>,
+    /// The widest row in view and the tree's width at the last render, and the scroll position and view they are for.
+    widest: Option<(usize, f32)>,
+    measured_view: (Point<Pixels>, gpui::Size<Pixels>),
     /// A popup's tree (`GitBranchesPopupBase`'s): the selection follows the mouse, one click
     /// expands or opens (`toggleClickCount` 1), and the keys cycle round.
     dragging: Option<Rc<Dragging<T>>>,
@@ -388,12 +416,6 @@ pub struct Tree<T: TreeId> {
     /// `rows_generation`) and whether the tree had the focus.
     expandable_seen: (Option<T>, usize, u64),
     rows_generation: u64,
-}
-
-struct MeasuredTree {
-    family: SharedString,
-    size: Pixels,
-    widest: (usize, f32),
 }
 
 type RowBackground<T> = dyn Fn(&T, &App) -> Option<gpui::Hsla>;
@@ -518,6 +540,7 @@ impl<T: TreeId> Tree<T> {
             speed_search: SpeedSearch::new(Comparator::TREE),
             view_height: 0.,
             center_row: None,
+            visible_row: None,
             actionable: None,
             single_click_dirs: false,
             double_click_any_row: false,
@@ -537,11 +560,10 @@ impl<T: TreeId> Tree<T> {
             view_right: None,
             expandable_seen: (None, 0, 0),
             rows_generation: 0,
-            cache_width: false,
             shrinks: false,
             enter_rows: None,
-            measured: None,
-            content_width: None,
+            widest: None,
+            measured_view: Default::default(),
             dragging: None,
             drag_over: Default::default(),
             pressed_among: None,
@@ -561,7 +583,6 @@ impl<T: TreeId> Tree<T> {
     /// sideways when the view is narrower.
     pub fn set_cell_width(&mut self, width: impl Fn(&TreeRow<T>, &Window, &App) -> f32 + 'static) {
         self.cell_width = Some(Rc::new(width));
-        self.measured = None;
     }
 
     /// Shrinks long renderers to the view, for a tree in a scroll pane without a horizontal bar;
@@ -571,53 +592,61 @@ impl<T: TreeId> Tree<T> {
         self.shrinks = true;
     }
 
-    /// Opt in only for renderers whose widths depend exclusively on the rows,
-    /// tree layout and UI font. Other trees may show changing badges or labels.
-    pub fn cache_row_width(&mut self) {
-        self.cache_width = true;
-    }
-
     /// While the tree scrolls sideways, the visible part of it: where it starts in the rows and how
     /// wide it is (`RenderingHelper`'s view bounds).
     fn view_bounds(&self) -> Option<(f32, f32)> {
-        let content = self.content_width?;
+        let (_, content) = self.widest?;
         let handle = self.scroll_handle.0.borrow();
         let view_width = f32::from(handle.last_item_size?.item.width);
         (content > view_width).then(|| (-f32::from(handle.base_handle.offset().x), view_width))
     }
 
-    /// The widest row and the rows' width: the renderer's start, its preferred width and the
-    /// right inset, as `BasicTreeUI.getPreferredSize` sums the rows' bounds.
-    fn widest_row(&mut self, window: &Window, cx: &App) -> Option<(usize, f32)> {
+    /// The widest row in view and the tree's width (`DefaultTreeUI.updateCachedPreferredSize`): the rows from the first in
+    /// view on count, as many as the view shows but at least `JTree.getVisibleRowCount`, so the width changes with scrolling.
+    fn widest_row(&self, window: &Window, cx: &App) -> Option<(usize, f32)> {
         if self.shrinks {
             return None;
         }
         let width = self.cell_width.as_ref()?;
-        let theme = cx.theme();
-        if let Some(measured) = &self.measured
-            && measured.family == theme.ui_font_family
-            && measured.size == theme.ui_font_size
-        {
-            return Some(measured.widest);
-        }
-        let widest = self
-            .rows
+        let layout = self.layout();
+        let row_height = layout.row_height;
+        let (offset, view) = self.view();
+        let (view_width, view_height) = if view.width > px(0.) && view.height > px(0.) {
+            (f32::from(view.width), f32::from(view.height))
+        } else {
+            (1. + layout.inset_left + layout.inset_right, row_height * VISIBLE_ROW_COUNT as f32 + layout.inset_top + layout.inset_bottom)
+        };
+        let (left, top) = (-f32::from(offset.x), -f32::from(offset.y));
+        let first = (((top - layout.inset_top) / row_height).floor().max(0.) as usize).min(self.rows.len().checked_sub(1)?);
+        let end = (((top + view_height - layout.inset_top) / row_height).ceil().max(0.) as usize).max(first + VISIBLE_ROW_COUNT);
+        let (widest, content) = self.rows[first..end.min(self.rows.len())]
             .iter()
             .enumerate()
             .map(|(index, row)| {
-                // `BasicTreeUI.getPreferredSize`: the rows' right edges (their renderer's x counts
-                // the left inset) and the right inset.
+                // The rows' right edges (their renderer's x counts the left inset) and the right inset.
                 let start = match self.style {
-                    TreeStyle::Default => self.layout().renderer_x(row.depth),
-                    TreeStyle::Wide => self.layout.inset_left,
+                    TreeStyle::Default => layout.renderer_x(row.depth),
+                    TreeStyle::Wide => layout.inset_left,
                 };
-                (index, start + width(row, window, cx) + self.layout.inset_right)
+                (first + index, start + width(row, window, cx) + layout.inset_right)
             })
             .max_by(|a, b| a.1.total_cmp(&b.1))?;
-        if self.cache_width {
-            self.measured = Some(MeasuredTree { family: theme.ui_font_family.clone(), size: theme.ui_font_size, widest });
-        }
-        Some(widest)
+        // `ide.tree.prefer.to.shrink.width.on.scroll`: scrolled past the rows' ends, the view goes back to a margin after
+        // them, or all the way when they fit (`ide.tree.prefer.aggressive.scrolling.to.the.left`).
+        let right = left + view_width;
+        let margin = if view_width < content { (view_width * PREFERABLE_RIGHT_MARGIN / 100.).floor() } else { 0. };
+        Some((widest, if content < right { (content + margin).min(right) } else { content }))
+    }
+
+    /// Where the rows are scrolled to and the size of their view, as the list last laid them out.
+    fn view(&self) -> (Point<Pixels>, gpui::Size<Pixels>) {
+        let handle = self.scroll_handle.0.borrow();
+        (handle.base_handle.offset(), handle.last_item_size.map(|size| size.item).unwrap_or_default())
+    }
+
+    /// Whether a scroll bar's thumb is being dragged (`JScrollBar.getValueIsAdjusting`), during which the width stays.
+    fn is_adjusting(&self, cx: &App) -> bool {
+        self.scrollbar.read(cx).is_adjusting() || self.horizontal_scrollbar.read(cx).is_adjusting()
     }
 
     /// `Tree.setFileColorsEnabled`: colors for whole rows, under the selection.
@@ -637,7 +666,6 @@ impl<T: TreeId> Tree<T> {
 
     pub fn style(mut self, style: TreeStyle) -> Self {
         self.style = style;
-        self.measured = None;
         self
     }
 
@@ -831,7 +859,6 @@ impl<T: TreeId> Tree<T> {
     pub fn set_layout(&mut self, layout: TreeLayout, cx: &mut Context<Self>) {
         if self.layout != layout {
             self.layout = layout;
-            self.measured = None;
             cx.notify();
         }
     }
@@ -1064,6 +1091,51 @@ impl<T: TreeId> Tree<T> {
         cx.notify();
     }
 
+    /// Selects a node, expanding those it is in, and scrolls to it both ways (`setSelectionPath` and
+    /// `Tree.scrollPathToVisible`).
+    pub fn select_visible_path(&mut self, id: T, cx: &mut Context<Self>) {
+        self.expand_to(&id, cx);
+        self.set_selected(Some(id), false, cx);
+        self.visible_row = self.selected_index();
+        cx.notify();
+    }
+
+    /// `TreeUtil.internalScroll` in a view of the size `view`: shows a row with two rows above and below it, or in the
+    /// middle of a low view, and its renderer from its control on, as far as half the view's width.
+    fn scroll_to_visible(&self, index: usize, view: gpui::Size<Pixels>, bar_room: f32, window: &Window, cx: &App) {
+        let Some(row) = self.rows.get(index) else { return };
+        let base = self.scroll_handle.0.borrow().base_handle.clone();
+        let (width, height) = (f32::from(view.width), f32::from(view.height));
+        let tree_height = height + f32::from(base.max_offset().y);
+        let row_height = self.layout.row_height;
+
+        let left = (self.layout.renderer_x(row.depth) - CONTROL_ROOM).max(0.);
+        let renderer = self.cell_width.as_ref().map_or(0., |cell_width| cell_width(row, window, cx));
+        let shown = if left > 0. { (renderer + CONTROL_ROOM).min((width / 2.).floor()) } else { width };
+        let (mut top, mut bottom) = (self.layout.inset_top + index as f32 * row_height, row_height);
+        bottom += top;
+        if height > row_height && height < tree_height {
+            let room = if height < row_height * 5. { ((height - row_height) / 2.).floor() } else { row_height * 2. };
+            (top, bottom) = ((top - room).max(0.), (bottom + room).min(tree_height));
+        }
+        // `JBViewport.scrollRectToVisible`: a horizontal bar over the rows leaves them its room.
+        bottom += bar_room;
+
+        let offset = base.offset();
+        let x = f32::from(offset.x) + position_adjustment(width, shown, left + f32::from(offset.x));
+        let y = f32::from(offset.y) + position_adjustment(height, bottom - top, top + f32::from(offset.y));
+        base.set_offset(point(px(x).clamp(-base.max_offset().x, px(0.)), px(y).clamp(-base.max_offset().y, px(0.))));
+    }
+
+    /// The same in a view that has no size yet: the row goes to its top and the renderer's control to its left.
+    fn scroll_before_shown(&self, index: usize) {
+        let Some(row) = self.rows.get(index) else { return };
+        let base = self.scroll_handle.0.borrow().base_handle.clone();
+        let left = px((self.layout.renderer_x(row.depth) - CONTROL_ROOM).max(0.));
+        let top = px(self.layout.inset_top + index as f32 * self.layout.row_height);
+        base.set_offset(point(-left.min(base.max_offset().x), -top.min(base.max_offset().y)));
+    }
+
     /// `TreeUtil.showRowCentered`: scrolls to the rows from half a view's rows above the row, as many
     /// as the view shows (`scrollRectToVisible`: no further than it takes).
     fn show_centered(&mut self, index: usize) {
@@ -1154,7 +1226,6 @@ impl<T: TreeId> Tree<T> {
             self.all_nodes.clear();
             all_ids(&self.roots, &mut self.all_nodes);
         }
-        self.measured = None;
         self.rows = rows;
         self.rows_generation += 1;
     }
@@ -1601,7 +1672,7 @@ impl<T: TreeId> Tree<T> {
             .relative()
             .h(px(height))
             .w_full()
-            .when_some(self.content_width, |row, width| row.min_w(px(width)))
+            .when_some(self.widest, |row, (_, width)| row.min_w(px(width)))
             .when_some(self.row_background.as_ref().and_then(|color| color(&row.id, cx)), |row, color| row.bg(color))
             .when_some(background, |row_element, background| match self.style {
                 // The rounded selection from the tree's sides less the offset, or from the control or
@@ -1796,16 +1867,18 @@ impl<T: TreeId> Tree<T> {
         let appearance = cx.try_global::<TreeAppearance>().copied().unwrap_or_default();
         if self.appearance != appearance {
             self.appearance = appearance;
-            self.measured = None;
         }
         let layout = self.layout();
         // The scroll pane: the range the list laid out, for the overlay scroll bar.
         let range = self.scrollbar.read(cx).range();
         let horizontal_range = self.horizontal_scrollbar.read(cx).range();
-        let widest = self.widest_row(window, cx);
-        // `HORIZONTAL_SCROLLBAR_NEVER` for a tree that shrinks its rows.
-        self.content_width = widest.filter(|_| !self.shrinks).map(|(_, width)| width);
-        let content_width = self.content_width;
+        let is_adjusting = self.is_adjusting(cx) && self.widest.is_some_and(|(index, _)| index < self.rows.len());
+        if !is_adjusting {
+            self.widest = self.widest_row(window, cx);
+        }
+        self.measured_view = self.view();
+        let widest = self.widest;
+        let content_width = widest.map(|(_, width)| width);
         let handle = self.scroll_handle.clone();
         let scrollbar = self.scrollbar.clone();
         let horizontal_scrollbar = self.horizontal_scrollbar.clone();
@@ -1817,6 +1890,9 @@ impl<T: TreeId> Tree<T> {
             range.content > range.viewport
         };
         let (vertical_shows, horizontal_shows) = (shows(&self.scrollbar), shows(&self.horizontal_scrollbar));
+        // `JBViewport.ViewBorder`: the room under a horizontal scroll bar that lies over the rows.
+        let room_under_bar = move |shows: bool| if shows && horizontal_room <= px(0.) { scrollbar::THICKNESS } else { px(0.) };
+        let under_bar = room_under_bar(self.view_bounds().is_some());
         let empty = self.rows.is_empty();
         let this = cx.weak_entity();
         // A tree with a speed search takes typed text and input methods' text while it has the focus.
@@ -1871,7 +1947,7 @@ impl<T: TreeId> Tree<T> {
                         .with_width_from_item(Some(index))
                 })
                 .pt(px(layout.inset_top))
-                .pb(px(layout.inset_bottom + layout.additional_height(size.height)))
+                .pb(px(layout.inset_bottom + layout.additional_height(size.height)) + under_bar)
                 // An opaque scroll bar takes its width from the viewport, which clips the rows
                 // (`JBScrollPane.Layout`): a margin, as padding would still show rows under it.
                 .mr(bar_room)
@@ -1882,14 +1958,32 @@ impl<T: TreeId> Tree<T> {
             .child(div().flex_none().h(horizontal_room))
             .child(
                 canvas(
-                    move |bounds, _, cx| {
+                    move |bounds, window, cx| {
                         this.update(cx, |tree, cx| {
                             tree.origin = bounds.origin;
+                            let was_shown = tree.view_height > 0.;
                             tree.view_height = f32::from(bounds.size.height);
+                            // The width goes by the rows in view: scrolled or resized, they may be others.
+                            if !is_adjusting && tree.widest.is_some() && tree.view() != tree.measured_view {
+                                cx.notify();
+                            }
                             if tree.view_height > 0.
                                 && let Some(index) = tree.center_row.take()
                             {
                                 tree.show_centered(index);
+                                cx.notify();
+                            }
+                            if tree.view_height > 0.
+                                && let Some(index) = tree.visible_row.take()
+                            {
+                                if !was_shown {
+                                    tree.scroll_before_shown(index);
+                                }
+                                let view = gpui::size(bounds.size.width - bar_room, bounds.size.height - horizontal_room);
+                                let room = room_under_bar(content_width.is_some_and(|width| px(width) > view.width));
+                                tree.scroll_to_visible(index, view, f32::from(room), window, cx);
+                                // The rows get that room with the next frame.
+                                tree.visible_row = (room != under_bar).then_some(index);
                                 cx.notify();
                             }
                             tree.view_right = Some(bounds.right() - bar_room);

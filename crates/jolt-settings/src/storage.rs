@@ -22,6 +22,8 @@ use jolt_editor::{
     CodeEditingSettings, CodeFoldingSettings, CompletionSettings, EditorSettings, GeneralSettings, SmartBackspace, SmartKeysSettings,
     StripSpaces,
 };
+use jolt_theme::Color;
+use jolt_ui::color_picker::ColorPickerSettings;
 use jolt_ui::lookup_popup::LookupLimits;
 use jolt_ui::name_matcher::MatchingMode;
 
@@ -67,6 +69,22 @@ pub fn config_dir() -> Option<PathBuf> {
             .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
         Some(base.join("jolt"))
     }
+}
+
+/// The folder of the user's editor color schemes (`EditorColorsManager.FILE_SPEC`).
+fn color_schemes_dir() -> Option<PathBuf> {
+    Some(config_dir()?.join("colors"))
+}
+
+/// Uses these editor color schemes in place of the ones so far, with the one called `name` in the editors, and keeps them.
+pub fn save_color_schemes(schemes: jolt_theme::UserSchemes, name: &str, cx: &mut App) {
+    let before = jolt_ui::ColorSchemes::get(cx);
+    if let Some(folder) = color_schemes_dir()
+        && let Err(error) = schemes.write(&before, &folder, jolt_theme::Os::current())
+    {
+        log::error!("cannot save the color schemes in {}: {error}", folder.display());
+    }
+    jolt_ui::ColorSchemes::set(schemes, name, cx);
 }
 
 fn options_path() -> Option<PathBuf> {
@@ -138,6 +156,10 @@ pub fn load(cx: &mut App) {
                 theme.ui_font_size = px(size as f32);
             }
         });
+    }
+    if let Some(folder) = color_schemes_dir() {
+        let name = cx.theme().editor_scheme().name.clone();
+        jolt_ui::ColorSchemes::set(jolt_theme::UserSchemes::read(&folder, jolt_theme::Os::current()), &name, cx);
     }
     if let Some(schemes) = options.get("schemesOfThemes").and_then(|saved| serde_json::from_value(saved.clone()).ok()) {
         cx.set_global(SchemesOfThemes(schemes));
@@ -266,6 +288,7 @@ pub fn load(cx: &mut App) {
     }
     load_feature_usage(cx);
     load_completion_statistics(cx);
+    load_color_picker_settings(cx);
     crate::live_template_files::load(cx);
     remember_font_size_to_reset(cx);
     cx.observe_global::<Theme>(remember_font_size_to_reset).detach();
@@ -586,6 +609,41 @@ fn load_completion_statistics(cx: &mut App) {
             (language.clone(), saved)
         });
         AppProperties::set(COMPLETION_STATISTICS, Value::Object(languages.collect()));
+    })
+    .detach();
+}
+
+/// `ColorPicker.RecentColorsComponent`'s and `ColorValuePanel`'s properties.
+const RECENT_COLORS: &str = "ColorChooser.RecentColors";
+const COLOR_FORMAT: &str = "colorValuePanel_colorFormat";
+const ALPHA_FORMAT: &str = "colorValuePanel_alphaFormat";
+/// Between the recent colors, whose channels have a hyphen between them.
+const COLORS_SEPARATOR: &str = ",,,";
+
+fn color_picker_settings() -> ColorPickerSettings {
+    let is = |key: &str, value: &str| AppProperties::get(key).is_some_and(|saved| saved == value);
+    let color = |text: &str| {
+        let channels: Vec<u8> = text.split('-').map(|channel| channel.parse().ok()).collect::<Option<_>>()?;
+        let [r, g, b, a] = channels[..] else { return None };
+        Some(Color::rgba(r, g, b, a))
+    };
+    let recent = AppProperties::get(RECENT_COLORS);
+    let recent = recent.as_ref().and_then(Value::as_str).into_iter().flat_map(|colors| colors.split(COLORS_SEPARATOR));
+    ColorPickerSettings {
+        recent: recent.filter_map(color).collect(),
+        hsb: is(COLOR_FORMAT, "HSB"),
+        opacity_in_bytes: is(ALPHA_FORMAT, "BYTE"),
+    }
+}
+
+fn load_color_picker_settings(cx: &mut App) {
+    cx.set_global(color_picker_settings());
+    cx.observe_global::<ColorPickerSettings>(|cx| {
+        let settings = cx.global::<ColorPickerSettings>();
+        let recent = settings.recent.iter().map(|color| format!("{}-{}-{}-{}", color.r, color.g, color.b, color.a));
+        AppProperties::set(RECENT_COLORS, json!(recent.collect::<Vec<_>>().join(COLORS_SEPARATOR)));
+        AppProperties::set(COLOR_FORMAT, json!(if settings.hsb { "HSB" } else { "RGB" }));
+        AppProperties::set(ALPHA_FORMAT, json!(if settings.opacity_in_bytes { "BYTE" } else { "PERCENTAGE" }));
     })
     .detach();
 }

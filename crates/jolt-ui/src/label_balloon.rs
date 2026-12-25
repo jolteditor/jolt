@@ -9,6 +9,7 @@
 
 use std::time::Duration;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, Entity, Hsla, IntoElement as _, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString, Styled as _,
     Subscription, Window, canvas, div, px,
@@ -19,9 +20,8 @@ use crate::text_metrics::java_string_width;
 use crate::tool_window_balloon::MessageType;
 use crate::{ActiveTheme as _, FontMetrics, Theme};
 
-/// `BalloonPopupBuilderImpl.myAnimationCycle`, and `BalloonImpl.runAnimation`'s frames.
+/// `BalloonPopupBuilderImpl.myAnimationCycle`.
 const ANIMATION_CYCLE: Duration = Duration::from_millis(500);
-const FRAMES: u32 = 8;
 /// `BalloonImpl.ARC`'s default (`ToolTip.arc`).
 const ARC: i32 = 4;
 /// A message's border (`JBUI.Borders.empty(2, 4)`), and its icon with the gap after it (`JLabel.getIconTextGap` by 1.5).
@@ -32,6 +32,8 @@ const ICON_GAP: f32 = 6.;
 struct Shown {
     id: usize,
     text: SharedString,
+    /// How much of its content's width a window too narrow for it takes away.
+    cut: f32,
     /// What kind of message it is, which has an icon, or none for a label alone.
     message: Option<MessageType>,
     style: BalloonStyle,
@@ -124,30 +126,29 @@ impl<V: 'static> LabelBalloons<V> {
         let viewport = window.viewport_size();
         let pane = (f32::from(viewport.width), f32::from(viewport.height));
         let placement = balloon::place(&style, content, (f32::from(point.x), f32::from(point.y)), position, pane);
+        // A balloon wider than the window is cropped to it (`ScreenUtil.moveToFit`). IntelliJ's text would wrap and show its first
+        // line only.
+        let cut = content.0 - (placement.width - style.insets.1 - style.insets.3);
         let id = self.next;
         self.next += 1;
-        self.shown.push(Shown { id, text, message, style, placement, opacity: 0., hiding: false });
+        self.shown.push(Shown { id, text, cut: cut.max(0.), message, style, placement, opacity: 0., hiding: false });
         let (this, owner, handle) = (self.this, cx.weak_entity(), window.window_handle());
         self.keys = Some(cx.intercept_keystrokes(move |_, window, cx| {
             if window.window_handle() == handle {
                 owner.update(cx, |view, cx| this(view).hide(cx)).ok();
             }
         }));
+        let fade = balloon::fade(ANIMATION_CYCLE, cx, move |view, progress, cx| {
+            let shown = this(view).shown.iter_mut().find(|shown| shown.id == id && !shown.hiding);
+            let going = shown.map(|shown| shown.opacity = progress).is_some();
+            cx.notify();
+            going
+        });
         cx.spawn(async move |view, cx| {
-            for frame in 1..=FRAMES {
-                cx.background_executor().timer(ANIMATION_CYCLE / FRAMES).await;
-                let going = view.update(cx, |view, cx| {
-                    let shown = this(view).shown.iter_mut().find(|shown| shown.id == id && !shown.hiding);
-                    let going = shown.map(|shown| shown.opacity = frame as f32 / FRAMES as f32).is_some();
-                    cx.notify();
-                    going
-                });
-                if !going.unwrap_or(false) {
-                    return;
-                }
+            if fade.await {
+                cx.background_executor().timer(fadeout).await;
+                view.update(cx, |view, cx| this(view).hide_one(id, cx)).ok();
             }
-            cx.background_executor().timer(fadeout).await;
-            view.update(cx, |view, cx| this(view).hide_one(id, cx)).ok();
         })
         .detach();
         cx.notify();
@@ -165,25 +166,17 @@ impl<V: 'static> LabelBalloons<V> {
         let Some(shown) = self.shown.iter_mut().find(|shown| shown.id == id && !shown.hiding) else { return };
         shown.hiding = true;
         let this = self.this;
-        cx.spawn(async move |view, cx| {
-            // Backwards from the last frame, wherever the fade in had got to.
-            for frame in (0..FRAMES).rev() {
-                let shows = view.update(cx, |view, cx| {
-                    if let Some(shown) = this(view).shown.iter_mut().find(|shown| shown.id == id) {
-                        shown.opacity = frame as f32 / FRAMES as f32;
-                    }
-                    cx.notify();
-                });
-                if shows.is_err() {
-                    return;
-                }
-                cx.background_executor().timer(ANIMATION_CYCLE / FRAMES).await;
+        // Backwards from the last frame, wherever the fade in had got to.
+        balloon::fade(ANIMATION_CYCLE, cx, move |view, progress, cx| {
+            let shown = &mut this(view).shown;
+            if let Some(shown) = shown.iter_mut().find(|shown| shown.id == id) {
+                shown.opacity = 1. - progress;
             }
-            view.update(cx, |view, cx| {
-                this(view).shown.retain(|shown| shown.id != id);
-                cx.notify();
-            })
-            .ok();
+            if progress >= 1. {
+                shown.retain(|shown| shown.id != id);
+            }
+            cx.notify();
+            true
         })
         .detach();
     }
@@ -229,6 +222,11 @@ impl<V: 'static> LabelBalloons<V> {
                             .line_height(metrics.line_height())
                             .whitespace_nowrap()
                             .text_color(color)
+                            .when(shown.cut > 0., |text| {
+                                let borders = if shown.message.is_some() { MESSAGE_BORDER.0 * 2. + ICON_SIZE + ICON_GAP } else { 0. };
+                                let insets = shown.style.insets.1 + shown.style.insets.3;
+                                text.w(px(shown.placement.width - insets - borders)).overflow_hidden().text_ellipsis()
+                            })
                             .child(shown.text.clone()),
                     )
                     .child(watch);

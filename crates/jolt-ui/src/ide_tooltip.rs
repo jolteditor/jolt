@@ -23,8 +23,6 @@ const INITIAL_RESHOW_DELAY: Duration = Duration::from_millis(500);
 const RESHOW_DELAY: Duration = Duration::from_millis(500);
 pub(crate) const AUTO_DISMISS_DEAD_ZONE: Duration = Duration::from_millis(300);
 const ANIMATION_CYCLE: Duration = Duration::from_millis(150);
-/// `Animator`'s frames over a cycle.
-const FADE_FRAMES: u32 = 8;
 
 struct Shown {
     /// What the owner shows, as it last asked.
@@ -200,30 +198,19 @@ impl IdeTooltips {
     fn animate<V: 'static>(&mut self, fade_in: bool, this: fn(&mut V) -> &mut IdeTooltips, cx: &mut Context<V>) {
         self.fade += 1;
         let fade = self.fade;
-        cx.spawn(async move |view, cx| {
-            for frame in 1..=FADE_FRAMES {
-                cx.background_executor().timer(ANIMATION_CYCLE / FADE_FRAMES).await;
-                let going = view
-                    .update(cx, |view, cx| {
-                        let tooltips = this(view);
-                        if tooltips.fade != fade {
-                            return false;
-                        }
-                        let progress = frame as f32 / FADE_FRAMES as f32;
-                        if let Some(shown) = tooltips.shown.as_mut() {
-                            shown.opacity = if fade_in { progress } else { 1. - progress };
-                        }
-                        if !fade_in && frame == FADE_FRAMES {
-                            tooltips.shown = None;
-                        }
-                        cx.notify();
-                        true
-                    })
-                    .unwrap_or(false);
-                if !going {
-                    return;
-                }
+        balloon::fade(ANIMATION_CYCLE, cx, move |view, progress, cx| {
+            let tooltips = this(view);
+            if tooltips.fade != fade {
+                return false;
             }
+            if let Some(shown) = tooltips.shown.as_mut() {
+                shown.opacity = if fade_in { progress } else { 1. - progress };
+            }
+            if !fade_in && progress >= 1. {
+                tooltips.shown = None;
+            }
+            cx.notify();
+            true
         })
         .detach();
     }

@@ -17,6 +17,12 @@ use gpui::{
 };
 use smallvec::SmallVec;
 
+#[cfg(feature = "debug-port")]
+thread_local! {
+    /// The answer that a test has for the next file chooser: a path, or none as if it was cancelled.
+    pub static CHOSEN_PATH: std::cell::Cell<Option<Option<PathBuf>>> = const { std::cell::Cell::new(None) };
+}
+
 pub struct JoltPlatform {
     inner: Rc<dyn Platform>,
     text_system: Arc<dyn PlatformTextSystem>,
@@ -168,10 +174,23 @@ impl Platform for JoltPlatform {
     }
 
     fn prompt_for_paths(&self, options: PathPromptOptions) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
+        #[cfg(feature = "debug-port")]
+        if let Some(answer) = CHOSEN_PATH.take() {
+            let (sender, receiver) = oneshot::channel();
+            sender.send(Ok(answer.map(|path| vec![path]))).ok();
+            return receiver;
+        }
         self.inner.prompt_for_paths(options)
     }
 
     fn prompt_for_new_path(&self, directory: &Path, suggested_name: Option<&str>) -> oneshot::Receiver<Result<Option<PathBuf>>> {
+        #[cfg(feature = "debug-port")]
+        if let Some(answer) = CHOSEN_PATH.take() {
+            log::info!("Asked for a new file in {} called {suggested_name:?}", directory.display());
+            let (sender, receiver) = oneshot::channel();
+            sender.send(Ok(answer)).ok();
+            return receiver;
+        }
         self.inner.prompt_for_new_path(directory, suggested_name)
     }
 

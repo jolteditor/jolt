@@ -86,17 +86,40 @@ pub struct BorderedField {
     /// field's magnifier.
     extensions: Vec<Extension>,
     font: Option<Font>,
+    /// A look of the text other than a form field's.
+    style: Option<TextFieldStyle>,
     /// Where the text area starts and how far before the right edge it ends.
     text_insets: Option<(f32, f32)>,
     /// A background other than the text field's, such as a search field's with no matches.
     background: Option<gpui::Hsla>,
+    /// See [`Self::forced_background`].
+    forces_background: bool,
     outline: Option<Outline>,
     enabled: bool,
+    editable: bool,
 }
 
 impl BorderedField {
     pub fn new(field: Entity<TextField>, width: f32) -> Self {
-        Self { field, width, extensions: Vec::new(), font: None, text_insets: None, background: None, outline: None, enabled: true }
+        Self {
+            field,
+            width,
+            extensions: Vec::new(),
+            font: None,
+            style: None,
+            text_insets: None,
+            background: None,
+            forces_background: false,
+            outline: None,
+            enabled: true,
+            editable: true,
+        }
+    }
+
+    /// A field that is only read (`JTextComponent.setEditable`) looks like a disabled one but for its text.
+    pub fn editable(mut self, editable: bool) -> Self {
+        self.editable = editable;
+        self
     }
 
     /// A disabled field (`DarculaTextFieldUI.paintDarculaBackground` paints no background for
@@ -134,9 +157,20 @@ impl BorderedField {
         self
     }
 
+    /// A background that a field has too that is disabled or not editable (`JBTextField.IS_FORCE_INNER_BACKGROUND_PAINT`).
+    pub fn forced_background(mut self, background: gpui::Hsla) -> Self {
+        self.forces_background = true;
+        self.background(background)
+    }
+
     /// The text in another font, such as the editor's for an expandable field.
     pub fn font(mut self, font: Font) -> Self {
         self.font = Some(font);
+        self
+    }
+
+    pub fn style(mut self, style: TextFieldStyle) -> Self {
+        self.style = Some(style);
         self
     }
 }
@@ -144,7 +178,7 @@ impl BorderedField {
 impl RenderOnce for BorderedField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focused = self.field.read(cx).has_focus(window);
-        let mut style = field_style(cx);
+        let mut style = self.style.clone().unwrap_or_else(|| field_style(cx));
         if let Some(font) = self.font.clone() {
             style.font = font;
         }
@@ -155,6 +189,7 @@ impl RenderOnce for BorderedField {
         let (text_x, text_right) = self.text_insets.unwrap_or((layout.text_left, layout.text_right));
         let theme = cx.theme();
         let width = self.width;
+        let takes_text = self.enabled && self.editable;
         let ring = if let Some(color) = outline_ring(self.outline.filter(|_| self.enabled), focused, cx) {
             div()
                 .absolute()
@@ -172,7 +207,7 @@ impl RenderOnce for BorderedField {
                 .w(px(width - 2. * FIELD_INSETS))
                 .h(px(body_height))
                 .border_1()
-                .border_color(if self.enabled {
+                .border_color(if takes_text {
                     theme.color_or("Component.borderColor", 0x40434A)
                 } else {
                     theme.color_or("Component.disabledBorderColor", 0x393B40)
@@ -185,14 +220,16 @@ impl RenderOnce for BorderedField {
             .w(px(width))
             .h(px(field_height(cx)))
             .child(
+                // `DarculaNewUIUtil.fillInsideComponentBorder`: half a pixel in, so that it doesn't show past the line at the
+                // corners.
                 div()
                     .absolute()
-                    .left(px(FIELD_INSETS))
-                    .top(px(FIELD_INSETS))
-                    .w(px(width - 2. * FIELD_INSETS))
-                    .h(px(body_height))
+                    .left(px(FIELD_INSETS + 0.5))
+                    .top(px(FIELD_INSETS + 0.5))
+                    .w(px(width - 2. * FIELD_INSETS - 1.))
+                    .h(px(body_height - 1.))
                     .rounded(radius)
-                    .when(self.enabled, |body| {
+                    .when(takes_text || self.forces_background, |body| {
                         body.bg(self.background.unwrap_or_else(|| theme.color_or("TextField.background", 0x191A1C)))
                     }),
             )

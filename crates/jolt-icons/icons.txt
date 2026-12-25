@@ -47,6 +47,8 @@ platform/icons/src/expui/general/dropdown.svg
 platform/icons/src/expui/general/moreVertical.svg
 platform/icons/src/expui/ide/configFile.svg
 platform/icons/src/expui/ide/externalLink.svg
+platform/icons/src/expui/image/colorPicker.svg
+platform/icons/src/expui/image/colorPickerRollover.svg
 platform/lang-impl/resources/icons/expui/indentDetection.svg
 platform/icons/src/expui/codeInsight/quickfixBulb.svg
 platform/icons/src/expui/general/moreVertical_stroke.svg
@@ -221,6 +223,7 @@ platform/icons/src/expui/actions/moveToRight.svg
 platform/icons/src/expui/actions/moveToRightSideBySide.svg
 
 # The diff viewer's tool chooser (FrameDiffTool.getIcon: AllIcons.Diff.SideBySide and Unified)
+platform/icons/src/expui/diff/revert@14x14.svg
 platform/icons/src/expui/diff/sideBySide.svg
 platform/icons/src/expui/diff/unified.svg
 platform/icons/src/expui/diff/gutterCheckBoxIndeterminate@14x14.svg

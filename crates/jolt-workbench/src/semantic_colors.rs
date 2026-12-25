@@ -68,8 +68,11 @@ fn keys(kind: &str, modifiers: &[&str]) -> Option<Keys> {
 impl SemanticProvider for Names {
     fn names(&self, cx: &mut App) -> Option<Task<Option<Vec<Span>>>> {
         let servers = self.servers.upgrade()?;
+        let language = jolt_syntax::Language::for_path(&self.path).map_or("", |language| language.name);
         let asked = servers.read(cx).runs_of(&self.path).find_map(|(_, client)| client.semantic_tokens(&self.path, keys))?;
-        Some(cx.background_spawn(async move { Some(asked.await?.into_iter().map(|(range, keys)| Span { range, keys }).collect()) }))
+        Some(cx.background_spawn(async move {
+            Some(asked.await?.into_iter().map(|(range, keys)| Span::new(range, jolt_syntax::of_language(language, keys))).collect())
+        }))
     }
 }
 

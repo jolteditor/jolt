@@ -252,7 +252,7 @@ impl Document {
             return spans;
         }
         let variables = variable_ranges(&self.rope).into_iter().filter(|variable| variable.start < range.end && range.start < variable.end);
-        let variables: Vec<_> = variables.map(|range| Span { range, keys: &["TEMPLATE_VARIABLE_ATTRIBUTES"] }).collect();
+        let variables: Vec<_> = variables.map(|range| Span::new(range, &["TEMPLATE_VARIABLE_ATTRIBUTES"])).collect();
         crate::editor::semantic::laid_over(spans, variables.iter(), |_, _| false)
     }
 
@@ -266,6 +266,16 @@ impl Document {
             span.range = self.rope.byte_to_char(span.range.start)..self.rope.byte_to_char(span.range.end);
         }
         spans
+    }
+
+    /// The parts of the characters `range` with a background of their own, each where it starts and ends.
+    pub(crate) fn backdrops(&self, range: std::ops::Range<usize>) -> Vec<(jolt_syntax::Backdrop, std::ops::Range<usize>)> {
+        let Some(syntax) = &self.syntax else { return Vec::new() };
+        let len = self.rope.len_chars();
+        let bytes = self.rope.char_to_byte(range.start.min(len))..self.rope.char_to_byte(range.end.min(len));
+        let found = syntax.backdrops(&self.code(), bytes).into_iter();
+        let char = |byte: usize| self.rope.byte_to_char(byte.min(self.rope.len_bytes()));
+        found.map(|(kind, range)| (kind, char(range.start)..char(range.end))).collect()
     }
 
     /// The strings, characters and comments that touch the characters `range`.
@@ -315,7 +325,8 @@ impl Document {
 
     /// The columns of a tab.
     pub fn tab_size(&self) -> usize {
-        self.style.tab_size.unwrap_or(crate::editor::TAB_SIZE)
+        let of_language = || self.syntax.as_ref().map(|syntax| syntax.language().typing().tab);
+        self.style.tab_size.or_else(of_language).unwrap_or(crate::editor::TAB_SIZE)
     }
 
     /// The column where long lines are to end (`CodeStyleSettings.getRightMargin`).

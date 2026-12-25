@@ -4,6 +4,7 @@
 // - platform/platform-api/src/com/intellij/ui/border/IdeaTitledBorder.java
 // - platform/platform-impl/src/com/intellij/ui/dsl/builder/impl/CollapsibleTitledSeparatorImpl.kt
 // - platform/platform-impl/src/com/intellij/ui/dsl/builder/impl/CollapsibleRowImpl.kt
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaSeparatorUI.java
 
 //! A group's title (`TitledSeparator`): the label, then a line from 6 pixels after it to the right
 //! edge, centered on the label below a 2 pixel inset; 7 pixels above and 5 below.
@@ -30,6 +31,12 @@ const DEFAULT_VGAP: f32 = 4.;
 /// `IdeBorderFactory.TITLED_BORDER_INDENT` and `TITLED_BORDER_BOTTOM_INSET`.
 const BORDER_INDENT: f32 = 20.;
 const BORDER_BOTTOM: f32 = 10.;
+
+/// A horizontal `JSeparator` (`DarculaSeparatorUI`).
+pub fn horizontal_separator(cx: &App) -> gpui::Div {
+    let color = cx.theme().color_or("Separator.separatorColor", 0x33353B);
+    div().h(px(SEPARATOR_HEIGHT as f32)).w_full().flex_none().pt(px(1.)).child(div().h(px(1.)).w_full().bg(color))
+}
 
 pub struct TitledSeparator {
     title: SharedString,

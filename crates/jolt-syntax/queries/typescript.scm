@@ -3,3 +3,7 @@
 (predefined_type) @type.keyword
 (function_signature name: (identifier) @function.definition)
 (method_signature name: (property_identifier) @function.definition)
+(interface_declaration name: (_) @type.interface)
+(type_alias_declaration name: (_) @type.definition)
+(enum_declaration name: (_) @type.definition)
+(abstract_class_declaration name: (_) @type.definition)

@@ -5,6 +5,7 @@
 // - platform/util/ui/src/com/intellij/ui/JBColor.java (GRAY)
 
 use gpui::{Hsla, Rgba};
+use jolt_theme::Color;
 
 /// `JBColor.GRAY`, the same in all themes.
 pub fn gray() -> Hsla {
@@ -12,11 +13,24 @@ pub fn gray() -> Hsla {
 }
 
 /// `ColorUtil.isDark`, by the color's luminance.
-pub fn is_dark(color: gpui::Hsla) -> bool {
-    let color = color.to_rgb();
-    let linear = |value: f32| if value <= 0.03928 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) };
-    let luminance = linear(color.r) * 0.2126 + linear(color.g) * 0.7152 + linear(color.b) * 0.0722;
-    (luminance + 0.05) / 0.05 < 4.5
+pub fn is_dark(color: Hsla) -> bool {
+    let [r, g, b] = channels(color);
+    contrast(Color::rgb(r, g, b), Color::BLACK) < 4.5
+}
+
+/// WCAG's relative luminance (`ColorUtil.getLuminance`).
+fn luminance(color: Color) -> f64 {
+    let linear = |channel: u8| {
+        let value = f64::from(channel) / 255.;
+        if value <= 0.03928 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+    };
+    linear(color.r) * 0.2126 + linear(color.g) * 0.7152 + linear(color.b) * 0.0722
+}
+
+/// WCAG's contrast ratio, from 1 to 21 (`ColorUtil.getContrast`).
+pub fn contrast(one: Color, other: Color) -> f64 {
+    let (one, other) = (luminance(one), luminance(other));
+    (one.max(other) + 0.05) / (one.min(other) + 0.05)
 }
 
 /// ColorUtil.blendColorsInRgb blends squared byte values and returns an opaque color.
@@ -30,10 +44,58 @@ pub fn blend_colors_in_rgb(background: Hsla, foreground: Hsla, value: f64) -> Hs
     Rgba { r: channel(a.r, b.r), g: channel(a.g, b.g), b: channel(a.b, b.b), a: 1. }.into()
 }
 
+/// A color's hue, saturation and brightness, each from 0 to 1 (`Color.RGBtoHSB`): gray has the hue 0.
+pub fn rgb_to_hsb(color: Color) -> [f32; 3] {
+    let channels = [color.r, color.g, color.b];
+    let [r, g, b] = channels.map(f32::from);
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    let saturation = if most > 0. { (most - least) / most } else { 0. };
+    if saturation == 0. {
+        return [0., 0., most / 255.];
+    }
+    // How far each channel is from the most, a sixth of the circle for each pair.
+    let [r, g, b] = [r, g, b].map(|channel| (most - channel) / (most - least));
+    let sixths = if r == 0. {
+        b - g
+    } else if g == 0. {
+        2. + r - b
+    } else {
+        4. + g - r
+    };
+    let hue = sixths / 6.;
+    [if hue < 0. { hue + 1. } else { hue }, saturation, most / 255.]
+}
+
+/// The opaque color of a hue, a saturation and a brightness (`Color.HSBtoRGB`).
+pub fn hsb_to_rgb(hue: f32, saturation: f32, brightness: f32) -> Color {
+    let channel = |value: f32| (value * 255. + 0.5) as u8;
+    let sixths = (hue - hue.floor()) * 6.;
+    let part = sixths - sixths.floor();
+    let most = channel(brightness);
+    let least = channel(brightness * (1. - saturation));
+    let falling = channel(brightness * (1. - saturation * part));
+    let rising = channel(brightness * (1. - saturation * (1. - part)));
+    match sixths as u8 {
+        _ if saturation == 0. => Color::rgb(most, most, most),
+        0 => Color::rgb(most, rising, least),
+        1 => Color::rgb(falling, most, least),
+        2 => Color::rgb(least, most, rising),
+        3 => Color::rgb(least, falling, most),
+        4 => Color::rgb(rising, least, most),
+        _ => Color::rgb(most, least, falling),
+    }
+}
+
 /// A color's channels as bytes, red, green, blue and alpha (`Color.getRGB`).
 fn bytes(color: Hsla) -> [i32; 4] {
     let rgba = color.to_rgb();
     [rgba.r, rgba.g, rgba.b, rgba.a].map(|v| (v * 255.).round().clamp(0., 255.) as i32)
+}
+
+/// A color's red, green and blue.
+pub fn channels(color: Hsla) -> [u8; 3] {
+    let [r, g, b, _] = bytes(color);
+    [r as u8, g as u8, b as u8]
 }
 
 /// `ColorUtil.shift`, and with a factor of 0.7 `Color.darker`: each channel times a factor, cut to a byte.
@@ -50,7 +112,7 @@ fn from_bytes([r, g, b, a]: [i32; 4]) -> Hsla {
 /// A color's channels in Apple's "Generic RGB", as macOS has them in RTF (`RtfTransferableData.getAdjustedColorComponents`);
 /// elsewhere just its own.
 #[cfg(target_os = "macos")]
-pub fn generic_rgb(color: jolt_theme::Color) -> [u8; 3] {
+pub fn generic_rgb(color: Color) -> [u8; 3] {
     use objc2_core_graphics::{CGColor, CGColorRenderingIntent, CGColorSpace, kCGColorSpaceGenericRGB, kCGColorSpaceSRGB};
     let own = [color.r, color.g, color.b];
     let [r, g, b] = own.map(|channel| f64::from(channel) / 255.);
@@ -73,7 +135,7 @@ pub fn generic_rgb(color: jolt_theme::Color) -> [u8; 3] {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn generic_rgb(color: jolt_theme::Color) -> [u8; 3] {
+pub fn generic_rgb(color: Color) -> [u8; 3] {
     [color.r, color.g, color.b]
 }
 
@@ -93,17 +155,27 @@ pub fn mix(first: Hsla, second: Hsla, balance: f64) -> Hsla {
 
 /// `ColorUtil.alphaBlending`: `foreground` over `background`, in integer arithmetic.
 pub fn alpha_blending(foreground: Hsla, background: Hsla) -> Hsla {
-    let (f, b) = (bytes(foreground), bytes(background));
+    from_bytes(blend(bytes(foreground), bytes(background)))
+}
+
+/// [`alpha_blending`] of a scheme's colors.
+pub fn over(foreground: Color, background: Color) -> Color {
+    let channels = |color: Color| [color.r, color.g, color.b, color.a].map(i32::from);
+    let [r, g, b, a] = blend(channels(foreground), channels(background)).map(|channel| channel as u8);
+    Color::rgba(r, g, b, a)
+}
+
+fn blend(f: [i32; 4], b: [i32; 4]) -> [i32; 4] {
     let component = |fc: i32, fa: i32, bc: i32, ba: i32| {
         let denominator = 255 * 255 - (255 - fa) * (255 - ba);
         if denominator == 0 { 0 } else { (255 * fa * fc + (255 - fa) * ba * bc) / denominator }
     };
-    from_bytes([
+    [
         component(f[0], f[3], b[0], b[3]),
         component(f[1], f[3], b[1], b[3]),
         component(f[2], f[3], b[2], b[3]),
         (255 * 255 - (255 - b[3]) * (255 - f[3])) / 255,
-    ])
+    ]
 }
 
 /// `Color.RGBtoHSB`: hue, saturation and brightness.

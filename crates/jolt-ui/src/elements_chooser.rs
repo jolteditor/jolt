@@ -21,7 +21,6 @@ use crate::ActiveTheme;
 use crate::checkbox;
 use crate::colored_text::{ColoredCell, Fragment};
 use crate::current_theme::table;
-use crate::java2d::RectOutline;
 use crate::table::{Table, TableColumn, TableLook};
 
 /// The scroll pane's preferred size (`JBUI.size(100, 155)`).
@@ -152,12 +151,6 @@ fn element_cell(element: &Element, selected: bool, foreground: gpui::Hsla, cx: &
 
 impl Render for ElementsChooser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // `DarculaScrollPaneBorder`: `JBColor.border()` in a `drawRect` with the default stroke.
-        let border = cx.theme().color_or("Borders.color", 0x2B2D30);
-        div()
-            .relative()
-            .size_full()
-            .child(div().size_full().p(px(1.)).child(self.table.clone()))
-            .children(RectOutline::new(window.scale_factor()).elements(border))
+        crate::scrollbar::pane_border(self.table.clone(), window, cx)
     }
 }

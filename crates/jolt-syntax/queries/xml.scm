@@ -5,42 +5,42 @@
 (CDStart ["<![" "CDATA" "["] @plain)
 (CDSect "]]>" @plain)
 
-(STag (Name) @xml.tag)
-(ETag (Name) @xml.tag)
-(EmptyElemTag (Name) @xml.tag)
+(STag (Name) @tag)
+(ETag (Name) @tag)
+(EmptyElemTag (Name) @tag)
 ; While a tag is being written.
-(ERROR ["<" "</"] . (Name) @xml.tag)
-(Attribute (Name) @xml.attribute)
+(ERROR ["<" "</"] . (Name) @tag)
+(Attribute (Name) @tag.attribute)
 (Attribute (AttValue) @string)
-(EntityRef) @xml.entity
-(CharRef) @xml.entity
-["<" ">" "</" "/>"] @xml.tag.bracket
+(EntityRef) @entity
+(CharRef) @entity
+["<" ">" "</" "/>"] @tag.bracket
 
-"xml" @xml.tag
-["version" "encoding" "standalone"] @xml.attribute
+"xml" @tag
+["version" "encoding" "standalone"] @tag.attribute
 (VersionNum) @string
 (EncName) @string
 ["yes" "no"] @string
 ["\"" "'" "="] @string
-(PI (PITarget) @xml.tag)
+(PI (PITarget) @tag)
 
 (doctypedecl "DOCTYPE" @keyword)
-(doctypedecl (Name) @xml.attribute)
+(doctypedecl (Name) @tag.attribute)
 (PubidLiteral) @string
 (SystemLiteral) @string
 (SystemLiteral (URI) @string)
 (elementdecl (Name) @plain)
 (contentspec (_ (Name) @plain))
 (AttlistDecl (Name) @plain)
-(AttDef (Name) @xml.attribute)
-(GEDecl (Name) @xml.entity)
-(PEDecl (Name) @xml.entity)
+(AttDef (Name) @tag.attribute)
+(GEDecl (Name) @entity)
+(PEDecl (Name) @entity)
 ["#REQUIRED" "#IMPLIED" "#FIXED"] @keyword
 (StringType) @keyword
 (TokenizedType) @keyword
 "#PCDATA" @keyword
 ["EMPTY" "ANY"] @keyword
-["<?" "?>"] @xml.prologue
+["<?" "?>"] @prologue
 "<!" @punctuation.bracket
-(doctypedecl ["<!" ">"] @xml.tag)
-(PseudoAtt (Name) @xml.attribute)
+(doctypedecl ["<!" ">"] @tag)
+(PseudoAtt (Name) @tag.attribute)

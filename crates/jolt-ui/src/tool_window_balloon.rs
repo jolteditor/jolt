@@ -523,8 +523,7 @@ impl CodeStyle {
         };
         let background = gpui::Rgba { r: channel(base.r, over.r), g: channel(base.g, over.g), b: channel(base.b, over.b), a: 1. }.into();
         // `fallbackToEditorForeground`: the scheme's text color.
-        let foreground =
-            theme.scheme_attributes("TEXT").and_then(|text| text.foreground).map(crate::hsla).unwrap_or_else(|| gpui::rgb(0xBCBEC4).into());
+        let foreground = crate::current_theme::editor::foreground(theme);
         Self { font, size, metrics, background, foreground }
     }
 

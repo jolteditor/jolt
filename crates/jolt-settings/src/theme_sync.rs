@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use gpui::{App, Global, WindowAppearance};
-use jolt_ui::{ActiveTheme, SchemesOfThemes, Theme};
+use jolt_ui::{ActiveTheme, ColorSchemes, SchemesOfThemes, Theme};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThemeSync {
@@ -48,7 +48,7 @@ impl ThemeSync {
     /// (`associatedToPreferredLafOrDefaultEditorColorSchemeName`).
     pub fn scheme(&self, dark: bool, cx: &App) -> String {
         let chosen = if dark { &self.preferred_dark_scheme } else { &self.preferred_light_scheme };
-        let known = |name: &String| jolt_theme::EDITOR_SCHEMES.iter().any(|(scheme, _)| scheme == name);
+        let known = |name: &String| ColorSchemes::exists(name, cx);
         chosen.clone().filter(known).or_else(|| SchemesOfThemes::of(self.theme(dark), cx)).unwrap_or_else(|| {
             let theme = jolt_theme::load_theme(self.theme(dark), jolt_theme::Os::current());
             theme.map_or_else(|_| if dark { "Darcula" } else { "Default" }.to_owned(), |theme| theme.editor_scheme_or_default().to_owned())

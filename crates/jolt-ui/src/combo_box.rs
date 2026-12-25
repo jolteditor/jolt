@@ -352,6 +352,8 @@ pub struct ItemStyle {
     pub bold: bool,
     pub indent: usize,
     pub tooltip: Option<SharedString>,
+    /// Its color, also in the box; the selected row in the list keeps the selection's.
+    pub color: Option<gpui::Hsla>,
 }
 
 pub enum ComboBoxEvent {
@@ -640,7 +642,7 @@ impl ComboBox {
                 None => self.item_font.clone().map(|(font, size)| ItemFont { font, size: Some(size), counts: true }),
             };
             if let Some(style) = self.styles.get(index).cloned() {
-                (entry.bold, entry.indent, entry.tooltip) = (style.bold, style.indent, style.tooltip);
+                (entry.bold, entry.indent, entry.tooltip, entry.color) = (style.bold, style.indent, style.tooltip, style.color);
             }
             if let Some(row) = self.left_right_row(index, cx) {
                 let render = move |selected, _: &mut Window, _: &mut App| {
@@ -1513,6 +1515,8 @@ impl Render for ComboBox {
                         let icon = self.icons.get(self.selected).cloned().flatten();
                         let value_x = value_x + self.renderer.text_inset();
                         let text_x = if icon.is_some() { value_x + ICON_SIZE + LCR_GAP } else { value_x };
+                        let style = self.styles.get(self.selected);
+                        let color = style.and_then(|style| style.color).filter(|_| self.enabled).unwrap_or(colors.text);
                         area.children(icon.map(|icon| {
                             div()
                                 .absolute()
@@ -1521,10 +1525,8 @@ impl Render for ComboBox {
                                 .child(crate::icon(icon).disabled(!self.enabled))
                         }))
                         .child(
-                            text(self.items.get(self.selected).cloned().unwrap_or_default(), text_x, value_baseline, colors.text)
-                                .when(self.styles.get(self.selected).is_some_and(|style| style.bold), |text| {
-                                    text.font_weight(gpui::FontWeight::SEMIBOLD)
-                                }),
+                            text(self.items.get(self.selected).cloned().unwrap_or_default(), text_x, value_baseline, color)
+                                .when(style.is_some_and(|style| style.bold), |text| text.font_weight(gpui::FontWeight::SEMIBOLD)),
                         )
                         .children(
                             secondary_x(self.selected, text_x)

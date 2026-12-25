@@ -205,7 +205,7 @@ impl GitPage {
                 let mut field = TextField::new(cx);
                 field.set_text(text, cx);
                 if let Some(placeholder) = placeholder {
-                    field.set_placeholder(placeholder);
+                    field.set_empty_text(placeholder);
                 }
                 field
             })

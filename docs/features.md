@@ -698,12 +698,11 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Works:**
   - Any of the seven schemes with any theme: chosen in Settings | Appearance (on Apply) or Quick Switch Scheme, kept over restarts.
   - Each theme remembers the scheme last used with it; "Theme default" marks its own.
+  - Own schemes, made and changed on the [Color Scheme pages](#color-scheme-pages).
   - What keeps the theme's own colors, as in IntelliJ: tabs, file status colors, trees, one-line fields. Popups over the editor
     (completion, documentation, usages) use the scheme only where it is as dark or light as the theme.
-- **Missing:** the Color Scheme settings pages with editable copies; exporting and importing (the gear's menu, marked).
 - **Checked:** pixels with the reference: a dark scheme in the light theme with one editor, two splits, a Java file and the
   completion list; a light scheme in the dark theme on the settings page. By eye: a light scheme in the dark theme, a detached window.
-- **Differs:** a scheme's name is blue in IntelliJ once it was changed; Jolt's can't be changed yet.
 - **Not checked:** documentation and usages popups in a scheme of the other darkness, themes without islands, Windows and Linux.
 
 #### Sync theme with OS
@@ -2556,24 +2555,37 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     members, constants, type parameters, derives, declared functions; variables that change are underlined.
     Asked for .3 s after an edit, for the files shown; until then the colors follow the text.
   - Follows typing and undo at once; a large file shows its colors once parsed in the background.
+  - HTML, JSON, Markdown, Python, shell, TOML, XML and YAML by their own color scheme keys, the ones on the
+    [Color Scheme pages](#color-scheme-pages).
+  - All effects: underlines (plain, bold, dotted, waved), strikeout, frames, faded text. Backgrounds of Markdown's fences, quotes
+    and code spans, and of here documents, reach as far as in IntelliJ.
+  - Shell files are indented by 2 columns, as in IntelliJ.
 - **Checked:** dark and light themes, eleven languages by eye, typing and undo, soft wraps, the
-  preview, a clipboard diff. Speed in a release build: an edit to 169 KB takes 0.2 ms to parse, to
+  preview, a clipboard diff. HTML, JSON, Markdown, shell, TOML, XML and YAML samples against the reference, dark; XML, YAML, JSON
+  and HTML also light. Speed in a release build: an edit to 169 KB takes 0.2 ms to parse, to
   1.7 MB 1 ms.
 - **Differs, on purpose:** which parts get which color is Jolt's choice (see
   `docs/architecture.md`), and need not match IntelliJ's. For language servers, IntelliJ also colors calls
-  as declarations, and leaves structures, type parameters, constants and changing variables plain.
+  as declarations, and leaves structures, type parameters, constants and changing variables plain. Better here than there:
+  - Shell: `>` and `<` as redirections, `!=` and `=` in tests as conditions; variables and commands within here documents colored;
+    `$a` after `!` in `[[` as a variable.
+  - TOML: booleans and dates have colors, and quoted keys those of keys. YAML: numbers, booleans and null have colors.
+  - HTML: elements with a `-` in their name use the custom tag's key. Java: annotations and constants without knowing the JDK.
+- **Not checked:** fences, quotes and here documents that are folded, wrapped, scrolled sideways or split; backgrounds in
+  Classic Light.
 - **Missing:**
   - Kotlin (its grammar crate has no rules), SQL, Swift, Dockerfile, SCSS and others.
   - XML: problems with schemas and namespaces, which IntelliJ colors red. Typing `</` where nothing fits it takes the colors from
     what follows until it is finished.
-  - Backgrounds of attributes, such as Markdown's code spans and fences; effects other than
-    underlines.
+  - A key's own font (Font on the Color Scheme pages).
+  - Backgrounds of scripts and styles in HTML (`INJECTED_LANGUAGE_FRAGMENT`); tags such as `{@link}` in doc comments; the format
+    after `:` in Python's f-strings; commands in backquotes within here documents; `${A_${B}}` in shell.
+  - Markdown: footnotes, citations, definition lists and `==marked==` text, which the grammar doesn't know.
   - Names' colors from servers outside editors (previews, diffs' other side, Find in Files), and asking for
     changes only (`semanticTokens/full/delta`).
   - After reformatting or undoing a large change, names there show the syntax's colors until the server answers.
   - Keywords in Rust macros' arguments; embedded languages in PHP, JavaScript and C#.
   - Files without a known name by their `#!` line; choosing a language by hand.
-  - The Color Scheme settings page's per-language keys.
   - The old lines in the changed lines popup, and Find in Files' result rows.
 
 ### Version control
@@ -2633,7 +2645,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 #### Annotate
 
-- **Works:** toggling and the gutter.
+- **Works:** toggling and the gutter. Changed lines have no text, and get it back when the change is undone.
+- **Checked:** pixels with the reference, light, with lines added, changed and changed in white space only; typing and undo.
 - **Missing:** hover tooltip, click to open the commit, the annotation popup (close, options, Show
   Diff, Annotate Revision).
 
@@ -2652,18 +2665,20 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     popups; the result shows in IntelliJ's balloon.
   - The popup is a lightweight hint in the frame and closes as IntelliJ's does.
   - Thin marks in the error stripe.
+  - Lines that differ only in white space have a color of their own, also as parts of a larger change.
   - The old lines are an editor: syntax colors (the reference has none for Rust there), the changed words marked in
     both texts, and a menu with Copy and Highlight Words.
   - Next, Previous and Show Current Change open the popup under the caret's line.
 - **Checked:** the popup and its tooltips, pixel for pixel; changed words, light and dark; a deletion, light; the menu's
-  size and entries; the markers' places and widths, plain, folded and hovered (light). Not checked: a popup wider or
+  size and entries; the markers' places and widths, plain, folded and hovered (light); white space changes, dark and light, with
+  hover and popup. Not checked: a popup wider or
   taller than the window; markers in wrapped lines against the reference.
 - **Missing:**
   - The changelists group does nothing (no changelists); the message isn't kept across restarts;
     the balloon's Edit Commit Message link.
   - Show Diff opens the file's diff at its first change, not this one.
-  - The color for changes in white space only (an option, off by default), and the outline of changes left out of the
-    commit.
+  - Settings | Version Control with its Gutter options (markers in the gutter, in the error stripe, white space), all on here.
+  - The outline of changes left out of the commit.
   - Separate staged and unstaged markers.
   - The Commit view's own commits don't show the commit balloon.
 
@@ -2689,17 +2704,18 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 | Feature | What it is | Status |
 |---|---|---|
 | [Settings dialog](#settings-dialog) | Settings tree, pages and search | Partial |
+| [Color Scheme pages](#color-scheme-pages) | Own color schemes: every color and style | Partial |
 | [Keymap page](#keymap-page) | Actions and their shortcuts | Partial |
 
 #### Settings dialog
 
-- **Works:** 18 of 64 pages (Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code Completion and its
+- **Works:** 31 of 64 pages (the Color Scheme pages, Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code Completion and its
   Popup, Smart Keys and its HTML/CSS, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git, Default Exclusions, Actions on
   Save); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.
   - Appearance: smooth scrolling and the two mnemonics options are saved but not applied; zoom and antialiasing not saved, zoom's
-    messages for wrong values left out; Background Image and the color scheme gear's entries do nothing.
+    messages for wrong values left out; Background Image does nothing.
   - Font: the banner that says the color scheme sets the font; `<Font missing: …>` for a font that isn't installed; letter
     spacing.
   - Git: the button that widens the protected branches field (`ExpandableTextField`).
@@ -2738,6 +2754,36 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     it, ↑ and ↓ changing delays by 100, Tab and ⇧Tab through a page.
   - Checked against the reference, light: the outline focused and not, both messages with place and size, the
     arrow keys, the caret after them. Not checked: dark, other pages than Editor Appearance.
+
+#### Color Scheme pages
+
+Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`).
+
+- **Works:**
+  - Pages: Color Scheme, General, Language Defaults, VCS, HTML, JSON, Markdown, Python, Shell Script, TOML, XML and YAML.
+  - Changing an option of a bundled scheme changes a copy kept under the same name; a changed scheme's name is blue.
+  - Bold, italic, foreground, background, error stripe, the seven effects, opacity, and "Inherit values from" with its link.
+  - The gear's menu: Duplicate, Rename (in the row), Restore Defaults, Delete, Export, Import, with the questions and errors.
+  - The sample: every option blinks when it is chosen, a click in the text chooses its option. VCS shows change markers and blame.
+  - The color picker with recent colors (`color_picker`).
+  - Apply, Cancel, Reset and the question whether to change the theme; schemes are saved as `.icls` files in `colors`.
+- **Missing:**
+  - Color Scheme Font, Console Font, Console Colors, Debugger, Diff & Merge, Code Review, By Scope, User-Defined File Types, Images,
+    and the pages of other languages (Java, Kotlin, Properties, RegExp, EditorConfig, …).
+  - Semantic highlighting (rainbow) on Language Defaults and JSON; the font per option (marked).
+  - General: Grammar error, Text style suggestion and Typo; the rendered doc comment in the sample. HTML: the tag tree's levels.
+  - Exporting as a plugin `.jar`, importing from a `.jar` or an Eclipse file; the file chooser's filter and texts.
+  - The color picker's pipette.
+- **Checked:** against the reference, light and dark: every page's pixels, all rows of the options trees, scrolling, opening with a
+  remembered option, inheriting, each effect, the scheme list, the menu's entries, the questions, the picker, compact mode. In Jolt:
+  export, import (also broken files), saving, deleting.
+- **Differs:**
+  - "Export…" and "Import Scheme…" are entries, where IntelliJ has submenus with one or two kinds of file.
+  - Sample texts name no products. The TOML page has a sample and option texts of its own.
+  - VCS: a removed lines' marker stays whole when its line is scrolled half out; IntelliJ cuts it off.
+  - Schemes switched, changed or deleted are always saved; see [fork candidates](fork-candidates.md).
+- **Not checked:** the Python page (the reference has none), the sample's context menu, the search's spotlight, Tab order,
+  Windows and Linux.
 
 #### Autosave
 

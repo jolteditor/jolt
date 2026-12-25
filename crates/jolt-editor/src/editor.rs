@@ -30,9 +30,11 @@
 //! so the cost does not grow with the file.
 
 mod asking;
+mod backdrops;
 mod braces;
 mod carets;
 pub(crate) mod code_lens;
+pub(crate) mod color_sample;
 mod commands;
 pub(crate) mod completion;
 pub(crate) mod context_actions;
@@ -93,7 +95,7 @@ use jolt_ui::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use jolt_ui::words::{CaretStop, CharClass, char_class};
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, hsla};
 
-use crate::annotation::GutterAnnotation;
+use crate::annotation::{GutterAnnotation, ShownAnnotation};
 use crate::gutter::Annotations;
 
 use crate::document::Document;
@@ -464,6 +466,10 @@ pub enum EditorKind {
     Example,
     /// A text to look at, with nothing beside it (`ContentChooser.createIdeaEditor`): no gutter or indent guides.
     Viewer,
+    /// A sample of a color scheme (`FontEditorPreview.createPreviewEditor`): an empty gutter, spaces shown, no indent guides.
+    Sample,
+    /// A sample of the gutter's change markers and annotations (`VcsPreviewPanel`).
+    ChangesSample,
 }
 
 impl EditorKind {
@@ -471,13 +477,14 @@ impl EditorKind {
     /// (`ErrorStripeEditorCustomization`) and a diff's (`DiffUtil`), not by a preview, whose
     /// scroll bar is a plain one with no marks and no inspection widget above it.
     fn error_stripe_visible(self) -> bool {
-        !matches!(self, EditorKind::Preview | EditorKind::Definition | EditorKind::Template | EditorKind::Example | EditorKind::Viewer)
+        use EditorKind::{ChangesSample, Definition, Example, Preview, Template, Viewer};
+        !matches!(self, Preview | Definition | Template | Example | Viewer | ChangesSample)
     }
 
     /// `EditorSettings.getAdditionalLinesCount` and `getAdditionalColumnsCount`.
     fn additional(self) -> (f32, f32) {
         match self {
-            EditorKind::Preview | EditorKind::Example => (0., 0.),
+            EditorKind::Preview | EditorKind::Example | EditorKind::Sample => (0., 0.),
             EditorKind::Definition => (1., 1.),
             _ => (VIRTUAL_LINES, ADDITIONAL_COLUMNS),
         }
@@ -556,6 +563,9 @@ pub struct Editor {
     caret_shown: bool,
     blink_epoch: usize,
     blinker: usage_example::Blinker,
+    /// The scheme that the text shows in, if not the editors'.
+    own_scheme: Option<Arc<jolt_theme::EditorColorsScheme>>,
+    sample: Option<color_sample::Sample>,
     /// The bounds of the last paint and the widest line painted so far, for scrolling.
     painted: Rc<Cell<(Bounds<Pixels>, Pixels)>>,
     stripe: Entity<ErrorStripe>,
@@ -617,10 +627,10 @@ pub struct Editor {
     /// Embedded in a component (`EditorTextField`), with this placeholder while empty: no
     /// gutter, caret row, right margin, error stripe or inspection widget.
     embedded: Option<SharedString>,
-    /// Text annotations in the gutter, with their columns' widths.
-    annotation: Option<(Rc<GutterAnnotation>, Vec<f32>)>,
+    /// Text annotations in the gutter.
+    annotation: Option<ShownAnnotation>,
     /// The lines changed against the VCS base (`LineStatusTracker`), marked in the gutter.
-    line_status: Option<Rc<Vec<crate::line_status::LineStatusRange>>>,
+    line_status: Option<Rc<Vec<crate::line_status::MarkedRange>>>,
     /// The pointer's height in the gutter's free painters area, which widens the VCS marker
     /// under it (`EditorGutterComponentImpl.updateFreePainters`, `getHoveredFreeMarkersY`).
     marker_hover_y: Option<Pixels>,
@@ -678,6 +688,8 @@ pub struct Editor {
     /// An offset to put the caret at and center on once the editor has a size
     /// (`scrollToCaret(ScrollType.CENTER)` on an editor not laid out yet).
     center_pending: bool,
+    /// Its line goes to the view's top instead, for what IntelliJ centers in the empty view that it is until then.
+    top_pending: bool,
     /// The syntax tree being made in the background, or one that could not be.
     parsing: Option<gpui::Task<()>>,
     highlights: highlighting::Cache,
@@ -943,9 +955,9 @@ struct Frame {
     templates: Vec<([Span; 1], Hsla)>,
     /// Rounded selection and highlighting (`EditorSettings.rounded_highlighting`).
     rounded: bool,
-    annotation: Option<(Rc<GutterAnnotation>, Vec<f32>)>,
+    annotation: Option<ShownAnnotation>,
     /// The lines changed against the VCS base (`LineStatusTracker`), marked in the gutter.
-    line_status: Option<Rc<Vec<crate::line_status::LineStatusRange>>>,
+    line_status: Option<Rc<Vec<crate::line_status::MarkedRange>>>,
     marker_hover_y: Option<Pixels>,
     /// The range highlighters, their exact ranges as visual positions.
     highlighters: Vec<PaintedHighlighter>,
@@ -962,10 +974,16 @@ struct Frame {
     additional: (f32, f32),
     /// The column of its right margin.
     right_margin: usize,
+    right_margin_shown: bool,
+    soft_margins: Vec<usize>,
+    /// Where the syntax's attributes don't count (`TextAttributes.ERASE_MARKER`), in characters of the document.
+    erased: Vec<std::ops::Range<usize>>,
     /// The places that blink, as the frame has them while they show, and their color.
     blinking: (Vec<Span>, Option<Hsla>),
     names: Rc<Vec<jolt_syntax::Span>>,
     highlights: highlighting::Cache,
+    /// The vertical scroll bar's.
+    bar_width: f32,
 }
 
 /// A range highlighter as a frame paints it: its exact range turned into visual positions.
@@ -986,25 +1004,33 @@ impl Editor {
     /// Shows text annotations in the gutter (`EditorGutter.registerTextAnnotation`), or closes
     /// them (`closeAllAnnotations`).
     pub fn set_annotation(&mut self, annotation: Option<GutterAnnotation>, cx: &mut Context<Self>) {
-        self.annotation = annotation.map(|annotation| {
-            let widths = annotation.widths(cx);
-            (Rc::new(annotation), widths)
-        });
+        let changes = self.annotated_changes();
+        self.annotation = annotation
+            .map(|annotation| ShownAnnotation::new(annotation, changes.as_deref().map(Vec::as_slice), self.document.line_count(), cx));
         self.clamp_scroll(cx);
         cx.notify();
     }
 
+    /// The changes that annotations leave out. The sample's annotations are by its own lines.
+    fn annotated_changes(&self) -> Option<Rc<Vec<crate::line_status::MarkedRange>>> {
+        self.line_status.clone().filter(|_| self.kind != EditorKind::ChangesSample)
+    }
+
     /// Marks the lines changed against the VCS base in the gutter (`LineStatusMarkerRenderer`), or
     /// none.
-    pub fn set_line_status(&mut self, ranges: Option<Vec<crate::line_status::LineStatusRange>>, cx: &mut Context<Self>) {
+    pub fn set_line_status(&mut self, ranges: Option<Vec<crate::line_status::MarkedRange>>, cx: &mut Context<Self>) {
         self.line_status = ranges.map(Rc::new);
+        let changes = self.annotated_changes();
+        if let Some(annotation) = &mut self.annotation {
+            annotation.set_changes(changes.as_deref().map(Vec::as_slice), self.document.line_count());
+        }
         self.update_stripe_marks(cx);
         cx.notify();
     }
 
     /// The changed ranges the gutter marks.
     pub fn line_status(&self) -> Vec<crate::line_status::LineStatusRange> {
-        self.line_status.as_ref().map(|ranges| ranges.to_vec()).unwrap_or_default()
+        self.line_status.iter().flat_map(|ranges| ranges.iter()).map(|marked| marked.range).collect()
     }
 
     /// The blocks of changes at a height in the window (`LineStatusMarkerDrawUtil.getSelectedRanges`).
@@ -1012,6 +1038,14 @@ impl Editor {
         let Some(ranges) = self.line_status.as_ref().filter(|_| self.embedded.is_none()) else { return Vec::new() };
         let line_height = f32::from(self.metrics(cx).line_height_px());
         let y = f32::from(y - self.painted.get().0.origin.y + self.scroll.y);
+        // `EditorGutterComponentImpl.getActiveRendererByMouseEvent`: a marker that isn't `LineStatusMarkerRenderer`'s own is where
+        // its lines are, or the one that removed lines were before.
+        if self.kind == EditorKind::ChangesSample {
+            let is_under = |range: &crate::line_status::LineStatusRange| {
+                range.line1 as f32 * line_height < y && y <= range.line2.max(range.line1 + 1) as f32 * line_height
+            };
+            return ranges.iter().map(|marked| marked.range).filter(is_under).collect();
+        }
         let row = |y: f32| (y / line_height).floor().max(0.) as usize;
         let projection = self.projection(cx);
         let blocks = marker_blocks(ranges, &self.document, projection.as_deref(), (row(y - line_height), row(y + line_height - 1.)));
@@ -1058,7 +1092,7 @@ impl Editor {
         if let Some(excerpt) = &self.excerpt {
             return excerpt.gutter(cx);
         }
-        let annotations = self.annotation.as_ref().map(|(annotation, widths)| annotation.area(widths)).unwrap_or_default();
+        let annotations = self.annotation.as_ref().map(ShownAnnotation::area).unwrap_or_default();
         if matches!(self.kind, EditorKind::Template | EditorKind::Viewer) {
             return GutterLayout::none();
         }
@@ -1093,6 +1127,7 @@ impl Editor {
             return layout.without_line_markers(scale.gaps);
         }
         match self.kind {
+            EditorKind::Sample => GutterLayout::only_folding(scale),
             EditorKind::Preview => layout.without_folding_area(),
             EditorKind::MainEditor if self.embedded.is_none() && !crate::CodeFoldingSettings::get(cx).arrows => {
                 layout.without_folding_outline()
@@ -1404,6 +1439,8 @@ impl Editor {
             caret_shown: true,
             blink_epoch: 0,
             blinker: usage_example::Blinker::default(),
+            own_scheme: None,
+            sample: None,
             painted: Rc::new(Cell::new((Bounds::default(), px(0.)))),
             stripe,
             horizontal,
@@ -1468,6 +1505,7 @@ impl Editor {
             programmatic: false,
             kind: EditorKind::MainEditor,
             center_pending: false,
+            top_pending: false,
             parsing: None,
             highlights: Default::default(),
         };
@@ -2489,8 +2527,8 @@ impl Editor {
         Some(EditMenuState {
             problem: self.problem_at(self.caret_offset(), cx).is_some(),
             changes: self.line_status.as_ref().map(|ranges| {
-                let line = self.caret.line;
-                (crate::line_status::next_range(ranges, line).is_some(), crate::line_status::previous_range(ranges, line).is_some())
+                let (line, ranges) = (self.caret.line, ranges.iter().map(|marked| marked.range).collect::<Vec<_>>());
+                (crate::line_status::next_range(&ranges, line).is_some(), crate::line_status::previous_range(&ranges, line).is_some())
             }),
             decorations: self.decorations(cx),
             soft_wraps: self.soft_wraps(),
@@ -3156,8 +3194,8 @@ impl Editor {
         self.choice_changed(&change, cx);
         self.parameters.text_changed = true;
         cx.emit(EditorEvent::DocumentChanged(change));
-        if let Some((annotation, _)) = self.annotation.as_mut() {
-            Rc::make_mut(annotation).edit(first_line, last_line, inserted_lines);
+        if let Some(annotation) = self.annotation.as_mut() {
+            annotation.edit(first_line, last_line, inserted_lines);
         }
         // Scroll once to the final caret. A whole-document sort must not scroll to EOF
         // or make the find bar choose a match there before following the moved line.
@@ -3815,6 +3853,11 @@ impl Editor {
         self.shown_at(caret.1, self.shown_beside_wrap(caret), view)
     }
 
+    /// The vertical scroll bar's, with the stripe on it.
+    fn bar_width(&self, cx: &App) -> Pixels {
+        if self.plain_bar.is_some() { scrollbar::THICKNESS } else { error_stripe::width(cx) }
+    }
+
     /// Where a caret is shown, given where it was put beside a wrap.
     fn shown_at(&self, caret: Position, beside_wrap: Option<Position>, view: Option<&projection::Projection>) -> Position {
         let Some(view) = view else { return caret };
@@ -3875,7 +3918,7 @@ impl Editor {
         // with several lines only if the editors' doesn't suit the theme.
         let scheme = match self.embedded.is_some() && (self.one_line || !theme.scheme_suits_theme()) {
             true => theme.ui_scheme().clone(),
-            false => theme.editor_scheme().clone(),
+            false => self.scheme(cx).clone(),
         };
         let mut colors = Colors::new(theme, &scheme);
         if self.excerpt.is_some() {
@@ -3883,7 +3926,8 @@ impl Editor {
         }
         match self.kind {
             EditorKind::Template => (colors.caret_row, colors.separator) = (None, None),
-            EditorKind::Viewer => colors.separator = None,
+            // `setPaintBackground(false)`.
+            EditorKind::Viewer | EditorKind::Sample => colors.separator = None,
             _ => {}
         }
         let outlined = self.template_outlines().into_iter();
@@ -3894,7 +3938,8 @@ impl Editor {
             })
             .collect();
         Frame {
-            has_link: self.link().is_some() || self.is_over_hint_link() || self.is_over_lens(),
+            // `SimpleEditorPreview.navigate`: a click on any character of a sample chooses its key.
+            has_link: self.link().is_some() || self.is_over_hint_link() || self.is_over_lens() || self.sample.is_some(),
             thumbnail: false,
             excerpt: self.excerpt,
             line_height: metrics.line_height_px(),
@@ -3946,13 +3991,22 @@ impl Editor {
             rounded: EditorSettings::get(cx).rounded_highlighting,
             annotation: self.annotation.clone(),
             line_status: self.line_status.clone(),
-            marker_hover_y: self.marker_hover_y,
+            // `VcsPreviewPanel` paints each range on its own (`paintRange`), none of them as hovered.
+            marker_hover_y: self.marker_hover_y.filter(|_| self.kind != EditorKind::ChangesSample),
             mirrored: self.mirrored,
             mirrored_inset: mirrored_text_inset(cx),
             diff: self.kind == EditorKind::Diff,
             additional: self.additional(cx),
-            right_margin: if self.kind == EditorKind::Example { usage_example::RIGHT_MARGIN } else { self.document.right_margin() },
+            right_margin: match self.kind {
+                EditorKind::Example => usage_example::RIGHT_MARGIN,
+                EditorKind::Sample => color_sample::RIGHT_MARGIN,
+                _ => self.document.right_margin(),
+            },
+            right_margin_shown: self.kind == EditorKind::Sample || EditorSettings::get(cx).right_margin,
+            soft_margins: self.sample.as_ref().map(|sample| sample.soft_margins.clone()).unwrap_or_default(),
+            erased: self.erased(cx),
             highlights: self.highlights.clone(),
+            bar_width: f32::from(self.bar_width(cx)),
             names: self.names(),
             diagnostics: self.painted_diagnostics(folded_matches, &place, cx),
             tag_lines: self.tag_lines(&pos, cx),
@@ -3988,7 +4042,7 @@ impl Editor {
     }
 
     fn search_stripe_color(&self, cx: &App) -> Option<Hsla> {
-        cx.theme().scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|attributes| attributes.error_stripe).map(hsla)
+        self.scheme(cx).attributes_or_fallback("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|attributes| attributes.error_stripe).map(hsla)
     }
 
     /// The error stripe's marks: each highlighter with a stripe color, from its first line's top
@@ -4030,6 +4084,11 @@ impl Editor {
                 let lines = (line(range.start), line(range.end));
                 highlighted(range, lines, color, false, layer, Some((stripe_hover::Rank::Problem(problem.0), problem.1)))
             }));
+            marks.extend(self.sample_stripe_marks(cx).into_iter().map(|(range, color, layer, name)| {
+                let line = |offset| self.document.position_of(offset).0;
+                let lines = (line(range.start), line(range.end));
+                highlighted(range, lines, color, false, layer, Some((stripe_hover::Rank::Usage, name)))
+            }));
             marks.extend(self.occurrence_marks(cx).into_iter().map(|(range, color, layer, tooltip)| {
                 let line = |offset| self.document.position_of(offset).0;
                 let lines = (line(range.start), line(range.end));
@@ -4040,8 +4099,8 @@ impl Editor {
                 marks.push(highlighted(range, (from.0.line, from.1.line), color, false, expand_word::LAYER, None));
             }
             // `LineStatusMarkerRenderer.createErrorStripeHighlighter`: the changes since the last commit.
-            for change in self.line_status.iter().flat_map(|ranges| ranges.iter()) {
-                let attributes = cx.theme().scheme_attributes(change.stripe_key());
+            for change in self.line_status() {
+                let attributes = self.scheme(cx).attributes_or_fallback(change.stripe_key());
                 let Some(color) = attributes.and_then(|attributes| attributes.error_stripe).map(hsla) else { continue };
                 let lines = (change.line1, change.line2.saturating_sub(1).max(change.line1));
                 marks.push(highlighted(line_start(lines.0)..line_start(lines.1), lines, color, true, STATUS_LAYER, None));
@@ -4144,7 +4203,11 @@ impl Render for Editor {
             if self.painted.get().0.size.height > px(0.) {
                 self.center_pending = false;
                 self.scroll_at_once();
-                self.scroll_caret_to_center(cx);
+                if std::mem::take(&mut self.top_pending) {
+                    self.scroll_caret_to_top(cx);
+                } else {
+                    self.scroll_caret_to_center(cx);
+                }
             } else {
                 let editor = cx.entity().downgrade();
                 window.on_next_frame(move |_, cx| {
@@ -4158,12 +4221,15 @@ impl Render for Editor {
         self.ensure_parsed(cx);
         let frame = self.frame(window, cx);
         let gutter = self.gutter(cx);
-        let bar_width = if self.plain_bar.is_some() { scrollbar::THICKNESS } else { error_stripe::width(cx) };
+        let bar_width = self.bar_width(cx);
         let (stripe, horizontal, plain_bar) = (self.stripe.clone(), self.horizontal.clone(), self.plain_bar.clone());
         let legacy = scrollbar::style(cx) == scrollbar::Style::Legacy;
         let horizontal_space = self.horizontal.read(cx).takes_space(cx);
         let status_colors = diagnostics::StatusColors {
-            background: jolt_ui::current_theme::editor::background(cx.theme()),
+            background: match &self.own_scheme {
+                Some(scheme) => hsla(scheme.default_background()),
+                None => jolt_ui::current_theme::editor::background(cx.theme()),
+            },
             hover: frame.colors.status_hover,
             pressed: frame.colors.status_pressed,
             radius: frame.colors.status_button_radius,
@@ -4174,7 +4240,9 @@ impl Render for Editor {
         // A diff editor's inspection widget shows no toolbar (its analyzer status has none).
         let small_status = self.kind == EditorKind::Diff;
         let status_shown = self.kind.error_stripe_visible();
-        let status_panel = (status_shown && embedded.is_none()).then(|| self.status_panel(status_colors, gutter.width, window, cx));
+        // A sample's `DumbTrafficLightRenderer` has nothing to show, but keeps the room (`RedesignedInspectionsManager`).
+        let has_status = status_shown && self.kind != EditorKind::Sample;
+        let status_panel = (has_status && embedded.is_none()).then(|| self.status_panel(status_colors, gutter.width, window, cx));
         let hint = self.render_hint(cx);
         let balloons = self.balloons.render(&cx.entity(), window, cx);
         let parameters = self.render_parameters(cx);
@@ -4187,6 +4255,8 @@ impl Render for Editor {
         let main = div()
             .id("editor")
             .track_focus(&self.focus_handle)
+            // The theme's scheme colors the island the editor is in.
+            .when_some(self.own_scheme.as_ref(), |main, scheme| main.bg(hsla(scheme.default_background())))
             .relative()
             .w_full()
             .flex_1()
@@ -4302,7 +4372,7 @@ impl Render for Editor {
                             .when(!mirrored, |d| d.right_0())
                             .top(if !status_shown {
                                 px(0.)
-                            } else if small_status {
+                            } else if small_status || !has_status {
                                 STATUS_ICON_SIZE
                             } else {
                                 STATUS_PANEL_SIZE
@@ -4376,7 +4446,7 @@ fn line_rows(source: &Document, projection: Option<&projection::Projection>, lin
 
 /// The blocks of changes shown in the rows `shown`, first and last.
 fn marker_blocks(
-    ranges: &[crate::line_status::LineStatusRange],
+    ranges: &[crate::line_status::MarkedRange],
     source: &Document,
     projection: Option<&projection::Projection>,
     shown: (usize, usize),
@@ -4566,6 +4636,7 @@ impl Frame {
         let line_top = |line: usize| bounds.origin.y + line_height * line as f32 - self.scroll.y;
         let text_x = text_area.origin.x - self.scroll.x;
 
+        self.paint_backdrops((first, last), bounds, text_area, window);
         // The caret row, across the gutter and the text (`paintCaretRowBackground` and the caret
         // row attributes of `IterationState`).
         // CaretData.createCaretData has one visual caret row and arrays for all selections.
@@ -4592,12 +4663,13 @@ impl Frame {
                 window.paint_quad(fill(Bounds::new(point(x, top), size(px(2.), bottom - top)), color));
             }
         }
-        self.paint_diagnostic_backgrounds(bounds, text_area, first, last, window);
+        let syntax_styles = self.syntax_styles(first..last, text_area.size.width);
+        self.paint_text_backgrounds(&syntax_styles, bounds, text_area, first, last, window);
 
         // Find matches, then the selection, over the caret row in the text area (`EditorPainter`
         // with rounded, hugging highlighting; the selection's layer is above the matches').
-        let folded = cx.theme().scheme_attributes("FOLDED_TEXT_ATTRIBUTES");
-        let placeholders = self.paint_placeholder_problems(placeholders, bounds, text_area, (first, last), window, cx);
+        let folded = self.scheme.attributes_or_fallback("FOLDED_TEXT_ATTRIBUTES").cloned();
+        let placeholders = self.paint_placeholder_problems(placeholders, bounds, text_area, (first, last), window);
         if let Some(color) = folded.and_then(|folded| folded.background) {
             self.fill_rows(&placeholders, hsla(color), text_area, window);
         }
@@ -4613,17 +4685,21 @@ impl Frame {
         }
 
         // The right margin (`paintRightMargin`): `(int)(left inset + margin * space width)`.
-        if let Some(color) = self.colors.right_margin.filter(|_| EditorSettings::get(cx).right_margin && !embedded) {
-            let x = text_x + px((self.right_margin as f32 * self.metrics.space_width).floor());
-            if x >= text_area.origin.x {
-                window.paint_quad(fill(Bounds::new(point(x, bounds.origin.y), size(px(1.), bounds.size.height)), color));
+        if self.right_margin_shown && !embedded {
+            let soft = self.scheme.color("VISUAL_INDENT_GUIDE").map(hsla);
+            let soft = soft.into_iter().flat_map(|color| self.soft_margins.iter().map(move |margin| (*margin, color)));
+            for (margin, color) in soft.chain(self.colors.right_margin.map(|color| (self.right_margin, color))) {
+                let x = text_x + px((margin as f32 * self.metrics.space_width).floor());
+                if x >= text_area.origin.x {
+                    window.paint_quad(fill(Bounds::new(point(x, bounds.origin.y), size(px(1.), bounds.size.height)), color));
+                }
             }
         }
 
         // The VCS markers (`LineStatusMarkerDrawUtil.paintDefault` in the New UI): a rounded bar of
         // the change's color over its rows, or one 2 * 5 - 2 tall around a deletion's place.
         if let Some(ranges) = self.line_status.as_ref().filter(|_| !embedded) {
-            let theme = cx.theme();
+            let (theme, scheme) = (cx.theme(), &self.scheme);
             let scale = self.metrics.scale;
             let width = (theme.int("Gutter.VcsChanges.width", crate::line_status::MARKER_WIDTH) as f32 * scale).round();
             let x = self.gutter_x(bounds, gutter.extra_right_free_painters_x() + crate::line_status::MARKER_OFFSET, width);
@@ -4639,21 +4715,52 @@ impl Frame {
                 .into_iter()
                 .map(|block| (block, 0.))
                 .chain(hovered.into_iter().map(|block| (block, crate::line_status::HOVERED_MARKER_EXTRA_WIDTH)));
+            let color = |key| scheme.color(key).map(hsla);
+            let border = color(crate::line_status::BORDER_COLOR_KEY);
+            // `paintRect`'s and `paintTriangle`'s place for rows, or for lines removed between two rows.
+            let place = |rows: &std::ops::Range<usize>, extra: f32| {
+                let (top, bottom) = if rows.is_empty() {
+                    let y = line_top(rows.start).max(line_top(0) + px(half));
+                    (y - px(half) + px(1.), y + px(half) - px(1.))
+                } else {
+                    (line_top(rows.start) + px(1.), line_top(rows.end) - px(1.))
+                };
+                Bounds::new(point(x - px(extra), top), size(px(width + extra), bottom - top))
+            };
+            let rounded = |quad: gpui::PaintQuad| {
+                let radius = quad.bounds.size.width / 2.;
+                quad.corner_radii(radius)
+            };
+            let outlined = |bounds, color| rounded(gpui::outline(bounds, color, gpui::BorderStyle::Solid));
             for (block, extra) in blocks {
-                // `paintChangedLines`: `paintRect` for each change, then `paintTriangle` for the deletions.
-                let (deletions, changes): (Vec<_>, Vec<_>) = block.changes.iter().partition(|change| change.rows.is_empty());
-                for change in changes.into_iter().chain(deletions) {
-                    let Some(color) = theme.scheme_color(change.kind.color_key()) else { continue };
-                    let top = line_top(change.rows.start);
-                    let (top, bottom) = if change.rows.is_empty() {
-                        let y = top.max(line_top(0) + px(half));
-                        (y - px(half) + px(1.), y + px(half) - px(1.))
-                    } else {
-                        (top + px(1.), line_top(change.rows.end) - px(1.))
-                    };
-                    let marker_width = width + extra;
-                    let marker = Bounds::new(point(x - px(extra), top), size(px(marker_width), bottom - top));
-                    window.paint_quad(fill(marker, color).corner_radii(px(marker_width / 2.)));
+                // `paintChangedLines`: the changed lines, then the outlines, then the removed lines.
+                let (removed, changed): (Vec<_>, Vec<_>) = block.changes.iter().partition(|change| change.rows.is_empty());
+                let (ignored, marked): (Vec<_>, Vec<_>) = changed.into_iter().partition(|change| change.is_ignored);
+                for change in marked {
+                    if let Some(color) = color(change.kind.color_key()) {
+                        window.paint_quad(rounded(fill(place(&change.rows, extra), color)));
+                    }
+                }
+                let all = block.changes[0].rows.start..block.changes[block.changes.len() - 1].rows.end;
+                match border {
+                    Some(border) if !all.is_empty() => window.paint_quad(outlined(place(&all, 0.), border)),
+                    Some(_) => {}
+                    None => {
+                        for change in ignored {
+                            if let Some(color) = color(change.kind.ignored_color_key()) {
+                                window.paint_quad(outlined(place(&change.rows, 0.), color));
+                            }
+                        }
+                    }
+                }
+                for change in removed {
+                    if !change.is_ignored {
+                        if let Some(color) = color(change.kind.color_key()) {
+                            window.paint_quad(rounded(fill(place(&change.rows, extra), color)));
+                        }
+                    } else if let Some(color) = border.or_else(|| color(change.kind.ignored_color_key())) {
+                        window.paint_quad(outlined(place(&change.rows, 0.), color));
+                    }
                 }
             }
         }
@@ -4661,7 +4768,7 @@ impl Frame {
         // Text annotations (`paintAnnotations`): column after column from the gutter's left edge,
         // each line's background across the column and its text at the column's start, in the UI
         // font on the text baseline, clipped to their area.
-        if let Some((annotation, widths)) = self.annotation.as_ref().filter(|_| !embedded) {
+        if let Some(annotation) = self.annotation.as_ref().filter(|_| !embedded) {
             let theme = cx.theme();
             let ui_font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
             let ui_size = theme.ui_font_size;
@@ -4669,35 +4776,29 @@ impl Frame {
             let area = Bounds::new(bounds.origin, size(px(gutter.annotations_width), bounds.size.height));
             window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
                 let mut x = bounds.origin.x;
-                for (column, width) in annotation.columns.iter().zip(widths) {
+                for (column, width) in annotation.columns() {
                     for visual in first..last {
-                        let Some(line) = self
-                            .projection
-                            .as_ref()
-                            .map_or(Some(visual), |p| p.number(visual))
-                            .filter(|i| *i < annotation.foreground.len())
-                        else {
-                            continue;
-                        };
+                        let number = self.projection.as_ref().map_or(Some(visual), |p| p.number(visual));
+                        let Some((line, foreground, background)) = number.and_then(|line| annotation.line(line)) else { continue };
                         let top = line_top(visual);
-                        if let Some(background) = annotation.background.get(line).copied().flatten() {
-                            window.paint_quad(fill(Bounds::new(point(x, top), size(px(*width), line_height)), background));
+                        if let Some(background) = background {
+                            window.paint_quad(fill(Bounds::new(point(x, top), size(px(width), line_height)), background));
                         }
                         let Some(text) = column.lines.get(line).filter(|text| !text.is_empty()) else { continue };
                         let run = TextRun {
                             len: text.len(),
                             font: ui_font.clone(),
-                            color: annotation.foreground[line],
+                            color: foreground,
                             background_color: None,
                             underline: None,
                             strikethrough: None,
                         };
                         let shaped = window.text_system().shape_line(text.clone(), ui_size, &[run], None);
                         let baseline = f32::from(top) as i32 + self.metrics.ascent;
-                        let origin = point(x, ui_metrics.top_for_baseline(baseline));
+                        let origin = point(x + px(column.left_margin), ui_metrics.top_for_baseline(baseline));
                         shaped.paint(origin, ui_metrics.line_height(), TextAlign::Left, None, window, cx).ok();
                     }
-                    x += px(*width);
+                    x += px(width);
                 }
             });
         }
@@ -4736,7 +4837,7 @@ impl Frame {
             let mut caret_x = Vec::new();
             if !embedded
                 && decorations.indent_guides
-                && let Some(plain) = cx.theme().scheme_color("INDENT_GUIDE")
+                && let Some(plain) = self.scheme.color("INDENT_GUIDE").map(hsla)
             {
                 let caret_level = self.document.visual_column(self.caret.line, self.caret.column);
                 for IndentGuide { level, opening, start, end } in indent_guides(&self.document, first, last) {
@@ -4748,13 +4849,13 @@ impl Frame {
                     let color = if self.brace_lines.is_some_and(|(line, _)| line == opening) {
                         // Else the line marker's own color (`DefaultLineMarkerRenderer`).
                         let marker = || {
-                            let attributes = cx.theme().scheme_attributes("MATCHED_BRACE_ATTRIBUTES")?;
+                            let attributes = self.scheme.attributes_or_fallback("MATCHED_BRACE_ATTRIBUTES")?;
                             let color = attributes.background.or(attributes.foreground).map(hsla)?;
                             Some(jolt_ui::color_util::shift(color, if cx.theme().is_dark() { 1.5 } else { 0.7 }))
                         };
-                        cx.theme().scheme_color("MATCHED_BRACES_INDENT_GUIDE_COLOR").or_else(marker).unwrap_or(plain)
+                        self.scheme.color("MATCHED_BRACES_INDENT_GUIDE_COLOR").map(hsla).or_else(marker).unwrap_or(plain)
                     } else if at_caret {
-                        cx.theme().scheme_color("SELECTED_INDENT_GUIDE").unwrap_or(plain)
+                        self.scheme.color("SELECTED_INDENT_GUIDE").map_or(plain, hsla)
                     } else {
                         plain
                     };
@@ -4765,8 +4866,8 @@ impl Frame {
                         .paint_quad(fill(Bounds::new(point(left, line_top(start)), size(px(1.), line_top(end) - line_top(start))), color));
                 }
             }
-            let styles = self.with_diagnostic_colors(self.syntax_styles(first..last, text_area.size.width), first..last, false);
-            let styles = self.with_diagnostic_colors(self.with_placeholders(styles, first..last, cx), first..last, true);
+            let styles = self.with_diagnostic_colors(syntax_styles.clone(), first..last, false);
+            let styles = self.with_diagnostic_colors(self.with_placeholders(styles, first..last), first..last, true);
             let (mut styles, wrap_signs, sign_color) = self.wrap_signs(styles, first..last, cx);
             if let Some(color) = self.colors.search_result_text {
                 let matches = self
@@ -4818,7 +4919,7 @@ impl Frame {
                         };
                         if decorations.whitespaces
                             && (settings.space_regions[region] || selected && settings.space_regions[3])
-                            && let Some(color) = cx.theme().scheme_color("WHITESPACES")
+                            && let Some(color) = self.scheme.color("WHITESPACES").map(hsla)
                         {
                             // EditorPainter.drawWhitespaces centres each dot on the actual character advance.
                             let mid = top + line_height / 2.;
@@ -4906,7 +5007,13 @@ impl Frame {
             // `EditorLivePreviewPresentation.selectionAttributes`.
             let selected = (&self.selected_matches[..], self.colors.selected_match_frame, 1.);
             let blinking = self.blinking.1.map(|color| (&self.blinking.0[..], color, 0.));
-            let frames = frames.into_iter().chain([selected]).chain(current).chain(blinking).map(|frame| (frame, 0.));
+            // The lowest first (`EffectType.BOXED`).
+            let boxes = self.diagnostics.iter().rev().filter_map(diagnostics::PaintedDiagnostic::boxed);
+            let framed = syntax_styles.iter().filter_map(highlighting::Styled::framed);
+            let framed = framed.map(|(range, color)| ([(self.document_position(range.start), self.document_position(range.end))], color));
+            let boxes: Vec<_> = framed.chain(boxes).collect();
+            let boxes = boxes.iter().map(|(range, color)| ((&range[..], *color, 0.), 0.));
+            let frames = frames.into_iter().chain([selected]).chain(current).chain(blinking).map(|frame| (frame, 0.)).chain(boxes);
             // `EffectType.SLIGHTLY_WIDER_BOX`, which `TemplateState.getSegmentHighlighter` makes of them.
             let templates = self.templates.iter().map(|(range, color)| ((&range[..], *color, 0.), 1.));
             for ((ranges, color, radius), margin) in frames.chain(templates) {
@@ -4985,16 +5092,16 @@ impl Frame {
                         rows.filter(|row| *row < first).collect()
                     }
                 };
-                let bg = cx
-                    .theme()
-                    .scheme_color("STICKY_LINES_BACKGROUND")
-                    .unwrap_or_else(|| jolt_ui::current_theme::editor::background(cx.theme()));
+                let bg = self
+                    .scheme
+                    .color("STICKY_LINES_BACKGROUND")
+                    .map_or_else(|| jolt_ui::current_theme::editor::background(cx.theme()), hsla);
                 for (row, line) in lines.into_iter().enumerate() {
                     let top = bounds.top() + line_height * row as f32;
                     window.paint_quad(fill(Bounds::new(point(bounds.left(), top), size(bounds.size.width, line_height)), bg));
                     let display = self.display_line(line, text_area.size.width);
                     let (styles, ..) = self.wrap_signs(self.syntax_styles(line..line + 1, text_area.size.width), line..line + 1, cx);
-                    let styles = self.with_placeholders(styles, line..line + 1, cx);
+                    let styles = self.with_placeholders(styles, line..line + 1);
                     let shaped = self.shape_line(line, &display, &styles, window);
                     let base = f32::from(top) as i32 + self.metrics.ascent;
                     let x_for_column = |column: usize, past_hints: bool| {
@@ -5217,16 +5324,7 @@ impl Frame {
             if self.lens_row(line).is_some() {
                 continue;
             }
-            let display = self.display_line(line, text_area.size.width);
-            let run = TextRun {
-                len: display.text.len(),
-                font: self.font.clone(),
-                color: self.colors.text,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let shaped = display.shape(self.font_size, &[run], window);
+            let (display, shaped) = self.measured_line(line, text_area.size.width, window);
             let from = if line == start.line { start.column } else { 0 };
             let to = if line == end.line { end.column } else { self.document.line_len(line) };
             let stub = if line < end.line { self.metrics.space_width } else { 0. };
@@ -5349,6 +5447,21 @@ impl Frame {
                 window.paint_path(path, color);
             }
         });
+    }
+
+    /// A line as it is measured, in one font and color.
+    fn measured_line(&self, line: usize, width: Pixels, window: &Window) -> (DisplayLine, LaidOut) {
+        let display = self.display_line(line, width);
+        let run = TextRun {
+            len: display.text.len(),
+            font: self.font.clone(),
+            color: self.colors.text,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = display.shape(self.font_size, &[run], window);
+        (display, shaped)
     }
 
     /// A line and the hints in it.

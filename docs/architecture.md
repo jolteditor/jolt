@@ -109,7 +109,7 @@ key is Jolt's choice, and may be better than IntelliJ's.
   parse reuses it. An editor parses while drawing if that is quick, else in the background, and
   only the visible lines are highlighted.
 - Take grammars and rules under permissive licenses only. Zed's own `.scm` files are GPL.
-- Language servers may refine the colors later (semantic tokens).
+- Language servers refine the colors (semantic tokens, `editor/semantic.rs`).
 
 ## Milestones
 

@@ -64,10 +64,10 @@ impl Editor {
         }
         self.document.parse(None);
         let theme = cx.theme();
-        let named = settings.rich_copy_scheme.and_then(|name| jolt_theme::load_editor_scheme(&name, jolt_theme::Os::current()).ok());
+        let named = settings.rich_copy_scheme.and_then(|name| jolt_ui::ColorSchemes::load(&name, cx).ok());
         // An editor's own font size goes with its own color scheme.
         let size = if named.is_some() { theme.editor_font_size } else { self.font(cx).1 };
-        let scheme = named.as_ref().unwrap_or_else(|| theme.editor_scheme());
+        let scheme = named.as_deref().unwrap_or_else(|| theme.editor_scheme());
         let font = theme.editor_font();
         let id = cx.text_system().resolve_font(&font);
         let advance = |c| cx.text_system().advance(id, size, c).map(|advance| advance.width).ok();

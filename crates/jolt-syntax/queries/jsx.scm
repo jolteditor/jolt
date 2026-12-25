@@ -3,5 +3,5 @@
 (jsx_opening_element ["<" ">"] @tag.bracket)
 (jsx_closing_element ["</" ">"] @tag.bracket)
 (jsx_self_closing_element ["<" "/>"] @tag.bracket)
-(jsx_attribute (property_identifier) @html.attribute)
+(jsx_attribute (property_identifier) @tag.attribute)
 (jsx_attribute "=" @string)

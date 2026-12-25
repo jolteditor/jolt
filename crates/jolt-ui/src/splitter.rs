@@ -47,6 +47,7 @@ pub struct Splitter {
     /// `OnePixelSplitter.setBlindZone`: the line's ends left unpainted, in its direction.
     blind_zone: (f32, f32),
     on_moved: Option<MovedHandler>,
+    on_dragged: Option<MovedHandler>,
 }
 
 /// Takes the proportion the divider was left at.
@@ -68,7 +69,14 @@ impl Splitter {
             divider_color: None,
             blind_zone: (0., 0.),
             on_moved: None,
+            on_dragged: None,
         }
+    }
+
+    /// Takes the proportion at each step of a drag, for an owner that lays the parts out by it.
+    pub fn on_dragged(mut self, on_dragged: impl Fn(f32, &mut App) + 'static) -> Self {
+        self.on_dragged = Some(std::rc::Rc::new(on_dragged));
+        self
     }
 
     /// Runs once the divider has been moved, to remember its proportion (`saveProportion`).
@@ -204,6 +212,7 @@ impl RenderOnce for Splitter {
             };
             let pressed = state.clone();
             let (centered, moved_to) = (self.on_moved.clone(), self.on_moved);
+            let on_dragged = self.on_dragged;
             let zone = div()
                 .id(self.id.clone())
                 .absolute()
@@ -239,6 +248,7 @@ impl RenderOnce for Splitter {
                             return;
                         }
                         let moved = dragged.clone();
+                        let on_dragged = on_dragged.clone();
                         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                             if phase != DispatchPhase::Bubble || event.pressed_button != Some(MouseButton::Left) {
                                 return;
@@ -256,6 +266,9 @@ impl RenderOnce for Splitter {
                                 divider_width,
                             );
                             moved.update(cx, |state, _| state.proportion = Some(proportion));
+                            if let Some(on_dragged) = &on_dragged {
+                                on_dragged(proportion, cx);
+                            }
                             window.refresh();
                         });
                         let released = dragged.clone();

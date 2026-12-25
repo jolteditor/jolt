@@ -4,3 +4,4 @@
 (null "nullptr" @keyword)
 (function_declarator declarator: (field_identifier) @function.definition)
 (function_declarator declarator: (qualified_identifier name: (identifier) @function.definition))
+(class_specifier name: (type_identifier) @type.definition body: (_))

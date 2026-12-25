@@ -55,6 +55,14 @@ for path in \
   platform/platform-resources/src/themes/expUI/expUI_darculaContrastScheme.xml \
   platform/platform-resources/src/themes/islands/IslandSchemeDark.xml \
   platform/platform-resources/src/themes/islands/highContrastScheme.xml \
+  plugins/markdown/core/resources/colorSchemes/MarkdownDefault.xml \
+  plugins/markdown/core/resources/colorSchemes/MarkdownDarcula.xml \
+  plugins/sh/core/resources/colors/ShDefault.xml \
+  plugins/sh/core/resources/colors/ShDarcula.xml \
+  plugins/yaml/backend/resources/colorSchemes/YAMLDefault.xml \
+  plugins/yaml/backend/resources/colorSchemes/YAMLDarcula.xml \
+  xml/xml-common/resources/colorSchemes/XmlDarcula.xml \
+  xml/xml-common/resources/colorSchemes/XmlHighContrast.xml \
   python/python-syntax/resources/colorSchemes/PythonDefault.xml \
   python/python-syntax/resources/colorSchemes/PythonDarcula.xml
 do
@@ -175,8 +183,10 @@ echo "synced $(wc -l <<< "$action_icon_list" | tr -d ' ') action icons"
 # crates/jolt-settings/bundles.txt. Copied under crates/jolt-settings/upstream/ at their upstream paths.
 settings_dst="$root/crates/jolt-settings/upstream"
 clear_copies "$settings_dst"
-# Git's pages come from the git4idea plugin, and Code Folding has options of the XML and Markdown ones.
-settings_files="$(git -C "$upstream" ls-tree -r HEAD --name-only -- platform plugins/git4idea plugins/markdown xml)"
+# Git's pages come from the git4idea plugin, Code Folding has options of the XML and Markdown ones, and Color Scheme has a page
+# for each language.
+settings_files="$(git -C "$upstream" ls-tree -r HEAD --name-only -- platform plugins/git4idea plugins/markdown plugins/yaml xml json \
+  python/python-syntax)"
 grep -v -e '^#' -e '^\s*$' "$root/crates/jolt-settings/bundles.txt" | while read -r bundle; do
   path="$(grep -E "/messages/$bundle\.properties$" <<< "$settings_files" | grep -v -E '/(test|testData)/' | head -1 || true)"
   if [[ -n "$path" ]]; then copy "$path" "$settings_dst/$path"; else echo "warning: no bundle $bundle" >&2; fi

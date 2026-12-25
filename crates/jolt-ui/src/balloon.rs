@@ -10,8 +10,9 @@
 //! pointer, its shadow, and how it paints in the frame (a lightweight balloon of the layered pane).
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use gpui::{AnyElement, App, Hsla, IntoElement, ParentElement, RenderImage, Styled, Window, canvas, div, point, px};
+use gpui::{AnyElement, App, Context, Hsla, IntoElement, ParentElement, RenderImage, Styled, Task, Window, canvas, div, point, px};
 
 use crate::java2d::{self, Paint, Segment, Stroke};
 use crate::{ActiveTheme, Theme};
@@ -57,6 +58,8 @@ pub struct BalloonStyle {
     pub pointer_to_start: bool,
     /// How far the target moves for a balloon that goes to the other side of it (`myPositionChangeYShift`).
     pub position_change_shift: f32,
+    /// The pointer's color where it isn't the balloon's (`myPointerColor`).
+    pub pointer_fill: Option<Hsla>,
 }
 
 /// `BalloonImpl`'s pointer for a top or bottom edge (`TOPBOTTOM_POINTER_WIDTH`,
@@ -88,6 +91,7 @@ impl BalloonStyle {
             callout_shift: 4.,
             pointer_to_start: false,
             position_change_shift: 0.,
+            pointer_fill: None,
         }
     }
 
@@ -446,6 +450,28 @@ pub fn shadow_image(source: &RenderImage, size: i32) -> Option<(Arc<RenderImage>
     Some((Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])), -(size as i32) - 5, -(size as i32) + 2))
 }
 
+/// The frames a balloon fades in or out in.
+const FADE_FRAMES: u32 = 8;
+
+/// `BalloonImpl.runAnimation`: tells `step` how far a balloon has faded in or out, up to 1 after `cycle`, until it returns
+/// false. The task's result is whether it came to the end.
+pub fn fade<V: 'static>(
+    cycle: Duration,
+    cx: &mut Context<V>,
+    mut step: impl FnMut(&mut V, f32, &mut Context<V>) -> bool + 'static,
+) -> Task<bool> {
+    cx.spawn(async move |view, cx| {
+        for frame in 1..=FADE_FRAMES {
+            cx.background_executor().timer(cycle / FADE_FRAMES).await;
+            let progress = frame as f32 / FADE_FRAMES as f32;
+            if !view.update(cx, |view, cx| step(view, progress, cx)).unwrap_or(false) {
+                return false;
+            }
+        }
+        true
+    })
+}
+
 /// The balloon in the frame (`MyComponent` in the layered pane): its shadow, its shape filled
 /// and outlined (a 1 pixel `BasicStroke`, antialiased) and `content` at its origin, at `opacity`
 /// while it fades (`myAlpha`).
@@ -489,7 +515,26 @@ pub fn render(
                 target: (local.target.0 + origin.0, local.target.1 + origin.1),
                 ..local
             };
-            java2d::paint_path(&shape(&style, &moved), paint, bounds, window, cx);
+            let outline = shape(&style, &moved);
+            let Some(pointer) = style.pointer_fill.filter(|_| moved.pointer) else {
+                java2d::paint_path(&outline, paint, bounds, window, cx);
+                return;
+            };
+            // The shape without its pointless part, which starts a pixel past the pointer.
+            java2d::paint_path(&outline, Paint { stroke: None, ..paint }, bounds, window, cx);
+            let reach = style.pointer_length + 1.;
+            let (x, y, w, h) = (moved.x, moved.y, moved.width, moved.height);
+            let part = match moved.position {
+                Position::Below => (x, y, w, reach),
+                Position::Above => (x, y + h - reach, w, reach),
+                Position::AtLeft => (x + w - reach, y, reach, h),
+            };
+            let part = gpui::Bounds::new(point(px(part.0), px(part.1)), gpui::size(px(part.2), px(part.3)));
+            let filled = Paint { fill: Some(pointer), stroke: None, ..paint };
+            window.with_content_mask(Some(gpui::ContentMask { bounds: part }), |window| {
+                java2d::paint_path(&outline, filled, bounds, window, cx);
+            });
+            java2d::paint_path(&outline, Paint { fill: None, ..paint }, bounds, window, cx);
         },
     )
     .absolute()
@@ -532,6 +577,7 @@ mod tests {
             callout_shift: 0.,
             pointer_to_start: true,
             position_change_shift: 0.,
+            pointer_fill: None,
         };
         let placed = place(&style, (869., 220.), (1342., 701.), Position::AtLeft, (1400., 1000.));
         assert!(placed.position == Position::AtLeft && placed.pointer);

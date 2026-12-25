@@ -191,12 +191,12 @@ impl ActionsOnSavePage {
         Self { root, shown, saved, table, types_popup: None, menu: ContextMenu::default(), has_row_height: false }
     }
 
-    pub fn is_modified(&self) -> bool {
+    pub fn is_modified(&self, _: &App) -> bool {
         self.shown.options != self.saved
     }
 
     pub fn apply(&mut self, cx: &mut Context<Self>) {
-        if let Some(root) = self.root.as_deref().filter(|_| self.is_modified()) {
+        if let Some(root) = self.root.as_deref().filter(|_| self.is_modified(cx)) {
             self.shown.options.save(root);
         }
         self.saved = self.shown.options.clone();

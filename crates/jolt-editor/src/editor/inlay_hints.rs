@@ -63,6 +63,8 @@ pub struct InlayHint {
     pub id: usize,
     /// The color that it shows instead of its parts: its red, green, blue and alpha.
     pub color: Option<[u8; 4]>,
+    /// The key of its look as a parameter's hint (`HintRenderer`).
+    pub key: Option<&'static str>,
 }
 
 /// Finds the colors written in the file and their offsets, in the text's order, if there is anyone to ask; none if they can't be told
@@ -240,7 +242,18 @@ pub(super) struct HintStyle {
     swatch_border: Hsla,
     /// The hint's part shown as a link.
     pub link: Option<(usize, usize)>,
+    /// For a parameter's hint (`HintRenderer`): the scheme, how high its letters are, and the key of those with a frame and its
+    /// color.
+    scheme: Arc<jolt_theme::EditorColorsScheme>,
+    letters: i32,
+    framed: Option<(String, Hsla)>,
 }
+
+/// `HintRenderer.paintHint`: the space around the background, and its arc.
+const PARAMETER_SIDE: f32 = 2.;
+const PARAMETER_ARC: f32 = 8.;
+/// `calcHintTextWidth`'s 14, half on each side.
+const PARAMETER_TEXT_LEFT: f32 = 7.;
 
 impl HintStyle {
     /// Lenses have it too (`CodeVisionThemeInfoProvider.font`).
@@ -252,7 +265,6 @@ impl HintStyle {
     }
 
     pub fn new(editor: &Editor, cx: &App) -> Self {
-        let theme = cx.theme();
         let (font, size) = Self::font(editor, cx);
         let text_system = cx.text_system();
         let id = text_system.resolve_font(&font);
@@ -265,10 +277,11 @@ impl HintStyle {
             });
             (top - bottom).max(0.).ceil() as i32
         };
-        let attributes = theme.scheme_attributes("INLAY_DEFAULT");
+        let scheme = editor.scheme(cx);
+        let attributes = scheme.attributes_or_fallback("INLAY_DEFAULT");
         let color = |of: fn(&jolt_theme::TextAttributes) -> Option<jolt_theme::Color>| attributes.as_ref().and_then(|a| of(a)).map(hsla);
         let text = color(|attributes| attributes.foreground).unwrap_or_else(|| hsla(jolt_theme::Color::from_rgb(0x7a7a7a)));
-        let link = theme.scheme_attributes("CTRL_CLICKABLE").and_then(|attributes| attributes.foreground).map(hsla);
+        let link = scheme.attributes_or_fallback("CTRL_CLICKABLE").and_then(|attributes| attributes.foreground).map(hsla);
         Self {
             height: ink("Albpq@"),
             baseline: ink("Alb"),
@@ -276,11 +289,17 @@ impl HintStyle {
             color: text,
             background: color(|attributes| attributes.background).map(|color| Hsla { a: color.a * BACKGROUND_ALPHA, ..color }),
             link_color: link.unwrap_or(text),
-            suggestion: theme.scheme_attributes("INLINE_SUGGESTION").and_then(|a| a.foreground).map_or(text, hsla),
+            suggestion: scheme.attributes_or_fallback("INLINE_SUGGESTION").and_then(|a| a.foreground).map_or(text, hsla),
             line_ascent: editor.metrics(cx).ascent,
             swatch: swatch(editor.font_size(cx)),
-            swatch_border: theme.scheme_color("INDENT_GUIDE").unwrap_or(text),
+            swatch_border: scheme.color("INDENT_GUIDE").map_or(text, hsla),
             link: editor.inlay_hints.link,
+            letters: ink("Ap"),
+            framed: editor.blinking_hints().and_then(|key| {
+                let blinking = scheme.attributes_or_fallback("BLINKING_HIGHLIGHTS_ATTRIBUTES")?;
+                Some((key.to_owned(), hsla(blinking.effect_color?)))
+            }),
+            scheme: scheme.clone(),
             font,
             size,
         }
@@ -301,6 +320,9 @@ impl HintStyle {
             };
             let clip = Bounds::new(point(px(left - 1.), px(top - 1.)), gpui::size(px(size + 2.), px(size + 2.)));
             return java2d::paint_path(&shape, paint, clip, window, cx);
+        }
+        if let Some(key) = hint.key {
+            return self.paint_parameter(key, hint, x.trunc(), top, line_height, window, cx);
         }
         if hint.id == FILTER_HINT {
             // `HintRenderer.paintHint`.
@@ -348,6 +370,60 @@ impl HintStyle {
     }
 }
 
+/// `HintRenderer.isInsufficientContrast` for a hint whose own background is under it.
+fn blends_in(attributes: &jolt_theme::TextAttributes) -> bool {
+    let gray = |color: jolt_theme::Color| 0.30 * f64::from(color.r) + 0.59 * f64::from(color.g) + 0.11 * f64::from(color.b);
+    attributes.background.zip(attributes.foreground).is_some_and(|(background, text)| (gray(background) - gray(text)).abs() < 10.)
+}
+
+impl HintStyle {
+    /// `HintRenderer.paintHint`, with the frame of a blinking one (`RendererWrapper`).
+    #[allow(clippy::too_many_arguments)]
+    fn paint_parameter(&self, key: &str, hint: &InlayHint, x: f32, top: f32, line_height: i32, window: &mut Window, cx: &mut App) {
+        let text: SharedString = hint.parts.concat().into();
+        let width = f32::from(java_string_width(&text, &self.font, self.size, window)) + 2. * PARAMETER_TEXT_LEFT;
+        let attributes = self.scheme.attributes_or_fallback(key);
+        if let Some(attributes) = attributes {
+            let gap = if line_height < self.letters + 2 { 1. } else { 2. };
+            if let Some(background) = attributes.background.map(hsla) {
+                let alpha = if blends_in(attributes) { 1. } else { BACKGROUND_ALPHA };
+                let shape = java2d::round_rectangle(
+                    x + PARAMETER_SIDE,
+                    top + gap,
+                    width - 2. * PARAMETER_SIDE,
+                    line_height as f32 - 2. * gap,
+                    PARAMETER_ARC,
+                    PARAMETER_ARC,
+                );
+                let color = Hsla { a: background.a * alpha, ..background };
+                let paint = Paint { fill: Some(color), stroke: None, normalize: StrokeControl::Normalize };
+                let clip = Bounds::new(point(px(x), px(top)), gpui::size(px(width), px(line_height as f32)));
+                java2d::paint_path(&shape, paint, clip, window, cx);
+            }
+            if let Some(color) = attributes.foreground.map(hsla) {
+                let (ascent, descent) = (self.metrics.ascent, self.metrics.descent);
+                let baseline = top as i32 + self.line_ascent.max((line_height + ascent - descent) / 2) - 1;
+                let run = TextRun {
+                    len: text.len(),
+                    font: self.font.clone(),
+                    color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let shaped = window.text_system().shape_line(text, self.size, &[run], None);
+                let origin = point(px(x + PARAMETER_TEXT_LEFT), self.metrics.top_for_baseline(baseline));
+                shaped.paint(origin, self.metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+            }
+        }
+        if let Some((_, color)) = self.framed.as_ref().filter(|(framed, _)| framed == key) {
+            // `drawRect`: one pixel more on the right and at the bottom.
+            let place = Bounds::new(point(px(x), px(top)), gpui::size(px(width + 1.), px(line_height as f32 + 1.)));
+            window.paint_quad(gpui::outline(place, *color, gpui::BorderStyle::Solid));
+        }
+    }
+}
+
 impl Editor {
     pub fn set_inlay_hint_provider(&mut self, provider: Option<Rc<dyn InlayHintProvider>>) {
         self.inlay_hints = InlayHints { provider, colors: self.inlay_hints.colors.take(), ..InlayHints::default() };
@@ -380,7 +456,14 @@ impl Editor {
                 let mut next = || fields.next().unwrap_or_default();
                 let (offset, left, right, text) = (next(), next(), next(), next());
                 let padding = (left != "0", right != "0");
-                Some(InlayHint { offset: offset.parse().ok()?, parts: vec![text.to_owned().into()], padding, id: usize::MAX, color: None })
+                Some(InlayHint {
+                    offset: offset.parse().ok()?,
+                    parts: vec![text.to_owned().into()],
+                    padding,
+                    key: None,
+                    id: usize::MAX,
+                    color: None,
+                })
             };
             self.show_inlay_hints(shown.split(';').filter_map(parse).collect(), cx);
         }
@@ -418,6 +501,9 @@ impl Editor {
         let width = |hint: &InlayHint| {
             if hint.color.is_some() {
                 return square + 2. * space;
+            }
+            if hint.key.is_some() {
+                return f32::from(java_string_width(&hint.parts.concat(), &font, size, cx)) + 2. * PARAMETER_TEXT_LEFT;
             }
             let text: f32 = shown_parts(hint).iter().map(|(text, _)| f32::from(java_string_width(text, &font, size, cx))).sum();
             let padding = [hint.padding.0, hint.padding.1].map(|has| if has { PADDING } else { 0. });
@@ -562,8 +648,10 @@ impl Editor {
     /// Shows the text about filtering commands after the caret.
     pub(super) fn add_filter_hint(&mut self, offset: usize, text: SharedString, cx: &mut Context<Self>) {
         let mut hints = self.inlay_hints.hints.to_vec();
-        hints
-            .insert(at(&hints, offset).end, InlayHint { offset, parts: vec![text], padding: (false, false), id: FILTER_HINT, color: None });
+        hints.insert(
+            at(&hints, offset).end,
+            InlayHint { offset, parts: vec![text], padding: (false, false), id: FILTER_HINT, color: None, key: None },
+        );
         let past = self.past_hints();
         self.replace_hints(hints, cx);
         self.set_past_hints(past);
@@ -574,6 +662,10 @@ impl Editor {
             let others = self.inlay_hints.hints.iter().filter(|hint| hint.id != FILTER_HINT).cloned().collect();
             self.replace_hints(others, cx);
         }
+    }
+
+    pub(super) fn show_sample_hints(&mut self, hints: Vec<InlayHint>, cx: &mut Context<Self>) {
+        self.replace_hints(hints, cx);
     }
 
     fn replace_hints(&mut self, hints: Vec<InlayHint>, cx: &mut Context<Self>) {
@@ -627,8 +719,14 @@ impl Editor {
     pub(super) fn watch_colors(&mut self, cx: &mut Context<Self>) {
         let Some(provider) = self.inlay_hints.colors.clone() else { return };
         let show = |this: &mut Self, colors: Vec<(usize, [u8; 4])>, cx: &mut Context<Self>| {
-            let hint =
-                |(offset, color)| InlayHint { offset, parts: Vec::new(), padding: (false, false), id: usize::MAX, color: Some(color) };
+            let hint = |(offset, color)| InlayHint {
+                offset,
+                parts: Vec::new(),
+                padding: (false, false),
+                id: usize::MAX,
+                color: Some(color),
+                key: None,
+            };
             this.show_hints_of(Kind::Color, colors.into_iter().map(hint).collect(), cx);
         };
         self.ask_about_text(|this| &mut this.inlay_hints.asking_colors, move |cx| provider(cx), show, cx);
@@ -780,7 +878,14 @@ mod tests {
     use super::*;
 
     fn hint(offset: usize, parts: &[&str]) -> InlayHint {
-        InlayHint { offset, parts: parts.iter().map(|part| part.to_string().into()).collect(), padding: (false, false), id: 0, color: None }
+        InlayHint {
+            offset,
+            parts: parts.iter().map(|part| part.to_string().into()).collect(),
+            padding: (false, false),
+            id: 0,
+            color: None,
+            key: None,
+        }
     }
 
     fn after(start: usize, end: usize, inserted: usize, past: Option<usize>) -> Vec<usize> {

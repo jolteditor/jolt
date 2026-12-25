@@ -53,6 +53,7 @@ pub(crate) fn style(fill: Hsla, border: Hsla, insets: (f32, f32, f32, f32), line
         // `HintManagerImpl.createHintHint`.
         callout_shift: (line_height * 0.1).trunc(),
         position_change_shift: line_height,
+        pointer_fill: None,
         ..BalloonStyle::tooltip(cx.theme())
     }
 }

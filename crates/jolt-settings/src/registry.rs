@@ -9,6 +9,7 @@
 // - platform/platform-impl/presentation-assistant/resources/intellij.platform.ide.presentationAssistant.xml
 // - platform/settings-sync-core/resources/intellij.settingsSync.core.xml (Backup and Sync)
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/configurable/VcsManagerConfigurable.java (its children)
+// - platform/platform-impl/src/com/intellij/application/options/colors/ColorAndFontOptions.java (its children)
 
 //! The Settings dialog's pages: IntelliJ's groups (`groupConfigurable`) and the platform pages Jolt
 //! shows, declared with IntelliJ's ids, parents, weights and message keys, and built into a tree as
@@ -20,6 +21,8 @@
 
 use jolt_actions::Bundles;
 use rust_embed::RustEmbed;
+
+use crate::pages::color_scheme;
 
 #[derive(RustEmbed)]
 #[folder = "upstream/"]
@@ -34,6 +37,7 @@ struct GroupDecl {
 }
 
 /// A page: its parent (a group or page id), its `groupWeight` and its name's bundle and key.
+#[derive(Clone, Copy)]
 struct PageDecl {
     id: &'static str,
     parent: &'static str,
@@ -44,6 +48,12 @@ struct PageDecl {
 
 const fn page(id: &'static str, parent: &'static str, weight: i32, bundle: &'static str, key: &'static str) -> PageDecl {
     PageDecl { id, parent, weight, bundle, key }
+}
+
+/// The declared pages and those of the color scheme (`ColorAndFontOptions.buildConfigurables`).
+fn pages() -> impl Iterator<Item = PageDecl> {
+    let colors = color_scheme::PAGES.iter().map(|info| page(info.id, color_scheme::ID, info.weight, info.bundle, info.key));
+    PAGES.iter().copied().chain(colors)
 }
 
 /// The pages declared as `projectConfigurable`: the tree marks them, and their children, with the
@@ -240,6 +250,11 @@ pub fn build_tree(bundles: &Bundles) -> Vec<SettingsNode> {
     build_children(ROOT, bundles)
 }
 
+/// The pages below `parent`, sorted.
+pub fn children_of(parent: &str, bundles: &Bundles) -> Vec<SettingsNode> {
+    build_children(parent, bundles)
+}
+
 fn build_children(parent: &str, bundles: &Bundles) -> Vec<SettingsNode> {
     let options = "messages.OptionsBundle";
     let mut children: Vec<SettingsNode> = GROUPS
@@ -254,7 +269,7 @@ fn build_children(parent: &str, bundles: &Bundles) -> Vec<SettingsNode> {
             weight: group.weight,
             children: build_children(group.id, bundles),
         })
-        .chain(PAGES.iter().filter(|page| page.parent == parent).map(|page| SettingsNode {
+        .chain(pages().filter(|page| page.parent == parent).map(|page| SettingsNode {
             id: page.id,
             name: text(bundles, page.bundle, page.key),
             description: None,
@@ -268,7 +283,13 @@ fn build_children(parent: &str, bundles: &Bundles) -> Vec<SettingsNode> {
     children
 }
 
+/// The bundle of a name that is no message, such as a language's.
+pub(crate) const UNTRANSLATED: &str = "";
+
 fn text(bundles: &Bundles, bundle: &str, key: &str) -> String {
+    if bundle == UNTRANSLATED {
+        return key.to_owned();
+    }
     match bundles.get(bundle, key) {
         Some(value) => without_mnemonic(value),
         None => {
@@ -380,6 +401,9 @@ mod tests {
                 "Shelf"
             ]
         );
+        let colors = editor.find("reference.settingsdialog.IDE.editor.colors").unwrap();
+        let languages = ["HTML", "JSON", "Markdown", "Python", "Shell Script", "TOML", "XML", "YAML"];
+        assert_eq!(names(&colors.children), [&["General", "Language Defaults", "VCS"][..], &languages].concat());
         assert!(editor.description.as_deref().unwrap().starts_with("Personalize source code appearance"));
     }
 }

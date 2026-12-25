@@ -60,9 +60,6 @@ const READ_ONLY_ICON: &str = "expui/general/locked.svg";
 const CHECK_BOX_TITLE_GAP: f32 = 4.;
 /// `FilePathDiffTitleCustomizer`: the revision label's `ipadx`.
 const REVISION_LABEL_IPAD: f32 = 8.;
-/// The revision label is a text pane (`ContentRevisionLabel`), whose preferred width is its
-/// text's and the caret's (`Caret.width`), as Swing's text UI sizes it.
-const TEXT_PANE_CARET_WIDTH: f32 = 1.;
 
 /// A change's kind (`TextDiffType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -854,7 +851,8 @@ impl SimpleDiffViewer {
         let revision = div().flex_none().text_color(foreground).child(title.revision.clone());
         row = match &title.path {
             Some(path) => row
-                .child(revision.w(px(revision_width + TEXT_PANE_CARET_WIDTH + REVISION_LABEL_IPAD)))
+                // The revision label is a text pane (`ContentRevisionLabel`).
+                .child(revision.w(px(revision_width + jolt_ui::text_metrics::TEXT_PANE_CARET_WIDTH + REVISION_LABEL_IPAD)))
                 .child(div().min_w_0().overflow_hidden().text_color(path_color).child(path.clone())),
             None => row.child(revision),
         };

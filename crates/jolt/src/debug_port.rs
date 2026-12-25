@@ -26,6 +26,7 @@
 //! - `capture-once PATH [X Y WIDTH HEIGHT]`: draw once to expose layouts lagging a resize.
 //! - `trace-start [offscreen]`, `trace-stop`: collect draw, platform submission and skipped frame timings
 //!   for the selected window. Times in the JSON reply are microseconds from trace start.
+//! - `choosepath [PATH]`: answers the next file chooser with PATH, or as if it was cancelled.
 //! - `resize W H`: resizes the window's content; `size`: the window's content size.
 //! - `windows`: how many windows are open; `use N`: the window the commands act on, by the order
 //!   they opened (0, the first, by default).
@@ -476,6 +477,11 @@ impl State {
                         let copied = jolt_ui::clipboard::Copied { lines: true, ..Default::default() };
                         jolt_ui::clipboard::write_copied(text.unwrap_or_default(), copied, None, cx);
                     }
+                }
+                // choosepath [PATH]: answers the next file chooser with PATH, or as if it was cancelled.
+                "choosepath" => {
+                    let path = line.split_once(' ').map(|(_, path)| path.into());
+                    crate::platform::CHOSEN_PATH.set(Some(path));
                 }
                 // cliphistory [FILE]: a clipboard of this instance only as well, after FILE's texts, which NUL characters
                 // separate, were copied, the last first; without FILE, what was copied, as JSON.

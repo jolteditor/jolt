@@ -110,7 +110,6 @@ impl ProjectView {
             let mut tree = Tree::new(layout, renderer, cx).restores_selection();
             // `ProjectViewPane`'s tree selects several nodes (`DISCONTIGUOUS_TREE_SELECTION`).
             tree.set_multiple_selection(true);
-            tree.cache_row_width();
             let names = rows.clone();
             tree.set_search_text(move |p| names.borrow().name(p));
             let nesting = rows.clone();

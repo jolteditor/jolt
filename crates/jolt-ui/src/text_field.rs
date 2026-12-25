@@ -177,6 +177,29 @@ pub struct TextFieldStyle {
     pub placeholder: PlaceholderShows,
 }
 
+/// Where a text narrower than its field is (`JTextField.setHorizontalAlignment`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HorizontalAlignment {
+    #[default]
+    Leading,
+    Center,
+    /// As a spinner's.
+    Right,
+}
+
+/// What a [`TextFilter`] lets in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Filtered {
+    Nothing,
+    /// This in place of what was typed.
+    Insert(String),
+    /// This in place of the whole text.
+    Everything(String),
+}
+
+/// Told the text without what is replaced, the character index something goes in at, and that.
+pub type TextFilter = std::rc::Rc<dyn Fn(&str, usize, &str) -> Filtered>;
+
 /// When an empty field shows its placeholder.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PlaceholderShows {
@@ -254,14 +277,19 @@ pub struct TextField {
     blinking: bool,
     /// The keys the owner handles itself (see [`Self::claim_keys`]).
     claimed: Vec<&'static str>,
-    /// The text ends at the right edge (`JTextField.RIGHT`), as a spinner's does.
-    align_right: bool,
+    align: HorizontalAlignment,
+    /// See [`Self::set_filter`].
+    filter: Option<TextFilter>,
+    /// See [`Self::set_read_only`].
+    read_only: bool,
     /// The placeholder is a `JBTextField`'s empty text, see [`Self::set_empty_text`].
     empty_text: bool,
     /// The text's baseline below the top, when the owner places it.
     baseline: Option<i32>,
     /// A disabled field shows its text in the inactive color (`TextField.inactiveForeground`).
     enabled: bool,
+    /// See [`Self::set_disabled_color`].
+    disabled_color: Option<Hsla>,
     /// The caret never shows (a `DefaultCaret` that isn't visible).
     caret_hidden: bool,
 }
@@ -297,6 +325,7 @@ impl TextField {
             magic_x: None,
             style: None,
             enabled: true,
+            disabled_color: None,
             layout: None,
             painted: Bounds::default(),
             pressed: None,
@@ -308,7 +337,9 @@ impl TextField {
             blink_epoch: 0,
             blinking: false,
             claimed: Vec::new(),
-            align_right: false,
+            align: HorizontalAlignment::Leading,
+            filter: None,
+            read_only: false,
             empty_text: false,
             baseline: None,
             caret_hidden: false,
@@ -469,8 +500,18 @@ impl TextField {
         self.baseline = baseline;
     }
 
-    pub fn set_align_right(&mut self, align_right: bool) {
-        self.align_right = align_right;
+    pub fn set_alignment(&mut self, align: HorizontalAlignment) {
+        self.align = align;
+    }
+
+    /// Puts what goes into the text in the hands of `filter`, for typed and pasted text (`PlainDocument.insertString`).
+    pub fn set_filter(&mut self, filter: TextFilter) {
+        self.filter = Some(filter);
+    }
+
+    /// Keeps the text from being typed into, though it can be selected and copied (`setEditable(false)`).
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
     }
 
     /// Enables or disables the field: a disabled one shows its text in the inactive color.
@@ -479,6 +520,11 @@ impl TextField {
             self.enabled = enabled;
             cx.notify();
         }
+    }
+
+    /// The text's color while the field is disabled, other than the look and feel's (`setDisabledTextColor`).
+    pub fn set_disabled_color(&mut self, color: Option<Hsla>) {
+        self.disabled_color = color;
     }
 
     pub fn set_style(&mut self, style: TextFieldStyle) {
@@ -542,9 +588,22 @@ impl TextField {
         (anchor.min(self.caret), anchor.max(self.caret))
     }
 
-    fn replace(&mut self, start: usize, end: usize, text: &str, cx: &mut Context<Self>) {
+    fn replace(&mut self, mut start: usize, mut end: usize, text: &str, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         // Line breaks are not part of a single-line field.
-        let text = if self.multiline { text.replace("\r\n", "\n").replace('\r', "\n") } else { text.replace(['\n', '\r'], " ") };
+        let mut text = if self.multiline { text.replace("\r\n", "\n").replace('\r', "\n") } else { text.replace(['\n', '\r'], " ") };
+        if let Some(filter) = self.filter.as_ref().filter(|_| !text.is_empty()) {
+            // The text it replaces is removed first, also where nothing is let in.
+            let rest: String = self.text.chars().take(start).chain(self.text.chars().skip(end)).collect();
+            match filter(&rest, start, &text) {
+                Filtered::Nothing if start == end => return,
+                Filtered::Nothing => text.clear(),
+                Filtered::Insert(allowed) => text = allowed,
+                Filtered::Everything(whole) => (start, end, text) = (0, self.len(), whole),
+            }
+        }
         let (start_byte, end_byte) = (self.byte(start), self.byte(end));
         if end > start {
             self.undo.push(Edit::Remove { offset: start, text: self.text[start_byte..end_byte].to_owned() });
@@ -929,7 +988,7 @@ impl Render for TextField {
             placeholder: PlaceholderShows::Always,
         });
         if !self.enabled {
-            style.color = theme.color_or("TextField.inactiveForeground", 0x6F737A);
+            style.color = self.disabled_color.unwrap_or_else(|| theme.color_or("TextField.inactiveForeground", 0x6F737A));
         }
         use gpui::prelude::FluentBuilder as _;
         let enabled = self.enabled;
@@ -945,7 +1004,7 @@ impl Render for TextField {
         let (multiline, scroll_y, reveal) = (self.multiline, self.scroll_y, std::mem::take(&mut self.reveal));
         // The press that opened a cell's editor lands on its text as it is before any scrolling.
         let awaits_press = self.pressed.is_some();
-        let align_right = self.align_right;
+        let align = self.align;
         let empty_text = self.empty_text;
         let fixed_baseline = self.baseline;
         // `StatusText.DEFAULT_ATTRIBUTES`: grayed (`NamedColorUtil.getInactiveTextColor`).
@@ -1057,8 +1116,13 @@ impl Render for TextField {
                             // The line's rectangle (`modelToView`), at whole pixels: the baseline
                             // less the rounded ascent, not the glyphs' exact one.
                             let line_top = bounds.origin.y + px((baseline - metrics.ascent) as f32);
-                            // Right-aligned text ends a caret's width before the edge.
-                            let align = if align_right { (bounds.size.width - widest - px(1.)).max(px(0.)) } else { px(0.) };
+                            // What the text and the caret after it leave of the width goes before them, or half of it.
+                            let slack = (bounds.size.width - widest - px(1.)).max(px(0.));
+                            let align = match align {
+                                HorizontalAlignment::Leading => px(0.),
+                                HorizontalAlignment::Center => px((f32::from(slack) / 2.).floor()),
+                                HorizontalAlignment::Right => slack,
+                            };
                             // The view scrolls to keep the caret, a pixel wide, in it
                             // (`JTextField.scrollRectToVisible` through its visibility model), and no
                             // further than the text needs.

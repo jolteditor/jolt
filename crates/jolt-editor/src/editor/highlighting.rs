@@ -5,7 +5,8 @@ use std::ops::Range;
 use std::time::Duration;
 
 use gpui::{FontStyle, FontWeight};
-use jolt_theme::{EffectType, FontStyle as SchemeFontStyle, TextAttributes};
+use jolt_syntax::Backdrop;
+use jolt_theme::{Color, EditorColorsScheme, EffectType, FontStyle as SchemeFontStyle, TextAttributes};
 use jolt_ui::documentation_pane::CodeSpan;
 
 use super::*;
@@ -20,7 +21,14 @@ pub(super) struct Cached {
     version: Option<(u64, bool)>,
     names: Rc<Vec<jolt_syntax::Span>>,
     ranges: Vec<Range<usize>>,
+    shown: Highlighted,
+}
+
+/// What some characters of the source text are, in its order.
+#[derive(Clone, Default)]
+struct Highlighted {
     spans: Rc<Vec<jolt_syntax::Span>>,
+    backdrops: Rc<Vec<(Backdrop, Range<usize>)>>,
 }
 
 /// Characters of the shown document and their attributes.
@@ -28,56 +36,126 @@ pub(super) struct Cached {
 pub(super) struct Styled {
     range: Range<usize>,
     color: Option<Hsla>,
+    background: Option<Hsla>,
     font_style: SchemeFontStyle,
-    /// The color of a line under them.
-    underline: Option<Hsla>,
+    effects: Effects,
 }
 
-/// The columns of a line of `len` characters from `first` on that `styles` underline, with the color.
-pub(super) fn underlined(styles: &[Styled], first: usize, len: usize) -> impl Iterator<Item = (usize, usize, Hsla)> {
-    let styles = &styles[styles.partition_point(|style| style.range.end <= first)..];
-    let styles = styles.iter().take_while(move |style| style.range.start < first + len);
-    styles.filter_map(move |style| Some((style.range.start.max(first) - first, style.range.end.min(first + len) - first, style.underline?)))
-}
-
-#[cfg(test)]
 impl Styled {
-    fn plain(range: Range<usize>, color: Hsla) -> Self {
-        Self { range, color: Some(color), font_style: SchemeFontStyle::Plain, underline: None }
+    fn plain(range: Range<usize>, color: Option<Hsla>, font_style: SchemeFontStyle) -> Self {
+        Self { range, color, background: None, font_style, effects: Effects::default() }
+    }
+
+    /// The characters with a background, and its color.
+    pub(super) fn filled(&self) -> Option<(&Range<usize>, Hsla)> {
+        Some((&self.range, self.background?))
+    }
+
+    /// Those with a frame, and its color.
+    pub(super) fn framed(&self) -> Option<(&Range<usize>, Hsla)> {
+        Some((&self.range, self.effects.frame.map(hsla)?))
     }
 }
 
-/// The attributes of a key no bundled scheme has: bold and italic as the Markdown plugin's
-/// `colorSchemes/MarkdownDefault.xml` sets them, and Jolt's own choice of bold headings.
-fn default_attributes(key: &str) -> Option<&'static TextAttributes> {
-    const fn styled(font_style: SchemeFontStyle) -> TextAttributes {
-        TextAttributes {
-            foreground: None,
-            background: None,
-            effect_color: None,
-            error_stripe: None,
-            effect_type: EffectType::Boxed,
-            font_style,
+/// `TextAttributesEffectsBuilder.EffectSlot`: a place shows one of each.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Effects {
+    underline: Option<(EffectType, Color)>,
+    strikeout: Option<Color>,
+    frame: Option<Color>,
+    is_faded: bool,
+}
+
+impl Effects {
+    fn of(attributes: &TextAttributes) -> Self {
+        let (color, kind) = (attributes.effect_color, attributes.effect_type);
+        match kind {
+            EffectType::Strikeout => Self { strikeout: color, ..Self::default() },
+            EffectType::Boxed => Self { frame: color, ..Self::default() },
+            EffectType::Faded => Self { is_faded: is_faded(attributes), ..Self::default() },
+            _ => Self { underline: color.map(|color| (kind, color)), ..Self::default() },
         }
     }
-    static BOLD: TextAttributes = styled(SchemeFontStyle::Bold);
-    static ITALIC: TextAttributes = styled(SchemeFontStyle::Italic);
-    match key {
-        "MARKDOWN_BOLD" | "MARKDOWN_HEADER_LEVEL_1" => Some(&BOLD),
-        "MARKDOWN_ITALIC" => Some(&ITALIC),
-        _ => None,
+
+    fn over(self, under: Self) -> Self {
+        Self {
+            underline: self.underline.or(under.underline),
+            strikeout: self.strikeout.or(under.strikeout),
+            frame: self.frame.or(under.frame),
+            is_faded: self.is_faded || under.is_faded,
+        }
     }
+}
+
+/// Whether text with `attributes` is faded; like every effect, it takes a color to be one, though that doesn't show.
+pub(super) fn is_faded(attributes: &TextAttributes) -> bool {
+    attributes.effect_type == EffectType::Faded && attributes.effect_color.is_some()
+}
+
+/// What a scheme sets for some text.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Attributes {
+    foreground: Option<Color>,
+    background: Option<Color>,
+    is_bold: bool,
+    is_italic: bool,
+    effects: Effects,
+}
+
+impl Attributes {
+    /// `LayeredTextAttributes.create`: those of the span's keys over those of what it is in (`TextAttributes.merge`).
+    fn of(span: &jolt_syntax::Span, scheme: &EditorColorsScheme) -> Option<Self> {
+        let mut merged: Option<Self> = None;
+        for keys in std::iter::once(&span.keys).chain(&span.outer) {
+            let Some(attributes) = keys.iter().find_map(|key| scheme.attributes(key)) else { continue };
+            let above = merged.unwrap_or_default();
+            merged = Some(Self {
+                foreground: above.foreground.or(attributes.foreground),
+                background: above.background.or(attributes.background.filter(|_| !has_backdrop(keys))),
+                is_bold: above.is_bold || matches!(attributes.font_style, SchemeFontStyle::Bold | SchemeFontStyle::BoldItalic),
+                is_italic: above.is_italic || matches!(attributes.font_style, SchemeFontStyle::Italic | SchemeFontStyle::BoldItalic),
+                effects: above.effects.over(Effects::of(attributes)),
+            });
+        }
+        merged
+    }
+
+    fn font_style(&self) -> SchemeFontStyle {
+        match (self.is_bold, self.is_italic) {
+            (false, false) => SchemeFontStyle::Plain,
+            (true, false) => SchemeFontStyle::Bold,
+            (false, true) => SchemeFontStyle::Italic,
+            (true, true) => SchemeFontStyle::BoldItalic,
+        }
+    }
+}
+
+/// Whether the background of `keys` is behind the text's lines instead of the text (see [`Backdrop`]).
+fn has_backdrop(keys: jolt_syntax::Keys) -> bool {
+    [Backdrop::BlockQuote, Backdrop::CodeFence, Backdrop::CodeSpan].iter().any(|kind| keys.first() == Some(&kind.key()))
+}
+
+/// The columns of a line of `len` characters from `first` on that `styles` give an effect.
+pub(super) fn with_effects(styles: &[Styled], first: usize, len: usize) -> impl Iterator<Item = (Range<usize>, EffectType, Hsla)> {
+    let styles = &styles[styles.partition_point(|style| style.range.end <= first)..];
+    let styles = styles.iter().take_while(move |style| style.range.start < first + len);
+    styles.flat_map(move |style| {
+        let columns = style.range.start.max(first) - first..style.range.end.min(first + len) - first;
+        let strikeout = style.effects.strikeout.map(|color| (EffectType::Strikeout, color));
+        let effects = style.effects.underline.into_iter().chain(strikeout);
+        effects.map(move |(kind, color)| (columns.clone(), kind, hsla(color)))
+    })
 }
 
 /// How text looks when copied with the colors of `scheme`.
-pub(super) fn looks(spans: Vec<jolt_syntax::Span>, scheme: &jolt_theme::EditorColorsScheme) -> Vec<(Range<usize>, crate::rich_copy::Look)> {
+pub(super) fn looks(spans: Vec<jolt_syntax::Span>, scheme: &EditorColorsScheme) -> Vec<(Range<usize>, crate::rich_copy::Look)> {
     let look = |span: jolt_syntax::Span| {
-        let attributes = span.keys.iter().find_map(|key| scheme.attributes(key).or_else(|| default_attributes(key)))?;
+        let attributes = Attributes::of(&span, scheme)?;
         let look = crate::rich_copy::Look {
             foreground: attributes.foreground,
             background: attributes.background,
-            bold: matches!(attributes.font_style, SchemeFontStyle::Bold | SchemeFontStyle::BoldItalic),
-            italic: matches!(attributes.font_style, SchemeFontStyle::Italic | SchemeFontStyle::BoldItalic),
+            bold: attributes.is_bold,
+            italic: attributes.is_italic,
         };
         Some((span.range, look))
     };
@@ -94,13 +172,13 @@ pub fn code_spans(language: Option<&str>, code: &str, cx: &App) -> Vec<CodeSpan>
     let scheme = cx.theme().popup_scheme();
     let plain = hsla(scheme.default_foreground());
     let look = |span: jolt_syntax::Span| {
-        let attributes = span.keys.iter().find_map(|key| scheme.attributes(key).or_else(|| default_attributes(key)))?;
+        let attributes = Attributes::of(&span, scheme)?;
         Some(CodeSpan {
             range: span.range,
             // Text in the editor's own color is as if not highlighted.
             color: attributes.foreground.map(hsla).filter(|color| *color != plain),
-            bold: matches!(attributes.font_style, SchemeFontStyle::Bold | SchemeFontStyle::BoldItalic),
-            italic: matches!(attributes.font_style, SchemeFontStyle::Italic | SchemeFontStyle::BoldItalic),
+            bold: attributes.is_bold,
+            italic: attributes.is_italic,
         })
     };
     let shown = |span: &CodeSpan| span.color.is_some() || span.bold || span.italic;
@@ -111,17 +189,19 @@ pub fn code_spans(language: Option<&str>, code: &str, cx: &App) -> Vec<CodeSpan>
 /// syntax's, whose font style stays (`IterationState.reinit` merges their attributes). Both are in
 /// the text's order.
 pub(super) fn recolored(styles: Vec<Styled>, ranges: impl Iterator<Item = Range<usize>>, color: Hsla) -> Vec<Styled> {
-    restyled(styles, ranges, Some(color), SchemeFontStyle::Plain)
+    restyled(styles, ranges, Some(color), SchemeFontStyle::Plain, false)
 }
 
-/// The same with a font style, which goes over the syntax's unless it is plain, and maybe without a color.
+/// The same with a font style, which goes over the syntax's unless it is plain, maybe without a color, and maybe faded.
 pub(super) fn restyled(
     styles: Vec<Styled>,
     ranges: impl Iterator<Item = Range<usize>>,
     color: Option<Hsla>,
     font_style: SchemeFontStyle,
+    is_faded: bool,
 ) -> Vec<Styled> {
-    let plain = |range| Styled { range, color, font_style, underline: None };
+    let faded = Effects { is_faded, ..Effects::default() };
+    let plain = |range| Styled { effects: faded, ..Styled::plain(range, color, font_style) };
     let mut styles = std::collections::VecDeque::from(styles);
     let mut result = Vec::with_capacity(styles.len());
     for range in ranges.filter(|range| !range.is_empty()) {
@@ -136,7 +216,8 @@ pub(super) fn restyled(
                     result.push(plain(done..start));
                 }
                 let font_style = if font_style == SchemeFontStyle::Plain { style.font_style } else { font_style };
-                result.push(Styled { range: start..end, color: color.or(style.color), font_style, ..style.clone() });
+                let effects = faded.over(style.effects);
+                result.push(Styled { range: start..end, color: color.or(style.color), font_style, effects, ..style.clone() });
                 done = end;
             }
             if style.range.end > range.end {
@@ -181,13 +262,22 @@ impl Editor {
     }
 }
 
+/// The parts of `range` in none of `others`, which are in the text's order and apart.
+fn outside(range: Range<usize>, others: &[Range<usize>]) -> impl Iterator<Item = Range<usize>> {
+    let others = &others[others.partition_point(|other| other.end <= range.start)..];
+    let others = others.iter().take_while(|other| other.start < range.end);
+    let ends = std::iter::once(range.start).chain(others.clone().map(|other| other.end));
+    let starts = others.map(|other| other.start).chain([range.end]);
+    ends.zip(starts).filter(|(from, to)| from < to).map(|(from, to)| from..to).collect::<Vec<_>>().into_iter()
+}
+
 impl Frame {
-    /// The attributes of the lines `lines`, in the text's order.
-    pub(super) fn syntax_styles(&self, lines: Range<usize>, width: Pixels) -> Vec<Styled> {
+    /// What is in the lines `lines` as far as it shows.
+    fn highlighted(&self, lines: Range<usize>, width: Pixels) -> Highlighted {
         let source = self.projection.as_ref().map_or(&self.document, |projection| &projection.source);
         let version = source.syntax().map(jolt_syntax::Syntax::version);
         if version.is_none() && self.names.is_empty() && !source.is_template() {
-            return Vec::new();
+            return Highlighted::default();
         }
         let mut ranges: Vec<Range<usize>> = Vec::new();
         for line in lines {
@@ -203,45 +293,51 @@ impl Frame {
             }
         }
         let mut cache = self.highlights.borrow_mut();
-        let spans = match &*cache {
-            Some(cached)
-                if cached.version == version
-                    && !source.is_template()
-                    && Rc::ptr_eq(&cached.names, &self.names)
-                    && cached.ranges == ranges =>
-            {
-                cached.spans.clone()
-            }
-            _ => {
-                let spans = Rc::new(
-                    ranges
-                        .iter()
-                        .flat_map(|range| semantic::merged(source.highlights(range.clone()), &self.names, range.clone()))
-                        .collect::<Vec<_>>(),
-                );
-                *cache = Some(Cached { version, names: self.names.clone(), ranges, spans: spans.clone() });
-                spans
-            }
-        };
+        if let Some(cached) = &*cache
+            && cached.version == version
+            && !source.is_template()
+            && Rc::ptr_eq(&cached.names, &self.names)
+            && cached.ranges == ranges
+        {
+            return cached.shown.clone();
+        }
+        let spans = ranges.iter().flat_map(|range| semantic::merged(source.highlights(range.clone()), &self.names, range.clone()));
+        let all = ranges.first().zip(ranges.last()).map_or(0..0, |(first, last)| first.start..last.end);
+        let shown = Highlighted { spans: Rc::new(spans.collect()), backdrops: Rc::new(source.backdrops(all)) };
+        *cache = Some(Cached { version, names: self.names.clone(), ranges, shown: shown.clone() });
+        shown
+    }
+
+    /// The parts of the source text with a background of their own in the lines `lines`.
+    pub(super) fn backdrops(&self, lines: Range<usize>, width: Pixels) -> Rc<Vec<(Backdrop, Range<usize>)>> {
+        self.highlighted(lines, width).backdrops
+    }
+
+    /// The attributes of the lines `lines`, in the text's order.
+    pub(super) fn syntax_styles(&self, lines: Range<usize>, width: Pixels) -> Vec<Styled> {
+        let spans = self.highlighted(lines, width).spans;
         let mut styles = Vec::new();
-        for span in spans.iter() {
-            let Some(attributes) = span.keys.iter().find_map(|key| self.scheme.attributes(key).or_else(|| default_attributes(key))) else {
-                continue;
-            };
-            let color = attributes.foreground.map(hsla);
-            let underline = (attributes.effect_type == EffectType::LineUnderscore).then_some(attributes.effect_color).flatten().map(hsla);
+        let spans = spans.iter().flat_map(|span| outside(span.range.clone(), &self.erased).map(move |range| (range, span)));
+        for (range, span) in spans {
+            let Some(attributes) = Attributes::of(span, &self.scheme) else { continue };
             let shown = match &self.projection {
-                Some(projection) => projection.shown_ranges(span.range.clone()),
-                None => vec![span.range.clone()],
+                Some(projection) => projection.shown_ranges(range),
+                None => vec![range],
             };
-            styles.extend(shown.into_iter().map(|range| Styled { range, color, font_style: attributes.font_style, underline }));
+            styles.extend(shown.into_iter().map(|range| Styled {
+                range,
+                color: attributes.foreground.map(hsla),
+                background: attributes.background.map(hsla),
+                font_style: attributes.font_style(),
+                effects: attributes.effects,
+            }));
         }
         styles
     }
 
     /// Leaves the signs of wraps out of the text. Gives where those that show are, and their color.
     pub(super) fn wrap_signs(&self, styles: Vec<Styled>, lines: Range<usize>, cx: &App) -> (Vec<Styled>, Vec<Position>, Hsla) {
-        let color = cx.theme().scheme_color("SOFT_WRAP_SIGN_COLOR").unwrap_or(self.colors.text);
+        let color = self.scheme.color("SOFT_WRAP_SIGN_COLOR").map_or(self.colors.text, hsla);
         let Some(projection) = self.projection.as_ref().filter(|_| !lines.is_empty()) else { return (styles, Vec::new(), color) };
         let last = lines.end - 1;
         let shown = self.document.char_index(lines.start, 0)..self.document.char_index(last, self.document.line_len(last));
@@ -262,17 +358,19 @@ impl Frame {
     }
 
     /// The placeholders in their own color and font style (`FOLDED_TEXT_ATTRIBUTES`).
-    pub(super) fn with_placeholders(&self, styles: Vec<Styled>, lines: Range<usize>, cx: &App) -> Vec<Styled> {
-        let Some(folded) = cx.theme().scheme_attributes("FOLDED_TEXT_ATTRIBUTES") else { return styles };
-        restyled(styles, self.placeholders(lines).into_iter(), folded.foreground.map(hsla), folded.font_style)
+    pub(super) fn with_placeholders(&self, styles: Vec<Styled>, lines: Range<usize>) -> Vec<Styled> {
+        let Some(folded) = self.scheme.attributes_or_fallback("FOLDED_TEXT_ATTRIBUTES") else { return styles };
+        restyled(styles, self.placeholders(lines).into_iter(), folded.foreground.map(hsla), folded.font_style, is_faded(folded))
     }
 
-    fn document_position(&self, at: usize) -> Position {
+    pub(super) fn document_position(&self, at: usize) -> Position {
         let (line, column) = self.document.position_of(at);
         Position { line, column }
     }
 
     pub(super) fn shape_line(&self, line: usize, display: &DisplayLine, styles: &[Styled], window: &Window) -> LaidOut {
+        // `ColorUtil.editorFaded`.
+        let faded = if jolt_ui::color_util::is_dark(hsla(self.scheme.default_background())) { 0.6 } else { 0.5 };
         let run = |len, style: Option<&Styled>| {
             let mut font = self.font.clone();
             match style.map(|style| style.font_style).unwrap_or_default() {
@@ -281,10 +379,11 @@ impl Frame {
                 SchemeFontStyle::Italic => font.style = FontStyle::Italic,
                 SchemeFontStyle::BoldItalic => (font.weight, font.style) = (FontWeight::BOLD, FontStyle::Italic),
             }
+            let color = style.and_then(|style| style.color).unwrap_or(self.colors.text);
             TextRun {
                 len,
                 font,
-                color: style.and_then(|style| style.color).unwrap_or(self.colors.text),
+                color: if style.is_some_and(|style| style.effects.is_faded) { color.opacity(faded) } else { color },
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -320,9 +419,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn text_fades_with_any_attribute_that_is_faded() {
+        let faded = TextAttributes { effect_type: EffectType::Faded, effect_color: Some(Color::BLACK), ..Default::default() };
+        assert!(is_faded(&faded));
+        assert!(!is_faded(&TextAttributes { effect_color: None, ..faded.clone() }));
+        let (syntax, frame) = (Effects::of(&faded), Effects { frame: Some(Color::BLACK), ..Effects::default() });
+        assert!(frame.over(syntax).is_faded && syntax.over(frame).frame.is_some());
+        let styles = vec![Styled::plain(0..4, Some(gpui::red()), SchemeFontStyle::Bold)];
+        let shown = restyled(styles, std::iter::once(2..6), None, SchemeFontStyle::Plain, true);
+        let of = |range, color, style, is_faded| Styled {
+            effects: Effects { is_faded, ..Effects::default() },
+            ..Styled::plain(range, color, style)
+        };
+        let red = Some(gpui::red());
+        let expected = [
+            of(0..2, red, SchemeFontStyle::Bold, false),
+            of(2..4, red, SchemeFontStyle::Bold, true),
+            of(4..6, None, SchemeFontStyle::Plain, true),
+        ];
+        assert_eq!(shown, expected);
+    }
+
+    #[test]
     fn matches_color_their_text_over_the_syntax() {
         let (syntax, found) = (gpui::red(), gpui::black());
-        let of = |range, color| Styled { font_style: SchemeFontStyle::Bold, ..Styled::plain(range, color) };
+        let of = |range, color| Styled::plain(range, Some(color), SchemeFontStyle::Bold);
+        let plain = |range, color| Styled::plain(range, Some(color), SchemeFontStyle::Plain);
         let styles = vec![of(0..4, syntax), of(6..10, syntax), of(12..14, syntax)];
         let shown = recolored(styles, [1..2, 3..7, 8..8, 20..22].into_iter(), found);
         let expected = vec![
@@ -330,12 +452,25 @@ mod tests {
             of(1..2, found),
             of(2..3, syntax),
             of(3..4, found),
-            Styled::plain(4..6, found),
+            plain(4..6, found),
             of(6..7, found),
             of(7..10, syntax),
             of(12..14, syntax),
-            Styled::plain(20..22, found),
+            plain(20..22, found),
         ];
         assert_eq!(shown, expected);
+    }
+
+    #[test]
+    fn styles_of_what_text_is_in_show_through() {
+        let scheme = jolt_theme::load_editor_scheme("Islands Dark", jolt_theme::Os::Mac).unwrap();
+        let of = |keys: jolt_syntax::Keys, outer: &[jolt_syntax::Keys]| {
+            Attributes::of(&jolt_syntax::Span { range: 0..1, keys, outer: outer.to_vec() }, &scheme).unwrap()
+        };
+        let both = of(&["MARKDOWN_BOLD"], &[&["MARKDOWN_ITALIC"], &["MARKDOWN_TEXT"], &["DEFAULT_KEYWORD"]]);
+        assert_eq!(both.font_style(), SchemeFontStyle::BoldItalic);
+        assert_eq!(both.foreground, scheme.attributes("DEFAULT_KEYWORD").unwrap().foreground);
+        // Code has its background from the backdrops.
+        assert_eq!(of(&["MARKDOWN_CODE_SPAN"], &[]).background, None);
     }
 }

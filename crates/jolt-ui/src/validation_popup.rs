@@ -28,8 +28,6 @@ const INSET_X: f32 = 8.;
 /// `showPopup`: the popup's place from the component's visible rectangle.
 const OFFSET_X: f32 = 40.;
 const GAP_ABOVE: f32 = 6.;
-/// `Caret.width`, which a text pane's preferred width makes room for.
-const CARET_WIDTH: f32 = 1.;
 
 struct ValidationPopup {
     lines: Vec<Line>,
@@ -52,7 +50,7 @@ fn layout(message: &str, warning: bool, window: &Window, cx: &App) -> (Vec<Line>
     let width = lines.iter().map(|line| line.pieces.last().map_or(0., |piece| piece.x + measure(&piece.text))).fold(0., f32::max).ceil();
     let height = wrapped_text::height(&lines);
     // `BasicTextUI.getPreferredSize` adds the caret's width to the text's.
-    (lines, width + CARET_WIDTH + 2. * INSET_X, height + 2. * INSET_Y)
+    (lines, width + crate::text_metrics::TEXT_PANE_CARET_WIDTH + 2. * INSET_X, height + 2. * INSET_Y)
 }
 
 /// `JBUI.CurrentTheme.Validator`: the background, the border and the text.

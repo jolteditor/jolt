@@ -126,6 +126,8 @@ pub struct GutterLayout {
     pub icons_width: f32,
     folding_width: f32,
     extra_right_width: f32,
+    /// The gap after them all.
+    last_gap: f32,
 }
 
 /// The folding area and the extra right free painters', at the editor's scale.
@@ -167,6 +169,7 @@ impl GutterLayout {
             icons_width,
             folding_width,
             extra_right_width,
+            last_gap: LAST_GAP,
         }
     }
 }
@@ -175,7 +178,7 @@ impl GutterLayout {
     /// Where the extra right free painters area starts (`getExtraLineMarkerFreePaintersAreaOffset`),
     /// before its 1-pixel gap at the gutter's right edge.
     pub fn extra_right_free_painters_x(&self) -> f32 {
-        self.width - LAST_GAP - self.extra_right_width
+        self.width - self.last_gap - self.extra_right_width
     }
 
     /// The extra right free painters area's width (`getExtraRightFreePaintersAreaWidth`).
@@ -185,7 +188,7 @@ impl GutterLayout {
 
     /// Where the folding area starts, and how wide it is.
     pub fn folding_area(&self) -> (f32, f32) {
-        (self.width - LAST_GAP - self.extra_right_width - self.folding_width, self.folding_width)
+        (self.width - self.last_gap - self.extra_right_width - self.folding_width, self.folding_width)
     }
 
     /// The layout with the folding outline off, in a file's editor.
@@ -237,7 +240,14 @@ impl GutterLayout {
             icons_width: 0.,
             folding_width: 0.,
             extra_right_width: 0.,
+            last_gap: 0.,
         }
+    }
+
+    /// With neither line numbers nor line markers: the folding area alone.
+    pub fn only_folding(scale: GutterScale) -> Self {
+        let (width, _) = right_areas(scale);
+        Self { width, separator_x: width - SEPARATOR_INSET, folding_width: width, ..Self::none() }
     }
 
     /// The layout without line numbers (`isLineNumbersShown` off): the gap before them, their
@@ -257,6 +267,7 @@ impl GutterLayout {
             icons_width,
             folding_width,
             extra_right_width,
+            last_gap: LAST_GAP,
         }
     }
 }

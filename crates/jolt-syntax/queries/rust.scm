@@ -11,3 +11,10 @@
 (attribute_item ["#" "[" "]"] @attribute)
 (inner_attribute_item ["#" "!" "[" "]"] @attribute)
 (lifetime (identifier) @type)
+(struct_item name: (_) @type.definition)
+(enum_item name: (_) @type.definition)
+(union_item name: (_) @type.definition)
+(type_item name: (_) @type.definition)
+(trait_item name: (_) @type.interface)
+(block_comment) @comment.block
+(block_comment (doc_comment)) @comment.documentation

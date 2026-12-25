@@ -39,9 +39,23 @@ impl LinkedLabel {
         self.lines.push(parts);
         self
     }
+
+    /// The width it needs to show its lines whole.
+    pub fn width(&self, window: &Window, cx: &App) -> f32 {
+        let theme = cx.theme();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let width = |part: &LabelPart| f32::from(java_string_width(part.text(), &font, theme.ui_font_size, window));
+        ICON_SIZE + ICON_GAP + self.lines.iter().map(|parts| parts.iter().map(width).sum()).fold(0., f32::max)
+    }
 }
 
 impl LabelPart {
+    fn text(&self) -> &str {
+        match self {
+            Self::Text(text) | Self::Link(text, _) => text,
+        }
+    }
+
     pub fn link(text: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         Self::Link(text.into(), Box::new(on_click))
     }

@@ -56,7 +56,7 @@ impl EditorArea {
         let file = path.to_path_buf();
         let task = cx.background_spawn(async move {
             let base = base.unwrap_or_else(|| load_base(&file));
-            let ranges = base.as_ref().map(|base| jolt_editor::line_status::compute(base, &text));
+            let ranges = base.as_ref().map(|base| jolt_editor::line_status::compute_marked(base, &text));
             (base, ranges)
         });
         let path = path.to_path_buf();
@@ -201,8 +201,8 @@ impl EditorArea {
 
 /// A file's markers against its VCS base, none when it isn't tracked
 /// (`LineStatusTrackerManager` for an editor of a file not open in a tab).
-pub(crate) fn line_status_ranges(path: &Path, text: &str) -> Option<Vec<jolt_editor::line_status::LineStatusRange>> {
-    load_base(path).map(|base| jolt_editor::line_status::compute(&base, text))
+pub(crate) fn line_status_ranges(path: &Path, text: &str) -> Option<Vec<jolt_editor::line_status::MarkedRange>> {
+    load_base(path).map(|base| jolt_editor::line_status::compute_marked(&base, text))
 }
 
 /// The file's content in `HEAD`, or none for a file outside a repository or not tracked

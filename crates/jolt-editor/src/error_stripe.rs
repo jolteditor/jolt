@@ -109,6 +109,8 @@ pub struct ErrorStripe {
     /// The marks, by layer, lowest first, then by offset, and whether the stripe is on the editor's left.
     marks: Rc<Vec<StripeMark>>,
     mirrored: bool,
+    /// The scheme of its colors, if not the editors'.
+    scheme: Option<std::sync::Arc<jolt_theme::EditorColorsScheme>>,
 }
 
 /// A click in the stripe, this far from its top (`mouseClicked`).
@@ -120,6 +122,11 @@ impl EventEmitter<StripeClicked> for ErrorStripe {}
 const CLICK_SLOP: f32 = 2.;
 
 impl ErrorStripe {
+    pub fn set_scheme(&mut self, scheme: std::sync::Arc<jolt_theme::EditorColorsScheme>, cx: &mut Context<Self>) {
+        self.scheme = Some(scheme);
+        cx.notify();
+    }
+
     pub fn new(block: impl Fn(ScrollRange, bool) -> Pixels + 'static, scroll_to: impl Fn(Pixels, &mut Window, &mut App) + 'static) -> Self {
         Self {
             range: Rc::new(Cell::new(ScrollRange::default())),
@@ -138,6 +145,7 @@ impl ErrorStripe {
             last: Rc::new(Cell::new((px(-1.), Bounds::default()))),
             marks: Rc::default(),
             mirrored: false,
+            scheme: None,
         }
     }
 
@@ -467,8 +475,9 @@ impl Render for ErrorStripe {
         let theme = cx.theme();
         // The editor color scheme's `ScrollBar.Mac` colors (`ColorKey.FUNCTION_KEY`).
         let color = |key: &str, dark: u32| {
-            theme
-                .editor_scheme()
+            self.scheme
+                .as_ref()
+                .unwrap_or_else(|| theme.editor_scheme())
                 .color(key)
                 .map(hsla)
                 .unwrap_or_else(|| hsla(jolt_theme::Color::rgba((dark >> 16) as u8, (dark >> 8) as u8, dark as u8, (dark >> 24) as u8)))
@@ -505,7 +514,7 @@ impl Render for ErrorStripe {
                     // The marks under the thumb (`paintTrack`, `drawErrorStripeMarkers`).
                     paint_marks(&marks, mirrored, bounds, range, window);
                     // `paintMacThumb` through `ScrollBarPainter.Thumb`: the outline 1px around the
-                    // fill, both capsules, the colors mixed toward the hovered ones while bright.
+                    // fill unless it has the fill's color, both capsules, the colors mixed toward the hovered ones while bright.
                     if let Some(fill_bounds) = geometry.fill {
                         let fill = mix(colors.thumb, colors.thumb_hovered, mixer);
                         let border = mix(colors.border, colors.border_hovered, mixer);
@@ -514,14 +523,16 @@ impl Render for ErrorStripe {
                             size(fill_bounds.size.width + px(2.), fill_bounds.size.height + px(2.)),
                         );
                         window.paint_quad(gpui::fill(fill_bounds, fill).corner_radii(fill_bounds.size.width / 2.));
-                        window.paint_quad(quad(
-                            outline,
-                            outline.size.width / 2.,
-                            gpui::transparent_black(),
-                            px(1.),
-                            border,
-                            BorderStyle::Solid,
-                        ));
+                        if border != fill {
+                            window.paint_quad(quad(
+                                outline,
+                                outline.size.width / 2.,
+                                gpui::transparent_black(),
+                                px(1.),
+                                border,
+                                BorderStyle::Solid,
+                            ));
+                        }
                     }
 
                     let handler = entity.clone();

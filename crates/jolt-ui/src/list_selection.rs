@@ -276,6 +276,21 @@ pub struct Viewport {
     pub ends: Option<std::rc::Rc<[f32]>>,
 }
 
+/// `JViewport.positionAdjustment`: how far a span of `size` moves to show in a view `extent` long, where it is at `at`.
+/// `JBViewport.scrollRectToVisible` cuts it to the view's length from its start.
+pub(crate) fn position_adjustment(extent: f32, size: f32, at: f32) -> f32 {
+    let size = size.min(extent);
+    if (at >= 0. && size + at <= extent) || (at <= 0. && size + at >= extent) {
+        0.
+    } else if at > 0. && size <= extent {
+        extent - size - at
+    } else if at >= 0. || size <= extent {
+        -at
+    } else {
+        extent - size - at
+    }
+}
+
 /// `ScrollingUtil.ROW_PADDING`: the rows kept in view beyond a row moved to.
 const ROW_PADDING: isize = 2;
 
@@ -339,18 +354,7 @@ impl Viewport {
         };
         let ((top_start, top_end), (bottom_start, bottom_end)) = (rect(top), rect(bottom));
         let (start, end) = (top_start.min(bottom_start), top_end.max(bottom_end));
-        let (at, extent) = (start - self.offset, self.height);
-        let size = (end - start + self.bar_room).min(extent);
-        // `JViewport.positionAdjustment`: how far the span moves within the viewport.
-        let adjustment = if (at >= 0. && size + at <= extent) || (at <= 0. && size + at >= extent) {
-            0.
-        } else if at > 0. && size <= extent {
-            extent - size - at
-        } else if at >= 0. || size <= extent {
-            -at
-        } else {
-            extent - size - at
-        };
+        let adjustment = position_adjustment(self.height, end - start + self.bar_room, start - self.offset);
         let limit = (self.row_top(self.rows as isize) + self.inset + self.bar_room - self.height).max(0.);
         // Rows that have gone since the last layout pull the view back first, and then it moves as far as from where it was.
         self.offset = (self.offset.min(limit) - adjustment).clamp(0., limit);

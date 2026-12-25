@@ -1,6 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/editor-ui-ex/src/com/intellij/openapi/editor/colors/impl/AbstractColorsScheme.java
 // - platform/editor-ui-ex/src/com/intellij/openapi/editor/colors/impl/ColorsSchemeSerDe.java
+// - platform/editor-ui-ex/src/com/intellij/openapi/editor/colors/impl/EditorColorsSchemeImpl.java
 // - platform/editor-ui-ex/src/com/intellij/openapi/editor/colors/impl/TextAttributesReader.java
 // - platform/editor-ui-ex/src/com/intellij/openapi/editor/colors/impl/ValueElementReader.java
 
@@ -8,7 +10,8 @@
 //! attributes (`TEXT`, `DEFAULT_KEYWORD`, ...) the editor paints with, read from IntelliJ's scheme
 //! XML. A scheme names a parent and falls back to it for everything it leaves out.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use roxmltree::Node;
 
@@ -46,32 +49,219 @@ pub struct TextAttributes {
     pub font_style: FontStyle,
 }
 
-#[derive(Clone, Debug)]
-enum Attributes {
-    Defined(TextAttributes),
-    /// `baseAttributes="..."`: use the key's fallback key.
+/// What a scheme itself says of a color key.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OwnColor {
+    Defined(Color),
+    /// `NULL_COLOR_MARKER`: no color, which hides the parent's.
+    Empty,
+    /// `INHERITED_COLOR_MARKER` (`baseAttributes="..."`): the color of the key's fallback key.
     Inherited,
 }
 
-#[derive(Clone, Debug, Default)]
+/// What a scheme itself says of a text attributes key.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OwnAttributes {
+    Defined(TextAttributes),
+    /// `INHERITED_ATTRS_MARKER` (`baseAttributes="..."`): the attributes of the key's fallback key.
+    Inherited,
+}
+
+/// Whose a scheme is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SchemeOrigin {
+    #[default]
+    Bundled,
+    /// The user's changes of a bundled scheme, which is its parent (an "editable copy").
+    EditedCopy,
+    /// The user's own: a copy under another name or an imported one.
+    User,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct EditorColorsScheme {
     pub name: String,
-    parent: Option<Box<EditorColorsScheme>>,
-    /// `None` is an explicitly empty color, which hides the parent's.
-    colors: HashMap<String, Option<Color>>,
-    attributes: HashMap<String, Attributes>,
+    pub origin: SchemeOrigin,
+    pub(crate) parent: Option<Arc<EditorColorsScheme>>,
+    pub(crate) colors: HashMap<String, OwnColor>,
+    pub(crate) attributes: HashMap<String, OwnAttributes>,
+    pub(crate) meta_info: BTreeMap<String, String>,
     pub line_spacing: Option<f32>,
     pub font_size: Option<f32>,
     pub font_name: Option<String>,
 }
 
+/// The key that `key` takes its color from where a scheme has none for it (`ColorKey.getFallbackColorKey`).
+pub fn fallback_color_key(key: &str) -> Option<&'static str> {
+    fallback(crate::fallback_keys::COLORS, key)
+}
+
+/// The same for text attributes (`TextAttributesKey.getFallbackAttributeKey`).
+pub fn fallback_attributes_key(key: &str) -> Option<&'static str> {
+    fallback(crate::fallback_keys::ATTRIBUTES, key)
+}
+
+fn fallback(table: &'static [(&'static str, &'static str)], key: &str) -> Option<&'static str> {
+    table.binary_search_by_key(&key, |(key, _)| key).ok().map(|index| table[index].1)
+}
+
+/// `FileStatusFactory.getFilestatusColorKeyPrefix`: colors that are set on their own page.
+const FILE_STATUS_PREFIX: &str = "FILESTATUS_";
+
 impl EditorColorsScheme {
-    /// The color for `key`, from this scheme or its parents.
+    /// The color for `key`, from this scheme or its parents, else that of its fallback key
+    /// (`EditorColorsSchemeImpl.getColor`).
     pub fn color(&self, key: &str) -> Option<Color> {
-        match self.colors.get(key) {
-            Some(color) => *color,
-            None => self.parent.as_ref().and_then(|parent| parent.color(key)),
+        match self.defined_color(key) {
+            Some(OwnColor::Defined(color)) => Some(color),
+            Some(OwnColor::Empty) => None,
+            Some(OwnColor::Inherited) | None => {
+                let fallback = fallback_color_key(key).and_then(|fallback| self.color(fallback));
+                fallback.or_else(|| self.parent.as_ref()?.color(key))
+            }
         }
+    }
+
+    /// The color for `key` with the key's own default color where no scheme says anything (`DefaultColorsScheme.getColor`):
+    /// one for light themes and one for dark ones (`JBColor`).
+    pub fn color_or_default(&self, key: &str, dark: bool) -> Option<Color> {
+        let default = || {
+            let table = crate::fallback_keys::DEFAULT_COLORS;
+            let (_, light, dark_color) = table[table.binary_search_by_key(&key, |(key, ..)| key).ok()?];
+            let [a, r, g, b] = (if dark { dark_color } else { light }).to_be_bytes();
+            Some(Color::rgba(r, g, b, a))
+        };
+        self.color(key).or_else(|| default().filter(|_| self.defined_color(key) != Some(OwnColor::Empty)))
+    }
+
+    /// What this scheme or its nearest parent says of `key` itself (`getDirectlyDefinedColor`).
+    pub fn defined_color(&self, key: &str) -> Option<OwnColor> {
+        self.colors.get(key).copied().or_else(|| self.parent.as_ref()?.defined_color(key))
+    }
+
+    /// The same for text attributes (`getDirectlyDefinedAttributes`).
+    pub fn defined_attributes(&self, key: &str) -> Option<&OwnAttributes> {
+        self.attributes.get(key).or_else(|| self.parent.as_ref()?.defined_attributes(key))
+    }
+
+    /// The attributes for `key`, else those of its fallback key (`EditorColorsSchemeImpl.getAttributes`).
+    pub fn attributes_or_fallback(&self, key: &str) -> Option<&TextAttributes> {
+        match self.defined_attributes(key) {
+            Some(OwnAttributes::Defined(attributes)) => Some(attributes),
+            Some(OwnAttributes::Inherited) | None => {
+                let fallback = fallback_attributes_key(key).and_then(|fallback| self.attributes_or_fallback(fallback));
+                fallback.or_else(|| self.parent.as_ref()?.attributes_or_fallback(key))
+            }
+        }
+    }
+
+    /// Whether `key` takes its color from its fallback key (`MyColorScheme.isInherited`).
+    pub fn inherits_color(&self, key: &str) -> bool {
+        fallback_color_key(key).is_some_and(|fallback| match self.defined_color(key) {
+            Some(own) => own == OwnColor::Inherited,
+            None => self.color(fallback).is_some(),
+        })
+    }
+
+    /// The same for text attributes.
+    pub fn inherits_attributes(&self, key: &str) -> bool {
+        fallback_attributes_key(key).is_some_and(|fallback| match self.defined_attributes(key) {
+            Some(own) => *own == OwnAttributes::Inherited,
+            None => self.attributes_or_fallback(fallback).is_some(),
+        })
+    }
+
+    /// Changes what this scheme says of `key`, and says nothing where its parent says the same (`writeColor`).
+    pub fn set_color(&mut self, key: &str, color: OwnColor) {
+        let parent = self.parent.as_ref().and_then(|parent| parent.defined_color(key));
+        let same = parent == Some(color) || color == OwnColor::Inherited && parent.is_none();
+        if same {
+            self.colors.remove(key);
+        } else {
+            self.colors.insert(key.to_owned(), color);
+        }
+    }
+
+    /// The same for text attributes (`writeAttribute`).
+    pub fn set_attributes(&mut self, key: &str, attributes: OwnAttributes) {
+        let parent = self.parent.as_ref().and_then(|parent| parent.defined_attributes(key));
+        let same = parent == Some(&attributes) || attributes == OwnAttributes::Inherited && parent.is_none();
+        if same {
+            self.attributes.remove(key);
+        } else {
+            self.attributes.insert(key.to_owned(), attributes);
+        }
+    }
+
+    /// The bundled scheme that this one is a changed copy of (`AbstractColorsScheme.getOriginal`).
+    pub fn original(&self) -> Option<&EditorColorsScheme> {
+        self.parent.as_deref().filter(|_| self.origin == SchemeOrigin::EditedCopy)
+    }
+
+    /// Whether it is a changed copy with another value than its original for some key; the file status colors don't count
+    /// (`SchemesPanel.differsFromDefault`).
+    pub fn differs_from_original(&self) -> bool {
+        let Some(original) = self.original() else { return false };
+        let font = |scheme: &Self| (scheme.line_spacing, scheme.font_size, scheme.font_name.clone());
+        font(self) != Default::default()
+            || self.colors.keys().any(|key| !key.starts_with(FILE_STATUS_PREFIX) && self.color(key) != original.color(key))
+            || self.attributes.keys().any(|key| self.attributes_or_fallback(key) != original.attributes_or_fallback(key))
+    }
+
+    /// Whether the scheme is a changed copy without any change: there is nothing to keep of it.
+    pub fn is_unchanged_copy(&self) -> bool {
+        let font = self.line_spacing.is_none() && self.font_size.is_none() && self.font_name.is_none();
+        self.origin == SchemeOrigin::EditedCopy && self.colors.is_empty() && self.attributes.is_empty() && font
+    }
+
+    /// Forgets the changes, but for the file status colors (`copyPreservingFileStatusColors`).
+    pub fn reset_to_original(&mut self) {
+        if self.origin == SchemeOrigin::EditedCopy {
+            self.colors.retain(|key, _| key.starts_with(FILE_STATUS_PREFIX));
+            self.attributes.clear();
+            (self.line_spacing, self.font_size, self.font_name) = Default::default();
+        }
+    }
+
+    /// This scheme to be changed by the user: a layer on top of it if it is a bundled one.
+    pub fn editable(self: &Arc<Self>) -> Self {
+        match self.origin {
+            SchemeOrigin::Bundled => {
+                Self { name: self.name.clone(), origin: SchemeOrigin::EditedCopy, parent: Some(self.clone()), ..Self::default() }
+            }
+            SchemeOrigin::EditedCopy | SchemeOrigin::User => (**self).clone(),
+        }
+    }
+
+    /// A copy of it as a scheme of the user's (`ColorAndFontOptions.saveSchemeAs`): with everything that it and its parents
+    /// say, up to the default scheme they are based on.
+    pub fn copy_as(&self, name: &str) -> Self {
+        let mut copy = Self { name: name.to_owned(), origin: SchemeOrigin::User, ..Self::default() };
+        let (mut layer, mut parent) = (self, self.parent.as_ref());
+        // The default schemes themselves aren't copied; a copy is based on them.
+        if DEFAULT_SCHEMES.contains(&self.name.as_str()) && self.origin == SchemeOrigin::Bundled {
+            copy.parent = Some(Arc::new(self.clone()));
+            return copy;
+        }
+        loop {
+            for (key, color) in &layer.colors {
+                copy.colors.entry(key.clone()).or_insert(*color);
+            }
+            for (key, attributes) in &layer.attributes {
+                copy.attributes.entry(key.clone()).or_insert_with(|| attributes.clone());
+            }
+            copy.line_spacing = copy.line_spacing.or(layer.line_spacing);
+            copy.font_size = copy.font_size.or(layer.font_size);
+            copy.font_name = copy.font_name.or_else(|| layer.font_name.clone());
+            match parent {
+                Some(next) if !(DEFAULT_SCHEMES.contains(&next.name.as_str()) && next.origin == SchemeOrigin::Bundled) => {
+                    (layer, parent) = (next, next.parent.as_ref());
+                }
+                _ => break,
+            }
+        }
+        copy.parent = parent.cloned();
+        copy
     }
 
     /// The color of plain text (`AbstractColorsScheme.getDefaultForeground`).
@@ -87,10 +277,9 @@ impl EditorColorsScheme {
     /// The attributes for `key`, from this scheme or its parents. `None` also when the scheme says
     /// the key inherits its fallback key's attributes.
     pub fn attributes(&self, key: &str) -> Option<&TextAttributes> {
-        match self.attributes.get(key) {
-            Some(Attributes::Defined(attributes)) => Some(attributes),
-            Some(Attributes::Inherited) => None,
-            None => self.parent.as_ref().and_then(|parent| parent.attributes(key)),
+        match self.defined_attributes(key)? {
+            OwnAttributes::Defined(attributes) => Some(attributes),
+            OwnAttributes::Inherited => None,
         }
     }
 
@@ -141,15 +330,20 @@ fn read_scheme(node: Node, os: Os) -> SchemeData {
             "colors" => {
                 for option in child.children().filter(|n| n.has_tag_name("option")) {
                     let Some(key) = option.attribute("name") else { continue };
-                    scheme.colors.insert(key.to_owned(), read_value(option, os).and_then(to_color));
+                    let color = match read_value(option, os).and_then(to_color) {
+                        Some(color) => OwnColor::Defined(color),
+                        None if option.attribute("baseAttributes").is_some() => OwnColor::Inherited,
+                        None => OwnColor::Empty,
+                    };
+                    scheme.colors.insert(key.to_owned(), color);
                 }
             }
             "attributes" => {
                 for option in child.children().filter(|n| n.has_tag_name("option")) {
                     let Some(key) = option.attribute("name") else { continue };
                     let attributes = match option.children().find(|n| n.has_tag_name("value")) {
-                        Some(value) => Some(Attributes::Defined(read_attributes(value, os))),
-                        None if option.attribute("baseAttributes").is_some() => Some(Attributes::Inherited),
+                        Some(value) => Some(OwnAttributes::Defined(read_attributes(value, os))),
+                        None if option.attribute("baseAttributes").is_some() => Some(OwnAttributes::Inherited),
                         None => None,
                     };
                     if let Some(attributes) = attributes {
@@ -157,12 +351,17 @@ fn read_scheme(node: Node, os: Os) -> SchemeData {
                     }
                 }
             }
+            "metaInfo" => {
+                let properties = child.children().filter(|node| node.has_tag_name("property"));
+                let named = properties.filter_map(|node| Some((node.attribute("name")?.to_owned(), node.text().unwrap_or("").to_owned())));
+                scheme.meta_info = named.collect();
+            }
             _ => {}
         }
     }
-    // A scheme marked `default_scheme` has no parent of its own in IntelliJ, but the bundled
-    // Darcula still names Default; following it fills the keys Darcula leaves out.
-    let parent_name = node.attribute("parent_scheme").map(str::to_owned);
+    // Darcula names Default, but is marked as one that has no parent (`ColorsSchemeSerDe.readScheme`).
+    let has_parent = node.attribute("default_scheme") != Some("true");
+    let parent_name = node.attribute("parent_scheme").filter(|_| has_parent).map(str::to_owned);
     SchemeData { scheme, parent_name }
 }
 
@@ -198,7 +397,7 @@ fn add_attributes(scheme: &mut EditorColorsScheme, xml: &str, os: Os) -> Result<
     for option in document.root_element().children().filter(|node| node.has_tag_name("option")) {
         let value = option.children().find(|node| node.has_tag_name("value"));
         if let (Some(key), Some(value)) = (option.attribute("name"), value) {
-            scheme.attributes.entry(key.to_owned()).or_insert_with(|| Attributes::Defined(read_attributes(value, os)));
+            scheme.attributes.entry(key.to_owned()).or_insert_with(|| OwnAttributes::Defined(read_attributes(value, os)));
         }
     }
     Ok(())
@@ -257,6 +456,9 @@ fn enum_value<T: Copy>(value: &str, names: &[(&str, T)]) -> Option<T> {
         .map(|(_, (_, variant))| *variant)
 }
 
+/// The schemes that the others are based on (`DefaultColorSchemesManager`).
+const DEFAULT_SCHEMES: [&str; 2] = ["Default", "Darcula"];
+
 /// The bundled scheme files.
 const BUNDLED: &[&str] = &[
     include_str!("../schemes/DefaultColorSchemesManager.xml"),
@@ -268,8 +470,18 @@ const BUNDLED: &[&str] = &[
 ];
 
 /// What languages add, by the scheme it is for.
-const ADDITIONAL: &[(&str, &str)] =
-    &[("Default", include_str!("../schemes/PythonDefault.xml")), ("Darcula", include_str!("../schemes/PythonDarcula.xml"))];
+const ADDITIONAL: &[(&str, &str)] = &[
+    ("Default", include_str!("../schemes/MarkdownDefault.xml")),
+    ("Darcula", include_str!("../schemes/MarkdownDarcula.xml")),
+    ("Default", include_str!("../schemes/PythonDefault.xml")),
+    ("Darcula", include_str!("../schemes/PythonDarcula.xml")),
+    ("Default", include_str!("../schemes/ShDefault.xml")),
+    ("Darcula", include_str!("../schemes/ShDarcula.xml")),
+    ("Darcula", include_str!("../schemes/XmlDarcula.xml")),
+    ("High contrast", include_str!("../schemes/XmlHighContrast.xml")),
+    ("Default", include_str!("../schemes/YAMLDefault.xml")),
+    ("Darcula", include_str!("../schemes/YAMLDarcula.xml")),
+];
 
 /// The bundled schemes that lists show, by name and as shown, in their order there (`EditorColorsManager.getAllSchemes`).
 pub const EDITOR_SCHEMES: [(&str, &str); 7] = [
@@ -307,7 +519,7 @@ fn resolve(name: &str, all: &mut HashMap<String, SchemeData>, depth: usize) -> R
     if let Some(parent) = data.parent_name.filter(|parent| parent != name)
         && all.contains_key(&parent)
     {
-        scheme.parent = Some(Box::new(resolve(&parent, all, depth + 1)?));
+        scheme.parent = Some(Arc::new(resolve(&parent, all, depth + 1)?));
     }
     Ok(scheme)
 }

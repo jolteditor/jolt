@@ -27,6 +27,8 @@ pub struct Typing {
     /// Columns of a level, and whether they are written as a tab.
     pub indent: usize,
     pub tabs: bool,
+    /// Columns of a tab.
+    pub tab: usize,
     /// How many levels a line in open parentheses goes in.
     pub continuation: usize,
     /// What joins the halves of a string broken in two, where they can be.
@@ -45,6 +47,7 @@ const C_LIKE: Typing = Typing {
     doc_comments: true,
     indent: 4,
     tabs: false,
+    tab: 4,
     continuation: 1,
     string_break: None,
     colon_blocks: false,
@@ -77,7 +80,8 @@ impl Language {
             "python" => Typing { line_comment: Some("# "), colon_blocks: true, ..HASH },
             "yaml" => Typing { colon_blocks: true, indent: 2, ..HASH },
             "ruby" => Typing { quotes: "\"'`", indent: 2, ..HASH },
-            "bash" => Typing { quotes: "\"'`", ..HASH },
+            // `ShLanguageCodeStyleSettingsProvider.customizeDefaults`.
+            "bash" => Typing { quotes: "\"'`", indent: 2, tab: 2, ..HASH },
             "toml" => HASH,
             "html" | "xml" => MARKUP,
             "markdown" | "markdown_inline" => Typing { quotes: "", nested_comment: None, ..MARKUP },

@@ -19,6 +19,26 @@ pub fn create_ranges(current: &[u16], vcs: &[u16]) -> Vec<Range> {
     compare_texts(vcs, current, &vcs_offsets, &current_offsets).changes().to_vec()
 }
 
+/// `createInnerRanges(lineRange, text1, text2, …)` for each of the `changes` between the texts: its parts, those that are equal
+/// but for white space among them, with lines counted from its first; none for lines only added or only removed.
+pub fn create_inner_ranges(current: &[u16], vcs: &[u16], changes: &[Range]) -> Vec<Option<Vec<(Range, bool)>>> {
+    let (vcs_offsets, current_offsets) = (LineOffsets::new(vcs), LineOffsets::new(current));
+    let parts = changes.iter().map(|change| {
+        let has_both = change.start1 != change.end1 && change.start2 != change.end2;
+        has_both.then(|| {
+            let lines1 = lines(vcs, &vcs_offsets, change.start1..change.end1);
+            let lines2 = lines(current, &current_offsets, change.start2..change.end2);
+            safe_compare_lines(&lines1, &lines2, ComparisonPolicy::IgnoreWhitespaces).iterate_all()
+        })
+    });
+    parts.collect()
+}
+
+/// `DiffRangeUtil.getLines`.
+fn lines(text: &[u16], offsets: &LineOffsets, range: std::ops::Range<usize>) -> Vec<Vec<u16>> {
+    range.map(|line| text[offsets.line_start(line)..offsets.line_end(line)].to_vec()).collect()
+}
+
 /// `compareLines(text1, text2, lineOffsets1, lineOffsets2)`: the texts' equal ends left out, but
 /// for a few lines of context, and the rest compared by lines.
 fn compare_texts(text1: &[u16], text2: &[u16], offsets1: &LineOffsets, offsets2: &LineOffsets) -> DiffIterable {
@@ -29,11 +49,8 @@ fn compare_texts(text1: &[u16], text2: &[u16], offsets1: &LineOffsets, offsets2:
     }
     let start = offsets1.line_number(range.start1).saturating_sub(CONTEXT_LINES);
     let tail = (count1 as isize - offsets1.line_number(range.end1) as isize - 1 - CONTEXT_LINES as isize).max(0) as usize;
-    let lines = |text: &'_ [u16], offsets: &LineOffsets, end: usize| -> Vec<Vec<u16>> {
-        (start..end).map(|line| text[offsets.line_start(line)..offsets.line_end(line)].to_vec()).collect()
-    };
-    let lines1 = lines(text1, offsets1, count1 - tail);
-    let lines2 = lines(text2, offsets2, count2 - tail);
+    let lines1 = lines(text1, offsets1, start..count1 - tail);
+    let lines2 = lines(text2, offsets2, start..count2 - tail);
     let iterable = compare_line_lists(&lines1, &lines2);
     // `DiffIterableUtil.expandedIterable`: shifted back into the whole texts.
     let changes =

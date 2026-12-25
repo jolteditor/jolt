@@ -1627,14 +1627,18 @@ impl Repository {
         Ok(changes)
     }
 
-    /// The origin of each line of a file in the work tree (`GitAnnotationProvider`: `git blame
+    /// The origin of each line that a file has in `HEAD` (`GitAnnotationProvider`: `git blame
     /// --porcelain -l -t`, whitespace changes ignored as `ANNOTATE_IGNORE_SPACES` is by default).
-    /// Lines not committed yet have none.
+    /// For a file that `HEAD` has under another name, those of its lines in the work tree, the ones not committed yet having
+    /// none.
     pub fn blame(&self, path: &Path) -> Result<Vec<Option<BlameLine>>> {
         let relative = path.strip_prefix(&self.root).unwrap_or(path);
-        let mut command = self.git();
-        command.args(["blame", "--porcelain", "-l", "-t", "--encoding=UTF-8", "-w", "--"]).arg(relative);
-        let output = self.run(&mut command)?;
+        let blame = |revision: &[&str]| {
+            let mut command = self.git();
+            command.args(["blame", "--porcelain", "-l", "-t", "--encoding=UTF-8", "-w"]).args(revision).arg("--").arg(relative);
+            self.run(&mut command)
+        };
+        let output = blame(&["HEAD"]).or_else(|_| blame(&[]))?;
         Ok(parse_blame(&String::from_utf8_lossy(&output.stdout)))
     }
 

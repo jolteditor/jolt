@@ -73,10 +73,10 @@ pub(crate) fn laid_over<'a>(spans: Vec<Span>, names: impl Iterator<Item = &'a Sp
         }
         while let Some(span) = spans.pop_front_if(|span| span.range.start < name.range.end) {
             if span.range.start < name.range.start {
-                result.push(Span { range: span.range.start..span.range.end.min(name.range.start), keys: span.keys });
+                result.push(Span { range: span.range.start..span.range.end.min(name.range.start), ..span.clone() });
             }
             if span.range.end > name.range.end {
-                spans.push_front(Span { range: name.range.end..span.range.end, keys: span.keys });
+                spans.push_front(Span { range: name.range.end..span.range.end, ..span });
                 break;
             }
         }
@@ -143,14 +143,14 @@ mod tests {
     const B: jolt_syntax::Keys = &["B"];
 
     fn spans(ranges: &[Range<usize>], keys: jolt_syntax::Keys) -> Vec<Span> {
-        ranges.iter().map(|range| Span { range: range.clone(), keys }).collect()
+        ranges.iter().map(|range| Span::new(range.clone(), keys)).collect()
     }
 
     #[test]
     fn names_go_over_the_syntax() {
         let found = merged(spans(&[0..4, 5..12, 14..16], A), &spans(&[1..2, 6..8, 12..13, 14..16, 30..31], B), 0..20);
         let expected = [(0..1, A), (1..2, B), (2..4, A), (5..6, A), (6..8, B), (8..12, A), (12..13, B), (14..16, B)];
-        assert_eq!(found, expected.map(|(range, keys)| Span { range, keys }));
+        assert_eq!(found, expected.map(|(range, keys)| Span::new(range, keys)));
         let comment = spans(&[0..9], &["DEFAULT_LINE_COMMENT"]);
         assert_eq!(merged(comment.clone(), &spans(&[2..4, 6..8], B), 0..20), comment);
         let field = spans(&[0..9], &["DEFAULT_INSTANCE_FIELD"]);

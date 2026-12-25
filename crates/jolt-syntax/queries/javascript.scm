@@ -9,3 +9,5 @@
 (variable_declarator name: (identifier) @function.definition value: [(arrow_function) (function_expression)])
 ((identifier) @variable (#match? @variable "^(module|console|window|document)$"))
 ((call_expression function: (identifier) @function) (#eq? @function "require"))
+((comment) @comment.documentation (#match? @comment.documentation "^/\\*\\*[^/*]"))
+(class_declaration name: (_) @type.definition)

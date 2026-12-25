@@ -18,10 +18,12 @@ be rediscovered.
   spaced. Painters that call `UISettings.setupAntialiasing(g)` switch to fractional metrics on macOS
   (`getPreferredFractionalMetricsValue`) but stay integer on Windows and Linux. Among them are the
   empty editor text (`EditorEmptyTextPainter`) and `ActionButtonWithText`. `SimpleColoredComponent`
-  calls it too, then resets the hint at once.
+  calls it too, then resets the hint at once. On a Retina default screen the UI's labels are fractional, and components that
+  draw their text themselves (`Breadcrumbs`) draw it integer, but measure it fractional: "Version Control" is drawn 98 pixels
+  wide in a crumb made for 99, "Color Scheme" 89 in one for 88.
 - **Jolt:** `jolt_ui::integer_metrics` wraps gpui's platform text system and moves UI glyphs onto
   rounded advances. `fonts::painter_font` and `text_metrics::painter_string_width` follow the macOS
-  rule for those painters.
+  rule for those painters, `fonts::integer_ui_font` and `text_metrics::integer_string_width` are for those that stay integer.
 - **Fork:** use one layout everywhere, fractional (as gpui does natively), and drop the text-system
   wrapper and the painter font.
 
@@ -369,6 +371,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `TreeLayout::additional_height` and the Settings tree's minimum width.
 - **Fork:** add the empty row only when the rows already overflow, or let it shrink to fit.
 
+### A tree's width follows its scrolling
+
+- **IntelliJ:** a tree is as wide as the rows in view, at least 20 from the first one on
+  (`DefaultTreeUI.updateCachedPreferredSize`, `ide.tree.experimental.preferred.width`). Scrolling a wide row away takes the
+  horizontal bar with it, moves the rows back to the left, and makes the tree 14 pixels lower.
+- **Jolt:** `Tree::widest_row` in `crates/jolt-ui/src/tree.rs`.
+- **Fork:** keep the width of all rows, measured in the background for large trees.
+
 ### Every toolbar item reserves the expand icon's room
 
 - **IntelliJ:** `AutoLayoutStrategy` lets each item except the last show only if the expand icon
@@ -383,7 +393,7 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   preferred width Swing's text UI makes the text's plus the caret's, though the pane has no caret.
   The file path after it (`FilePathDiffTitleCustomizer`) starts a pixel further than the label's
   `ipadx` gap.
-- **Jolt:** `diff_viewer::TEXT_PANE_CARET_WIDTH`.
+- **Jolt:** `text_metrics::TEXT_PANE_CARET_WIDTH`.
 - **Fork:** size the revision by its text, or use a label.
 
 ### Diff markers' borders pass their fill by a pixel
@@ -1725,3 +1735,58 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   page waits for Apply (`AppearanceConfigurable`).
 - **Jolt:** the same (`crates/jolt-settings/src/pages/appearance.rs`).
 - **Fork:** show the theme at once, and restore the old one on Cancel.
+
+### Color scheme changes get lost
+
+- **IntelliJ** (`ColorAndFontOptions`, `SchemesModel`, `SettingsEditor`):
+  - A scheme switched, changed or deleted on a page below Color Scheme is silently dropped by OK and Apply when the page Color
+    Scheme itself was opened and left unchanged ("leave-state=false" in the log).
+  - A copy saved with Apply and deleted before the dialog closes comes back.
+  - "Revert changes" shows after only looking at some schemes, and stays after a change was taken back.
+- **Jolt:** none of it: every change is saved, and only real ones count (`color_scheme/model.rs`).
+
+### The Faded effect depends on luck
+
+- **IntelliJ:** Faded is saved as -1, which it can't read again. It is painted only when it is the *main* effect of all the
+  attributes that apply, which with several depends on a hash map's order, and by the darkness of the global scheme
+  (`EditorPainter`, `TextAttributes`).
+- **Jolt:** saves it as 6, and fades whenever any of the attributes is faded, by the shown scheme's darkness
+  (`editor/highlighting.rs`).
+
+### The Color Scheme pages change size with what was looked at
+
+- **IntelliJ:** the options tree, the sample and the description panel take heights and widths that depend on the options chosen
+  before (`OptionsPanelImpl`). The font combo box counts the room of its loading spinner until it is laid out again. The scheme's name
+  field gets *wider* (224 instead of 200) when the row doesn't fit. A page opened with a remembered option shows the tree scrolled
+  sideways and the sample away from its first line.
+- **Jolt:** the same (`color_scheme/page.rs`, `description.rs`, `schemes_panel.rs`).
+- **Fork:** one fixed layout with room for the largest description.
+
+### Small oddities of the Color Scheme pages
+
+- **IntelliJ, and the same in Jolt:**
+  - The hand cursor shows over all of the sample, also where a click chooses nothing.
+  - The list of effects stays enabled while the values are inherited.
+  - Exporting leaves out changes that aren't applied yet, and an unchanged bundled scheme is exported as little more than its name.
+  - Recent colors stop being added once there are 20 (`ColorPicker`).
+  - The VCS page has another description panel than the others, without styles and effects.
+  - In its sample, a removed lines' marker reacts only on the line below it.
+- **Fork:** the hand only over places with an option; export what is shown; drop the oldest recent color.
+
+### A redirection is a condition in shell files
+
+- **IntelliJ:** `>` and `<` get the conditional operators' key wherever they stand, nothing within a here document has a color, and a
+  variable after `!` in `[[ ]]` is colored as a command (`ShSyntaxHighlighter`, `ShAnnotator`).
+- **Jolt:** not copied: its own rules (`crates/jolt-syntax/queries/bash.scm`).
+
+### A status balloon wider than its window
+
+- **IntelliJ:** a long message is cut off at the window's edge after its first wrapped line (`BalloonImpl`).
+- **Jolt:** shortens the text with "…" (`crates/jolt-ui/src/label_balloon.rs`).
+
+### The Keymap page can't get narrower than its conflicts line
+
+- **IntelliJ:** the line naming the conflicting shortcuts sets the page's least width (`KeymapPanel`), so the settings dialog's
+  divider stops there.
+- **Jolt:** the same (`KeymapPage::minimum_width`).
+- **Fork:** cut the line off with "…".

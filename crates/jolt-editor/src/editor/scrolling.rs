@@ -178,6 +178,12 @@ impl Editor {
         self.clamp_scroll(cx);
     }
 
+    /// `ScrollType.CENTER` in a view without a height.
+    pub(super) fn scroll_caret_to_top(&mut self, cx: &App) {
+        self.scroll.y = px(self.vertical(self.caret, cx).y as f32);
+        self.clamp_scroll(cx);
+    }
+
     /// `ScrollToCenterAction`: also with "minimize editor scrolling", which keeps a visible caret where it is.
     pub(super) fn center_caret(&mut self, cx: &App) {
         self.begin_scroll();

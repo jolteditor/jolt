@@ -20,7 +20,7 @@ pub use manager::{
     InnerFragmentsPolicy, LineFragment, LineOffsets, compare_chars, compare_lines, compare_lines_inner, compare_words, process_blocks,
     squash, texts_equal,
 };
-pub use ranges_builder::create_ranges as line_status_ranges;
+pub use ranges_builder::{create_inner_ranges as line_status_inner_ranges, create_ranges as line_status_ranges};
 pub use trim::ComparisonPolicy;
 
 /// A text as the comparison reads it: UTF-16 code units, with the char index of each unit's

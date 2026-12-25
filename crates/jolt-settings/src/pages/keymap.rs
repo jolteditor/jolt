@@ -36,7 +36,7 @@ use jolt_ui::{ActionButton, ActiveTheme as _, PerformAction, UiSettings, action_
 use crate::keyboard_shortcut_dialog::message;
 use crate::keymap::{Keymaps, Overrides, shortcut_text, strokes};
 use crate::keymap_schemes::KeymapSchemes;
-use crate::schemes_panel::{Scheme, SchemesEvent, SchemesPanel};
+use crate::schemes_panel::{Scheme, SchemesEvent, SchemesPanel, SchemesStyle};
 use crate::search::{is_component_highlighted, marked_ranges};
 use crate::shortcut_filtering_panel::{FilteringEvent, ShortcutFilteringPanel};
 use crate::system_shortcuts::{Conflict, SystemShortcuts};
@@ -309,7 +309,7 @@ impl KeymapPage {
             }
         })
         .detach();
-        let schemes = cx.new(SchemesPanel::new);
+        let schemes = cx.new(|cx| SchemesPanel::new(SchemesStyle { bold_if_fixed: true, ..SchemesStyle::default() }, cx));
         cx.subscribe(&schemes, |this, _, event: &SchemesEvent, cx| this.schemes_event(event, cx)).detach();
         let mut page = Self {
             bundled,
@@ -371,8 +371,10 @@ impl KeymapPage {
                     display_name: self.keymaps.presentable_name(name).into(),
                     description: custom.is_none().then(|| crate::keymap_schemes::description(name, cx)),
                     indent: custom.is_some().into(),
-                    editable: custom.is_some(),
+                    own: custom.is_some(),
+                    restorable: custom.is_some(),
                     differs: custom.is_some_and(|keymap| !keymap.edits.0.is_empty()),
+                    ..Scheme::default()
                 }
             })
             .collect();
@@ -397,6 +399,8 @@ impl KeymapPage {
             SchemesEvent::Rename(name) => self.keymaps.rename(name),
             SchemesEvent::Reset => self.keymaps.mutable(&self.bundled).edits = Overrides::default(),
             SchemesEvent::Delete => self.keymaps.remove(&self.bundled),
+            // Its panel has none of these.
+            SchemesEvent::Export | SchemesEvent::Import | SchemesEvent::Link | SchemesEvent::Edit => {}
         }
         self.keymap_changed(cx);
     }
@@ -729,8 +733,35 @@ impl KeymapPage {
         }
     }
 
-    /// `fillConflictsPanel`.
+    /// The conflicts' names and the link to more of them, with what a click on one does.
     fn render_conflicts(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let link = |text: SharedString, conflict: Option<&Conflict>| {
+            let Some(conflict) = conflict else {
+                return LabelPart::link(text, cx.listener(|this, _, _, cx| this.show_only_conflicts(true, cx)));
+            };
+            let (id, stroke) = (conflict.actions[0].clone(), conflict.stroke.clone());
+            LabelPart::link(
+                text,
+                cx.listener(move |this, _, window, cx| {
+                    // `findKeyboardShortcut`.
+                    let has = |shortcut: &&Shortcut| shortcut.first == stroke || shortcut.second.as_ref() == Some(&stroke);
+                    let shortcut = this.system().keymap.shortcuts(&id).iter().find(has).cloned();
+                    this.add_shortcut(&id, shortcut, window, cx);
+                }),
+            )
+        };
+        self.conflicts_label(link, cx)
+    }
+
+    /// Its insets around the line about the conflicts, the widest of what doesn't get narrower: a `FlowLayout`'s least size
+    /// is made of its components' preferred ones.
+    pub fn minimum_width(&self, window: &Window, cx: &App) -> f32 {
+        let label = self.conflicts_label(|text, _| LabelPart::Text(text), cx);
+        2. * SIDE + label.map_or(0., |label| label.width(window, cx))
+    }
+
+    /// `fillConflictsPanel`, its links made by `link`: a conflict's, or without one, the link to all of them.
+    fn conflicts_label(&self, link: impl Fn(SharedString, Option<&Conflict>) -> LabelPart, cx: &App) -> Option<LinkedLabel> {
         if self.conflicts.is_empty() {
             return None;
         }
@@ -740,22 +771,13 @@ impl KeymapPage {
             if !links.is_empty() {
                 links.push(LabelPart::Text(", ".into()));
             }
-            let (id, stroke) = (conflict.actions[0].clone(), conflict.stroke.clone());
-            let text = if system.registry.get(&id).is_some() { system.action_name(&id) } else { id.clone() };
-            links.push(LabelPart::link(
-                text,
-                cx.listener(move |this, _, window, cx| {
-                    // `findKeyboardShortcut`.
-                    let has = |shortcut: &&Shortcut| shortcut.first == stroke || shortcut.second.as_ref() == Some(&stroke);
-                    let shortcut = this.system().keymap.shortcuts(&id).iter().find(has).cloned();
-                    this.add_shortcut(&id, shortcut, window, cx);
-                }),
-            ));
+            let id = &conflict.actions[0];
+            let text = if system.registry.get(id).is_some() { system.action_name(id) } else { id.clone() };
+            links.push(link(text.into(), Some(conflict)));
         }
         let more = self.conflicts.len().saturating_sub(NAMED_CONFLICTS);
         let message = if more > 0 {
-            let text = ide_message("more.shortcuts.link.text.with.count", &[&more.to_string()], cx);
-            let more = LabelPart::link(text, cx.listener(|this, _, _, cx| this.show_only_conflicts(true, cx)));
+            let more = link(ide_message("more.shortcuts.link.text.with.count", &[&more.to_string()], cx), None);
             LabelPart::message(&ide_message("macos.shortcut.conflict.many", &["{0}", "{1}"], cx), vec![links, vec![more]])
         } else {
             LabelPart::message(&ide_message("macos.shortcut.conflict.few", &["{0}"], cx), vec![links])

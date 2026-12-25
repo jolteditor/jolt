@@ -11,6 +11,15 @@ pub const UI_FONT_FAMILY: &str = "Inter";
 /// The family name of the bundled editor font.
 pub const EDITOR_FONT_FAMILY: &str = "JetBrains Mono";
 
+/// The family of Java's logical font `Font.MONOSPACED`.
+pub const MONOSPACED: &str = if cfg!(target_os = "macos") {
+    "Menlo"
+} else if cfg!(target_os = "windows") {
+    "Courier New"
+} else {
+    "monospace"
+};
+
 /// `JBUIScale.DEF_SYSTEM_FONT_SIZE`, which `computeSystemFontDataForMacOs` changes: what `getFontScale` is relative to.
 pub const SYSTEM_FONT_SIZE: f32 = if cfg!(target_os = "macos") { 13. } else { 12. };
 
@@ -233,6 +242,17 @@ pub fn painter_fractional_metrics() -> bool {
 /// (`integer_metrics`).
 pub fn fractional_ui_font_features() -> gpui::FontFeatures {
     gpui::FontFeatures(std::sync::Arc::new(vec![("calt".into(), 0), ("liga".into(), 0), ("kern".into(), 0)]))
+}
+
+/// The features of UI text drawn with integer metrics whatever the UI's own: [`ui_font_features`]' in one more order.
+pub(crate) fn integer_ui_font_features() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("liga".into(), 0), ("kern".into(), 0), ("calt".into(), 0)]))
+}
+
+/// The UI font of a component that draws its text itself without setting up its graphics (`Graphics.drawString` with
+/// `FRACTIONALMETRICS_DEFAULT`): laid out with integer metrics, as wide as `text_metrics::integer_string_width`.
+pub fn integer_ui_font(family: &gpui::SharedString) -> gpui::Font {
+    gpui::Font { features: integer_ui_font_features(), ..gpui::font(family.clone()) }
 }
 
 /// The feature that marks a font's text as drawn into an image: a stylistic set left off, as it is

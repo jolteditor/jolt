@@ -9,6 +9,7 @@
 // - platform/platform-api/src/com/intellij/ui/components/TabsScrollBar.kt
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/singleRow/ScrollableSingleRowLayout.java
 // - platform/platform-api/src/com/intellij/ui/components/TabMacScrollBarUI.kt
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaScrollPaneBorder.kt
 
 //! macOS scroll bars (`MacScrollBarUI`), in the style the system prefers (`NSScroller`):
 //! - overlay (a non-opaque `JBScrollBar`): an 11px thumb over the content that appears when it
@@ -48,6 +49,17 @@ pub fn scroll_pane_minimum_size(border: f32, column_header: bool) -> (f32, f32) 
     (2. * border + VIEWPORT_MINIMUM + thickness, (2. * border + VIEWPORT_MINIMUM + header).max(SCROLL_BAR_MINIMUM_LENGTH) + thickness)
 }
 const THICKNESS_MIN: f32 = 11.;
+
+/// A scroll pane's content inside the look and feel's border (`DarculaScrollPaneBorder`: `JBColor.border()` in a `drawRect` with
+/// the default stroke).
+pub fn pane_border(content: impl IntoElement, window: &Window, cx: &App) -> gpui::Div {
+    let border = cx.theme().color_or("Borders.color", 0x2B2D30);
+    div()
+        .relative()
+        .size_full()
+        .child(div().size_full().p(px(1.)).child(content))
+        .children(crate::java2d::RectOutline::new(window.scale_factor()).elements(border))
+}
 
 /// The scroll bar style the system prefers (`MacScrollbarStyle`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +151,8 @@ pub struct Scrollbar {
     scroll_to: ScrollTo,
     /// Read colors from the editor color scheme (`ColorKey.FUNCTION_KEY` of editor scroll bars).
     scheme_colors: bool,
+    /// The scheme of these colors, if not the editors'.
+    scheme: Option<std::sync::Arc<jolt_theme::EditorColorsScheme>>,
     track: TwoWayAnimator,
     thumb: TwoWayAnimator,
     track_hovered: bool,
@@ -176,6 +190,7 @@ impl Scrollbar {
             range: Rc::new(Cell::new(ScrollRange::default())),
             scroll_to: Rc::new(scroll_to),
             scheme_colors,
+            scheme: None,
             // `ScrollBarPainter`: 11 frames, forward after 150ms over 125ms, backward after 300ms over 125ms.
             track: TwoWayAnimator::new(150, 125, 300, 125),
             thumb: TwoWayAnimator::new(150, 125, 300, 125),
@@ -190,8 +205,18 @@ impl Scrollbar {
     }
 
     /// Where the owner writes the scrolled range.
+    pub fn set_scheme(&mut self, scheme: std::sync::Arc<jolt_theme::EditorColorsScheme>, cx: &mut Context<Self>) {
+        self.scheme = Some(scheme);
+        cx.notify();
+    }
+
     pub fn range(&self) -> Rc<Cell<ScrollRange>> {
         self.range.clone()
+    }
+
+    /// `JScrollBar.getValueIsAdjusting`: whether the thumb is being dragged.
+    pub fn is_adjusting(&self) -> bool {
+        self.drag.is_some()
     }
 
     /// `MacScrollBarAnimationBehavior.onThumbMove`: the content moved, so show the thumb at once
@@ -417,7 +442,8 @@ impl Scrollbar {
     /// theme's, else the defaults; the `Transparent` keys for an overlay bar.
     fn colors(&self, theme: &Theme, style: Style) -> Colors {
         let color = |key: &str, light: u32, dark: u32| -> Hsla {
-            let from_scheme = if self.scheme_colors { theme.editor_scheme().color(key) } else { None };
+            let scheme = self.scheme.as_ref().unwrap_or_else(|| theme.editor_scheme());
+            let from_scheme = if self.scheme_colors { scheme.color(key) } else { None };
             from_scheme.map(hsla).or_else(|| theme.color_opt(key)).unwrap_or_else(|| hsla(argb(if theme.is_dark() { dark } else { light })))
         };
         if self.tabs && !self.thin {

@@ -156,7 +156,7 @@ pub struct ListItem {
     pub search: SearchShow,
     /// The letter or digit that chooses it (`MnemonicsSearch`).
     pub mnemonic: Option<char>,
-    /// The text's color, where it isn't the list's, in a list with [`ListStyle::cells`].
+    /// The text's color, where it isn't the list's; a selected one has the selection's.
     pub color: Option<gpui::Hsla>,
 }
 

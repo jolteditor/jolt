@@ -40,7 +40,7 @@ Syntax highlighting uses tree-sitter (https://github.com/tree-sitter/tree-sitter
 https://github.com/tree-sitter and https://github.com/tree-sitter-grammars, with the highlighting
 rules they include, as Cargo dependencies listed in crates/jolt-syntax/Cargo.toml.
 Copyright (c) Max Brunsfeld, Maxim Sokolov, Ika, the tree-sitter-grammars contributors and others
-They are licensed under the MIT License (see each package). The Markdown rules come from
+They are licensed under the MIT License (see each package). The rules for the languages within Markdown come from
 nvim-treesitter (https://github.com/nvim-treesitter/nvim-treesitter), licensed under the Apache
 License, Version 2.0.
 

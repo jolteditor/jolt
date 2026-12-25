@@ -339,18 +339,7 @@ impl<T: TreeId> Tree<T> {
                 let row = tree.rows[index].clone();
                 opacity = ROW_OPACITY;
                 background = Some(cx.theme().color_or("Tree.background", 0x191A1C));
-                let state = CellState {
-                    index,
-                    depth: row.depth,
-                    leaf: row.leaf,
-                    expanded: row.expanded,
-                    selected: false,
-                    focused: false,
-                    lead: false,
-                    speed_search: None,
-                    hovered: false,
-                    row_height: layout.row_height,
-                };
+                let state = CellState { index, expanded: row.expanded, ..CellState::measuring(&row, layout.row_height) };
                 let width = cell_width.map_or(0., |width| width(&row, window, cx));
                 vec![(renderer(&row, state, window, cx), size(width, layout.row_height))]
             }

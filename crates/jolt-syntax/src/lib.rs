@@ -3,10 +3,12 @@
 //! color scheme's, by IntelliJ's keys.
 
 mod addresses;
+mod backdrops;
 mod commands;
 mod elements;
 mod folding;
 mod indents;
+mod json;
 mod keys;
 mod language;
 mod markup;
@@ -29,11 +31,14 @@ use ropey::Rope;
 use tree_sitter::{InputEdit, Node, ParseOptions, Parser, Point, QueryCursor, StreamingIterator as _, Tree};
 
 pub use addresses::Addresses;
+pub use backdrops::Backdrop;
 pub use commands::Subject;
 pub use elements::{Element, ElementKind};
 pub use folding::{Fold, FoldKind};
 pub use indents::{Depth, LineIndent};
-pub use keys::{Keys, is_comment, is_more_telling, is_string};
+use language::CaptureKeys;
+
+pub use keys::{Keys, is_comment, is_more_telling, is_string, of_language};
 pub use language::{Language, XML_EXTENSIONS};
 pub use moving::{Between, Indent, Moved, Movement, element_movement};
 pub use place::{CodePlace, Owners, PlaceKind, Variable};
@@ -74,6 +79,63 @@ struct Parsed {
 pub struct Span {
     pub range: Range<usize>,
     pub keys: Keys,
+    /// Those of what it is in, the nearest first, whose attributes show where its own set none (`LayeredTextAttributes`).
+    pub outer: Vec<Keys>,
+}
+
+impl Span {
+    pub fn new(range: Range<usize>, keys: Keys) -> Self {
+        Self { range, keys, outer: Vec::new() }
+    }
+}
+
+/// What the captures set for some bytes. A byte has the index of its layer, whose first one sets nothing.
+struct Painted {
+    /// Each with the layer that shows where it sets none, and whether it shows where those in it set none.
+    layers: Vec<(Keys, usize, bool)>,
+    bytes: Vec<usize>,
+}
+
+impl Painted {
+    fn new(len: usize) -> Self {
+        Self { layers: vec![(&[], 0, false)], bytes: vec![0; len] }
+    }
+
+    fn fill(&mut self, bytes: Range<usize>, CaptureKeys { keys, is_layered, is_ground }: CaptureKeys) {
+        let mut last = None;
+        for byte in &mut self.bytes[bytes] {
+            let ground = || {
+                std::iter::successors(Some(*byte), |layer| Some(self.layers[*layer].1)).find(|layer| *layer == 0 || self.layers[*layer].2)
+            };
+            let under = if is_layered { *byte } else { ground().unwrap_or(0) };
+            if last != Some(under) {
+                last = Some(under);
+                self.layers.push((keys, under, is_ground));
+            }
+            *byte = self.layers.len() - 1;
+        }
+    }
+
+    fn is_same(&self, a: usize, b: usize) -> bool {
+        let ((keys, under, _), (other, other_under, _)) = (self.layers[a], self.layers[b]);
+        a == b || a != 0 && b != 0 && std::ptr::eq(keys, other) && self.is_same(under, other_under)
+    }
+
+    /// The spans of the bytes, of which the first is at `start`.
+    fn spans(&self, start: usize) -> Vec<Span> {
+        let mut spans = Vec::new();
+        let mut at = 0;
+        for same in self.bytes.chunk_by(|a, b| self.is_same(*a, *b)) {
+            let range = start + at..start + at + same.len();
+            at += same.len();
+            if same[0] != 0 {
+                let (keys, under, _) = self.layers[same[0]];
+                let outer = std::iter::successors(Some(under), |layer| Some(self.layers[*layer].1)).take_while(|layer| *layer != 0);
+                spans.push(Span { range, keys, outer: outer.map(|layer| self.layers[layer].0).collect() });
+            }
+        }
+        spans
+    }
 }
 
 fn next_id() -> u64 {
@@ -177,18 +239,9 @@ impl Syntax {
         if range.is_empty() {
             return Vec::new();
         }
-        let mut painted = vec![None; range.len()];
+        let mut painted = Painted::new(range.len());
         paint(self.language, tree, rope, &range, &mut painted, parsed, 0);
-        let mut spans: Vec<Span> = Vec::new();
-        for (i, keys) in painted.into_iter().enumerate() {
-            let Some(keys) = keys else { continue };
-            let at = range.start + i;
-            match spans.last_mut() {
-                Some(last) if last.range.end == at && std::ptr::eq(last.keys, keys) => last.range.end += 1,
-                _ => spans.push(Span { range: at..at + 1, keys }),
-            }
-        }
-        spans
+        painted.spans(range.start)
     }
 }
 
@@ -199,11 +252,23 @@ fn paint(
     tree: &Tree,
     rope: &Rope,
     range: &Range<usize>,
-    painted: &mut [Option<Keys>],
+    painted: &mut Painted,
     parsed: Option<&Parsed>,
     depth: usize,
 ) {
     let Some(config) = language.config() else { return };
+    let mut fill = |node: Range<usize>, keys: CaptureKeys| {
+        let start = node.start.clamp(range.start, range.end) - range.start;
+        let end = node.end.clamp(range.start, range.end) - range.start;
+        painted.fill(start..end.max(start), keys);
+    };
+    if language.name == "json" {
+        for (token, capture) in json::tokens(rope, tree, range) {
+            let Some(keys) = keys::keys(language.name, capture) else { continue };
+            fill(token, CaptureKeys::plain(keys));
+        }
+        return;
+    }
     let text = |node: Node| rope.get_byte_slice(node.byte_range()).into_iter().flat_map(|slice| slice.chunks()).map(str::as_bytes);
     let mut cursor = QueryCursor::new();
     cursor.set_byte_range(range.clone());
@@ -211,34 +276,94 @@ fn paint(
     let mut matches = cursor.matches(&config.highlights, tree.root_node(), text);
     while let Some(found_match) = matches.next() {
         for capture in found_match.captures() {
-            if let Some(keys) = config.keys[capture.index as usize] {
+            if let Some(of_capture) = config.keys[capture.index as usize] {
+                let shown = range;
                 let mut range = capture.node.byte_range();
                 // Markdown's `<address>`: the brackets aren't part of the token (`MarkdownTokenTypes.AUTOLINK`).
                 if matches!(capture.node.kind(), "uri_autolink" | "email_autolink") {
                     range = range.start + 1..range.end - 1;
                 }
-                found.push((range, found_match.pattern_index, keys));
+                // The grammar leaves out the white space it starts with.
+                if capture.node.kind() == "heredoc_body" {
+                    range.start = rope.line_to_byte(rope.byte_to_line(range.start));
+                }
+                // Of an escape that Python or TOML doesn't have, the grammar tells only the first character.
+                if matches!(capture.node.kind(), "\\" | "ERROR") {
+                    range.end = rope.char_to_byte((rope.byte_to_char(range.end) + 1).min(rope.len_chars()));
+                }
+                // The grammar has `$(` and the like in one, and in strings the white space before them in it too.
+                if language.name == "bash" && capture.node.kind().starts_with('$') {
+                    range.start = range.end - capture.node.kind().len();
+                }
+                if language.name == "bash" && matches!(capture.node.kind(), "${" | "$(" | "$((") {
+                    let dollar = range.start..range.start + 1;
+                    found.push((dollar, found_match.pattern_index, CaptureKeys::plain(keys::SHELL_KEYWORD)));
+                }
+                // `MarkdownTokenTypes.CODE_LINE`: the line breaks aren't part of the tokens.
+                let lines = if capture.node.kind() == "indented_code_block" { lines(rope, &range, shown) } else { vec![range] };
+                found.extend(lines.into_iter().map(|range| (range, found_match.pattern_index, of_capture)));
+                if language.name == "bash" && is_argument_of_let(rope, capture.node) {
+                    let inside = capture.node.start_byte() + 1..capture.node.end_byte() - 1;
+                    let numbers = numbers(rope, inside.clone());
+                    found.push((inside, found_match.pattern_index, CaptureKeys::plain(&[])));
+                    found.extend(numbers.map(|number| (number, found_match.pattern_index, CaptureKeys::plain(keys::SHELL_NUMBER))));
+                }
                 // `XmlNsPrefixAnnotator`.
                 if let Some(prefix) = markup::prefix(rope, capture.node) {
-                    found.push((prefix, found_match.pattern_index, &["XML_NS_PREFIX", "DEFAULT_INSTANCE_FIELD"]));
+                    found.push((prefix, found_match.pattern_index, CaptureKeys::plain(&["XML_NS_PREFIX", "DEFAULT_INSTANCE_FIELD"])));
                 }
                 for entity in markup::entities_in_value(rope, capture.node) {
-                    found.push((entity, found_match.pattern_index, keys::HTML_ENTITY));
+                    found.push((entity, found_match.pattern_index, CaptureKeys::plain(keys::HTML_ENTITY)));
                 }
             }
         }
     }
     found.sort_by_key(|(node, pattern, _)| (node.start, std::cmp::Reverse(node.end), *pattern));
-    for (node, _, keys) in found {
-        let start = node.start.clamp(range.start, range.end) - range.start;
-        let end = node.end.clamp(range.start, range.end) - range.start;
-        painted[start..end.max(start)].fill(Some(keys));
+    for (i, (node, _, keys)) in found.iter().enumerate() {
+        // Of several for the same bytes the last one goes.
+        if found.get(i + 1).is_none_or(|(next, ..)| next != node) {
+            fill(node.clone(), *keys);
+        }
     }
 
     let Some(parsed) = parsed.filter(|_| depth < MAX_DEPTH) else { return };
     for (embedded, tree) in embedded_trees(config, tree, rope, range, parsed) {
         paint(embedded, &tree, rope, range, painted, Some(parsed), depth + 1);
     }
+}
+
+/// Whether a shell's text is an expression: `let "a = 1"`.
+fn is_argument_of_let(rope: &Rope, node: Node) -> bool {
+    let name = |command: Node| command.child_by_field_name("name").is_some_and(|name| rope.byte_slice(name.byte_range()) == "let");
+    node.kind() == "string" && node.byte_range().len() > 2 && node.parent().is_some_and(name)
+}
+
+/// The numbers among the words in the bytes `range`.
+fn numbers(rope: &Rope, range: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+    let text = rope.byte_slice(range.clone()).to_string();
+    let word = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_' || !byte.is_ascii();
+    let mut at = range.start;
+    let mut found = Vec::new();
+    for part in text.as_bytes().chunk_by(|a, b| word(a) == word(b)) {
+        if part[0].is_ascii_digit() {
+            found.push(at..at + part.len());
+        }
+        at += part.len();
+    }
+    found.into_iter()
+}
+
+/// The text of each line of the bytes `range`, as far as it is in `shown`.
+fn lines(rope: &Rope, range: &Range<usize>, shown: &Range<usize>) -> Vec<Range<usize>> {
+    let (start, end) = (range.start.max(shown.start), range.end.min(shown.end));
+    let of_line = |line: usize| {
+        let text = rope.line(line);
+        let breaks = text.chars_at(text.len_chars()).reversed().take_while(|char| matches!(char, '\r' | '\n')).count();
+        let from = rope.line_to_byte(line);
+        from.max(start)..(from + text.len_bytes() - breaks).min(end)
+    };
+    let lines = rope.byte_to_line(start)..=rope.byte_to_line(end.max(start));
+    lines.map(of_line).filter(|line| line.start < line.end).collect()
 }
 
 /// The texts in other languages in the bytes `range`, parsed once.
@@ -351,15 +476,51 @@ mod tests {
         let (declared, keyword, call) = ("DEFAULT_FUNCTION_DECLARATION", "DEFAULT_KEYWORD", "DEFAULT_FUNCTION_CALL");
         check("a.c", "int main(void) { return f(0); }", &[("int", keyword), ("main", declared), ("f", call)]);
         check("a.cpp", "void A::run() { auto p = nullptr; }", &[("run", declared), ("nullptr", keyword)]);
-        check("a.py", "@cache\ndef run(a):\n    return go(None)", &[("@cache", "DEFAULT_METADATA"), ("run", declared), ("go", call)]);
+        check(
+            "a.py",
+            "@cache\ndef run(a):\n    return go(None)",
+            &[("@cache", "PY.DECORATOR"), ("run", "PY.FUNC_DEFINITION"), ("go", "PY.FUNCTION_CALL")],
+        );
         check("a.js", "function run() { return go(null) }", &[("run", declared), ("go", call), ("null", keyword)]);
         check("a.tsx", "const a: string = <b>{go()}</b>", &[("string", keyword), ("go", call)]);
         check("a.go", "func run() { go2(nil) }", &[("run", declared), ("go2", call), ("nil", keyword)]);
         check("a.java", "class A { int b; void run() { go(); } }", &[("int", keyword), ("run", declared), ("go", call)]);
-        check("a.json", r#"{"a": "b", "c": 1}"#, &[(r#""a""#, "DEFAULT_INSTANCE_FIELD"), (r#""b""#, "DEFAULT_STRING")]);
-        check("a.toml", "[a.b]\nc = \"d\"", &[("a", keyword), ("c", "DEFAULT_INSTANCE_FIELD"), ("\"d\"", "DEFAULT_STRING")]);
-        check("a.yml", "a: b # c", &[("a", "YAML_SCALAR_KEY"), ("b", ""), ("# c", "DEFAULT_LINE_COMMENT")]);
-        check("a.sh", "run() { go; }", &[("run", declared), ("go", call)]);
+        check("a.json", r#"{"a": "b", "c": 1}"#, &[(r#""a""#, "JSON.PROPERTY_KEY"), (r#""b""#, "JSON.STRING")]);
+        check(
+            "a.toml",
+            "[a.b]\nc = \"d\\n\" # e\nf = [true, 2020-01-01]\n'g' = 1",
+            &[
+                ("a", "org.toml.KEY"),
+                ("c", "org.toml.KEY"),
+                ("\"d", "org.toml.STRING"),
+                ("\\n", "org.toml.VALID_STRING_ESCAPE"),
+                ("true", "org.toml.BOOLEAN"),
+                ("2020-01-01", "org.toml.DATE"),
+                ("'g'", "org.toml.KEY"),
+            ],
+        );
+        check("a.yml", "a: b # c", &[("a", "YAML_SCALAR_KEY"), ("b", "YAML_TEXT"), ("# c", "YAML_COMMENT")]);
+        check(
+            "a.sh",
+            "#!/bin/sh\n# c\nrun() { go -l > x; }\na=\"b ${c} $(d)\" && [ $a == 1 ]\nlet \"e = 2\"",
+            &[
+                ("#!/bin/sh", "BASH.SHEBANG"),
+                ("# c", "BASH.LINE_COMMENT"),
+                ("run", "BASH.FUNCTION_DEF_NAME"),
+                ("go", "BASH.EXTERNAL_COMMAND"),
+                (">", "BASH.REDIRECTION"),
+                ("a", "BASH.VAR_DEF"),
+                ("\"b ", "BASH.STRING"),
+                ("$", "BASH.KEYWORD"),
+                ("{", "BASH.BRACE"),
+                ("c", "BASH.VAR_USE_COMPOSED"),
+                ("(", "BASH.SUBSHELL_COMMAND"),
+                ("&&", "BASH.CONDITIONAL"),
+                ("$a", "BASH.VAR_USE"),
+                ("1", "BASH.NUMBER"),
+                ("2", "BASH.NUMBER"),
+            ],
+        );
         check("a.rb", "def run\nend", &[("def", keyword), ("run", declared)]);
         check("a.php", "<?php function run() {}", &[("run", declared)]);
         check(
@@ -384,17 +545,43 @@ mod tests {
             "<!DOCTYPE html><p id=\"a &quot; & b\">&lt;</p>",
             &[
                 ("<!DOCTYPE", "HTML_TAG"),
-                ("=\"a ", "DEFAULT_STRING"),
+                ("=\"a ", "HTML_ATTRIBUTE_VALUE"),
                 ("&quot;", "HTML_ENTITY_REFERENCE"),
-                (" & b\"", "DEFAULT_STRING"),
+                (" & b\"", "HTML_ATTRIBUTE_VALUE"),
                 ("&lt;", "HTML_ENTITY_REFERENCE"),
             ],
         );
         check(
             "a.md",
             "# Title\n\nSome *text* and `code`.\n\n```rust\nfn run() {}\n```\n",
-            &[("*", "DEFAULT_KEYWORD"), ("text", "MARKDOWN_ITALIC"), ("code", "MARKDOWN_CODE_SPAN"), ("fn", "DEFAULT_KEYWORD")],
+            &[("*", "MARKDOWN_ITALIC_MARKER"), ("text", "MARKDOWN_ITALIC"), ("code", "MARKDOWN_CODE_SPAN"), ("fn", "DEFAULT_KEYWORD")],
         );
+    }
+
+    #[test]
+    fn json_with_errors_keeps_its_colors() {
+        let text = "{\n  \"a\": \"open,\n  \"b\": [1, tru\\],\n  /* c\n  d */ \"e\": \"\\x\"\n}";
+        let (syntax, rope) = syntax("a.json", text);
+        let found = shown(&syntax, &rope);
+        for expected in
+            [("\"a\"", "JSON.PROPERTY_KEY"), ("\"open,", "JSON.STRING"), ("\"b\"", "JSON.PROPERTY_KEY"), ("\\x", "JSON.INVALID_ESCAPE")]
+        {
+            assert!(found.iter().any(|(text, key)| (text.as_str(), *key) == expected), "{expected:?} in {found:?}");
+        }
+    }
+
+    #[test]
+    fn styles_of_markdown_go_over_those_around_them() {
+        let (syntax, rope) = syntax("a.md", "## A `b`\n\n> *c **d***\n");
+        let spans = syntax.highlights(&rope, 0..rope.len_bytes());
+        let of = |text: &str| {
+            let span = spans.iter().find(|span| rope.byte_slice(span.range.clone()) == text).unwrap_or_else(|| panic!("{text}"));
+            let keys = std::iter::once(&span.keys).chain(&span.outer);
+            keys.map(|keys| keys.first().copied().unwrap_or_default()).collect::<Vec<_>>()
+        };
+        assert_eq!(of("b"), ["MARKDOWN_CODE_SPAN", "MARKDOWN_HEADER_LEVEL_2"]);
+        assert_eq!(of("`"), ["MARKDOWN_CODE_SPAN_MARKER"]);
+        assert_eq!(of("d"), ["MARKDOWN_BOLD", "MARKDOWN_ITALIC", "MARKDOWN_TEXT", "MARKDOWN_BLOCK_QUOTE"]);
     }
 
     #[test]
@@ -440,5 +627,17 @@ mod tests {
             let spans = syntax.highlights(&rope, middle..end).len();
             println!("  80 lines, {spans} spans {:?}", start.elapsed());
         }
+    }
+
+    /// A here document's background is behind what is in it, up to its line breaks.
+    #[test]
+    fn here_documents_are_behind_their_variables() {
+        let (syntax, rope) = syntax("a.sh", "cat << E\n x $a\nE\n");
+        let spans = syntax.highlights(&rope, 9..15);
+        let of = |span: &Span| (span.range.clone(), span.keys[0], span.outer.iter().map(|keys| keys[0]).collect::<Vec<_>>());
+        let spans: Vec<_> = spans.iter().map(of).collect();
+        let expected =
+            [(9..12, "BASH.HERE_DOC", vec![]), (12..14, "BASH.VAR_USE", vec!["BASH.HERE_DOC"]), (14..15, "BASH.HERE_DOC", vec![])];
+        assert_eq!(spans, expected);
     }
 }

@@ -152,7 +152,7 @@ pub(super) struct ContextsPanel(pub Tree);
 
 impl Render for ContextsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        jolt_ui::checkbox_tree::scroll_pane(&self.0, window, cx)
+        jolt_ui::scrollbar::pane_border(self.0.clone(), window, cx)
     }
 }
 

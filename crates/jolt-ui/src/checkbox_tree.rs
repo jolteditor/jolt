@@ -191,18 +191,7 @@ fn renderer_width<T: TreeId>(
     window: &Window,
     cx: &App,
 ) -> f32 {
-    let state = crate::tree::CellState {
-        index: 0,
-        depth: row.depth,
-        leaf: row.leaf,
-        expanded: false,
-        selected: false,
-        focused: false,
-        lead: false,
-        speed_search: None,
-        hovered: false,
-        row_height,
-    };
+    let state = crate::tree::CellState::measuring(row, row_height);
     CHECKBOX_WIDTH + cell_of(&row.id, &state, fragments, icons, cx).preferred_width(window, cx)
 }
 
@@ -368,17 +357,6 @@ impl<T: TreeId> Render for CheckboxTree<T> {
     }
 }
 
-/// A scroll pane with the tree: its border (`DarculaScrollPaneBorder`: `JBColor.border()` in a `drawRect` with the
-/// default stroke).
-pub fn scroll_pane<T: TreeId>(tree: &Entity<CheckboxTree<T>>, window: &Window, cx: &App) -> gpui::Div {
-    let border = cx.theme().color_or("Borders.color", 0x2B2D30);
-    div()
-        .relative()
-        .size_full()
-        .child(div().size_full().p(px(1.)).child(tree.clone()))
-        .children(crate::java2d::RectOutline::new(window.scale_factor()).elements(border))
-}
-
 /// The popup of a tree was closed.
 pub struct PopupClosed;
 
@@ -445,7 +423,7 @@ impl<T: TreeId> Render for CheckboxTreePopup<T> {
             .bg(theme.color_or("Tree.background", 0x191A1C))
             .font(crate::fonts::ui_font(&theme.ui_font_family))
             .text_size(theme.ui_font_size)
-            .child(scroll_pane(&self.tree, window, cx))
+            .child(crate::scrollbar::pane_border(self.tree.clone(), window, cx))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" && !this.tree.read(cx).tree().read(cx).is_searching() {
                     this.close(cx);

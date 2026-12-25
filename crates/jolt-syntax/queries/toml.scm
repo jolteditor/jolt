@@ -1,9 +1,7 @@
 ; Added after the grammar's own rules, where later rules win. See ../src/keys.rs for the captures.
 
 (pair) @plain
-(bare_key) @property
-(quoted_key) @property
-(table (bare_key) @keyword)
-(table (dotted_key (bare_key) @keyword))
-(table_array_element (bare_key) @keyword)
-(table_array_element (dotted_key (bare_key) @keyword))
+[(bare_key) (quoted_key)] @key
+[(offset_date_time) (local_date_time) (local_date) (local_time)] @date
+(escape_sequence) @escape
+((ERROR) @escape.invalid (#eq? @escape.invalid "\\"))

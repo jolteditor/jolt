@@ -2,3 +2,6 @@
 
 (method name: [(identifier) (constant)] @function.definition)
 (singleton_method name: [(identifier) (constant)] @function.definition)
+(class name: (constant) @type.definition)
+(module name: (constant) @type.definition)
+(interpolation ["#{" "}"] @string.escape)

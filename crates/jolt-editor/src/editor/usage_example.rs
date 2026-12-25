@@ -36,21 +36,32 @@ impl Editor {
         // An empty place shows nothing.
         let places: Vec<_> = example.spots.iter().filter(|spot| !spot.is_empty()).cloned().collect();
         if !places.is_empty() {
-            let task = cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(BLINK).await;
-                    let blinked = this.update(cx, |this, cx| {
-                        this.blinker.is_shown = !this.blinker.is_shown;
-                        cx.notify();
-                    });
-                    if blinked.is_err() {
-                        break;
-                    }
-                }
-            });
-            editor.blinker = Blinker { places, is_shown: true, _task: Some(task) };
+            editor.blink(places, None, cx);
         }
         editor
+    }
+
+    /// Shows `places` and hides them in turns, as many as `turns` or for good (`RangeBlinker.startBlinking`).
+    pub(super) fn blink(&mut self, places: Vec<Range<usize>>, turns: Option<usize>, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            let mut done = 0;
+            while turns.is_none_or(|turns| done < turns) {
+                cx.background_executor().timer(BLINK).await;
+                let blinked = this.update(cx, |this, cx| {
+                    this.blinker.is_shown = !this.blinker.is_shown;
+                    cx.notify();
+                });
+                if blinked.is_err() {
+                    break;
+                }
+                done += 1;
+            }
+        });
+        self.blinker = Blinker { places, is_shown: true, _task: Some(task) };
+    }
+
+    pub(super) fn blinker_shows(&self) -> bool {
+        self.blinker.is_shown
     }
 
     /// The places that show now.

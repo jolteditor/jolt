@@ -756,17 +756,14 @@ pub mod table {
 pub mod editor {
     use super::*;
 
-    /// `EditorColorsScheme.getDefaultBackground`: the scheme's `TEXT` background.
+    /// `EditorColorsScheme.getDefaultBackground`: the scheme's `TEXT` background, else white.
     pub fn background(t: &Theme) -> Hsla {
-        t.scheme_attributes("TEXT").and_then(|text| text.background).map(crate::hsla).unwrap_or_else(|| super::editor_tabs::background(t))
+        crate::hsla(t.editor_scheme().default_background())
     }
 
-    /// `EditorColorsScheme.getDefaultForeground`: the scheme's `TEXT` foreground.
+    /// `EditorColorsScheme.getDefaultForeground`: the scheme's `TEXT` foreground, else black.
     pub fn foreground(t: &Theme) -> Hsla {
-        t.scheme_attributes("TEXT")
-            .and_then(|text| text.foreground)
-            .map(crate::hsla)
-            .unwrap_or_else(|| t.color_chain(&["Editor.foreground", "*.foreground"], 0xBCBEC4))
+        crate::hsla(t.editor_scheme().default_foreground())
     }
 
     /// Text of the empty editor's hints (`EditorEmptyTextPainter`).

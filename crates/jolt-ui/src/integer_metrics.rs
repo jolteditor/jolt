@@ -24,7 +24,7 @@ use gpui::{
     RenderGlyphParams, ShapedGlyphs, Size, TextRenderingMode, px,
 };
 
-use crate::fonts::{fractional_ui_font_features, image_text_mark, ui_font_features};
+use crate::fonts::{fractional_ui_font_features, image_text_mark, integer_ui_font_features, ui_font_features};
 
 /// How Java2D advances the glyphs of a UI font.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,6 +113,8 @@ impl PlatformTextSystem for IntegerMetricsTextSystem {
             Some(if crate::fonts::ui_fractional_metrics() { Metrics::UiFractional } else { Metrics::Integer })
         } else if features == fractional_ui_font_features() {
             Some(Metrics::Fractional)
+        } else if features == integer_ui_font_features() {
+            Some(Metrics::Integer)
         } else {
             None
         };

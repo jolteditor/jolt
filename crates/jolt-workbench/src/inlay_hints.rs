@@ -36,6 +36,7 @@ impl InlayHintProvider for Hints {
                 padding: hint.padding,
                 id,
                 color: None,
+                key: None,
             });
             let shown = shown.collect();
             *known.borrow_mut() = found;

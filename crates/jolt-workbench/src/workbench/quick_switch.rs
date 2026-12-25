@@ -14,8 +14,6 @@
 //! Quick Switch Scheme: the popups that choose the theme, the editor color scheme, the keymap, the view mode and the layout.
 
 use jolt_settings::{AppearanceOptions, KeymapSchemes, ThemeSync, window_layouts};
-use jolt_ui::SchemesOfThemes;
-use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListStyle, PopupWindow};
 use jolt_ui::popup_menu::{MenuEntry, MenuIcon, MenuItem};
 
@@ -23,7 +21,6 @@ use super::*;
 use crate::main_menu::message;
 
 const ACTIONS: &str = "messages.ActionsBundle";
-const APPLICATION: &str = "messages.ApplicationBundle";
 const IDE: &str = "messages.IdeBundle";
 /// `AllIcons.Actions.Forward`: the scheme in use.
 const CURRENT: &str = "expui/general/right.svg";
@@ -85,11 +82,10 @@ fn schemes_entries(cx: &App) -> Vec<ListEntry> {
 fn color_scheme_entries(cx: &App) -> Vec<ListEntry> {
     let theme = cx.theme();
     let default = message(IDE, "scheme.theme.default", &[], cx);
-    jolt_theme::shown_editor_schemes(jolt_theme::Os::current())
-        .into_iter()
-        .flatten()
-        .map(|(name, shown)| {
-            let mut item = scheme(name, shown, theme.editor_scheme().name == name);
+    let schemes = jolt_ui::ColorSchemes::shown(cx).into_iter().flat_map(|group| group.schemes);
+    schemes
+        .map(|jolt_theme::ShownScheme { name, shown }| {
+            let mut item = scheme(name.clone(), shown, theme.editor_scheme().name == name);
             if theme.own_editor_scheme() == name {
                 item.secondary = Some(default.clone().into());
             }
@@ -178,50 +174,12 @@ fn switch_theme(id: &str, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Sets the editor scheme, then offers a theme as dark or as light as it is, where the one in use isn't
-/// (`changeLafIfNecessary`).
-fn choose_color_scheme(name: &str, window: &Window, cx: &mut App) {
-    // Before the theme can change: the scheme it was used with stays its own.
+/// Sets the editor scheme, then offers a theme as dark or as light as it is, where the one in use isn't.
+fn choose_color_scheme(name: &str, cx: &mut App) {
     let old = cx.theme().editor_scheme().name.clone();
-    SchemesOfThemes::remember(&old, cx);
     Theme::set_editor_scheme(name, cx);
-    let theme = cx.theme();
-    let dark = jolt_ui::color_util::is_dark(jolt_ui::hsla(theme.editor_scheme().default_background()));
-    if dark == theme.is_dark() {
-        SchemesOfThemes::remember(name, cx);
-        jolt_settings::save(cx);
-        return;
-    }
-    let brightness = if dark { "dark" } else { "bright" };
-    let text = |key: &str, values: &[&str]| SharedString::from(message(APPLICATION, key, values, cx));
-    let options = AlertOptions {
-        title: text("color.scheme.theme.change.confirmation.title", &["Jolt"]),
-        message: text("color.scheme.theme.change.confirmation", &[brightness, "Jolt"]),
-        options: vec!["&Yes".into(), "&No".into()],
-        default: 0,
-        icon: AlertIcon::Question,
-        do_not_ask: None,
-        help: false,
-    };
-    let name = name.to_owned();
-    let on_close = move |choice, cx: &mut App| {
-        if choice == Some(0) {
-            // The first theme it comes with, else the usual one.
-            let os = jolt_theme::Os::current();
-            let id = jolt_theme::BUNDLED_THEMES
-                .iter()
-                .find(|theme| jolt_theme::load_theme(theme.id, os).is_ok_and(|theme| theme.editor_scheme() == Some(name.as_str())))
-                .map_or(jolt_theme::default_theme_id(dark), |theme| theme.id);
-            if let Err(error) = Theme::set_keeping_scheme(id, cx) {
-                log::error!("cannot load theme {id:?}: {error}");
-            }
-        } else {
-            SchemesOfThemes::remember(&name, cx);
-        }
-        jolt_settings::save(cx);
-        cx.refresh_windows();
-    };
-    AlertDialog::show(options, window, on_close, cx);
+    jolt_settings::change_theme_if_necessary(&old, name, cx);
+    jolt_settings::save(cx);
 }
 
 impl Workbench {
@@ -236,8 +194,8 @@ impl Workbench {
                 this.perform_quick_switch(id, window, cx);
             }),
             "ChangeColorScheme" => {
-                self.show_quick_switch("action.ChangeColorScheme.text", color_scheme_entries(cx), window, cx, |_, id, window, cx| {
-                    choose_color_scheme(id, window, cx)
+                self.show_quick_switch("action.ChangeColorScheme.text", color_scheme_entries(cx), window, cx, |_, id, _, cx| {
+                    choose_color_scheme(id, cx)
                 })
             }
             "ChangeKeymap" => self.show_quick_switch("action.ChangeKeymap.text", keymap_entries(cx), window, cx, |this, id, _, cx| {

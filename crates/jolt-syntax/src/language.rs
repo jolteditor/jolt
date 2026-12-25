@@ -15,7 +15,9 @@ pub struct Language {
     extensions: &'static [&'static str],
     file_names: &'static [&'static str],
     grammar: LanguageFn,
+    /// The grammar's own rules, and Jolt's, which go before them.
     highlights: &'static [&'static str],
+    ours: &'static [&'static str],
     injections: &'static str,
     config: OnceLock<Option<Config>>,
 }
@@ -25,9 +27,38 @@ pub(crate) struct Config {
     pub language: tree_sitter::Language,
     pub highlights: Query,
     /// The keys of `highlights`' captures, by index.
-    pub keys: Vec<Option<Keys>>,
+    pub keys: Vec<Option<CaptureKeys>>,
     pub injections: Option<Query>,
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct CaptureKeys {
+    pub keys: Keys,
+    /// Whether they go over those of what it is in.
+    pub is_layered: bool,
+    /// Whether those of what is in it go over them.
+    pub is_ground: bool,
+}
+
+impl CaptureKeys {
+    /// Those that go in the place of what they are in.
+    pub fn plain(keys: Keys) -> Self {
+        Self { keys, is_layered: false, is_ground: false }
+    }
+}
+
+/// The signs with keys of their own, for whichever of them a grammar has.
+const SIGNS: &[(&str, &str)] = &[
+    ("(", "punctuation.parenthesis"),
+    (")", "punctuation.parenthesis"),
+    ("[", "punctuation.bracket"),
+    ("]", "punctuation.bracket"),
+    ("{", "punctuation.brace"),
+    ("}", "punctuation.brace"),
+    (",", "punctuation.comma"),
+    (";", "punctuation.semicolon"),
+    (".", "punctuation.dot"),
+];
 
 macro_rules! ours {
     ($name:literal) => {
@@ -35,8 +66,8 @@ macro_rules! ours {
     };
 }
 
-const fn language(name: &'static str, grammar: LanguageFn, highlights: &'static [&'static str]) -> Language {
-    Language { name, aliases: &[], extensions: &[], file_names: &[], grammar, highlights, injections: "", config: OnceLock::new() }
+const fn language(name: &'static str, grammar: LanguageFn, highlights: &'static [&'static str], ours: &'static [&'static str]) -> Language {
+    Language { name, aliases: &[], extensions: &[], file_names: &[], grammar, highlights, ours, injections: "", config: OnceLock::new() }
 }
 
 /// Those of IntelliJ's XML type and its project files, SVG, and those of .NET, Apple and Qt.
@@ -82,62 +113,63 @@ pub const XML_EXTENSIONS: &[&str] = &[
     "gpx",
 ];
 static LANGUAGES: [Language; 22] = [
-    language("rust", tree_sitter_rust::LANGUAGE, &[tree_sitter_rust::HIGHLIGHTS_QUERY, ours!("rust")]).aliases(&["rs"]).extensions(&["rs"]),
-    language("c", tree_sitter_c::LANGUAGE, &[tree_sitter_c::HIGHLIGHT_QUERY, ours!("c")]).extensions(&["c"]),
+    language("rust", tree_sitter_rust::LANGUAGE, &[tree_sitter_rust::HIGHLIGHTS_QUERY], &[ours!("rust")])
+        .aliases(&["rs"])
+        .extensions(&["rs"]),
+    language("c", tree_sitter_c::LANGUAGE, &[tree_sitter_c::HIGHLIGHT_QUERY], &[ours!("c")]).extensions(&["c"]),
     // Also for headers, which may be of either: its grammar reads C as well, apart from names such as `class`.
     language(
         "cpp",
         tree_sitter_cpp::LANGUAGE,
-        &[tree_sitter_c::HIGHLIGHT_QUERY, tree_sitter_cpp::HIGHLIGHT_QUERY, ours!("c"), ours!("cpp")],
+        &[tree_sitter_c::HIGHLIGHT_QUERY, tree_sitter_cpp::HIGHLIGHT_QUERY],
+        &[ours!("c"), ours!("cpp")],
     )
     .aliases(&["c++"])
     .extensions(&["cpp", "cc", "cxx", "c++", "h", "hpp", "hh", "hxx", "h++", "inl", "ipp", "tpp", "cppm", "ixx"]),
-    language("python", tree_sitter_python::LANGUAGE, &[tree_sitter_python::HIGHLIGHTS_QUERY, ours!("python")])
+    language("python", tree_sitter_python::LANGUAGE, &[tree_sitter_python::HIGHLIGHTS_QUERY], &[ours!("python")])
         .aliases(&["py", "python3"])
         .extensions(&["py", "pyi", "pyw"]),
     language(
         "javascript",
         tree_sitter_javascript::LANGUAGE,
-        &[tree_sitter_javascript::HIGHLIGHT_QUERY, tree_sitter_javascript::JSX_HIGHLIGHT_QUERY, ours!("javascript"), ours!("jsx")],
+        &[tree_sitter_javascript::HIGHLIGHT_QUERY, tree_sitter_javascript::JSX_HIGHLIGHT_QUERY],
+        &[ours!("javascript"), ours!("jsx")],
     )
     .aliases(&["js", "jsx"])
     .extensions(&["js", "mjs", "cjs", "jsx"]),
     language(
         "typescript",
         tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
-        &[tree_sitter_javascript::HIGHLIGHT_QUERY, tree_sitter_typescript::HIGHLIGHTS_QUERY, ours!("javascript"), ours!("typescript")],
+        &[tree_sitter_javascript::HIGHLIGHT_QUERY, tree_sitter_typescript::HIGHLIGHTS_QUERY],
+        &[ours!("javascript"), ours!("typescript")],
     )
     .aliases(&["ts"])
     .extensions(&["ts", "mts", "cts"]),
     language(
         "tsx",
         tree_sitter_typescript::LANGUAGE_TSX,
-        &[
-            tree_sitter_javascript::HIGHLIGHT_QUERY,
-            tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
-            tree_sitter_typescript::HIGHLIGHTS_QUERY,
-            ours!("javascript"),
-            ours!("typescript"),
-            ours!("jsx"),
-        ],
+        &[tree_sitter_javascript::HIGHLIGHT_QUERY, tree_sitter_javascript::JSX_HIGHLIGHT_QUERY, tree_sitter_typescript::HIGHLIGHTS_QUERY],
+        &[ours!("javascript"), ours!("typescript"), ours!("jsx")],
     )
     .extensions(&["tsx"]),
-    language("go", tree_sitter_go::LANGUAGE, &[tree_sitter_go::HIGHLIGHTS_QUERY, ours!("go")]).aliases(&["golang"]).extensions(&["go"]),
-    language("java", tree_sitter_java::LANGUAGE, &[tree_sitter_java::HIGHLIGHTS_QUERY, ours!("java")]).extensions(&["java"]),
-    language("json", tree_sitter_json::LANGUAGE, &[tree_sitter_json::HIGHLIGHTS_QUERY, ours!("json")])
-        .aliases(&["jsonc"])
-        .extensions(&["json", "jsonc", "webmanifest"])
-        .file_names(&[".prettierrc", ".eslintrc", ".babelrc"]),
-    language("toml", tree_sitter_toml_ng::LANGUAGE, &[tree_sitter_toml_ng::HIGHLIGHTS_QUERY, ours!("toml")])
+    language("go", tree_sitter_go::LANGUAGE, &[tree_sitter_go::HIGHLIGHTS_QUERY], &[ours!("go")]).aliases(&["golang"]).extensions(&["go"]),
+    language("java", tree_sitter_java::LANGUAGE, &[tree_sitter_java::HIGHLIGHTS_QUERY], &[ours!("java")]).extensions(&["java"]),
+    // Its colors are its tokens' (`json.rs`).
+    language("json", tree_sitter_json::LANGUAGE, &[], &[]).aliases(&["jsonc"]).extensions(&["json", "jsonc", "webmanifest"]).file_names(&[
+        ".prettierrc",
+        ".eslintrc",
+        ".babelrc",
+    ]),
+    language("toml", tree_sitter_toml_ng::LANGUAGE, &[tree_sitter_toml_ng::HIGHLIGHTS_QUERY], &[ours!("toml")])
         .extensions(&["toml"])
         .file_names(&["Cargo.lock", "poetry.lock", "uv.lock"]),
-    language("yaml", tree_sitter_yaml::LANGUAGE, &[tree_sitter_yaml::HIGHLIGHTS_QUERY, ours!("yaml")])
+    language("yaml", tree_sitter_yaml::LANGUAGE, &[tree_sitter_yaml::HIGHLIGHTS_QUERY], &[ours!("yaml")])
         .aliases(&["yml"])
         .extensions(&["yaml", "yml"]),
-    language("html", tree_sitter_html::LANGUAGE, &[tree_sitter_html::HIGHLIGHTS_QUERY, ours!("html")])
+    language("html", tree_sitter_html::LANGUAGE, &[tree_sitter_html::HIGHLIGHTS_QUERY], &[ours!("html")])
         .extensions(&["html", "htm", "xhtml"])
         .injections(tree_sitter_html::INJECTIONS_QUERY),
-    language("xml", tree_sitter_xml::LANGUAGE_XML, &[tree_sitter_xml::XML_HIGHLIGHT_QUERY, ours!("xml")])
+    language("xml", tree_sitter_xml::LANGUAGE_XML, &[tree_sitter_xml::XML_HIGHLIGHT_QUERY], &[ours!("xml")])
         .aliases(&["svg", "xsd", "xsl", "xslt"])
         .extensions(XML_EXTENSIONS)
         .file_names(&[
@@ -150,27 +182,27 @@ static LANGUAGES: [Language; 22] = [
             "NuGet.config",
             "packages.config",
         ]),
-    language("css", tree_sitter_css::LANGUAGE, &[tree_sitter_css::HIGHLIGHTS_QUERY, ours!("css")]).extensions(&["css"]),
-    language("bash", tree_sitter_bash::LANGUAGE, &[tree_sitter_bash::HIGHLIGHT_QUERY, ours!("bash")])
+    language("css", tree_sitter_css::LANGUAGE, &[tree_sitter_css::HIGHLIGHTS_QUERY], &[ours!("css")]).extensions(&["css"]),
+    language("bash", tree_sitter_bash::LANGUAGE, &[tree_sitter_bash::HIGHLIGHT_QUERY], &[ours!("bash")])
         .aliases(&["sh", "shell", "zsh", "console"])
         .extensions(&["sh", "bash", "zsh"])
         .file_names(&[".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile", ".zshenv"]),
-    language("ruby", tree_sitter_ruby::LANGUAGE, &[tree_sitter_ruby::HIGHLIGHTS_QUERY, ours!("ruby")])
+    language("ruby", tree_sitter_ruby::LANGUAGE, &[tree_sitter_ruby::HIGHLIGHTS_QUERY], &[ours!("ruby")])
         .aliases(&["rb"])
         .extensions(&["rb", "rake", "gemspec"])
         .file_names(&["Gemfile", "Rakefile", "Podfile"]),
-    language("php", tree_sitter_php::LANGUAGE_PHP, &[tree_sitter_php::HIGHLIGHTS_QUERY, ours!("php")]).extensions(&["php", "phtml"]),
-    language("c_sharp", tree_sitter_c_sharp::LANGUAGE, &[tree_sitter_c_sharp::HIGHLIGHTS_QUERY, ours!("c_sharp")])
+    language("php", tree_sitter_php::LANGUAGE_PHP, &[tree_sitter_php::HIGHLIGHTS_QUERY], &[ours!("php")]).extensions(&["php", "phtml"]),
+    language("c_sharp", tree_sitter_c_sharp::LANGUAGE, &[tree_sitter_c_sharp::HIGHLIGHTS_QUERY], &[ours!("c_sharp")])
         .aliases(&["csharp", "cs", "c#"])
         .extensions(&["cs"]),
-    language("markdown", tree_sitter_md::LANGUAGE, &[tree_sitter_md::HIGHLIGHT_QUERY_BLOCK, ours!("markdown")])
+    language("markdown", tree_sitter_md::LANGUAGE, &[], &[ours!("markdown")])
         .aliases(&["md"])
         .extensions(&["md", "markdown"])
         .injections(tree_sitter_md::INJECTION_QUERY_BLOCK),
-    language("markdown_inline", tree_sitter_md::INLINE_LANGUAGE, &[tree_sitter_md::HIGHLIGHT_QUERY_INLINE, ours!("markdown_inline")])
+    language("markdown_inline", tree_sitter_md::INLINE_LANGUAGE, &[], &[ours!("markdown_inline")])
         .injections(tree_sitter_md::INJECTION_QUERY_INLINE),
     // A Markdown fence's `text`: known, with nothing to highlight.
-    language("text", tree_sitter_json::LANGUAGE, &[]),
+    language("text", tree_sitter_json::LANGUAGE, &[], &[]),
 ];
 
 impl Language {
@@ -258,11 +290,30 @@ impl Language {
         let language = tree_sitter::Language::new(self.grammar);
         // Checks that the engine can run the grammar.
         tree_sitter::Parser::new().set_language(&language)?;
-        let highlights = Query::new(&language, &self.highlights.join("\n"))?;
-        let keys = highlights.capture_names().iter().map(|name| keys::keys(name)).collect();
+        let common = if self.is_markup() || self.name.starts_with("markdown") { String::new() } else { common_rules(&language) };
+        let rules = [self.highlights, &[&common], self.ours].concat().join("\n");
+        let highlights = Query::new(&language, &rules)?;
+        let keys_of = |name: &&str| {
+            let (is_layered, is_ground) = (keys::is_layered(self.name, name), keys::is_ground(self.name, name));
+            Some(CaptureKeys { keys: keys::keys(self.name, name)?, is_layered, is_ground })
+        };
+        let keys = highlights.capture_names().iter().map(keys_of).collect();
         let injections = (!self.injections.is_empty()).then(|| Query::new(&language, self.injections)).transpose()?;
         Ok(Config { language, highlights, keys, injections })
     }
+}
+
+/// The rules for what looks the same in every language: its signs, and comments that aren't of a line.
+fn common_rules(language: &tree_sitter::Language) -> String {
+    let mut rules = String::new();
+    for (sign, capture) in SIGNS.iter().filter(|(sign, _)| language.id_for_node_kind(sign, false) != 0) {
+        rules += &format!("\"{sign}\" @{capture}\n");
+    }
+    if language.id_for_node_kind("comment", true) != 0 {
+        rules += r#"((comment) @comment.block (#match? @comment.block "^/\\*"))"#;
+        rules += "\n";
+    }
+    rules
 }
 
 #[cfg(test)]

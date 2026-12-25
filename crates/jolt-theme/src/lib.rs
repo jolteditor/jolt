@@ -8,8 +8,10 @@ mod bean;
 mod color;
 mod color_map;
 mod editor_scheme;
+mod fallback_keys;
 mod registry;
 mod theme;
+mod user_schemes;
 mod value;
 
 use std::fmt;
@@ -17,9 +19,15 @@ use std::fmt;
 pub use bean::{ThemeBean, import_from_parent_theme, read_theme};
 pub use color::Color;
 pub use color_map::ColorValue;
-pub use editor_scheme::{EDITOR_SCHEMES, EditorColorsScheme, EffectType, FontStyle, TextAttributes, load_editor_scheme, read_schemes};
+pub use editor_scheme::{
+    EDITOR_SCHEMES, EditorColorsScheme, EffectType, FontStyle, OwnAttributes, OwnColor, SchemeOrigin, TextAttributes,
+    fallback_attributes_key, fallback_color_key, load_editor_scheme, read_schemes,
+};
 pub use registry::*;
 pub use theme::{UiDefaults, UiTheme};
+pub use user_schemes::{
+    EDITABLE_COPY_PREFIX, ImportError, UserSchemes, export_scheme, exported_file_name, import_scheme, read_scheme_file, write_scheme,
+};
 pub use value::{Border, Insets, Size, Value, parse_string_value, parse_ui_theme_value};
 
 /// The operating system, which selects `os.mac`, `os.windows` and `os.linux` values.

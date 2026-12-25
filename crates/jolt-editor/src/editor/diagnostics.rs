@@ -153,6 +153,12 @@ pub(super) struct PaintedDiagnostic {
 }
 
 impl PaintedDiagnostic {
+    /// Where it has a frame, and its color (`EffectType.BOXED`).
+    pub(super) fn boxed(&self) -> Option<([Span; 1], Hsla)> {
+        let is_boxed = self.attributes.effect_type == EffectType::Boxed && !self.on_placeholder && !self.after_end_of_line;
+        Some(([self.span], hsla(self.attributes.effect_color.filter(|_| is_boxed)?)))
+    }
+
     /// `attributes` over the characters `range`.
     pub(super) fn new(range: &Range<usize>, folded: Folded, attributes: &TextAttributes, place: Place) -> Option<Self> {
         let (span, on_placeholder) = place(range, folded)?;
@@ -170,8 +176,8 @@ struct Segment {
 }
 
 /// `TextAttributesEffectsBuilder.EffectSlot`: a place shows one underline and one strikeout.
-fn effect_of(attributes: &TextAttributes) -> Option<Effect> {
-    Some(match attributes.effect_type {
+fn effect_of(effect_type: EffectType) -> Option<Effect> {
+    Some(match effect_type {
         EffectType::LineUnderscore => Effect::LineUnderscore,
         EffectType::BoldLineUnderscore => Effect::BoldLineUnderscore,
         EffectType::WaveUnderscore => Effect::WaveUnderscore,
@@ -249,6 +255,9 @@ impl Editor {
 
     /// The problems as they are painted, the topmost first. `folded_matches` are the placeholders with what was searched for.
     pub(super) fn painted_diagnostics(&self, folded_matches: Vec<Span>, place: Place, cx: &App) -> Vec<PaintedDiagnostic> {
+        if let Some(sample) = &self.sample {
+            return self.painted_marks(sample, place, cx);
+        }
         let found = cx.theme().scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES");
         let folded_matches = folded_matches.into_iter().filter_map(|span| {
             Some(PaintedDiagnostic { span, after_end_of_line: false, on_placeholder: true, attributes: found?.clone() })
@@ -571,9 +580,13 @@ impl Frame {
             let (start, end) = painted.span;
             let color = painted.attributes.foreground.map(hsla);
             let font_style = painted.attributes.font_style;
-            if (color.is_some() || font_style != jolt_theme::FontStyle::Plain) && start.line < lines.end && end.line >= lines.start {
+            let is_faded = highlighting::is_faded(&painted.attributes);
+            if (color.is_some() || font_style != jolt_theme::FontStyle::Plain || is_faded)
+                && start.line < lines.end
+                && end.line >= lines.start
+            {
                 let index = |at: Position| self.document.char_index(at.line, at.column);
-                styles = highlighting::restyled(styles, std::iter::once(index(start)..index(end)), color, font_style);
+                styles = highlighting::restyled(styles, std::iter::once(index(start)..index(end)), color, font_style, is_faded);
             }
         }
         styles
@@ -588,7 +601,6 @@ impl Frame {
         text_area: Bounds<Pixels>,
         (first, last): (usize, usize),
         window: &mut Window,
-        cx: &App,
     ) -> Vec<Row> {
         let mut painted: Vec<Span> = Vec::new();
         for problem in self.diagnostics.iter().filter(|problem| problem.on_placeholder) {
@@ -604,7 +616,7 @@ impl Frame {
                 let place = Bounds::from_corners(point(px(row.left), px(row.top)), point(px(row.right), px(row.bottom)));
                 window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
                     window.paint_quad(fill(place, color));
-                    if let Some(color) = cx.theme().scheme_color("FOLDED_TEXT_BORDER_COLOR") {
+                    if let Some(color) = self.scheme.color("FOLDED_TEXT_BORDER_COLOR").map(hsla) {
                         window.paint_quad(gpui::outline(place, color, gpui::BorderStyle::Solid).border_widths(PLACEHOLDER_BORDER));
                     }
                 });
@@ -613,9 +625,10 @@ impl Frame {
         placeholders
     }
 
-    /// The backgrounds of the problems outside of placeholders, the topmost last.
-    pub(super) fn paint_diagnostic_backgrounds(
+    /// The backgrounds of the syntax and of the problems outside of placeholders, the topmost last.
+    pub(super) fn paint_text_backgrounds(
         &self,
+        syntax: &[highlighting::Styled],
         bounds: Bounds<Pixels>,
         text_area: Bounds<Pixels>,
         first: usize,
@@ -625,6 +638,20 @@ impl Frame {
         // One shape for each color (`HighlighterVisualModel`); a place after a line's end has its own.
         let mut styles: Vec<(Hsla, Vec<Row>)> = Vec::new();
         let mut after_ends = Vec::new();
+        let mut add = |color: Hsla, rows: Vec<Row>| match styles.iter_mut().find(|(known, _)| *known == color) {
+            Some((_, known)) => known.extend(rows),
+            None => styles.push((color, rows)),
+        };
+        // The caret row goes over what a lexer tells (`HighlighterLayer.CARET_ROW`), but not over an annotator's, as Markdown's is.
+        let is_annotated = self.source.syntax().is_some_and(|syntax| syntax.language().name.starts_with("markdown"));
+        let covered = (self.colors.caret_row.is_some() && self.embedded.is_none() && !is_annotated).then_some(self.caret.line);
+        for (range, color) in syntax.iter().filter_map(highlighting::Styled::filled) {
+            let (start, end) = (self.document_position(range.start), self.document_position(range.end));
+            let rows = self.rows(start, end, first, last, bounds, text_area, true, window);
+            if covered != Some(start.line) || covered != Some(end.line) {
+                add(color, rows);
+            }
+        }
         for painted in self.problems(false) {
             let Some(color) = painted.attributes.background.map(hsla) else { continue };
             let (start, end) = painted.span;
@@ -637,10 +664,7 @@ impl Frame {
                 after_ends.push((color, rows));
                 continue;
             }
-            match styles.iter_mut().find(|(known, _)| *known == color) {
-                Some((_, known)) => known.extend(rows),
-                None => styles.push((color, rows)),
-            }
+            add(color, rows);
         }
         for (color, rows) in styles.into_iter().chain(after_ends) {
             self.fill_rows(&rows, color, text_area, window);
@@ -668,7 +692,7 @@ impl Frame {
         let mut after_end = Vec::new();
         for painted in problems {
             let (start, end) = painted.span;
-            let Some((effect, color)) = effect_of(&painted.attributes).zip(painted.attributes.effect_color) else { continue };
+            let Some((effect, color)) = effect_of(painted.attributes.effect_type).zip(painted.attributes.effect_color) else { continue };
             if start.line > line || end.line < line {
                 continue;
             }
@@ -682,8 +706,10 @@ impl Frame {
             }
         }
         // The syntax's are the lowest.
-        for (from, to, color) in highlighting::underlined(styles, first, len) {
-            slip_under(&mut segments, Segment { from, to, effect: Effect::LineUnderscore, color }, &placeholders);
+        for (columns, kind, color) in highlighting::with_effects(styles, first, len) {
+            if let Some(effect) = effect_of(kind) {
+                slip_under(&mut segments, Segment { from: columns.start, to: columns.end, effect, color }, &placeholders);
+            }
         }
         if segments.is_empty() && after_end.is_empty() {
             return;
