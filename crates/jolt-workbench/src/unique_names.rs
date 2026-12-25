@@ -12,6 +12,8 @@ use std::{
     path::{MAIN_SEPARATOR, Path},
 };
 
+use crate::changes_comparator::system_independent;
+
 /// A part of a path in the trie of paths from their ends, with its leading separator.
 struct Node {
     text: String,
@@ -108,11 +110,6 @@ impl UniqueNameBuilder {
         }
         name
     }
-}
-
-/// `FileUtilRt.toSystemIndependentName`.
-fn system_independent(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', if cfg!(windows) { "/" } else { "\\" })
 }
 
 /// `getUniqueNameAmongFiles`: the name of the file at `path`, with folders where others of

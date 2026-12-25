@@ -167,7 +167,10 @@ mod tests {
         let found = symbols(serde_json::from_value(old).unwrap());
         let [one] = &found[..] else { panic!("one symbol: {found:?}") };
         assert_eq!((one.name.as_str(), one.kind, one.container.as_deref(), one.deprecated), ("one", SymbolKind::FUNCTION, Some("a"), true));
-        assert_eq!((one.path.to_str(), one.range.map(|range| range.start)), (Some("/p/a b.rs"), Some(Position::new(1, 2))));
+        assert_eq!(
+            (one.path.as_path(), one.range.map(|range| range.start)),
+            (std::path::Path::new("/p/a b.rs"), Some(Position::new(1, 2)))
+        );
         let new = json!([{"name": "Two", "kind": 5, "location": {"uri": "file:///p/b.rs"}, "tags": [1]}]);
         let found = symbols(serde_json::from_value(new).unwrap());
         assert_eq!(found.iter().map(|two| (two.range, two.deprecated)).collect::<Vec<_>>(), [(None, true)]);

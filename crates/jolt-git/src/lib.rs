@@ -694,7 +694,7 @@ impl Repository {
             if let Ok(rest) = path.strip_prefix(&self.root) {
                 return rest.to_path_buf();
             }
-            let resolved = path.parent().and_then(|parent| parent.canonicalize().ok()).zip(path.file_name());
+            let resolved = path.parent().and_then(|parent| dunce::canonicalize(parent).ok()).zip(path.file_name());
             resolved
                 .and_then(|(parent, name)| parent.join(name).strip_prefix(&self.root).ok().map(Path::to_path_buf))
                 .unwrap_or_else(|| path.to_path_buf())

@@ -217,7 +217,8 @@ mod tests {
         assert_eq!(schemes.mutable(&system).name, "macOS copy 1");
         assert_eq!(schemes.custom.len(), 2);
         schemes.remove(&system);
-        assert_eq!((schemes.active.as_str(), schemes.custom.len()), (MAC_KEYMAP, 1));
+        // The macOS keymap is only listed on macOS, so the system's own takes over elsewhere.
+        assert_eq!((schemes.active.as_str(), schemes.custom.len()), (default_keymap_name(), 1));
     }
 
     #[test]

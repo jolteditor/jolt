@@ -60,7 +60,7 @@ fn hierarchical_compare(path1: &str, is_directory1: bool, path2: &str, is_direct
 }
 
 /// `FilePath.getPath`: separated by '/' on every system.
-fn system_independent(path: &Path) -> String {
+pub(crate) fn system_independent(path: &Path) -> String {
     let text = path.to_string_lossy();
     if std::path::MAIN_SEPARATOR == '/' { text.into_owned() } else { text.replace(std::path::MAIN_SEPARATOR, "/") }
 }

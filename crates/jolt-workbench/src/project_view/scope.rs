@@ -74,7 +74,7 @@ fn folder_of(node: &roxmltree::Node, root: &Path, dir: &Path) -> Option<PathBuf>
     // `PathMacroUtil.getModuleDir`: a module's file in `.idea` belongs to the folder around it.
     let dir = if dir.file_name().is_some_and(|name| name == ".idea") { dir.parent()? } else { dir };
     let path = PathBuf::from(url.replace("$MODULE_DIR$", &dir.to_string_lossy()).replace("$PROJECT_DIR$", &root.to_string_lossy()));
-    path.canonicalize().ok().filter(|path| path.starts_with(root))
+    dunce::canonicalize(path).ok().filter(|path| path.starts_with(root))
 }
 
 /// The files that describe the project's modules.
@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn cancelling_takes_the_exclude_folder_out() {
-        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("jolt-iml-{}", std::process::id()));
+        let root = dunce::canonicalize(std::env::temp_dir()).unwrap().join(format!("jolt-iml-{}", std::process::id()));
         std::fs::create_dir_all(root.join("out")).unwrap();
         let exclude = "      <excludeFolder url=\"file://$MODULE_DIR$/out\" />\n";
         let content = |inside: &str| format!("<module>\n    <content url=\"file://$MODULE_DIR$\">\n{inside}    </content>\n</module>");

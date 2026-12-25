@@ -194,10 +194,11 @@ mod tests {
         let seen = [("old", false), ("new", true), ("folder", false), ("gone", true), (".git/index", true)];
         let batch = seen.into_iter().map(|(name, new)| (real.join(name), new)).collect();
         let changes = changes(batch, Path::new("/link"), real);
-        let files: Vec<_> = changes.files.iter().map(|file| (file.path.to_str().unwrap(), file.kind)).collect();
+        let files: Vec<_> = changes.files.iter().map(|file| (file.path.as_path(), file.kind)).collect();
         assert_eq!(
             files,
             [("/link/gone", FileChangeType::DELETED), ("/link/new", FileChangeType::CREATED), ("/link/old", FileChangeType::CHANGED)]
+                .map(|(path, kind)| (Path::new(path), kind))
         );
         assert!(changes.index && !changes.repository);
         assert!(changes.concern(Path::new("/link/gone/inside")));

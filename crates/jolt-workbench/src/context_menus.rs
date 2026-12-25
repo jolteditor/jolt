@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 
 use crate::analysis_ignore::Cancel;
 use crate::bookmarks::BookmarkState;
+use crate::changes_comparator::system_independent;
 use gpui::App;
 use jolt_git::{FileStatus, Repository, RepositoryState};
 use jolt_ui::input_popup::InputMessage;
@@ -1240,19 +1241,20 @@ pub(crate) fn check_new_name(input: &str, directory: &Path, is_directory: bool) 
 /// What a copy action of `CopyReferencePopup` copies for a file (`CopyPathProvider.getPathToElement`).
 /// `line` is the caret's in the file's editor, from one, where that has the focus. Copying a source root's path or a code
 /// reference needs what Jolt does not have (source roots, PSI).
+/// The paths from a root have slashes on every system, as `VfsUtilCore.getRelativePath` gives them.
 fn copy_reference(id: &str, path: &Path, project_root: &Path, repository_root: Option<&Path>, line: Option<usize>) -> Option<String> {
     match id {
         // `CopyFileWithLineNumberPathProvider`, and `CopyReferenceAction` without a language's names: `FqnUtil.getVirtualFileFqn`
         // and the line.
         "CopyPathWithLineNumber" | "CopyReference" => {
             let relative = path.strip_prefix(project_root).unwrap_or(path);
-            line.map(|line| format!("{}:{line}", relative.display()))
+            line.map(|line| format!("{}:{line}", system_independent(relative)))
         }
         "CopyAbsolutePath" => Some(path.display().to_string()),
         "CopyFileName" => path.file_name().map(|name| name.to_string_lossy().into_owned()),
         // `CopyContentRootPathProvider`: from the project's folder, its one content root.
-        "CopyContentRootPath" => path.strip_prefix(project_root).ok().map(|relative| relative.display().to_string()),
-        "CopyPathFromRepositoryRootProvider" => path.strip_prefix(repository_root?).ok().map(|relative| relative.display().to_string()),
+        "CopyContentRootPath" => path.strip_prefix(project_root).ok().map(system_independent),
+        "CopyPathFromRepositoryRootProvider" => path.strip_prefix(repository_root?).ok().map(system_independent),
         _ => None,
     }
 }
@@ -1359,7 +1361,7 @@ mod tests {
         let root = Path::new("/work/demo");
         let path = root.join("src/main.rs");
         let copy = |id: &str, repository: Option<&Path>| copy_reference(id, &path, root, repository, None);
-        assert_eq!(copy("CopyAbsolutePath", None).as_deref(), Some("/work/demo/src/main.rs"));
+        assert_eq!(copy("CopyAbsolutePath", None).map(PathBuf::from), Some(PathBuf::from("/work/demo/src/main.rs")));
         assert_eq!(copy("CopyFileName", None).as_deref(), Some("main.rs"));
         assert_eq!(copy("CopyContentRootPath", None).as_deref(), Some("src/main.rs"));
         assert_eq!(copy("CopyPathFromRepositoryRootProvider", Some(Path::new("/work"))).as_deref(), Some("demo/src/main.rs"));

@@ -371,13 +371,13 @@ mod tests {
         let places = vec![place(&first, 1, 5), place(&second, 0, 3), place(&first, 1, 0), outside];
         let mut found = Vec::new();
         let outside = usages_at(places, &folder, &UsageScope::project(), &buffers, &AtomicBool::new(false), |usages| found.extend(usages));
-        let shown: Vec<_> = found.iter().map(|usage| (&*usage.name, usage.line, usage.range.clone(), usage.kind)).collect();
+        let shown: Vec<_> = found.iter().map(|usage| (Path::new(&*usage.name), usage.line, usage.range.clone(), usage.kind)).collect();
         assert_eq!(
             shown,
             [
-                ("deep/one.rs", 0, 3..7, UsageKind::Comment),
-                ("one.rs", 1, 1..5, UsageKind::Unclassified),
-                ("one.rs", 1, 6..10, UsageKind::Unclassified),
+                (Path::new("deep/one.rs"), 0, 3..7, UsageKind::Comment),
+                (Path::new("one.rs"), 1, 1..5, UsageKind::Unclassified),
+                (Path::new("one.rs"), 1, 6..10, UsageKind::Unclassified),
             ]
         );
         assert_eq!(outside, 1);

@@ -18,7 +18,7 @@ fn main() {
 
     let mut args = std::env::args_os().skip(1).map(PathBuf::from);
     let root = args.next().unwrap_or_else(|| std::env::current_dir().expect("no current directory"));
-    let root = root.canonicalize().unwrap_or(root);
+    let root = dunce::canonicalize(&root).unwrap_or(root);
     let files: Vec<PathBuf> = args.map(|file| if file.is_absolute() { file } else { root.join(file) }).collect();
 
     // gpui's platform, laying UI text out with IntelliJ's integer metrics (`platform`).

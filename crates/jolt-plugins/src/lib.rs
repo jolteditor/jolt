@@ -265,8 +265,10 @@ mod tests {
             ("tools-more/Cargo.toml", package),
         ]);
         assert_eq!(nested, linked(r#""Cargo.toml","plugins/Cargo.toml","tools/Cargo.toml""#));
-        let separate = workspaces(&[("b/c/Cargo.toml", package), ("a \"1\"/Cargo.toml", package)]);
-        assert_eq!(separate, linked(r#""a \"1\"/Cargo.toml","b/c/Cargo.toml""#));
+        // Windows has no quotes in names.
+        let (folder, written) = if cfg!(windows) { ("a 1", "a 1") } else { ("a \"1\"", r#"a \"1\""#) };
+        let separate = workspaces(&[("b/c/Cargo.toml", package), (&format!("{folder}/Cargo.toml"), package)]);
+        assert_eq!(separate, linked(&format!(r#""{written}/Cargo.toml","b/c/Cargo.toml""#)));
     }
 
     #[test]

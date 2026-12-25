@@ -210,7 +210,7 @@ impl CopyPlan {
         }
         // A link to a folder that it is in would go on forever.
         let is_loop =
-            from.is_symlink() && matches!((from.canonicalize(), from.parent()), (Ok(of), Some(parent)) if parent.starts_with(&of));
+            from.is_symlink() && matches!((dunce::canonicalize(from), from.parent()), (Ok(of), Some(parent)) if parent.starts_with(&of));
         if is_loop {
             return Ok(());
         }

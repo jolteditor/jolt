@@ -495,6 +495,11 @@ mod tests {
         root
     }
 
+    /// A path as the system writes it.
+    fn native(path: String) -> String {
+        path.replace('/', std::path::MAIN_SEPARATOR_STR)
+    }
+
     fn listed(typed: &str) -> (Vec<String>, Option<usize>) {
         let found = suggest(typed, None, &|path| path.is_dir());
         (found.variants.iter().map(|path| found.text(path)).collect(), found.preselected)
@@ -504,10 +509,11 @@ mod tests {
     fn folders_go_on_with_the_path() {
         let root = folders(&["source/main", "source/test", "Sound", "docs"]);
         std::fs::write(root.path().join("sources.txt"), "").unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let typed = |rest: &str| listed(&format!("{}/{rest}", root.display()));
+        let root = dunce::canonicalize(root.path()).unwrap();
+        let typed = |rest: &str| listed(&native(format!("{}/{rest}", root.display())));
         let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
-        assert_eq!(typed(""), (names(&["docs", "Sound", "source"]), Some(0)));
+        let all = if IGNORES_CASE { ["docs", "Sound", "source"] } else { ["Sound", "docs", "source"] };
+        assert_eq!(typed(""), (names(&all), Some(0)));
         assert_eq!(typed("so"), (names(&["Sound", "source"]), Some(0)));
         // Anywhere in the name, as `*` starts the pattern.
         assert_eq!(typed("oc"), (names(&["docs"]), Some(0)));
@@ -520,17 +526,17 @@ mod tests {
     #[test]
     fn tab_keeps_the_tail_of_the_path() {
         let root = folders(&["source/main", "second"]);
-        let root = root.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(root.path()).unwrap();
         let base = root.display().to_string();
         let start = base.chars().count() + 1;
         let second = root.join("second");
-        let text = format!("{base}/sec/main");
-        assert_eq!(take(&text, start + 2, &second, true), (format!("{base}/second/main"), start + 7));
+        let text = native(format!("{base}/sec/main"));
+        assert_eq!(take(&text, start + 2, &second, true), (native(format!("{base}/second/main")), start + 7));
         // Right before a separator, the name after it is the one looked at.
-        assert_eq!(take(&text, start + 3, &second, true), (format!("{base}/sec/second/main"), start + 11));
-        assert_eq!(take(&text, start + 2, &second, false), (format!("{base}/second/"), start + 7));
+        assert_eq!(take(&text, start + 3, &second, true), (native(format!("{base}/sec/second/main")), start + 11));
+        assert_eq!(take(&text, start + 2, &second, false), (native(format!("{base}/second/")), start + 7));
         // A name that doesn't go on with what is before the caret joins it.
-        assert_eq!(take(&format!("{base}/x"), start + 1, &second, true), (format!("{base}/xsecond/"), start + 8));
+        assert_eq!(take(&native(format!("{base}/x")), start + 1, &second, true), (native(format!("{base}/xsecond/")), start + 8));
         assert_eq!(take("x", 1, &second, true).0, second.display().to_string());
     }
 }

@@ -3353,6 +3353,7 @@ name = "jolt"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dunce",
  "env_logger",
  "futures",
  "gpui",
@@ -3423,6 +3424,7 @@ dependencies = [
 name = "jolt-git"
 version = "0.1.0"
 dependencies = [
+ "dunce",
  "libc",
  "regex",
 ]
@@ -3526,6 +3528,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "dunce",
  "futures",
  "gpui",
  "image",
@@ -3554,6 +3557,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "chrono",
+ "dunce",
  "futures",
  "gpui",
  "jolt-actions",

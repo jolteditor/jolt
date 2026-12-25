@@ -196,7 +196,12 @@ impl Journal {
         temp.write_all(b"\n")?;
         temp.write_all(bytes)?;
         let target = previous.map(|j| j.path.clone()).unwrap_or_else(|| temp.path().with_extension("recovery"));
-        let file = temp.persist(&target).map_err(|e| e.error)?;
+        // Not `persist`: on Windows it can't replace the previous snapshot, which is still open for its lock.
+        let (file, temp) = temp.keep()?;
+        if let Err(e) = fs::rename(&temp, &target) {
+            _ = fs::remove_file(&temp);
+            return Err(e);
+        }
         Ok(Self { path: target, _lock: file })
     }
     pub fn load(dir: &Path) -> Vec<(PathBuf, Arc<Document>, Self)> {

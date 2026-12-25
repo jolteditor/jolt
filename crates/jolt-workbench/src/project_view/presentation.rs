@@ -191,7 +191,8 @@ impl Presentation {
                         }
                         if !chain.is_empty() {
                             let sep = if model.pane == Pane::Packages { "." } else { "/" };
-                            self.labels.insert(child.clone(), child.strip_prefix(&path).unwrap().to_string_lossy().replace('/', sep));
+                            let names: Vec<_> = child.strip_prefix(&path).unwrap().iter().map(|name| name.to_string_lossy()).collect();
+                            self.labels.insert(child.clone(), names.join(sep));
                             for middle in chain {
                                 self.compacted.insert(middle, child.clone());
                             }
