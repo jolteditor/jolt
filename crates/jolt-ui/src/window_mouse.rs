@@ -287,11 +287,13 @@ mod platform {
         let frame = crate::drag_image::native_window(window)?.frame();
         // AppKit's y goes up: a window's top, negated, goes down.
         let top = -(frame.origin.y + frame.size.height);
-        Some(Bounds::new(point(frame.origin.x as f32, top as f32), size(frame.size.width as f32, frame.size.height as f32)))
+        let bounds = Bounds::new(point(frame.origin.x as f32, top as f32), size(frame.size.width as f32, frame.size.height as f32));
+        Some(bounds.map(|value| value / crate::ide_scale::factor()))
     }
 
     pub(super) fn set_bounds(window: &Window, bounds: Bounds<f32>, cx: &App) {
         let Some(native) = crate::drag_image::native_window(window) else { return };
+        let bounds = bounds.map(|value| value * crate::ide_scale::factor());
         // AppKit calls back into GPUI, which must have let go of the window.
         cx.foreground_executor()
             .spawn(async move {
@@ -332,7 +334,7 @@ mod platform {
         // SAFETY: a method without arguments, on the AppKit main thread.
         let event: Option<Retained<CGEvent>> = unsafe { msg_send![&*event, CGEvent] };
         let location = CGEvent::location(event.as_deref());
-        event.map(|_| point(location.x as f32, location.y as f32))
+        event.map(|_| point(location.x as f32, location.y as f32).map(|value| value / crate::ide_scale::factor()))
     }
 
     /// `JBR.getWindowMove().startMovingTogetherWithMouse`: the system moves the window, which it can

@@ -83,6 +83,8 @@ pub(super) struct DockedAreas {
     kept_proportions: HashMap<&'static str, f32>,
     /// The arrangement the sizes were made for.
     arrangement: Arrangement,
+    /// The UI's scale the sizes were made for.
+    scale: f32,
 }
 
 impl Default for DockedAreas {
@@ -93,6 +95,7 @@ impl Default for DockedAreas {
             proportions: [0.5; 3],
             kept_proportions: HashMap::new(),
             arrangement: Arrangement::default(),
+            scale: factor(),
         }
     }
 }
@@ -237,6 +240,14 @@ impl DockedAreas {
         }
     }
 
+    /// The UI has the scale `scale` now: the areas keep their sizes on the screen, as `ThreeComponentsSplitter` does.
+    fn rescale(&mut self, scale: f32) {
+        let was = std::mem::replace(&mut self.scale, scale);
+        if was != scale {
+            self.sizes = self.sizes.map(|size| size * was / scale);
+        }
+    }
+
     /// `setSideWeight` for a tool window that shares its area.
     pub fn set_side_weight(&mut self, anchor: Anchor, split: bool, side_weight: f32) {
         self.proportions[anchor as usize] = normalize(if split { 1. - side_weight } else { side_weight });
@@ -341,6 +352,7 @@ impl Workbench {
     /// Follows the settings and what was resized since the last frame.
     pub(super) fn update_docked_areas(&mut self, window: &Window, cx: &mut Context<Self>) {
         let (shown, frame, how) = (self.shown_by_area(), window.viewport_size(), Arrangement::get(cx));
+        self.docked.rescale(factor());
         self.docked.rearrange(how, shown.clone(), &mut self.tool_windows, frame);
         let divider = split_divider_width(cx.theme());
         for anchor in Anchor::ALL {
@@ -554,6 +566,16 @@ mod tests {
         assert_eq!(fit_splitter(px(424.), px(0.), px(20.)), (px(30.), px(0.)));
         // Two panes give it up in proportion to their sizes.
         assert_eq!(fit_splitter(px(300.), px(100.), px(330.)), (px(225.), px(75.)));
+    }
+
+    #[test]
+    fn areas_keep_their_size_on_the_screen_as_the_ui_scales() {
+        let (mut areas, _) = project_shown(420., Arrangement::default());
+        areas.set_size(Anchor::Left, px(420.));
+        areas.rescale(1.5);
+        assert_eq!(areas.size(Anchor::Left), px(280.));
+        areas.rescale(1.);
+        assert_eq!(areas.size(Anchor::Left), px(420.));
     }
 
     #[test]

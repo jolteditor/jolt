@@ -290,8 +290,11 @@ pub fn own_text(id: &str, cx: &App) -> Option<String> {
             let first = letters.next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
             format!("{first}{}...", letters.as_str())
         }
-        // `SwitchIdeScaleAction.update`, of the scale that Jolt can't change yet.
-        "SwitchIdeScaleAction" => message("messages.UIBundle", "switch.ide.scale.action.format", &["100"], cx),
+        // `SwitchIdeScaleAction.update`.
+        "SwitchIdeScaleAction" => {
+            let scale = jolt_ui::ide_scale::IdeScale::get(cx).current().to_string();
+            message("messages.UIBundle", "switch.ide.scale.action.format", &[&scale], cx)
+        }
         "Vcs.Show.Log" => message("messages.VcsLogBundle", "action.Vcs.Show.Log.text.template", &["Git"], cx),
         "ShowLog" => message("messages.ActionsBundle", "show.log.in.action.text", &[crate::context_menus::file_manager_name()], cx),
         _ => return None,

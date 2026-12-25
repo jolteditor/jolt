@@ -4588,7 +4588,7 @@ impl Frame {
     fn paint(self, bounds: Bounds<Pixels>, gutter: GutterLayout, layout: TextLayout, dragging: bool, window: &mut Window, cx: &mut App) {
         // Typed text and input methods reach the editor through its input handler.
         if !self.thumbnail {
-            window.handle_input(&self.focus_handle, ElementInputHandler::new(bounds, self.entity.clone()), cx);
+            jolt_ui::ide_scale::handle_input(window, &self.focus_handle, ElementInputHandler::new(bounds, self.entity.clone()), cx);
         }
         // A selection is dragged on outside the editor too.
         if dragging {

@@ -38,6 +38,7 @@ use jolt_ui::content_tab::ContentTab;
 use jolt_ui::current_theme::{islands, main_toolbar as main_toolbar_theme, tool_window, window as window_theme};
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::icons::general;
+use jolt_ui::ide_scale::{area_from_screen, area_to_screen, factor};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, toolbar_separator};
 
@@ -66,6 +67,7 @@ mod docking;
 mod file_actions;
 mod frame_options;
 mod hierarchy;
+mod ide_zoom;
 mod navigation_bar;
 use navigation_bar::{choose_nav_bar_option, nav_bar_option};
 mod window_actions;
@@ -163,6 +165,7 @@ pub struct Workbench {
     notifications: Entity<NotificationBalloons>,
     /// The tool windows' notification balloon, and the stripe buttons it points at, by tool window.
     tool_window_balloon: Entity<ToolWindowBalloon>,
+    scale_indicator: Entity<ide_zoom::ScaleIndicator>,
     /// The Find tool window's tabs.
     usage_views: Entity<UsageViews>,
     pub(crate) hierarchy_views: Entity<HierarchyViews>,
@@ -652,7 +655,7 @@ impl Workbench {
             focused_tool: None,
             layout_to_restore: None,
             maximized: None,
-            header_height: view_modes::header_height(cx),
+            header_height: view_modes::header_height(cx) * jolt_ui::ide_scale::factor(),
             widget_bounds: Default::default(),
             frame_title: None,
             project_title,
@@ -669,6 +672,7 @@ impl Workbench {
             docked_sizes: Default::default(),
             notifications,
             tool_window_balloon,
+            scale_indicator: cx.new(|_| ide_zoom::ScaleIndicator::default()),
             usage_views,
             hierarchy_views,
             switcher: None,
@@ -3923,7 +3927,7 @@ impl Workbench {
                 // `EmptyBorder(0, leadingInset - headerX, 0, 0)`: with Islands the header starts
                 // after its holder's inset.
                 let header_x = if theme.is_islands() { islands::tool_window_insets(theme).left } else { px(0.) };
-                header.pl((px(crate::main_toolbar::MAC_WINDOW_BUTTONS_GAP) - header_x).max(px(0.))).on_mouse_down(
+                header.pl((px(crate::main_toolbar::mac_window_buttons_gap()) - header_x).max(px(0.))).on_mouse_down(
                     MouseButton::Left,
                     |event: &gpui::MouseDownEvent, window, _| {
                         if event.click_count == 2 {
@@ -4709,6 +4713,7 @@ impl Render for Workbench {
             )
             .children(status_bar)
             .children(self.render_stripe_drag_overlay(window, cx))
+            .child(self.scale_indicator.clone())
             .children(self.context_menu.render(window))
             .children(blocker)
     }
@@ -5240,8 +5245,9 @@ impl Workbench {
         if let Some(project) = cx.global::<crate::OpenProjects>().0.iter().find(|project| project.root == self.root) {
             crate::find_files::save(&self.root, project.window, cx);
         }
-        let b = self.frame_bounds;
-        let bounds = [f32::from(b.origin.x), b.origin.y.into(), b.size.width.into(), b.size.height.into()];
+        // On the screen, whatever the UI's scale is when it comes back.
+        let b = area_to_screen(self.frame_bounds);
+        let bounds = [b.origin.x, b.origin.y, b.size.width, b.size.height].map(|side| f32::from(side).round());
         let mut layout = self.window_layout().to_json();
         layout["frame"] = serde_json::json!(bounds);
         // `ToolWindowManagerState.LAYOUT_TO_RESTORE`.

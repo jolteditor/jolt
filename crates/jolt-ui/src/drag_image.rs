@@ -60,17 +60,20 @@ pub fn detached_bounds(
     let decoration = {
         use objc2_app_kit::{NSWindow, NSWindowStyleMask};
         use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID};
+        // The system's points in the units of the zoomed UI, as those of the displays are.
+        let units = |value: f64| px(value as f32 / crate::ide_scale::factor());
         // GPUI's window bounds describe the content size but the frame's
         // top-left. Leave room for the native, non-transparent title bar.
         let style =
             NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Resizable | NSWindowStyleMask::Miniaturizable;
         let frame = NSWindow::frameRectForContentRect_styleMask(Default::default(), style, objc2::MainThreadMarker::new().unwrap());
-        let decoration = px(frame.size.height as f32);
+        let decoration = units(frame.size.height);
         // AppKit's origin is at the lower left of the primary display.
         // CGDisplayBounds uses its upper left. Both already use points,
         // independently of the Retina backing scale.
         if let Some(p) = Platform::screen(source, pointer) {
-            let global = point(p.x, px(CGDisplayBounds(CGMainDisplayID()).size.height as f32) - p.y);
+            let p = crate::ide_scale::from_screen(p);
+            let global = point(p.x, units(CGDisplayBounds(CGMainDisplayID()).size.height) - p.y);
             let displays = cx.displays();
             // CGGetActiveDisplayList can be empty when the screens sleep.
             // GPUI then opens on the primary display, whose local coordinates
@@ -79,8 +82,8 @@ pub fn detached_bounds(
                 let primary_height = CGDisplayBounds(CGMainDisplayID()).size.height;
                 let bounds = |rect: objc2_foundation::NSRect| {
                     Bounds::new(
-                        point(px(rect.origin.x as f32), px((primary_height - rect.origin.y - rect.size.height) as f32)),
-                        gpui::size(px(rect.size.width as f32), px(rect.size.height as f32)),
+                        point(units(rect.origin.x), units(primary_height - rect.origin.y - rect.size.height)),
+                        gpui::size(units(rect.size.width), units(rect.size.height)),
                     )
                 };
                 let screens = objc2_app_kit::NSScreen::screens(objc2::MainThreadMarker::new().unwrap());
@@ -90,7 +93,7 @@ pub fn detached_bounds(
             }
             for candidate in displays {
                 let origin = CGDisplayBounds(u64::from(candidate.id()) as u32).origin;
-                let local = global - point(px(origin.x as f32), px(origin.y as f32));
+                let local = global - point(units(origin.x), units(origin.y));
                 if candidate.bounds().contains(&local) {
                     position = local;
                     display = Some(candidate);
@@ -294,7 +297,7 @@ pub(crate) fn native_window(window: &Window) -> Option<isize> {
 pub(crate) fn round_corners(window: &Window, radius: f32) {
     #[cfg(target_os = "macos")]
     if let Some(layer) = Platform::view(window).and_then(|v| v.layer()) {
-        layer.setCornerRadius(f64::from(radius));
+        layer.setCornerRadius(f64::from(radius * crate::ide_scale::factor()));
         layer.setMasksToBounds(true);
         // The layer and the window are see-through outside the rounded corners.
         layer.setOpaque(false);
@@ -485,6 +488,7 @@ impl Platform {
     }
     fn screen(source: &Window, origin: Point<Pixels>) -> Option<Point<Pixels>> {
         let view = Self::view(source)?;
+        let origin = crate::ide_scale::to_screen(origin);
         let y = f64::from(f32::from(origin.y));
         let p =
             objc2_foundation::NSPoint::new(f32::from(origin.x) as f64, if view.isFlipped() { y } else { view.bounds().size.height - y });
@@ -512,7 +516,8 @@ impl Platform {
                 native.invalidateShadow();
             }
             let top = NSPoint::new(f32::from(bounds.origin.x) as f64, f32::from(bounds.origin.y) as f64);
-            let size = NSSize::new(f32::from(bounds.size.width) as f64, f32::from(bounds.size.height) as f64);
+            let size = bounds.size.map(|value| (f32::from(value) * crate::ide_scale::factor()).ceil() as f64);
+            let size = NSSize::new(size.width, size.height);
             if native.frame().size == size {
                 native.setFrameTopLeftPoint(top)
             } else {

@@ -886,13 +886,15 @@ impl TipLayout {
         let bg = t.color_chain(&["ToolTip.background", "Popup.background"], 0x26282C);
         let insets = self.insets;
         // The window is the panel's preferred size, whatever room its owner has (gpui's
-        // `anchored` is a flex row that would shrink it).
+        // `anchored` is a flex row that would shrink it). Where the UI is scaled, the window is a little larger, as the
+        // system makes it whole units large.
         let window_size = self.size();
         div()
             .bg(bg)
             .flex_none()
-            .w(window_size.width)
-            .h(window_size.height)
+            .size_full()
+            .min_w(window_size.width)
+            .min_h(window_size.height)
             .pt(px(insets.top as f32))
             .pb(px(insets.bottom as f32))
             .pl(px(insets.left as f32))

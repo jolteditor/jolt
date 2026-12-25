@@ -69,10 +69,11 @@ impl Workbench {
         }
     }
 
-    /// Has the window's own buttons in the middle of a header that got another height.
+    /// Has the window's own buttons in the middle of a header that got another height, on the screen.
     pub(super) fn update_window_buttons(&mut self, window: &Window, cx: &App) {
         let height = header_height(cx);
-        if std::mem::replace(&mut self.header_height, height) != height {
+        let on_screen = height * jolt_ui::ide_scale::factor();
+        if std::mem::replace(&mut self.header_height, on_screen) != on_screen {
             window.set_traffic_light_position(crate::traffic_light_position(height));
         }
     }

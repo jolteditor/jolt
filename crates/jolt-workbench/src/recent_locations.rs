@@ -702,7 +702,7 @@ impl Render for RecentLocations {
             |_, _, _| {},
             move |bounds, _, window, cx| {
                 origin.set(bounds.origin);
-                window.handle_input(&focus, SpeedSearchInput(this), cx);
+                jolt_ui::ide_scale::handle_input(window, &focus, SpeedSearchInput(this), cx);
             },
         );
         let element = Self::with_speed_search_keys(div().id("recent-locations"), cx);

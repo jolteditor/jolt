@@ -271,9 +271,10 @@ pub(crate) fn reopen_project(path: PathBuf, frame: gpui::AnyWindowHandle, cx: &m
     });
 }
 
-/// Where the window buttons go in a title bar row of `height`: centered in it vertically.
+/// Where the window buttons go in a title bar row of `height`: centered in it vertically. They are the system's, which places them
+/// in its own units.
 pub(crate) fn traffic_light_position(height: gpui::Pixels) -> gpui::Point<gpui::Pixels> {
-    point(px(14.), (height - px(14.)) / 2.)
+    point(px(14.), (height * jolt_ui::ide_scale::factor() - px(14.)) / 2.)
 }
 
 /// The projects on their way to a window: asked about, or their window opening.
@@ -330,9 +331,10 @@ fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<
     bounds.origin = point(bounds.origin.x.round(), bounds.origin.y.round());
     // Restore the project frame when its title bar is still on a connected display.
     if let Some(layout) = jolt_settings::ProjectProperties::get(&root, "layout")
-        && let Ok([x, y, w, h]) = serde_json::from_value::<[f32; 4]>(layout["frame"].clone())
-        && w >= 640.
-        && h >= 400.
+        && let Ok(frame) = serde_json::from_value::<[f32; 4]>(layout["frame"].clone())
+        && frame[2] >= 640.
+        && frame[3] >= 400.
+        && let [x, y, w, h] = frame.map(|side| side / jolt_ui::ide_scale::factor())
         && cx
             .displays()
             .into_iter()
@@ -351,7 +353,8 @@ fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<
             traffic_light_position: Some(traffic_light_position(toolbar_height)),
         }),
         app_owns_titlebar_drag: true,
-        window_min_size: Some(size(px(640.), px(400.))),
+        // On the screen, whatever the UI's scale.
+        window_min_size: Some(size(px(640.), px(400.)).map(|side| side / jolt_ui::ide_scale::factor())),
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {

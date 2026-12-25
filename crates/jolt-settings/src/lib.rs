@@ -189,9 +189,11 @@ fn open_dialog_now(project: Option<(SharedString, PathBuf)>, filter: &'static st
     };
     if let Some((last_display, last)) = place.as_ref().and_then(|place| place.last) {
         (bounds, display) = (Bounds::new(last.origin, last.size.max(&content)), Some(last_display));
-        if let Some(display) = cx.find_display(last_display) {
-            jolt_ui::help_tooltip::fit_to_screen(&mut bounds, display.visible_bounds());
-        }
+    }
+    // The dialog may not fit where the UI is zoomed.
+    let screen = display.and_then(|display| cx.find_display(display)).or_else(|| cx.primary_display());
+    if let Some(screen) = &screen {
+        jolt_ui::help_tooltip::fit_to_screen(&mut bounds, screen.visible_bounds());
     }
     // A fractional origin makes the window a pixel taller once macOS rounds its frame.
     bounds.origin = point(bounds.origin.x.round(), bounds.origin.y.round());
@@ -204,7 +206,7 @@ fn open_dialog_now(project: Option<(SharedString, PathBuf)>, filter: &'static st
             traffic_light_position: None,
         }),
         // `SettingsDialog`: the root pane's minimum size.
-        window_min_size: Some(content),
+        window_min_size: Some(jolt_ui::dialog::least_on_screen(content, screen.as_deref())),
         display_id: display,
         // The window floats (the pin is on): `SettingsNonModalDialog`'s float mode is a `JDialog`
         // owned by the IDE frame, which has no minimize button.

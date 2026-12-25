@@ -100,25 +100,29 @@ impl Render for Hint {
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, _| {
-                        for y in 0..height as i32 {
+                        // Where the UI is scaled, the height needn't be whole: the row above the last line is lower then.
+                        let mut y = 0.;
+                        while y < height {
+                            let in_border = y < line || y >= height - line;
+                            let next = if in_border { (y + 1.).min(height) } else { (y + 1.).min(height - line) };
                             let outer = shape_right(y, width, height, arc, 0.);
                             let inner = shape_right(y, width, height, arc, line);
-                            let top = bounds.origin.y + px(y as f32);
+                            let top = bounds.origin.y + px(y);
                             let row = |from: f32, to: f32, color: Hsla, window: &mut Window| {
                                 if to > from {
                                     window.paint_quad(gpui::fill(
-                                        Bounds::new(point(bounds.origin.x + px(from), top), size(px(to - from), px(1.))),
+                                        Bounds::new(point(bounds.origin.x + px(from), top), size(px(to - from), px(next - y))),
                                         color,
                                     ));
                                 }
                             };
-                            let in_border = y < line as i32 || y >= (height - line) as i32;
                             if in_border {
                                 row(0., outer, border, window);
                             } else {
                                 row(0., inner, background, window);
                                 row(inner, outer, border, window);
                             }
+                            y = next;
                         }
                     },
                 )
@@ -164,8 +168,8 @@ impl Render for Hint {
 /// The right end of row `y` of the hint's shape (`RoundRectangle2D(-arc, 0, width + arc,
 /// height, arc, arc)`), shrunk by `inset` at the top, the bottom and the end: the pixels whose
 /// centers are inside it, as Java2D fills a shape without antialiasing.
-fn shape_right(y: i32, width: f32, height: f32, arc: f32, inset: f32) -> f32 {
-    let center_y = y as f32 + 0.5;
+fn shape_right(y: f32, width: f32, height: f32, arc: f32, inset: f32) -> f32 {
+    let center_y = y + 0.5;
     let (top, bottom, right) = (inset, height - inset, width - inset);
     if center_y < top || center_y > bottom {
         return 0.;
@@ -231,11 +235,13 @@ impl ExpandableItems {
         // off and a border, as tall as the cell and the borders.
         let width = cell.right() - px(item.inset_right) - item.visible_right + px(item.border);
         let height = cell.size.height + px(2. * item.border);
-        let origin_in_owner = point(item.visible_right, cell.origin.y - px(item.border));
-        let screen = owner.bounds().origin + origin_in_owner;
-        let shift = point(cell.origin.x - item.visible_right, px(item.border));
+        let owner_origin = owner.bounds().origin;
+        let hint = Bounds::new(owner_origin + point(item.visible_right, cell.origin.y - px(item.border)), size(width, height));
+        let hint = crate::ide_scale::whole_units(hint);
+        let origin_in_owner = hint.origin - owner_origin;
+        let shift = cell.origin - origin_in_owner;
         let options = gpui::WindowOptions {
-            window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(screen, size(width, height)))),
+            window_bounds: Some(gpui::WindowBounds::Windowed(hint)),
             titlebar: None,
             focus: false,
             show: true,

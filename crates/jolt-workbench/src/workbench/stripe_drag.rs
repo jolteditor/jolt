@@ -142,8 +142,10 @@ impl Render for StripeButtonImage {
         let icon_size = tool_window::stripe::icon_size(theme);
         let (x, y) = (((area.width - icon_size) / 2.).floor(), ((area.height - icon_size) / 2.).floor());
         div()
-            .w(area.width)
-            .h(area.height)
+            // The whole window, which is a little larger than the button where the UI is scaled.
+            .size_full()
+            .min_w(area.width)
+            .min_h(area.height)
             .bg(theme.color_or("ToolWindow.Button.DragAndDrop.buttonFloatingBackground", 0x393B40))
             .relative()
             .child(div().absolute().left(x).top(y).child(icon(self.icon.clone()).size(icon_size)))
@@ -464,11 +466,12 @@ impl Workbench {
         }
         // `setToolWindowType(FLOATING)` at the drop point, its floating size or its part of the frame
         // (`getDefaultFloatingToolWindowSize`).
-        let size = tool.floating_bounds.or_else(|| self.pane_edge(tool, window, cx)).map(|bounds| bounds.size);
+        let last = tool.floating_bounds.map(area_from_screen);
+        let size = last.or_else(|| self.pane_edge(tool, window, cx)).map(|bounds| bounds.size);
         let Some(size) = size else { return };
         let origin = window.bounds().origin + drag.position - drag.grab;
         if let Some(tool) = self.tool_windows.iter_mut().find(|tw| tw.id == id) {
-            tool.floating_bounds = Some(Bounds::new(origin, size));
+            tool.floating_bounds = Some(area_to_screen(Bounds::new(origin, size)));
         }
         self.float_tool(id, window, cx);
         self.show_tool_window(id, window, cx);

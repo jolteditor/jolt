@@ -1231,7 +1231,7 @@ impl Table {
                             |_, _, _| {},
                             move |bounds, _, window, cx| {
                                 if let Some(table) = &input {
-                                    window.handle_input(&input_focus, SpeedSearchInput(table.clone()), cx);
+                                    crate::ide_scale::handle_input(window, &input_focus, SpeedSearchInput(table.clone()), cx);
                                 }
                                 let base = handle.0.borrow().base_handle.clone();
                                 let viewport = bounds.size.height;

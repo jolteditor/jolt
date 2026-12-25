@@ -581,6 +581,11 @@ impl State {
                     cx.set_global(jolt_settings::AppearanceOptions::from_json(&options));
                     cx.refresh_windows();
                 }
+                // idescale PERCENT: `UISettings.currentIdeScale`.
+                "idescale" => {
+                    let percent = args.first().and_then(|value| value.parse().ok()).ok_or("expected PERCENT")?;
+                    jolt_ui::ide_scale::IdeScale::get(cx).with_current(percent).set(cx);
+                }
                 "tabs" if args[..] == ["places"] => return jolt_workbench::debug_tabs(window, cx),
                 "tabs" => {
                     let [name, value] = args[..] else { return Err("expected NAME JSON".into()) };

@@ -128,7 +128,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | Tool window names | Names under stripe icons, bars resized by dragging | Ported (see [Tool windows](#tool-windows)) |
 | Project colors and full path in title | Toolbar tint per project, full path in the window title | Ported (see [Main toolbar](#main-toolbar)) |
 | Different tool window background | Separate background for tool windows | Ported |
-| Zoom IDE | Scaling the whole UI | Todo |
+| [Zoom IDE](#zoom-ide) | Scaling the whole UI | Partial |
 | Switcher | Ctrl+Tab popup of files and tool windows | Partial (see [Recent files and locations](#recent-files-and-locations)) |
 | Zen, distraction-free and presentation modes | Alternative frame layouts | Partial (see [View modes](#view-modes)) |
 | Welcome screen | Project list before a project is open | Todo |
@@ -711,6 +711,27 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Not checked:** the window buttons' place in the narrow title bar, soft wraps, themes without islands, the bars held open with ⌘,
   Windows and Linux.
 
+#### Zoom IDE
+
+- **Works:**
+  - Zoom In, Zoom Out and Reset (⌃⌥=, ⌃⌥-, ⌃⌥0) between 70 and 200 %, with the balloon that tells the scale and resets it; not while
+    a modal dialog is open.
+  - The Zoom popup (View | Appearance | Zoom IDE…, Quick Switch Scheme | Zoom): each scale is tried out while it is selected, and
+    Escape brings the old one back. What is under the mouse stays there.
+  - Everything scales, open windows included. The frame, dialogs, tool windows and floating windows keep their place on the screen;
+    docked tool windows keep their width.
+  - The scale is kept over a restart. A dialog larger than the screen is cut to it.
+  - The presentation mode's own zoom on the Appearance page, with the messages for wrong values; nothing uses it yet.
+- **Missing:** the Accessibility page, whose Zoom list is a third way to choose the scale.
+- **Differs:** Jolt scales everything exactly. IntelliJ rounds each size and font apart and leaves some gaps unscaled (a menu's, the
+  editor tabs' margins, the project widget's), so popups and dialogs are a few pixels wider or narrower there, and editor lines a
+  little lower (42 instead of 44 px at 200 %).
+- **Checked:** with the reference, dark: the frame at 125, 150 and 200 %, the balloon, the Zoom popup, Settings, New Branch, Merge,
+  Find in Files, Recent Files, Color Scheme popup, the editor's menu, a tooltip, the zoom field's errors. In Jolt alone: menus, lists,
+  completion, tooltips, row hints, dragged tabs and a floating tool window at 70 to 150 %, restarting at 125 %.
+- **Not checked:** on screen (window edges and shadows, resizing by the border), the list of an input method, several screens, light
+  popups, Windows and Linux.
+
 #### Editor color scheme
 
 - **Works:**
@@ -733,12 +754,12 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 #### Quick Switch Scheme
 
 - **Works:**
-  - Switch (⌃`) and its popups: Editor Color Scheme, Theme, Keymap, View Mode, Tool Window Layout; also from View | Quick Switch
-    Scheme…, View | Appearance and the settings button's menu.
+  - Switch (⌃`) and its popups: Editor Color Scheme, Theme, Keymap, View Mode, Tool Window Layout, [Zoom](#zoom-ide); also from
+    View | Quick Switch Scheme…, View | Appearance and the settings button's menu.
   - The question whether to change the theme as well, when the scheme's darkness is the other one.
   - Compact Mode as a toggle in View Mode and the View menu.
   - Distraction Free Mode, too (see [View modes](#view-modes)).
-- **Missing (greyed out and marked):** Code Style Scheme; Zoom; Presentation and Zen modes; Presentation Assistant; Install Keymap…; Get More Themes….
+- **Missing (greyed out and marked):** Code Style Scheme; Presentation and Zen modes; Presentation Assistant; Install Keymap…; Get More Themes….
 - **Checked:** against the reference, dark: places and sizes of all; pixels of Switch, Editor Color Scheme, Keymap, View Mode; the
   question. Answers Yes, No and Escape.
 - **Differs:** "Classic" for the keymap named after the product, so it sorts second.
@@ -2019,7 +2040,7 @@ What the language servers tell about a declaration, in a row of its own above it
   - The scope's "..." button (`EditScopesDialog`, marked), so no named scopes.
   - Scopes: Project and Libraries, Scratches and Consoles, Recently Changed Files, Selection, Class
     Hierarchy, and each changelist's.
-  - The Clear Read-Only Status dialog before replacing in a read-only file (saving it fails with
+  - The Clear Read-Only Status dialog before typing or replacing in a read-only file (saving it fails with
     Cannot Save Files instead).
   - Moving on Wayland is up to the window manager, and the place isn't restored there.
   - In a file too large for highlighting, the filter finds no comments or strings.
@@ -2765,8 +2786,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   Save); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.
-  - Appearance: smooth scrolling and the two mnemonics options are saved but not applied; zoom and antialiasing not saved, zoom's
-    messages for wrong values left out; Background Image does nothing.
+  - Appearance: smooth scrolling and the two mnemonics options are saved but not applied; antialiasing not saved; Background
+    Image does nothing.
   - Font: the banner that says the color scheme sets the font; `<Font missing: …>` for a font that isn't installed; letter
     spacing.
   - Git: the button that widens the protected branches field (`ExpandableTextField`).
@@ -2774,7 +2795,6 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Editor Appearance: rendered documentation and focus on the current declaration are left out.
   - System Settings: only the idle time, saving when switching applications, syncing in the background and when switching
     back work. "How it works" does nothing.
-  - The divider between the settings tree and the page can't be dragged.
   - A page doesn't scroll to a control that Tab reaches out of sight. The Font page's sizes show no error.
 - **Appearance options:**
   - Keep popups open for toggles (`keep_popup.rs`): in menus and toolbar popups by click, Enter, Space, and Left and Right in lists;

@@ -58,8 +58,11 @@ fn header_mouse(header: Stateful<Div>) -> Stateful<Div> {
     })
 }
 
-/// Width kept free for the macOS window buttons (`macWindowButtonsGap`: 26 + 52).
-pub(crate) const MAC_WINDOW_BUTTONS_GAP: f32 = if cfg!(target_os = "macos") { 78. } else { 0. };
+/// Width kept free for the macOS window buttons (`macWindowButtonsGap`), which stay 52 wide whatever the UI's scale, with a gap
+/// of 13 at each side.
+pub(crate) fn mac_window_buttons_gap() -> f32 {
+    if cfg!(target_os = "macos") { 26. + 52. / jolt_ui::ide_scale::factor() } else { 0. }
+}
 
 /// `MainToolbar`'s `layoutGap`: its `HorizontalLayout` gap, of which it keeps four out of the width
 /// it shares among its toolbars.
@@ -190,7 +193,7 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &mut Wind
         .text_size(main_toolbar::font_size(theme))
         // The header leaves `macWindowButtonsGap` free; the left toolbar (`MainToolbarLeft`) starts
         // there, its widgets side by side.
-        .child(div().w(px(MAC_WINDOW_BUTTONS_GAP)).flex_none())
+        .child(div().w(px(mac_window_buttons_gap())).flex_none())
         .child(clickable(
             combo_cell(
                 "project-widget",
@@ -301,7 +304,7 @@ fn file_widget(
             .absolute()
             .top_0()
             .bottom_0()
-            .left(px(MAC_WINDOW_BUTTONS_GAP + x as f32))
+            .left(px(mac_window_buttons_gap() + x as f32))
             .flex()
             .items_center()
             .child(widget)
@@ -346,7 +349,7 @@ fn search_everywhere_tooltip(cx: &App) -> HelpTooltip {
 /// `WidgetPositionListeners.updatePosition` takes the widget's x, its margin and half the project
 /// icon, leaving out the widget's border, so the peak is that far left of the icon's center.
 pub fn project_icon_center(theme: &Theme) -> Pixels {
-    px(MAC_WINDOW_BUTTONS_GAP) + main_toolbar::dropdown::border_insets(theme).left + px(main_toolbar::icon_size(theme) as f32 / 2.)
+    px(mac_window_buttons_gap()) + main_toolbar::dropdown::border_insets(theme).left + px(main_toolbar::icon_size(theme) as f32 / 2.)
 }
 
 /// The Islands frame gradient (`IslandsGradientPainter.doGradientPaint`): behind the toolbar and
@@ -519,7 +522,7 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
         + px_i(run_widget::TOOLBAR_RIGHT_INSET)
         + icon_buttons
         + (0..combos.len()).filter(|i| !resizable.contains(i)).map(|i| preferred[i]).sum::<i32>();
-    let toolbar_width = px_i(window.viewport_size().width) - MAC_WINDOW_BUTTONS_GAP as i32 - 4 * LAYOUT_GAP;
+    let toolbar_width = px_i(window.viewport_size().width) - mac_window_buttons_gap() as i32 - 4 * LAYOUT_GAP;
     let shared = distribute(toolbar_width - fixed, &resizable.iter().map(|&i| (minimum[i], preferred[i])).collect::<Vec<_>>());
     let mut widths = preferred;
     for (width, &i) in shared.into_iter().zip(&resizable) {

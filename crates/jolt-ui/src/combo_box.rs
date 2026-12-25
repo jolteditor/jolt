@@ -1038,6 +1038,11 @@ impl ComboBox {
         self.selected
     }
 
+    /// The selected item (`getItem`): in an editable box the text last committed, whatever has been typed since.
+    pub fn item(&self, cx: &App) -> SharedString {
+        if self.editor.is_some() { self.committed.clone() } else { self.selected_text(cx) }
+    }
+
     /// The value: an editable box's editor text, else the selected item.
     pub fn selected_text(&self, cx: &App) -> SharedString {
         match &self.editor {
@@ -1293,6 +1298,16 @@ struct Colors {
 
 impl Render for ComboBox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // `BasicComboBoxUI`'s focus listener: an editor that loses the focus commits its text.
+        if let Some(editor) =
+            self.editor.as_ref().map(|editor| editor.read(cx)).filter(|editor| !editor.focus_handle(cx).is_focused(window))
+            && editor.text() != self.committed.as_ref()
+        {
+            self.committed = editor.text().to_owned().into();
+            // For its owner to see (`item`); not while drawing, when gpui drops it.
+            let this = cx.weak_entity();
+            cx.defer(move |cx| _ = this.update(cx, |_, cx| cx.notify()));
+        }
         let width = self.laid_out_width.unwrap_or_else(|| self.preferred_width(window, cx));
         let flat = self.flat;
         // `ComboBoxCellEditor` takes the border away.
@@ -1338,13 +1353,6 @@ impl Render for ComboBox {
         };
         let (font, size) = self.value_font(cx);
         let metrics = FontMetrics::new(&font.family, size, font.weight, cx);
-        // `BasicComboBoxUI`'s focus listener: an editor that loses the focus commits its text.
-        if let Some(editor) =
-            self.editor.as_ref().map(|editor| editor.read(cx)).filter(|editor| !editor.focus_handle(cx).is_focused(window))
-            && editor.text() != self.committed.as_ref()
-        {
-            self.committed = editor.text().to_owned().into();
-        }
         let editor_focused = self.editor.as_ref().is_some_and(|editor| editor.read(cx).has_focus(window));
         let focused = self.enabled && ((self.focus_handle.is_focused(window) && window.is_window_active()) || self.open || editor_focused);
         // The current value's renderer (a `JLabel`) fills `rectangleForCurrentValue`: inside the

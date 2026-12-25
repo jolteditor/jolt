@@ -1017,7 +1017,10 @@ impl Render for JbList {
         };
         if self.search.is_some() {
             let host = cx.entity();
-            let input = gpui::canvas(|_, _, _| {}, move |_, _, window, cx| window.handle_input(&focus, SpeedSearchInput(host), cx));
+            let input = gpui::canvas(
+                |_, _, _| {},
+                move |_, _, window, cx| crate::ide_scale::handle_input(window, &focus, SpeedSearchInput(host), cx),
+            );
             let list = Self::with_speed_search_keys(framed(list), cx);
             return self.with_table_keys(list.child(input.absolute().top_0().left_0().size_full()).children(popup), cx);
         }
@@ -1035,7 +1038,8 @@ impl Render for JbList {
                 },
             )))
         });
-        let input = gpui::canvas(|_, _, _| {}, move |_, _, window, cx| window.handle_input(&focus, SpeedSearchInput(host), cx));
+        let input =
+            gpui::canvas(|_, _, _| {}, move |_, _, window, cx| crate::ide_scale::handle_input(window, &focus, SpeedSearchInput(host), cx));
         let pane = framed(div().id("jb-list-pane").size_full());
         Self::with_speed_search_keys(list, cx)
             .on_action(cx.listener(Self::paste_into_filter))

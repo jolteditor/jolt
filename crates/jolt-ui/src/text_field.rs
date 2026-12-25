@@ -1055,7 +1055,7 @@ impl Render for TextField {
                         |_, _, _| {},
                         move |bounds, _, window, cx| {
                             if enabled {
-                                window.handle_input(&focus_handle, ElementInputHandler::new(bounds, entity.clone()), cx);
+                                crate::ide_scale::handle_input(window, &focus_handle, ElementInputHandler::new(bounds, entity.clone()), cx);
                             }
                             let family = style.font.family.clone();
                             let metrics = FontMetrics::new(&family, style.font_size, style.font.weight, cx);

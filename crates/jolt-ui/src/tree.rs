@@ -1992,7 +1992,7 @@ impl<T: TreeId> Tree<T> {
                     },
                     move |bounds, _, window, cx| {
                         if let Some(entity) = &input_entity {
-                            window.handle_input(&input_focus, SpeedSearchInput(entity.clone()), cx);
+                            crate::ide_scale::handle_input(window, &input_focus, SpeedSearchInput(entity.clone()), cx);
                         }
                         let base = handle.0.borrow().base_handle.clone();
                         let viewport = bounds.size.height - horizontal_room;

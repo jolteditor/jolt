@@ -21,7 +21,13 @@ use crate::{ActiveTheme, button};
 /// The title bar's height on macOS, where the content fills the window under a transparent title
 /// bar: `UIUtil.getTransparentTitleBarHeight`, `macOSWindow.Title.height`'s default since Big Sur,
 /// which `MacSystemTitleBarBorder` keeps as the root pane's top inset.
-pub const TITLE_BAR_HEIGHT: f32 = 29.;
+const TITLE_BAR_HEIGHT: f32 = 29.;
+
+/// It is the system's, whose size doesn't change with the UI's.
+fn title_bar_height() -> f32 {
+    TITLE_BAR_HEIGHT / crate::ide_scale::factor()
+}
+
 /// The content pane's border (`createContentPaneBorder`: `UIUtil.PANEL_REGULAR_INSETS`).
 pub const INSET_X: f32 = 12.;
 pub const INSET_Y: f32 = 8.;
@@ -468,6 +474,7 @@ impl DialogWrapper {
             crate::help_tooltip::fit_to_screen(&mut bounds, display.visible_bounds());
         }
         let window_size = bounds.size;
+        let min_size = least_on_screen(min_size, display.as_deref());
         let window_options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
@@ -642,7 +649,7 @@ impl DialogWrapper {
 /// fills the row with the panel background, which the dialog's own background already is.
 #[cfg(target_os = "macos")]
 pub fn title_bar(_title: SharedString, _cx: &App) -> impl IntoElement {
-    div().h(px(TITLE_BAR_HEIGHT)).w_full().flex_none()
+    div().h(px(title_bar_height())).w_full().flex_none()
 }
 
 /// Elsewhere the title is drawn here, centered in the row, until the window decorations of Linux
@@ -651,7 +658,7 @@ pub fn title_bar(_title: SharedString, _cx: &App) -> impl IntoElement {
 pub fn title_bar(title: SharedString, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     div()
-        .h(px(TITLE_BAR_HEIGHT))
+        .h(px(title_bar_height()))
         .w_full()
         .flex_none()
         .flex()
@@ -666,7 +673,7 @@ pub fn title_bar(title: SharedString, cx: &App) -> impl IntoElement {
 /// dialog's title bar row, at the top of other windows.
 pub fn content_top(window: &Window) -> f32 {
     match window.root::<DialogWrapper>() {
-        Some(Some(_)) => TITLE_BAR_HEIGHT,
+        Some(Some(_)) => title_bar_height(),
         _ => 0.,
     }
 }
@@ -701,8 +708,13 @@ pub fn show_native_title(window: &Window) {
 fn window_size_for(content: Size<f32>, border: bool, south_width: f32, cx: &App) -> Size<Pixels> {
     let (inset_x, inset_y) = if border { (INSET_X, INSET_Y) } else { (0., 0.) };
     let width = (content.width + 2. * inset_x).max(south_width + 2. * INSET_X);
-    let height = TITLE_BAR_HEIGHT + inset_y + content.height + SOUTH_TOP + button::height(cx) + INSET_Y;
+    let height = title_bar_height() + inset_y + content.height + SOUTH_TOP + button::height(cx) + INSET_Y;
     size(px(width.ceil()), px(height.ceil()))
+}
+
+/// `DialogRootPane.validate`: a dialog's least size is no larger than the screen.
+pub fn least_on_screen(least: Size<Pixels>, display: Option<&dyn gpui::PlatformDisplay>) -> Size<Pixels> {
+    display.map_or(least, |display| least.min(&display.visible_bounds().size))
 }
 
 /// Changes the least size the user can give an open window. gpui sets it only as a window opens, so
@@ -716,7 +728,8 @@ fn set_min_size(window: &Window, min: Size<Pixels>) {
         let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
         let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return };
         let view = handle.ns_view.as_ptr().cast::<AnyObject>();
-        let min = objc2_foundation::NSSize::new(f32::from(min.width).into(), f32::from(min.height).into());
+        let min = min.map(|value| f64::from((f32::from(value) * crate::ide_scale::factor()).ceil()));
+        let min = objc2_foundation::NSSize::new(min.width, min.height);
         // SAFETY: the handle's view is the window's live content view, on the main thread.
         unsafe {
             let native: *mut AnyObject = msg_send![view, window];
@@ -774,7 +787,10 @@ impl Render for DialogWrapper {
         let least = size(self.min_size.width, self.min_size.height + grown(self.error_shown && !self.fixed_min_size));
         if least != self.set_min_size {
             self.set_min_size = least;
-            window.defer(cx, move |window, _| set_min_size(window, least));
+            window.defer(cx, move |window, cx| {
+                let least = least_on_screen(least, window.display(cx).as_deref());
+                set_min_size(window, least);
+            });
         }
         let wanted = size(self.size.width, self.size.height + grown(self.error_shown));
         if wanted != window_size && self.resizing.is_none() {

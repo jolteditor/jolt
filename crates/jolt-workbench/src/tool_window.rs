@@ -41,7 +41,8 @@ pub struct ToolWindowInfo {
     pub on_stripe: bool,
     /// It shows in a window of its own (`ToolWindowType.FLOATING`), whether shown or hidden.
     pub floating: bool,
-    /// Where its floating window was last (`WindowInfo.floatingBounds`).
+    /// Where its floating window was last (`WindowInfo.floatingBounds`), in the system's units
+    /// (`jolt_ui::ide_scale::area_to_screen`).
     pub floating_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     /// The part of the frame its docked area takes (`WindowInfo.weight`), and its part of an area it shares
     /// (`WindowInfo.sideWeight`).

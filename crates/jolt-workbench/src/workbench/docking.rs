@@ -23,7 +23,7 @@ impl Detached {
         // `FloatingDecorator`'s component listener and `movedOrResized`: the tool window keeps the
         // bounds its window moves or resizes to.
         cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
-            let (tool, bounds) = (this.tool, window.bounds());
+            let (tool, bounds) = (this.tool, area_to_screen(window.bounds()));
             let _ = this.owner.update(cx, |workbench, _| {
                 if let Some(tw) = workbench.tool_windows.iter_mut().find(|tw| tw.id == tool) {
                     tw.floating_bounds = Some(bounds);
@@ -138,7 +138,7 @@ impl Workbench {
         }
         let Some(tool) = self.tool_windows.iter().find(|t| t.id == id) else { return };
         // `setExternalDecoratorBounds`: the bounds it last had, else its docked size centered on the frame.
-        let bounds = tool.floating_bounds.unwrap_or_else(|| {
+        let bounds = tool.floating_bounds.map(area_from_screen).unwrap_or_else(|| {
             let docked = self.docked_sizes.borrow().get(id).copied();
             let size = docked.unwrap_or_else(|| {
                 let mut size = window.viewport_size();
@@ -153,7 +153,7 @@ impl Workbench {
         });
         // `visibleWindowBounds = bounds`: the tool window keeps them from the start.
         if let Some(tool) = self.tool_windows.iter_mut().find(|t| t.id == id) {
-            tool.floating_bounds = Some(bounds);
+            tool.floating_bounds = Some(area_to_screen(bounds));
         }
         let Some(tool) = self.tool_windows.iter().find(|t| t.id == id) else { return };
         let merged = cfg!(target_os = "macos");
@@ -178,7 +178,7 @@ impl Workbench {
             let closing = owner.clone();
             window.on_window_should_close(cx, move |window, cx| {
                 // `FloatingDecorator.windowClosing`: it keeps its bounds and hides, still floating.
-                let (bounds, owner) = (window.bounds(), closing.clone());
+                let (bounds, owner) = (area_to_screen(window.bounds()), closing.clone());
                 cx.defer(move |cx| {
                     let _ = main.update(cx, |_, window, cx| {
                         owner.update(cx, |this, cx| {

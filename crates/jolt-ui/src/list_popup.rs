@@ -610,6 +610,15 @@ pub struct ListPopup {
     /// and the rows' count it last saw. Only a list with a width of its own cuts rows off.
     expandable: crate::expandable_items::ExpandableItemsHandler<usize>,
     expandable_seen: (Option<usize>, usize),
+    scale_fit: Option<ScaleFit>,
+}
+
+/// `QuickChangeIdeScaleAction.fitToUiScale` and its `PopupSession`.
+struct ScaleFit {
+    /// The UI's scale that the window fits.
+    packed: f32,
+    /// Where the mouse is in the popup, which stays there.
+    mouse: Option<Point<Pixels>>,
 }
 
 impl EventEmitter<ListPopupEvent> for ListPopup {}
@@ -655,6 +664,7 @@ impl ListPopup {
             focus_handle: cx.focus_handle(),
             expandable: Default::default(),
             expandable_seen: (None, 0),
+            scale_fit: None,
         }
     }
 
@@ -849,10 +859,8 @@ impl ListPopup {
     fn pack_height(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(size) = self.speed_search.as_mut().and_then(|search| search.size.take()) else { return };
         let natural = self.size(window, cx);
-        // The field that shows the pattern is a `SearchTextField`, 15 columns wide.
-        let field = if self.pattern().is_some() { crate::form::field_width(15, window, cx) } else { 0. };
         // `calculateSizeForPack`: room for a horizontal scroll bar when the content is wider.
-        let bar = if size.width < natural.width.max(field) { f32::from(crate::scrollbar::THICKNESS) } else { 0. };
+        let bar = if size.width < natural.width.max(self.pattern_width(window, cx)) { f32::from(crate::scrollbar::THICKNESS) } else { 0. };
         let height = natural.height + self.pattern_height(cx) + bar;
         if let Some(search) = &mut self.speed_search {
             search.size = Some(gpui::size(size.width, height));
@@ -891,8 +899,67 @@ impl ListPopup {
 
     /// `on_select` runs as the selection moves to an item.
     pub fn with_on_select(mut self, on_select: impl Fn(&SharedString, &mut App) + 'static) -> Self {
-        self.on_select = Some(std::rc::Rc::new(on_select));
+        self.set_on_select(on_select);
         self
+    }
+
+    pub fn set_on_select(&mut self, on_select: impl Fn(&SharedString, &mut App) + 'static) {
+        self.on_select = Some(std::rc::Rc::new(on_select));
+    }
+
+    /// Has the popup's window keep the size of its content when the scale of the UI changes, with what is under the mouse
+    /// staying there.
+    pub fn with_scale_fit(mut self) -> Self {
+        self.scale_fit = Some(ScaleFit { packed: crate::ide_scale::factor(), mouse: None });
+        self
+    }
+
+    fn fit_to_scale(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let factor = crate::ide_scale::factor();
+        let Some(fit) = self.scale_fit.as_mut().filter(|fit| fit.packed != factor) else { return };
+        let before = std::mem::replace(&mut fit.packed, factor);
+        // In the new units, in which everything in the popup is where it was.
+        let shift = fit.mouse.map_or(Point::default(), |mouse| mouse.map(|value| value * (1. - before / factor)));
+        // `AbstractPopup.pack(true, true)`, of a filtered list too.
+        if self.speed_search.as_mut().is_some_and(|search| search.size.take().is_some()) {
+            let natural = self.size(window, cx);
+            let size = gpui::size(natural.width.max(self.pattern_width(window, cx)), natural.height + self.pattern_height(cx));
+            if let Some(search) = &mut self.speed_search {
+                search.size = Some(size);
+            }
+        }
+        let bounds = window.bounds();
+        let fitted = gpui::Bounds::new(bounds.origin - shift, self.size_for_window(window, cx).map(px));
+        self.screen_bounds = Some(fitted);
+        window.defer(cx, move |window, cx| crate::window_mouse::move_window(window, bounds, fitted, cx));
+    }
+
+    /// Follows the mouse for [`Self::fit_to_scale`] (`HoverListener`).
+    fn render_scale_fit(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        self.scale_fit.as_ref()?;
+        let popup = cx.weak_entity();
+        let listen = move |_: gpui::Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+            let follow = move |popup: &gpui::WeakEntity<Self>, mouse: Option<Point<Pixels>>, cx: &mut App| {
+                let keep = |popup: &mut Self, _: &mut Context<Self>| {
+                    if let Some(fit) = &mut popup.scale_fit {
+                        fit.mouse = mouse;
+                    }
+                };
+                popup.update(cx, keep).ok();
+            };
+            let left = popup.clone();
+            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    follow(&popup, Some(event.position), cx);
+                }
+            });
+            window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, _, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    follow(&left, None, cx);
+                }
+            });
+        };
+        Some(gpui::canvas(|_, _, _| (), listen).absolute().size_0())
     }
 
     /// `on_key` gets each key first, and says whether it took it (`WizardPopup.registerAction`).
@@ -1358,6 +1425,11 @@ impl ListPopup {
             Some(_) => search_geometry(cx).2,
             None => 0.,
         }
+    }
+
+    /// Its width: it is a `SearchTextField`, 15 columns wide.
+    fn pattern_width(&self, window: &Window, cx: &App) -> f32 {
+        if self.pattern().is_some() { crate::form::field_width(15, window, cx) } else { 0. }
     }
 
     /// The pattern the speed search holds, if any.
@@ -2061,6 +2133,7 @@ fn search_geometry(cx: &App) -> (gpui::Edges<Pixels>, gpui::Edges<Pixels>, f32) 
 impl Render for ListPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.expandable_track(window, cx);
+        self.fit_to_scale(window, cx);
         let size = self.size(window, cx);
         let theme = cx.theme();
         let background = self.background(cx);
@@ -2407,6 +2480,7 @@ impl Render for ListPopup {
             .text_size(font_size)
             // The content's center (the list, which the popup's size can leave room below) and
             // its south (the ad, `setFooterComponent`).
+            .children(self.render_scale_fit(cx))
             .child(crate::popup_window::bordered(
                 border,
                 div()

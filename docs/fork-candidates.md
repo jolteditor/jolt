@@ -1856,6 +1856,21 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`crates/jolt-settings/src/view_modes.rs`).
 - **Fork:** lay the mode's values over the settings instead of replacing them.
 
+### Zooming rounds every size apart
+
+- **IntelliJ:** "Zoom IDE" multiplies each size and font size by the scale and rounds it (`JBUIScale.scale`), and misses some: the gaps
+  in menus (`BegMenuItemUI`), the margins of editor tabs, the project widget's gap between icon and text. Proportions change a
+  little with each step, and texts may be cut off.
+- **Jolt:** differs on purpose: the windows report a larger screen scale (`crates/jolt/src/platform/scaled_window.rs`), so everything
+  scales alike.
+
+### A zoom without a percent sign counts as a change
+
+- **IntelliJ:** the Appearance page compares the zoom field's text with the stored value's (`"160"` with `"160%"`,
+  `AppearanceConfigurable.kt`), so Apply stays enabled although the value is applied as it is typed.
+- **Jolt:** the same (`crates/jolt-settings/src/pages/appearance.rs`).
+- **Fork:** compare the numbers.
+
 ### Centered text ignores the scroll bar and the minimap
 
 - **IntelliJ:** the distraction free margin is half of what the editor's width leaves beside the right margin

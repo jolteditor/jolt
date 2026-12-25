@@ -9,7 +9,8 @@
 //! moved and scaled from the last screen to the frame's; and for a project that hasn't had the
 //! window, as the last project left it on such a screen.
 //!
-//! GPUI's window coordinates are a display's own, so a place names its display too.
+//! GPUI's window coordinates are a display's own, so a place names its display too. They are kept in the system's units, as
+//! IntelliJ's are, whatever the UI's scale.
 
 use std::path::Path;
 use std::rc::Rc;
@@ -17,6 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, Bounds, DisplayId, Pixels, PlatformDisplay, Window, point, px, size};
 use jolt_ui::dialog::DialogPlace;
+use jolt_ui::ide_scale::{area_from_screen, area_to_screen};
 use serde_json::{Value, json};
 
 use crate::storage::{AppProperties, ProjectProperties};
@@ -40,7 +42,8 @@ struct Screen {
 impl Screen {
     fn new(display: &dyn PlatformDisplay) -> Self {
         let id = display.uuid().map_or_else(|_| format!("{:?}", display.id()), |id| id.to_string());
-        let (bounds, visible) = (display.bounds().map(f32::from), display.visible_bounds().map(f32::from));
+        let on_screen = |area| area_to_screen(area).map(|side| f32::from(side).round());
+        let (bounds, visible) = (on_screen(display.bounds()), on_screen(display.visible_bounds()));
         Self { id, bounds, visible }
     }
 }
@@ -54,7 +57,7 @@ pub fn restore(root: &Path, key: &str, frame: &Window, cx: &App) -> Option<(Disp
     let (area, id) = find(&states, key, &screens, &own, now())
         .or_else(|| find_shared(&AppProperties::get(KEY).unwrap_or_default(), key, &screens, &own))?;
     let index = screens.iter().position(|screen| screen.id == id)?;
-    Some((displays[index].id(), area.map(px)))
+    Some((displays[index].id(), area_from_screen(area.map(px))))
 }
 
 /// Remembers `window` as the window `key` of the project at `root`, whose frame is `frame`.
@@ -75,7 +78,7 @@ fn store_between(root: &Path, key: &str, bounds: Bounds<Pixels>, display: &dyn P
     let screens: Vec<_> = displays(cx).iter().map(|display| Screen::new(display.as_ref())).collect();
     let (screen, own) = (Screen::new(display), Screen::new(own));
     let state = json!({
-        "bounds": save_area(bounds.map(f32::from)),
+        "bounds": save_area(area_to_screen(bounds).map(f32::from)),
         "display": screen.id,
         "screen": save_area(screen.visible),
         "timestamp": now(),

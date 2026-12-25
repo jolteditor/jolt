@@ -11,6 +11,7 @@ use jolt_ui::words::CaretStopBoundary;
 use std::path::PathBuf;
 
 use gpui::{App, BorrowAppContext as _, SharedString, px};
+use jolt_ui::ide_scale::IdeScale;
 use jolt_ui::{ActiveTheme, SchemesOfThemes, Theme};
 use serde_json::{Map, Value, json};
 
@@ -174,6 +175,13 @@ pub fn load(cx: &mut App) {
     if let Some(Value::Object(appearance)) = options.get("appearance") {
         cx.set_global(AppearanceOptions::from_json(appearance));
     }
+    let mut scale = IdeScale::default();
+    for (key, percent) in [("ideScale", &mut scale.ide), ("presentationModeIdeScale", &mut scale.presentation)] {
+        if let Some(stored) = options.get(key).and_then(Value::as_i64).and_then(|stored| i32::try_from(stored).ok()).filter(|it| *it > 0) {
+            *percent = stored;
+        }
+    }
+    scale.set_at_start(cx);
     if let Some(Value::Object(sync)) = options.get("themeSync") {
         let mut settings = ThemeSync::default();
         if let Some(enabled) = sync.get("enabled").and_then(Value::as_bool) {
@@ -756,6 +764,14 @@ pub fn save(cx: &App) {
     }
     let appearance = cx.try_global::<AppearanceOptions>().cloned().unwrap_or_default();
     options.insert("appearance".into(), Value::Object(appearance.to_json()));
+    let (scale, default) = (IdeScale::get(cx), IdeScale::default());
+    for (key, percent, default) in
+        [("ideScale", scale.ide, default.ide), ("presentationModeIdeScale", scale.presentation, default.presentation)]
+    {
+        if percent != default {
+            options.insert(key.into(), json!(percent));
+        }
+    }
     let settings = EditorSettings::get(cx);
     let mut appearance = cx.try_global::<EditorAppearanceOptions>().cloned().unwrap_or_default();
     appearance.whitespaces = settings.whitespaces;

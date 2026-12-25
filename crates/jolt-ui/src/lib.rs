@@ -49,6 +49,7 @@ pub use help_tooltip::with_help;
 pub mod editable_table;
 pub mod editor_hint;
 mod icon;
+pub mod ide_scale;
 pub mod ide_tooltip;
 pub mod input_dialog;
 pub mod input_popup;

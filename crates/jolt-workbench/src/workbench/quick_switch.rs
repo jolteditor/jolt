@@ -7,13 +7,19 @@
 // - platform/platform-impl/src/com/intellij/ide/actions/QuickChangeKeymapAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/QuickChangeViewModeAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/QuickChangeToolWindowLayout.kt
+// - platform/platform-impl/src/com/intellij/ide/actions/QuickChangeIdeScaleAction.kt
+// - platform/platform-impl/src/com/intellij/ide/actions/ZoomIdeAction.kt (SwitchIdeScaleAction)
 // - platform/platform-impl/src/com/intellij/ide/actions/RestoreNamedLayoutActionGroup.kt
 // - platform/platform-impl/src/com/intellij/ide/actions/ToggleCompactModeAction.kt
 // - platform/lang-impl/src/com/intellij/ide/actions/QuickChangeInspectionProfileAction.java
 
-//! Quick Switch Scheme: the popups that choose the theme, the editor color scheme, the keymap, the view mode and the layout.
+//! Quick Switch Scheme: the popups that choose the theme, the editor color scheme, the keymap, the view mode, the layout and
+//! the zoom.
+
+use std::time::Duration;
 
 use jolt_settings::{AppearanceOptions, KeymapSchemes, ThemeSync, window_layouts};
+use jolt_ui::ide_scale::IdeScale;
 use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListStyle, PopupWindow};
 use jolt_ui::popup_menu::{MenuEntry, MenuIcon, MenuItem};
 
@@ -29,7 +35,11 @@ const CONFIGURE_KEYMAP: &str = "keymap.action.configure.keymap";
 const INSTALL_KEYMAP: &str = "keymap.action.install.keymap";
 
 /// The entries of `ChangeScheme` that open a popup of their own.
-const POPUPS: [&str; 5] = ["ChangeLaf", "ChangeColorScheme", "ChangeKeymap", "ChangeView", "ChangeToolWindowLayout"];
+const POPUPS: [&str; 6] = ["ChangeLaf", "ChangeColorScheme", "ChangeKeymap", "ChangeView", "ChangeToolWindowLayout", "ChangeIdeScale"];
+
+/// How long after the selection moved to an entry it is tried out (`QuickChangeLookAndFeelService.switchAlarm`'s delay and
+/// `QuickChangeIdeScaleAction.SELECTION_THROTTLING_MS`).
+const TRY_DELAY: Duration = Duration::from_millis(500);
 
 /// An entry with the arrow of the one in use (`ourNotCurrentAction` has an empty icon, whose room the list keeps).
 fn scheme(id: impl Into<SharedString>, text: impl Into<SharedString>, current: bool) -> ListItem {
@@ -51,7 +61,8 @@ pub(crate) fn is_enabled(id: &str, cx: &App) -> Option<bool> {
         // `QuickChangeLookAndFeel.isEnabled`, `QuickChangeColorSchemeAction.isEnabled`: not while the theme follows the system.
         "ChangeLaf" | "ChangeColorScheme" => Some(!ThemeSync::get(cx).enabled),
         "QuickChangeScheme" | "ChangeKeymap" | "ChangeView" | "ChangeToolWindowLayout" => Some(true),
-        _ => None,
+        "ChangeIdeScale" | "SwitchIdeScaleAction" => Some(true),
+        _ => ide_zoom::is_enabled(id, cx),
     }
 }
 
@@ -71,7 +82,7 @@ fn schemes_entries(cx: &App) -> Vec<ListEntry> {
     entries.retain(shown);
     for entry in &mut entries {
         if let MenuEntry::Item(item) = entry {
-            // The code style's schemes and the zoom aren't ported.
+            // The code style's schemes aren't ported.
             item.unported = !POPUPS.contains(&item.id.as_ref());
             item.set_enabled(is_enabled(&item.id, cx).unwrap_or(false));
         }
@@ -145,6 +156,16 @@ fn layout_entries(cx: &App) -> Vec<ListEntry> {
     entries
 }
 
+/// `QuickChangeIdeScaleAction.fillActions`: the scales to choose from, with the one in use.
+fn scale_entries(cx: &App) -> Vec<ListEntry> {
+    let scale = IdeScale::get(cx);
+    let mut options = scale.options().to_vec();
+    if let Err(place) = options.binary_search(&scale.current()) {
+        options.insert(place, scale.current());
+    }
+    options.into_iter().map(|percent| ListEntry::Item(ListItem::new(percent.to_string(), format!("{percent}%")))).collect()
+}
+
 /// `ToggleCompactModeAction.isSelected`.
 pub(crate) fn is_compact(cx: &App) -> bool {
     cx.try_global::<AppearanceOptions>().is_some_and(|options| options.compact_mode)
@@ -214,7 +235,9 @@ impl Workbench {
                     this.perform_layout_action(id, window, cx);
                 })
             }
-            _ => return false,
+            // `SwitchIdeScaleAction` invokes the other.
+            "ChangeIdeScale" | "SwitchIdeScaleAction" => self.show_scale_switcher(window, cx),
+            _ => return ide_zoom::perform(id, cx),
         }
         true
     }
@@ -275,8 +298,6 @@ impl Workbench {
     /// switches to its theme half a second later (`ide.instant.theme.switch`); choosing keeps it,
     /// and closing the popup otherwise goes back to the theme it opened with.
     pub(super) fn show_theme_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        /// `QuickChangeLookAndFeelService.switchAlarm`'s delay.
-        const SWITCH_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
         let initial = cx.theme().id().to_owned();
         let mut entries = Vec::new();
         for group in jolt_theme::shown_themes(jolt_theme::Os::current()) {
@@ -292,35 +313,64 @@ impl Workbench {
             unported: true,
             ..ListItem::new("InstallTheme", "Get More Themes\u{2026}")
         }));
+        let popup = ListStyle { numbering: true, ..Default::default() };
+        let popup = cx.new(|cx| ListPopup::new(Some("Theme".into()), entries, cx).with_style(popup));
+        let switch = |id: &str, cx: &mut App| {
+            if cx.theme().id() != id {
+                switch_theme(id, cx);
+            }
+        };
+        self.open_trying(popup, initial, switch, window, cx);
+    }
+
+    /// `QuickChangeIdeScaleAction`: the scale in use is selected. The popup is as large as the scale tried out makes it.
+    fn show_scale_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = message(ACTIONS, "action.ChangeIdeScale.text", &[], cx);
+        let entries = scale_entries(cx);
+        let popup = cx.new(|cx| ListPopup::new(Some(title.into()), entries, cx).with_speed_search().with_scale_fit());
+        let initial = IdeScale::get(cx).current().to_string();
+        let switch = |id: &str, cx: &mut App| {
+            if let Ok(percent) = id.parse() {
+                ide_zoom::set_scale(percent, cx);
+            }
+        };
+        self.open_trying(popup, initial, switch, window, cx);
+    }
+
+    /// Shows a list whose entries are tried out as the selection moves to them, from the one with the id `initial`, which
+    /// comes back unless another is chosen.
+    fn open_trying(
+        &mut self,
+        popup: Entity<ListPopup>,
+        initial: String,
+        switch: impl Fn(&str, &mut App) + Copy + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let generation = std::rc::Rc::new(std::cell::Cell::new(0u64));
         let pending = generation.clone();
-        let popup = cx.new(|cx| {
-            ListPopup::new(Some("Theme".into()), entries, cx)
-                .with_style(ListStyle { numbering: true, ..Default::default() })
-                .with_selected(&initial)
-                .with_on_select(move |id, cx| {
-                    let id = id.to_string();
-                    let ticket = pending.get() + 1;
-                    pending.set(ticket);
-                    let pending = pending.clone();
-                    cx.spawn(async move |cx| {
-                        cx.background_executor().timer(SWITCH_DELAY).await;
-                        cx.update(|cx| {
-                            if pending.get() == ticket && cx.theme().id() != id {
-                                switch_theme(&id, cx);
-                            }
-                        })
+        popup.update(cx, |popup, cx| {
+            popup.select_initially(&initial, cx);
+            popup.set_on_select(move |id, cx| {
+                let id = id.clone();
+                let ticket = pending.get() + 1;
+                pending.set(ticket);
+                let pending = pending.clone();
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(TRY_DELAY).await;
+                    cx.update(|cx| {
+                        if pending.get() == ticket {
+                            switch(&id, cx);
+                        }
                     })
-                    .detach();
                 })
+                .detach();
+            });
         });
         let on_close = move |chosen: Option<SharedString>, cx: &mut App| {
-            // No switch still waiting goes ahead.
+            // Nothing still waiting goes ahead.
             generation.set(generation.get() + 1);
-            let theme = chosen.map_or(initial, |id| id.to_string());
-            if cx.theme().id() != theme {
-                switch_theme(&theme, cx);
-            }
+            switch(chosen.as_deref().unwrap_or(&initial), cx);
         };
         self.open_centered(popup, on_close, window, cx);
     }

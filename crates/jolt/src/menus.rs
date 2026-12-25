@@ -103,6 +103,10 @@ pub fn init(cx: &mut App) {
     install(cx);
 }
 
+/// The actions that work wherever the focus is and are in no menu of the menu bar.
+const IN_NO_MENU: [&str; 6] =
+    ["Switcher", "SurroundWithLiveTemplate", "NewScratchFile", "ZoomInIdeAction", "ZoomOutIdeAction", "ResetIdeScaleAction"];
+
 /// Whether a shortcut starts with a modifier or a function key.
 fn has_modifier(shortcut: &jolt_actions::Shortcut) -> bool {
     let first = &shortcut.first;
@@ -139,9 +143,7 @@ fn install(cx: &mut App) {
     collect_ids(&system.registry.menu(MAIN_MENU), &mut ids);
     // The app menu's own items, which macOS puts outside the main menu.
     ids.insert("ShowSettings".to_owned());
-    // In no menu.
-    ids.insert("Switcher".to_owned());
-    ids.insert("SurroundWithLiveTemplate".to_owned());
+    ids.extend(IN_NO_MENU.map(str::to_owned));
     ids.extend(overrides.0.keys().filter(|id| !jolt_editor::ACTIONS.contains(&id.as_str())).cloned());
     // The tool windows' activation actions (`ActivateToolWindowAction`), which the main menu's
     // dynamic Tool Windows group holds.

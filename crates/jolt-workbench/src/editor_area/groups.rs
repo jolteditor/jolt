@@ -215,15 +215,16 @@ impl Render for DragLabel {
             && let Some(snapshot) = &self.thumbnail
         {
             let (size, ratio) = thumbnail_size(snapshot.size());
-            return root.w(size.width).h(size.height).bg(editor::background(cx.theme())).child(snapshot.render(ratio, cx));
+            let root = if inline { root.w(size.width).h(size.height) } else { root.size_full() };
+            return root.bg(editor::background(cx.theme())).child(snapshot.render(ratio, cx));
         }
         // DockableEditorTabbedContainer.processDropOver creates a fresh
         // TabInfo with only Presentation.text and icon, without tab actions.
         // DragImageDialog's non-opaque JLabel exposes JDialog's control color.
         let theme = cx.theme();
-        root.w(self.geometry.width)
-            .h(self.geometry.height)
-            .font(jolt_ui::fonts::image_text_font(jolt_ui::fonts::ui_font(&theme.ui_font_family)))
+        // The whole window, which is a little larger than the label where the UI is scaled.
+        let root = if inline { root.w(self.geometry.width).h(self.geometry.height) } else { root.size_full() };
+        root.font(jolt_ui::fonts::image_text_font(jolt_ui::fonts::ui_font(&theme.ui_font_family)))
             .text_size(theme.ui_font_size)
             .bg(theme.color_or("control", if theme.is_dark() { 0x3c3f41 } else { 0xdfdfdf }))
             .child(self.geometry.content(self.name.clone(), self.file, editor_tabs::foreground(theme), None, cx))

@@ -10,14 +10,16 @@
 //! uses them.
 
 use gpui::{
-    App, AppContext as _, BorrowAppContext as _, Context, Entity, EventEmitter, Global, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, Window, div, px,
+    App, AppContext as _, BorrowAppContext as _, Context, Entity, EventEmitter, Focusable as _, Global, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, Window, div, px,
 };
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::CheckBox;
-use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
+use jolt_ui::combo_box::{self, ComboBox, ComboBoxEvent};
 use jolt_ui::form::context_help;
+use jolt_ui::ide_scale::IdeScale;
 use jolt_ui::list_popup::{ListEntry, ListItem};
+use jolt_ui::validation_popup::ValidationTooltip;
 use jolt_ui::{ActiveTheme, ColorSchemes, Theme};
 
 use serde_json::{Map, Value};
@@ -26,7 +28,7 @@ use super::color_scheme::{ColorSchemesModel, ColorSchemesPanel};
 use super::{GoToPage, tool_window_preview};
 use crate::font_families::{self, FontList};
 use crate::form::{Cell, Row, SMALL_GAP, SMALL_ROW_GAP, layout};
-use crate::text::message;
+use crate::text::{message, text};
 use crate::theme_sync::ThemeSync;
 
 const IDE: &str = "messages.IdeBundle";
@@ -34,9 +36,18 @@ const IDE: &str = "messages.IdeBundle";
 const FONT_SIZES: &[&str] = &["8", "9", "10", "11", "12", "14", "16", "18", "20", "22", "24", "26", "28", "36", "48", "72"];
 /// The two-column rows' gap (`RightGap.COLUMNS`).
 const COLUMNS_GAP: f32 = 60.;
-/// `IdeScaleTransformer.Settings.presentationModeScaleOptions`, and `UISettingsState.presentationModeIdeScale`'s default.
-const PRESENTATION_SCALES: [&str; 10] = ["100%", "110%", "125%", "150%", "175%", "200%", "225%", "250%", "275%", "300%"];
-const DEFAULT_PRESENTATION_SCALE: &str = "175%";
+/// `IdeScaleTransformer.Settings.validatePercentScaleInput` for the presentation mode's scale: the scale, or what is wrong.
+fn parse_presentation_scale(percent: &str, cx: &App) -> Result<i32, SharedString> {
+    let Some(scale) = IdeScale::parse(percent) else {
+        return Err(text(IDE, "presentation.mode.ide.scale.wrong.number.message", &[], cx));
+    };
+    if IdeScale::is_in_presentation_range(scale) {
+        return Ok(scale);
+    }
+    let (least, most) = IdeScale::PRESENTATION_RANGE;
+    let key = "presentation.mode.ide.scale.out.of.range.number.message.format";
+    Err(text(IDE, key, &[&least.to_string(), &most.to_string()], cx))
+}
 
 /// The kinds of antialiasing offered (`AntialiasingType`): macOS has no subpixel one (`canUseSubpixelAAForIDE`).
 fn antialiasing_types() -> &'static [&'static str] {
@@ -290,6 +301,7 @@ pub struct AppearancePage {
     menu: Option<jolt_ui::list_popup::PopupChain>,
     options: AppearanceOptions,
     zoom: Entity<ComboBox>,
+    zoom_error: ValidationTooltip,
     antialiasing_ide: Entity<ComboBox>,
     antialiasing_editor: Entity<ComboBox>,
     /// The page's width, which the group titles' lines reach.
@@ -425,7 +437,9 @@ impl AppearancePage {
             combo.set_enabled(custom.enabled, cx);
             combo
         });
-        let zoom = cx.new(|cx| ComboBox::editable(PRESENTATION_SCALES.map(SharedString::from).to_vec(), DEFAULT_PRESENTATION_SCALE, cx));
+        let percents = IdeScale::options_of(true).iter().map(|percent| SharedString::from(format!("{percent}%"))).collect();
+        let shown = format!("{}%", IdeScale::get(cx).presentation);
+        let zoom = cx.new(|cx| ComboBox::editable(percents, &shown, cx));
         let aa: Vec<SharedString> = antialiasing_types().iter().map(|name| SharedString::from(*name)).collect();
         let antialiasing_ide = cx.new(|cx| ComboBox::new(aa.clone(), 0, cx));
         // `createAAListCellRenderer(true)`: its items are in the editor's font.
@@ -439,6 +453,8 @@ impl AppearancePage {
             .into_iter()
             .map(|combo| cx.subscribe(combo, |_, _, _: &ComboBoxEvent, cx| cx.notify()))
             .collect();
+        subscriptions.push(cx.observe(&zoom, |page, _, cx| page.zoom_changed(cx)));
+        subscriptions.push(cx.observe_global::<IdeScale>(Self::follow_scale));
         subscriptions.push(cx.subscribe(&theme, |page, _, _: &ComboBoxEvent, cx| page.switch_theme(cx)));
         subscriptions.push(cx.observe_global::<Theme>(Self::theme_changed));
         subscriptions.push(cx.subscribe(&scheme, |_, _, event: &GoToPage, cx| cx.emit(GoToPage(event.0))));
@@ -454,6 +470,7 @@ impl AppearancePage {
             menu: None,
             options: cx.try_global::<AppearanceOptions>().cloned().unwrap_or_default(),
             zoom,
+            zoom_error: Default::default(),
             antialiasing_ide,
             antialiasing_editor,
             width: 0.,
@@ -514,19 +531,47 @@ impl AppearancePage {
         self.preferred_width
     }
 
+    /// Takes effect at once (`onChanged`), unless it isn't a scale.
+    fn zoom_changed(&mut self, cx: &mut Context<Self>) {
+        let scale = parse_presentation_scale(&self.zoom.read(cx).item(cx), cx);
+        self.zoom.update(cx, |zoom, cx| zoom.set_error(scale.is_err(), cx));
+        let current = IdeScale::get(cx);
+        if let Ok(presentation) = scale
+            && presentation != current.presentation
+        {
+            IdeScale { presentation, ..current }.set(cx);
+            crate::save(cx);
+        }
+    }
+
+    /// `IdeScaleTransformer.Settings.followScale`.
+    fn follow_scale(&mut self, cx: &mut Context<Self>) {
+        let scale = IdeScale::get(cx).presentation;
+        if IdeScale::parse(&self.zoom.read(cx).item(cx)) != Some(scale) {
+            self.zoom.update(cx, |zoom, cx| {
+                zoom.set_value(&format!("{scale}%"), cx);
+                zoom.set_error(false, cx);
+            });
+        }
+    }
+
     pub fn is_modified(&self, cx: &App) -> bool {
         let theme = cx.theme();
         let custom = self.custom(cx);
         let current = CustomFont::current(theme);
         let font_modified =
             custom.enabled != current.enabled || (custom.enabled && (custom.family != current.family || custom.size != current.size));
-        self.schemes.read(cx).is_modified(cx) || font_modified || {
+        let zoom_modified = self.zoom.read(cx).item(cx) != format!("{}%", IdeScale::get(cx).presentation);
+        self.schemes.read(cx).is_modified(cx) || font_modified || zoom_modified || {
             let current = cx.try_global::<AppearanceOptions>().cloned().unwrap_or_default();
             self.options.on_top_of(&current) != current
         }
     }
 
     pub fn apply(&mut self, cx: &mut Context<Self>) {
+        // Enter commits its text before it presses OK (`ComboBox.MyEditor`).
+        self.zoom.update(cx, |zoom, cx| zoom.commit_text(cx));
+        self.zoom_changed(cx);
         let custom = self.custom(cx);
         // The theme stays, however dark or light the scheme is (`setShouldChangeLafIfNecessary(false)`).
         if self.schemes.read(cx).is_modified(cx) {
@@ -829,6 +874,10 @@ impl Render for AppearancePage {
         let background = message(IDE, "background.image.button", cx);
         let background_width = Button::width(&background, window, cx);
         let zoom_width = self.zoom.read(cx).preferred_width(window, cx);
+        let item = self.zoom.read(cx).item(cx);
+        let wrong = parse_presentation_scale(&item, cx).err().map(|error| (error.to_string(), false));
+        let error = self.zoom_error.over(wrong, self.zoom.focus_handle(cx), &item, combo_box::INSETS);
+        let zoom = div().relative().size_full().child(self.zoom.clone()).child(error);
         let ide_width = self.antialiasing_ide.read(cx).preferred_width(window, cx);
         let editor_width = self.antialiasing_editor.read(cx).preferred_width(window, cx);
         // `twoColumnsRow`: the second column starts where the rows above have theirs.
@@ -870,7 +919,7 @@ impl Render for AppearancePage {
             Row::group(message(IDE, "group.presentation.mode", cx)),
             Row::labeled(
                 message(IDE, "presentation.mode.ide.scale", cx),
-                vec![Cell::field(self.zoom.clone(), zoom_width).unported().searchable_items(items(&self.zoom, cx))],
+                vec![Cell::field(zoom, zoom_width).searchable_items(items(&self.zoom, cx))],
             )
             .indent(1),
             Row::group_rows_range(message(IDE, "group.antialiasing.mode", cx)),

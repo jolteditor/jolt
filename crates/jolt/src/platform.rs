@@ -1,6 +1,8 @@
 //! The platform Jolt runs on: gpui's own, with the text system that lays UI text out as IntelliJ's
 //! UI does (see `jolt_ui::integer_metrics`) and native resize handling on macOS.
 
+mod scaled_window;
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -95,11 +97,11 @@ impl Platform for JoltPlatform {
     }
 
     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
-        self.inner.displays()
+        self.inner.displays().into_iter().map(scaled_window::ScaledDisplay::of).collect()
     }
 
     fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>> {
-        self.inner.primary_display()
+        self.inner.primary_display().map(scaled_window::ScaledDisplay::of)
     }
 
     fn on_displays_changed(&self, callback: Box<dyn FnMut()>) {
@@ -123,7 +125,7 @@ impl Platform for JoltPlatform {
     }
 
     fn open_window(&self, handle: AnyWindowHandle, options: WindowParams) -> anyhow::Result<Box<dyn PlatformWindow>> {
-        let window = self.inner.open_window(handle, options)?;
+        let window = self.inner.open_window(handle, scaled_window::window_params(options))?;
         #[cfg(target_os = "macos")]
         if let Some(view) = native_view(window.as_ref()) {
             // gpui_platform_macos uses NSViewLayerContentsRedrawDuringViewResize.
@@ -133,7 +135,7 @@ impl Platform for JoltPlatform {
             // (especially the project widget) don't move between submissions.
             view.setLayerContentsPlacement(objc2_app_kit::NSViewLayerContentsPlacement::TopLeft);
         }
-        Ok(window)
+        Ok(Box::new(scaled_window::ScaledWindow::new(window)))
     }
 
     fn window_appearance(&self) -> WindowAppearance {
