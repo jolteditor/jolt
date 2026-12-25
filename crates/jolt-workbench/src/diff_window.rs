@@ -36,7 +36,7 @@ impl DiffWindow {
                     window.set_window_title(&title);
                     // A diff window has no editors for Jump to Source to open the file in.
                     let place = crate::clipboard_diff::ChainPlace {
-                        chain: (index, count),
+                        chain: Some((index, count)),
                         counter,
                         source_path: None,
                         included: request.included,

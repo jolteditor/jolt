@@ -3062,13 +3062,14 @@ impl Workbench {
                 self.show_copy_reference(context, position, window, cx);
             }
             "OpenInAssociatedApplication" => context_menus::open_in_associated_application(&context.path),
-            // `CompareWithTheSameVersionAction`: the file against its `HEAD` revision.
+            // `CompareWithTheSameVersionAction`: the file against its last committed revision.
             "Compare.SameVersion" => {
-                if let Some(vcs) = &context.vcs
-                    && let Some(head) = vcs.repository.head()
-                {
-                    let request = crate::change_diff::ChangeRequest::same_version(vcs.repository.root(), &vcs.relative, &head);
-                    self.editors.update(cx, |editors, cx| editors.show_change_diff(vec![request], 0, DiffSource::Chain, window, cx));
+                if let Some(vcs) = &context.vcs {
+                    let changed = !vcs.statuses.is_empty() || vcs.conflicted;
+                    let request = crate::change_diff::ChangeRequest::same_version(&vcs.repository, &vcs.relative, changed);
+                    if let Some(request) = request {
+                        self.editors.update(cx, |editors, cx| editors.show_change_diff(vec![request], 0, DiffSource::Chain, window, cx));
+                    }
                 }
             }
             // `AnnotateToggleAction` on a file: its editor opens and toggles the annotation.

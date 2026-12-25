@@ -7,7 +7,10 @@
 // - platform/diff-impl/src/com/intellij/diff/tools/util/DiffSplitter.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/SyncScrollSupport.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/BaseSyncScrollable.java
+// - platform/diff-impl/src/com/intellij/diff/tools/util/DiffNotifications.kt
 // - platform/diff-impl/src/com/intellij/diff/tools/util/PrevNextDifferenceIterableBase.java
+// - platform/diff-impl/src/com/intellij/diff/tools/util/base/DiffPanelBase.java
+// - platform/diff-impl/src/com/intellij/diff/tools/util/base/InitialScrollPositionSupport.java
 // - platform/diff-impl/src/com/intellij/diff/util/DiffDividerDrawUtil.java
 // - platform/diff-impl/src/com/intellij/diff/util/DiffDrawUtil.java
 // - platform/diff-impl/src/com/intellij/diff/util/TextDiffTypeFactory.java
@@ -31,6 +34,7 @@ use gpui::{
 use jolt_diff::{ComparisonPolicy, InnerFragmentsPolicy, Utf16Text};
 use jolt_editor::markup::{DiffGutterMarker, GutterIcon, LineSeparator, PaintMode, RangeHighlighter, SeparatorPlacement, TargetArea};
 use jolt_editor::{Document, Editor, EditorEvent, EditorKind};
+use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
 use jolt_ui::{ActiveTheme as _, Theme};
 
 /// `HighlighterLayer.SELECTION` and `HighlighterLayer.ERROR`.
@@ -205,6 +209,23 @@ struct Anchor {
     slave_end: f32,
 }
 
+/// What a banner over the sides says (`DiffNotifications`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DiffNotification {
+    EqualContents,
+    TooBig,
+}
+
+impl DiffNotification {
+    /// Its status and its text's key in DiffBundle.
+    fn look(self) -> (Status, &'static str) {
+        match self {
+            Self::EqualContents => (Status::Info, "diff.contents.are.identical.message.text"),
+            Self::TooBig => (Status::Warning, "error.can.not.calculate.diff.file.too.big"),
+        }
+    }
+}
+
 pub struct SimpleDiffViewer {
     editors: [Entity<Editor>; 2],
     /// The editors each side follows, whose document it shows and changes.
@@ -222,6 +243,10 @@ pub struct SimpleDiffViewer {
     rediff: Option<Task<()>>,
     /// The first comparison still has to scroll to its first change (`InitialScrollHelper`).
     initial_scroll: bool,
+    /// The side and line it scrolls to instead (`SCROLL_TO_LINE`).
+    scroll_to_line: Option<(usize, usize)>,
+    /// The banner over the sides (`DiffPanelBase.addNotification`).
+    notification: Option<DiffNotification>,
     /// The editors' scroll positions when last seen (`VisibleAreaEvent`'s old rectangle).
     scroll: [Point<Pixels>; 2],
     /// Inside a scroll the viewer makes (`SyncScrollSupportBase.isDuringSyncScroll`).
@@ -319,6 +344,8 @@ impl SimpleDiffViewer {
             ready: false,
             rediff: None,
             initial_scroll: true,
+            scroll_to_line: None,
+            notification: None,
             scroll: [Point::default(); 2],
             syncing: false,
             anchor: None,
@@ -358,11 +385,15 @@ impl SimpleDiffViewer {
     /// changes' highlighters (`SimpleDiffViewer.apply`).
     fn schedule_rediff(&mut self, cx: &mut Context<Self>) {
         let texts = self.editors.each_ref().map(|editor| editor.read(cx).text());
-        let task = cx.background_spawn(async move { compare(&texts[0], &texts[1]) });
+        let task = cx.background_spawn(async move { (compare(&texts[0], &texts[1]), texts[0] == texts[1]) });
         self.rediff = Some(cx.spawn(async move |this, cx| {
-            let changes = task.await;
+            let (changes, equal) = task.await;
             this.update(cx, |this, cx| {
                 this.too_big = changes.is_none();
+                this.notification = match &changes {
+                    None => Some(DiffNotification::TooBig),
+                    Some(changes) => (changes.is_empty() && equal).then_some(DiffNotification::EqualContents),
+                };
                 this.changes = Rc::new(changes.unwrap_or_default());
                 this.ready = true;
                 this.install_highlighters(cx);
@@ -507,8 +538,29 @@ impl SimpleDiffViewer {
             return true;
         }
         self.initial_scroll = false;
-        self.scroll_to_first_change(cx);
+        match self.scroll_to_line.take() {
+            Some((side, line)) => self.go_to_line(side, line, cx),
+            None => self.scroll_to_first_change(cx),
+        }
         false
+    }
+
+    /// Starts with `line` of a side in view (`SCROLL_TO_LINE`).
+    pub fn start_at_line(&mut self, side: usize, line: usize) {
+        self.scroll_to_line = Some((side, line));
+    }
+
+    /// `TwosideTextDiffViewer.scrollToLine`: the side's caret on the line in the middle of the view, and the other's on the
+    /// line beside it.
+    fn go_to_line(&mut self, side: usize, line: usize, cx: &mut Context<Self>) {
+        let other = self.transfer_line(side, line, cx);
+        self.editors[1 - side].update(cx, |editor, cx| editor.move_caret_to_line(other, cx));
+        self.current = side;
+        self.editors[side].update(cx, |editor, cx| {
+            let document = editor.document();
+            let offset = document.char_index(line.min(document.line_count().saturating_sub(1)), 0);
+            editor.move_caret_and_center(offset, cx);
+        });
     }
 
     /// `doScrollToChange` for the first change (`ScrollToPolicy.FIRST_CHANGE`).
@@ -1081,7 +1133,8 @@ fn apply_modification(
 impl Render for SimpleDiffViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.initial_scroll && self.ready {
-            cx.on_next_frame(window, |this, _, cx| {
+            // Once this frame has laid out the editors.
+            cx.defer_in(window, |this, _, cx| {
                 if this.try_initial_scroll(cx) {
                     cx.notify();
                 }
@@ -1097,9 +1150,24 @@ impl Render for SimpleDiffViewer {
         let panel = |title: gpui::AnyElement, editor: Entity<Editor>| {
             div().size_full().flex().flex_col().bg(background).child(title).child(div().flex_1().min_h_0().flex().child(editor))
         };
-        let divider = self.divider(title_height, cx);
+        let divider = self.divider(title_height, cx).into_any_element();
         let right = self.editors[1].clone();
-        jolt_ui::splitter::Splitter::new(
+        let banner = self.notification.map(|notification| {
+            use jolt_ui::popup_menu::ActionTexts;
+            let text = |key: &str, cx: &App| ActionTexts::message("messages.DiffBundle", key, &[], cx).unwrap_or_default();
+            let (status, key) = notification.look();
+            // `DiffNotifications.createNotification`: "Hide" takes it away until the next comparison.
+            let hide = cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                this.notification = None;
+                cx.notify();
+            });
+            EditorNotificationPanel::new("diff-notification", status, text(key, cx)).flat().link_with_tooltip(
+                text("button.hide.notification", cx),
+                text("hide.this.notification", cx),
+                hide,
+            )
+        });
+        let splitter = jolt_ui::splitter::Splitter::new(
             "diff-splitter",
             false,
             0.5,
@@ -1116,6 +1184,7 @@ impl Render for SimpleDiffViewer {
                     right.update(cx, |editor, cx| editor.scroll_by_wheel(event, window, cx));
                 })
                 .child(divider),
-        )
+        );
+        div().size_full().flex().flex_col().children(banner).child(div().flex_1().min_h_0().child(splitter))
     }
 }

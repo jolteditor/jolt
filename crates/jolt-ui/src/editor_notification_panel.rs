@@ -35,6 +35,7 @@ const LINKS_GAP: f32 = 16.;
 /// `EditorNotificationPanel.Status`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Status {
+    Info,
     Warning,
 }
 
@@ -48,16 +49,35 @@ pub struct EditorNotificationPanel {
     tabs_above: bool,
     /// Whether it is the first and the last banner over the editor.
     place: (bool, bool),
-    /// The links at the right (`createActionLabel`): their texts and what they do, none when it
-    /// isn't ported.
-    links: Vec<(SharedString, Option<CloseHandler>)>,
+    /// The links at the right (`createActionLabel`).
+    links: Vec<Link>,
     on_close: Option<CloseHandler>,
+    /// From edge to edge between two lines (`SEPARATOR_BORDER`), rather than in the Islands themes' frame.
+    flat: bool,
+}
+
+/// A link of a banner (`ActionHyperlinkLabel`).
+struct Link {
+    text: SharedString,
+    /// `setToolTipText`.
+    tooltip: Option<SharedString>,
+    /// What it does, none when it isn't ported.
+    handler: Option<CloseHandler>,
 }
 
 impl EditorNotificationPanel {
     /// A banner as wide as its parent.
     pub fn new(id: impl Into<SharedString>, status: Status, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), status, text: text.into(), tabs_above: true, place: (true, true), links: Vec::new(), on_close: None }
+        Self {
+            id: id.into(),
+            status,
+            text: text.into(),
+            tabs_above: true,
+            place: (true, true),
+            links: Vec::new(),
+            on_close: None,
+            flat: false,
+        }
     }
 
     /// Whether the tab row is right above the banner (`UISettings.editorTabPlacement`).
@@ -74,13 +94,30 @@ impl EditorNotificationPanel {
 
     /// `createActionLabel`: a link at the right.
     pub fn link(mut self, text: impl Into<SharedString>, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.links.push((text.into(), Some(Box::new(handler))));
+        self.links.push(Link { text: text.into(), tooltip: None, handler: Some(Box::new(handler)) });
+        self
+    }
+
+    /// The same with a tooltip.
+    pub fn link_with_tooltip(
+        mut self,
+        text: impl Into<SharedString>,
+        tooltip: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.links.push(Link { text: text.into(), tooltip: Some(tooltip.into()), handler: Some(Box::new(handler)) });
+        self
+    }
+
+    /// One in a comparison (`DiffUtil.wrapEditorNotificationBorders`): from edge to edge between two lines.
+    pub fn flat(mut self) -> Self {
+        self.flat = true;
         self
     }
 
     /// A link whose action isn't ported.
     pub fn unported_link(mut self, text: impl Into<SharedString>) -> Self {
-        self.links.push((text.into(), None));
+        self.links.push(Link { text: text.into(), tooltip: None, handler: None });
         self
     }
 
@@ -97,6 +134,9 @@ impl RenderOnce for EditorNotificationPanel {
         let dark = theme.is_dark();
         let or = |key: &str, light: u32, in_dark: u32| theme.color_or(key, if dark { in_dark } else { light });
         let (image, background, border) = match self.status {
+            Status::Info => {
+                ("expui/status/info.svg", or("Banner.infoBackground", 0xF5F8FE, 0x25324D), or("Banner.infoBorderColor", 0xC2D6FC, 0x35538F))
+            }
             Status::Warning => (
                 "expui/status/warning.svg",
                 or("Banner.warningBackground", 0xFFFAEB, 0x3D3223),
@@ -108,12 +148,19 @@ impl RenderOnce for EditorNotificationPanel {
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         // The wrapper's border (`EditorNotificationPanelWrapper.configure`).
         let (first, last) = self.place;
+        let flat = self.flat;
         let top = match (first, self.tabs_above) {
+            // The `SideBorder`.
+            _ if flat => 1.,
             (true, true) => 1.,
             (true, false) => 7.,
             (false, _) => 4.,
         };
-        let (side, bottom) = (if compact { 11. } else { 13. }, if last { 1. } else { 4. });
+        let side = match flat {
+            true => 0.,
+            false => 13. - if compact { 2. } else { 0. },
+        };
+        let bottom = if last || flat { 1. } else { 4. };
         // The panel's own (`JBUI.CurrentTheme.Editor.Notification.borderInsets`).
         let insets = theme.insets("Editor.Notification.borderInsets", Insets::new(10, 12, 10, 12));
         let row = (metrics.height as f32).max(ICON);
@@ -126,14 +173,22 @@ impl RenderOnce for EditorNotificationPanel {
         let text_x = left + ICON + ICON_TEXT_GAP;
         let close_width = if self.on_close.is_some() { 2. * LINKS_GAP + ICON } else { 0. };
         // The links (`ActionHyperlinkLabel`), against the close button's panel.
-        let widths: Vec<f32> = self.links.iter().map(|(text, _)| HyperlinkLabel::width(text, window, cx)).collect();
+        let widths: Vec<f32> = self.links.iter().map(|link| HyperlinkLabel::width(&link.text, window, cx)).collect();
         let mut link_right = right + close_width;
         let mut link_elements = Vec::new();
-        for (index, ((text, handler), width)) in self.links.into_iter().zip(&widths).enumerate().rev() {
+        for (index, (Link { text, tooltip, handler }, width)) in self.links.into_iter().zip(&widths).enumerate().rev() {
             let link = HyperlinkLabel::new(SharedString::from(format!("{}-link-{index}", self.id)), text);
             let link = match handler {
                 Some(handler) => link.on_click(handler).into_any_element(),
                 None => crate::unported::wrap(link, true),
+            };
+            let link = match tooltip {
+                Some(tooltip) => {
+                    let id = SharedString::from(format!("{}-link-{index}-tooltip", self.id));
+                    let owner = div().id(id.clone()).w(px(*width)).h(px(metrics.height as f32)).child(link);
+                    HelpTooltip::by_place(move |_| Some(tooltip.clone())).wrap(owner, id).into_any_element()
+                }
+                None => link,
             };
             link_elements.push(div().absolute().right(px(link_right)).top(px(top + f32::from(insets.top))).child(link));
             link_right += width + LINKS_GAP;
@@ -199,9 +254,14 @@ impl RenderOnce for EditorNotificationPanel {
             .overflow_hidden()
             .font(font)
             .text_size(cx.theme().ui_font_size)
-            // `RectanglePainter2D` with a centered stroke: the fill goes to the outline's edge.
-            .child(frame(1.).bg(background))
-            .child(frame(0.5).border_1().border_color(border))
+            .map(|panel| match flat {
+                true => panel
+                    .bg(background)
+                    .child(div().absolute().top_0().left_0().w_full().h(px(1.)).bg(border))
+                    .child(div().absolute().bottom_0().left_0().w_full().h(px(1.)).bg(border)),
+                // `RectanglePainter2D` with a centered stroke: the fill goes to the outline's edge.
+                false => panel.child(frame(1.).bg(background)).child(frame(0.5).border_1().border_color(border)),
+            })
             .child(div().absolute().left(px(left)).top(px(icon_y)).child(icon(image)))
             .child(label)
             .children(link_elements)

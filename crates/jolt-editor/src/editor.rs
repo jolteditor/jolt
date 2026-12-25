@@ -662,6 +662,8 @@ pub struct Editor {
     marked_diagnostics: Rc<Vec<diagnostics::Diagnostic>>,
     /// The range highlighters (`MarkupModel`), by layer, lowest first.
     highlighters: Rc<Vec<crate::markup::RangeHighlighter>>,
+    /// How wide the gutter's icons have made their area (`myIconsAreaWidth`), and at which scale.
+    icons_area: std::cell::Cell<(f32, f32)>,
     /// `SelectInEditorManagerImpl`'s highlight, while there is one: the caret it was made at, and
     /// its listeners.
     segment: Option<(Position, [gpui::Subscription; 2])>,
@@ -1113,17 +1115,22 @@ impl Editor {
                 }
             }
         }
+        // `calcLineMarkerAreaWidth`: the area grows for its icons and stays that wide without them, until the
+        // settings change.
+        let widest = Some(self.icons_area.get()).filter(|(at, _)| *at == scale.editor).map_or(0., |(_, width)| width);
         let icons = crate::markup::icons_area_width(
-            scale.width(start),
+            scale.width(start).max(widest),
             rows.iter().map(|(_, row)| row.as_slice()),
             crate::gutter::GAP_BETWEEN_ICONS,
         );
+        self.icons_area.set((scale.editor, icons));
         let font_size = self.font_size.unwrap_or(cx.theme().editor_font_size);
         let decorations = self.decorations(cx);
         let numbers = decorations.line_numbers;
         let embedded = self.embedded.is_some();
         let mut layout = gutter_layout(&self.document, embedded, numbers, annotations, icons, file_editor, (font_size, scale), cx);
         if !decorations.gutter_icons && !embedded {
+            self.icons_area.take();
             layout = layout.without_icons(file_editor, scale);
         }
         // `getFoldingAreaWidth`: none without the folding outline in an editor not a file's.
@@ -1514,6 +1521,7 @@ impl Editor {
             diagnostics: Rc::default(),
             marked_diagnostics: Rc::default(),
             highlighters: Rc::default(),
+            icons_area: Default::default(),
             segment: None,
             mirrored: false,
             viewer: false,
@@ -3958,6 +3966,8 @@ impl Editor {
         }
         match self.kind {
             EditorKind::Template => (colors.caret_row, colors.separator) = (None, None),
+            // `DiffUtil.setEditorCodeStyle`: `setCaretRowShown(false)`; its line number keeps the caret row's color.
+            EditorKind::Diff => colors.caret_row = None,
             // `setPaintBackground(false)`.
             EditorKind::Viewer | EditorKind::Sample => colors.separator = None,
             _ => {}
@@ -4728,7 +4738,7 @@ impl Frame {
             let soft = soft.into_iter().flat_map(|color| self.soft_margins.iter().map(move |margin| (*margin, color)));
             for (margin, color) in soft.chain(self.colors.right_margin.map(|color| (self.right_margin, color))) {
                 let x = text_x + px((margin as f32 * self.metrics.space_width).floor());
-                if x >= text_area.origin.x {
+                if x >= self.text_clip(text_area).origin.x {
                     window.paint_quad(fill(Bounds::new(point(x, bounds.origin.y), size(px(1.), bounds.size.height)), color));
                 }
             }
@@ -4871,7 +4881,7 @@ impl Frame {
         // The text, clipped to the area right of the gutter.
         let mut widest = px(0.);
         let text_metrics = self.metrics.font;
-        let carets = window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+        let carets = window.with_content_mask(Some(ContentMask { bounds: self.text_clip(text_area) }), |window| {
             let mut caret_x = Vec::new();
             if !embedded
                 && decorations.indent_guides
@@ -5023,7 +5033,7 @@ impl Frame {
         if !self.excluded_matches.is_empty() {
             let device = window.scale_factor();
             let (offset, thickness) = text_metrics.strikeout(&cx.theme().editor_font_family, self.font_size, device);
-            window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+            window.with_content_mask(Some(ContentMask { bounds: self.text_clip(text_area) }), |window| {
                 for &(start, end) in &self.excluded_matches {
                     for row in self.rows(start, end, first, last, bounds, text_area, false, window) {
                         let (left, right) = (row.left.trunc(), row.right.trunc());
@@ -5038,7 +5048,7 @@ impl Frame {
         // The matches' frames after the text (`paintBorderEffects`): a one pixel frame the line's
         // height around each, BOXED in the search result color, the current one ROUNDED_BOX
         // (arc 2) in the caret color on top.
-        window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+        window.with_content_mask(Some(ContentMask { bounds: self.text_clip(text_area) }), |window| {
             let frames = self.colors.search_result_frame.map(|color| (&self.matches[..], color, 0.));
             let text_start = f32::from(text_area.origin.x - self.scroll.x);
             let current = self.current_match.as_ref().map(|current| (std::slice::from_ref(current), self.colors.current_match_frame, 1.));
@@ -5091,7 +5101,7 @@ impl Frame {
         // most, half its width), quadratic curves filled with antialiasing.
         for (line, mut x) in carets {
             let width = if settings.block_caret && !embedded { self.metrics.space_width } else { self.caret_width };
-            if x > text_area.origin.x && width > 1. {
+            if x > text_x && width > 1. {
                 x -= px(1. / window.scale_factor());
             }
             let top_overhang = text_metrics.height - self.metrics.line_height + self.metrics.descent - text_metrics.descent;
@@ -5114,7 +5124,7 @@ impl Frame {
             let paint =
                 jolt_ui::java2d::Paint { fill: Some(self.colors.caret), stroke: None, normalize: jolt_ui::java2d::StrokeControl::Pure };
             let caret_bounds = Bounds::new(point(px(x.floor() - 1.), px(y.floor() - 1.)), size(px(width.ceil() + 2.), px(height + 2.)));
-            window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+            window.with_content_mask(Some(ContentMask { bounds: self.text_clip(text_area) }), |window| {
                 jolt_ui::java2d::paint_path(&path, paint, caret_bounds, window, cx);
             });
         }
@@ -5146,7 +5156,7 @@ impl Frame {
                         let x = if past_hints { DisplayLine::x_past_hints } else { DisplayLine::x_for_column };
                         text_x + x(&display, column, &shaped, &self.metrics)
                     };
-                    window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+                    window.with_content_mask(Some(ContentMask { bounds: self.text_clip(text_area) }), |window| {
                         self.paint_effects(&[], &styles, line, top, text_x, x_for_column, window, cx);
                         let origin = point(text_x + display.x, text_metrics.top_for_baseline(base));
                         shaped.paint(origin, text_metrics.line_height(), window, cx);
@@ -5253,7 +5263,7 @@ impl Frame {
                         let (top, bottom) = (line_y(start_line, true), line_y(end_line - 1, false));
                         if visible(top, bottom) {
                             window.paint_quad(fill(
-                                Bounds::new(point(text_area.origin.x, top), size(text_area.size.width, bottom - top)),
+                                Bounds::from_corners(point(self.line_left(text_area), top), point(text_area.right(), bottom)),
                                 color,
                             ));
                         }
@@ -5264,7 +5274,7 @@ impl Frame {
                                 if (first..last).contains(&start.line) {
                                     let rows = self.rows(start, end, first, last, bounds, text_area, true, window);
                                     if let Some(row) = rows.first() {
-                                        window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+                                        window.with_content_mask(Some(ContentMask { bounds: self.text_clip(text_area) }), |window| {
                                             window.paint_quad(fill(
                                                 Bounds::new(point(px(row.left - 1.), px(row.top)), size(px(2.), line_height)),
                                                 color,
@@ -5289,7 +5299,8 @@ impl Frame {
                 };
                 let height = if separator.double { px(2.) } else { px(1.) };
                 if visible(y, y + height) {
-                    window.paint_quad(fill(Bounds::new(point(text_area.origin.x, y), size(text_area.size.width, height)), separator.color));
+                    let line = Bounds::from_corners(point(self.line_left(text_area), y), point(text_area.right(), y + height));
+                    window.paint_quad(fill(line, separator.color));
                 }
             }
             // The diff marker across the gutter.
@@ -5385,6 +5396,18 @@ impl Frame {
         rows
     }
 
+    /// Where the text is cut off. A mirrored editor's text starts past the vertical bar's width, an inset of its component,
+    /// but goes on under the bar once it is scrolled sideways.
+    fn text_clip(&self, text_area: Bounds<Pixels>) -> Bounds<Pixels> {
+        let inset = if self.mirrored { self.mirrored_inset } else { px(0.) };
+        Bounds::from_corners(point(text_area.origin.x - inset, text_area.origin.y), text_area.bottom_right())
+    }
+
+    /// Where the backgrounds of whole lines start: with the text.
+    fn line_left(&self, text_area: Bounds<Pixels>) -> Pixels {
+        (text_area.origin.x - self.scroll.x).max(self.text_clip(text_area).origin.x)
+    }
+
     /// The lenses in a row.
     fn lens_row(&self, row: usize) -> Option<&code_lens::LensRow> {
         self.lenses.as_ref()?.rows.iter().find(|shown| shown.row == row)
@@ -5466,7 +5489,7 @@ impl Frame {
     /// Fills rows as rounded shapes (`BackgroundOutline`), clipped to the text area.
     fn fill_rows(&self, rows: &[Row], color: Hsla, text_area: Bounds<Pixels>, window: &mut Window) {
         let radius = if self.rounded { corner_radius(self.metrics.line_height as f32) } else { 0. };
-        window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+        window.with_content_mask(Some(ContentMask { bounds: self.text_clip(text_area) }), |window| {
             // One path, so that holes stay empty.
             let mut path = gpui::PathBuilder::fill();
             let shapes = shapes(rows);

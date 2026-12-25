@@ -1642,6 +1642,19 @@ impl Repository {
         Ok(parse_blame(&String::from_utf8_lossy(&output.stdout)))
     }
 
+    /// The path a file has in `HEAD` (`VcsUtil.getLastCommitPath`): its old one if it was renamed since.
+    pub fn last_commit_path(&self, path: &Path) -> PathBuf {
+        let relative = path.strip_prefix(&self.root).unwrap_or(path);
+        let spec = format!("HEAD:{}", relative.to_string_lossy().replace('\\', "/"));
+        if self.run(self.git().args(["cat-file", "-e"]).arg(spec)).is_ok() {
+            return relative.to_path_buf();
+        }
+        let output = self.run(self.git().args(["status", "--porcelain", "-z", "--untracked-files=no"]));
+        let records = output.and_then(|output| parse_status(&String::from_utf8_lossy(&output.stdout))).unwrap_or_default();
+        let old = records.into_iter().find(|record| record.path == relative).and_then(|record| record.orig_path);
+        old.unwrap_or_else(|| relative.to_path_buf())
+    }
+
     /// The last commit that changed a file (`GitAnnotationProvider.getLastRevision`).
     pub fn last_revision(&self, path: &Path) -> Option<String> {
         let relative = path.strip_prefix(&self.root).unwrap_or(path);
@@ -2025,6 +2038,11 @@ mod tests {
         let mut lines: Vec<&str> = status.lines().collect();
         lines.sort();
         assert_eq!(lines, ["?? moved/untracked.txt", "R  dir/a.txt -> moved/a.txt", "R  x.txt -> y.txt"]);
+        // A renamed file is compared with what it was in the last commit.
+        assert_eq!(repository.last_commit_path(&dir.join("y.txt")), Path::new("x.txt"));
+        assert_eq!(repository.last_commit_path(&dir.join("moved/a.txt")), Path::new("dir/a.txt"));
+        git(&["commit", "-q", "-m", "second"]);
+        assert_eq!(repository.last_commit_path(&dir.join("y.txt")), Path::new("y.txt"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

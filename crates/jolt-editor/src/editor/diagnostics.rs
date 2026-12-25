@@ -614,7 +614,7 @@ impl Frame {
             for row in self.rows(start, end, first, last, bounds, text_area, true, window) {
                 placeholders.retain(|other| *other != row);
                 let place = Bounds::from_corners(point(px(row.left), px(row.top)), point(px(row.right), px(row.bottom)));
-                window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+                window.with_content_mask(Some(ContentMask { bounds: self.text_clip(text_area) }), |window| {
                     window.paint_quad(fill(place, color));
                     if let Some(color) = self.scheme.color("FOLDED_TEXT_BORDER_COLOR").map(hsla) {
                         window.paint_quad(gpui::outline(place, color, gpui::BorderStyle::Solid).border_widths(PLACEHOLDER_BORDER));

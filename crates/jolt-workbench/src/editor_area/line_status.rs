@@ -215,7 +215,7 @@ fn load_base(path: &Path) -> Option<Arc<String>> {
 fn base_of(path: &Path) -> Option<Option<Arc<String>>> {
     let repository = jolt_git::Repository::discover(path)?;
     repository.is_tracked(path).then(|| {
-        let bytes = repository.file_content("HEAD", path).ok()?;
+        let bytes = repository.file_content("HEAD", &repository.last_commit_path(path)).ok()?;
         Some(Arc::new(String::from_utf8_lossy(&bytes).into_owned()))
     })
 }

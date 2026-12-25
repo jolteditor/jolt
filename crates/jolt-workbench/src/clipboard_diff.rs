@@ -22,8 +22,8 @@ impl gpui::EventEmitter<GoToChange> for ClipboardDiff {}
 
 /// Where a change's comparison sits in its chain, and what of it the header shows.
 pub(super) struct ChainPlace {
-    /// The shown change's index and the chain's length.
-    pub chain: (usize, usize),
+    /// The shown change's index and the chain's length, none for one that isn't in a chain of changes.
+    pub chain: Option<(usize, usize)>,
     /// The files counter's place and count (`change_diff::counter`).
     pub counter: (usize, usize),
     /// The right side's file in the work tree, which Jump to Source opens.
@@ -89,6 +89,7 @@ impl ClipboardDiff {
         let mut diff = Self::with_viewer(format!("Clipboard vs {name}").into(), [left, right], None, window, cx);
         diff.source_path = Some(path.to_path_buf());
         diff.viewer.update(cx, |viewer, cx| viewer.set_language(path, cx));
+        diff.start_at_line(editor.read(cx).caret().line, cx);
         diff
     }
 
@@ -164,10 +165,18 @@ impl ClipboardDiff {
             None => DiffSide { text: right, source: None, editable: false, title: DiffTitle { revision: right_title, path: right_path } },
         };
         let mut diff = Self::with_viewer(crate::change_diff::tab_title(&title).into(), [left, right], included, window, cx);
-        diff.chain = Some(chain);
+        diff.chain = chain;
         diff.counter = Some(counter);
+        if let Some(path) = source_path.as_ref().filter(|_| editor.is_none()) {
+            diff.viewer.update(cx, |viewer, cx| viewer.set_language(path, cx));
+        }
         diff.source_path = source_path;
         diff
+    }
+
+    /// `DiffUserDataKeys.SCROLL_TO_LINE` on the right side: where the comparison starts, rather than at its first change.
+    pub fn start_at_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.viewer.update(cx, |viewer, _| viewer.start_at_line(1, line));
     }
 
     /// The side of the editor last focused (`TwosideTextDiffViewer.getCurrentSide`).

@@ -2732,14 +2732,21 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     following the tree's selection; Escape closes it and returns focus to the tree.
   - Show Diff from the Commit window, staging area, Git log, Git submenu, and the Push and Rollback
     dialogs (in a window).
+  - The Git submenu's Show Diff compares a file with the last commit that changed it, under its old
+    name if it was renamed since. It starts at the caret's line of the file's open editor, else at the
+    first change.
+  - Banners for equal contents and for files too big to compare, each with Hide.
+  - The left side's text runs on under its scroll bar when scrolled sideways.
 - **Checked:** the Commit view's diffs (top, scrolled, wide, narrow), the header and its tooltips,
-  the previews (tab row, title, status bar, selection moves, both open, Escape), the Git submenu's
-  Show Diff.
+  the previews (tab row, title, status bar, selection moves, both open, Escape). The Git submenu's
+  Show Diff, light and dark: a changed, unchanged, renamed, wide and too big file; both banners, Hide
+  and its tooltip; the banner going and coming back with an edit and its undoing.
 - **Differs:** the divider's curves (antialiasing).
 - **Missing:**
   - Gutter arrows' tooltips and their Ctrl variant (append).
   - The Commit view's inclusion check boxes (shown, marked).
-  - Collapsing unchanged fragments, the "too big" notification.
+  - Collapsing unchanged fragments.
+  - Banners for texts that differ only in charset or line separators, and for added or removed files.
   - The clipboard-vs-selection comparison edits the selection's document (it is read-only text).
   - Go to Changed File popup, unified viewer, whitespace and highlighting options, settings.
   - The "Press again" hint; a previous file opens at its first change, not its last.
@@ -2748,8 +2755,6 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Splitting a comparison tab into another group; emptying a preview with no changes left; the
     tree following the preview's Compare Previous/Next File.
   - Local files not open in an editor show read-only (Jolt keeps documents only in tabs).
-  - The Git submenu's Show Diff compares with `HEAD`, not the file's last commit, and has no file
-    navigation.
   - The folder comparison is a list, not a diff panel.
   - Plain themes' header doesn't follow its height referent.
 
@@ -2764,7 +2769,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 - **Works:**
   - Added, modified and deleted lines marked against `HEAD` as the document changes (New UI
-    markers); a marker widens by 3 px while hovered, with a hand as pointer.
+    markers), also in a renamed file; a marker widens by 3 px while hovered, with a hand as pointer.
   - Markers follow each edit until the text is compared again. Lines deleted at the end of a file are marked under its
     last line.
   - Changes that touch are one block; a folded row with changes in it is marked as modified. A click on several

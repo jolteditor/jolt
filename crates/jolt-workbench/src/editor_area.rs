@@ -504,8 +504,9 @@ impl EditorArea {
                 Ok(texts) => {
                     let titles = request.side_titles();
                     let title = source.title(&request);
+                    let in_chain = request.titles.is_none();
                     let place = crate::clipboard_diff::ChainPlace {
-                        chain: (index, count),
+                        chain: in_chain.then_some((index, count)),
                         counter,
                         source_path: request.local_path().map(Path::to_path_buf),
                         included: request.included,
@@ -513,6 +514,11 @@ impl EditorArea {
                     };
                     let view =
                         cx.new(|cx| crate::clipboard_diff::ClipboardDiff::change(title, titles, texts, local.as_ref(), place, window, cx));
+                    // `DiffActionExecutor.getSelectedLine`: from the caret's line in the file's editor.
+                    if let Some(editor) = local.as_ref().filter(|_| !in_chain) {
+                        let line = editor.read(cx).caret().line;
+                        view.update(cx, |view, cx| view.start_at_line(line, cx));
+                    }
                     let go_to = {
                         let key = key.clone();
                         cx.subscribe_in(&view, window, move |this, _, event: &crate::clipboard_diff::GoToChange, window, cx| {

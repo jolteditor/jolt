@@ -31,7 +31,8 @@ pub(crate) struct ChangeRequest {
     /// The staging area's titles (`GitStageDiffUtil`): Staged and Local rather than the base and
     /// current versions.
     pub staging: bool,
-    /// Titles that replace the revisions' (`DiffActionExecutor`'s).
+    /// The titles of a comparison that isn't a change's (`DiffActionExecutor`'s `SimpleDiffRequest`): it
+    /// is in no chain of files, and its titles show no paths.
     pub titles: Option<[String; 2]>,
     /// Whether the commit includes the change, for the commit view's changes
     /// (`LocalChangeListDiffRequest`'s inclusion).
@@ -68,6 +69,9 @@ impl ChangeRequest {
     /// the repository's root, which stands for the project's directory
     /// (`DiffEditorTitleDetails.getRelativeOrFullPath`).
     pub(crate) fn title_paths(&self) -> [Option<String>; 2] {
+        if self.titles.is_some() {
+            return [None, None];
+        }
         let display = |path: &Path| path.strip_prefix(&self.root).unwrap_or(path).display().to_string();
         let before = self.before.as_ref().map(|(_, path)| display(path));
         let after = self
@@ -114,19 +118,23 @@ impl ChangeRequest {
         Self { root: root.to_path_buf(), before, after, staging: true, titles: None, included: None, group: 0 }
     }
 
-    /// A file against its `HEAD` revision (`DiffActionExecutor.CompareToCurrentExecutor`): the
-    /// full hash on the left and VcsBundle `diff.title.local` on the right.
-    pub(crate) fn same_version(root: &Path, path: &Path, head: &str) -> Self {
-        let file = root.join(path);
-        Self {
+    /// A file against the last commit that changed it (`DiffActionExecutor.CompareToCurrentExecutor`,
+    /// `GitDiffProvider.getCurrentRevision`): the full hash on the left and on the right VcsBundle
+    /// `diff.title.local`, with the hash if the file isn't `changed` (`diff.title.local.with.number`).
+    pub(crate) fn same_version(repository: &jolt_git::Repository, path: &Path, changed: bool) -> Option<Self> {
+        let root = repository.root();
+        let committed = repository.last_commit_path(path);
+        let revision = repository.last_revision(&committed)?;
+        let local = if changed { "Local".to_owned() } else { format!("Local ({revision})") };
+        Some(Self {
             root: root.to_path_buf(),
-            before: Some((Revision::Commit(head.to_owned()), file.clone())),
-            after: Some((Revision::Local, file)),
+            before: Some((Revision::Commit(revision.clone()), root.join(committed))),
+            after: Some((Revision::Local, root.join(path))),
             staging: false,
-            titles: Some([head.to_owned(), "Local".to_owned()]),
+            titles: Some([revision, local]),
             included: None,
             group: 0,
-        }
+        })
     }
 
     /// A committed change against the commit's first parent (`GitCommittedChangeList`).
@@ -157,8 +165,9 @@ impl ChangeRequest {
 
     /// `ChangeDiffRequestProducer.getRequestTitle`: `DiffRequestFactoryImpl.getTitleForModification`.
     pub(crate) fn title(&self) -> String {
-        let paths = [&self.before, &self.after].map(|side| side.as_ref().map(|(_, path)| path.as_path()));
-        modification_title(paths[0], paths[1])
+        let [before, after] = [&self.before, &self.after].map(|side| side.as_ref().map(|(_, path)| path.as_path()));
+        // `DiffActionExecutor`: the title of the file as it is now.
+        modification_title(if self.titles.is_some() { after } else { before }, after)
     }
 
     /// Each side's title: `getRevisionTitle` with the base and your version for a missing side,

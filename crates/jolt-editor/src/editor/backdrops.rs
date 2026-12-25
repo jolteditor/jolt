@@ -118,7 +118,7 @@ impl Frame {
         }
         path.close();
         if let Ok(path) = path.build() {
-            window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| window.paint_path(path, color));
+            window.with_content_mask(Some(ContentMask { bounds: self.text_clip(text_area) }), |window| window.paint_path(path, color));
         }
     }
 }
