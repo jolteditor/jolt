@@ -26,6 +26,7 @@ use crate::statement_moving::PARSE_BUDGET;
 
 pub use contexts::{ContextType, EVERYWHERE, context_types, language_of};
 pub(crate) use contexts::{applicable, applicable_around};
+pub(crate) use expansion::with_full_names;
 pub(crate) use expansion::{Current, Expanded, Fill, Rules, Spot, expand};
 pub use macros::macro_names;
 pub(crate) use macros::{Expression, Surroundings};
@@ -356,7 +357,13 @@ fn write_template(template: &LiveTemplate, bundled: Option<&LiveTemplate>) -> St
         ];
         written += &format!("    {} />\n", element("variable", &attributes));
     }
-    let own = template.contexts.iter().filter(|(id, state)| bundled.is_none_or(|bundled| bundled.is_enabled(id) != **state));
+    // `TemplateContext.isValueChanged`: from the bundled template's own state, or from the context it belongs to.
+    let is_changed = |id: &str, state: bool| match bundled.and_then(|bundled| bundled.contexts.get(id)) {
+        Some(bundled) => *bundled != state,
+        None => state != contexts::base_of(id).is_some_and(|base| template.is_enabled(base)),
+    };
+    let known = |id: &str| context_types().iter().any(|context| context.id == id);
+    let own = template.contexts.iter().filter(|(id, state)| !known(id) || is_changed(id, **state));
     let options: String =
         own.map(|(id, state)| format!("      {} />\n", element("option", &[("name", id), ("value", flag(*state))]))).collect();
     if !options.is_empty() {

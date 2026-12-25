@@ -419,6 +419,36 @@ impl Syntax {
         !is_type && field.is_none_or(|field| !NAMES.contains(&field))
     }
 
+    /// Where Java code in a range names classes, without a package or another class before them.
+    pub fn java_class_names(&self, range: std::ops::Range<usize>) -> Vec<std::ops::Range<usize>> {
+        let mut found = Vec::new();
+        let Some(tree) = self.tree() else { return found };
+        let mut cursor = tree.walk();
+        let mut goes_in = true;
+        loop {
+            let node = cursor.node();
+            let is_apart = node.end_byte() <= range.start || node.start_byte() >= range.end;
+            if goes_in && !is_apart && range.start <= node.start_byte() && node.end_byte() <= range.end {
+                let is_first = node.prev_named_sibling().is_none();
+                let is_class = match (node.kind(), node.parent().map(|parent| parent.kind())) {
+                    ("type_identifier", Some("scoped_type_identifier")) => is_first,
+                    ("type_identifier", _) => true,
+                    ("identifier", Some("method_invocation" | "field_access")) => cursor.field_name() == Some("object"),
+                    ("identifier", Some("method_reference" | "marker_annotation" | "annotation")) => is_first,
+                    _ => false,
+                };
+                found.extend(is_class.then(|| node.byte_range()));
+            }
+            if goes_in && !is_apart && cursor.goto_first_child() {
+                continue;
+            }
+            goes_in = cursor.goto_next_sibling();
+            if !goes_in && !cursor.goto_parent() {
+                return found;
+            }
+        }
+    }
+
     /// The functions and types around a place.
     pub fn owners(&self, rope: &Rope, at: usize) -> Owners {
         let mut found = Owners::default();

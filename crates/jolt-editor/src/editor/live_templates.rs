@@ -7,6 +7,7 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/template/impl/LiveTemplateDocumentationProvider.java
 // - platform/lang-impl/src/com/intellij/codeInsight/template/impl/InvokeTemplateAction.java
 // - platform/lang-impl/src/com/intellij/codeInsight/template/impl/SurroundWithTemplateHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/template/actions/SaveAsTemplateAction.java
 
 //! Live templates in an editor: expanding what is typed, picking one from a list, and putting one around a selection.
 
@@ -371,6 +372,19 @@ impl Editor {
             None => self.trimmed_selection().start,
         };
         LiveTemplates::get(cx).applying(&applicable_around(&self.document, start), true).into_iter().cloned().collect()
+    }
+
+    /// The selection as a new template, which applies where the selection is (`SaveAsTemplateAction`).
+    pub fn template_of_selection(&self) -> Option<LiveTemplate> {
+        let (start, end) = self.has_selection().then(|| self.selected_chars())?;
+        let mut template = LiveTemplate::new("", "", "", "");
+        template.set_text(live_templates::with_full_names(&self.document, start..end).trim().to_owned());
+        template.reformats = true;
+        let applies = applicable(&self.document, start..end);
+        for context in live_templates::context_types() {
+            template.set_enabled(context.id, applies.contains(&context.id));
+        }
+        Some(template)
     }
 
     /// The text of the caret's line without the blanks around it, if nothing is selected.

@@ -945,6 +945,19 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `convert_indents` in `crates/jolt-editor/src/text_actions.rs`.
 - **Fork:** measure from the line's start, and say the number.
 
+### A template saved from a selection keeps its lines' indentation
+
+- **IntelliJ:** Save as Live Template… trims the selection as a whole (`SaveAsTemplateAction.suggestTemplateText`), so the first line
+  loses its indentation and the others keep theirs; in Python, where nothing indents them anew, the template is broken.
+- **Jolt:** the same (`Editor::template_of_selection`).
+- **Fork:** take the indentation that all lines share off each of them.
+
+### A dollar sign in a template saved from a selection
+
+- **IntelliJ:** selected code with `$NAME$` in it becomes a variable of the template, as dollar signs aren't doubled.
+- **Jolt:** the same.
+- **Fork:** write `$$` for each dollar sign that would start a variable.
+
 ## Text fields
 
 ### Two word rules in one text field

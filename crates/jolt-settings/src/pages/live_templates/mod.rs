@@ -39,7 +39,7 @@ use jolt_ui::tree::{CellState, Dragging, TreeDrop, TreeEvent};
 use crate::single_page::SinglePage;
 use crate::text::message;
 use form::{Changed, TemplateForm};
-use model::{ABBREVIATION, Model, Node, PATH_SEPARATOR, Problem};
+use model::{ABBREVIATION, Model, Node, PATH_SEPARATOR, Problem, USER_GROUP};
 
 pub const ID: &str = "editing.templates";
 
@@ -823,6 +823,21 @@ pub fn edit_live_template(root: &Path, template: &LiveTemplate, window: &mut Win
     cx.subscribe(&page, |_, _: &EditShortcut, cx| crate::open_action(SHORTCUT_ACTION, cx)).detach();
     let title = message(IDE, "action.Anonymous.text.live.templates", cx);
     crate::single_page::open(root, title, page, preferred, least, window, cx);
+}
+
+/// "Save as Live Template…" (`SaveAsTemplateAction`): the page in a dialog that leaves the other windows usable, with a new
+/// template, to be given a key.
+pub fn save_as_live_template(root: &Path, title: SharedString, template: LiveTemplate, window: &mut Window, cx: &mut App) {
+    let page = cx.new(LiveTemplatesPage::new);
+    // The dialog has its size from the page as it is without the template, which it gets once it shows.
+    let (preferred, least) = page.update(cx, |page, cx| page.sizes(window, cx));
+    page.update(cx, |page, cx| {
+        let template = LiveTemplate { key: ABBREVIATION.to_owned(), group: USER_GROUP.to_owned(), ..template };
+        page.add(template, cx);
+    });
+    cx.subscribe(&page, |_, _: &EditShortcut, cx| crate::open_action(SHORTCUT_ACTION, cx)).detach();
+    let name = message(IDE, "action.Anonymous.text.live.templates", cx);
+    crate::single_page::open_modeless(root, title, &name, page, preferred, least, window, cx);
 }
 
 impl SinglePage for LiveTemplatesPage {

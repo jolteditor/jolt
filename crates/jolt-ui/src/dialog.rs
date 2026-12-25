@@ -98,6 +98,35 @@ struct ModalWindows(Vec<gpui::AnyWindowHandle>);
 
 impl gpui::Global for ModalWindows {}
 
+/// The windows of the dialogs open that aren't modal, each with the window that owns it.
+#[derive(Default)]
+struct ModelessWindows(Vec<(gpui::AnyWindowHandle, gpui::AnyWindowHandle)>);
+
+impl gpui::Global for ModelessWindows {}
+
+/// The dialogs of a window that aren't modal, which stay above it (`IdeModalityType.MODELESS`).
+pub fn modeless_dialogs(owner: &Window, cx: &App) -> Vec<gpui::AnyWindowHandle> {
+    let owner = owner.window_handle();
+    let windows = cx.try_global::<ModelessWindows>().map(|windows| windows.0.as_slice()).unwrap_or_default();
+    windows.iter().filter(|(of, _)| *of == owner).map(|(_, dialog)| *dialog).collect()
+}
+
+/// Keeps `window` as a dialog of `owner` for as long as `dialog`, its root, lives; it closes with it.
+fn enter_modeless<T: 'static>(owner: gpui::AnyWindowHandle, window: &Window, dialog: &Entity<T>, cx: &mut App) {
+    let own = window.window_handle();
+    cx.default_global::<ModelessWindows>().0.push((owner, own));
+    let owner_closed = cx.on_window_closed(move |cx, closed| {
+        if closed == owner.window_id() {
+            cx.defer(move |cx| _ = own.update(cx, |_, window, _| window.remove_window()));
+        }
+    });
+    cx.observe_release(dialog, move |_, cx| {
+        drop(owner_closed);
+        cx.default_global::<ModelessWindows>().0.retain(|(_, dialog)| *dialog != own);
+    })
+    .detach();
+}
+
 /// Makes `window` the topmost modal dialog for as long as `dialog`, its root, lives.
 pub(crate) fn enter_modal<T: 'static>(window: &Window, dialog: &Entity<T>, cx: &mut App) {
     let own = window.window_handle();
@@ -390,6 +419,8 @@ pub struct DialogOptions {
     pub before_close: Option<std::rc::Rc<CloseCheck>>,
     /// Where it was the last time (`getDimensionServiceKey`); none opens it over its parent each time.
     pub place: Option<DialogPlace>,
+    /// Whether it blocks the other windows (`IdeModalityType.IDE`).
+    pub modal: bool,
 }
 
 impl DialogOptions {
@@ -412,6 +443,7 @@ impl DialogOptions {
             error: None,
             before_close: None,
             place: None,
+            modal: true,
         }
     }
 }
@@ -507,7 +539,8 @@ impl DialogWrapper {
         let keep_place = place.map(|place| KeptPlace { keep: place.keep, initial_size, last_size });
         let on_close: CloseHandler = Box::new(on_close);
         let (left_count, right_count) = (left_buttons.len(), buttons.len());
-        let modal = ModalGuard::new();
+        let modal = options.modal.then(ModalGuard::new);
+        let owner = parent.window_handle();
         cx.open_window(window_options, move |window, cx| {
             show_native_title(window);
             crate::owned_window::decorate_window_header(window, cx);
@@ -551,8 +584,13 @@ impl DialogWrapper {
             window.on_window_should_close(cx, move |window, cx| {
                 closing.update(cx, |dialog, cx| dialog.close(DialogResult::Cancel, window, cx)).is_err()
             });
-            modal.hold_for(&dialog, cx);
-            enter_modal(window, &dialog, cx);
+            match modal {
+                Some(modal) => {
+                    modal.hold_for(&dialog, cx);
+                    enter_modal(window, &dialog, cx);
+                }
+                None => enter_modeless(owner, window, &dialog, cx),
+            }
             dialog
         })
         .detach();
@@ -575,6 +613,7 @@ impl DialogWrapper {
         }
         let cancelled = match result {
             DialogResult::Cancel => true,
+            // It says "Close" once the changes have been applied.
             DialogResult::Button(index) => self.buttons.get(index).is_some_and(|button| button.label == "Cancel"),
             _ => false,
         };

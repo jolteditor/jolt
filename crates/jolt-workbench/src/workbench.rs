@@ -242,7 +242,9 @@ impl Workbench {
                 // they come to the front with it.
                 // So does the Find in Files popup, a dialog of the frame's too.
                 let find = this.editors.read(cx).find_window();
-                let floats: Vec<_> = this.floating.values().map(|float| (*float).into()).chain(find).collect();
+                // And its dialogs that don't block it.
+                let dialogs = jolt_ui::dialog::modeless_dialogs(window, cx);
+                let floats: Vec<_> = this.floating.values().map(|float| (*float).into()).chain(find).chain(dialogs).collect();
                 jolt_ui::owned_window::order_above_owner(window, floats, cx);
                 let syncs = jolt_settings::GeneralOptions::get(cx).sync_on_activation;
                 if syncs {
@@ -2875,6 +2877,13 @@ impl Workbench {
                 let Some(editor) = self.editors.read(cx).cached_editor(&path) else { return false };
                 self.editors.update(cx, |editors, cx| show(editors, &editor, path, window, cx));
             }
+            SAVE_AS_TEMPLATE => {
+                let editors = self.editors.read(cx);
+                let editor = editors.active_path().and_then(|path| editors.cached_editor(&self.root.join(path)));
+                let Some(template) = editor.and_then(|editor| editor.read(cx).template_of_selection()) else { return false };
+                let title = ActionTexts::text(SAVE_AS_TEMPLATE, None, cx).unwrap_or_default();
+                jolt_settings::save_as_live_template(&self.root, title, template, window, cx);
+            }
             crate::unwrap::ACTION => {
                 let editors = self.editors.read(cx);
                 let editor = editors.active_path().and_then(|path| editors.cached_editor(&self.root.join(path)));
@@ -5317,6 +5326,7 @@ const TOOLWINDOW_TITLE: &str = "ToolwindowTitle";
 
 /// Select File in Project View, which is Select Opened File in the Project view.
 pub(crate) const SELECT_IN_PROJECT_VIEW: &str = "SelectInProjectView";
+pub(crate) const SAVE_AS_TEMPLATE: &str = "SaveAsTemplate";
 
 /// Select Opened File's text (`SelectFileActionServiceImpl.update`): without a shortcut of its
 /// own, it names Select In's and the Project view's place among Select In's targets, the first.

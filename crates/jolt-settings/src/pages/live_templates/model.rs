@@ -11,7 +11,7 @@ use jolt_ui::tree::TreeNode;
 /// `ABBREVIATION`: a new template's key.
 pub(super) const ABBREVIATION: &str = "<abbreviation>";
 /// `TemplateSettings.USER_GROUP_NAME`.
-const USER_GROUP: &str = "user";
+pub(super) const USER_GROUP: &str = "user";
 
 /// A node of the tree, by its number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

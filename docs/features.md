@@ -1005,18 +1005,22 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The search goes through collapsed groups and the templates' texts.
   - Edit live template settings (the list's light bulb) opens the page in a dialog with that template; Configure Live Templates…
     in Surround With opens the page.
+  - Code | Save as Live Template… makes a template of the selection, which applies where the selection is, in a dialog that leaves
+    the editor usable and has an Apply button. Classes that a Java file imports get their full names, and lose them again when
+    the template is expanded.
 - **Checked** against the reference: 26 Java samples expanded and gone through (22 the same; the others need the JDK, which the
   reference's project lacks), 9 of shell, 1 of HTML, surrounding, several carets. The ⌘J list, its light bulb and the list of
   actions: the same sizes, places and pixels in light. Tab, Enter and Space with and without the list, undo. Rust, Go and Python
   by eye. No delay on a file of 68,000 lines.
 - **Checked, the page** against the reference: nothing, one and several selected, a new template, no place where it applies, the custom
   key, both popups, the menu, the dialogs for a group's name, variables and contexts, its own dialog and its error message, the divider: the
-  same pixels in light but for the templates' texts and scroll bars; dark for one template.
+  same pixels in light but for the templates' texts and scroll bars; dark for one template. Save as Live Template…: the same place, size and
+  pixels in light but for the groups there are.
 - **Differs:** a variable that the user has typed in isn't recalculated any more. `psvm` always writes the classic form. Reformatting
-  only indents. `iop` and `ior` show for every Java version, IntelliJ has them from Java 25 on.
+  only indents. `iop` and `ior` show for every Java version, IntelliJ has them from Java 25 on. Save as Live Template… leaves names from
+  `java.lang`, `import a.*` and the file itself short.
 - **Missing:**
   - Java's templates for `main` in classes that need Java 25 (IntelliJ's two subgroups in Java).
-  - The page: Save as Live Template….
   - Emmet's abbreviations (`ul>li*3`); only its single elements expand.
   - Macros that ask the types of a project: `subtypes`, `expectedType` and others give nothing.
   - Scripts inside HTML, JSX's own contexts. XML has its contexts, but no templates of its own.

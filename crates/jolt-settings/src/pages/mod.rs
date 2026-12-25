@@ -38,7 +38,7 @@ pub use font::FontPage;
 pub use general::{GeneralOptions, GeneralPage};
 pub use git::{GitOptions, GitPage};
 pub use inlay_hints::InlayHintsPage;
-pub use live_templates::{ID as LIVE_TEMPLATES, LiveTemplatesPage, edit_live_template};
+pub use live_templates::{ID as LIVE_TEMPLATES, LiveTemplatesPage, edit_live_template, save_as_live_template};
 pub use postfix_templates::{PostfixTemplatesPage, edit_postfix_template};
 pub use smart_keys::SmartKeysPage;
 pub use web_smart_keys::WebSmartKeysPage;

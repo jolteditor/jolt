@@ -43,7 +43,7 @@ pub use change_theme::change_theme_if_necessary;
 pub use dialog::SettingsDialog;
 pub use pages::{
     AppearanceOptions, GeneralOptions, GitOptions, LIVE_TEMPLATES, NavBarLocation, edit_live_template, edit_postfix_template,
-    set_shows_intention_preview, shows_intention_preview,
+    save_as_live_template, set_shows_intention_preview, shows_intention_preview,
 };
 pub use storage::{
     AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, SearchEverywherePreview, TreePresentation, config_dir, save, saved_theme,

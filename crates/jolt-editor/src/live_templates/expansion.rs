@@ -183,37 +183,68 @@ fn indent_by_syntax(draft: &mut Draft, doc: &Document, range: &Range<usize>, set
     }
 }
 
-/// The JDK's names are written without their packages, and imported (`ShortenFQNamesProcessor`).
+/// The classes that a Java file imports by name, with the lines they are in.
+fn java_imports(text: &str) -> Vec<(usize, &str)> {
+    let imports = text.split('\n').enumerate();
+    imports
+        .filter_map(|(line, text)| Some((line, text.trim().strip_prefix("import ")?.split(';').next()?.trim())))
+        .filter(|(_, name)| !name.starts_with("static "))
+        .collect()
+}
+
+/// The text of a range with the full names of the classes that Java code has there, as far as the file imports them
+/// (`SaveAsTemplateAction.suggestTemplateText`).
+pub(crate) fn with_full_names(doc: &Document, range: Range<usize>) -> String {
+    let mut text = doc.text(range.start, range.end);
+    let Some(syntax) = doc.syntax().filter(|syntax| syntax.language().name == "java") else { return text };
+    let whole = doc.rope().to_string();
+    let imports = java_imports(&whole);
+    let first = doc.char_to_byte(range.start);
+    for name in syntax.java_class_names(first..doc.char_to_byte(range.end)).into_iter().rev() {
+        let full = imports.iter().map(|(_, full)| *full).find(|full| full.rsplit('.').next() == Some(&whole[name.clone()]));
+        if let Some(full) = full {
+            text.replace_range(name.start - first..name.end - first, full);
+        }
+    }
+    text
+}
+
+/// The next name of a class with its package from a byte on: where it starts, how long the package with its dot is, and
+/// where the class's own name ends. What isn't of the JDK needs a package of more than one part to not be taken for a field.
+fn full_name(text: &str, from: usize) -> Option<(usize, usize, usize)> {
+    let is_part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let mut at = from;
+    loop {
+        let start = at + text[at..].find(is_part)?;
+        let length = text[start..].find(|c| !is_part(c) && c != '.').unwrap_or(text.len() - start);
+        at = start + length;
+        if text[..start].ends_with('.') {
+            continue;
+        }
+        let parts: Vec<&str> = text[start..at].split('.').collect();
+        let Some(class) = parts.iter().position(|part| part.starts_with(char::is_uppercase)) else { continue };
+        let packages = &parts[..class];
+        let of_jdk = packages.first() == Some(&"java");
+        let is_constant = !parts[class].contains(char::is_lowercase);
+        if of_jdk || packages.len() > 1 && !is_constant && packages[0] != "this" {
+            let package = packages.iter().map(|part| part.len() + 1).sum::<usize>();
+            return Some((start, package, start + package + parts[class].len()));
+        }
+    }
+}
+
+/// Classes are written without their packages, and imported (`ShortenFQNamesProcessor`).
 fn shorten(draft: &mut Draft, doc: &Document) -> Vec<(Range<usize>, String)> {
     let mut names: Vec<String> = Vec::new();
     let mut from = 0;
     let text = doc.rope().to_string();
-    let imports: Vec<(usize, &str)> = text
-        .split('\n')
-        .enumerate()
-        .filter_map(|(line, text)| Some((line, text.trim().strip_prefix("import ")?.split(';').next()?.trim())))
-        .filter(|(_, name)| !name.starts_with("static "))
-        .collect();
-    while let Some(start) = draft.text[from..].find("java.").map(|at| from + at) {
-        from = start + 1;
-        if draft.text[..start].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '.')) {
-            continue;
-        }
-        let end =
-            draft.text[start..].find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.'))).map_or(draft.text.len(), |at| start + at);
-        let mut length = 0;
-        let mut package = 0;
-        for part in draft.text[start..end].split('.') {
-            package = length;
-            length += part.len() + 1;
-            if part.starts_with(char::is_uppercase) {
-                break;
-            }
-        }
-        let name = &draft.text[start..start + length - 1];
+    let imports = java_imports(&text);
+    while let Some((start, package, end)) = full_name(&draft.text, from) {
+        from = end;
+        let name = &draft.text[start..end];
         let simple = &name[package..];
         let is_other = |(_, other): &(usize, &str)| other.rsplit('.').next() == Some(simple) && *other != name;
-        if !simple.starts_with(char::is_uppercase) || imports.iter().any(is_other) {
+        if imports.iter().any(is_other) {
             continue;
         }
         let of_package = format!("{}.*", &name[..package - 1]);
@@ -222,6 +253,7 @@ fn shorten(draft: &mut Draft, doc: &Document) -> Vec<(Range<usize>, String)> {
             names.push(name.to_owned());
         }
         let cut = start..start + package;
+        from -= package;
         draft.text.replace_range(cut.clone(), "");
         let moved = |at: usize| if at >= cut.end { at - package } else { at.min(cut.start) };
         draft.spots.iter_mut().for_each(|(_, spot)| *spot = moved(spot.start)..moved(spot.end));
@@ -503,5 +535,20 @@ mod tests {
         assert_eq!(shortened("class A", "java.util.Map.Entry<>"), "import java.util.Map;\n\nclass A|Map.Entry<>");
         assert_eq!(shortened("import java.util.*;\nclass A", "java.util.B"), "import java.util.*;\nclass A|B");
         assert_eq!(shortened("import a.B;\nclass A", "java.util.B"), "import a.B;\nclass A|java.util.B");
+        assert_eq!(shortened("class A", "a.b.Cd<a.b.Cd> x.Yz x.y.Z"), "import a.b.Cd;\n\nclass A|Cd<Cd> x.Yz x.y.Z");
+    }
+
+    #[test]
+    fn full_names_come_from_the_imports() {
+        let text = "import java.util.List;\nimport a.B;\n\nclass C {\n    List<B> f(B b) {\n        B.g(\"B\"); // B\n        return new B().B;\n    }\n}\n";
+        let mut doc = Document::from_text(text);
+        doc.set_language(std::path::Path::new("C.java"));
+        doc.parse(None);
+        let start = text.find("    List<").unwrap();
+        let end = text.rfind("    }").unwrap();
+        assert_eq!(
+            with_full_names(&doc, start..end),
+            "    java.util.List<a.B> f(a.B b) {\n        a.B.g(\"B\"); // B\n        return new a.B().B;\n"
+        );
     }
 }

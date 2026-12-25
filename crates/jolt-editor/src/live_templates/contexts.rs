@@ -57,15 +57,16 @@ const OTHERS: [[ContextType; 6]; 7] = [
 
 const OWN: [ContextType; 25] = [
     context("JAVA_CODE", "Java"),
+    // In the order that the Java plugin has them in.
     part("JAVA_STATEMENT", "Statement", "JAVA_CODE"),
+    part("JAVA_EXPRESSION", "Expression", "JAVA_CODE"),
+    part("JAVA_ELSE_PLACE", "'else' position", "JAVA_CODE"),
+    part("JAVA_DECLARATION", "Declaration", "JAVA_CODE"),
+    part(CLASS_MEMBER, "Declaration inside a normal class without instance 'main' method", "JAVA_CODE"),
     // It should be there only from Java 25 on, but what a project is for isn't known.
     part("JAVA_LANG_IO_STATEMENT", "Statement with available java.lang.IO", "JAVA_CODE"),
-    part("JAVA_EXPRESSION", "Expression", "JAVA_CODE"),
-    part("JAVA_DECLARATION", "Declaration", "JAVA_CODE"),
     part("JAVA_COMMENT", "Comment", "JAVA_CODE"),
     part("JAVA_STRING", "String", "JAVA_CODE"),
-    part("JAVA_ELSE_PLACE", "'else' position", "JAVA_CODE"),
-    part(CLASS_MEMBER, "Declaration inside a normal class without instance 'main' method", "JAVA_CODE"),
     context("Python", "Python"),
     part("Python_Class", "Class", "Python"),
     part("Python_Top_Level", "Top-level", "Python"),
