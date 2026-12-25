@@ -72,6 +72,19 @@ pub fn config_dir() -> Option<PathBuf> {
     }
 }
 
+/// The folder for what can be made or downloaded again (`PathManager.getDefaultSystemPathFor`): in `~/Library/Caches` on
+/// macOS, the XDG one on Linux, `%LOCALAPPDATA%\Jolt` on Windows.
+pub fn caches_dir() -> Option<PathBuf> {
+    let home = || std::env::var_os("HOME").map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        Some(home()?.join("Library/Caches/Jolt"))
+    } else if cfg!(target_os = "windows") {
+        Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Jolt"))
+    } else {
+        Some(std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| Some(home()?.join(".cache")))?.join("jolt"))
+    }
+}
+
 /// The folder of the user's editor color schemes (`EditorColorsManager.FILE_SPEC`).
 fn color_schemes_dir() -> Option<PathBuf> {
     Some(config_dir()?.join("colors"))

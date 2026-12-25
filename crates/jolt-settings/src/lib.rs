@@ -46,7 +46,8 @@ pub use pages::{
     save_as_live_template, set_shows_intention_preview, shows_intention_preview,
 };
 pub use storage::{
-    AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, SearchEverywherePreview, TreePresentation, config_dir, save, saved_theme,
+    AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, SearchEverywherePreview, TreePresentation, caches_dir, config_dir, save,
+    saved_theme,
 };
 pub use theme_sync::ThemeSync;
 

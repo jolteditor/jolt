@@ -1,25 +1,38 @@
 //! Jolt: `jolt [project] [file...]` opens the project (the current directory by default) and the
-//! given files in it, like IntelliJ's command-line launcher.
+//! given files in it, like IntelliJ's command-line launcher. `jolt --version` tells the version.
 
 #[cfg(feature = "debug-port")]
 mod debug_port;
 mod menus;
 mod platform;
+mod updates;
 
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use gpui::App;
 
-fn main() {
+fn main() -> ExitCode {
+    // A copy of this program installs updates.
+    if let Some(code) = jolt_update::run_if_asked() {
+        return code;
+    }
+    if std::env::args_os().nth(1).is_some_and(|argument| argument == "--version") {
+        println!("Jolt {}", updates::VERSION);
+        return ExitCode::SUCCESS;
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     // The shell's environment, for the programs run later: reading it takes a while.
     jolt_env::load();
 
-    let mut args = std::env::args_os().skip(1).map(PathBuf::from);
+    let mut args = std::env::args_os().skip(1).map(PathBuf::from).peekable();
+    let reopens = args.next_if(|argument| argument.as_os_str() == updates::REOPEN).is_some();
     let root = args.next().unwrap_or_else(|| std::env::current_dir().expect("no current directory"));
     let root = dunce::canonicalize(&root).unwrap_or(root);
-    let files: Vec<PathBuf> = args.map(|file| if file.is_absolute() { file } else { root.join(file) }).collect();
+    // The files to open in the project, or the other projects.
+    let (projects, files) = if reopens { (args.collect(), Vec::new()) } else { (Vec::new(), args.collect::<Vec<_>>()) };
+    let files: Vec<PathBuf> = files.into_iter().map(|file| if file.is_absolute() { file } else { root.join(file) }).collect();
 
     // gpui's platform, laying UI text out with IntelliJ's integer metrics (`platform`).
     let platform = std::rc::Rc::new(platform::JoltPlatform::new(gpui_platform::current_platform(false)));
@@ -61,12 +74,17 @@ fn main() {
             }
         };
         jolt_workbench::open_project(root.clone(), focus, open_files, cx);
+        for project in &projects {
+            jolt_workbench::open_project(project.clone(), false, |_, _, _| {}, cx);
+        }
+        updates::init(cx);
         #[cfg(feature = "debug-port")]
         debug_port::start(cx);
         if focus {
             cx.activate(true);
         }
     });
+    ExitCode::SUCCESS
 }
 
 /// The workbench follows the Git settings: the Commit tool window shows the staging area when it

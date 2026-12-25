@@ -22,6 +22,7 @@ jolt-icons.workspace = true
 jolt-settings.workspace = true
 jolt-theme.workspace = true
 jolt-ui.workspace = true
+jolt-update.workspace = true
 jolt-workbench.workspace = true
 log.workspace = true
 raw-window-handle = "0.6"

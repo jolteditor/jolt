@@ -14,6 +14,7 @@
 //!   whether single clicks open preview tabs (`tabs preview true`). `tabs places` tells where the labels are, and where a dragged tab would go.
 //! - `appearance NAME true|false`: turns an option of the Appearance page on or off, by its key in the settings, without saving it.
 //! - `openproject PATH`: opens another project, as Open does.
+//! - `update`: updates Jolt from the feed at `JOLT_UPDATE_FEED`, signed with `JOLT_UPDATE_KEY`, and restarts it.
 //! - `unsaved`: the files with unsaved changes in the window's editors.
 //! - `open PATH`: opens a file in the window's editor area.
 //! - `mainmenu PATH`: writes the menu bar's menus in the same form as `menu`.
@@ -408,6 +409,10 @@ impl State {
                     // quit: quits the application as its menu does, saving its state.
                     cx.defer(|cx| cx.quit());
                     return Ok("ok".into());
+                }
+                "update" => {
+                    // update: downloads the newest version and restarts with it. The log tells how it goes.
+                    return crate::updates::update_now(cx).map(|()| "ok".into());
                 }
                 "openproject" => {
                     // openproject PATH: opens another project, as Open does.

@@ -217,6 +217,12 @@ pub fn open_or_activate(root: PathBuf, cx: &mut App) {
     open_project(root, true, |_, _, _| {}, cx);
 }
 
+/// The folders of the open projects, in the order they were opened in.
+pub fn open_project_folders(cx: &App) -> Vec<PathBuf> {
+    let projects = cx.try_global::<OpenProjects>();
+    projects.map(|projects| projects.0.iter().map(|project| project.root.clone()).collect()).unwrap_or_default()
+}
+
 /// The windows of the open projects, in the order they were opened in.
 pub(crate) fn project_windows(cx: &App) -> Vec<gpui::AnyWindowHandle> {
     let projects = cx.try_global::<OpenProjects>().map(|projects| projects.0.as_slice()).unwrap_or_default();
