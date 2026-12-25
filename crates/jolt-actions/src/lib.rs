@@ -55,6 +55,8 @@ const CORE_DESCRIPTORS: &[&str] = &[
 const PLUGINS: &str = "plugins.txt";
 /// The actions that are toggles (`ToggleAction`), by scripts/toggle-actions.py.
 const TOGGLES: &str = "toggles.txt";
+/// The texts of the actions that name themselves in their constructor, by scripts/action-texts.py.
+const TEXTS: &str = "texts.txt";
 
 #[derive(Clone)]
 pub struct ActionSystem {
@@ -103,6 +105,17 @@ impl ActionSystem {
             }
         }
         registry.apply_placements();
+        let texts = Upstream::get(TEXTS).map(|file| String::from_utf8_lossy(&file.data).into_owned()).unwrap_or_default();
+        for line in texts.lines().filter(|line| !line.starts_with('#')) {
+            let mut columns = line.split('\t');
+            if let (Some(id), Some(bundle), Some(key)) = (columns.next(), columns.next(), columns.next())
+                && let Some(text) = bundles.get(bundle, key)
+            {
+                let argument = columns.next().unwrap_or_default();
+                let text = if text.contains("{0}") { text.replace("{0}", argument) } else { format!("{argument}{text}") };
+                registry.name(id, text);
+            }
+        }
 
         apply_keymap_operations(&mut keymaps, &registry.keymap_operations);
         let toggles = Upstream::get(TOGGLES).map(|file| String::from_utf8_lossy(&file.data).into_owned()).unwrap_or_default();
@@ -241,6 +254,17 @@ mod tests {
             assert!(top.contains(&expected), "{expected} missing from {top:?}");
         }
         assert!(top.iter().position(|t| *t == "File") < top.iter().position(|t| *t == "Edit"));
+    }
+
+    #[test]
+    fn actions_that_name_themselves_have_their_texts() {
+        let system = ActionSystem::load_bundled(MAC_KEYMAP);
+        let text = |id: &str| system.registry.get(id).and_then(|action| action.text.as_deref());
+        assert_eq!(text("GotoBookmark3"), Some("Go to Bookmark 3"));
+        assert_eq!(text("ToggleBookmarkQ"), Some("Toggle Bookmark Q"));
+        assert_eq!(text("ConvertToUnixLineSeparators"), Some("LF - Unix and macOS (\\n)"));
+        assert_eq!(text("GoToTab2"), Some("Select Tab #2"));
+        assert_eq!(text("EditorSearchSession.ToggleRegex"), Some("Rege&x"));
     }
 
     #[test]

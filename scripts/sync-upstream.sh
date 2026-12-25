@@ -113,6 +113,8 @@ done
 python3 "$root/scripts/plugin-descriptors.py" "$upstream" "$actions_dst" > "$actions_dst/plugins.txt"
 # The actions that are toggles, which lists of actions show with a switch.
 python3 "$root/scripts/toggle-actions.py" "$upstream" "$actions_dst" > "$actions_dst/toggles.txt"
+# The texts of the actions that name themselves in their constructor.
+python3 "$root/scripts/action-texts.py" "$upstream" "$actions_dst" > "$actions_dst/texts.txt"
 echo "synced $(wc -w <<< "$descriptors" | tr -d ' ') action descriptors and $(wc -w <<< "$bundles" | tr -d ' ') bundles"
 
 # The icons the action descriptors name (AllIcons and the modules' own icon classes), which popup

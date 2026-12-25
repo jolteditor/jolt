@@ -113,6 +113,13 @@ impl ActionRegistry {
         self.actions.get(id)
     }
 
+    /// Gives action `id` the text its constructor does, unless its descriptor has one.
+    pub fn name(&mut self, id: &str, text: String) {
+        if let Some(action) = self.actions.get_mut(id) {
+            action.text.get_or_insert(text);
+        }
+    }
+
     /// `ActionManagerImpl.registrationOrderComparator`. Ids no action has come last:
     /// they are of modules Jolt doesn't bundle, which IntelliJ registers after its core ones.
     pub fn sort_in_registration_order(&self, ids: &mut [&str]) {
