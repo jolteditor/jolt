@@ -135,7 +135,7 @@ fn view_mode_entries(full_screen: bool, cx: &App) -> Vec<ListEntry> {
         if let Some(key) = mode_text(&id, full_screen, cx) {
             item.text = message(ACTIONS, &key, &[], cx).into();
         }
-        let ported = matches!(id.as_str(), "ToggleFullScreen" | "ToggleCompactMode" | "ToggleDistractionFreeMode");
+        let ported = id != "TogglePresentationAssistantAction";
         item.unported = !ported;
         item.set_enabled(ported);
         if matches!(id.as_str(), "ToggleCompactMode" | "TogglePresentationAssistantAction") {

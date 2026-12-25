@@ -697,7 +697,7 @@ pub(super) fn balloon_target(id: &'static str, bounds: &super::StripeBounds, but
         }
         // `createPositionTracker` for the tool windows' pane, without a pointer. Without bars the pane is a gap away from the frame's
         // sides, which IntelliJ counts twice.
-        let (top, gap) = (header_height(cx), frame_options::empty_gap(cx));
+        let (top, gap) = (view_modes::shown_header_height(window, cx), frame_options::empty_gap(cx));
         let pane = size(window.viewport_size().width - gap * 2., window.viewport_size().height - top - status_bar_height(cx));
         let (middle_x, middle_y) = (((pane.width - px(1.)) / 2.).floor(), ((pane.height - px(1.)) / 2.).floor());
         let at = match buttons.borrow().get(id)?.anchor {

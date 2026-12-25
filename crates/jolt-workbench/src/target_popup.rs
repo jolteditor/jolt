@@ -14,7 +14,7 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{App, Context, Entity, FontWeight, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, px};
 use jolt_editor::Editor;
-use jolt_ui::colored_text::{ICON_SIZE, ICON_TEXT_GAP, TEXT_BORDER};
+use jolt_ui::colored_text::{CellFont, ICON_SIZE, ICON_TEXT_GAP, TEXT_BORDER};
 use jolt_ui::list_popup::{CustomRow, ListEntry, ListItem, ListStyle};
 use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::text_metrics::{java_string_width, java_text_width};
@@ -120,11 +120,11 @@ fn row(target: &TargetPresentation, rows: TargetRows, list_width: &Rc<Cell<f32>>
     let inner = theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8));
     let left_right = f32::from(theme.px("Popup.Selection.leftRightInset", 8));
     let (left, right) = (left_right + f32::from(inner.left), left_right + f32::from(inner.right));
-    let editor_font = theme.editor_font();
-    let editor = FontMetrics::new(&theme.editor_font_family, theme.editor_font_size, FontWeight::NORMAL, cx);
+    let in_editor = CellFont::of_editors(cx);
+    let editor = in_editor.metrics(FontWeight::NORMAL, cx);
     let label = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
     let ui_font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-    let name_width = |text: &str| java_text_width(text, &editor_font, theme.editor_font_size, window);
+    let name_width = |text: &str| java_text_width(text, in_editor.font(), in_editor.size(), window);
     let location = target.location.as_deref().unwrap_or_default();
     let icon_after = if target.location_icon.is_some() { ICON_SIZE } else { 0. };
     let name = name_width(&target.text);
@@ -184,7 +184,8 @@ fn row(target: &TargetPresentation, rows: TargetRows, list_width: &Rc<Cell<f32>>
         let selection = theme.color_or("List.selectionForeground", 0xD1D3D9);
         // `NamedColorUtil.getInactiveTextColor`.
         let gray = theme.color_or("Component.infoForeground", 0x868A91);
-        let editor = FontMetrics::new(&theme.editor_font_family, theme.editor_font_size, FontWeight::NORMAL, cx);
+        let in_editor = CellFont::of_editors(cx);
+        let editor = in_editor.metrics(FontWeight::NORMAL, cx);
         let label = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let foreground = if selected { selection } else { list };
         let location_color = if selected && rows == TargetRows::Declarations { selection } else { gray };
@@ -216,8 +217,8 @@ fn row(target: &TargetPresentation, rows: TargetRows, list_width: &Rc<Cell<f32>>
                     .top(editor.top_for_baseline(layout.baseline))
                     .w(px(layout.text_width))
                     .flex()
-                    .font(theme.editor_font())
-                    .text_size(theme.editor_font_size)
+                    .font(in_editor.font().clone())
+                    .text_size(in_editor.size())
                     .line_height(editor.line_height())
                     .text_color(foreground)
                     .child(div().flex_none().w(px(layout.name)).child(target.text.clone()))

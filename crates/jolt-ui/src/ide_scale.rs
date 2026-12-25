@@ -132,6 +132,11 @@ thread_local! {
     static WINDOWS: RefCell<Vec<Weak<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
 }
 
+/// `UISettings.presentationMode`.
+pub fn is_presentation_mode(cx: &App) -> bool {
+    IdeScale::get(cx).presentation_mode
+}
+
 /// How many of the system's units one of Jolt's is.
 pub fn factor() -> f32 {
     FACTOR.get()

@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ide/actions/DistractionFreeModeController.java
 // - platform/platform-impl/src/com/intellij/ide/actions/ToggleDistractionFreeModeAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorCenterViewToggleAction.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorWindow.kt (tabLimit)
 
 //! Distraction free mode: the frame's and the editors' extras turned off together, and on again as they were.
@@ -16,6 +17,8 @@ use crate::storage::{self, AppProperties};
 /// `DISTRACTION_MODE_PROPERTY_KEY`: whether the mode is on, and the options as they were outside of it and in it.
 const PROPERTY: &str = "DISTRACTION.MODE";
 const ENABLED: &str = "enabled";
+/// `LAST_ENTER_VALUE`: the mode was entered as a whole, and not only the text centered.
+const ENTERED: &str = "last_enter";
 /// The options as they were before the mode was turned on, and as it was turned off (`BEFORE` and `AFTER`).
 const OUTSIDE: &str = "before";
 const INSIDE: &str = "after";
@@ -26,8 +29,11 @@ const NO_TABS: usize = 4;
 const TABS_ON_TOP: usize = 0;
 
 pub(crate) fn load(cx: &mut App) {
-    let enabled = AppProperties::get(PROPERTY).is_some_and(|saved| saved[ENABLED] == true);
-    cx.set_global(ViewMode { distraction_free: enabled });
+    let saved = AppProperties::get(PROPERTY).unwrap_or_default();
+    let distraction_free = saved[ENABLED] == true;
+    // Older ones have the first alone.
+    let minimal_header = saved[ENTERED].as_bool().unwrap_or(distraction_free);
+    cx.set_global(ViewMode { distraction_free, minimal_header });
 }
 
 /// The options that the mode is about.
@@ -105,11 +111,23 @@ pub fn toggle_distraction_free_mode(cx: &mut App) -> bool {
     let mut options = Options::get(cx);
     saved[left] = options.swap(&saved[entered], !enter);
     saved[ENABLED] = json!(enter);
+    saved[ENTERED] = json!(enter);
     AppProperties::set(PROPERTY, saved);
     options.set(cx);
-    cx.set_global(ViewMode { distraction_free: enter });
+    cx.set_global(ViewMode { distraction_free: enter, minimal_header: enter });
     storage::save(cx);
     enter
+}
+
+/// `EditorCenterViewToggleAction.setSelected`: the text centered or not, without anything else of the mode.
+pub fn toggle_center_view(cx: &mut App) {
+    let mode = ViewMode::get(cx);
+    let mode = ViewMode { distraction_free: !mode.distraction_free, ..mode };
+    let mut saved = AppProperties::get(PROPERTY).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    saved[ENABLED] = json!(mode.distraction_free);
+    saved[ENTERED] = json!(mode.minimal_header);
+    AppProperties::set(PROPERTY, saved);
+    cx.set_global(mode);
 }
 
 /// `EditorWindow.tabLimit`: one in distraction free mode for who has no tabs outside of it either.

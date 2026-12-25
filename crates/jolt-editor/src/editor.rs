@@ -1131,22 +1131,26 @@ impl Editor {
         let layout = match self.kind {
             EditorKind::Sample => GutterLayout::only_folding(scale),
             EditorKind::Preview => layout.without_folding_area(),
-            EditorKind::MainEditor if self.embedded.is_none() && !crate::CodeFoldingSettings::get(cx).arrows => {
-                layout.without_folding_outline()
-            }
+            EditorKind::MainEditor if self.embedded.is_none() && !self.has_arrows(cx) => layout.without_folding_outline(),
             _ => layout,
         };
         if self.is_distraction_free(cx) && !self.mirrored {
-            let right_margin = self.document.right_margin() as f32 * string_width(self.metrics(cx).space_width);
-            let extra = layout.extra_width_to_center(self.view_width().into(), right_margin, scale);
-            return layout.with_extra_width(extra);
+            let extra = layout.extra_width_to_center(self.view_width().into(), self.centered_width(cx), scale);
+            return layout.with_extra_width(extra, crate::ViewMode::get(cx).distraction_free);
         }
         layout
     }
 
-    /// `EditorImpl.isInDistractionFreeMode`, of a file's editor.
+    /// The width that centered text has up to its right margin, in whole spaces (`EditorUtil.getPlainSpaceWidth`).
+    fn centered_width(&self, cx: &App) -> f32 {
+        self.document.right_margin() as f32 * string_width(self.metrics(cx).space_width)
+    }
+
+    /// `EditorImpl.isInDistractionFreeMode`, of a file's editor: in presentation mode as well.
     fn is_distraction_free(&self, cx: &App) -> bool {
-        self.kind == EditorKind::MainEditor && self.embedded.is_none() && crate::ViewMode::get(cx).distraction_free
+        self.kind == EditorKind::MainEditor
+            && self.embedded.is_none()
+            && (crate::ViewMode::get(cx).distraction_free || jolt_ui::ide_scale::is_presentation_mode(cx))
     }
 
     /// `setVerticalScrollbarOrientation`: with the bar on the left, the gutter goes to the right
@@ -3944,7 +3948,7 @@ impl Editor {
             _ => {}
         }
         // `paintWhitespaceSeparator`: `shouldMinimizeCustomHeader`, in every editor.
-        if crate::ViewMode::get(cx).distraction_free {
+        if crate::ViewMode::get(cx).minimal_header {
             colors.separator = None;
         }
         let outlined = self.template_outlines().into_iter();

@@ -49,11 +49,11 @@ pub(super) fn choose_nav_bar_option(id: &str, cx: &mut App) -> bool {
     true
 }
 
-/// Where the frame's bar is, if it shows.
+/// Where the frame's bar is, if it shows (`isNavbarShown`).
 fn place(cx: &App) -> Option<Place> {
     let options = options(cx);
     let place = if options.navigation_bar_location == NavBarLocation::Top { Place::Top } else { Place::Bottom };
-    options.navigation_bar.then_some(place)
+    (options.navigation_bar && !jolt_ui::ide_scale::is_presentation_mode(cx)).then_some(place)
 }
 
 impl Workbench {

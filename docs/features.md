@@ -130,7 +130,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | Different tool window background | Separate background for tool windows | Ported |
 | [Zoom IDE](#zoom-ide) | Scaling the whole UI | Partial |
 | Switcher | Ctrl+Tab popup of files and tool windows | Partial (see [Recent files and locations](#recent-files-and-locations)) |
-| Zen, distraction-free and presentation modes | Alternative frame layouts | Partial (see [View modes](#view-modes)) |
+| Zen, distraction-free and presentation modes | Alternative frame layouts | Ported, gaps in [View modes](#view-modes) |
 | Welcome screen | Project list before a project is open | Todo |
 
 #### New UI and Islands themes
@@ -622,7 +622,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     too.
   - The frame's title from project and tab (`ProjectFrameHelper.updateTitle`).
   - Background tasks (`InfoAndProgressPanel`): the first one's text and bar, how many more there
-    are, its cancel button, a tooltip; a spinner where there is no room.
+    are, its cancel button, a tooltip; a spinner where there is no room. Without the bar, see
+    [View modes](#view-modes).
   - The indents widget: what new lines get and why, and its popup ([EditorConfig](#editorconfig-and-indents)).
   - "Column" while the editor selects columns.
   - View | Appearance | Status Bar hides it, and Status Bar Widgets each widget, as the right-click menu does. That one also
@@ -701,15 +702,30 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     centered by the right margin, the caret row across the whole width. Tool windows close and come back afterwards.
   - Its options (bars, tabs, line numbers, gutter icons, guides, …) are swapped as a set: what is changed in the mode is there again
     the next time. The mode is kept over a restart.
+  - Presentation Mode: full screen at a scale of its own (175 %, or as set on the Appearance page), with only the main toolbar and the
+    editors; no tabs, bars or folding arrows. Tool windows come back as they were once neither mode is on, and the window leaves full
+    screen unless it was in it before. Off after a restart, as in IntelliJ.
+  - Zen Mode: distraction free mode in full screen, where the narrow title bar goes too.
+  - Toggle Center View (in Search Everywhere, without a shortcut): only centers the text.
+  - Centered text with soft wraps wraps at the right margin.
+  - A window in full screen opens in full screen again.
+  - Without a status bar, background tasks show over the editors at the bottom right: up to three pale panels with text, bar,
+    details and cancel button.
   - View | Appearance | Toolbar hides the main toolbar and leaves the narrow title bar with the project's and file's names.
   - A frame that isn't active is dimmed: toolbar, tool window bars, status bar and the project's color.
-- **Missing:** Presentation and Zen modes; Toggle Center View; line numbers in the text's color on lines with a background of their
-  own; the advanced setting for the margin.
-- **Differs:** the project's icon in a dimmed toolbar is a shade off; the text is centered a frame late while the window is resized.
+- **Missing:** line numbers in the text's color on lines with a background of their own; the advanced setting for the margin; the
+  window buttons that IntelliJ draws into its toolbar in full screen on macOS (Jolt leaves their place empty, and the system shows
+  its own at the screen's top).
+- **Differs:** the project's icon in a dimmed toolbar is a shade off; the text is centered a frame late while the window is resized; the
+  pale text over the editors is a little darker in the light theme.
 - **Checked:** the same pixels as the reference, dark and light: the mode with a text file, a Markdown file, four widths, a split, the
   Annotate column, line numbers and gutter icons turned on; the toolbar off; the frame dimmed and not. The View Mode popup.
-- **Not checked:** the window buttons' place in the narrow title bar, soft wraps, themes without islands, the bars held open with ⌘,
-  Windows and Linux.
+  Presentation mode with text, Java and Markdown files at 100 %, and at 175 % to a pixel; both modes together; Center View; soft
+  wraps; one to four tasks, one of them ended, a cancel button hovered, only the status bar hidden.
+- **Checked in Jolt alone:** the modes in every order with a stand-in for full screen, docked tool windows coming back, a restart in
+  full screen, cancelling a task, the panels giving way to the Processes popup.
+- **Not checked:** real full screen on any system, the tasks above a notification or a tool window at the bottom, the window buttons'
+  place in the narrow title bar, themes without islands, the bars held open with ⌘, Windows and Linux.
 
 #### Zoom IDE
 
@@ -721,7 +737,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Everything scales, open windows included. The frame, dialogs, tool windows and floating windows keep their place on the screen;
     docked tool windows keep their width.
   - The scale is kept over a restart. A dialog larger than the screen is cut to it.
-  - The presentation mode's own zoom on the Appearance page, with the messages for wrong values; nothing uses it yet.
+  - [Presentation mode](#view-modes) has its own zoom, set on the Appearance page or by zooming in the mode.
+  - Dialogs and popups remember a place and size for each scale, and for presentation mode.
 - **Missing:** the Accessibility page, whose Zoom list is a third way to choose the scale.
 - **Differs:** Jolt scales everything exactly. IntelliJ rounds each size and font apart and leaves some gaps unscaled (a menu's, the
   editor tabs' margins, the project widget's), so popups and dialogs are a few pixels wider or narrower there, and editor lines a
@@ -758,8 +775,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     View | Quick Switch Scheme…, View | Appearance and the settings button's menu.
   - The question whether to change the theme as well, when the scheme's darkness is the other one.
   - Compact Mode as a toggle in View Mode and the View menu.
-  - Distraction Free Mode, too (see [View modes](#view-modes)).
-- **Missing (greyed out and marked):** Code Style Scheme; Presentation and Zen modes; Presentation Assistant; Install Keymap…; Get More Themes….
+  - The [view modes](#view-modes).
+- **Missing (greyed out and marked):** Code Style Scheme; Presentation Assistant; Install Keymap…; Get More Themes….
 - **Checked:** against the reference, dark: places and sizes of all; pixels of Switch, Editor Color Scheme, Keymap, View Mode; the
   question. Answers Yes, No and Escape.
 - **Differs:** "Classic" for the keymap named after the product, so it sorts second.
@@ -852,7 +869,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Dragging text to and from other apps and other windows; the outline sliding back after a drop that did nothing.
   - Colors with copied text on Linux and Windows (the clipboard gets plain text); colors in text dragged or pasted.
   - Java's text blocks and JSON, Markdown and Python's own paste rules.
-  - Overwrite mode (Insert), Sticky Selection, Toggle Center View, focusing the gutter.
+  - Overwrite mode (Insert), Sticky Selection, focusing the gutter.
   - Scrolling to the bottom doesn't scroll sideways.
 
 #### Line operations

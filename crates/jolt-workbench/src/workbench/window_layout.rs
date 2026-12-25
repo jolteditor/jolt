@@ -137,6 +137,7 @@ impl Workbench {
     pub(super) fn set_window_layout(&mut self, layout: WindowLayout, window: &mut Window, cx: &mut Context<Self>) {
         let weights = layout.weights;
         self.docked.weights = weights;
+        self.docked.rescale(factor());
         self.maximized = None;
         let mut new = layout.completed(&self.tool_windows).windows;
         for tool in &mut new {

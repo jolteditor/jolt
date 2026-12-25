@@ -276,7 +276,7 @@ impl DragImage {
     pub fn outside(position: gpui::Point<Pixels>, mut area: Bounds<Pixels>, window: &Window, cx: &App) -> bool {
         // DockableEditorTabbedContainer.extendAcceptArea; without tabs it takes none.
         let opts = TabOptions::get(cx);
-        if opts.hidden() {
+        if TabOptions::hides_tabs(cx) {
             return true;
         }
         if !opts.vertical() {
@@ -651,7 +651,8 @@ impl EditorArea {
         };
         let options = TabOptions::get(cx);
         // `EditorCompositePanel`: the banners over the editor.
-        let above = !options.vertical() && !options.after() && !options.hidden();
+        let has_tabs = !TabOptions::hides_tabs(cx);
+        let above = !options.vertical() && !options.after() && has_tabs;
         let banners = selected.map_or_else(Vec::new, |index| self.banners(&self.tabs[index], side, cx));
         let count = banners.len();
         let banners: Vec<_> =
@@ -685,7 +686,7 @@ impl EditorArea {
                     d.when(!above, |d| d.pt(editor_tabs::TOP_BORDER))
                         .child(div().absolute().top_0().left_0().right_0().h(editor_tabs::TOP_BORDER).bg(color))
                 })
-                .when(!options.hidden() && selected.is_some(), |d| d.child(self.render_tabs(side, window, cx)))
+                .when(has_tabs && selected.is_some(), |d| d.child(self.render_tabs(side, window, cx)))
                 .child(
                     div()
                         .flex_1()

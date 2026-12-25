@@ -264,6 +264,9 @@ impl Workbench {
             _ if self.perform_layout_action(id, window, cx) || self.perform_quick_switch(id, window, cx) => {}
             "ToggleCompactMode" => super::quick_switch::toggle_compact_mode(cx),
             "ToggleDistractionFreeMode" => self.toggle_distraction_free_mode(window, cx),
+            "TogglePresentationMode" => self.toggle_presentation_mode(window, cx),
+            "ToggleZenMode" => self.toggle_zen_mode(window, cx),
+            "EditorCenterView" => self.toggle_center_view(cx),
             // `frame.toggleFullScreen`, and the two actions of `MacWindowActionBase`.
             "ToggleFullScreen" => window.toggle_fullscreen(),
             "MinimizeCurrentWindow" if cfg!(target_os = "macos") => window.minimize_window(),

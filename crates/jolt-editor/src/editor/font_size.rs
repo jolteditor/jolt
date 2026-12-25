@@ -58,9 +58,9 @@ impl Editor {
         }
     }
 
-    /// Whether the wheel, and so Reset Font Size, are for all editors (`isWheelFontChangePersistent`).
+    /// Whether the wheel, and so Reset Font Size, are for all editors (`isWheelFontChangePersistent`): not in presentation mode.
     pub(super) fn zooms_all(cx: &App) -> bool {
-        GeneralSettings::get(cx).wheel_zooms_all
+        GeneralSettings::get(cx).wheel_zooms_all && !jolt_ui::ide_scale::is_presentation_mode(cx)
     }
 
     /// The size that Reset Font Size goes back to, and whether it does so in all editors (`ResetFontSizeActionBase.getStrategy`).
@@ -146,7 +146,7 @@ impl Editor {
             return false;
         }
         let turned = -self.wheel_turn.turn(&event.delta) as f32;
-        let of_all = settings.wheel_zooms_all;
+        let of_all = Self::zooms_all(cx);
         let size = if of_all { f32::from(cx.theme().editor_font_size) } else { self.font_size(cx) } + turned;
         if turned != 0. && size >= SMALLEST {
             self.set_font_size(size, Some(event.position), window, cx);

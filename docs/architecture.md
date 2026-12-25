@@ -139,7 +139,8 @@ so it works while the screen is locked. `JOLT_SCROLLBAR_STYLE=legacy` or `overla
 bar style, which otherwise follows the system's.
 
 After feature changes, rebuild and restart the development instance with the same project and
-debug socket. Set `JOLT_BACKGROUND=1` on the debug-port build to show the initial window without
+debug socket. Set `JOLT_FAKE_FULL_SCREEN=1` on test instances: windows then only claim to be in full screen, which
+keeps the user's screen as it is. Set `JOLT_BACKGROUND=1` on the debug-port build to show the initial window without
 requesting focus. Check that `windows` and `size` respond and leave the instance running for
 manual testing. Use a separate socket for scripted input and screenshot fixtures.
 

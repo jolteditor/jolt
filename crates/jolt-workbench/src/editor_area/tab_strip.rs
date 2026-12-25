@@ -710,7 +710,7 @@ impl EditorArea {
 
     /// `canShowMorePopup`: whether the tabs of a group don't fit.
     pub(super) fn hides_tabs(&self, side: usize, cx: &App) -> bool {
-        !TabOptions::get(cx).hidden() && self.groups.activity.get(&side).is_some_and(|activity| activity.overflows)
+        !TabOptions::hides_tabs(cx) && self.groups.activity.get(&side).is_some_and(|activity| activity.overflows)
     }
 
     /// `JBTabsImpl.showListPopup`: the tabs out of view, those after the ones in view under a line; `at` selects a row.
@@ -718,7 +718,7 @@ impl EditorArea {
         let labels = self.labels(side, window, cx);
         let (bounds, active) = self.groups.activity.get(&side).map(|activity| (activity.bounds, activity.active)).unwrap_or_default();
         let row = Self::single_row(&labels, bounds.size, cx);
-        if TabOptions::get(cx).hidden() || !row.overflows() {
+        if TabOptions::hides_tabs(cx) || !row.overflows() {
             return;
         }
         let offset = self.scroll_tabs(side, &row, &labels, active, cx);

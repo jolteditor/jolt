@@ -578,6 +578,11 @@ impl NotificationBalloons {
         self.balloons.is_empty()
     }
 
+    /// Where the newest one starts in the window as last laid out (`topBalloonComponent`).
+    pub fn top(&self) -> Option<Pixels> {
+        self.balloons.last().map(|balloon| balloon.bounds.get()).filter(|bounds| !bounds.is_empty()).map(|bounds| bounds.top())
+    }
+
     fn balloon(&mut self, id: u64) -> Option<&mut Balloon> {
         self.balloons.iter_mut().find(|balloon| balloon.id == id)
     }

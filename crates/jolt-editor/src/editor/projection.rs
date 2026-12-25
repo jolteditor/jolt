@@ -493,6 +493,9 @@ impl Editor {
             let space = self.metrics(cx).space_width;
             let bar = self.bar_width(cx);
             let area = self.view_width() - px(self.gutter(cx).width) - bar;
+            // `DefaultVisibleAreaWidthProvider`: centered text wraps at the right margin.
+            let has_margin = self.document.right_margin() > 0 && self.is_distraction_free(cx);
+            let area = if has_margin { area.min(px(self.centered_width(cx))) } else { area };
             (f32::from(area) / space).floor() as usize
         } else {
             0

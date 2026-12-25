@@ -77,6 +77,7 @@ pub(crate) use frame_options::{COLUMN_MODE, WIDGETS_GROUP, is_widget_on, status_
 pub use frame_options::{choose_frame_option, frame_option};
 pub(crate) use quick_switch::{is_compact, is_enabled as is_quick_switch_enabled};
 mod problems;
+mod process_balloons;
 mod quick_switch;
 mod stripe_drag;
 mod stripes;
@@ -87,7 +88,9 @@ pub(crate) use view_modes::{has_compact_header, header_height, mode_text};
 mod usages;
 pub struct Workbench {
     floating: HashMap<&'static str, gpui::WindowHandle<docking::Detached>>,
+    /// Where the window is outside of full screen, and whether it is in that.
     frame_bounds: gpui::Bounds<Pixels>,
+    is_full_screen: bool,
     file_clipboard: Option<transfers::FileClipboard>,
     /// Whether there were files on the clipboard when it was last looked at.
     can_paste_files: bool,
@@ -163,6 +166,7 @@ pub struct Workbench {
     docked_sizes: std::rc::Rc<std::cell::RefCell<HashMap<&'static str, gpui::Size<Pixels>>>>,
     /// The window's notification balloons.
     notifications: Entity<NotificationBalloons>,
+    process_balloons: Entity<process_balloons::ProcessBalloons>,
     /// The tool windows' notification balloon, and the stripe buttons it points at, by tool window.
     tool_window_balloon: Entity<ToolWindowBalloon>,
     scale_indicator: Entity<ide_zoom::ScaleIndicator>,
@@ -210,7 +214,12 @@ impl Workbench {
         .detach();
         // The main menu presents its actions for the active project.
         crate::main_menu::refresh(root.clone(), cx);
-        cx.observe_window_bounds(window, |this, window, _| this.frame_bounds = window.bounds()).detach();
+        cx.observe_window_bounds(window, |this, window, _| {
+            let bounds = window.window_bounds();
+            this.is_full_screen = matches!(bounds, gpui::WindowBounds::Fullscreen(_));
+            this.frame_bounds = bounds.get_bounds();
+        })
+        .detach();
         // As Swing hands the focus on when the focused component goes: to the tool window it was in, if that still shows, else
         // to the editors. A tool window that another one replaces would keep it otherwise, and no action would reach the frame.
         cx.on_focus_lost(window, |this, window, cx| {
@@ -590,6 +599,11 @@ impl Workbench {
         let processes = cx.new(|_| crate::background_processes::BackgroundProcesses::default());
         let progress_panel = cx.new(|cx| crate::progress_panel::ProgressPanel::new(processes.clone(), root.clone(), cx));
         cx.observe(&progress_panel, |_, _, cx| cx.notify()).detach();
+        let island_bounds = StripeBounds::default();
+        let process_balloons = cx.new(|cx| {
+            let (processes, panel, islands) = (processes.clone(), progress_panel.clone(), island_bounds.clone());
+            process_balloons::ProcessBalloons::new(processes, panel, notifications.clone(), islands, cx)
+        });
         let file_watcher = cx.new(|cx| crate::file_watcher::FileWatcher::new(root.clone(), cx));
         cx.subscribe_in(&file_watcher, window, |this, _, event: &crate::file_watcher::FilesChanged, window, cx| {
             let options = jolt_settings::GeneralOptions::get(cx);
@@ -616,7 +630,8 @@ impl Workbench {
 
         let mut workbench = Self {
             floating: Default::default(),
-            frame_bounds: window.bounds(),
+            frame_bounds: window.window_bounds().get_bounds(),
+            is_full_screen: window.is_fullscreen(),
             file_clipboard: None,
             can_paste_files: false,
             toolbar: MainToolbarModel {
@@ -660,7 +675,7 @@ impl Workbench {
             frame_title: None,
             project_title,
             shows_full_paths: false,
-            island_bounds: Default::default(),
+            island_bounds,
             stripe_press: None,
             bar_drag_offset: None,
             toolbar_popup: None,
@@ -671,6 +686,7 @@ impl Workbench {
             main_window: window.window_handle(),
             docked_sizes: Default::default(),
             notifications,
+            process_balloons,
             tool_window_balloon,
             scale_indicator: cx.new(|_| ide_zoom::ScaleIndicator::default()),
             usage_views,
@@ -4396,6 +4412,8 @@ impl Render for Workbench {
         self.update_structure_target(window, cx);
         self.update_nav_bar(window, cx);
         self.update_docked_areas(window, cx);
+        let has_bottom = !self.visible(Anchor::Bottom).is_empty();
+        self.process_balloons.update(cx, |balloons, _| balloons.has_bottom_tool_window = has_bottom);
         self.update_window_state(window, cx);
         self.update_window_buttons(window, cx);
         let project_visible = self.tool_windows.iter().any(|tw| tw.id == layout::PROJECT && tw.visible);
@@ -4430,7 +4448,7 @@ impl Render for Workbench {
             self.more_drag = None;
         }
         let blocker = jolt_ui::dialog::input_blocker(window, cx);
-        let status_bar = frame_options::options(cx).status_bar.then(|| self.render_status_bar(window, cx));
+        let status_bar = frame_options::shows_status_bar(cx).then(|| self.render_status_bar(window, cx));
         let workbench = cx.weak_entity();
         let on_widget: main_toolbar::WidgetClick = std::rc::Rc::new(move |widget, bounds, window, cx| {
             workbench.update(cx, |this, cx| this.toolbar_widget_clicked(widget, bounds, window, cx)).ok();
@@ -4660,7 +4678,7 @@ impl Render for Workbench {
             .text_color(foreground)
             // `MyActionToolbarImpl.installPopupHandler`: the customization menu on every part of
             // the main toolbar.
-            .child(
+            .children(view_modes::has_header(window, cx).then(|| {
                 div()
                     .flex_none()
                     .opacity(opacity)
@@ -4687,8 +4705,8 @@ impl Render for Workbench {
                             jolt_ui::popup_menu::ContextMenu::keep_for_toggles(this, |this| &mut this.context_menu, entries, window, cx);
                         }),
                     )
-                    .child(toolbar),
-            )
+                    .child(toolbar)
+            }))
             .children(self.top_nav_bar(cx).map(|bar| bar.opacity(opacity)))
             .child(
                 div()
@@ -4713,6 +4731,7 @@ impl Render for Workbench {
             )
             .children(status_bar)
             .children(self.render_stripe_drag_overlay(window, cx))
+            .child(self.process_balloons.clone())
             .child(self.scale_indicator.clone())
             .children(self.context_menu.render(window))
             .children(blocker)
@@ -5250,6 +5269,7 @@ impl Workbench {
         let bounds = [b.origin.x, b.origin.y, b.size.width, b.size.height].map(|side| f32::from(side).round());
         let mut layout = self.window_layout().to_json();
         layout["frame"] = serde_json::json!(bounds);
+        layout["full_screen"] = serde_json::json!(self.is_full_screen);
         // `ToolWindowManagerState.LAYOUT_TO_RESTORE`.
         if let Some(restore) = &self.layout_to_restore {
             layout["restore"] = restore.to_json();

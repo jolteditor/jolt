@@ -1856,6 +1856,29 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`crates/jolt-settings/src/view_modes.rs`).
 - **Fork:** lay the mode's values over the settings instead of replacing them.
 
+### Center View is half of distraction free mode
+
+- **IntelliJ:** "Toggle Center View" turns on the registry value that distraction free mode is told by (`EditorCenterViewToggleAction`,
+  `editor.distraction.free.mode`). After it the menu offers "Exit Distraction Free Mode", which swaps in options that were never put
+  aside, and Zen mode counts as on in full screen.
+- **Jolt:** the same (`toggle_center_view` in `crates/jolt-settings/src/view_modes.rs`).
+- **Fork:** make centering an option of its own that the modes turn on.
+
+### Centered text wraps past the right margin
+
+- **IntelliJ:** with soft wraps, centered text gets the margin's columns times a space's width rounded to whole pixels
+  (`DefaultVisibleAreaWidthProvider`, `EditorUtil.getPlainSpaceWidth`): 123 columns of 7.8 px for a margin at 120.
+- **Jolt:** the same (`Editor::centered_width`).
+- **Fork:** count columns.
+
+### The task panels over the editors don't scale with the UI
+
+- **IntelliJ:** the form (`PresentationModeProgressPanel.form`) gives the texts 209 px and gaps of 5 and 10 px at any scale, so at the
+  175 % of presentation mode, which it is made for, texts are cut off after half of the bar. The panels have no background either, so
+  they are hard to read over text.
+- **Jolt:** the same (`crates/jolt-workbench/src/workbench/process_balloons.rs`).
+- **Fork:** scale the form, and give the panels a background.
+
 ### Zooming rounds every size apart
 
 - **IntelliJ:** "Zoom IDE" multiplies each size and font size by the scale and rounds it (`JBUIScale.scale`), and misses some: the gaps

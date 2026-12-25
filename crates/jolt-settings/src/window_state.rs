@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, Bounds, DisplayId, Pixels, PlatformDisplay, Window, point, px, size};
 use jolt_ui::dialog::DialogPlace;
-use jolt_ui::ide_scale::{area_from_screen, area_to_screen};
+use jolt_ui::ide_scale::{IdeScale, area_from_screen, area_to_screen};
 use serde_json::{Value, json};
 
 use crate::storage::{AppProperties, ProjectProperties};
@@ -54,7 +54,9 @@ pub fn restore(root: &Path, key: &str, frame: &Window, cx: &App) -> Option<(Disp
     let screens: Vec<_> = displays.iter().map(|display| Screen::new(display.as_ref())).collect();
     let own = Screen::new(display_of(frame, cx)?.as_ref());
     let states = ProjectProperties::get(root, KEY).unwrap_or_default();
-    let (area, id) = find(&states, key, &screens, &own, now())
+    let (in_mode, scaled) = keys(key, IdeScale::get(cx));
+    let (area, id) = find(&states, &scaled, &screens, &own, now())
+        .or_else(|| find(&states, &in_mode, &screens, &own, now()))
         .or_else(|| find_shared(&AppProperties::get(KEY).unwrap_or_default(), key, &screens, &own))?;
     let index = screens.iter().position(|screen| screen.id == id)?;
     Some((displays[index].id(), area_from_screen(area.map(px))))
@@ -92,7 +94,8 @@ fn store_between(root: &Path, key: &str, bounds: Bounds<Pixels>, display: &dyn P
         }
         states
     };
-    let keys = [absolute_key(key, &screens, &own), key.to_owned()];
+    let (_, scaled) = keys(key, IdeScale::get(cx));
+    let keys = [absolute_key(&scaled, &screens, &own), scaled];
     ProjectProperties::set(root, KEY, put(ProjectProperties::get(root, KEY).unwrap_or_default(), &keys));
     AppProperties::set(KEY, put(AppProperties::get(KEY).unwrap_or_default(), &[screen_key(key, &own)]));
 }
@@ -137,6 +140,14 @@ fn save_area(area: Area) -> Value {
 fn read_area(value: &Value) -> Option<Area> {
     let [x, y, width, height] = serde_json::from_value(value.clone()).ok()?;
     Some(Bounds::new(point(x, y), size(width, height)))
+}
+
+/// `PRESENTATION_MODE_MODE_KEY_SUFFIX` and `withAppendedIdeScale`: the key in the mode the UI is in, and that at its scale.
+fn keys(key: &str, scale: IdeScale) -> (String, String) {
+    let in_mode = if scale.presentation_mode { format!("{key}.inPresentationMode") } else { key.to_owned() };
+    let is_default = scale.current() == scale.current_default();
+    let scaled = if is_default { in_mode.clone() } else { format!("{in_mode}.ideScale={}", scale.current()) };
+    (in_mode, scaled)
 }
 
 /// `getAbsoluteKey`: the key with every screen, and the frame's.
@@ -240,6 +251,17 @@ mod tests {
         states[absolute_key("w", &both, &small)] = state(area(1990., 1700., 400., 300.), &large, 0);
         states["w"] = state(area(1990., 1700., 400., 300.), &large, 0);
         assert_eq!(find(&states, "w", &both, &small, 1), Some((area(800., 680., 200., 150.), "small".into())));
+    }
+
+    #[test]
+    fn places_are_kept_apart_by_scale_and_mode() {
+        let shown = |ide, presentation_mode| {
+            let (in_mode, scaled) = keys("w", IdeScale { ide, presentation_mode, ..IdeScale::default() });
+            [in_mode, scaled].join(" ")
+        };
+        assert_eq!(shown(100, false), "w w");
+        assert_eq!(shown(150, false), "w w.ideScale=150");
+        assert_eq!(shown(150, true), "w.inPresentationMode w.inPresentationMode");
     }
 
     #[test]

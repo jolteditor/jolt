@@ -1055,9 +1055,12 @@ impl Editor {
         Some(gpui::deferred(gpui::anchored().position(point(px(0.), px(0.))).child(div().size_0().child(hint))).into_any_element())
     }
 
-    /// Whether the editor has the arrows' area (`isFoldingOutlineShown`).
+    /// Whether the editor has the arrows' area (`isFoldingOutlineShown`), which it never has in presentation mode.
     pub(super) fn has_arrows(&self, cx: &App) -> bool {
-        self.kind == EditorKind::MainEditor && self.embedded.is_none() && CodeFoldingSettings::get(cx).arrows
+        self.kind == EditorKind::MainEditor
+            && self.embedded.is_none()
+            && CodeFoldingSettings::get(cx).arrows
+            && !jolt_ui::ide_scale::is_presentation_mode(cx)
     }
 
     /// `doPaintFoldingTree`.

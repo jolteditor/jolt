@@ -88,11 +88,13 @@ impl Default for EditorSettings {
 
 impl Global for EditorSettings {}
 
-/// The view modes that change how editors show their text.
+/// Distraction free mode, as it changes how editors show their text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ViewMode {
-    /// `DistractionFreeModeController.isDistractionFreeModeEnabled`.
+    /// `DistractionFreeModeController.isDistractionFreeModeEnabled`, which Toggle Center View turns on by itself.
     pub distraction_free: bool,
+    /// `shouldMinimizeCustomHeader`: the mode was entered as a whole.
+    pub minimal_header: bool,
 }
 
 impl Global for ViewMode {}

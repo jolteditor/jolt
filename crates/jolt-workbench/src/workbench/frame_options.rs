@@ -13,6 +13,7 @@
 //! bar and its widgets, and the room the islands keep at the window's edges without them.
 
 use jolt_settings::AppearanceOptions;
+use jolt_ui::ide_scale::is_presentation_mode;
 use jolt_ui::popup_menu::{ActionTexts, MenuEntry, MenuIcon, MenuItem};
 
 use super::*;
@@ -217,9 +218,14 @@ pub(super) fn empty_gap(cx: &App) -> Pixels {
     }
 }
 
+/// `updateStatusBarVisibility`.
+pub(super) fn shows_status_bar(cx: &App) -> bool {
+    options(cx).status_bar && !is_presentation_mode(cx)
+}
+
 /// The height the status bar takes at the frame's bottom, or without it the gap there.
 pub(crate) fn status_bar_height(cx: &App) -> Pixels {
-    if options(cx).status_bar { px(crate::status_bar::height(cx)) } else { empty_gap(cx) }
+    if shows_status_bar(cx) { px(crate::status_bar::height(cx)) } else { empty_gap(cx) }
 }
 
 impl Workbench {
@@ -233,7 +239,7 @@ impl Workbench {
     pub(super) fn shows_stripe(&self, side: Anchor, cx: &App) -> bool {
         // `overlayStripesIfHidden` during a drag, `ToolWindowManagerImpl.processState` for the keys.
         let overlaid = self.stripe_drag.is_some() || self.stripe_keys.is_held();
-        if !options(cx).tool_window_bars && !overlaid {
+        if (!options(cx).tool_window_bars || is_presentation_mode(cx)) && !overlaid {
             return false;
         }
         let left = side == Anchor::Left;

@@ -192,7 +192,7 @@ impl WindowState {
             | "TW.Unsplit"
             | "TW.MoveToNextSplitter"
             | "TW.MoveToPreviousSplitter" => shown(false),
-            "ToggleFullScreen" | "ToggleDistractionFreeMode" => {
+            "ToggleFullScreen" | "ToggleDistractionFreeMode" | "TogglePresentationMode" | "ToggleZenMode" => {
                 let key = crate::workbench::mode_text(id, self.full_screen, cx).unwrap_or_default();
                 MenuPresentation { text: message("messages.ActionsBundle", &key), ..item(true) }
             }
@@ -499,6 +499,10 @@ fn present_action(
     let projects = cx.try_global::<crate::OpenProjects>().map_or(0, |projects| projects.0.len());
     match id {
         "CloseProject" => return Some(MenuPresentation::new(text, projects > 0)),
+        "EditorCenterView" => {
+            let checked = jolt_editor::ViewMode::get(cx).distraction_free;
+            return Some(MenuPresentation { checked, ..MenuPresentation::new(text, projects > 0) });
+        }
         "ToggleCompactMode" => {
             return Some(MenuPresentation { checked: crate::workbench::is_compact(cx), ..MenuPresentation::new(text, true) });
         }

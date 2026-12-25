@@ -230,10 +230,11 @@ impl GutterLayout {
         (centered - self.annotations_width).max(0.)
     }
 
-    /// The layout with the `extra` width after the annotations (`getNewUIDFMLayout`).
-    pub fn with_extra_width(self, extra: f32) -> Self {
+    /// The layout with the `extra` width after the annotations (`getNewUIDFMLayout`), or outside of distraction free mode after
+    /// the line numbers (`getNewUiLayout`).
+    pub fn with_extra_width(self, extra: f32, distraction_free: bool) -> Self {
         Self {
-            line_numbers_x: self.line_numbers_x + extra,
+            line_numbers_x: self.line_numbers_x + if distraction_free { extra } else { 0. },
             icons_x: self.icons_x + extra,
             width: self.width + extra,
             separator_x: self.separator_x + extra,
@@ -334,7 +335,12 @@ mod tests {
             .without_folding_outline();
         let extra = layout.extra_width_to_center(1196., 960., GutterScale::ONE);
         assert_eq!(extra, 85.);
-        assert_eq!(layout.with_extra_width(extra).width, 107.);
+        assert_eq!(layout.with_extra_width(extra, true).width, 107.);
+        // The line numbers stay at the left in presentation mode.
+        let numbered = GutterLayout::with_icons_area(14., Annotations::default(), 0., false, GutterScale::ONE);
+        assert_eq!(numbered.with_extra_width(extra, false).line_numbers_x, numbered.line_numbers_x);
+        assert_eq!(numbered.with_extra_width(extra, true).line_numbers_x, numbered.line_numbers_x + extra);
+        assert_eq!(numbered.with_extra_width(extra, false).width, numbered.width + extra);
         assert_eq!(layout.extra_width_to_center(960., 960., GutterScale::ONE), 0.);
         assert_eq!(layout.extra_width_to_center(1000., 960., GutterScale::ONE), 0.);
     }

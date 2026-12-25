@@ -139,6 +139,10 @@ impl ProgressPanel {
         self.popup.update(cx, |popup, cx| popup.toggle(window, cx));
     }
 
+    pub fn is_popup_open(&self, cx: &App) -> bool {
+        self.popup.read(cx).is_open()
+    }
+
     /// The panel for a status bar `height` tall that has `available` for it and the navigation
     /// bar, and the width it takes (`InlineLayout`). None without a task.
     pub fn build(&mut self, available: f32, height: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<(f32, AnyElement)> {

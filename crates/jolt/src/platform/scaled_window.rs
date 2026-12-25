@@ -8,8 +8,8 @@ use std::sync::Arc;
 use anyhow::Result;
 use futures::channel::oneshot;
 use gpui::{
-    A11yCallbacks, Bounds, Capslock, Decorations, DispatchEventResult, DisplayId, ExternalDragPayload, FileDropEvent, GpuSpecs,
-    KeyDownEvent, KeybindingKeystroke, Modifiers, NativeViewId, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
+    A11yCallbacks, Bounds, Capslock, Decorations, DispatchEventResult, DisplayId, ExternalDragPayload, FileDropEvent, ForegroundExecutor,
+    GpuSpecs, KeyDownEvent, KeybindingKeystroke, Modifiers, NativeViewId, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
     PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, Scene, ScrollDelta, Size,
     SystemWindowTab, TextInputConfiguration, TextInputStateChange, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
     WindowControlArea, WindowControls, WindowDecorations, WindowInsets, WindowParams, WindowVisibility, px,
@@ -24,6 +24,10 @@ pub(super) struct ScaledWindow {
     resized: Rc<OnResize>,
     /// Kept for `ide_scale::on_change`.
     _rescaled: Rc<dyn Fn()>,
+    /// Whether the window says it is in full screen, for tests, which are to leave the user's screen alone
+    /// (`JOLT_FAKE_FULL_SCREEN`).
+    fake_full_screen: Option<Cell<bool>>,
+    executor: ForegroundExecutor,
 }
 
 /// gpui's callback, and the window's own size and scale.
@@ -102,7 +106,7 @@ fn unscaled_input(mut input: PlatformInput) -> PlatformInput {
 }
 
 impl ScaledWindow {
-    pub fn new(inner: Box<dyn PlatformWindow>) -> Self {
+    pub fn new(inner: Box<dyn PlatformWindow>, executor: ForegroundExecutor) -> Self {
         let size = Cell::new((inner.content_size(), inner.scale_factor()));
         let resized = Rc::new(OnResize { callback: RefCell::new(None), size });
         let rescaled: Rc<dyn Fn()> = Rc::new({
@@ -110,7 +114,8 @@ impl ScaledWindow {
             move || resized.call()
         });
         ide_scale::on_change(&rescaled);
-        Self { inner, resized, _rescaled: rescaled }
+        let fakes = cfg!(feature = "debug-port") && std::env::var_os("JOLT_FAKE_FULL_SCREEN").is_some();
+        Self { inner, resized, _rescaled: rescaled, fake_full_screen: fakes.then(Cell::default), executor }
     }
 }
 
@@ -145,7 +150,24 @@ impl PlatformWindow for ScaledWindow {
     }
 
     fn window_bounds(&self) -> WindowBounds {
-        unscaled_window_bounds(self.inner.window_bounds())
+        let bounds = unscaled_window_bounds(self.inner.window_bounds());
+        if self.fake_full_screen.is_some() && self.is_fullscreen() { WindowBounds::Fullscreen(bounds.get_bounds()) } else { bounds }
+    }
+
+    fn toggle_fullscreen(&self) {
+        match &self.fake_full_screen {
+            Some(full_screen) => {
+                full_screen.set(!full_screen.get());
+                // The app is busy with the window now.
+                let resized = self.resized.clone();
+                self.executor.spawn(async move { resized.call() }).detach();
+            }
+            None => self.inner.toggle_fullscreen(),
+        }
+    }
+
+    fn is_fullscreen(&self) -> bool {
+        self.fake_full_screen.as_ref().map_or_else(|| self.inner.is_fullscreen(), Cell::get)
     }
 
     fn inner_window_bounds(&self) -> WindowBounds {
@@ -236,8 +258,6 @@ impl PlatformWindow for ScaledWindow {
         fn set_background_appearance(&self, appearance: WindowBackgroundAppearance);
         fn minimize(&self);
         fn zoom(&self);
-        fn toggle_fullscreen(&self);
-        fn is_fullscreen(&self) -> bool;
         fn debug_state(&self) -> serde_json::Value;
         fn frame_waker(&self) -> Option<Rc<dyn Fn()>>;
         fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>);

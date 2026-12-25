@@ -135,7 +135,7 @@ impl Platform for JoltPlatform {
             // (especially the project widget) don't move between submissions.
             view.setLayerContentsPlacement(objc2_app_kit::NSViewLayerContentsPlacement::TopLeft);
         }
-        Ok(Box::new(scaled_window::ScaledWindow::new(window)))
+        Ok(Box::new(scaled_window::ScaledWindow::new(window, self.foreground_executor())))
     }
 
     fn window_appearance(&self) -> WindowAppearance {

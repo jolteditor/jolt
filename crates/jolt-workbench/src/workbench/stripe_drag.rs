@@ -25,6 +25,12 @@ pub(super) const RIGHT_COLUMN: &str = "stripe-column-right";
 /// The key `island_bounds` holds the editors' island under.
 pub(super) const EDITOR: &str = "editor";
 
+/// The editors' component in the window (`EditorsSplitters`): their island with the margin around it.
+pub(super) fn editors_component(islands: &StripeBounds, theme: &Theme) -> Option<Bounds<Pixels>> {
+    let margin = if theme.is_islands() { islands::margin(theme) } else { px(0.) };
+    islands.borrow().get(EDITOR).map(|island| island.dilate(margin))
+}
+
 /// `StripeButtonSeparator`'s height.
 pub(super) const SEPARATOR_HEIGHT: f32 = 11.;
 /// The drop area's height or width when no tool window of the side shows
@@ -299,10 +305,7 @@ impl Workbench {
     /// halves are its two tool windows' components (`ToolWindowDropArea`), or its halves.
     fn drop_area(&self, anchor: Anchor, window: &Window, cx: &Context<Self>) -> Option<DropArea> {
         let theme = cx.theme();
-        let editor = self.island_bounds.borrow().get(EDITOR).map(|area| {
-            let editor_frame = if theme.is_islands() { islands::margin(theme) } else { px(0.) };
-            Bounds::new(area.origin - point(editor_frame, editor_frame), area.size + size(editor_frame * 2., editor_frame * 2.))
-        });
+        let editor = editors_component(&self.island_bounds, theme);
         let vertical = docked_areas::Arrangement::get(cx).is_stacked(anchor);
         if let Some((whole, parts)) = self.docked_components(anchor, cx) {
             return Some(DropArea::new(whole, vertical, (parts.len() == 2).then(|| (parts[0], parts[1]))));
@@ -345,10 +348,7 @@ impl Workbench {
         let (left_size, right_size, bottom_size) = self.fitted_sizes(window, cx);
         let shown = |anchor| !self.visible(anchor).is_empty();
         let default = px(DEFAULT_TOOL_WINDOW_SIZE);
-        let editor_bottom = self.island_bounds.borrow().get(EDITOR).map(|editor| {
-            let frame = if theme.is_islands() { islands::margin(theme) } else { px(0.) };
-            editor.bottom() + frame
-        });
+        let editor_bottom = editors_component(&self.island_bounds, theme).map(|editor| editor.bottom());
         // The status bar's top (`rootPane.height - getStatusBarHeight()`).
         let pane_bottom = editor_bottom.map_or(left_column.bottom(), |bottom| bottom.max(left_column.bottom()));
 

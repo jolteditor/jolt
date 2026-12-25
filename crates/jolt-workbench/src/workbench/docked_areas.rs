@@ -241,7 +241,7 @@ impl DockedAreas {
     }
 
     /// The UI has the scale `scale` now: the areas keep their sizes on the screen, as `ThreeComponentsSplitter` does.
-    fn rescale(&mut self, scale: f32) {
+    pub fn rescale(&mut self, scale: f32) {
         let was = std::mem::replace(&mut self.scale, scale);
         if was != scale {
             self.sizes = self.sizes.map(|size| size * was / scale);
@@ -516,7 +516,7 @@ impl Workbench {
     pub(super) fn splitter_sizes(&self, window: &Window, cx: &App) -> (Pixels, Pixels) {
         let viewport = window.viewport_size();
         let (left, right) = self.side_widths(cx);
-        let toolbar = header_height(cx) + self.top_nav_bar_height(cx);
+        let toolbar = view_modes::shown_header_height(window, cx) + self.top_nav_bar_height(cx);
         (viewport.width - left - right, viewport.height - toolbar - status_bar_height(cx))
     }
 

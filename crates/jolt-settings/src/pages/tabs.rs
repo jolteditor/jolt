@@ -60,6 +60,10 @@ impl TabOptions {
     pub fn hidden(self) -> bool {
         self.placement == 4
     }
+    /// `EditorWindow.updateTabsVisibility`: whether the editors show without their tabs.
+    pub fn hides_tabs(cx: &gpui::App) -> bool {
+        Self::get(cx).hidden() || jolt_ui::ide_scale::is_presentation_mode(cx)
+    }
     pub fn after(self) -> bool {
         matches!(self.placement, 2 | 3)
     }

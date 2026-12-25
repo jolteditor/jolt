@@ -142,6 +142,20 @@ impl CellFont {
         Self { font: cx.theme().editor_font(), size: cx.theme().editor_font_size }
     }
 
+    /// `EditorUtil.getEditorFont`: the one for lists and the like, 4 less in presentation mode whatever its scale.
+    pub fn of_editors(cx: &App) -> Self {
+        let less = if crate::ide_scale::is_presentation_mode(cx) { 4. / crate::ide_scale::factor() } else { 0. };
+        Self { size: cx.theme().editor_font_size - gpui::px(less), ..Self::editor(cx) }
+    }
+
+    pub fn font(&self) -> &gpui::Font {
+        &self.font
+    }
+
+    pub fn size(&self) -> gpui::Pixels {
+        self.size
+    }
+
     pub fn metrics(&self, weight: FontWeight, cx: &App) -> FontMetrics {
         FontMetrics::new(&self.font.family, self.size, weight, cx)
     }
