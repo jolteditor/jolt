@@ -299,11 +299,13 @@ impl Editor {
         }
         self.block_to_carets();
         let settings = SmartKeysSettings::get(cx);
+        let (steps, enters) = (self.undo.len(), std::cell::Cell::new(false));
         self.change_each_caret(
             false,
             |doc, caret, _| {
                 doc.parse(Some(PARSE_BUDGET));
                 let done = statement_completion::complete(doc, doc.char_index(caret.line, caret.column), is_chosen, settings)?;
+                enters.set(enters.get() || done.enters);
                 let mut after = doc.clone();
                 after.replace(done.range.start, done.range.end, &done.text);
                 let (line, column) = after.position_of(done.caret);
@@ -313,6 +315,12 @@ impl Editor {
             |_, _, at| at,
             cx,
         );
+        // `EnterAction` names what it is a part of.
+        if enters.get()
+            && let Some(step) = self.undo.get_mut(steps)
+        {
+            step.name = undoing::name_of_typing(cx);
+        }
     }
 
     /// Move Statement and Move Element, at each caret.

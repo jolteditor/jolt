@@ -138,6 +138,7 @@ impl State {
             "windows" => return format!("{} windows, using {}", cx.windows().len(), self.target),
             "menubar" => {
                 // menubar NAME: the menu bar menu's items, disabled ones in brackets, submenus' items indented.
+                jolt_workbench::main_menu::catch_up(cx);
                 fn list(items: &[gpui::OwnedMenuItem], depth: usize, out: &mut Vec<String>) {
                     for item in items {
                         match item {
@@ -163,6 +164,7 @@ impl State {
             "mainmenu" => {
                 // mainmenu PATH: writes the whole menu bar as `menu` writes a popup's entries, a submenu's
                 // id being its name and an unported item's "(unported)" a flag.
+                jolt_workbench::main_menu::catch_up(cx);
                 fn list(items: &[gpui::OwnedMenuItem], path: &[&str], out: &mut String) {
                     for item in items {
                         let indent = "  ".repeat(path.len());

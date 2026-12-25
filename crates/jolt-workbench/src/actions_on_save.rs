@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use futures::FutureExt as _;
 use futures::future::LocalBoxFuture;
-use gpui::{App, AsyncWindowContext, Context, Entity, WeakEntity, Window};
+use gpui::{App, AsyncWindowContext, Context, Entity, SharedString, WeakEntity, Window};
 use jolt_editor::line_status::{LineStatusRange, compute};
 use jolt_editor::{Document, Editor};
 use jolt_lsp::{Client, FileChange, FileEdit, SourceAction, placed_edits};
@@ -44,6 +44,15 @@ struct Work {
 }
 
 impl Step {
+    /// What it is called in the Edit menu (`ReformatCodeProcessor.getCommandName` and the other two's).
+    fn name(self, cx: &App) -> Option<SharedString> {
+        match self {
+            Self::OptimizeImports => ActionTexts::message("messages.CodeInsightBundle", "process.optimize.imports", &[], cx),
+            Self::CleanUp => ActionTexts::message("messages.LangBundle", "code.cleanup", &[], cx),
+            Self::Reformat => ActionTexts::text("ReformatCode", None, cx),
+        }
+    }
+
     fn is_on(self, actions: &ActionsOnSave, file_type: &str) -> bool {
         match self {
             Self::OptimizeImports => actions.optimize_imports.is_on && actions.optimize_imports.is_for(file_type),
@@ -180,7 +189,8 @@ async fn act_on(servers: &WeakEntity<LanguageServers>, work: Work, only_changed:
                     editor.join_next_step();
                 }
                 has_changed = true;
-                editor.replace_ranges(&edits, cx);
+                let name = step.name(cx);
+                editor.in_named_command(name, |editor| editor.replace_ranges(&edits, cx));
             }
             Some(editor.document().clone())
         })?;

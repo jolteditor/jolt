@@ -41,7 +41,8 @@ pub(crate) fn roll_back_changes(
             crate::diff_viewer::apply_modification(&document, range.line1..range.line2, &base, range.vcs_line1..range.vcs_line2)
         };
         let edits: Vec<_> = ranges.iter().filter_map(old).map(|(start, end, text)| (start..end, text)).collect();
-        editor.replace_differences(&edits, cx);
+        let name = jolt_ui::popup_menu::ActionTexts::message("messages.DiffBundle", "rollback.change.command.name", &[], cx);
+        editor.in_named_command(name, |editor| editor.replace_differences(&edits, cx));
     };
     editor.update(cx, |editor, cx| editor.change_with_access(roll_back, window, cx));
 }

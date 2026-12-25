@@ -33,6 +33,7 @@ mod files;
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{App, AppContext as _, Global};
 use jolt_ui::popup_menu::{ActionTexts, MenuEntry, MenuIcon, MenuItem};
@@ -60,6 +61,8 @@ struct MainMenuContext {
     window: WindowState,
     /// What Search Everywhere's actions see, for the window it is shown over.
     search: SearchContext,
+    /// Whether the menu bar is about to be rebuilt.
+    is_outdated: bool,
 }
 
 /// The state that actions chosen in Search Everywhere act on: that of the window under it, which
@@ -681,7 +684,7 @@ pub(crate) fn set_editor(editor: Option<jolt_editor::EditMenuState>, cx: &mut Ap
     let state = cx.default_global::<MainMenuContext>();
     if state.editor != editor {
         state.editor = editor;
-        rebuild(cx);
+        rebuild_soon(cx);
     }
 }
 
@@ -690,7 +693,7 @@ pub(crate) fn set_undo(names: [Option<String>; 2], cx: &mut App) {
     let state = cx.default_global::<MainMenuContext>();
     if state.undo != names {
         state.undo = names;
-        rebuild(cx);
+        rebuild_soon(cx);
     }
 }
 
@@ -698,7 +701,7 @@ pub(crate) fn set_places(places: PlacesState, cx: &mut App) {
     let state = cx.default_global::<MainMenuContext>();
     if state.places != places {
         state.places = places;
-        rebuild(cx);
+        rebuild_soon(cx);
     }
 }
 
@@ -712,7 +715,7 @@ pub(crate) fn set_window(window: WindowState, cx: &mut App) {
             state.file = None;
             read_file(cx);
         }
-        rebuild(cx);
+        rebuild_soon(cx);
     }
 }
 
@@ -805,6 +808,29 @@ pub(crate) fn rebuild(cx: &mut App) {
     }
 }
 
+/// How long the menu bar waits for more changes before it is rebuilt.
+const REBUILD_DELAY: Duration = Duration::from_millis(100);
+
+/// Rebuilds the menu bar once for all that changes in a while: every key typed may change what it shows, and rebuilding takes
+/// longer than typing. IntelliJ looks at a menu's actions when it opens.
+fn rebuild_soon(cx: &mut App) {
+    if std::mem::replace(&mut cx.default_global::<MainMenuContext>().is_outdated, true) {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(REBUILD_DELAY).await;
+        cx.update(catch_up);
+    })
+    .detach();
+}
+
+/// Does a rebuild at once that is still to come.
+pub fn catch_up(cx: &mut App) {
+    if std::mem::take(&mut cx.default_global::<MainMenuContext>().is_outdated) {
+        rebuild(cx);
+    }
+}
+
 /// Reads the project's repository state in the background, then has the menu bar rebuilt, the current file and the recent projects
 /// read too.
 pub(crate) fn refresh(root: PathBuf, cx: &mut App) {
@@ -891,5 +917,24 @@ mod tests {
         state.in_search_field = true;
         assert!(item("FindNext", state).enabled);
         assert!(present_edit_menu("EditorDuplicate", "", state).is_none());
+    }
+
+    #[gpui::test]
+    fn the_menu_bar_is_rebuilt_once_for_many_changes(cx: &mut gpui::TestAppContext) {
+        let rebuilt = Rc::new(std::cell::Cell::new(0));
+        let count = rebuilt.clone();
+        cx.update(|cx| cx.set_global(RefreshMenus(Rc::new(move |_| count.set(count.get() + 1)))));
+        for name in ["Typing", "Backspace", "Backspace", "Typing"] {
+            cx.update(|cx| set_undo([Some(name.to_owned()), None], cx));
+        }
+        assert_eq!(rebuilt.get(), 0);
+        cx.executor().advance_clock(REBUILD_DELAY);
+        cx.run_until_parked();
+        assert_eq!(rebuilt.get(), 1);
+        cx.update(|cx| {
+            set_undo([None, None], cx);
+            catch_up(cx);
+        });
+        assert_eq!(rebuilt.get(), 2);
     }
 }

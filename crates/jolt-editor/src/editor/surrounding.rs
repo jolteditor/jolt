@@ -4,6 +4,8 @@
 
 //! Surround With in an editor: what can go around the selection or the caret's line, and doing it.
 
+use jolt_ui::popup_menu::ActionTexts;
+
 use super::*;
 use crate::surrounding::{Surrounding, surroundings};
 
@@ -64,7 +66,8 @@ impl Editor {
         let line = self.caret.line.min(after.line_count() - 1);
         let stays = Position { line, column: self.caret.column.min(after.line_len(line)) };
         let caret = with.places.first().map_or((stays, stays), |first| (place(first.start), place(first.end)));
-        self.replace_and_place(with.range.clone(), with.text.clone(), vec![caret], false, cx);
+        let name = ActionTexts::message("messages.CodeInsightBundle", "surround.with.chooser.title", &[], cx);
+        self.in_named_command(name, |this| this.replace_and_place(with.range.clone(), with.text.clone(), vec![caret], false, cx));
         if let Some(end) = with.end {
             let at = with.range.start;
             let places = with.places.iter().map(|place| place.start - at..place.end - at).collect();

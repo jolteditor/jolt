@@ -40,6 +40,7 @@ impl Editor {
             caret_before: caret_state::CaretState::at(self.position_of(start)),
             after: None,
             typing: false,
+            name: None,
             command: Some(id),
             transparent: false,
         }

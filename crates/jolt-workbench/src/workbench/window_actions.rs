@@ -88,6 +88,10 @@ impl Workbench {
     /// The names of the changes to files that Undo and Redo come to next, where the focus is.
     pub(super) fn commands_to_undo(&self, window: &Window, cx: &App) -> [Option<String>; 2] {
         let in_editor = self.editors.focus_handle(cx).contains_focused(window, cx);
+        // Text fields don't name what they undo (`SwingUndoManagerWrapper`).
+        if in_editor && self.editors.read(cx).edit_menu_state(window, cx).is_some_and(|editor| editor.in_search_field) {
+            return [None, None];
+        }
         [false, true].map(|redo| self.editors.read(cx).command_to_undo(redo, in_editor, cx))
     }
 

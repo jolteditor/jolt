@@ -7,6 +7,7 @@
 
 use gpui::{Entity, MouseUpEvent, Subscription, WeakEntity, canvas};
 use jolt_ui::drag_image::{DragLook, DragWindow};
+use jolt_ui::popup_menu::ActionTexts;
 
 use super::carets::Change;
 use super::*;
@@ -250,7 +251,9 @@ impl Editor {
             this.secondary.clear();
             this.preferred_column = None;
             let pasted = this.pasted(to..to, &text, None, cx);
-            this.replace_at_carets(moved(pasted, to, &text, (own && removes).then_some(range)), false, cx);
+            let name = ActionTexts::message("messages.EditorBundle", "paste.command.name", &[], cx);
+            let changes = moved(pasted, to, &text, (own && removes).then_some(range));
+            this.in_named_command(name, |this| this.replace_at_carets(changes, false, cx));
             this.scroll_to_caret(cx);
             if !own && removes {
                 window.defer(cx, move |window, cx| source.update(cx, |source, cx| source.remove_dragged_out(range, text, window, cx)));
@@ -263,7 +266,8 @@ impl Editor {
     fn remove_dragged_out(&mut self, (start, end): (usize, usize), text: String, window: &mut Window, cx: &mut Context<Self>) {
         let remove = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
             if end <= this.document.len_chars() && this.document.text(start, end) == text {
-                this.edit(start, end, "", false, cx);
+                let name = ActionTexts::message("messages.EditorBundle", "move.selection.command.name", &[], cx);
+                this.in_named_command(name, |this| this.edit(start, end, "", false, cx));
             }
         };
         self.change_with_access(remove, window, cx);

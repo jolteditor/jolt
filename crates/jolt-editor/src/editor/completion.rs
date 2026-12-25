@@ -1159,23 +1159,27 @@ impl Editor {
         for (id, key) in [("EditorChooseLookupItemReplace", ExpandKey::Tab), ("EditorChooseLookupItem", ExpandKey::Enter)] {
             if is_automatic && matches(id) && self.is_template_typed(key, cx) {
                 self.close_completion(cx);
-                self.expand_typed(key, window, cx);
+                self.in_named_command(None, |this| this.expand_typed(key, window, cx));
                 return true;
             }
         }
         if matches("EditorChooseLookupItemReplace") {
             FeatureUsage::used(feature_usage::COMPLETION_REPLACE, cx);
-            self.choose_with(true, None, false, window, cx);
+            let name = undoing::name_of_action("EditorChooseLookupItemReplace", cx);
+            self.in_named_command(name, |this| this.choose_with(true, None, false, window, cx));
         } else if matches("EditorChooseLookupItem") {
-            self.choose_with(false, None, false, window, cx);
+            let name = undoing::name_of_action("EditorChooseLookupItem", cx);
+            self.in_named_command(name, |this| this.choose_with(false, None, false, window, cx));
         } else if matches("EditorChooseLookupItemCompleteStatement") {
             if self.completion.session.as_ref().is_none_or(|session| session.arranged.current().is_none()) {
                 return false;
             }
-            self.choose_and_complete_statement(window, cx);
+            let name = undoing::name_of_action("EditorChooseLookupItemCompleteStatement", cx);
+            self.in_named_command(name, |this| this.choose_and_complete_statement(window, cx));
         } else if matches("EditorChooseLookupItemDot") {
             FeatureUsage::used(feature_usage::COMPLETION_CONTROL_DOT, cx);
-            self.choose_with(false, Some("."), false, window, cx);
+            let name = undoing::name_of_action("EditorChooseLookupItemDot", cx);
+            self.in_named_command(name, |this| this.choose_with(false, Some("."), false, window, cx));
         } else if matches("QuickJavaDoc") {
             self.document_now(window, cx);
         } else if matches("ShowIntentionActions") {
@@ -1350,7 +1354,8 @@ impl Editor {
         self.end_command();
         // Typing over a bracket is a part of the step too.
         let goes_on = !self.typing_ended && self.undo.last().is_some_and(|step| step.typing);
-        self.type_text_now(text, window, cx);
+        let name = undoing::name_of_typing(cx);
+        self.in_named_command(name, |this| this.type_text_now(text, window, cx));
         if goes_on && !self.typing_ended && self.undo.last().is_some_and(|step| step.typing) {
             self.text_changed_by_command(cx);
         }
@@ -1546,12 +1551,13 @@ impl Editor {
             // Chosen before the server told of it: what comes with it follows.
             None => {
                 let Some(asked) = (item.details)(cx) else { return };
+                let name = self.command_name.clone().flatten();
                 cx.spawn_in(window, async move |this, cx| {
                     let details = asked.await;
                     this.update_in(cx, |this, window, cx| {
                         // They are for the text with the item or without it, which is the same before it.
                         let edits: Vec<_> = details.edits.iter().filter(|(range, _)| range.end <= main.start).cloned().collect();
-                        this.replace_ranges(&edits, cx);
+                        this.in_named_command(name, |this| this.replace_ranges(&edits, cx));
                         run(details, window, cx);
                     })
                     .ok();

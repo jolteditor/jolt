@@ -7,12 +7,60 @@
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/text/TextEditorProvider.kt (setStateImpl)
 
 //! Undo and Redo. A step knows where the carets were before its command and after it. With the carets elsewhere, Undo and Redo
-//! first take them back there, and change the text only the next time.
+//! first take them back there, and change the text only the next time. The Edit menu calls a step by its command.
+
+use jolt_ui::popup_menu::ActionTexts;
 
 use super::caret_state::CaretState;
 use super::*;
 
+/// What an action's command is called (`EditorAction.actionPerformed`): as the action, but for those that rename it
+/// (`TabAction`, `EnterAction`), leave the work to another (`MultiplePasteAction`) or have none (`CodeCompletionHandlerBase`).
+pub(super) fn name_of_action(id: &str, cx: &App) -> Option<SharedString> {
+    match id {
+        "EditorTab" | "EditorEnter" | "EditorSplitLine" | "EditorStartNewLine" | "EditorStartNewLineBefore" => name_of_typing(cx),
+        "PasteMultiple" => ActionTexts::text("$Paste", None, cx),
+        "CodeCompletion" => None,
+        _ => ActionTexts::text(id, None, cx),
+    }
+}
+
+pub(super) fn name_of_typing(cx: &App) -> Option<SharedString> {
+    ActionTexts::message("messages.EditorBundle", "typing.command.name", &[], cx)
+}
+
 impl Editor {
+    /// `CommandProcessor.executeCommand`: what `change` does is called `name`, unless it is a part of another command.
+    pub fn in_named_command<R>(&mut self, name: Option<SharedString>, change: impl FnOnce(&mut Self) -> R) -> R {
+        if self.command_name.is_some() {
+            return change(self);
+        }
+        self.command_name = Some(name);
+        let result = change(self);
+        self.command_name = None;
+        result
+    }
+
+    /// `CommandProcessor.setCurrentCommandName`. Returns the name so far.
+    pub(super) fn rename_command(&mut self, name: Option<SharedString>) -> Option<SharedString> {
+        self.command_name.as_mut().and_then(|current| std::mem::replace(current, name))
+    }
+
+    /// `UndoManagerImpl.getUndoActionNameAndDescription`: what the step that Undo or Redo comes to next is called. Of those that
+    /// go together it is the first that has a name (`CommandMerger.merge`).
+    pub fn step_name(&self, redo: bool, cx: &App) -> Option<SharedString> {
+        if let Some(original) = self.original() {
+            return original.read(cx).step_name(redo, cx);
+        }
+        let name = |edit: &Edit| edit.name.clone().filter(|name| !name.is_empty());
+        if redo {
+            let (first, later) = self.redo.split_last()?;
+            return name(first).or_else(|| later.iter().rev().take_while(|edit| edit.transparent).find_map(name));
+        }
+        let first = self.undo.iter().rposition(|edit| !edit.transparent).unwrap_or(0);
+        self.undo[first..].iter().find_map(name)
+    }
+
     /// A command starts: what the last one did to the carets is known now.
     pub(super) fn start_command(&mut self) {
         self.end_command();
@@ -187,5 +235,42 @@ mod tests {
         check("", &["$SelectAll"], "two threex", [14, 0, 20]);
         check("", &undo, "two threex", [14; 3]);
         check("", &undo, "two three", [13; 3]);
+    }
+
+    #[gpui::test]
+    fn steps_are_called_by_their_commands(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            cx.set_global(ActionTexts {
+                text: std::rc::Rc::new(|id, _| Some(id.to_owned().into())),
+                description: std::rc::Rc::new(|_| None),
+                message: std::rc::Rc::new(|_, key| Some(key.to_owned().into())),
+            });
+        });
+        let document = Arc::new(Document::from_text("one\ntwo\nthree four"));
+        let window = cx.add_window(|window, cx| Editor::new(document, window, cx));
+        let check = |cx: &mut gpui::TestAppContext, keys: &str, actions: &[&str], undo: Option<&str>, redo: Option<&str>| {
+            let update = |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
+                if !keys.is_empty() {
+                    editor.type_text(keys, window, cx);
+                }
+                editor.perform_all(&actions.iter().map(|id| id.to_string()).collect::<Vec<_>>(), window, cx);
+                [false, true].map(|redo| editor.step_name(redo, cx))
+            };
+            let names = window.update(cx, update).unwrap();
+            assert_eq!(names.each_ref().map(|name| name.as_deref()), [undo, redo], "after {keys} {actions:?}");
+        };
+        let (typing, delete) = (Some("typing.command.name"), Some("EditorBackSpace"));
+        check(cx, "", &[], None, None);
+        check(cx, "x", &["EditorTextEnd"], typing, None);
+        check(cx, "", &["EditorTab", "EditorTab"], typing, None);
+        check(cx, "", &["EditorDeleteToWordStart", "EditorBackSpace"], Some("EditorDeleteToWordStart"), None);
+        check(cx, "", &["EditorTextStart", "EditorDuplicate"], Some("EditorDuplicate"), None);
+        check(cx, "", &["$Undo", "EditorTextEnd", "EditorBackSpace"], delete, None);
+        check(cx, "", &["$Undo"], Some("EditorDeleteToWordStart"), delete);
+        check(cx, "", &["$Undo"], typing, Some("EditorDeleteToWordStart"));
+        // One that has no name, and those after it.
+        window.update(cx, |editor, _, cx| editor.replace_text(0, 3, "1", cx)).unwrap();
+        check(cx, "", &[], None, None);
     }
 }

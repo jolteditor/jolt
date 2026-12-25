@@ -34,6 +34,8 @@ pub(crate) struct Completed {
     pub range: Range<usize>,
     pub text: String,
     pub caret: usize,
+    /// Whether it ends with a new line, as Enter does (`PlainEnterProcessor`).
+    pub enters: bool,
 }
 
 /// What a statement is, by its first word.
@@ -95,6 +97,8 @@ impl Context {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Then {
     Stay,
+    /// It is in its new line already.
+    Entered,
     /// Start New Line.
     NewLine,
     Enter,
@@ -166,8 +170,9 @@ impl Source<'_> {
     fn complete(&self, index: usize) -> Fix {
         let statement = self.statement(index);
         let Statement { first, last, what, word, ref open, body, .. } = statement;
-        // The last token that isn't the end's own sign.
-        let ended = last > first && matches!(self.tokens[last].kind, Kind::Sign(';' | ','));
+        // The last token that isn't the end's own sign, which that of `for (int i = 0;` isn't.
+        let is_header = what == What::Control && self.word(word) == "for" && open.contains(&(word + 1));
+        let ended = last > first && matches!(self.tokens[last].kind, Kind::Sign(';' | ',')) && !is_header;
         let tail = if ended { self.previous(last).unwrap_or(last) } else { last };
         let mut fix = Changes::default();
         for at in first..=last {
@@ -226,10 +231,19 @@ impl Source<'_> {
                     self.wrap(&statement, header, next, &mut fix);
                     return fix.done(At::Offset(self.end(header)), Then::Stay);
                 }
-                if self.is(header, ';') && self.family.has_parentheses() || has_then {
+                // `MissingLoopBodyFixer`: what is on a loop's line is what it does.
+                let has_body = self.family.has_parentheses()
+                    && !is_header
+                    && matches!(self.word(word), "for" | "while" | "foreach")
+                    && next.is_some_and(|next| {
+                        self.tokens[next].line == self.line_after(header) && !matches!(self.tokens[next].kind, Kind::Sign(';' | '}' | '{'))
+                    });
+                if self.is(header, ';') && self.family.has_parentheses() && !is_header || has_then || has_body {
                     return fix.done(At::Offset(self.end(last)), Then::NewLine);
                 }
-                let at = self.end(header);
+                // After the bracket that closes the header, which may be a space further.
+                let closed = fix.edits.last().filter(|_| is_header).map(|(range, _)| range.end);
+                let at = closed.unwrap_or(self.end(header));
                 if self.word(word) == "do" {
                     fix.put(at, &format!("{empty_block} while (){semicolon}"));
                     let edit = fix.edits.len() - 1;
@@ -607,9 +621,7 @@ impl Source<'_> {
             return Some(word + 2);
         }
         let last_inside = if is_open { last_of_header } else { self.previous(close?)? };
-        if is_open {
-            fix.put(self.end(last_inside), "");
-        }
+        let mut closes_at = self.end(last_inside);
         if last_inside == open_paren {
             fix.caret.get_or_insert(At::Offset(self.end(open_paren)));
             fix.caret_before_text = true;
@@ -623,21 +635,29 @@ impl Source<'_> {
                 if count == 1 && !self.is(last_inside, ';') || count == 0 && assigns {
                     fix.put(end, "; ");
                     fix.caret.get_or_insert(At::Edit(fix.edits.len() - 1, 2));
-                } else if count == 1 {
-                    let has_space = self.text.get(end - self.base) == Some(&' ');
-                    fix.caret.get_or_insert(At::Offset(end + usize::from(has_space)));
-                    fix.caret_before_text = true;
+                } else if count == 1 && last_inside > open_paren + 1 {
+                    closes_at = self.after_semicolon(end, fix);
                 }
             } else if !is_each && count == 2 && self.is(last_inside, ';') && !self.is(self.previous(last_inside).unwrap_or(0), ';') {
-                let has_space = self.text.get(end - self.base) == Some(&' ');
-                fix.caret.get_or_insert(At::Offset(end + usize::from(has_space)));
-                fix.caret_before_text = true;
+                closes_at = self.after_semicolon(end, fix);
             }
         }
         if is_open {
-            fix.put(self.end(last_inside), &closers);
+            fix.put(closes_at, &closers);
         }
         None
+    }
+
+    /// The caret goes a space after a `;` of `for` (`ForStatementFixer.registerErrorOffset`), where a bracket closes it too.
+    fn after_semicolon(&self, end: usize, fix: &mut Changes) -> usize {
+        if self.text.get(end - self.base) == Some(&' ') {
+            fix.caret.get_or_insert(At::Offset(end + 1));
+            fix.caret_before_text = true;
+            return end + 1;
+        }
+        fix.put(end, " ");
+        fix.caret.get_or_insert(At::Edit(fix.edits.len() - 1, 1));
+        end
     }
 
     /// The same where there are no parentheses.
@@ -758,7 +778,7 @@ impl Source<'_> {
             let indent = self.indent_text(first);
             fix.edits.push((after..self.start(close), format!("\n{indent}{}\n{indent}", self.unit)));
             let edit = fix.edits.len() - 1;
-            return fix.done(At::Edit(edit, 1 + indent.chars().count() + self.unit.chars().count()), Then::Stay);
+            return fix.done(At::Edit(edit, 1 + indent.chars().count() + self.unit.chars().count()), Then::Entered);
         }
         fix.done(At::Offset(after), if blank.contains('\n') { Then::NewLine } else { Then::Enter })
     }
@@ -853,7 +873,7 @@ impl Changes {
     fn put_block(mut self, at: usize, block: &str, empty: &str, in_block: usize) -> Fix {
         self.put(at, if self.caret.is_some() { empty } else { block });
         let edit = self.edits.len() - 1;
-        self.done(At::Edit(edit, in_block), Then::Stay)
+        self.done(At::Edit(edit, in_block), Then::Entered)
     }
 }
 
@@ -989,14 +1009,14 @@ pub(crate) fn complete(document: &Document, caret: usize, is_chosen: bool, setti
     after.parse(Some(crate::statement_moving::PARSE_BUDGET));
     caret = follow_up(document, &mut after, caret, then, settings);
     let (range, text) = difference(document, &after);
-    Some(Completed { range, text, caret })
+    Some(Completed { range, text, caret, enters: matches!(then, Then::Entered | Then::NewLine | Then::Enter) })
 }
 
 /// Does what is to be done after the changes; gives the caret.
 fn follow_up(document: &Document, after: &mut Document, caret: usize, then: Then, settings: SmartKeysSettings) -> usize {
     let (line, _) = after.position_of(caret);
     let edit = match then {
-        Then::Stay => return caret,
+        Then::Stay | Then::Entered => return caret,
         Then::LineBelow | Then::LineEnd => {
             let line = if then == Then::LineBelow { line + 1 } else { line };
             let end = crate::line_actions::line_end(after, line);

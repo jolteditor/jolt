@@ -322,7 +322,7 @@ impl EditorArea {
             editor.update(cx, |editor, cx| {
                 let before = editor.document().clone();
                 if !is_global {
-                    editor.replace_ranges_with_snippet(&edits, live, cx);
+                    editor.in_named_command(Some(name.to_owned().into()), |editor| editor.replace_ranges_with_snippet(&edits, live, cx));
                 } else if editor.in_command(id, |editor| editor.replace_ranges_with_snippet(&edits, live, cx)) {
                     texts.push(TextStep { path, before, after: editor.document().clone() });
                 }
@@ -584,7 +584,8 @@ impl EditorArea {
         let stack = if redo { &self.commands.redo } else { &self.commands.undo };
         let content = self.active.filter(|_| in_editor).and_then(|active| self.tabs.get(active)).map(|tab| &tab.content);
         let command = if let Some(TabContent::Editor(editor)) = content {
-            let id = editor.read(cx).last_command(redo)?;
+            let editor = editor.read(cx);
+            let Some(id) = editor.last_command(redo) else { return editor.step_name(redo, cx).map(String::from) };
             stack.iter().find(|command| command.id == id)
         } else {
             stack.last()

@@ -837,6 +837,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Undo and Redo take the caret and the selection back to where the change left them, if they moved since, and change the
     text only the next time. In a split's other half too.
   - Typing is one step until something else is done, even a move and back or a click; so are tabs in a row.
+  - The Edit menu names what they come to ("Undo Typing", "Redo Move Line Up"), and nothing where IntelliJ has no name for it
+    (Replace, Unwrap).
   - Copy or Cut with nothing selected takes the caret's line; Paste then puts it above the caret's line.
   - Paste indents the lines to where they go: in code by the indentation the first line should have, in plain text
     below the caret. On a comment line they go on as comments. In a string they are escaped, and split over
@@ -873,7 +875,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   caret's place), and the looks of 10 selections.
 - **Checked:** undo step by step against the reference: 31 sequences in plain text and in Java, with moves, selections,
   several carets and pairs, 6 with clicks and drags, 4 in a running live template. None differ. Splits, servers' changes and
-  the find bar only in Jolt.
+  the find bar only in Jolt. The names in the Edit menu after 59 changes and 33 completed statements: the same.
 - **Not checked:** these with several carets; dragging over wrapped or folded lines; the outline against the reference.
 - **Differs:**
   - Pasted code keeps its own shape below the first line; IntelliJ's formatter indents each line anew.
@@ -2390,7 +2392,6 @@ IntelliJ's command completion. `command_completion.rs` and `editor/offered_comma
     moved. A file opened later can undo what was done to it before.
   - The Edit menu says what it is ("Undo Move").
 - **Missing:**
-  - What a change in one editor is called in the Edit menu ("Undo Typing").
   - More than 20 MB deleted at once can't be undone, which the dialog says.
 - **Checked:** the questions and the Cannot Undo dialog against the reference after the same changes, dark
   and light: when each comes, sizes, places and pixels but for text smoothing. Undo and redo of made,

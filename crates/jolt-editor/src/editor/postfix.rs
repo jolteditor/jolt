@@ -12,6 +12,7 @@ use std::ops::Range;
 
 use jolt_syntax::Candidate;
 use jolt_ui::documentation_pane::Documentation;
+use jolt_ui::popup_menu::ActionTexts;
 
 use super::completion::{Arranged, CompletionDetails, CompletionItem, Groups, Session};
 use super::live_templates::text_before;
@@ -208,7 +209,8 @@ impl Editor {
     pub fn choose_expression(&mut self, of: &Expressions, index: usize, cx: &mut Context<Self>) {
         self.mark_ranges(Vec::new(), cx);
         if let Some(candidate) = of.candidates.get(index) {
-            self.put_postfix(&of.site, &of.form, Some(candidate), cx);
+            let name = ActionTexts::message("messages.CodeInsightBundle", "command.expand.postfix.template", &[], cx);
+            self.in_named_command(name, |this| this.put_postfix(&of.site, &of.form, Some(candidate), cx));
         }
     }
 }

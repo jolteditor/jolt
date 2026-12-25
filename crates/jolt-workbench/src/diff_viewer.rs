@@ -613,7 +613,10 @@ impl SimpleDiffViewer {
             return;
         };
         // `DiffUtil.executeWriteCommand`.
-        let replace = move |editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>| editor.replace_text(start, end, &text, cx);
+        let replace = move |editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>| {
+            let name = ActionTexts::message("messages.DiffBundle", "message.replace.change.command", &[], cx);
+            editor.in_named_command(name, |editor| editor.replace_text(start, end, &text, cx));
+        };
         self.editors[to].update(cx, |editor, cx| editor.change_with_access(replace, window, cx));
     }
 

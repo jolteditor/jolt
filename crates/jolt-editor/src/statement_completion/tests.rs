@@ -72,6 +72,10 @@ fn completes_in_java() {
         ("if (a|\n        b();", "if (a) {\n            |\n        }\n        b();"),
         ("while|", "while (|) {\n        }"),
         ("for (int i = 0|", "for (int i = 0; |) {\n        }"),
+        ("for (int i = 0;|", "for (int i = 0; |) {\n        }"),
+        ("for (int i = 0; i < 3; |", "for (int i = 0; i < 3; |) {\n        }"),
+        ("for (int i = 0; i < 3;|) g();", "for (int i = 0; i < 3; |) g();"),
+        ("for (;|", "for (;) {\n            |\n        }"),
         ("do\n        switch (a|\n        b();", "do\n        switch (a) {\n            |\n        }\n        b();"),
         (
             "switch (a) {\n            case 1|\n        }",

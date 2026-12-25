@@ -166,7 +166,8 @@ impl Editor {
         self.renaming =
             Some(Renaming { offset, name: name.clone(), original: text.clone(), places, typed_in, before, caret_before, steps });
         if text != name {
-            self.edit(place.start, place.end, &name, false, cx);
+            // RefactoringBundle `renaming.command.name`.
+            self.in_named_command(Some(format!("Renaming {text}").into()), |this| this.edit(place.start, place.end, &name, false, cx));
         }
         self.anchor = (!name.is_empty()).then(|| self.position_of(place.start));
         self.move_caret(self.position_of(place.start + name.chars().count()), cx);
@@ -210,6 +211,7 @@ impl Editor {
         after: CaretState,
     ) {
         let (start, rest) = changed;
+        let name = self.undo.get(steps).and_then(|step| step.name.clone());
         self.undo.truncate(steps);
         self.undo.push(Edit {
             extra_before: Vec::new(),
@@ -220,6 +222,7 @@ impl Editor {
             caret_before,
             after: Some(after),
             typing: false,
+            name,
             command: None,
             transparent: false,
         });

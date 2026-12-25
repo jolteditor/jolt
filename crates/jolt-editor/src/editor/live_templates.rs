@@ -168,6 +168,16 @@ impl Editor {
 
     /// `startTemplate`: expands what is typed, or lists the templates it can be; whether there is any.
     pub(super) fn expand_typed(&mut self, key: ExpandKey, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let id = if key == ExpandKey::Tab { "ExpandLiveTemplateByTab" } else { "ExpandLiveTemplateCustom" };
+        let before = self.rename_command(undoing::name_of_action(id, cx));
+        let expands = self.expand_what_is_typed(key, window, cx);
+        if !expands {
+            self.rename_command(before);
+        }
+        expands
+    }
+
+    fn expand_what_is_typed(&mut self, key: ExpandKey, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.secondary.is_empty() {
             return self.expand_at_carets(key, cx);
         }
@@ -392,6 +402,7 @@ impl Editor {
             None => whole.0..whole.1,
         };
         self.secondary.clear();
-        self.put_template(template, range, None, true, cx);
+        // AnalysisBundle `insert.code.template.command`.
+        self.in_named_command(Some("Insert Code Template".into()), |this| this.put_template(template, range, None, true, cx));
     }
 }

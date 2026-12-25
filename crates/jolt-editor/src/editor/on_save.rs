@@ -9,6 +9,8 @@
 
 use std::ops::Range;
 
+use jolt_ui::popup_menu::ActionTexts;
+
 use super::*;
 use crate::settings::{GeneralSettings, OnSaveSettings, StripSpaces};
 
@@ -181,7 +183,8 @@ impl Editor {
         if old != new {
             let hunks = crate::line_status::compute(&old, &new);
             let (range, text) = difference(&old, &new);
-            self.edit_beneath(range, text.to_owned(), |line| line_after(line, &hunks), false, cx);
+            let name = ActionTexts::message("messages.UIBundle", "file.cache.conflict.action", &[], cx);
+            self.in_named_command(name, |this| this.edit_beneath(range, text.to_owned(), |line| line_after(line, &hunks), false, cx));
         }
         self.changed_lines.keep(&[]);
         self.strip_later = false;

@@ -617,6 +617,8 @@ pub struct Editor {
     undo: Vec<Edit>,
     /// Whether the last step's command may still move the carets.
     command_open: bool,
+    /// What the running command is called, which may be nothing (`CommandProcessor.getCurrentCommandName`).
+    command_name: Option<Option<SharedString>>,
     /// Whether something else was done since the last typing, which then doesn't go on in its step.
     typing_ended: bool,
     /// How many steps there are when the next one is to be undone together with the last (`runUndoTransparentAction`).
@@ -791,6 +793,8 @@ struct Edit {
     after: Option<CaretState>,
     /// Typing merges into the previous edit (`CommandProcessor` groups consecutive typing).
     typing: bool,
+    /// What its command is called, if that has a name.
+    name: Option<SharedString>,
     /// The change of several files that this is a part of.
     command: Option<u64>,
     /// It is undone and redone together with the one before it.
@@ -1532,6 +1536,7 @@ impl Editor {
             apart: Vec::new(),
             undo: Vec::new(),
             command_open: false,
+            command_name: None,
             typing_ended: false,
             joins_step: None,
             redo: Vec::new(),
@@ -3135,6 +3140,7 @@ impl Editor {
             caret_before: self.own_caret(),
             after,
             typing,
+            name: self.command_name.clone().flatten(),
             command: None,
             transparent: self.joins_step.take().is_some_and(|step| step > 0 && step == self.undo.len()) && !typing,
         };
@@ -3306,6 +3312,11 @@ impl Editor {
         } else {
             self.end_command();
         }
+        let name = undoing::name_of_action(&action.id, cx);
+        self.in_named_command(name, |this| this.perform_in_command(action, window, cx));
+    }
+
+    fn perform_in_command(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         if self.action_waits(action, window, cx) {
             return;
         }

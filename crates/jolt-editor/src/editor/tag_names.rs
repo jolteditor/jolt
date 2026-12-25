@@ -93,6 +93,7 @@ impl Editor {
                 caret_before,
                 after: Some(self.own_caret()),
                 typing: false,
+                name: None,
                 command: None,
                 transparent: true,
             });
