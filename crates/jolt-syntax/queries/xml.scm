@@ -5,6 +5,11 @@
 (CDStart ["<![" "CDATA" "["] @plain)
 (CDSect "]]>" @plain)
 
+; What is in a tag shows on its background. Of instructions and of what has errors `markup::on_tag` tells the parts.
+[(STag) (ETag) (EmptyElemTag) (XMLDecl) (PI) (StyleSheetPI) (XmlModelPI) (ERROR)] @tag.whole
+(doctypedecl ["<!" "DOCTYPE" (Name)] @tag.whole)
+(doctypedecl (ExternalID ["SYSTEM" "PUBLIC" (SystemLiteral) (PubidLiteral)] @tag.whole))
+
 (STag (Name) @tag)
 (ETag (Name) @tag)
 (EmptyElemTag (Name) @tag)
@@ -43,4 +48,10 @@
 ["<?" "?>"] @prologue
 "<!" @punctuation.bracket
 (doctypedecl ["<!" ">"] @tag)
+(_ . "<!" ">" @punctuation.bracket .)
+(doctypedecl ">" @tag)
+(doctypedecl (ExternalID ["SYSTEM" "PUBLIC"] @tag))
+(StyleSheetPI "xml-stylesheet" @tag)
+(XmlModelPI "xml-model" @tag)
+(NotationDecl (Name) @entity)
 (PseudoAtt (Name) @tag.attribute)

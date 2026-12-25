@@ -38,12 +38,18 @@ pub(crate) struct CaptureKeys {
     pub is_layered: bool,
     /// Whether those of what is in it go over them.
     pub is_ground: bool,
+    pub is_bare: bool,
 }
 
 impl CaptureKeys {
+    pub fn of(language: &str, capture: &str) -> Option<Self> {
+        let (is_layered, is_ground) = (keys::is_layered(language, capture), keys::is_ground(language, capture));
+        Some(Self { keys: keys::keys(language, capture)?, is_layered, is_ground, is_bare: keys::is_bare(capture) })
+    }
+
     /// Those that go in the place of what they are in.
     pub fn plain(keys: Keys) -> Self {
-        Self { keys, is_layered: false, is_ground: false }
+        Self { keys, is_layered: false, is_ground: false, is_bare: false }
     }
 }
 
@@ -293,11 +299,7 @@ impl Language {
         let common = if self.is_markup() || self.name.starts_with("markdown") { String::new() } else { common_rules(&language) };
         let rules = [self.highlights, &[&common], self.ours].concat().join("\n");
         let highlights = Query::new(&language, &rules)?;
-        let keys_of = |name: &&str| {
-            let (is_layered, is_ground) = (keys::is_layered(self.name, name), keys::is_ground(self.name, name));
-            Some(CaptureKeys { keys: keys::keys(self.name, name)?, is_layered, is_ground })
-        };
-        let keys = highlights.capture_names().iter().map(keys_of).collect();
+        let keys = highlights.capture_names().iter().map(|name| CaptureKeys::of(self.name, name)).collect();
         let injections = (!self.injections.is_empty()).then(|| Query::new(&language, self.injections)).transpose()?;
         Ok(Config { language, highlights, keys, injections })
     }

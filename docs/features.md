@@ -2607,7 +2607,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - HTML, JSON, Markdown, Python, shell, TOML, XML and YAML by their own color scheme keys, the ones on the
     [Color Scheme pages](#color-scheme-pages).
   - All effects: underlines (plain, bold, dotted, waved), strikeout, frames, faded text. Backgrounds of Markdown's fences, quotes
-    and code spans, and of here documents, reach as far as in IntelliJ.
+    and code spans, of here documents, and of tags in HTML, XML and JSX, reach as far as in IntelliJ.
   - Shell files are indented by 2 columns, as in IntelliJ.
 - **Checked:** dark and light themes, eleven languages by eye, typing and undo, soft wraps, the
   preview, a clipboard diff. HTML, JSON, Markdown, shell, TOML, XML and YAML samples against the reference, dark; XML, YAML, JSON
@@ -2620,6 +2620,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     `$a` after `!` in `[[` as a variable.
   - TOML: booleans and dates have colors, and quoted keys those of keys. YAML: numbers, booleans and null have colors.
   - HTML: elements with a `-` in their name use the custom tag's key. Java: annotations and constants without knowing the JDK.
+  - XML: names of instructions as those of tags, and the attributes in `<?xml-stylesheet ?>`; a tag's background is whole also
+    before the `>` of an end tag.
 - **Not checked:** fences, quotes and here documents that are folded, wrapped, scrolled sideways or split; backgrounds in
   Classic Light.
 - **Missing:**

@@ -101,13 +101,19 @@ impl Painted {
         Self { layers: vec![(&[], 0, false)], bytes: vec![0; len] }
     }
 
-    fn fill(&mut self, bytes: Range<usize>, CaptureKeys { keys, is_layered, is_ground }: CaptureKeys) {
+    fn fill(&mut self, bytes: Range<usize>, CaptureKeys { keys, is_layered, is_ground, is_bare }: CaptureKeys) {
         let mut last = None;
         for byte in &mut self.bytes[bytes] {
             let ground = || {
                 std::iter::successors(Some(*byte), |layer| Some(self.layers[*layer].1)).find(|layer| *layer == 0 || self.layers[*layer].2)
             };
-            let under = if is_layered { *byte } else { ground().unwrap_or(0) };
+            let under = if is_layered {
+                *byte
+            } else if is_bare {
+                0
+            } else {
+                ground().unwrap_or(0)
+            };
             if last != Some(under) {
                 last = Some(under);
                 self.layers.push((keys, under, is_ground));
@@ -276,6 +282,12 @@ fn paint(
     let mut matches = cursor.matches(&config.highlights, tree.root_node(), text);
     while let Some(found_match) = matches.next() {
         for capture in found_match.captures() {
+            let is_tag = config.highlights.capture_names()[capture.index as usize] == "tag.whole";
+            if let Some(parts) = is_tag.then(|| markup::on_tag(rope, capture.node, range)).flatten() {
+                let parts = parts.into_iter().filter_map(|(part, name)| Some((part, CaptureKeys::of(language.name, name)?)));
+                found.extend(parts.map(|(part, keys)| (part, found_match.pattern_index, keys)));
+                continue;
+            }
             if let Some(of_capture) = config.keys[capture.index as usize] {
                 let shown = range;
                 let mut range = capture.node.byte_range();
@@ -313,15 +325,15 @@ fn paint(
                     found.push((prefix, found_match.pattern_index, CaptureKeys::plain(&["XML_NS_PREFIX", "DEFAULT_INSTANCE_FIELD"])));
                 }
                 for entity in markup::entities_in_value(rope, capture.node) {
-                    found.push((entity, found_match.pattern_index, CaptureKeys::plain(keys::HTML_ENTITY)));
+                    found.extend(CaptureKeys::of(language.name, "entity").map(|keys| (entity, found_match.pattern_index, keys)));
                 }
             }
         }
     }
     found.sort_by_key(|(node, pattern, _)| (node.start, std::cmp::Reverse(node.end), *pattern));
     for (i, (node, _, keys)) in found.iter().enumerate() {
-        // Of several for the same bytes the last one goes.
-        if found.get(i + 1).is_none_or(|(next, ..)| next != node) {
+        // Of several for the same bytes the last one goes, over those that show under others.
+        if keys.is_ground || found.get(i + 1).is_none_or(|(next, ..)| next != node) {
             fill(node.clone(), *keys);
         }
     }
@@ -556,6 +568,35 @@ mod tests {
             "# Title\n\nSome *text* and `code`.\n\n```rust\nfn run() {}\n```\n",
             &[("*", "MARKDOWN_ITALIC_MARKER"), ("text", "MARKDOWN_ITALIC"), ("code", "MARKDOWN_CODE_SPAN"), ("fn", "DEFAULT_KEYWORD")],
         );
+    }
+
+    /// The text on a tag's background, a line for each run.
+    fn on_tags(name: &str, text: &str) -> Vec<String> {
+        let (syntax, rope) = syntax(name, text);
+        let is_tag = |span: &Span| {
+            let mut keys = std::iter::once(&span.keys).chain(&span.outer);
+            keys.any(|keys| matches!(keys.first(), Some(&("HTML_TAG" | "XML_TAG"))))
+        };
+        let mut found: Vec<Range<usize>> = Vec::new();
+        for span in syntax.highlights(&rope, 0..rope.len_bytes()).into_iter().filter(is_tag) {
+            match found.last_mut() {
+                Some(last) if last.end == span.range.start => last.end = span.range.end,
+                _ => found.push(span.range),
+            }
+        }
+        found.into_iter().map(|range| rope.byte_slice(range).to_string()).collect()
+    }
+
+    #[test]
+    fn whole_tags_have_a_background() {
+        let html = "<!DOCTYPE html \"b c\"><p\n  id = 'a &lt; b' >c 1 < 2</p >";
+        assert_eq!(on_tags("a.html", html), ["<!DOCTYPE", "html", "\"b c\"><p\n  id = 'a ", " b' >", "</p >"]);
+        assert_eq!(on_tags("a.html", "<a><b c=\"d\"\n<i>e</i>"), ["<a><b c=\"d\"", "<i>", "</i>"]);
+        let xml = "<?xml version=\"1.0\" ?><?b c=d ?>\n<!DOCTYPE a SYSTEM \"b\" [<!ENTITY c \"d\">]><a b=\"&c;\"/>";
+        assert_eq!(on_tags("a.xml", xml), ["xml version=\"1.0\" ", "b", "c=d", "<!DOCTYPE", "a", "SYSTEM", "\"b\"", "<a b=\"", "\"/>"]);
+        assert_eq!(on_tags("a.xml", "<?b?><a/>"), ["b", "<a/>"]);
+        let jsx = "x = <A.B  c={d < 1 && <i />} {...e}>f</A.B>";
+        assert_eq!(on_tags("a.jsx", jsx), ["<A.B  c=", "<i />", " ", ">", "</A.B>"]);
     }
 
     #[test]

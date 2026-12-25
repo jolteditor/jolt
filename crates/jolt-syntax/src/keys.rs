@@ -19,7 +19,7 @@ pub type Keys = &'static [&'static str];
 type Captures = &'static [(&'static str, Keys)];
 
 const IDENTIFIER: &str = "DEFAULT_IDENTIFIER";
-pub(crate) const HTML_ENTITY: Keys = &["HTML_ENTITY_REFERENCE", "DEFAULT_ENTITY", "DEFAULT_VALID_STRING_ESCAPE"];
+const HTML_ENTITY: Keys = &["HTML_ENTITY_REFERENCE", "DEFAULT_ENTITY", "DEFAULT_VALID_STRING_ESCAPE"];
 
 /// A capture takes the longest entry that is it or its dotted prefix, one of its language's before one of these.
 const CAPTURES: Captures = &[
@@ -59,6 +59,8 @@ const CAPTURES: Captures = &[
     ("tag", &["HTML_TAG_NAME", "DEFAULT_KEYWORD"]),
     ("tag.attribute", &["HTML_ATTRIBUTE_NAME", "DEFAULT_ATTRIBUTE", IDENTIFIER]),
     ("tag.bracket", &["HTML_TAG", "DEFAULT_TAG"]),
+    ("tag.code", &[]),
+    ("tag.whole", &["HTML_TAG", "DEFAULT_TAG"]),
     ("type", &["DEFAULT_CLASS_REFERENCE", IDENTIFIER]),
     ("type.builtin", &["DEFAULT_KEYWORD"]),
     ("type.definition", &["DEFAULT_CLASS_NAME", IDENTIFIER]),
@@ -232,6 +234,7 @@ const XML: Captures = &[
     ("tag", &["XML_TAG_NAME", "DEFAULT_KEYWORD"]),
     ("tag.attribute", &["XML_ATTRIBUTE_NAME", "DEFAULT_ATTRIBUTE", IDENTIFIER]),
     ("tag.bracket", &["XML_TAG", "DEFAULT_TAG"]),
+    ("tag.whole", &["XML_TAG", "DEFAULT_TAG"]),
 ];
 
 /// Numbers and words such as `true` have none in IntelliJ, where they are as other text.
@@ -272,9 +275,15 @@ pub(crate) fn is_layered(language: &str, capture: &str) -> bool {
     matches!(language, "markdown" | "markdown_inline") && !is_own
 }
 
-/// Whether a capture's attributes show in what is in it too: a here document's background.
+/// Whether a capture's attributes show in what is in it too: a here document's background, and that of a tag, whose tokens all
+/// have its key and one of their own (`HtmlFileHighlighter`, `XmlFileHighlighter`).
 pub(crate) fn is_ground(language: &str, capture: &str) -> bool {
-    (language, capture) == ("bash", "heredoc")
+    capture == "tag.whole" || (language, capture) == ("bash", "heredoc")
+}
+
+/// Whether a capture's attributes show alone: code in a tag, and entities, which aren't on the tag's background.
+pub(crate) fn is_bare(capture: &str) -> bool {
+    matches!(capture, "tag.code" | "entity")
 }
 
 /// What `keys`, which a server gave for a name, are in a language with keys of its own.

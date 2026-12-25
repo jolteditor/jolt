@@ -11,6 +11,9 @@ use crate::{Language, Syntax};
 pub(crate) const VOID_ELEMENTS: &[&str] =
     &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
 
+/// How far before what shows a tag that isn't finished is looked for, in bytes.
+const LONGEST_UNFINISHED_TAG: usize = 2000;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tag {
     Start,
@@ -89,6 +92,91 @@ pub(crate) fn entities_in_value(rope: &Rope, value: Node) -> Vec<Range<usize>> {
         (!name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric())).then(|| start..start + len + 1)
     };
     text.match_indices('&').filter_map(entity).collect()
+}
+
+/// The parts of something like a tag that show on its background, each with its capture, where the grammar doesn't tell them
+/// apart (`HtmlHighlightingLexer`, `XmlHighlightingLexer`). None for what the rules of the language do.
+pub(crate) fn on_tag(rope: &Rope, node: Node, shown: &Range<usize>) -> Option<Vec<(Range<usize>, &'static str)>> {
+    let mut parts = Vec::new();
+    match node.kind() {
+        // `<?` and `?>` aren't on it.
+        "XMLDecl" => parts.push((node.start_byte() + 2..node.end_byte() - 2, "tag.whole")),
+        "PI" | "StyleSheetPI" | "XmlModelPI" => {
+            let target = node.child(1)?.byte_range();
+            let text = rope.byte_slice(target.end..(node.end_byte() - 2).max(target.end)).to_string();
+            let content = target.end + text.len() - text.trim_start().len()..target.end + text.trim_end().len();
+            parts.push((target, "tag.whole"));
+            if content.is_empty() {
+                return Some(parts);
+            }
+            parts.push((content.clone(), "tag.whole"));
+            if node.kind() == "PI" {
+                parts.push((content, "string"));
+            }
+        }
+        "doctype" => {
+            let text = rope.byte_slice(node.byte_range()).to_string();
+            let mut at = 0;
+            for (i, word) in doctype_words(&text).enumerate() {
+                at += text[at..].find(word)?;
+                let word = node.start_byte() + at..node.start_byte() + at + word.len();
+                at += word.len();
+                let capture = match (i, rope.byte(word.start)) {
+                    (0, _) => None,
+                    (1, _) => Some("tag.attribute"),
+                    (_, b'"' | b'\'') => Some("string"),
+                    _ => None,
+                };
+                parts.push((word.clone(), "tag.whole"));
+                parts.extend(capture.map(|capture| (word, capture)));
+            }
+        }
+        // A tag that is being written. The rest of a file can be in such a node, so only what shows is looked at.
+        // Or no tag, but a sign in the text.
+        "ERROR" | "start_tag" | "self_closing_tag" if node.kind() == "ERROR" || !starts_name(rope, node.start_byte() + 1) => {
+            let mut start = None;
+            let mut cursor = node.walk();
+            let mut has_more = cursor.goto_first_child_for_byte(shown.start.saturating_sub(LONGEST_UNFINISHED_TAG)).is_some();
+            while has_more && cursor.node().start_byte() < shown.end {
+                let child = cursor.node();
+                match child.kind() {
+                    "<" | "</" => start = starts_name(rope, child.end_byte()).then_some(child.start_byte()),
+                    "tag_name" | "erroneous_end_tag_name" | "Name" | "attribute" | "Attribute" | "attribute_name" => {}
+                    "=" | "\"" | "'" | "attribute_value" => {}
+                    _ => start = None,
+                }
+                if let Some(start) = start.filter(|start| *start != child.start_byte()) {
+                    parts.push((start..child.end_byte(), "tag.whole"));
+                }
+                has_more = cursor.goto_next_sibling();
+            }
+        }
+        _ => return None,
+    }
+    Some(parts)
+}
+
+/// Whether a tag's name is at a byte.
+fn starts_name(rope: &Rope, at: usize) -> bool {
+    let first = rope.get_byte_slice(at..).and_then(|rest| rest.chars().next());
+    first.is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | ':'))
+}
+
+/// `<!DOCTYPE`, the words and strings after it and `>`.
+fn doctype_words(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        rest = rest.trim_start();
+        let first = rest.chars().next()?;
+        let len = match first {
+            '"' | '\'' => rest[1..].find(first).map_or(rest.len(), |end| end + 2),
+            '>' => 1,
+            _ => rest.find(|c: char| c.is_whitespace() || matches!(c, '>' | '"' | '\'')).unwrap_or(rest.len()),
+        };
+        let (word, after) = rest.split_at(len);
+        rest = after;
+        Some(word)
+    })
 }
 
 /// The element that a node is right in.
