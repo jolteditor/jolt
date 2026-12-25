@@ -13,7 +13,23 @@ and tests in `.github/workflows/ci.yml` exist.
 - **Standard tools make the installers.** Only the updater is ours.
 - **An install updates itself only if it was packaged to.** Anything else is left to whatever
   installed it (see [Who updates an install](#who-updates-an-install)).
-- **GitHub Releases hosts the files.**
+- **GitHub Releases hosts the files, jolteditor.com the addresses.** Installed copies and scripts only know
+  addresses under our own domain, so the files can move without stranding anyone.
+
+## Names
+
+These can't change after the first release: macOS, Linux desktops and winget know the app by them.
+
+| What | Name |
+|---|---|
+| macOS bundle identifier, Linux app ID and `.desktop` file | `com.jolteditor.Jolt` |
+| The same for nightly, installed beside the stable version | `com.jolteditor.JoltNightly` |
+| winget package | `JoltEditor.Jolt` |
+| Update feeds | `https://jolteditor.com/updates/stable.json` and `nightly.json` |
+| Install scripts | `https://jolteditor.com/install.sh` and `install.ps1` |
+
+The domain has to be kept: whoever holds it controls the install scripts. It can't push an update, which
+needs our signature.
 
 ## Packages
 
@@ -142,8 +158,8 @@ package manager can turn the check off in Settings, and `brew upgrade` and `wing
 
 ### The feed
 
-Each channel (stable, nightly) has a JSON file on GitHub Releases with the channel, version, date,
-notes, and each platform's file with its size and SHA-256.
+Each channel (stable, nightly) has a JSON file on jolteditor.com with the channel, version, date, notes, and
+each platform's file on GitHub Releases with its size and SHA-256.
 
 - **The feed is signed** with a key of our own (minisign, which Tauri's updater uses too). With no
   developer certificate this is the only proof that an update is ours, so it is in from the first
@@ -215,8 +231,7 @@ Still to check: that access to folders and Homebrew's approval do carry over in 
 - **It doesn't replace Apple's certificate.** Gatekeeper rejects the app as it does an ad-hoc one, so the
   first launch still needs an approval.
 - **The certificate and the bundle identifier can't change** without losing the identity. The certificate
-  is therefore valid for 30 years, is made once, and has a backup outside GitHub. The identifier has to be settled
-  before the first release.
+  is therefore valid for 30 years, is made once, and has a backup outside GitHub.
 - **Whoever has the private key can pass for Jolt** to macOS and use the access people gave it. The key is
   a secret of the release workflow alone.
 - **No password or trust setting is needed on the build machine:** `codesign` takes the certificate from a
@@ -232,7 +247,8 @@ It is made with `openssl req -x509 -newkey rsa:3072 -nodes -days 10950`, with th
   from the Dock. It needs the welcome screen, or the last project.
 - **Windows:** the executable is a console program, so a console window opens with it
   (`windows_subsystem`).
-- **App icon, `Info.plist`** with the final bundle identifier, **`.desktop` file** and the file types Jolt opens.
+- **App icon, `Info.plist`**, **`.desktop` file** and the file types Jolt opens.
+- **jolteditor.com** serving the feeds and scripts. GitHub Pages does that for nothing with a domain of our own.
 - **The keys:** the macOS certificate, and those of the update feed with their spare.
 - **A release profile**, and the size and startup time it gives.
 - **Licenses:** packages have to carry `LICENSE`, `NOTICE`, the font licenses and those of the Rust
