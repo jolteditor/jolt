@@ -64,8 +64,8 @@ impl Render for Detached {
         let insets = floating_insets(theme);
         // The compact mode has another header.
         let height = title_bar_height(theme);
-        if std::mem::replace(&mut self.title_bar_height, height) != height && cfg!(target_os = "macos") {
-            window.set_traffic_light_position(crate::traffic_light_position(height));
+        if std::mem::replace(&mut self.title_bar_height, height) != height {
+            crate::place_window_buttons(window, height);
         }
         div()
             .size_full()

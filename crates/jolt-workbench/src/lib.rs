@@ -290,6 +290,14 @@ pub(crate) fn traffic_light_position(height: gpui::Pixels) -> gpui::Point<gpui::
     point(inset, inset)
 }
 
+/// Puts the window's buttons in the middle of a header `height` high. Only macOS has them there.
+pub(crate) fn place_window_buttons(window: &gpui::Window, height: gpui::Pixels) {
+    #[cfg(target_os = "macos")]
+    window.set_traffic_light_position(traffic_light_position(height));
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, height);
+}
+
 /// The width such a row keeps for them (`CustomTitleBar.getLeftInset`, which `macTitleBarGeometry` takes): as much after the
 /// last one as before the first.
 pub(crate) fn window_buttons_inset(height: gpui::Pixels) -> gpui::Pixels {

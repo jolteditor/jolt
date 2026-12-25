@@ -150,7 +150,7 @@ impl Workbench {
         let height = header_height(cx);
         let on_screen = height * jolt_ui::ide_scale::factor();
         if std::mem::replace(&mut self.header_height, on_screen) != on_screen {
-            window.set_traffic_light_position(crate::traffic_light_position(height));
+            crate::place_window_buttons(window, height);
         }
     }
 }
