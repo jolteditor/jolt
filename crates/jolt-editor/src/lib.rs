@@ -68,6 +68,7 @@ pub use editor::postfix::Expressions;
 pub use editor::renaming::{REFACTORINGS, RefactoringProvider, Refactorings};
 pub use editor::semantic::SemanticProvider;
 pub use editor::snippet::plain_text;
+pub use editor::view_state::ViewState;
 pub use editor::writing::WriteAccess;
 pub use editor::{ACTIONS, EditMenuState, Editor, EditorEvent, EditorKind, EditorThumbnail, Inspected, Position};
 pub use range_marker::{DocumentChange, apply_change};

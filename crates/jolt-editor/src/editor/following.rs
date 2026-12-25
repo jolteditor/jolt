@@ -35,7 +35,7 @@ pub(super) struct Followed {
 
 impl Editor {
     /// `EditorScrollingPositionKeeper.lineBoxTop`.
-    fn row_top(&self, place: Position, cx: &App) -> Pixels {
+    pub(super) fn row_top(&self, place: Position, cx: &App) -> Pixels {
         self.metrics(cx).line_height_px() * self.projection(cx).map_or(place, |view| view.visual(place)).line as f32
     }
 

@@ -1,10 +1,12 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorsSplitters.kt
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/history/EditorHistoryManager.kt
 // - platform/bookmarks/src/com/intellij/ide/bookmark/actions/ToggleBookmarkAction.kt
 // - platform/editor-ui-api/src/com/intellij/ide/ui/UISettingsState.kt
 
 use super::*;
+use jolt_editor::ViewState;
 use jolt_settings::ProjectProperties;
 use jolt_ui::list_popup::{ListEntry, ListItem};
 use serde_json::{Value, json};
@@ -20,6 +22,8 @@ pub(super) struct History {
     /// The files last edited, the newest first (`RECENTLY_EDITED`).
     pub changed: Vec<PathBuf>,
     pub bookmarks: Vec<Location>,
+    /// How the closed files were looked at last (`HistoryEntry.getState`), the last one closed last.
+    pub views: Vec<(PathBuf, ViewState)>,
 }
 impl History {
     pub fn visit(&mut self, path: &Path) {
@@ -39,17 +43,41 @@ impl History {
         files.truncate(RECENT_FILES);
     }
 }
-pub(super) fn view(content: &TabContent, cx: &App) -> Option<(usize, f32, f32)> {
-    if let TabContent::Editor(ed) = content { Some(ed.read(cx).viewport()) } else { None }
+fn view(content: &TabContent, cx: &App) -> Option<ViewState> {
+    if let TabContent::Editor(ed) = content { Some(ed.read(cx).saved_view(cx)) } else { None }
 }
 fn restore_view(content: &TabContent, state: &Value, cx: &mut App) {
-    if let TabContent::Editor(ed) = content
-        && let Ok(view) = serde_json::from_value(state.clone())
-    {
-        ed.update(cx, |ed, cx| ed.restore_viewport(view, cx));
-    }
+    let TabContent::Editor(ed) = content else { return };
+    ed.update(cx, |ed, cx| {
+        if let Ok(view) = serde_json::from_value(state.clone()) {
+            ed.restore_view(&view, cx);
+        } else if let Ok(view) = serde_json::from_value(state.clone()) {
+            // Older workspaces stored the caret's offset and the scroll position.
+            ed.restore_viewport(view, cx);
+        }
+    });
 }
 impl EditorArea {
+    /// `updateHistoryEntry`: before the tab at `index` closes, keeps how its file is looked at.
+    pub(super) fn keep_view(&mut self, index: usize, cx: &App) {
+        let Some(tab) = self.tabs.get(index).filter(|tab| !tab.is_diff()) else { return };
+        if let Some(view) = view(&tab.content, cx) {
+            let views = &mut self.history.views;
+            views.retain(|(path, _)| *path != tab.path);
+            views.push((tab.path.clone(), view));
+            views.drain(..views.len().saturating_sub(RECENT_FILES));
+        }
+    }
+
+    /// `EditorHistoryManager.getState`: shows the file of a tab as it was when it was closed.
+    pub(super) fn restore_view(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else { return };
+        let view = self.history.views.iter().find(|(path, _)| *path == tab.path).map(|(_, view)| view);
+        if let (Some(view), TabContent::Editor(editor)) = (view, &tab.content) {
+            editor.update(cx, |editor, cx| editor.restore_view(view, cx));
+        }
+    }
+
     pub(crate) fn persist(&self, cx: &App) {
         let tabs: Vec<_> = self
             .tabs
@@ -69,7 +97,7 @@ impl EditorArea {
             KEY,
             json!({
                 "tabs":tabs, "active":active, "layout":self.groups.layout, "sideTabs":self.groups.tab_limits, "next":self.groups.next,
-                "selected":self.groups.selected, "recent":self.history.recent, "changed":self.history.changed, "bookmarks":self.history.bookmarks,
+                "selected":self.groups.selected, "recent":self.history.recent, "changed":self.history.changed, "bookmarks":self.history.bookmarks, "views":self.history.views,
                 "back":self.places.back_places().take(KEPT_PLACES).collect::<Vec<_>>(),
                 "closed":self.closed.iter().rev().take(RECENT_FILES).collect::<Vec<_>>(),
             }),
@@ -125,6 +153,7 @@ impl EditorArea {
         self.history.recent = serde_json::from_value(data["recent"].clone()).unwrap_or_default();
         self.history.changed = serde_json::from_value(data["changed"].clone()).unwrap_or_default();
         self.history.bookmarks = serde_json::from_value(data["bookmarks"].clone()).unwrap_or_default();
+        self.history.views = serde_json::from_value(data["views"].clone()).unwrap_or_default();
         self.places.restore(serde_json::from_value(data["back"].clone()).unwrap_or_default());
         self.closed = data["closed"]
             .as_array()

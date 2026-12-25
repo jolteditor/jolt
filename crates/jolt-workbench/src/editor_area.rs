@@ -153,7 +153,6 @@ struct ClosedTab {
     side: usize,
     index: usize,
     pinned: bool,
-    view: Option<(usize, f32, f32)>,
 }
 struct EditorTab {
     side: usize,
@@ -926,18 +925,13 @@ impl EditorArea {
         for side in std::iter::once(self.tabs[index].side).chain(self.tabs[index].mirrors.keys().copied()).collect::<Vec<_>>() {
             self.select_neighbor(index, side);
         }
+        self.keep_view(index, cx);
         let tab = self.tabs.remove(index);
         self.diffs_requested.remove(&tab.path);
         // A comparison doesn't open again (`EditorHistoryManager` keeps no `DiffVirtualFile`).
         if !tab.is_diff() {
             self.closed.retain(|old| old.path != tab.path || old.side != tab.side);
-            self.closed.push(ClosedTab {
-                path: tab.path,
-                side: tab.side,
-                index,
-                pinned: tab.pinned,
-                view: workspace::view(&tab.content, cx),
-            });
+            self.closed.push(ClosedTab { path: tab.path, side: tab.side, index, pinned: tab.pinned });
         }
         self.active = match self.active {
             _ if self.tabs.is_empty() => None,
@@ -1036,9 +1030,7 @@ impl EditorArea {
                 if self.groups.layout.contains(old.side) && !self.tabs[i].in_side(old.side) {
                     self.tabs[i].mirror(old.side, window, cx);
                     self.choose_side(i, old.side);
-                    if let (Some(view), TabContent::Editor(ed)) = (old.view, &self.tabs[i].content) {
-                        ed.update(cx, |ed, cx| ed.restore_viewport(view, cx));
-                    }
+                    self.restore_view(i, cx);
                     self.activate(i, window, cx);
                     self.trim_group(old.side, cx);
                     return;
@@ -1051,9 +1043,6 @@ impl EditorArea {
                 let mut tab = self.tabs.remove(i);
                 tab.side = side;
                 tab.pinned = old.pinned;
-                if let (Some(view), TabContent::Editor(ed)) = (old.view, &tab.content) {
-                    ed.update(cx, |ed, cx| ed.restore_viewport(view, cx));
-                }
                 let index = old.index.min(self.tabs.len());
                 self.tabs.insert(index, tab);
                 self.normalize_groups();
@@ -1091,6 +1080,7 @@ impl EditorArea {
             .chain(self.closed.iter_mut().map(|old| &mut old.path))
             .chain(self.groups.selected.values_mut())
             .chain(self.history.bookmarks.iter_mut().map(|p| &mut p.0))
+            .chain(self.history.views.iter_mut().map(|(path, _)| path))
             .chain(self.places.paths())
         {
             if let Ok(rest) = path.strip_prefix(old) {

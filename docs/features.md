@@ -1387,11 +1387,13 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - What is folded shows as the server's text or `...`; a click unfolds it, and hovering it shows its lines.
   - Imports, file headers and some of Markdown and HTML are folded in a newly opened file. Settings | Editor | General |
     Code Folding says what, and has the arrows' options.
+  - What is folded or unfolded by hand stays so when the file is opened again, also if it was changed elsewhere, as far as the
+    line a region starts on is still there once.
+  - Fold Selection keeps the selection, and the caret's row at its height.
   - A caret that gets hidden comes back to its place when unfolded. Moving or searching into folded text unfolds it.
   - Folded text with an error, a warning, a usage or something searched for shows that on its placeholder.
   - Each side of a split folds on its own. Sticky lines work with folds.
 - **Missing:**
-  - Remembering what is folded when a file is opened again.
   - Java's one-line methods, closures, generic parameters and I18n strings; Markdown's table of contents and `<details>`;
     HTML entities by name other than the basic ones. The Java and JSON groups on the settings page.
   - The hint with a region's first lines at its bottom arrow.
@@ -1400,6 +1402,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - A folded region stays folded when an edit moves only one of its ends, where IntelliJ unfolds it.
   - Both kinds of region comments work in one file. IntelliJ knows only the kind it meets first. It also misses some block
     comments before a member.
+  - After Fold Selection the caret is before the placeholder. IntelliJ shows it there too, but has it in the folded text, so that
+    typing after Escape goes there.
+  - After a change elsewhere, IntelliJ finds methods again by their names and other regions by their place in the file.
   - Back returns from Custom Folding… to where the caret was. IntelliJ goes back to an older place, as it doesn't note this jump.
   - A YAML file's first comments fold on their own, not with the first document. Styles and scripts in HTML fold inside too.
 - **Checked:**
@@ -1543,15 +1548,21 @@ What the language servers tell about a declaration, in a row of its own above it
   - The divider between groups sits on whole pixels and stops at the groups' least sizes.
   - Tooltips: the file's path, with "Preview Tab" before it; what its icon stands for over that; the button's.
   - Close All Tabs also closes pinned ones; the other close actions keep them. Their texts in splits and for a column.
+  - A file opens again as it was left: its carets and what they select, what is folded, and the caret's row where it was in the
+    view. The last 50 closed ones do, also after a restart.
+  - A caret that the editor gets too short to show, as by a split or a tool window below, is scrolled back into view.
 - **Checked** against the reference: rows and columns at each side, scrolled, hovered, cut off, pinned, split, with the
   button right, left and hidden, without icons, light and compact; the hidden tabs' list; tooltips; the tab menu's entries;
   the order after pinning and unsplitting; dragging along, out, between groups and into splits, with the tabs at each side,
   pinned, cut off and scrolled, in light and dark; the divider at every step. In Jolt only: ⌥-click, the names' settings row,
   detached windows, tooltips hiding on a press or a drag, and the new group taking the focus.
+  - Opening again: 8 cases with folds, selections, several carets and partly scrolled rows, and splits with the caret at three
+    heights: the same carets, folds and rows. A tool window opening below the caret and closing. In Jolt only: restarts, files changed elsewhere, opening at a line.
 - **Not checked:**
   - On screen, as the screen was locked: the list's edges and the image of a dragged tab. The editor's scroll bar was
     darker in the reference at times then, for no known reason.
   - Tabs with a file color, themes without islands, Linux and Windows.
+  - Opening again: preview tabs, wrapped lines, files with a server.
 - **Differs:**
   - A file pinned in one group is pinned in the others too, and moving it in one group moves it in the others.
   - Unsplitting beyond the tab limit closes the least recently used tabs; IntelliJ leaves out those added last.

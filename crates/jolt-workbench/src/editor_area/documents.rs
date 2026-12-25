@@ -181,6 +181,11 @@ impl EditorArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> usize {
+        let is_open = self.tabs.iter().any(|tab| tab.path == path);
+        if !is_open && let Some(old) = self.tabs.iter().position(|tab| tab.preview && tab.side == side) {
+            // It makes room for the new one.
+            self.keep_view(old, cx);
+        }
         let kept = self.documents.iter().position(|document| document.path == path).map(|at| self.documents.remove(at));
         // A changed file's tab isn't a preview (`FileEditorManagerImpl.fileUpdateChannel`).
         let preview = preview && !kept.as_ref().is_some_and(EditorTab::dirty);
@@ -204,6 +209,9 @@ impl EditorArea {
         if let TabContent::Editor(editor) = &self.tabs[index].content {
             let (path, editor) = (self.tabs[index].path.clone(), editor.clone());
             self.recall_commands(&path, &editor, cx);
+        }
+        if !is_open {
+            self.restore_view(index, cx);
         }
         index
     }

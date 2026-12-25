@@ -12,6 +12,7 @@
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/EditorFragmentComponent.java
 // - platform/platform-impl/src/com/intellij/util/animation/ShowHideAnimator.kt
 // - platform/foldings/src/com/intellij/codeInsight/folding/impl/UpdateFoldRegionsOperation.java
+// - platform/foldings/src/com/intellij/codeInsight/folding/impl/DocumentFoldingInfo.java
 // - platform/foldings/src/com/intellij/codeInsight/folding/impl/CollapseSelectionHandler.java
 // - platform/foldings/src/com/intellij/codeInsight/folding/impl/CollapseExpandDocCommentsHandler.java
 // - platform/platform-impl/src/com/intellij/codeInsight/folding/impl/FoldingUtil.java
@@ -101,6 +102,26 @@ impl Region {
     }
 }
 
+/// A region as it was when the file was last open (`FoldingInfo`).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct KeptFold {
+    start: usize,
+    end: usize,
+    /// The line it starts on, to know it again.
+    line: String,
+    collapsed: bool,
+    /// The placeholder of one made by hand, and the line it ends on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by_hand: Option<(String, String)>,
+}
+
+/// The line with the character `at`, as much of it as tells it from others.
+fn line_at(at: usize, text: &ropey::Rope) -> String {
+    const ENOUGH: usize = 100;
+    let line = text.line(text.char_to_line(at.min(text.len_chars())));
+    line.chars().skip_while(|c| c.is_whitespace()).take(ENOUGH).collect::<String>().trim_end().to_owned()
+}
+
 /// Whether each has something the other has not, and they have something in common.
 fn crosses(one: &Range<usize>, other: &Range<usize>) -> bool {
     one.start < other.start && other.start < one.end && one.end < other.end
@@ -148,7 +169,7 @@ fn completed(mut found: Vec<FoldingRange>, parsed: Vec<FoldingRange>, text: &rop
 
 /// The regions by their start, then their end (`FoldRegionsTree`). One is within another, or they are apart.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Folds(Vec<Region>);
+pub(super) struct Folds(pub(super) Vec<Region>);
 
 impl Folds {
     pub fn is_empty(&self) -> bool {
@@ -391,6 +412,40 @@ impl Folds {
         self.0.sort_by_key(|region| (region.range.start, region.range.end));
     }
 
+    /// Collapses and expands the regions as those `kept`, and drops those from it. With `caret`, a region around that is
+    /// expanded (`expandRegionBlessForNewLife`).
+    fn put_kept(&mut self, kept: &mut Vec<KeptFold>, text: &ropey::Rope, caret: Option<usize>) {
+        if kept.is_empty() {
+            return;
+        }
+        let mut on_line: HashMap<String, Vec<usize>> = HashMap::new();
+        for (at, region) in self.0.iter().enumerate() {
+            on_line.entry(line_at(region.range.start, text)).or_default().push(at);
+        }
+        let mut by_hand = Vec::new();
+        kept.retain(|kept| {
+            let range = kept.start..kept.end;
+            if let Some((placeholder, last)) = &kept.by_hand {
+                let is_same = line_at(range.start, text) == kept.line && line_at(range.end, text) == *last;
+                if range.start < range.end && range.end <= text.len_chars() && is_same {
+                    by_hand.push((range, placeholder.clone(), kept.collapsed));
+                }
+                return false;
+            }
+            let alike = on_line.get(&kept.line).map_or(&[][..], Vec::as_slice);
+            let exact = alike.iter().copied().find(|at| self.0[*at].range == range);
+            // The text can have changed elsewhere, so also the only one that begins with the same line.
+            let Some(at) = exact.or(if let [only] = alike { Some(*only) } else { None }) else { return true };
+            let region = &mut self.0[at];
+            region.collapsed = kept.collapsed && caret.is_none_or(|caret| caret <= region.range.start || region.range.end <= caret);
+            false
+        });
+        for (range, placeholder, collapsed) in by_hand {
+            self.add_collapsed(range.clone(), placeholder.into());
+            self.0.iter_mut().filter(|region| region.range == range).for_each(|region| region.collapsed = collapsed);
+        }
+    }
+
     /// Gives the regions the ranges of those in `found` on the same lines: a server and the syntax tree can differ about
     /// where on a line one starts.
     fn follow(&mut self, found: &[(FoldingRange, bool)], text: &ropey::Rope) {
@@ -505,6 +560,8 @@ pub(super) struct Folding {
     asked_with: CodeFoldingSettings,
     /// Whether what was found was taken once, collapsed as by default.
     applied: bool,
+    /// Regions of when the file was last open that weren't found yet.
+    kept: Vec<KeptFold>,
     /// Where the caret was that a collapsed region hides, and where it is now (`SAVED_CARET_POSITION`).
     saved_caret: Option<(Position, Position)>,
     edits: VecDeque<Known>,
@@ -625,7 +682,7 @@ impl Editor {
         spans.iter().any(|span| span.keys.contains(&"DEFAULT_DOC_COMMENT") && span.keys[0] != "YAML_COMMENT")
     }
 
-    fn take_found(&mut self, found: Vec<FoldingRange>, cx: &mut Context<Self>) {
+    pub(super) fn take_found(&mut self, found: Vec<FoldingRange>, cx: &mut Context<Self>) {
         let settings = CodeFoldingSettings::get(cx);
         let by_default = |found: &FoldingRange| match found.kind {
             Some(FoldingKind::Imports) => settings.imports,
@@ -644,13 +701,47 @@ impl Editor {
             Some(FoldingKind::Comment) | None => false,
         };
         let found: Vec<_> = found.into_iter().map(|found| (by_default(&found), found)).map(|(default, found)| (found, default)).collect();
+        let is_first = !self.folding.applied;
         let first = (!std::mem::replace(&mut self.folding.applied, true)).then(|| self.line_chars(self.caret.line));
         let caret = self.caret_offset();
         let mut folds = self.layout.folds.clone();
         folds.follow(&found, self.document.rope());
         folds.update(found, first, caret);
+        folds.put_kept(&mut self.folding.kept, self.document.rope(), is_first.then_some(caret));
         if folds.0 != self.layout.folds.0 {
             self.change_folds(true, |now| *now = folds, cx);
+        }
+    }
+
+    /// `DocumentFoldingInfo.loadFromEditor`: the regions that aren't as by default, and those made by hand.
+    pub(super) fn folds_to_keep(&self) -> Vec<KeptFold> {
+        if !self.folding.applied {
+            return self.folding.kept.clone();
+        }
+        let (caret, text) = (self.caret_offset(), self.document.rope());
+        let is_kept = |region: &&Region| {
+            let around = region.range.start <= caret && caret <= region.range.end;
+            region.by_default.is_none_or(|default| (default && !around) != region.collapsed)
+        };
+        let keep = |region: &Region| KeptFold {
+            start: region.range.start,
+            end: region.range.end,
+            line: line_at(region.range.start, text),
+            collapsed: region.collapsed,
+            by_hand: region.by_default.is_none().then(|| (region.placeholder.to_string(), line_at(region.range.end, text))),
+        };
+        self.layout.folds.0.iter().filter(is_kept).map(keep).collect()
+    }
+
+    /// `DocumentFoldingInfo.setToEditor`: puts the regions back that [`Editor::folds_to_keep`] told, now or once they are found.
+    pub(super) fn keep_folds(&mut self, kept: Vec<KeptFold>, cx: &mut Context<Self>) {
+        self.folding.kept = kept;
+        if self.folding.applied && !self.folding.kept.is_empty() {
+            let mut folds = self.layout.folds.clone();
+            folds.put_kept(&mut self.folding.kept, self.document.rope(), None);
+            if folds.0 != self.layout.folds.0 {
+                self.change_folds(true, |now| *now = folds, cx);
+            }
         }
     }
 
@@ -854,14 +945,18 @@ impl Editor {
     }
 
     fn fold_selection(&mut self, start: usize, folds: Folds, cx: &mut Context<Self>) {
-        self.anchor = None;
-        self.caret = self.position_of(start);
-        self.change_folds(true, |now| *now = folds, cx);
+        // The caret goes as far on as the placeholder is long, and the selection stays.
+        let caret = self.position_of((start + PLACEHOLDER.len()).min(self.document.len_chars()));
+        let kept = self.save_position(cx);
+        self.put_own_caret(self.own_caret().with_caret(caret));
+        self.change_folds(false, |now| *now = folds, cx);
+        self.restore_position(kept, cx);
     }
 
     /// Follows an edit, and keeps it for other views of the text.
     pub(super) fn folds_changed(&mut self, before: ropey::Rope, start: usize, end: usize, inserted: usize) {
         self.folding.saved_caret = None;
+        self.folding.kept.clear();
         if self.kind == EditorKind::MainEditor && self.embedded.is_none() {
             self.folding.edits.push_back((before, start, end, inserted));
             if self.folding.edits.len() > KNOWN_EDITS {

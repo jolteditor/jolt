@@ -329,7 +329,8 @@ impl EditorTab {
         if let TabContent::Editor(copy) = &other {
             copy.update(cx, |copy, cx| {
                 copy.sync_document(ed, cx);
-                copy.restore_viewport(ed.read(cx).viewport(), cx);
+                // `currentStateAsFileEntry`.
+                copy.restore_view(&ed.read(cx).saved_view(cx), cx);
             });
         }
         self.mirrors.insert(side, other);
@@ -425,14 +426,9 @@ impl EditorArea {
         let side = tab.side;
         if self.tabs.iter().enumerate().any(|(j, t)| j != i && t.in_side(side)) {
             self.closed.retain(|old| old.path != tab.path || old.side != side);
-            self.closed.push(ClosedTab {
-                path: tab.path.clone(),
-                side,
-                index: i,
-                pinned: tab.pinned,
-                view: workspace::view(&tab.content, cx),
-            });
+            self.closed.push(ClosedTab { path: tab.path.clone(), side, index: i, pinned: tab.pinned });
         }
+        self.keep_view(i, cx);
         self.select_neighbor(i, side);
         if !self.remove_view(i, side) {
             return false;

@@ -86,6 +86,7 @@ mod text_actions;
 mod undoing;
 mod unwrapping;
 mod usage_example;
+pub mod view_state;
 mod word_completion;
 pub(crate) mod writing;
 use caret_state::CaretState;
@@ -585,6 +586,8 @@ pub struct Editor {
     sample: Option<color_sample::Sample>,
     /// The bounds of the last paint and the widest line painted so far, for scrolling.
     painted: Rc<Cell<(Bounds<Pixels>, Pixels)>>,
+    /// Whether the view got too short to show the caret, which was in it.
+    caret_covered: Rc<Cell<bool>>,
     stripe: Entity<ErrorStripe>,
     horizontal: Entity<Scrollbar>,
     /// Where the selection started; the caret is its other end. None without a selection.
@@ -721,6 +724,8 @@ pub struct Editor {
     /// An offset to put the caret at and center on once the editor has a size
     /// (`scrollToCaret(ScrollType.CENTER)` on an editor not laid out yet).
     center_pending: bool,
+    /// How far below the top of the view the caret's row goes once the editor has a size ([`ViewState`]).
+    from_top_pending: Option<f32>,
     /// Its line goes to the view's top instead, for what IntelliJ centers in the empty view that it is until then.
     top_pending: bool,
     /// The syntax tree being made in the background, or one that could not be.
@@ -983,6 +988,8 @@ struct Frame {
     number_font_size: Pixels,
     number_metrics: FontMetrics,
     painted: Rc<Cell<(Bounds<Pixels>, Pixels)>>,
+    /// Whether the view got too short to show the caret, which was in it.
+    caret_covered: Rc<Cell<bool>>,
     vertical_range: Rc<Cell<ScrollRange>>,
     horizontal_range: Rc<Cell<ScrollRange>>,
     entity: Entity<Editor>,
@@ -1515,6 +1522,7 @@ impl Editor {
             own_scheme: None,
             sample: None,
             painted: Rc::new(Cell::new((Bounds::default(), px(0.)))),
+            caret_covered: Default::default(),
             stripe,
             horizontal,
             secondary: Vec::new(),
@@ -1587,6 +1595,7 @@ impl Editor {
             programmatic: false,
             kind: EditorKind::MainEditor,
             center_pending: false,
+            from_top_pending: None,
             top_pending: false,
             parsing: None,
             highlights: Default::default(),
@@ -4041,6 +4050,7 @@ impl Editor {
             number_font_size,
             number_metrics: FontMetrics::new(&theme.editor_font_family, number_font_size, gpui::FontWeight::NORMAL, cx),
             painted: self.painted.clone(),
+            caret_covered: self.caret_covered.clone(),
             vertical_range: self.plain_bar.as_ref().map_or_else(|| self.stripe.read(cx).range(), |bar| bar.read(cx).range()),
             horizontal_range: self.horizontal.read(cx).range(),
             entity: cx.entity(),
@@ -4275,21 +4285,28 @@ impl Render for Editor {
         self.watch_folding(cx);
         self.follow_rows(cx);
         self.update_search_marks(cx);
-        if self.center_pending {
+        if self.center_pending || self.from_top_pending.is_some() {
             if self.painted.get().0.size.height > px(0.) {
-                self.center_pending = false;
+                let centers = std::mem::take(&mut self.center_pending);
                 self.scroll_at_once();
-                if std::mem::take(&mut self.top_pending) {
+                if !centers {
+                    self.scroll_as_before(cx);
+                } else if std::mem::take(&mut self.top_pending) {
                     self.scroll_caret_to_top(cx);
                 } else {
                     self.scroll_caret_to_center(cx);
                 }
+                self.from_top_pending = None;
             } else {
                 let editor = cx.entity().downgrade();
                 window.on_next_frame(move |_, cx| {
                     editor.update(cx, |_, cx| cx.notify()).ok();
                 });
             }
+        }
+        if self.caret_covered.take() {
+            self.scroll_at_once();
+            self.scroll_to_center(self.caret, cx);
         }
         self.reveal_caret_column(window, cx);
         self.glide(window, cx);
@@ -5206,6 +5223,12 @@ impl Frame {
             window.refresh();
         }
         let widest = if self.projection.is_some() { widest } else { widest.max(self.painted.get().1) };
+        // `moveCaretIntoViewIfCoveredByToolWindowBelow`.
+        let caret = line_height * self.caret.line as f32 - self.scroll.y;
+        if caret < self.painted.get().0.size.height && caret > bounds.size.height && bounds.size.height > px(0.) {
+            self.caret_covered.set(true);
+            window.refresh();
+        }
         self.painted.set((bounds, widest));
         let (vertical, horizontal) =
             scroll_ranges(&self.document, &self.metrics, bounds, widest, px(gutter.width), self.scroll, self.additional);
