@@ -140,6 +140,7 @@ pub struct JbList {
     enabled: bool,
     /// `setVisibleRowCount` in a `ToolbarDecorator`, which has room for them even if there are fewer.
     visible_rows: Option<usize>,
+    least_height: Option<f32>,
     /// What an empty list says (`StatusText`).
     empty_text: Option<SharedString>,
     border: ListBorder,
@@ -204,6 +205,7 @@ impl JbList {
             expandable_seen: (None, 0),
             enabled: true,
             visible_rows: None,
+            least_height: None,
             empty_text: None,
             border: ListBorder::All,
             panel_rows: false,
@@ -437,6 +439,12 @@ impl JbList {
     }
 
     /// Has room for so many rows, however many there are (`FORCE_VISIBLE_ROW_COUNT_KEY`).
+    /// The list's own height is at least this (`setPreferredSize`), so that its view scrolls although its rows end before.
+    pub fn with_least_height(mut self, height: f32) -> Self {
+        self.least_height = Some(height);
+        self
+    }
+
     pub fn with_visible_rows(mut self, rows: usize) -> Self {
         self.visible_rows = Some(rows);
         self
@@ -873,7 +881,12 @@ impl JbList {
     /// The rows inside the list's insets (`List.border`), in the viewport.
     fn render_rows(&self, focused: bool, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let insets = crate::current_theme::list::insets(cx.theme());
-        let rows: Vec<AnyElement> = (0..self.row_count()).map(|row| self.render_row(row, focused, window, cx)).collect();
+        let mut rows: Vec<AnyElement> = (0..self.row_count()).map(|row| self.render_row(row, focused, window, cx)).collect();
+        let height = self.row_height(cx) * rows.len() as f32 + f32::from(insets.top + insets.bottom);
+        let rest = self.least_height.map_or(0., |least| least - height);
+        if rest > 0. && !rows.is_empty() {
+            rows.push(div().flex_none().h(px(rest)).into_any_element());
+        }
         // The insets of an empty list would be something to scroll.
         div()
             .when(!rows.is_empty(), |list| list.pt(insets.top).pb(insets.bottom))

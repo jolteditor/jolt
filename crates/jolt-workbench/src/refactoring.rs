@@ -374,16 +374,17 @@ fn apply(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let make = |changes: Vec<FileChange>, window: &mut Window, cx: &mut App| {
-        if changes.is_empty() {
-            return Ok(());
+    match changes {
+        Ok(changes) if changes.is_empty() => {}
+        Ok(changes) => {
+            let editor = editor.clone();
+            let done = move |_: &mut LanguageServers, result, _: &mut Window, cx: &mut Context<LanguageServers>| {
+                if let Err(error) = result {
+                    editor.update(cx, |editor, cx| editor.error_hint(error, cx));
+                }
+            };
+            servers.update(cx, |servers, cx| servers.make_changes(run, command, asks, changes, done, window, cx)).ok();
         }
-        let made = servers.update(cx, |servers: &mut LanguageServers, cx: &mut Context<LanguageServers>| {
-            servers.make_changes(run, command, asks, changes, window, cx)
-        });
-        made.unwrap_or(Ok(()))
-    };
-    if let Err(error) = changes.and_then(|changes| make(changes, window, cx)) {
-        editor.update(cx, |editor, cx| editor.error_hint(error, cx));
+        Err(error) => editor.update(cx, |editor, cx| editor.error_hint(error, cx)),
     }
 }

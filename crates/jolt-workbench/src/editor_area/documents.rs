@@ -146,7 +146,7 @@ impl EditorArea {
         let TabContent::Editor(editor) = &content else { return None };
         let editor = editor.clone();
         let mut tab = EditorTab::new(path.to_path_buf(), 0, false, content);
-        tab.attach(cx);
+        tab.attach(&self.read_only_handler(cx.weak_entity()), cx);
         self.documents.push(tab);
         self.recall_commands(path, &editor, cx);
         Some(editor)
@@ -199,7 +199,8 @@ impl EditorArea {
             self.tabs[index].file = kept.file;
             self.tabs[index].stamp = kept.stamp;
         }
-        self.tabs[index].attach(cx);
+        let access = self.read_only_handler(cx.weak_entity());
+        self.tabs[index].attach(&access, cx);
         if let TabContent::Editor(editor) = &self.tabs[index].content {
             let (path, editor) = (self.tabs[index].path.clone(), editor.clone());
             self.recall_commands(&path, &editor, cx);
@@ -267,7 +268,18 @@ impl EditorArea {
 
     /// Makes Replace in Files' replacements in the files' documents, their editors left as they
     /// are and none opened (`ReplaceInProjectManager.replaceUsage`: `document.replaceString`), all as one step to undo.
-    pub(crate) fn replace_in_files(&mut self, changes: &[crate::find_files::FileChange], window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn replace_in_files(&mut self, changes: Vec<crate::find_files::FileChange>, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = changes.iter().map(|change| change.path.clone()).collect();
+        // `ensureUsagesWritable`.
+        let replace = move |this: &mut Self, answer: Result<(), String>, window: &mut Window, cx: &mut Context<Self>| {
+            if answer.is_ok() {
+                this.replace_writable(&changes, window, cx);
+            }
+        };
+        self.read_only_handler(cx.weak_entity()).ensure_writable(paths, self, replace, window, cx);
+    }
+
+    fn replace_writable(&mut self, changes: &[crate::find_files::FileChange], window: &mut Window, cx: &mut Context<Self>) {
         let mut edits = Vec::new();
         for change in changes {
             let Some(editor) = self.document_editor(&change.path, None, window, cx) else { continue };

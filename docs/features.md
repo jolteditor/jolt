@@ -804,6 +804,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Encodings and line separators](#encodings-and-line-separators) | Detecting and preserving encodings and separators | Partial |
 | [EditorConfig and indents](#editorconfig-and-indents) | `.editorconfig` files, and the status bar's indents widget | Partial |
 | [Saving and recovery](#saving-and-recovery) | Saving, external change detection, crash recovery | Partial |
+| [Write-protected files](#write-protected-files) | Making a file writable before it is changed | Works |
 | [Actions on save](#actions-on-save) | Reformatting, optimizing imports and cleaning up when saving | Partial |
 | [Scratch files](#scratch-files) | Files outside the project | Partial |
 | Large file viewer | Read-only paged viewer above 20 MB | Todo (documents are already marked) |
@@ -1604,6 +1605,28 @@ What the language servers tell about a declaration, in a row of its own above it
   - IntelliJ looks for changes when its window is activated and every 15 seconds while nobody uses it;
     Jolt shows them as the system reports them.
 
+#### Write-protected files
+
+- **Works:**
+  - Changing a write-protected file opens the "Clear Read-Only Status" dialog. OK makes the file writable and then makes the change;
+    Cancel drops it, and a hint says so where IntelliJ shows one.
+  - Asked by: typing, the editor's actions, pasting, drops, completion, input methods, Replace in the find bar, refactorings, quick
+    fixes, reformatting, and what a language server changes.
+  - Changes of several files ask once for all of them: Replace in Files, servers' changes, undoing either.
+  - "Do not show this dialog in the future" (per project): files are then made writable without a question.
+  - Files that can't be made writable are named in an error, and the dialog stays with them.
+  - Text dragged out of a protected file or a viewer is copied, not moved.
+  - Typing in a viewer (a comparison's old side) shows "This view is read-only".
+- **Checked** against the reference: the dialog with one file, with 12 and with a path too long for it, a selected and a hovered row,
+  larger and smallest, light and dark; the error; both hints. In Jolt only: what follows each answer, for typing, Enter, completion,
+  drops, the find bar, Replace in Files, a server's change, and undo.
+- **Differs:** the files are in the order of the changes; IntelliJ's has none.
+- **Missing:**
+  - Where to turn the dialog on again: IntelliJ has it on the Version Control page.
+  - "Using version control integration" is always disabled, as with Git in IntelliJ.
+  - Moving and deleting protected files doesn't ask.
+- **Not checked:** on screen (it was locked), Linux and Windows.
+
 #### Scratch files
 
 - **Works:** the Scratches pane, scratch from selection, New Scratch File (plain text).
@@ -2057,8 +2080,6 @@ What the language servers tell about a declaration, in a row of its own above it
   - The scope's "..." button (`EditScopesDialog`, marked), so no named scopes.
   - Scopes: Project and Libraries, Scratches and Consoles, Recently Changed Files, Selection, Class
     Hierarchy, and each changelist's.
-  - The Clear Read-Only Status dialog before typing or replacing in a read-only file (saving it fails with
-    Cannot Save Files instead).
   - Moving on Wayland is up to the window manager, and the place isn't restored there.
   - In a file too large for highlighting, the filter finds no comments or strings.
   - The history lists' type-to-select (`BasicListUI`).

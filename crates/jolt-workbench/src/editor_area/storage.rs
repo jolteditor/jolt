@@ -34,7 +34,7 @@ impl From<io::Error> for Failure {
 }
 
 /// `ReadOnlyAttributeUtil.setReadOnlyAttribute` for local files and folders.
-pub(super) fn toggle_read_only(path: &Path) -> io::Result<()> {
+pub(crate) fn toggle_read_only(path: &Path) -> io::Result<()> {
     let meta = fs::metadata(path)?;
     let mut permissions = meta.permissions();
     #[cfg(unix)]

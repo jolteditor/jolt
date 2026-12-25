@@ -284,6 +284,14 @@ fn wrap(message: &str, width: f32, window: &Window, cx: &App) -> Vec<SharedStrin
     lines
 }
 
+/// The text of a message, which may be HTML with line breaks.
+fn without_tags(message: &str) -> std::borrow::Cow<'_, str> {
+    if !message.starts_with("<html>") {
+        return message.into();
+    }
+    message.replace("<html>", "").replace("</html>", "").replace("<br>", "\n").replace("<br/>", "\n").into()
+}
+
 impl AlertDialog {
     /// Shows a message dialog over `parent` (`AlertDialog.show`); `on_close` runs with the chosen
     /// option, or none when it was cancelled.
@@ -300,20 +308,20 @@ impl AlertDialog {
     ) {
         let buttons_width: f32 = options.options.iter().map(|option| button_width(option, parent, cx)).sum::<f32>()
             + BUTTON_GAP * options.options.len().saturating_sub(1) as f32;
-        // `calculateInitialSize`: 370 wide for a short message and few buttons, else 440, or as
+        // `calculateInitialSize`: 370 wide for a short message, its tags counted, and few buttons, else 440, or as
         // wide as many buttons need.
         let side = LEFT + ICON_SIZE + ICON_GAP + RIGHT;
         let message_width = if buttons_width > 348. {
             buttons_width.min(450.)
         } else {
-            let width = if buttons_width <= 278. && options.message.chars().count() <= 130 { 370. } else { 440. };
+            let width = if buttons_width <= 278. && options.message.encode_utf16().count() <= 130 { 370. } else { 440. };
             width - side
         };
         // Past 348 the dialog takes its preferred size: the column as wide as its widest part, the
         // buttons when they pass the message's 450.
         let column_width = if buttons_width > 348. { message_width.max(buttons_width) } else { message_width };
         let width = side + column_width;
-        let lines = wrap(&options.message, message_width, parent, cx);
+        let lines = wrap(&without_tags(&options.message), message_width, parent, cx);
         let title = title_metrics(cx);
         let message = message_metrics(cx);
         // The check box's text wraps in the column past its box (its `<html>` text).

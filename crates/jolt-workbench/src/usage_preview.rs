@@ -15,6 +15,7 @@ use jolt_ui::ActiveTheme as _;
 
 use crate::editor_area::EditorArea;
 use crate::find_files::{Buffers, load};
+use crate::read_only_status::{FileAccess, ReadonlyStatusHandler};
 
 /// A usage that is its whole file (`UsageInfo(psiFile)`), however long that is.
 pub(crate) const WHOLE_FILE: (usize, usize) = (0, usize::MAX);
@@ -237,6 +238,9 @@ impl UsagePreview {
                             editor.hide_line_markers(cx);
                         }
                     }
+                    let handler = self.area.upgrade().map(|area| ReadonlyStatusHandler::of(&area, cx));
+                    let access = handler.map(|handler| std::rc::Rc::new(FileAccess { handler, path: path.to_path_buf() }) as _);
+                    editor.set_write_access(access);
                     // The file's undo history with its document (`UndoManager` keeps it by file).
                     if let Some(source) = self.area.upgrade().and_then(|area| area.read(cx).cached_editor(&path)) {
                         editor.sync_document(&source, cx);

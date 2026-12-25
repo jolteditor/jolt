@@ -438,29 +438,28 @@ impl LineStatusPopup {
     }
 
     /// `RollbackLineStatusAction.rollback`: the range's lines become the base's again.
-    fn rollback(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn rollback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let range = self.range;
         let old: String = self.old.concat();
         self.close(cx);
-        self.editor
-            .update(cx, |editor, cx| {
-                let document = editor.document().clone();
-                let lines = document.line_count();
-                let index = |line: usize| if line < lines { document.char_index(line, 0) } else { document.len_chars() };
-                let (start, end) = (index(range.line1), index(range.line2));
-                // At the end of a document without a final line break, the line break moves with
-                // the text: the base's last line has one where the document's has none.
-                let ends_with_break = document.len_chars() == 0 || document.text(document.len_chars() - 1, document.len_chars()) == "\n";
-                let text = if end == document.len_chars() && !ends_with_break && old.ends_with('\n') {
-                    old.trim_end_matches('\n').to_owned()
-                } else if start == document.len_chars() && !ends_with_break && !old.is_empty() {
-                    format!("\n{}", old.trim_end_matches('\n'))
-                } else {
-                    old.clone()
-                };
-                editor.replace_range(start, end, &text, cx);
-            })
-            .ok();
+        let rollback = move |editor: &mut jolt_editor::Editor, _: &mut Window, cx: &mut Context<jolt_editor::Editor>| {
+            let document = editor.document().clone();
+            let lines = document.line_count();
+            let index = |line: usize| if line < lines { document.char_index(line, 0) } else { document.len_chars() };
+            let (start, end) = (index(range.line1), index(range.line2));
+            // At the end of a document without a final line break, the line break moves with
+            // the text: the base's last line has one where the document's has none.
+            let ends_with_break = document.len_chars() == 0 || document.text(document.len_chars() - 1, document.len_chars()) == "\n";
+            let text = if end == document.len_chars() && !ends_with_break && old.ends_with('\n') {
+                old.trim_end_matches('\n').to_owned()
+            } else if start == document.len_chars() && !ends_with_break && !old.is_empty() {
+                format!("\n{}", old.trim_end_matches('\n'))
+            } else {
+                old.clone()
+            };
+            editor.replace_range(start, end, &text, cx);
+        };
+        self.editor.update(cx, |editor, cx| editor.change_with_access(rollback, window, cx)).ok();
     }
 
     /// `ShowLineStatusRangeDiffAction`: the file's changes in the comparison tab.

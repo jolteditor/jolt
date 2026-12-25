@@ -1340,6 +1340,13 @@ impl Editor {
 
     /// Types text, with what shows by itself for it (`TypedAction`).
     pub(super) fn type_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuses_as_viewer(cx) {
+            return;
+        }
+        if self.is_write_protected() {
+            let text = text.to_owned();
+            return self.request_writing(true, move |this, window, cx| this.type_text(&text, window, cx), window, cx);
+        }
         self.finish_glide();
         self.cancel_automatic_parameters();
         let mut characters = text.chars();

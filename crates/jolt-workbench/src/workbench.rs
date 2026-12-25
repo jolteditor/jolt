@@ -50,6 +50,7 @@ use crate::island::{IslandCorners, editor_island, island};
 use crate::log_view::GitLogView;
 use crate::main_toolbar::{self, MainToolbarModel};
 use crate::project_view::{OpenFile, ProjectView, ShowContextMenu};
+use crate::read_only_status::ReadonlyStatusHandler;
 use crate::status_bar;
 use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
 use jolt_ui::notification_balloon::{BalloonEvent, Notification, NotificationBalloons};
@@ -3272,7 +3273,7 @@ impl Workbench {
         then: impl FnOnce(&mut Self, Vec<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let pairs: Vec<_> = moves.iter().map(|moved| (moved.old.clone(), moved.new.clone())).collect();
-        let finish = move |this: &mut Self, references: Vec<jolt_lsp::FileChange>, window: &mut Window, cx: &mut Context<Self>| {
+        let relocate = move |this: &mut Self, references: Vec<jolt_lsp::FileChange>, window: &mut Window, cx: &mut Context<Self>| {
             let renames = || {
                 moves.iter().map(|transfers::Relocation { old, new, overwrite }| jolt_lsp::FileChange::Rename {
                     old: old.clone(),
@@ -3305,6 +3306,15 @@ impl Workbench {
                 return notify_error(window, "file.operation", "File operation failed", &error, cx);
             }
             then(this, moved.into_iter().map(|(_, new)| new).collect(), window, cx);
+        };
+        let finish = move |this: &mut Self, references: Vec<jolt_lsp::FileChange>, window: &mut Window, cx: &mut Context<Self>| {
+            let files = crate::read_only_status::edited_files(&references);
+            let relocate = move |this: &mut Self, answer: Result<(), String>, window: &mut Window, cx: &mut Context<Self>| {
+                // What refers to them can't be changed then.
+                let references = if answer.is_ok() { references } else { Vec::new() };
+                relocate(this, references, window, cx);
+            };
+            ReadonlyStatusHandler::of(&this.editors, cx).ensure_writable(files, this, relocate, window, cx);
         };
         let asked = self.language_servers.update(cx, |servers, cx| {
             let answer = servers.will_rename(&pairs, cx).filter(|_| with_references)?;

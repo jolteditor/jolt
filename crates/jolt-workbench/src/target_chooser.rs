@@ -32,7 +32,7 @@ pub(crate) fn show(
     title: Option<SharedString>,
     names: Vec<SharedString>,
     show: impl Fn(&mut Editor, Option<usize>, &mut Context<Editor>) + 'static,
-    choose: impl Fn(&mut Editor, usize, &mut Context<Editor>) + 'static,
+    choose: impl Fn(&mut Editor, usize, &mut Window, &mut Context<Editor>) + 'static,
     window: &mut Window,
     cx: &mut Context<EditorArea>,
 ) {
@@ -53,10 +53,10 @@ pub(crate) fn show(
     editor.update(cx, |editor, cx| show(editor, Some(0), cx));
     let (weak, is_chosen) = (editor.downgrade(), Rc::new(Cell::new(false)));
     let chosen = is_chosen.clone();
-    let choose = move |_: &mut EditorArea, id: SharedString, _: &mut Window, cx: &mut Context<EditorArea>| {
+    let choose = move |_: &mut EditorArea, id: SharedString, window: &mut Window, cx: &mut Context<EditorArea>| {
         if let Ok(index) = id.parse() {
             chosen.set(true);
-            weak.update(cx, |editor, cx| choose(editor, index, cx)).ok();
+            weak.update(cx, |editor, cx| choose(editor, index, window, cx)).ok();
         }
     };
     ContextMenu::show_popup(area, |area| &mut area.context_menu, popup, position, style.above, choose, window, cx);
@@ -85,7 +85,7 @@ pub(crate) fn show_expressions(
         title,
         names,
         move |editor, index, cx| editor.show_expression(&shown, index, cx),
-        move |editor, index, cx| editor.choose_expression(&chosen, index, cx),
+        move |editor, index, _, cx| editor.choose_expression(&chosen, index, cx),
         window,
         cx,
     );

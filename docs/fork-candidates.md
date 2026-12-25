@@ -1887,6 +1887,21 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** differs on purpose: the windows report a larger screen scale (`crates/jolt/src/platform/scaled_window.rs`), so everything
   scales alike.
 
+### The "Clear Read-Only Status" dialog's list has a fixed height
+
+- **IntelliJ:** the list is given a preferred size of 500 by 400 (`ReadOnlyStatusDialog.getDialogPreferredSize`), whatever it holds.
+  With one file it scrolls over nothing, its scroll bar covers the end of the path, and past 16 files the last ones can't be reached.
+- **Jolt:** at least as high (`JbList::with_least_height` in `crates/jolt-workbench/src/read_only_status.rs`), but as high as its rows
+  need, so every file can be reached.
+- **Fork:** no height of its own.
+
+### The "Clear Read-Only Status" dialog offers what can't be chosen
+
+- **IntelliJ:** version control integration, its change list and "Set active" always show, although only version controls with a
+  checkout step use them, and Git isn't one. "Set active" can even be checked, to no effect.
+- **Jolt:** the same (`crates/jolt-workbench/src/read_only_status.rs`).
+- **Fork:** leave them out.
+
 ### A zoom without a percent sign counts as a change
 
 - **IntelliJ:** the Appearance page compares the zoom field's text with the stored value's (`"160"` with `"160%"`,

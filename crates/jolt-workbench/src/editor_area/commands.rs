@@ -661,6 +661,17 @@ impl EditorArea {
         if !obstacles.changed.is_empty() || !obstacles.not_undoable.is_empty() {
             return self.report_obstacles(&command, obstacles, redo, window, cx);
         }
+        // `collectReadOnlyAffectedFiles`.
+        let paths = command.texts.iter().map(|text| text.path.clone()).collect();
+        let execute = move |this: &mut Self, answer: Result<(), String>, window: &mut Window, cx: &mut Context<Self>| {
+            if answer.is_ok() {
+                this.execute_writable(command, redo, window, cx);
+            }
+        };
+        self.read_only_handler(cx.weak_entity()).ensure_writable(paths, self, execute, window, cx);
+    }
+
+    fn execute_writable(&mut self, command: Command, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
         let had_focus = self.focus_handle.contains_focused(window, cx);
         let result = if redo {
             command.files.iter().try_for_each(|step| self.do_step(step, cx)).and_then(|()| self.undo_texts(&command, redo, window, cx))

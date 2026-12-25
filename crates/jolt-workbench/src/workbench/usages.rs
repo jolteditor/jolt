@@ -132,7 +132,7 @@ impl Workbench {
             }
             UsageViewEvent::SelectFolder(folder) => self.select_in_project(&folder, window, cx),
             UsageViewEvent::Replace(changes) => {
-                self.editors.update(cx, |editors, cx| editors.replace_in_files(&changes, window, cx));
+                self.editors.update(cx, |editors, cx| editors.replace_in_files(changes, window, cx));
             }
             UsageViewEvent::Found | UsageViewEvent::Finished(..) | UsageViewEvent::Done => {}
         }

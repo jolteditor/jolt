@@ -37,6 +37,7 @@ use jolt_ui::parameter_info::{ParameterInfo, Signature};
 
 use crate::background_processes::{BackgroundProcesses, ProcessId, Status};
 use crate::editor_area::EditorArea;
+use crate::read_only_status::{self, ReadonlyStatusHandler};
 
 /// The registry's `lsp.max.clients` (`LspClientManagerImpl.MAX_LSP_CLIENTS`).
 const MAX_SERVERS: usize = 10;
@@ -712,7 +713,8 @@ impl LanguageServers {
         let (fixing, name) = (client.clone(), title.clone());
         cx.spawn_in(window, async move |this, cx| {
             let resolved = resolved.await;
-            let applied = this.update_in(cx, |this, window, cx| {
+            let (done, made) = futures::channel::oneshot::channel();
+            let started = this.update_in(cx, |this, window, cx| {
                 let (changes, command) = resolved?;
                 if this.version(&path) != version {
                     return Err("the text has changed meanwhile".to_owned());
@@ -722,39 +724,75 @@ impl LanguageServers {
                 // What was taken out is ready to be named where the server puts the caret.
                 let has_place = |change: &FileChange| matches!(change, FileChange::Edit { path: changed, edits, .. } if *changed == path && edits.iter().any(|edit| edit.is_snippet));
                 let names = extracts && changes.iter().any(has_place);
-                this.make_changes(run, &name, true, changes, window, cx)?;
-                if let Some(editor) = this.editors.read(cx).cached_editor(&path).filter(|_| names) {
-                    // The servers get the text only after this.
-                    cx.spawn_in(window, async move |_, cx| {
-                        editor.update_in(cx, |editor, window, cx| editor.rename_at_caret(window, cx)).ok();
-                    })
-                    .detach();
-                }
-                if let (true, Some(problem), Some(before)) = (changes_text, solves, before) {
-                    fixing.problem_solved(&path, problem, before);
-                }
-                Ok(command)
+                this.make_changes(run, &name, true, changes, move |_, result, _, _| drop(done.send(result)), window, cx);
+                Ok((command, before.filter(|_| changes_text), names))
             });
-            let result = match applied {
-                Ok(Ok(Some(command))) => client.execute_command(command).await.map_err(|error| error.to_string()),
-                Ok(Ok(None)) | Err(_) => Ok(()),
-                Ok(Err(error)) => Err(error),
+            let (command, before, names) = match started {
+                Ok(Ok(started)) => started,
+                Ok(Err(error)) => return this.update(cx, |this, cx| this.cannot_do(&client, &title, &path, error, cx)).unwrap_or_default(),
+                Err(_) => return,
+            };
+            // The window may close while it asks.
+            let Ok(made) = made.await else { return };
+            let result = match made {
+                Ok(()) => {
+                    let named = this.update(cx, |this, cx| this.editors.read(cx).cached_editor(&path).filter(|_| names));
+                    if let Ok(Some(editor)) = named {
+                        // The servers get the text only after this.
+                        cx.update(|window, cx| {
+                            let rename = async move |cx: &mut gpui::AsyncWindowContext| {
+                                editor.update_in(cx, |editor, window, cx| editor.rename_at_caret(window, cx)).ok();
+                            };
+                            window.spawn(cx, rename).detach();
+                        })
+                        .ok();
+                    }
+                    if let (Some(problem), Some(before)) = (solves, before) {
+                        fixing.problem_solved(&path, problem, before);
+                    }
+                    match command {
+                        Some(command) => client.execute_command(command).await.map_err(|error| error.to_string()),
+                        None => Ok(()),
+                    }
+                }
+                Err(error) => Err(error),
             };
             if let Err(error) = result {
-                log::warn!("{client}: cannot do \"{title}\": {error}");
-                this.update(cx, |this, cx| {
-                    if let Some(editor) = this.editors.read(cx).cached_editor(&path) {
-                        editor.update(cx, |editor, cx| editor.information_hint(format!("Cannot do this: {error}"), cx));
-                    }
-                })
-                .ok();
+                this.update(cx, |this, cx| this.cannot_do(&client, &title, &path, error, cx)).ok();
             }
         })
         .detach();
     }
 
-    /// Changes files as a server says, all of them or none (`applyWorkspaceEdit`).
+    fn cannot_do(&self, client: &Client, title: &str, path: &Path, error: String, cx: &mut Context<Self>) {
+        log::warn!("{client}: cannot do \"{title}\": {error}");
+        if let Some(editor) = self.editors.read(cx).cached_editor(path) {
+            editor.update(cx, |editor, cx| editor.information_hint(format!("Cannot do this: {error}"), cx));
+        }
+    }
+
+    /// Changes files as a server says, all of them or none (`applyWorkspaceEdit`), once they can be written; `done` gets how
+    /// it went.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn make_changes(
+        &mut self,
+        run: usize,
+        name: &str,
+        asks: bool,
+        changes: Vec<FileChange>,
+        done: impl FnOnce(&mut Self, Result<(), String>, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (name, files) = (name.to_owned(), read_only_status::edited_files(&changes));
+        let make = move |this: &mut Self, answer: Result<(), String>, window: &mut Window, cx: &mut Context<Self>| {
+            let result = answer.and_then(|()| this.make_writable_changes(run, &name, asks, changes, window, cx));
+            done(this, result, window, cx);
+        };
+        ReadonlyStatusHandler::of(&self.editors, cx).ensure_writable(files, self, make, window, cx);
+    }
+
+    fn make_writable_changes(
         &self,
         run: usize,
         name: &str,
@@ -897,10 +935,12 @@ impl LanguageServers {
                                 jolt_ui::popup_menu::ActionTexts::message("messages.LspBundle", "code.change.from.server", &[server], cx)
                             };
                             let name = edit.label.map(gpui::SharedString::from).or_else(named).unwrap_or_default();
-                            let result = this.make_changes(run, &name, false, edit.changes, window, cx);
-                            if let Some(running) = this.running.iter().find(|running| running.run == run) {
-                                running.client.edit_applied(request, result);
-                            }
+                            let answer = move |this: &mut Self, result, _: &mut Window, _: &mut Context<Self>| {
+                                if let Some(running) = this.running.iter().find(|running| running.run == run) {
+                                    running.client.edit_applied(request, result);
+                                }
+                            };
+                            this.make_changes(run, &name, false, edit.changes, answer, window, cx);
                         })
                     });
                     drop(answered);

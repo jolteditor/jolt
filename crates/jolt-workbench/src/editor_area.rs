@@ -42,7 +42,7 @@ pub(crate) mod indents;
 mod line_status;
 mod places;
 pub(crate) use line_status::{changed_lines, line_status_ranges};
-mod storage;
+pub(crate) mod storage;
 mod tab_drag;
 mod tab_layout;
 mod tab_strip;
@@ -1090,6 +1090,7 @@ impl EditorArea {
                 *path = if rest.as_os_str().is_empty() { new.to_owned() } else { new.join(rest) };
             }
         }
+        let access = self.read_only_handler(cx.weak_entity());
         for tab in self.tabs.iter_mut().chain(&mut self.documents) {
             let Ok(rest) = tab.path.strip_prefix(old) else { continue };
             tab.path = if rest.as_os_str().is_empty() { new.to_path_buf() } else { new.join(rest) };
@@ -1098,6 +1099,7 @@ impl EditorArea {
             }
             tab.name = tab.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into();
             tab.icon = file_icon_for(&tab.path);
+            tab.give_access(&access, cx);
             if let TabContent::Editor(editor) = &tab.content {
                 let path = tab.path.clone();
                 editor.update(cx, |editor, cx| editor.set_language(&path, cx));
@@ -2342,7 +2344,7 @@ impl EditorArea {
             }
             match event {
                 FindEvent::Replace(changes, closes) => {
-                    this.replace_in_files(changes, window, cx);
+                    this.replace_in_files(changes.clone(), window, cx);
                     if *closes {
                         this.focus_active(window, cx);
                     }

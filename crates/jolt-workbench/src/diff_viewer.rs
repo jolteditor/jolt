@@ -419,7 +419,12 @@ impl SimpleDiffViewer {
                     size: GUTTER_ICON_SIZE,
                     tooltip: None,
                     on_click: Rc::new(move |_, cx| {
-                        weak.update(cx, |this, cx| this.replace_change(index, side, cx)).ok();
+                        let Some(this) = weak.upgrade() else { return };
+                        cx.defer(move |cx| {
+                            cx.with_window(this.entity_id(), |window, cx| {
+                                this.update(cx, |this, cx| this.replace_change(index, side, window, cx));
+                            });
+                        });
                     }),
                     unported: false,
                 });
@@ -476,7 +481,7 @@ impl SimpleDiffViewer {
 
     /// `SimpleDiffViewer.replaceChange`: the change's text on `from`'s side copied over the
     /// other side's.
-    fn replace_change(&mut self, index: usize, from: usize, cx: &mut Context<Self>) {
+    fn replace_change(&mut self, index: usize, from: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(change) = self.changes.get(index).cloned() else { return };
         let to = 1 - from;
         if !self.editable[to] {
@@ -487,7 +492,9 @@ impl SimpleDiffViewer {
         let Some((start, end, text)) = apply_modification(&target, change.lines[to].clone(), &source, change.lines[from].clone()) else {
             return;
         };
-        self.editors[to].update(cx, |editor, cx| editor.replace_text(start, end, &text, cx));
+        // `DiffUtil.executeWriteCommand`.
+        let replace = move |editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>| editor.replace_text(start, end, &text, cx);
+        self.editors[to].update(cx, |editor, cx| editor.change_with_access(replace, window, cx));
     }
 
     /// `InitialScrollHelper`: the first comparison scrolls to its first change once the editors

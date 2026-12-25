@@ -80,6 +80,7 @@ mod text_actions;
 mod unwrapping;
 mod usage_example;
 mod word_completion;
+pub(crate) mod writing;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -535,6 +536,7 @@ pub struct Editor {
     /// What the kill ring's actions put in the clipboard, until the caret moves.
     kill: Option<text_actions::Kill>,
     other_texts: Option<expand_word::OtherTexts>,
+    writing: writing::Writing,
     expanded: Option<expand_word::Expansion>,
     expanded_from: Option<expand_word::ExpandedFrom>,
     changed_lines: on_save::ChangedLines,
@@ -1433,6 +1435,7 @@ impl Editor {
             commented_lines: false,
             kill: None,
             other_texts: None,
+            writing: Default::default(),
             expanded: None,
             expanded_from: None,
             changed_lines: Default::default(),
@@ -1556,6 +1559,7 @@ impl Editor {
         self.undo.clone_from(&source.undo);
         self.redo.clone_from(&source.redo);
         self.changed_lines = source.changed_lines.clone();
+        self.writing.access = source.writing.access.clone();
         let (soft, soft_chosen) = (self.layout.soft, self.layout.soft_chosen);
         self.layout = Default::default();
         (self.layout.soft, self.layout.soft_chosen, self.layout.folds) = (soft, soft_chosen, folds);
@@ -2362,6 +2366,10 @@ impl Editor {
 
     /// Replaces the current match and moves to the next one.
     /// An error for a malformed replacement.
+    pub(crate) fn has_matches(&self) -> bool {
+        self.search.as_ref().is_some_and(|state| !state.matches.is_empty())
+    }
+
     pub fn replace_current(&mut self, replace: &str, cx: &mut Context<Self>) -> Result<(), String> {
         let Some(state) = self.search.as_ref() else { return Ok(()) };
         let Some((start, end)) = state.current.and_then(|index| state.matches.get(index).copied()) else { return Ok(()) };
@@ -3071,6 +3079,10 @@ impl Editor {
         if self.viewer && !self.programmatic {
             return;
         }
+        // Whoever changes the text asks first; this is for what doesn't.
+        if !self.programmatic && self.is_write_protected() {
+            return self.ask_for_access(true, cx);
+        }
         self.leave_renaming(start, end, cx);
         let removed = self.document.text(start, end);
         if removed == inserted
@@ -3316,6 +3328,9 @@ impl Editor {
 
     fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_automatic_parameters();
+        if self.action_waits(action, window, cx) {
+            return;
+        }
         if action.id == "ParameterInfo" {
             return self.ask_for_parameters(Duration::ZERO, window, cx);
         }
@@ -5929,6 +5944,12 @@ impl EntityInputHandler for Editor {
         if range.is_none() && self.marked.is_none() {
             return self.type_text(text, window, cx);
         }
+        if self.refuses_as_viewer(cx) {
+            return;
+        }
+        if self.is_write_protected() {
+            return self.ask_for_access(true, cx);
+        }
         self.replace_typed(range, text, cx);
     }
 
@@ -5940,6 +5961,12 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuses_as_viewer(cx) {
+            return;
+        }
+        if self.is_write_protected() {
+            return self.ask_for_access(true, cx);
+        }
         let (start, end) = match range {
             Some(range) => (self.document.utf16_to_char(range.start), self.document.utf16_to_char(range.end)),
             None => self.marked.unwrap_or_else(|| self.selected_chars()),

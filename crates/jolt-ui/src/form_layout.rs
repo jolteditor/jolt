@@ -27,6 +27,15 @@ pub const SMALL_ROW_GAP: f32 = 8.;
 pub const MEDIUM_ROW_GAP: f32 = 20.;
 /// `verticalCommentBottomGap`.
 pub const COMMENT_BOTTOM_GAP: f32 = 2.;
+/// Where the part `part` tall starts in a row `height` tall that `BoxLayout` lays out: the row's parts, whose preferred
+/// heights are `parts`, have their middles on one line, each rounded down, and the line divides the row as it does the parts.
+pub fn box_layout_top(parts: &[i32], part: i32, height: i32) -> i32 {
+    let above = parts.iter().map(|part| part / 2).max().unwrap_or(0);
+    let below = parts.iter().map(|part| part - part / 2).max().unwrap_or(0);
+    let line = height as f32 * (above as f32 / (above + below).max(1) as f32);
+    (line as i32 - part / 2).max(0)
+}
+
 /// A text field's, an editable combo box's or a button's baseline.
 pub fn field_baseline(cx: &App) -> i32 {
     let theme = cx.theme();
@@ -677,4 +686,17 @@ pub fn layout_dialog(rows: Vec<Row>, window: &Window, cx: &App) -> (AnyElement, 
     let right = (parts.extents.1 - parts.width).max(0.);
     let (width, height) = (parts.width + left + right, parts.height);
     (parts.into_element(width, height, left), width, height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::box_layout_top;
+
+    #[test]
+    fn a_box_layout_has_the_middles_of_its_parts_on_a_line() {
+        // The odd pixel of the tallest part is below the line, and so more of the row is.
+        assert_eq!(box_layout_top(&[19, 10, 17], 17, 24), 3);
+        assert_eq!(box_layout_top(&[20, 10, 17], 17, 24), 4);
+        assert_eq!(box_layout_top(&[17], 17, 17), 0);
+    }
 }

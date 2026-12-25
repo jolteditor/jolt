@@ -123,8 +123,10 @@ pub(crate) fn show(area: &mut EditorArea, editor: &Entity<Editor>, path: PathBuf
     let actions = found.into_iter().map(|with| {
         let with = Rc::new(with);
         let (weak, chosen) = (editor.downgrade(), with.clone());
-        let run = move |_: &mut Window, cx: &mut App| {
-            weak.update(cx, |editor, cx| editor.surround(&chosen, cx)).ok();
+        let run = move |window: &mut Window, cx: &mut App| {
+            let chosen = chosen.clone();
+            let surround = move |editor: &mut Editor, _: &mut Window, cx: &mut gpui::Context<Editor>| editor.surround(&chosen, cx);
+            weak.update(cx, |editor, cx| editor.change_with_access(surround, window, cx)).ok();
         };
         let weak = editor.downgrade();
         let changed = move |cx: &mut App| Task::ready(weak.read_with(cx, |editor, _| editor.surrounded(&with)).ok());

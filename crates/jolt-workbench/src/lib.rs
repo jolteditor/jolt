@@ -66,6 +66,7 @@ mod pull_dialog;
 mod push_dialog;
 mod push_operation;
 mod quick_definition;
+mod read_only_status;
 mod rebase_dialog;
 mod rebase_help_popup;
 mod rebase_process;
@@ -688,7 +689,17 @@ pub fn debug_changes(window: &mut gpui::Window, name: &str, edit: &str, cx: &mut
     let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
     let edit = serde_json::from_str(edit).map_err(|error| error.to_string())?;
     let (area, changes) = (workbench.read(cx).editors.clone(), jolt_lsp::file_changes(edit)?);
-    area.update(cx, |area, cx| area.make_changes(name, true, changes, window, cx))?;
+    let edited = read_only_status::edited_files(&changes);
+    let name = name.to_owned();
+    area.update(cx, |area, cx| {
+        let make =
+            move |area: &mut editor_area::EditorArea, answer: Result<(), String>, window: &mut gpui::Window, cx: &mut gpui::Context<_>| {
+                if let Err(error) = answer.and_then(|()| area.make_changes(&name, true, changes, window, cx)) {
+                    log::error!("cannot make the changes: {error}");
+                }
+            };
+        area.read_only_handler(cx.weak_entity()).ensure_writable(edited, area, make, window, cx);
+    });
     Ok("ok".into())
 }
 

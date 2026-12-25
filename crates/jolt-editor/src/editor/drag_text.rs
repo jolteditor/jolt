@@ -29,6 +29,8 @@ struct TextDrag {
     source: WeakEntity<Editor>,
     range: (usize, usize),
     text: String,
+    /// It can't be taken away from where it is: a viewer's, or a protected file's (`isCopy`).
+    stays: bool,
     /// The editors it has been over, whose carets show where it would go.
     over: Vec<WeakEntity<Editor>>,
     image: Option<Entity<DragImage>>,
@@ -79,8 +81,8 @@ fn copies(modifiers: gpui::Modifiers) -> bool {
 
 /// The pointer while text is dragged.
 pub(super) fn cursor(window: &Window, cx: &App) -> Option<gpui::CursorStyle> {
-    cx.try_global::<Dragging>()?.0.as_ref()?;
-    Some(if copies(window.modifiers()) { gpui::CursorStyle::DragCopy } else { gpui::CursorStyle::Arrow })
+    let drag = cx.try_global::<Dragging>()?.0.as_ref()?;
+    Some(if drag.stays || copies(window.modifiers()) { gpui::CursorStyle::DragCopy } else { gpui::CursorStyle::Arrow })
 }
 
 /// The changes that put `text`, `pasted` at `to`, there with the caret before it and it selected, and that remove it from where it was.
@@ -170,7 +172,8 @@ impl Editor {
             }
         });
         let text = self.document.text(start, end);
-        let drag = TextDrag { source: cx.weak_entity(), range: (start, end), text, over: vec![cx.weak_entity()], image, _keys: keys };
+        let (source, stays) = (cx.weak_entity(), self.viewer || self.is_write_protected());
+        let drag = TextDrag { over: vec![source.clone()], source, range: (start, end), text, stays, image, _keys: keys };
         cx.default_global::<Dragging>().0 = Some(drag);
     }
 
@@ -220,7 +223,7 @@ impl Editor {
     }
 
     /// `handleDrop`: the text goes to this editor, then away from where it was unless it is copied (`exportDone`).
-    pub(super) fn drop_text(&mut self, event: &MouseUpEvent, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn drop_text(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.viewer || event.button != MouseButton::Left || cx.try_global::<Dragging>().is_none_or(|dragging| dragging.0.is_none()) {
             return;
         }
@@ -235,23 +238,30 @@ impl Editor {
         if own && (start..end).contains(&to) {
             return;
         }
-        let removes = !copies(event.modifiers);
-        self.secondary.clear();
-        self.preferred_column = None;
-        let pasted = self.pasted(to..to, &drag.text, None, cx);
-        let removed = (own && removes).then_some(drag.range);
-        self.replace_at_carets(moved(pasted, to, &drag.text, removed), false, cx);
-        self.scroll_to_caret(cx);
-        if own || !removes {
-            return;
-        }
-        cx.defer(move |cx| {
-            source.update(cx, |source, cx| {
-                if !source.viewer && end <= source.document.len_chars() && source.document.text(start, end) == drag.text {
-                    source.edit(start, end, "", false, cx);
-                }
-            });
-        });
+        let removes = !drag.stays && !copies(event.modifiers);
+        // The drag ends here, although the file may have to be made writable first.
+        let (range, text) = (drag.range, drag.text);
+        let put = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.secondary.clear();
+            this.preferred_column = None;
+            let pasted = this.pasted(to..to, &text, None, cx);
+            this.replace_at_carets(moved(pasted, to, &text, (own && removes).then_some(range)), false, cx);
+            this.scroll_to_caret(cx);
+            if !own && removes {
+                window.defer(cx, move |window, cx| source.update(cx, |source, cx| source.remove_dragged_out(range, text, window, cx)));
+            }
+        };
+        self.request_writing(true, put, window, cx);
+    }
+
+    /// `removeDraggedOutFragment`.
+    fn remove_dragged_out(&mut self, (start, end): (usize, usize), text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let remove = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            if end <= this.document.len_chars() && this.document.text(start, end) == text {
+                this.edit(start, end, "", false, cx);
+            }
+        };
+        self.change_with_access(remove, window, cx);
     }
 
     /// The mouse button was let go with the selected text pressed. Whether it was.

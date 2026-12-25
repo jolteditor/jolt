@@ -29,9 +29,9 @@ pub(crate) fn show(area: &mut EditorArea, editor: &Entity<Editor>, window: &mut 
         title,
         names,
         move |editor, index, cx| editor.show_unwrapping(index.and_then(|index| shown.get(index)), cx),
-        move |editor, index, cx| {
-            if let Some(option) = options.get(index) {
-                editor.unwrap(option, cx);
+        move |editor, index, window, cx| {
+            if let Some(option) = options.get(index).cloned() {
+                editor.change_with_access(move |editor, _, cx| editor.unwrap(&option, cx), window, cx);
             }
         },
         window,

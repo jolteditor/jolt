@@ -686,21 +686,34 @@ impl SearchBar {
     }
 
     fn replace_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.replace.read(cx).text().to_owned();
-        let result = self.editor.update(cx, |editor, cx| editor.replace_current(&text, cx));
-        if let Ok(Err(message)) = result {
-            crate::replacement::show_error(crate::replacement::ERROR_TITLE, message, window, cx);
-        }
-        cx.notify();
+        self.replace_with(Editor::replace_current, window, cx);
     }
 
     fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.replace.read(cx).text().to_owned();
-        let result = self.editor.update(cx, |editor, cx| editor.replace_all(&text, cx));
-        if let Ok(Err(message)) = result {
-            crate::replacement::show_error(crate::replacement::ERROR_TITLE, message, window, cx);
-        }
-        cx.notify();
+        self.replace_with(Editor::replace_all, window, cx);
+    }
+
+    /// Replaces matches once the file can be written (`FindUtil.replace`).
+    fn replace_with(
+        &mut self,
+        replace: fn(&mut Editor, &str, &mut Context<Editor>) -> Result<(), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (text, bar) = (self.replace.read(cx).text().to_owned(), cx.weak_entity());
+        let change = move |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
+            let result = replace(editor, &text, cx);
+            window.defer(cx, move |window, cx| {
+                if let Err(message) = result {
+                    crate::replacement::show_error(crate::replacement::ERROR_TITLE, message, window, cx);
+                }
+                bar.update(cx, |_, cx| cx.notify()).ok();
+            });
+        };
+        let replaced = |editor: &mut Editor, cx: &mut Context<Editor>| {
+            if editor.has_matches() { editor.change_with_access(change, window, cx) } else { change(editor, window, cx) }
+        };
+        self.editor.update(cx, replaced).ok();
     }
 
     fn exclude(&mut self, cx: &mut Context<Self>) {

@@ -19,6 +19,7 @@ use storage::{Failure, FileState, Journal};
 
 use super::file_dialogs;
 use super::indents::IndentState;
+use crate::read_only_status::ReadonlyStatusHandler;
 
 /// How a save of a document went.
 pub(super) enum SaveOutcome {
@@ -35,11 +36,20 @@ pub(super) fn recovery_dir(root: &Path) -> Option<PathBuf> {
 }
 
 impl EditorTab {
-    pub(super) fn attach(&mut self, cx: &App) {
+    pub(super) fn attach(&mut self, access: &ReadonlyStatusHandler, cx: &mut App) {
+        self.give_access(access, cx);
         if self.file.is_none()
             && let TabContent::Editor(ed) = &self.content
         {
             self.file = Some(FileState::new(ed.read(cx).document().clone()));
+        }
+    }
+    /// Its editors ask whether the file can be written.
+    pub(super) fn give_access(&self, access: &ReadonlyStatusHandler, cx: &mut App) {
+        for content in std::iter::once(&self.content).chain(self.mirrors.values()) {
+            if let TabContent::Editor(editor) = content {
+                access.give(&self.path, editor, cx);
+            }
         }
     }
     pub(super) fn dirty(&self) -> bool {
@@ -142,8 +152,10 @@ impl EditorArea {
             }
             self.open_at_path(path, OpenMode::Select, window, cx);
             let index = self.active.unwrap();
+            let access = self.read_only_handler(cx.weak_entity());
             let tab = &mut self.tabs[index];
             tab.content = Self::build_content(Opened::Text(doc.clone()), window, cx);
+            tab.give_access(&access, cx);
             for side in std::mem::take(&mut tab.mirrors).into_keys() {
                 tab.mirror(side, window, cx);
             }
@@ -383,6 +395,7 @@ impl EditorArea {
         self.reload_find(path, cx);
         // Without a tab, the document is read again when next asked for.
         self.documents.retain(|document| document.path != path);
+        let access = self.read_only_handler(cx.weak_entity());
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) else { return };
         // The editor stays, with its history, folds and place, unless the file can't have one any more.
         if let TabContent::Editor(editor) = &tab.content
@@ -404,7 +417,7 @@ impl EditorArea {
         tab.stamp = stamp(&tab.path);
         tab.content = Self::load(&tab.path, window, cx);
         tab.file = None;
-        tab.attach(cx);
+        tab.attach(&access, cx);
         for side in std::mem::take(&mut tab.mirrors).into_keys() {
             tab.mirror(side, window, cx);
         }
@@ -497,6 +510,21 @@ impl EditorArea {
     /// The format of an open file.
     pub(crate) fn format_of(&self, path: &Path) -> Option<jolt_editor::document::FileFormat> {
         self.entry(path)?.file.as_ref().map(|state| state.format)
+    }
+
+    /// Makes this project's files writable (`ReadonlyStatusHandler.getInstance`); `area` is this one.
+    pub(crate) fn read_only_handler(&self, area: gpui::WeakEntity<Self>) -> ReadonlyStatusHandler {
+        ReadonlyStatusHandler::new(&self.root, area)
+    }
+
+    /// Files have become writable, or not, by Jolt itself.
+    pub(crate) fn writability_changed(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        for path in paths {
+            if let Some(tab) = self.entry_mut(path) {
+                tab.stamp = stamp(path);
+            }
+        }
+        cx.notify();
     }
 
     /// Whether an open file is read-only.
