@@ -1,0 +1,36 @@
+[package]
+name = "jolt-update"
+description = "Looks for new versions of Jolt and installs them."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+# What `rustls` encrypts with. Without this feature it needs an assembler, NASM, to build on Windows.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+dunce.workspace = true
+log.workspace = true
+minisign-verify = "0.3"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+semver = { version = "1", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+sha2 = "0.11"
+tempfile = "3"
+# The system's certificates, for networks that check traffic with their own.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier", "win-system-proxy"] }
+
+[target.'cfg(unix)'.dependencies]
+flate2 = "1"
+rustix = { version = "1", features = ["fs"] }
+tar = { version = "0.4", default-features = false }
+
+[dev-dependencies]
+minisign = "0.11"
+
+# A program that plays Jolt, its installer and the helper, so not one for the usual test runner.
+[[test]]
+name = "installing"
+harness = false

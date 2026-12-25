@@ -21,6 +21,7 @@ jolt-settings = { path = "crates/jolt-settings" }
 jolt-syntax = { path = "crates/jolt-syntax" }
 jolt-theme = { path = "crates/jolt-theme" }
 jolt-ui = { path = "crates/jolt-ui" }
+jolt-update = { path = "crates/jolt-update" }
 jolt-workbench = { path = "crates/jolt-workbench" }
 
 anyhow = "1"
@@ -50,3 +51,7 @@ simd-adler32 = { opt-level = 3 }
 crc32fast = { opt-level = 3 }
 # Comparing big files takes minutes unoptimized.
 jolt-diff = { opt-level = 3 }
+# Signing an update feed, which the tests do often, takes a second each, and checking a package several.
+minisign = { opt-level = 3 }
+minisign-verify = { opt-level = 3 }
+sha2 = { opt-level = 3 }
