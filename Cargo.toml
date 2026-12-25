@@ -27,7 +27,8 @@ anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 env_logger = "0.11"
 gpui = "0.3.0"
-gpui_platform = { version = "0.3.0", features = ["font-kit"] }
+# Without `wayland` and `x11`, the Linux build is headless: it runs but opens no window.
+gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
 indexmap = "2"
 log = "0.4"
 roxmltree = "0.21"
