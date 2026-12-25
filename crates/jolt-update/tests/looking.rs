@@ -137,3 +137,19 @@ fn packages_are_checked() {
     server.serve("/package", "gone");
     assert_eq!(download(&update).unwrap().1, [300_000]);
 }
+
+#[test]
+fn an_update_has_the_install_for_itself() {
+    let (server, key) = (Server::start(), key());
+    server.offer("0.2.0", b"package", &key);
+    let jolt = jolt("0.1.0", server.source(&[&key]));
+    let update = jolt.updater.check().unwrap().unwrap();
+    let download = || jolt.updater.download(&update, |_| {}, &AtomicBool::new(false));
+    let package = download().unwrap();
+    // Neither a second one nor cleaning up after an earlier one may get in between.
+    assert_eq!(jolt.updater.clean_up().unwrap_err().to_string(), "Another update is under way");
+    assert!(download().is_err());
+    drop(package);
+    jolt.updater.clean_up().unwrap();
+    download().unwrap();
+}

@@ -2928,8 +2928,24 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 | Feature | What it is | Status |
 |---|---|---|
 | [Settings dialog](#settings-dialog) | Settings tree, pages and search | Partial |
+| [Updates](#updates) | New versions of Jolt itself | Partial |
 | [Color Scheme pages](#color-scheme-pages) | Own color schemes: every color and style | Partial |
 | [Keymap page](#keymap-page) | Actions and their shortcuts | Partial |
+
+#### Updates
+
+`crates/jolt-update`, described in [distribution.md](distribution.md).
+
+- **Works:** looking at a signed feed, downloading and checking the package, installing it once Jolt has quit, and opening the
+  same projects in the new version. The old version comes back if the new one ends before it shows a window, and doesn't offer that
+  one again.
+- **Missing:**
+  - All of the UI: Check for Updates, the toolbar's widget, the Updates settings page, the daily check and a word on how an update
+    went. Only the debug port's `update` starts one.
+  - The keys that sign the feeds, so no build looks for updates yet, and packages to install Jolt from.
+  - Another Jolt of the same install has to be closed by hand first.
+- **Checked:** whole updates with a stand-in for Jolt on each system (`tests/installing.rs`). With Jolt itself only on macOS: an
+  update, and one that doesn't start.
 
 #### Settings dialog
 

@@ -1,7 +1,7 @@
 # Distribution
 
-How Jolt gets onto people's machines and stays up to date. This is a plan: so far only the builds
-and tests in `.github/workflows/ci.yml` exist.
+How Jolt gets onto people's machines and stays up to date. Most of this is a plan: so far there are the
+builds and tests in `.github/workflows/ci.yml` and the updater without its UI, in `crates/jolt-update`.
 
 ## Decisions
 
@@ -178,9 +178,13 @@ package manager can turn the check off in Settings, and `brew upgrade` and `wing
 ### The feed
 
 Each channel (stable, nightly) has a JSON file on updates.jolteditor.com with the channel, version, date, notes, and
-each platform's file on GitHub Releases with its size and SHA-256.
+each platform's file on GitHub Releases with its size and SHA-256. `Feed` in `crates/jolt-update/src/feed.rs` is its
+form. It is served as text inside another JSON object, beside its signature (`Signed`): with a file for each, a copy
+kept somewhere on the way could pair a new feed with an old signature.
 
-- **The feed is signed** with a key of our own (minisign, which Tauri's updater uses too). With no
+- **The feed is signed** with a key of our own (minisign, which Tauri's updater uses too). minisign 2 makes
+  keys that quantum computers can't break either (SLH-DSA) unless told otherwise. As copies trust a key for years, ours should
+  be of that kind. With no
   developer certificate this is the only proof that an update is ours, so it is in from the first
   release. Jolt has the public keys built in.
 - **The version and channel are inside what is signed**, and Jolt refuses a version that isn't newer
@@ -194,10 +198,13 @@ each platform's file on GitHub Releases with its size and SHA-256.
 1. Look once a day, as IntelliJ does (`UpdateCheckerService.java`), and when asked.
 2. Download in the background, except on a metered connection. Check the feed's signature, then the
    file's size and hash.
-3. Offer to restart. Nothing is replaced while a Jolt window is open.
-4. Start a copy of the running executable as a helper, and quit. The helper waits for every Jolt
-   process to exit, installs the update and starts the new version.
-5. The new version reports to the helper once its window shows. If it exits before that, the helper
+3. Offer to restart. Nothing is replaced while a Jolt window is open, and another Jolt of the same install has to be
+   closed first.
+4. On macOS and Linux, unpack the update beside the install and ask it for its version (`jolt --version`). One that
+   doesn't run on this system is found out while Jolt is still open.
+5. Start a copy of the running executable as a helper, and quit. The helper waits for Jolt to exit, installs the update
+   and starts the new version, which opens the same projects.
+6. The new version reports to the helper once a window shows. If it exits before that, the helper
    puts the old version back, starts it, and that version doesn't offer the same update again.
 
 | Platform | How the helper installs it |
@@ -209,7 +216,15 @@ each platform's file on GitHub Releases with its size and SHA-256.
 The helper is what makes putting the old version back possible on Windows too. Deno does this from its
 launcher, and only on macOS and Linux.
 
-Jolt has no HTTP client yet; the updater will need one.
+The Jolts of an install and the helper share a folder in the caches folder (`updates/`), with the helper's log,
+`update.log`. `crates/jolt-update/tests/installing.rs` goes through whole updates with a stand-in for Jolt. The real one
+can be tried with `cargo run -p jolt-update --example serve` and the debug port's `update`.
+
+Still open:
+
+- **macOS may want to be asked** before one app changes another in `/Applications` (App Management, in Privacy &
+  Security). Whether it takes the helper for Jolt itself has to be tried with a downloaded, installed app.
+- **Going back on Windows** restores the files, but the list of installed programs keeps the version that failed.
 
 ### What to port from IntelliJ
 

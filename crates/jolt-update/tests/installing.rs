@@ -98,7 +98,11 @@ impl Jolt {
         match arguments[0].as_str() {
             "stay" => {
                 self.tell("stays");
-                wait(|| self.shared.join("quit").exists())
+                // It must not remove the update that the other Jolt is getting ready.
+                wait(|| {
+                    _ = updater.clean_up();
+                    self.shared.join("quit").exists()
+                })
             }
             "check" => {
                 self.tell(&format!("offers {:?}", updater.check()?.map(|update| update.version.to_string())));
@@ -195,7 +199,7 @@ impl Setup {
 
     /// The version in place, once the helper is through, and the names beside the install.
     fn result(&self) -> Result<(String, usize)> {
-        let lock = fs::File::open(self.state().join("helper.lock"))?;
+        let lock = fs::File::open(self.state().join("update.lock"))?;
         wait(|| lock.try_lock().is_ok()).with_context(|| self.helper_log())?;
         let role = fs::read_to_string(program(&self.root()).with_file_name("role.txt"))?;
         Ok((role.split(' ').next().unwrap().into(), fs::read_dir(self.root().parent().unwrap())?.count()))

@@ -17,8 +17,10 @@ mod replace;
 mod state;
 
 use std::ffi::OsString;
+use std::fs::File;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use semver::Version;
@@ -39,15 +41,17 @@ pub struct Updater {
     running: Running,
 }
 
-/// A new version's package, downloaded and checked.
+/// A new version's package, downloaded and checked. As long as it is there, nothing else updates or cleans up the install.
 pub struct Package {
     pub version: Version,
     path: PathBuf,
+    lock: File,
 }
 
-/// A new version that only needs Jolt to quit.
+/// A new version that only needs Jolt to quit. What it takes is removed by a later [`Updater::clean_up`] if it never does.
 pub struct Ready {
     pub version: Version,
+    lock: File,
     plan: helper::Plan,
 }
 
@@ -81,20 +85,21 @@ impl Updater {
     pub fn download(&self, update: &Update, progress: impl FnMut(u64), cancelled: &AtomicBool) -> Result<Package> {
         // Better to know before the download than after.
         self.install.check_writable()?;
-        let Some(_lock) = self.state.lock("download")? else { bail!("Another Jolt is downloading the update") };
+        // Another Jolt may just be cleaning up, as each does after its start.
+        let lock = self.lock(Duration::from_secs(1))?;
         let path = self.state.package(&update.version);
         download::package(self.source()?, update, &path, &self.version, progress, cancelled)?;
-        Ok(Package { version: update.version.clone(), path })
+        Ok(Package { version: update.version.clone(), path, lock })
     }
 
     /// Does all of the update that can be done, and can fail, while Jolt is still open.
     pub fn prepare(&self, package: Package, update: &Update) -> Result<Ready> {
-        let Package { version, path } = package;
+        let Package { version, path, lock } = package;
         // Of an update that was got ready before and not installed.
-        self.clean_up()?;
+        helper::clean_up(&self.install, &self.state)?;
         let step = replace::Step::prepare(&self.install, &path, update, &self.state)?;
         let plan = helper::Plan::new(&self.install, &self.version, &version, step, &self.state);
-        Ok(Ready { version, plan })
+        Ok(Ready { version, lock, plan })
     }
 
     /// Whether a Jolt of this install runs other than this one: the update has to wait for it.
@@ -108,7 +113,10 @@ impl Updater {
         if self.others_run()? {
             bail!("Another Jolt is still open");
         }
-        ready.plan.start(arguments, &self.state).context("Cannot start the update")
+        ready.plan.start(arguments, &self.state).context("Cannot start the update")?;
+        // The helper takes it over once this process has ended, however long that takes.
+        std::mem::forget(ready.lock);
+        Ok(())
     }
 
     /// Tells the helper that this version works, once a window shows. Without a helper waiting nothing happens.
@@ -121,9 +129,13 @@ impl Updater {
         self.state.take_outcome()
     }
 
-    /// Removes what an earlier update left, unless its helper is still at it.
+    /// Removes what an earlier update left. Fails while there is one under way, in this Jolt or another.
     pub fn clean_up(&self) -> Result<()> {
-        let Some(_lock) = self.state.lock(helper::LOCK)? else { bail!("An update is being installed") };
+        let _lock = self.lock(Duration::ZERO)?;
         helper::clean_up(&self.install, &self.state)
+    }
+
+    fn lock(&self, longest: Duration) -> Result<File> {
+        self.state.wait_for_lock(helper::LOCK, longest)?.context("Another update is under way")
     }
 }

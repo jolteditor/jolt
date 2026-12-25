@@ -52,7 +52,7 @@ pub fn init(cx: &mut App) {
             }
             timer.await;
             if let Err(error) = updater.clean_up() {
-                log::warn!("cannot remove what is left of an update: {error:#}");
+                log::info!("not cleaning up after updates: {error:#}");
             }
         })
         .await;

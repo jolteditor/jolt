@@ -66,15 +66,18 @@ impl State {
 
     /// Waits until no Jolt of the install runs, and keeps new ones from starting.
     pub fn wait_for_exit(&self, longest: Duration) -> Result<File> {
-        let file = self.lock_file(RUNNING)?;
+        self.wait_for_lock(RUNNING, longest)?.context("Jolt was still open")
+    }
+
+    pub fn wait_for_lock(&self, name: &str, longest: Duration) -> Result<Option<File>> {
         let start = Instant::now();
-        while !locked(file.try_lock())? {
-            if start.elapsed() > longest {
-                bail!("Jolt was still open");
+        loop {
+            let lock = self.lock(name)?;
+            if lock.is_some() || start.elapsed() >= longest {
+                return Ok(lock);
             }
             std::thread::sleep(POLL);
         }
-        Ok(file)
     }
 
     /// Whether any Jolt of the install runs.

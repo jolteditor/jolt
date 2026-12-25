@@ -18,7 +18,8 @@ use crate::state::{Outcome, State, remove};
 /// The helper's only argument besides the plan's path.
 const ARGUMENT: &str = "--install-update";
 pub const PLAN: &str = "plan.json";
-pub const LOCK: &str = "helper";
+/// Held through a whole update, first by Jolt and then by the helper.
+pub const LOCK: &str = "update";
 const LOG: &str = "update.log";
 pub const OPEN: &str = "/usr/bin/open";
 
@@ -94,7 +95,6 @@ pub fn run_if_asked() -> Option<ExitCode> {
     }
     let result = arguments.next().context("no plan").and_then(|plan| {
         let plan: Plan = serde_json::from_slice(&fs::read(plan)?)?;
-        let Some(_lock) = plan.state.lock(LOCK)? else { bail!("another helper is at it") };
         Helper { log: fs::File::create(plan.state.path(LOG))?, began: Instant::now(), plan }.run()
     });
     Some(if result.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
@@ -113,8 +113,13 @@ impl Helper {
 
     fn run(self) -> Result<()> {
         self.note(format_args!("updating {} from {} to {}", self.plan.root.display(), self.plan.from, self.plan.to));
-        let running = match self.plan.state.wait_for_exit(LONGEST_EXIT) {
-            Ok(running) => running,
+        // Only then does it let go of the update's lock.
+        let locks = self.plan.state.wait_for_exit(LONGEST_EXIT).and_then(|running| {
+            let lock = self.plan.state.lock(LOCK)?.context("Another update is under way")?;
+            Ok((running, lock))
+        });
+        let (running, _lock) = match locks {
+            Ok(locks) => locks,
             // The old version is still there, so there is nothing to start either.
             Err(error) => return self.finish(Some(error)),
         };
@@ -181,7 +186,9 @@ impl Helper {
             if let Some(status) = ended
                 && !self.plan.state.is_running()?
             {
-                bail!("The new version ended before it showed a window ({status})");
+                // That of `open` tells nothing about the app.
+                let status = if self.plan.start[0] == OPEN { String::new() } else { format!(" ({status})") };
+                bail!("The new version ended before it showed a window{status}");
             }
             if start.elapsed() > LONGEST_START {
                 self.note("the new version did not report, but runs");
