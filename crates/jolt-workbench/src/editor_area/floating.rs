@@ -40,9 +40,13 @@ impl Satellite {
                     area.tab_action(&event.id, i, window, cx);
                 }
                 "MoveEditorToOppositeTabGroup" => area.dock(side, self.source, cx),
-                "GotoLine" | "PasteMultiple" | "RevealIn" | "OpenInAssociatedApplication" | "CopyReference" | "$SearchWeb" => {
-                    area.perform(event, window, cx)
-                }
+                "GotoLine"
+                | "GotoCustomRegion"
+                | "PasteMultiple"
+                | "RevealIn"
+                | "OpenInAssociatedApplication"
+                | "CopyReference"
+                | "$SearchWeb" => area.perform(event, window, cx),
                 _ => cx.propagate(),
             }
         });

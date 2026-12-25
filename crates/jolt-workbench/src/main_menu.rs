@@ -522,6 +522,8 @@ fn present_action(
         "CloseAllProjects" | "CloseOtherProjects" => {
             return Some(MenuPresentation { visible: projects > 1, ..MenuPresentation::new(text, projects > 1) });
         }
+        // `GotoCustomRegionAction.update`.
+        "GotoCustomRegion" if editor.is_none() => return Some(MenuPresentation::hidden()),
         "NextProjectWindow" | "PreviousProjectWindow" => return Some(MenuPresentation::new(text, projects > 1)),
         // `StartUseVcsAction` and `GitInit`: without a repository.
         "Start.Use.Vcs" | "Git.Init" if state.context.as_ref().is_some_and(|context| context.vcs.is_some()) => {
@@ -598,7 +600,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         "EditorIndentSelection" => item.enabled = editor.selection,
         "FillParagraph" => item.enabled = editor.can_fill,
         "MoveElementLeft" | "MoveElementRight" => item.enabled = editor.can_move_element,
-        "PasteMultiple" | "GotoLine" | "GotoNextError" | "GotoPreviousError" => {}
+        "PasteMultiple" | "GotoLine" | "GotoCustomRegion" | "GotoNextError" | "GotoPreviousError" => {}
         "ShowErrorDescription" => item.enabled = editor.problem,
         "GotoNextElementUnderCaretUsage" | "GotoPrevElementUnderCaretUsage" | "HighlightUsagesInFile" => {}
         "CommentByLineComment" => item.enabled = editor.comments.0,

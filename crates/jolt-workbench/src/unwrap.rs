@@ -26,8 +26,7 @@ pub(crate) fn show(area: &mut EditorArea, editor: &Entity<Editor>, window: &mut 
     target_chooser::show(
         area,
         editor,
-        title,
-        names,
+        target_chooser::Choices { title, names, filters: true },
         move |editor, index, cx| editor.show_unwrapping(index.and_then(|index| shown.get(index)), cx),
         move |editor, index, window, cx| {
             if let Some(option) = options.get(index).cloned() {

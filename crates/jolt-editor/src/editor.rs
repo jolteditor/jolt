@@ -63,6 +63,7 @@ mod line_ends;
 pub(crate) mod links;
 pub(crate) mod live_templates;
 mod mouse_carets;
+mod named_regions;
 pub(crate) mod navigation;
 pub(crate) mod occurrences;
 pub(crate) mod offered_commands;
@@ -166,6 +167,7 @@ pub const ACTIONS: &[&str] = &[
     "UnselectPreviousOccurrence",
     "PasteMultiple",
     "GotoLine",
+    "GotoCustomRegion",
     "GotoNextError",
     "GotoNextElementUnderCaretUsage",
     "GotoPrevElementUnderCaretUsage",

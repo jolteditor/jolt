@@ -1345,6 +1345,10 @@ impl EditorArea {
             }
             "Vcs.RollbackChangedLines" | "Vcs.ShowDiffChangedLines" => self.act_on_selected_changes(&action.id, window, cx),
             "GotoLine" => self.perform_goto_line(window, cx),
+            "GotoCustomRegion" => {
+                let TabContent::Editor(editor) = &tab.content else { return };
+                crate::target_chooser::show_named_regions(&editor.clone(), window, cx);
+            }
             "PasteMultiple" => crate::content_chooser::paste_from_history(&self.root, window, cx),
             "CompareClipboardWithSelection" => {
                 let TabContent::Editor(editor) = &tab.content else { return };

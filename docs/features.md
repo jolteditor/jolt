@@ -1378,7 +1378,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     answer, and in languages without one, it comes from the syntax tree (`jolt-syntax`), by the rules of IntelliJ's open
     plugins: Java, JSON, YAML, TOML, shell, Markdown, HTML, XML and Python. Others get Java's rules, Ruby its own.
   - The text in place of what is folded says what it is, such as `{ 3 keys }` or a documentation comment's first line.
-  - Regions named by comments (`region`, `<editor-fold>`), also in files with a server.
+  - Regions named by comments (`region`, `<editor-fold>`), also in files with a server. Navigate | Custom Folding… (⌥⌘.)
+    lists them, those in others further in, to go to one.
   - Arrows in the gutter, fading in while the mouse is over it. A click folds or unfolds, with Option (Alt) also what is inside.
   - Folding inside folding, and all the actions: Expand and Collapse, Recursively, All (in two steps), To Level 1 to 5, Documentation
     Comments, Fold Selection, and the toggle. Fold Code Block folds the block around the caret, and the next one out if
@@ -1397,7 +1398,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Differs:**
   - Left and Right step over folded text at once. In IntelliJ the caret goes through each character of the placeholder.
   - A folded region stays folded when an edit moves only one of its ends, where IntelliJ unfolds it.
-  - Both kinds of region comments work in one file. IntelliJ knows only the kind it meets first.
+  - Both kinds of region comments work in one file. IntelliJ knows only the kind it meets first. It also misses some block
+    comments before a member.
+  - Back returns from Custom Folding… to where the caret was. IntelliJ goes back to an older place, as it doesn't note this jump.
   - A YAML file's first comments fold on their own, not with the first document. Styles and scripts in HTML fold inside too.
 - **Checked:**
   - What can be folded, and as what, in sample files of the seven languages the reference knows: the same but for the above.
@@ -1405,6 +1408,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - 1,000 random runs of the actions and caret moves against the reference: 1 differs, by the column kept when moving up
     from a placeholder. Left and Right were left out.
   - Fold Code Block from 78 places in Java, three times each: the same regions and caret as the reference.
+  - Custom Folding… against the reference, light: three lists' sizes, places and pixels, the keys, where it leads and how far it
+    scrolls, and the hint in a file without regions.
   - Arrows, placeholders, the hover popup and the settings page against the reference, light. Only text smoothing differs.
   - Rust, Go and Python servers, typing beside folds, undo, split, wrapped lines, dark drawing.
 - **Not checked:** dark against the reference; several carets in folded text; folding in very large files with wrapped lines.

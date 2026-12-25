@@ -113,7 +113,7 @@ fn lines(range: &Range<usize>, text: &ropey::Rope) -> (usize, usize) {
     (line(range.start), line(range.end.saturating_sub(1).max(range.start)))
 }
 
-fn found_in_tree(syntax: &jolt_syntax::Syntax, text: &ropey::Rope) -> Vec<FoldingRange> {
+pub(super) fn found_in_tree(syntax: &jolt_syntax::Syntax, text: &ropey::Rope) -> Vec<FoldingRange> {
     syntax.parse(text, None);
     let found = syntax.folds(text).into_iter();
     let shown = |fold: jolt_syntax::Fold| FoldingRange {
