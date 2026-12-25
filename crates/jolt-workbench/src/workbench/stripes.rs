@@ -319,6 +319,7 @@ impl Workbench {
             .h_full()
             .flex()
             .flex_col()
+            .opacity(self.frame_opacity(window, cx))
             .when(!theme.is_islands(), |d| d.bg(stripe::background(theme)))
             // `ResizeStripeManager`'s `PopupHandler`.
             .on_mouse_down(
@@ -696,7 +697,7 @@ pub(super) fn balloon_target(id: &'static str, bounds: &super::StripeBounds, but
         }
         // `createPositionTracker` for the tool windows' pane, without a pointer. Without bars the pane is a gap away from the frame's
         // sides, which IntelliJ counts twice.
-        let (top, gap) = (main_toolbar_theme::height(cx.theme()), frame_options::empty_gap(cx.theme()));
+        let (top, gap) = (header_height(cx), frame_options::empty_gap(cx));
         let pane = size(window.viewport_size().width - gap * 2., window.viewport_size().height - top - status_bar_height(cx));
         let (middle_x, middle_y) = (((pane.width - px(1.)) / 2.).floor(), ((pane.height - px(1.)) / 2.).floor());
         let at = match buttons.borrow().get(id)?.anchor {

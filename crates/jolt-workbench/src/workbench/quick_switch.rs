@@ -121,16 +121,10 @@ fn view_mode_entries(full_screen: bool, cx: &App) -> Vec<ListEntry> {
     for entry in &mut entries {
         let MenuEntry::Item(item) = entry else { continue };
         let id = item.id.to_string();
-        // `TogglePresentationModeAction.update` and the like: what the mode would change to.
-        let text = match id.as_str() {
-            "TogglePresentationMode" | "ToggleDistractionFreeMode" | "ToggleZenMode" => Some(format!("action.{id}.enter")),
-            "ToggleFullScreen" => Some(format!("action.{id}.text.{}", if full_screen { "exit" } else { "enter" })),
-            _ => None,
-        };
-        if let Some(key) = text {
+        if let Some(key) = mode_text(&id, full_screen, cx) {
             item.text = message(ACTIONS, &key, &[], cx).into();
         }
-        let ported = matches!(id.as_str(), "ToggleFullScreen" | "ToggleCompactMode");
+        let ported = matches!(id.as_str(), "ToggleFullScreen" | "ToggleCompactMode" | "ToggleDistractionFreeMode");
         item.unported = !ported;
         item.set_enabled(ported);
         if matches!(id.as_str(), "ToggleCompactMode" | "TogglePresentationAssistantAction") {

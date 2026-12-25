@@ -16,8 +16,8 @@
 //! the traffic lights. Left: project and branch widgets; right: run widget, search, settings.
 
 use gpui::{
-    AnyElement, App, Div, Edges, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient,
+    AnyElement, App, Div, Edges, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder as _, px,
 };
 use jolt_ui::current_theme::{main_toolbar, run_widget, window as window_theme};
@@ -25,6 +25,38 @@ use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::icons::{general, run};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon};
+
+/// `CompactHeaderView`: the window's title (`SimpleCustomDecorationPath`) in a narrow header, in place of the toolbar.
+pub fn render_compact(title: &str, window: &mut Window, cx: &App) -> impl IntoElement + use<> {
+    /// `SimpleCustomDecorationPath.insets`.
+    const TOP_INSET: i32 = 2;
+    let theme = cx.theme();
+    let active = jolt_ui::popup_window::is_active(window, cx);
+    let label = jolt_ui::gui_form::label_size(title, window, cx);
+    let height = main_toolbar::COMPACT_HEADER_HEIGHT;
+    // `GridBagLayout` has the label's cell in the middle, at whole pixels, also one wider than the window.
+    let left = (f32::from(window.viewport_size().width) as i32 - label.width) / 2;
+    let top = (f32::from(height) as i32 - TOP_INSET - label.height) / 2 + TOP_INSET;
+    let bounds = jolt_ui::gui_form::Rectangle { x: left, y: top, width: label.width, height: label.height };
+    header_mouse(div().id("window-title"))
+        .relative()
+        .h(height)
+        .flex_none()
+        .overflow_hidden()
+        .bg(main_toolbar::background(theme, active))
+        .children(jolt_ui::gui_form::colored_label(title.to_owned(), Some(bounds), main_toolbar::dropdown::title_foreground(theme), cx))
+}
+
+/// The header moves the window, and a double click zooms or minimizes it as the system is set to.
+fn header_mouse(header: Stateful<Div>) -> Stateful<Div> {
+    header.on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
+        if event.click_count == 2 {
+            window.titlebar_double_click();
+        } else {
+            window.start_window_move();
+        }
+    })
+}
 
 /// Width kept free for the macOS window buttons (`macWindowButtonsGap`: 26 + 52).
 pub(crate) const MAC_WINDOW_BUTTONS_GAP: f32 = if cfg!(target_os = "macos") { 78. } else { 0. };
@@ -143,8 +175,7 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &mut Wind
     let run_color = run_widget::run_icon_color(theme);
     let icon_color = run_widget::icon_color(theme);
 
-    div()
-        .id("main-toolbar")
+    header_mouse(div().id("main-toolbar"))
         .relative()
         .h(main_toolbar::height(theme))
         .flex_none()
@@ -157,13 +188,6 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &mut Wind
         })
         .text_color(main_toolbar::foreground(theme))
         .text_size(main_toolbar::font_size(theme))
-        .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
-            if event.click_count == 2 {
-                window.titlebar_double_click();
-            } else {
-                window.start_window_move();
-            }
-        })
         // The header leaves `macWindowButtonsGap` free; the left toolbar (`MainToolbarLeft`) starts
         // there, its widgets side by side.
         .child(div().w(px(MAC_WINDOW_BUTTONS_GAP)).flex_none())
@@ -334,16 +358,42 @@ pub fn project_icon_center(theme: &Theme) -> Pixels {
 /// horizontal two-segment ramp blended toward the window color by its height. Here the ramp is two
 /// horizontal gradients and the downward fade a vertical gradient over them, which is the same
 /// interpolation.
-pub fn project_gradient(model: &MainToolbarModel, theme: &Theme) -> Option<AnyElement> {
-    let center = theme.color_opt(&format!("RecentProject.Color{}.MainToolbarGradientStart", model.color_index()))?;
-    let main = window_theme::background(theme);
-    let blended = jolt_ui::color_util::blend_colors_in_rgb(main, center, 0.85 * f64::from(center.a));
-    let center_x = project_icon_center(theme);
-    let length = px(theme.int("RecentProject.MainToolbarGradient.width", 700) as f32);
-    let height = px(theme.int("RecentProject.MainToolbarGradient.height", 200) as f32);
+#[derive(Clone, Copy)]
+pub struct FrameGradient {
+    /// The window color, and the brightest one.
+    main: Hsla,
+    blended: Hsla,
+    /// Where it is brightest, and how far it goes to the right of there and down.
+    center_x: Pixels,
+    length: Pixels,
+    height: Pixels,
+}
 
-    let layer = || div().absolute().top_0().h(height);
-    Some(
+impl FrameGradient {
+    /// The gradient of the project's color. In a window that isn't active it is painted at `opacity` over the window color.
+    pub fn new(model: &MainToolbarModel, opacity: f32, theme: &Theme) -> Option<Self> {
+        let center = theme.color_opt(&format!("RecentProject.Color{}.MainToolbarGradientStart", model.color_index()))?;
+        let main = window_theme::background(theme);
+        let blended = jolt_ui::color_util::blend_colors_in_rgb(main, center, 0.85 * f64::from(center.a));
+        Some(Self {
+            main,
+            blended: jolt_ui::color_util::alpha_blending(blended.opacity(opacity), main),
+            center_x: project_icon_center(theme),
+            length: px(theme.int("RecentProject.MainToolbarGradient.width", 700) as f32),
+            height: px(theme.int("RecentProject.MainToolbarGradient.height", 200) as f32),
+        })
+    }
+
+    /// Its color at a point of the window.
+    pub fn color_at(&self, at: Point<Pixels>) -> Hsla {
+        let along = if at.x < self.center_x { at.x / self.center_x } else { 1. - (at.x - self.center_x) / self.length };
+        let strength = along.clamp(0., 1.) * (1. - at.y / self.height).clamp(0., 1.);
+        jolt_ui::color_util::mix(self.main, self.blended, f64::from(strength))
+    }
+
+    pub fn render(self) -> AnyElement {
+        let Self { main, blended, center_x, length, height } = self;
+        let layer = || div().absolute().top_0().h(height);
         div()
             .absolute()
             .top_0()
@@ -356,8 +406,8 @@ pub fn project_gradient(model: &MainToolbarModel, theme: &Theme) -> Option<AnyEl
                 linear_color_stop(main.opacity(0.), 0.),
                 linear_color_stop(main, 1.),
             )))
-            .into_any_element(),
-    )
+            .into_any_element()
+    }
 }
 
 /// The gradient of the themes without islands (`ProjectWindowCustomizerService.paint`): the header's background turns into

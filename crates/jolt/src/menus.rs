@@ -40,6 +40,7 @@ const IMPLEMENTED: &[&str] = &[
     "ShowMembersInNavigationBar",
     "ViewToolButtons",
     "ViewStatusBar",
+    "ViewToolBar",
     "ToggleBookmark",
     "ShowBookmarks",
     "GotoNextBookmark",

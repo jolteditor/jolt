@@ -10,6 +10,7 @@
 //! - `cursor`: the cursor requested at the mouse position (the system cursor is absent from PNGs).
 //! - `menubar NAME`, `group ID`, `perform ID`: inspect the native menu, inspect an action group,
 //!   or dispatch a named action to the focused element.
+//! - `tabs NAME JSON`: sets an option of the Editor Tabs page, by its key in the settings, without saving it (`tabs placement "bottom"`).
 //! - `appearance NAME true|false`: turns an option of the Appearance page on or off, by its key in the settings, without saving it.
 //! - `openproject PATH`: opens another project, as Open does.
 //! - `unsaved`: the files with unsaved changes in the window's editors.
@@ -577,6 +578,16 @@ impl State {
                         return Err(format!("no option {name}"));
                     }
                     cx.set_global(jolt_settings::AppearanceOptions::from_json(&options));
+                    cx.refresh_windows();
+                }
+                "tabs" => {
+                    let [name, value] = args[..] else { return Err("expected NAME JSON".into()) };
+                    let mut options = jolt_settings::TabOptions::get(cx).json();
+                    if options.get(name).is_none() {
+                        return Err(format!("no option {name}: {options}"));
+                    }
+                    options[name] = serde_json::from_str(value).map_err(|e| e.to_string())?;
+                    cx.set_global(jolt_settings::TabOptions::load(&options));
                     cx.refresh_windows();
                 }
                 "perform" => {

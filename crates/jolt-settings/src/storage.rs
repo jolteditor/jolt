@@ -117,6 +117,7 @@ pub fn load(cx: &mut App) {
         file_details: options.get("showInplaceComments").and_then(Value::as_bool).unwrap_or(false),
         rules: options.get("fileNestingRules").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
     });
+    crate::view_modes::load(cx);
     cx.set_global(crate::TabOptions::load(options.get("editorTabs").unwrap_or(&Value::Null)));
     cx.set_global(GeneralOptions::load(options.get("general").unwrap_or(&Value::Null)));
     cx.set_global(PreviewTabs(options.get("openInPreviewTabIfPossible").and_then(Value::as_bool).unwrap_or(false)));
@@ -199,6 +200,9 @@ pub fn load(cx: &mut App) {
         }
         if let Some(value) = editor.get("lineNumbers").and_then(Value::as_bool) {
             settings.line_numbers = value;
+        }
+        if let Some(value) = editor.get("gutterIcons").and_then(Value::as_bool) {
+            settings.gutter_icons = value;
         }
         if let Some(value) = editor.get("rightMargin").and_then(Value::as_bool) {
             settings.right_margin = value;
@@ -761,6 +765,7 @@ pub fn save(cx: &App) {
     editor.insert("blinkCaret".into(), json!(settings.blink_caret));
     editor.insert("blinkPeriod".into(), json!(settings.blink_period_ms));
     editor.insert("lineNumbers".into(), json!(settings.line_numbers));
+    editor.insert("gutterIcons".into(), json!(settings.gutter_icons));
     editor.insert("rightMargin".into(), json!(settings.right_margin));
     editor.insert("roundedHighlighting".into(), json!(settings.rounded_highlighting));
     editor.insert("codeLens".into(), json!(settings.code_lens));

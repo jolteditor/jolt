@@ -105,8 +105,6 @@ mod workbench;
 use std::path::PathBuf;
 
 use gpui::{App, AppContext as _, Bounds, Task, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size};
-use jolt_ui::ActiveTheme;
-use jolt_ui::current_theme::main_toolbar as toolbar_theme;
 
 pub use commit_view::VcsSettings;
 pub use workbench::{Workbench, choose_frame_option, frame_option, save_all};
@@ -326,7 +324,7 @@ pub fn open_project(
 
 fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<WindowHandle<Workbench>>> {
     let title = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let toolbar_height = toolbar_theme::height(cx.theme());
+    let toolbar_height = workbench::header_height(cx);
     // A fractional origin makes the window a pixel taller once macOS rounds its frame.
     let mut bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
     bounds.origin = point(bounds.origin.x.round(), bounds.origin.y.round());

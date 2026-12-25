@@ -1,13 +1,15 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ide/actions/ViewStatusBarAction.java
+// - platform/platform-impl/src/com/intellij/ide/actions/ViewToolbarAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/ViewToolWindowButtonsAction.java
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/widget/StatusBarWidgetsActionGroup.kt
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/widget/StatusBarWidgetSettings.kt
 // - platform/platform-impl/src/com/intellij/toolWindow/ToolWindowPaneNewButtonManager.kt
 // - platform/platform-impl/src/com/intellij/openapi/application/impl/islands/IslandsUICustomization.kt
+// - platform/platform-impl/src/com/intellij/openapi/application/impl/islands/IslandsInactiveFrameGraphics2D.kt
 
-//! The parts of the frame that View | Appearance shows and hides: the tool window bars, the status
+//! The parts of the frame that View | Appearance shows and hides: the main toolbar, the tool window bars, the status
 //! bar and its widgets, and the room the islands keep at the window's edges without them.
 
 use jolt_settings::AppearanceOptions;
@@ -98,6 +100,7 @@ pub fn frame_option(id: &str, cx: &App) -> Option<bool> {
         "ViewToolButtons" => Some(options(cx).tool_window_bars),
         stripes::SHOW_NAMES => Some(options(cx).tool_window_names),
         "ViewStatusBar" => Some(options(cx).status_bar),
+        "ViewToolBar" => Some(options(cx).main_toolbar),
         PROJECT_GRADIENT => Some(options(cx).project_colors_in_toolbar),
         _ => match id.strip_prefix(TOGGLE_WIDGET) {
             Some(widget) => WIDGETS.iter().find(|factory| factory.id == widget && factory.ported).map(|_| is_widget_on(widget, cx)),
@@ -117,6 +120,7 @@ pub fn choose_frame_option(id: &str, cx: &mut App) -> bool {
         "ViewToolButtons" => options.tool_window_bars = !on,
         stripes::SHOW_NAMES => options.show_tool_window_names(!on),
         "ViewStatusBar" => options.status_bar = !on,
+        "ViewToolBar" => options.main_toolbar = !on,
         PROJECT_GRADIENT => options.project_colors_in_toolbar = !on,
         _ => {
             let widget = id.strip_prefix(TOGGLE_WIDGET).and_then(|id| WIDGETS.iter().find(|widget| widget.id == id));
@@ -203,17 +207,27 @@ pub(super) fn status_bar_menu(editor: Option<bool>, hovered: Option<&str>, cx: &
 }
 
 /// `Islands.emptyGap`: the room the islands keep at a side of the window without a bar there
-/// (`updateToolWindowPaneBorders`, `onStatusBarVisibilityChanged`).
-pub(super) fn empty_gap(theme: &Theme) -> Pixels {
-    if theme.is_islands() { px(theme.int("Islands.emptyGap", 4) as f32) } else { px(0.) }
+/// (`updateToolWindowPaneBorders`, `onStatusBarVisibilityChanged`), which distraction free mode has none of.
+pub(super) fn empty_gap(cx: &App) -> Pixels {
+    let theme = cx.theme();
+    if theme.is_islands() && !jolt_editor::ViewMode::get(cx).distraction_free {
+        px(theme.int("Islands.emptyGap", 4) as f32)
+    } else {
+        px(0.)
+    }
 }
 
 /// The height the status bar takes at the frame's bottom, or without it the gap there.
 pub(crate) fn status_bar_height(cx: &App) -> Pixels {
-    if options(cx).status_bar { px(crate::status_bar::height(cx)) } else { empty_gap(cx.theme()) }
+    if options(cx).status_bar { px(crate::status_bar::height(cx)) } else { empty_gap(cx) }
 }
 
 impl Workbench {
+    /// How opaque the frame's parts around the islands are, by whether the window is active.
+    pub(super) fn frame_opacity(&self, window: &Window, cx: &App) -> f32 {
+        islands::frame_opacity(cx.theme(), jolt_ui::popup_window::is_active(window, cx))
+    }
+
     /// `ToolWindowPaneNewButtonManager.updateToolStripesVisibility`: a stripe shows while the tool
     /// window bars do, or lie over the frame for a drag or a held key, unless it has no buttons.
     pub(super) fn shows_stripe(&self, side: Anchor, cx: &App) -> bool {
@@ -233,7 +247,7 @@ impl Workbench {
     pub(super) fn side_widths(&self, cx: &App) -> (Pixels, Pixels) {
         let width = |side| {
             // The stripe's border toward the content is a pixel wide.
-            if self.shows_stripe(side, cx) { self.bar_metrics(side == Anchor::Left, cx).width + px(1.) } else { empty_gap(cx.theme()) }
+            if self.shows_stripe(side, cx) { self.bar_metrics(side == Anchor::Left, cx).width + px(1.) } else { empty_gap(cx) }
         };
         (width(Anchor::Left), width(Anchor::Right))
     }

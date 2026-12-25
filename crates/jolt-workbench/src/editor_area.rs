@@ -672,7 +672,7 @@ impl EditorArea {
     // EditorWindow.doTrimSize and getTabClosingOrder. Never evict a dirty
     // buffer silently. Multiple views of a file share one save/recovery state.
     fn trim_group(&mut self, side: usize, cx: &mut Context<Self>) {
-        let limit = TabOptions::get(cx).limit;
+        let limit = jolt_settings::view_modes::tab_limit(cx);
         while self.tabs.iter().filter(|t| t.in_side(side)).count() > limit {
             let Some(i) = self
                 .tabs
@@ -1705,6 +1705,9 @@ impl EditorArea {
         let actions = editor_tabs::actions_insets(theme);
         let button = px(jolt_ui::action_toolbar::BUTTON_HEIGHT);
         let vertical = TabOptions::get(cx).vertical();
+        let below = TabOptions::get(cx).after() && !vertical;
+        // Above the editor the row holds the top border too (`JBEditorTabsBorder.effectiveBorder`).
+        let top = if vertical || below { px(0.) } else { editor_tabs::TOP_BORDER };
         let bottom_line = !self.selected(side).and_then(|index| self.tabs.get(index)).is_some_and(|tab| {
             let content = tab.mirrors.get(&side).filter(|_| tab.side != side).unwrap_or(&tab.content);
             self.has_banner(tab, cx) || matches!(content, TabContent::Editor(editor) if editor.read(cx).has_search_bar())
@@ -1717,14 +1720,14 @@ impl EditorArea {
             .id("editor-tabs")
             .relative()
             .flex_none()
-            .when(!vertical, |d| d.h(editor_tabs::TOP_BORDER + row_height))
+            .when(!vertical, |d| d.h(top + row_height))
             .when(vertical, |d| d.h_full().pt(row_height))
             .child(
                 div()
                     .id("editor-tab-labels")
                     .when(!vertical, |d| {
                         d.absolute()
-                            .top(editor_tabs::TOP_BORDER)
+                            .top(top)
                             .left(editor_tabs::FIRST_TAB_OFFSET)
                             .right(actions.left + button + actions.right)
                             .h(row_height)
@@ -1736,42 +1739,30 @@ impl EditorArea {
                     .when_some(self.groups.scroll.get(&side), |d, h| d.track_scroll(h))
                     .children(tabs),
             )
-            // `JBEditorTabsBorder.paintBorder`: a line along the top in the main toolbar border
-            // color, and one under the last row of labels, at the row height plus the first label's
-            // y less the thickness. The bottom one is left out over a banner, whose
+            // `JBEditorTabsBorder.paintBorder`: a line under the last row of labels, at the row height plus the first label's
+            // y less the thickness, or on top of a row below the editor. It is left out over a banner, whose
             // editor has a border of its own, and over a find bar
             // (`EditorTabbedContainer.shouldPaintBottomBorder`, `shouldPaintEditorTabsBottomBorder`).
-            .child(
+            .children((bottom_line || below).then(|| {
                 div()
                     .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(editor_tabs::TOP_BORDER)
-                    .bg(jolt_ui::current_theme::main_toolbar::border_color(theme)),
-            )
-            .children(bottom_line.then(|| {
-                div()
-                    .absolute()
-                    .top(row_height)
+                    .top(if below { px(0.) } else { row_height })
                     .left_0()
                     .right_0()
                     .h(editor_tabs::TOP_BORDER)
                     .bg(editor_tabs::under_tabs_border_color(theme))
             }))
             // `getEntryPointRect` then `centerEntryPointToolbarPosition`, which moves it 2px right.
-            .child(
-                div().absolute().right(actions.right - px(2.)).top(editor_tabs::TOP_BORDER + ((row_height - button) / 2.).floor()).child(
-                    ActionButton::new("editor-tabs-entry-point", general::MORE_VERTICAL).action("EditorTabsEntryPoint", None).on_click(
-                        cx.listener(move |this, event: &ClickEvent, window, cx| {
-                            if let Some(index) = this.selected(side) {
-                                this.choose_side(index, side);
-                                this.tab_popup(index, event.position(), window, cx);
-                            }
-                        }),
-                    ),
+            .child(div().absolute().right(actions.right - px(2.)).top(top + ((row_height - button) / 2.).floor()).child(
+                ActionButton::new("editor-tabs-entry-point", general::MORE_VERTICAL).action("EditorTabsEntryPoint", None).on_click(
+                    cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        if let Some(index) = this.selected(side) {
+                            this.choose_side(index, side);
+                            this.tab_popup(index, event.position(), window, cx);
+                        }
+                    }),
                 ),
-            )
+            ))
             .when_some(self.groups.bars.get(&side), |row, bar| {
                 let selected = self.selected(side).map(|i| self.tabs[..i].iter().filter(|t| t.in_side(side)).count());
                 bar.decorate(

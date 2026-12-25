@@ -1,7 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorGutterLayout.java (createNewUILayout)
-// - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorGutterComponentImpl.java (area widths, separator)
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorGutterComponentImpl.java (area widths, separator,
+//   calcAnnotationExtraSize)
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (CurrentTheme.Editor.Gutter)
 
 //! The New UI gutter of a text editor: which areas it has, how wide each is, and where the
@@ -26,6 +27,8 @@ const BREAKPOINT_ICON_WIDTH: f32 = 14.;
 const SEPARATOR_INSET: f32 = 3.;
 /// The gap after the line numbers without a line marker area (`createNewUILayout`).
 const GAP_WITHOUT_LINE_MARKERS: f32 = 12.;
+/// The width that the line number area counts as in a file's editor without line numbers (`getLineNumberAreaWidth`).
+const LINE_NUMBERS_PLACEHOLDER: f32 = 14.;
 /// `GAP_BETWEEN_AREAS`: the gap the layout keeps with text annotations that use a margin.
 const GAP_BETWEEN_AREAS: f32 = 5.;
 
@@ -213,6 +216,31 @@ impl GutterLayout {
         Self { width: self.width - self.folding_width, separator_x: self.separator_x - self.folding_width, ..self }
     }
 
+    /// `calcAnnotationExtraSize`, in distraction free mode: how much wider the gutter of an editor `view_width` wide gets, for
+    /// the text up to the right margin at `right_margin` to be in the editor's middle.
+    pub fn extra_width_to_center(&self, view_width: f32, right_margin: f32, scale: GutterScale) -> f32 {
+        if right_margin <= 0. || right_margin >= view_width {
+            return 0.;
+        }
+        // `getLineNumberAreaWidth`: room is kept for the numbers without them too.
+        let line_numbers = if self.line_numbers_width > 0. { self.line_numbers_width } else { scale.round(LINE_NUMBERS_PLACEHOLDER) };
+        let line_markers = self.folding_area().0 - self.icons_x;
+        let areas = line_markers + line_numbers + self.folding_width + 2. * GAP_BETWEEN_AREAS;
+        let centered = ((view_width - right_margin) / 2.).trunc() - areas;
+        (centered - self.annotations_width).max(0.)
+    }
+
+    /// The layout with the `extra` width after the annotations (`getNewUIDFMLayout`).
+    pub fn with_extra_width(self, extra: f32) -> Self {
+        Self {
+            line_numbers_x: self.line_numbers_x + extra,
+            icons_x: self.icons_x + extra,
+            width: self.width + extra,
+            separator_x: self.separator_x + extra,
+            ..self
+        }
+    }
+
     /// The layout without the line marker area (`isLineMarkerAreaShown` off) or the folding area, in
     /// an editor not a file's: the line numbers with a gap on either side.
     pub fn without_line_markers(self, gaps: GutterGaps) -> Self {
@@ -296,6 +324,19 @@ mod tests {
         let layout = GutterLayout::with_icons_area(14., Annotations::default(), 0., false, GutterScale::ONE)
             .without_line_markers(GutterGaps::DEFAULT);
         assert_eq!((layout.line_numbers_x, layout.separator_x, layout.width), (4., 27., 30.));
+    }
+
+    #[test]
+    fn distraction_free_mode_centers_the_text_as_intellij() {
+        // An editor 1196 pixels wide with its right margin at 120 columns of 8 pixels: IntelliJ's text starts at 107.
+        let layout = GutterLayout::without_line_numbers(Annotations::default(), 0., true, GutterScale::ONE)
+            .without_icons(true, GutterScale::ONE)
+            .without_folding_outline();
+        let extra = layout.extra_width_to_center(1196., 960., GutterScale::ONE);
+        assert_eq!(extra, 85.);
+        assert_eq!(layout.with_extra_width(extra).width, 107.);
+        assert_eq!(layout.extra_width_to_center(960., 960., GutterScale::ONE), 0.);
+        assert_eq!(layout.extra_width_to_center(1000., 960., GutterScale::ONE), 0.);
     }
 
     #[test]

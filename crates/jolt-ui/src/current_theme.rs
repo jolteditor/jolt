@@ -81,6 +81,12 @@ pub mod islands {
         px((t.int("Island.borderWidth", 6) as f32 / 2.0).ceil())
     }
 
+    /// `IslandsInactiveFrameGraphics2D`: how opaque the frame's parts around the islands (the main toolbar, the tool window
+    /// bars, the status bar) are painted, less in a window that isn't active.
+    pub fn frame_opacity(t: &Theme, active: bool) -> f32 {
+        if active || !t.is_islands() { 1. } else { t.float("Island.inactiveAlpha", 0.5) }
+    }
+
     /// `Island.ToolWindow.insets`: where tool window content starts inside the island component.
     pub fn tool_window_insets(t: &Theme) -> Edges<Pixels> {
         t.insets("Island.ToolWindow.insets", Insets::all(3))
@@ -119,6 +125,9 @@ pub mod main_toolbar {
     pub fn border_color(t: &Theme) -> Hsla {
         t.color_chain(&["MainToolbar.borderColor", "Borders.color"], 0x393B40)
     }
+
+    /// `HEADER_HEIGHT_DFM`: the window header's without the toolbar.
+    pub const COMPACT_HEADER_HEIGHT: Pixels = px(30.);
 
     /// The toolbar height: the window header's (`CustomWindowHeaderUtil.getPreferredWindowHeaderHeight`,
     /// which `MacToolbarFrameHeader` uses too): `HEADER_HEIGHT_NORMAL`, or `HEADER_HEIGHT_COMPACT`
@@ -177,6 +186,11 @@ pub mod main_toolbar {
 
         pub fn radius(t: &Theme) -> Pixels {
             super::radius(t.int("MainToolbar.Dropdown.arc", 12))
+        }
+
+        /// The window title's color in the narrow header (`SimpleCustomDecorationPath.updateLabelForeground`).
+        pub fn title_foreground(t: &Theme) -> Hsla {
+            t.color_chain(&["MainToolbar.Dropdown.foreground", "Label.foreground"], 0xDFE1E5)
         }
 
         /// `ToolbarComboButtonUI.paintBackground`'s color for a combo under the pointer or with its popup.

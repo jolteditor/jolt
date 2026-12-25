@@ -673,6 +673,7 @@ impl EditorArea {
         div().size_full().min_h_0().min_w_0().child(
             div()
                 .id(("editor-group", side))
+                .relative()
                 .map(|pane| self.opens_dropped_files(side, pane, cx))
                 .when_some(self.groups.panes.get(&side).cloned(), |d, pane| {
                     d.child(canvas(|_, _, _| {}, move |bounds, _, _, _| pane.set(bounds.size)).absolute().size_full())
@@ -685,6 +686,13 @@ impl EditorArea {
                 .min_w_0()
                 .min_h_0()
                 .overflow_hidden()
+                // `JBEditorTabsBorder`: a line along the top of the tabs and the editor in the main toolbar's border color,
+                // wherever the tabs are, and without them too. A row on top holds it.
+                .when(selected.is_some(), |d| {
+                    let color = jolt_ui::current_theme::main_toolbar::border_color(cx.theme());
+                    d.when(!above, |d| d.pt(editor_tabs::TOP_BORDER))
+                        .child(div().absolute().top_0().left_0().right_0().h(editor_tabs::TOP_BORDER).bg(color))
+                })
                 .when(!options.hidden() && selected.is_some(), |d| d.child(self.render_tab_row(side, window, cx)))
                 .child(
                     div()

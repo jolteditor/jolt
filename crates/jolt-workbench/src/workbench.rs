@@ -45,7 +45,7 @@ use crate::commit_view::CommitView;
 use crate::commit_view::{ShowChangesMenu, ShowStageMenu};
 use crate::context_menus::{self, ChangesContext, ChangesNode, FileContext, StageContext};
 use crate::editor_area::{DiffSource, EditorArea};
-use crate::island::{editor_island, island};
+use crate::island::{IslandCorners, editor_island, island};
 use crate::log_view::GitLogView;
 use crate::main_toolbar::{self, MainToolbarModel};
 use crate::project_view::{OpenFile, ProjectView, ShowContextMenu};
@@ -79,7 +79,9 @@ mod quick_switch;
 mod stripe_drag;
 mod stripes;
 mod transfers;
+mod view_modes;
 pub(crate) use transfers::{action_text, can_copy, can_move};
+pub(crate) use view_modes::{has_compact_header, header_height, mode_text};
 mod usages;
 pub struct Workbench {
     floating: HashMap<&'static str, gpui::WindowHandle<docking::Detached>>,
@@ -125,6 +127,8 @@ pub struct Workbench {
     layout_to_restore: Option<window_layout::WindowLayout>,
     /// The maximized tool window and its size before (`ToolWindowPaneState.maximizedProportion`).
     maximized: Option<(&'static str, Pixels)>,
+    /// The window header's height as last drawn.
+    header_height: Pixels,
     /// Where the status bar's widgets are.
     widget_bounds: status_bar::WidgetBounds,
     /// The tab whose title the frame's shows, and the title as last set
@@ -210,7 +214,7 @@ impl Workbench {
             let shown = |id: &&str| this.tool_windows.iter().any(|tool| tool.id == *id && tool.visible && !tool.floating);
             match this.focused_tool.filter(shown) {
                 Some(id) => this.activate(id, window, cx),
-                None => this.editors.focus_handle(cx).focus(window, cx),
+                None => this.activate_editor(window, cx),
             }
         })
         .detach();
@@ -648,6 +652,7 @@ impl Workbench {
             focused_tool: None,
             layout_to_restore: None,
             maximized: None,
+            header_height: view_modes::header_height(cx),
             widget_bounds: Default::default(),
             frame_title: None,
             project_title,
@@ -3824,7 +3829,7 @@ impl Workbench {
             if float.is_some() {
                 window.activate_window();
             }
-            self.editors.focus_handle(cx).focus(window, cx);
+            self.activate_editor(window, cx);
         }
         cx.notify();
     }
@@ -4245,6 +4250,7 @@ impl Workbench {
         div()
             .w_full()
             .flex_none()
+            .opacity(self.frame_opacity(window, cx))
             // `IdeStatusBarImpl`'s `PopupHandler`: `StatusBarWidgetsActionGroup` at `STATUS_BAR_PLACE`.
             .on_mouse_down(
                 MouseButton::Right,
@@ -4387,6 +4393,7 @@ impl Render for Workbench {
         self.update_nav_bar(window, cx);
         self.update_docked_areas(window, cx);
         self.update_window_state(window, cx);
+        self.update_window_buttons(window, cx);
         let project_visible = self.tool_windows.iter().any(|tw| tw.id == layout::PROJECT && tw.visible);
         self.editors.update(cx, |editors, cx| editors.set_project_view_visible(project_visible, cx));
         let active_file = self.editors.read(cx).active_path().map(Path::to_path_buf);
@@ -4424,7 +4431,14 @@ impl Render for Workbench {
         let on_widget: main_toolbar::WidgetClick = std::rc::Rc::new(move |widget, bounds, window, cx| {
             workbench.update(cx, |this, cx| this.toolbar_widget_clicked(widget, bounds, window, cx)).ok();
         });
-        let toolbar = main_toolbar::render(&self.toolbar, on_widget, window, cx);
+        // `MacToolbarFrameHeader.createView`.
+        let compact_header = has_compact_header(cx);
+        let toolbar = if compact_header {
+            let title = self.frame_title.as_ref().map_or("", |(_, title)| title);
+            main_toolbar::render_compact(title, window, cx).into_any_element()
+        } else {
+            main_toolbar::render(&self.toolbar, on_widget, window, cx).into_any_element()
+        };
         let cx: &Context<Self> = cx;
         let theme = cx.theme();
         let background = window_theme::background(theme);
@@ -4436,8 +4450,9 @@ impl Render for Workbench {
         let right = self.render_docked(Anchor::Right, window, cx);
         let bottom = self.render_docked(Anchor::Bottom, window, cx);
         // `isIslandsGradientEnabled`.
-        let shows_gradient = theme.is_islands() && self.toolbar.gradient;
-        let gradient = shows_gradient.then(|| main_toolbar::project_gradient(&self.toolbar, theme)).flatten();
+        let opacity = self.frame_opacity(window, cx);
+        let shows_gradient = theme.is_islands() && self.toolbar.gradient && !compact_header;
+        let gradient = shows_gradient.then(|| main_toolbar::FrameGradient::new(&self.toolbar, opacity, theme)).flatten();
         // The island paints the editor's background: gpui clips children to a rectangle, so a
         // background painted inside would cover the island's corners.
         // Stretched by its row: a full height plus the island's margins would overflow the row and
@@ -4447,6 +4462,8 @@ impl Render for Workbench {
             cx.theme(),
             jolt_ui::current_theme::editor_tabs::background(cx.theme()),
             self.editors.read(cx).fills(),
+            // The tabs above the editors, in the first splits.
+            IslandCorners { window: background, gradient, top: jolt_settings::TabOptions::get(cx).placement != 0 },
             self.editors.clone(),
         )
         .flex_1()
@@ -4632,7 +4649,7 @@ impl Render for Workbench {
                 }
             }))
             .child(self.tool_window_balloon.clone())
-            .children(gradient)
+            .children(gradient.map(main_toolbar::FrameGradient::render))
             .font_family(font_family)
             .font_features(jolt_ui::fonts::ui_font_features())
             .text_size(font_size)
@@ -4642,9 +4659,13 @@ impl Render for Workbench {
             .child(
                 div()
                     .flex_none()
+                    .opacity(opacity)
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                            if compact_header {
+                                return;
+                            }
                             let color = this.toolbar.color_index();
                             let entries = main_toolbar_menu(color, cx);
                             jolt_ui::popup_menu::ContextMenu::show(
@@ -4664,7 +4685,7 @@ impl Render for Workbench {
                     )
                     .child(toolbar),
             )
-            .children(self.top_nav_bar(cx))
+            .children(self.top_nav_bar(cx).map(|bar| bar.opacity(opacity)))
             .child(
                 div()
                     .flex()

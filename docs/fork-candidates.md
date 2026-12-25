@@ -1790,3 +1790,24 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   divider stops there.
 - **Jolt:** the same (`KeymapPage::minimum_width`).
 - **Fork:** cut the line off with "…".
+
+### Distraction free mode swaps the options themselves
+
+- **IntelliJ:** entering the mode overwrites the settings for bars, tabs and the editor and keeps the old values aside
+  (`DistractionFreeModeController`). The settings pages show the mode's values meanwhile, and a crash in between is only repaired by
+  leaving the mode.
+- **Jolt:** the same (`crates/jolt-settings/src/view_modes.rs`).
+- **Fork:** lay the mode's values over the settings instead of replacing them.
+
+### Centered text ignores the scroll bar and the minimap
+
+- **IntelliJ:** the distraction free margin is half of what the editor's width leaves beside the right margin
+  (`EditorGutterComponentImpl.updateSize`), so a file with a wide right margin isn't centered by its text.
+- **Jolt:** the same (`GutterLayout::extra_width_to_center`).
+
+### The islands' outline is soft
+
+- **IntelliJ:** a line a pixel wide is centered on a device pixel, so at 2x it covers half of the device pixels beside it, one of
+  them outside of the panel (`IslandsUICustomization.paintIslandBorder`).
+- **Jolt:** the same (`line_coverage` in `crates/jolt-workbench/src/island.rs`).
+- **Fork:** put the line on whole device pixels inside the panel.

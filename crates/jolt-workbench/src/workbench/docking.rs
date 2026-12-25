@@ -116,7 +116,7 @@ impl Workbench {
             // The frame's focus can't stay in a tool window that left it: it goes back to the
             // editor, and the tool window is active in its own window.
             if self.is_active(id, window, cx) {
-                self.editors.focus_handle(cx).focus(window, cx);
+                self.activate_editor(window, cx);
             }
             self.open_floating(id, window, cx);
         }

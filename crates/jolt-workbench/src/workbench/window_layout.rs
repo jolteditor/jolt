@@ -190,7 +190,7 @@ impl Workbench {
                 self.docked.set_side_weight(new.anchor, new.split, new.side_weight);
             }
         }
-        self.editors.focus_handle(cx).focus(window, cx);
+        self.activate_editor(window, cx);
         cx.notify();
     }
 

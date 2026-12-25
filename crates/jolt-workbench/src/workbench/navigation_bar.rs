@@ -110,7 +110,7 @@ impl Workbench {
     }
 
     /// The bar under the main toolbar, if it goes there (`IdeRootPaneNorthExtension`).
-    pub(super) fn top_nav_bar(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+    pub(super) fn top_nav_bar(&self, cx: &App) -> Option<gpui::Div> {
         let height = px(NavBar::height(Place::Top, cx));
         (place(cx) == Some(Place::Top)).then(|| div().flex_none().w_full().h(height).child(self.nav_bar.clone()))
     }

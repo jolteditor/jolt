@@ -63,7 +63,7 @@ impl TabOptions {
     pub fn after(self) -> bool {
         matches!(self.placement, 2 | 3)
     }
-    pub(crate) fn load(v: &serde_json::Value) -> Self {
+    pub fn load(v: &serde_json::Value) -> Self {
         let mut opts = Self::default();
         opts.placement = POSITIONS.iter().position(|s| v["placement"] == *s).unwrap_or_default();
         opts.close = BUTTONS.iter().position(|s| v["close"] == *s).unwrap_or_default();
@@ -73,7 +73,7 @@ impl TabOptions {
         opts.limit = v["limit"].as_u64().unwrap_or(opts.limit as u64).clamp(1, 100) as usize;
         opts
     }
-    pub(crate) fn json(self) -> serde_json::Value {
+    pub fn json(self) -> serde_json::Value {
         serde_json::json!({"placement":POSITIONS[self.placement],"close":BUTTONS[self.close],"icons":self.icons,"extensions":self.extensions,"directories":self.directories,"limit":self.limit})
     }
 }

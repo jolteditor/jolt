@@ -924,6 +924,8 @@ struct Frame {
     caret_visible: bool,
     /// Whether the caret row is marked in the gutter alone (a renderer's).
     caret_row_in_gutter: bool,
+    /// The gutter is as wide as centers the text (`calcAnnotationExtraSize`).
+    centered: bool,
     caret_width: f32,
     colors: Colors,
     font: Font,
@@ -1126,14 +1128,25 @@ impl Editor {
         if self.line_markers_hidden {
             return layout.without_line_markers(scale.gaps);
         }
-        match self.kind {
+        let layout = match self.kind {
             EditorKind::Sample => GutterLayout::only_folding(scale),
             EditorKind::Preview => layout.without_folding_area(),
             EditorKind::MainEditor if self.embedded.is_none() && !crate::CodeFoldingSettings::get(cx).arrows => {
                 layout.without_folding_outline()
             }
             _ => layout,
+        };
+        if self.is_distraction_free(cx) && !self.mirrored {
+            let right_margin = self.document.right_margin() as f32 * string_width(self.metrics(cx).space_width);
+            let extra = layout.extra_width_to_center(self.view_width().into(), right_margin, scale);
+            return layout.with_extra_width(extra);
         }
+        layout
+    }
+
+    /// `EditorImpl.isInDistractionFreeMode`, of a file's editor.
+    fn is_distraction_free(&self, cx: &App) -> bool {
+        self.kind == EditorKind::MainEditor && self.embedded.is_none() && crate::ViewMode::get(cx).distraction_free
     }
 
     /// `setVerticalScrollbarOrientation`: with the bar on the left, the gutter goes to the right
@@ -3930,6 +3943,10 @@ impl Editor {
             EditorKind::Viewer | EditorKind::Sample => colors.separator = None,
             _ => {}
         }
+        // `paintWhitespaceSeparator`: `shouldMinimizeCustomHeader`, in every editor.
+        if crate::ViewMode::get(cx).distraction_free {
+            colors.separator = None;
+        }
         let outlined = self.template_outlines().into_iter();
         let templates = outlined
             .filter_map(|(range, key)| {
@@ -3960,6 +3977,7 @@ impl Editor {
             caret_visible: self.caret_shown && !self.renderer_mode && jolt_ui::popup_window::has_focus(&self.focus_handle, window),
             caret_width: self.caret_width,
             caret_row_in_gutter: self.renderer_mode,
+            centered: self.is_distraction_free(cx),
             blinking: {
                 let places = self.blinking().iter().map(|place| span((self.position_of(place.start), self.position_of(place.end))));
                 (places.collect(), colors.blinking)
@@ -5125,7 +5143,8 @@ impl Frame {
             return;
         }
         // The widest line seen so far: measuring every line of a giant file is not affordable.
-        if self.projection.is_some() && bounds.size.width != self.painted.get().0.size.width {
+        let depends_on_width = self.projection.is_some() || self.centered;
+        if depends_on_width && bounds.size.width != self.painted.get().0.size.width {
             window.refresh();
         }
         let widest = if self.projection.is_some() { widest } else { widest.max(self.painted.get().1) };

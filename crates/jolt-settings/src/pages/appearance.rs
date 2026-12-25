@@ -72,6 +72,8 @@ pub struct AppearanceOptions {
     pub navigation_bar: bool,
     pub navigation_bar_location: NavBarLocation,
     pub members_in_navigation_bar: bool,
+    /// `UISettings.showNewMainToolbar`, which View | Appearance | Toolbar sets.
+    pub main_toolbar: bool,
     /// `UISettings.showStatusBar`, which View | Appearance | Status Bar sets.
     pub status_bar: bool,
     /// The status bar's widgets turned on or off by id, where that isn't what their factories
@@ -113,6 +115,7 @@ impl Default for AppearanceOptions {
             navigation_bar: true,
             navigation_bar_location: NavBarLocation::Bottom,
             members_in_navigation_bar: true,
+            main_toolbar: true,
             status_bar: true,
             status_bar_widgets: Default::default(),
         }
@@ -170,6 +173,7 @@ impl AppearanceOptions {
         let location = if self.navigation_bar_location == NavBarLocation::Top { "top" } else { "bottom" };
         map.insert("navigation_bar_location".into(), Value::String(location.into()));
         map.insert("members_in_navigation_bar".into(), Value::Bool(self.members_in_navigation_bar));
+        map.insert("main_toolbar".into(), Value::Bool(self.main_toolbar));
         map.insert("status_bar".into(), Value::Bool(self.status_bar));
         let widgets = self.status_bar_widgets.iter().map(|(id, on)| (id.clone(), Value::Bool(*on))).collect();
         map.insert("status_bar_widgets".into(), Value::Object(widgets));
@@ -190,6 +194,9 @@ impl AppearanceOptions {
         }
         if let Some(value) = map.get("members_in_navigation_bar").and_then(Value::as_bool) {
             options.members_in_navigation_bar = value;
+        }
+        if let Some(value) = map.get("main_toolbar").and_then(Value::as_bool) {
+            options.main_toolbar = value;
         }
         if let Some(value) = map.get("status_bar").and_then(Value::as_bool) {
             options.status_bar = value;

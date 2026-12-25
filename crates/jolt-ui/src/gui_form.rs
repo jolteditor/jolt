@@ -4,7 +4,8 @@
 use gpui::{AnyElement, App, Entity, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
 
 use crate::combo_box::ComboBox;
-use crate::grid_layout_manager::{GridConstraints as C, GridLayoutManager, Item, Layout, Rectangle};
+pub use crate::grid_layout_manager::Rectangle;
+use crate::grid_layout_manager::{GridConstraints as C, GridLayoutManager, Item, Layout};
 use crate::text_metrics::java_string_width;
 use crate::{ActiveTheme, FontMetrics, Insets, Size};
 
@@ -80,6 +81,11 @@ pub fn place(bounds: Option<Rectangle>, element: impl IntoElement) -> Option<Any
 
 /// A `JLabel`'s text at its bounds, centered in them as Swing lays a label out.
 pub fn label(text: impl Into<SharedString>, bounds: Option<Rectangle>, cx: &App) -> Option<AnyElement> {
+    colored_label(text, bounds, cx.theme().color_or("Label.foreground", 0xD1D3D9), cx)
+}
+
+/// The same with the text in `color`.
+pub fn colored_label(text: impl Into<SharedString>, bounds: Option<Rectangle>, color: gpui::Hsla, cx: &App) -> Option<AnyElement> {
     let theme = cx.theme();
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
     let height = bounds.map_or(0, |bounds| bounds.height);
@@ -92,7 +98,7 @@ pub fn label(text: impl Into<SharedString>, bounds: Option<Rectangle>, cx: &App)
                 .top(metrics.top_for_baseline(metrics.label_baseline(0, height)))
                 .line_height(metrics.line_height())
                 .whitespace_nowrap()
-                .text_color(theme.color_or("Label.foreground", 0xD1D3D9))
+                .text_color(color)
                 .child(text.into()),
         ),
     )

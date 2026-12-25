@@ -130,7 +130,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | Different tool window background | Separate background for tool windows | Ported |
 | Zoom IDE | Scaling the whole UI | Todo |
 | Switcher | Ctrl+Tab popup of files and tool windows | Partial (see [Recent files and locations](#recent-files-and-locations)) |
-| Zen, distraction-free and presentation modes | Alternative frame layouts | Todo |
+| Zen, distraction-free and presentation modes | Alternative frame layouts | Partial (see [View modes](#view-modes)) |
 | Welcome screen | Project list before a project is open | Todo |
 
 #### New UI and Islands themes
@@ -693,6 +693,23 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   Merge, Replace bar, a context menu, the Copy dialog with its lists.
 - **Not checked:** themes without islands, a custom font, 1x screens, Windows and Linux.
 
+#### View modes
+
+- **Works:**
+  - Distraction Free Mode (View | Appearance, Quick Switch Scheme | View Mode): only the editors under a narrow title bar, the text
+    centered by the right margin, the caret row across the whole width. Tool windows close and come back afterwards.
+  - Its options (bars, tabs, line numbers, gutter icons, guides, …) are swapped as a set: what is changed in the mode is there again
+    the next time. The mode is kept over a restart.
+  - View | Appearance | Toolbar hides the main toolbar and leaves the narrow title bar with the project's and file's names.
+  - A frame that isn't active is dimmed: toolbar, tool window bars, status bar and the project's color.
+- **Missing:** Presentation and Zen modes; Toggle Center View; line numbers in the text's color on lines with a background of their
+  own; the advanced setting for the margin.
+- **Differs:** the project's icon in a dimmed toolbar is a shade off; the text is centered a frame late while the window is resized.
+- **Checked:** the same pixels as the reference, dark and light: the mode with a text file, a Markdown file, four widths, a split, the
+  Annotate column, line numbers and gutter icons turned on; the toolbar off; the frame dimmed and not. The View Mode popup.
+- **Not checked:** the window buttons' place in the narrow title bar, soft wraps, themes without islands, the bars held open with ⌘,
+  Windows and Linux.
+
 #### Editor color scheme
 
 - **Works:**
@@ -719,8 +736,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     Scheme…, View | Appearance and the settings button's menu.
   - The question whether to change the theme as well, when the scheme's darkness is the other one.
   - Compact Mode as a toggle in View Mode and the View menu.
-- **Missing (greyed out and marked):** Code Style Scheme; Zoom; Presentation, Distraction Free and Zen modes;
-  Presentation Assistant; Install Keymap…; Get More Themes….
+  - Distraction Free Mode, too (see [View modes](#view-modes)).
+- **Missing (greyed out and marked):** Code Style Scheme; Zoom; Presentation and Zen modes; Presentation Assistant; Install Keymap…; Get More Themes….
 - **Checked:** against the reference, dark: places and sizes of all; pixels of Switch, Editor Color Scheme, Keymap, View Mode; the
   question. Answers Yes, No and Escape.
 - **Differs:** "Classic" for the keymap named after the product, so it sorts second.

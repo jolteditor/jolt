@@ -29,6 +29,11 @@ use jolt_ui::popup_menu::{MenuEntry, MenuItem};
 const TOOL_OPTION: &str = "ToolWindowOption:";
 
 impl Workbench {
+    /// `ToolWindowManagerImpl.activateEditorComponent`: the focus goes to the open editor.
+    pub(super) fn activate_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editors.update(cx, |editors, cx| editors.focus_active(window, cx));
+    }
+
     /// A key that nothing has taken; whether it does something here. Escape in the Project view lets go of what is cut
     /// (`PsiCopyPasteManager.EscapeHandler`), and outside the editors it goes back to them.
     pub(super) fn key_left_over(&mut self, stroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -40,7 +45,7 @@ impl Workbench {
         if in_editors || !jolt_ui::popup_menu::ActionKeystrokes::matches("FocusEditor", stroke, cx) {
             return false;
         }
-        self.editors.update(cx, |editors, cx| editors.focus_active(window, cx));
+        self.activate_editor(window, cx);
         true
     }
 
@@ -198,7 +203,7 @@ impl Workbench {
                     let layout = self.window_layout();
                     self.hide_tool_windows(|_| true, window, cx);
                     self.layout_to_restore = Some(layout);
-                    self.editors.focus_handle(cx).focus(window, cx);
+                    self.activate_editor(window, cx);
                 } else if let Some(layout) = self.layout_to_restore.take() {
                     self.set_window_layout(layout, window, cx);
                 }
@@ -258,6 +263,7 @@ impl Workbench {
             }
             _ if self.perform_layout_action(id, window, cx) || self.perform_quick_switch(id, window, cx) => {}
             "ToggleCompactMode" => super::quick_switch::toggle_compact_mode(cx),
+            "ToggleDistractionFreeMode" => self.toggle_distraction_free_mode(window, cx),
             // `frame.toggleFullScreen`, and the two actions of `MacWindowActionBase`.
             "ToggleFullScreen" => window.toggle_fullscreen(),
             "MinimizeCurrentWindow" if cfg!(target_os = "macos") => window.minimize_window(),

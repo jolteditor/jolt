@@ -192,9 +192,9 @@ impl WindowState {
             | "TW.Unsplit"
             | "TW.MoveToNextSplitter"
             | "TW.MoveToPreviousSplitter" => shown(false),
-            "ToggleFullScreen" => {
-                let key = if self.full_screen { "action.ToggleFullScreen.text.exit" } else { "action.ToggleFullScreen.text.enter" };
-                MenuPresentation { text: message("messages.ActionsBundle", key), ..item(true) }
+            "ToggleFullScreen" | "ToggleDistractionFreeMode" => {
+                let key = crate::workbench::mode_text(id, self.full_screen, cx).unwrap_or_default();
+                MenuPresentation { text: message("messages.ActionsBundle", &key), ..item(true) }
             }
             // Not ported, and not shown without a second display either.
             "MoveWindowBuiltinDisplayAction" if cx.displays().len() < 2 => shown(false),

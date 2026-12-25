@@ -504,7 +504,7 @@ impl Workbench {
     pub(super) fn splitter_sizes(&self, window: &Window, cx: &App) -> (Pixels, Pixels) {
         let viewport = window.viewport_size();
         let (left, right) = self.side_widths(cx);
-        let toolbar = main_toolbar_theme::height(cx.theme()) + self.top_nav_bar_height(cx);
+        let toolbar = header_height(cx) + self.top_nav_bar_height(cx);
         (viewport.width - left - right, viewport.height - toolbar - status_bar_height(cx))
     }
 

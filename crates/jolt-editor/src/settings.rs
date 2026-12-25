@@ -19,6 +19,8 @@ pub struct EditorSettings {
     pub blink_period_ms: u64,
     /// `ARE_LINE_NUMBERS_SHOWN`.
     pub line_numbers: bool,
+    /// `ARE_GUTTER_ICONS_SHOWN`.
+    pub gutter_icons: bool,
     pub numeration: usize,
     pub indent_guides: bool,
     pub sticky_lines: bool,
@@ -65,6 +67,7 @@ impl Default for EditorSettings {
             blink_caret: true,
             blink_period_ms: 500,
             line_numbers: true,
+            gutter_icons: true,
             numeration: 0,
             indent_guides: true,
             sticky_lines: false,
@@ -84,6 +87,21 @@ impl Default for EditorSettings {
 }
 
 impl Global for EditorSettings {}
+
+/// The view modes that change how editors show their text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ViewMode {
+    /// `DistractionFreeModeController.isDistractionFreeModeEnabled`.
+    pub distraction_free: bool,
+}
+
+impl Global for ViewMode {}
+
+impl ViewMode {
+    pub fn get(cx: &gpui::App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_default()
+    }
+}
 
 /// Code Folding (`EditorSettingsExternalizable` and `CodeFoldingSettings`).
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -37,7 +37,7 @@ impl Editor {
         Decorations {
             whitespaces: own.whitespaces.unwrap_or(settings.whitespaces || is_example),
             line_numbers: own.line_numbers.unwrap_or(settings.line_numbers && !is_template && !is_sample),
-            gutter_icons: own.gutter_icons.unwrap_or(!is_template && !is_sample),
+            gutter_icons: own.gutter_icons.unwrap_or(settings.gutter_icons && !is_template && !is_sample),
             indent_guides: own.indent_guides.unwrap_or(settings.indent_guides && !is_template && !is_example),
         }
     }
