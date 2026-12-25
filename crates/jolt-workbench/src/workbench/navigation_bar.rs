@@ -56,6 +56,11 @@ fn place(cx: &App) -> Option<Place> {
     (options.navigation_bar && !jolt_ui::ide_scale::is_presentation_mode(cx)).then_some(place)
 }
 
+/// `UISettings.showNavigationBar`.
+pub(super) fn is_shown(cx: &App) -> bool {
+    options(cx).navigation_bar
+}
+
 impl Workbench {
     pub(super) fn new_nav_bar(
         root: &Path,
@@ -163,9 +168,9 @@ impl Workbench {
             "EditSource" => self.go_to_nav_bar_item(item, window, cx),
             // The item alone, whatever the Project view's selection is.
             "$Delete" => self.confirm_delete(vec![context.path.clone()], window, cx),
-            "CopyReferencePopupGroup" => {
-                let position = self.nav_bar.read(cx).popup_location().unwrap_or_default();
-                self.show_copy_reference(context, position, window, cx)
+            "CopyReferencePopupGroup" | crate::file_path_popup::ACTION => {
+                let place = PopupPlace::at(self.nav_bar.read(cx).popup_location().unwrap_or_default());
+                self.show_file_popup(id, context, place, window, cx);
             }
             _ => self.perform_on_file(id, context, window, cx),
         }

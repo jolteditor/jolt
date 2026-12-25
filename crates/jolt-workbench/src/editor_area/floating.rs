@@ -44,6 +44,7 @@ impl Satellite {
                 | "GotoCustomRegion"
                 | "PasteMultiple"
                 | "RevealIn"
+                | crate::file_path_popup::ACTION
                 | "OpenInAssociatedApplication"
                 | "CopyReference"
                 | "$SearchWeb" => area.perform(event, window, cx),
@@ -171,6 +172,7 @@ impl EditorArea {
                 | "PinActiveEditorTab"
                 | "ConfigureEditorTabs"
                 | "RevealIn"
+                | crate::file_path_popup::ACTION
                 | "OpenInAssociatedApplication"
                 | "CopyReferencePopupGroup" => {}
                 _ => item.set_enabled(false),
@@ -198,6 +200,9 @@ impl EditorArea {
                         window,
                         cx,
                     );
+                } else if id == crate::file_path_popup::ACTION {
+                    let place = crate::file_path_popup::PopupPlace::at(area.tab_popup_location(index, position));
+                    crate::file_path_popup::show(area, |this| &mut this.context_menu, &context.file.path, place, window, cx);
                 } else {
                     window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx);
                 }

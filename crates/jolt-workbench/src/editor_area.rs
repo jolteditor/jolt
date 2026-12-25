@@ -1328,8 +1328,13 @@ impl EditorArea {
         match action.id.as_ref() {
             "CloseContent" => self.close_tab(self.active.unwrap(), window, cx),
             "Annotate" => self.toggle_annotation(cx),
-            "RevealIn" => crate::context_menus::reveal(&tab.path),
-            "OpenInAssociatedApplication" => crate::context_menus::open_in_associated_application(&tab.path),
+            "RevealIn" => crate::context_menus::reveal(&tab.path, cx),
+            crate::file_path_popup::ACTION => {
+                let TabContent::Editor(editor) = &tab.content else { return cx.propagate() };
+                let (path, place) = (tab.path.clone(), crate::file_path_popup::PopupPlace::at_caret(editor.read(cx), cx));
+                crate::file_path_popup::show(self, |this| &mut this.context_menu, &path, place, window, cx);
+            }
+            "OpenInAssociatedApplication" => crate::context_menus::open_in_associated_application(&tab.path, cx),
             "VcsShowNextChangeMarker" | "VcsShowPrevChangeMarker" | "VcsShowCurrentChangeMarker" => {
                 self.go_to_change_marker(&action.id, window, cx)
             }

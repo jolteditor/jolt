@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use jolt_settings::{AppearanceOptions, KeymapSchemes, ThemeSync, window_layouts};
 use jolt_ui::ide_scale::IdeScale;
-use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListStyle, PopupWindow};
+use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListStyle, Numbering, PopupWindow};
 use jolt_ui::popup_menu::{MenuEntry, MenuIcon, MenuItem};
 
 use super::*;
@@ -258,7 +258,8 @@ impl Workbench {
             _ => first_other(&entries),
         };
         let popup = cx.new(|cx| {
-            let popup = ListPopup::new(Some(title.into()), entries, cx).with_style(ListStyle { numbering: true, ..Default::default() });
+            let popup = ListPopup::new(Some(title.into()), entries, cx)
+                .with_style(ListStyle { numbering: Numbering::Digits, ..Default::default() });
             match selected {
                 Some(id) => popup.with_selected(&id),
                 None => popup,
@@ -313,7 +314,7 @@ impl Workbench {
             unported: true,
             ..ListItem::new("InstallTheme", "Get More Themes\u{2026}")
         }));
-        let popup = ListStyle { numbering: true, ..Default::default() };
+        let popup = ListStyle { numbering: Numbering::Digits, ..Default::default() };
         let popup = cx.new(|cx| ListPopup::new(Some("Theme".into()), entries, cx).with_style(popup));
         let switch = |id: &str, cx: &mut App| {
             if cx.theme().id() != id {

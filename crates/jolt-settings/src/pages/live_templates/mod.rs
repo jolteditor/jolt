@@ -29,7 +29,7 @@ use jolt_ui::colored_text::Fragment;
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
 use jolt_ui::form_layout::{Cell, Row};
-use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
+use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, Numbering};
 use jolt_ui::popup_menu::{ActionGroups, ActionKeystrokes, ActionShortcuts, ActionTexts, ContextMenu, MenuEntry, MenuItem, present};
 use jolt_ui::splitter::Splitter;
 use jolt_ui::table::Table;
@@ -526,7 +526,7 @@ impl LiveTemplatesPage {
         let entry = |id: &'static str, key: &str, cx: &mut App| ListEntry::Item(ListItem::new(id, message(IDE, key, cx)));
         let entries =
             vec![entry("template", "action.Anonymous.text.live.template", cx), entry("group", "action.Anonymous.text.template.group", cx)];
-        let style = ListStyle { numbering: true, ..Default::default() };
+        let style = ListStyle { numbering: Numbering::Digits, ..Default::default() };
         let choose = |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
             if id.as_ref() == "group" { this.add_group(window, cx) } else { this.add_template(cx) }
         };

@@ -26,6 +26,7 @@
 //! background.
 
 use crate::analysis_ignore::Cancel;
+use crate::file_path_popup::PopupPlace;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -80,6 +81,7 @@ pub(crate) use quick_switch::{is_compact, is_enabled as is_quick_switch_enabled}
 mod problems;
 mod process_balloons;
 mod quick_switch;
+mod select_in;
 mod stripe_drag;
 mod stripes;
 mod transfers;
@@ -2656,9 +2658,9 @@ impl Workbench {
         });
         match id {
             "RenameFile" => self.show_rename(context.file.path.clone(), window, cx),
-            "CopyReferencePopupGroup" => {
-                let position = self.editors.read(cx).tab_popup_location(index, position);
-                self.show_copy_reference(&context.file, position, window, cx)
+            "CopyReferencePopupGroup" | crate::file_path_popup::ACTION => {
+                let place = PopupPlace::at(self.editors.read(cx).tab_popup_location(index, position));
+                self.show_file_popup(id, &context.file, place, window, cx);
             }
             id if id.starts_with("Close") || id == "ReopenClosedTab" => {}
             _ => self.perform_on_file(id, &context.file, window, cx),
@@ -2969,6 +2971,10 @@ impl Workbench {
         if self.file_operation(id, selection, window, cx) || self.perform_vcs_action(id, window, cx) {
             return;
         }
+        let place = self.file_popup_place(window, cx);
+        if self.show_file_popup(id, context, place, window, cx) {
+            return;
+        }
         match id {
             "FindInPath" | "ReplaceInPath" => {
                 self.editors.update(cx, |ed, cx| ed.find_in(Some(context.path.clone()), id == "ReplaceInPath", window, cx))
@@ -3055,13 +3061,8 @@ impl Workbench {
                 });
                 self.commit_view.update(cx, |view, cx| view.refresh(cx));
             }
-            "RevealIn" => context_menus::reveal(&context.path),
-            // `CopyReferencePopup`: a list of what to copy, under the Project view's selection.
-            "CopyReferencePopupGroup" => {
-                let position = self.project_view.read(cx).popup_location(cx).unwrap_or_default();
-                self.show_copy_reference(context, position, window, cx);
-            }
-            "OpenInAssociatedApplication" => context_menus::open_in_associated_application(&context.path),
+            "RevealIn" => context_menus::reveal(&context.path, cx),
+            "OpenInAssociatedApplication" => context_menus::open_in_associated_application(&context.path, cx),
             // `CompareWithTheSameVersionAction`: the file against its last committed revision.
             "Compare.SameVersion" => {
                 if let Some(vcs) = &context.vcs {
@@ -3165,9 +3166,9 @@ impl Workbench {
         self.commit_view.update(cx, |view, cx| view.refresh(cx));
         if let Err((path, error)) = deleted {
             let reveal = context_menus::reveal_text();
-            let answered = move |choice, _: &mut App| {
+            let answered = move |choice, cx: &mut App| {
                 if choice == Some(0) {
-                    context_menus::reveal(&path);
+                    context_menus::reveal(&path, cx);
                 }
             };
             crate::dialogs::show_error("Error", error, &[&reveal, "Close"], window, answered, cx);
@@ -4109,17 +4110,15 @@ impl Workbench {
                             cx.listener(|this, bounds, window, cx| this.project_new(*bounds, window, cx)),
                         ))
                         .child(toolbar_separator(theme))
-                        .child(
-                            ActionButton::new("project-locate", general::LOCATE)
-                                .help(select_opened_file_tooltip(cx))
-                                .disabled(self.editors.read(cx).active_path().is_none())
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(path) = this.editors.read(cx).active_path().map(|path| this.root.join(path)) {
-                                        this.project_view.update(cx, |view, cx| view.select(&path, cx));
-                                        this.activate(layout::PROJECT, window, cx);
-                                    }
-                                })),
-                        )
+                        // `ProjectViewImpl.isSelectOpenedFileEnabled`.
+                        .when(!self.project_view.read(cx).follows_editor(), |d| {
+                            d.child(
+                                ActionButton::new("project-locate", general::LOCATE)
+                                    .help(select_opened_file_tooltip(cx))
+                                    .disabled(self.editors.read(cx).active_path().is_none())
+                                    .on_click(cx.listener(|this, _, window, cx| this.select_opened_file(window, cx))),
+                            )
+                        })
                         .child(
                             ActionButton::new("project-expand", general::EXPAND_ALL)
                                 // `ExpandRecursivelyAction`'s button: Expand All's shortcut under
@@ -5316,13 +5315,14 @@ impl Workbench {
 /// `ActionPlaces.TOOLWINDOW_TITLE`, where a tool window header's toolbar presents its actions.
 const TOOLWINDOW_TITLE: &str = "ToolwindowTitle";
 
-/// Select Opened File's tooltip (`SelectFileActionServiceImpl.update`): without a shortcut of its
-/// own, its text names Select In's and the Project view's place among Select In's targets, the
-/// first.
-fn select_opened_file_tooltip(cx: &App) -> HelpTooltip {
+/// Select File in Project View, which is Select Opened File in the Project view.
+pub(crate) const SELECT_IN_PROJECT_VIEW: &str = "SelectInProjectView";
+
+/// Select Opened File's text (`SelectFileActionServiceImpl.update`): without a shortcut of its
+/// own, it names Select In's and the Project view's place among Select In's targets, the first.
+pub(crate) fn select_opened_file_text(cx: &App) -> String {
     // In the Project view the action presents itself as `SelectOpenedFileInProjectView`
-    // (`ActionsBundle.actionText`); the button's shortcut is the registered action's,
-    // `SelectInProjectView`.
+    // (`ActionsBundle.actionText`).
     let id = "SelectOpenedFileInProjectView";
     let mut text = ActionTexts::message("messages.ActionsBundle", &format!("action.{id}.text"), &[], cx).unwrap_or_default().to_string();
     if ActionShortcuts::text(id, cx).is_none()
@@ -5330,5 +5330,10 @@ fn select_opened_file_tooltip(cx: &App) -> HelpTooltip {
     {
         text = format!("{text} ({select_in}, 1)");
     }
-    HelpTooltip::new(text).shortcut(ActionShortcuts::text("SelectInProjectView", cx))
+    text
+}
+
+/// Its tooltip; the button's shortcut is the registered action's.
+fn select_opened_file_tooltip(cx: &App) -> HelpTooltip {
+    HelpTooltip::new(select_opened_file_text(cx)).shortcut(ActionShortcuts::text(SELECT_IN_PROJECT_VIEW, cx))
 }

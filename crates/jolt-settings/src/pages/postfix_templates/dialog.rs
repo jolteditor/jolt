@@ -21,7 +21,7 @@ use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
 use jolt_ui::form::{BorderedField, FIELD_INSETS, Outline, field_height, text_at};
 use jolt_ui::jb_list::{JbList, ListRow, ListSelectionChanged, paint_text, text_width};
-use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
+use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, Numbering};
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu};
 use jolt_ui::status_text::NOTHING_TO_SHOW;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
@@ -209,7 +209,7 @@ impl TemplateForm {
         let conditions = Condition::of(self.group);
         let item = |(index, condition): (usize, &Condition)| ListItem::new(index.to_string(), condition.presentable_name());
         let entries = conditions.iter().enumerate().map(item).chain([ListItem::new(ENTER_CLASS, class_texts(self.group)[0])]);
-        let style = ListStyle { numbering: true, ..Default::default() };
+        let style = ListStyle { numbering: Numbering::Digits, ..Default::default() };
         let choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
             let condition = id.parse::<usize>().ok().and_then(|index| conditions.get(index)).cloned();
             match (condition, &this.body) {

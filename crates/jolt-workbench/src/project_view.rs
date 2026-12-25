@@ -284,6 +284,32 @@ impl ProjectView {
         }
         self.root.clone()
     }
+    /// Whether it always selects the opened file (`isAutoscrollFromSource`).
+    pub fn follows_editor(&self) -> bool {
+        self.follow
+    }
+
+    /// The panes that can show `path` (`ProjectViewSelectInTarget.canSelect`, `ScopePaneSelectInTarget.isSubIdSelectable`); the
+    /// scopes are for files. `tabs` are the open files.
+    pub fn panes_with(&self, path: &Path, tabs: Vec<PathBuf>, cx: &App) -> Vec<Pane> {
+        let is_dir = path.is_dir();
+        let is_scratch = scratch_dir().is_some_and(|folder| path.starts_with(folder));
+        let mut model = self.model.clone();
+        let mut accepts = |pane| match pane {
+            Pane::Project if is_scratch => !model.hide_scratches,
+            Pane::Scratches => is_scratch && !is_dir,
+            Pane::Open => tabs.iter().any(|tab| self.root.join(tab) == path),
+            Pane::Changed => matches!(crate::commit_view::FileStatuses::of(path, cx), Some(Some(_))),
+            _ if !path.starts_with(&self.root) => false,
+            Pane::Files | Pane::Production | Pane::Tests if is_dir => false,
+            _ => {
+                model.pane = pane;
+                model.accepts(path, is_dir)
+            }
+        };
+        Pane::ALL.into_iter().filter(|pane| accepts(*pane)).collect()
+    }
+
     pub fn switch(&mut self, pane: Pane, tabs: Vec<PathBuf>, cx: &mut Context<Self>) {
         if self.pane() == pane {
             return;

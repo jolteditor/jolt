@@ -114,6 +114,17 @@ impl InlineButton {
     }
 }
 
+/// How a popup numbers its items (`ActionSelectionAid`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Numbering {
+    #[default]
+    None,
+    /// `NUMBERING`: 1 to 9, then 0, and none after.
+    Digits,
+    /// `ALPHA_NUMBERING`: letters from A after the digits.
+    DigitsAndLetters,
+}
+
 /// Stands for the check mark of a toggle that is on ([`ListItem::checked`]), whose icon depends on
 /// the theme and the row's state.
 const CHECKMARK: &str = "checkmark";
@@ -444,9 +455,10 @@ pub struct ListStyle {
     pub could_pin: bool,
     /// A step of a popup that has a parent (`WizardPopup`'s child): Left closes it, as Escape does.
     pub nested: bool,
-    /// `ActionSelectionAid.NUMBERING`: the items numbered 1 to 9, then 0, in a column before their
-    /// texts, a digit choosing its item.
-    pub numbering: bool,
+    /// The items' numbers, in a column before their texts, which choose them.
+    pub numbering: Numbering,
+    /// The width of the empty icon (`EmptyIcon`) that items without one have, where no item has a wider one.
+    pub empty_icon: Option<f32>,
     /// The items' icons drawn smaller, centered in a slot (`SizedIcon`, as the Paths filter's
     /// recent paths show their check), as (slot, icon) sizes.
     pub sized_icons: Option<(f32, f32)>,
@@ -1376,7 +1388,12 @@ impl ListPopup {
         if next.is_some_and(|next| next >= item.buttons.len()) {
             return false;
         }
+        // A single button for the row's other actions shows them at once.
+        let shows_more = forward && matches!(item.buttons.as_slice(), [button] if !button.more.is_empty());
         self.select_button(next, cx);
+        if let (Some(index), true) = (self.selected, shows_more) {
+            self.choose(index, None, cx);
+        }
         true
     }
 
@@ -1387,23 +1404,33 @@ impl ListPopup {
     }
 
     /// `ActionStepBuilder.appendAction`'s number for the item at `index`: 1 to 9 for the first
-    /// nine items, 0 for the tenth, none after.
+    /// nine items, 0 for the tenth, then letters or none.
     fn mnemonic(&self, index: usize) -> Option<char> {
-        if !self.style.numbering {
+        if self.style.numbering == Numbering::None {
             return None;
         }
         let position = self.entries[..index].iter().filter(|entry| matches!(entry, ListEntry::Item(_))).count();
         match position {
             0..=8 => char::from_digit(position as u32 + 1, 10),
             9 => Some('0'),
+            10..=35 if self.style.numbering == Numbering::DigitsAndLetters => Some((b'A' + (position - 10) as u8) as char),
             _ => None,
         }
+    }
+
+    /// The item a typed `key` is the number of, if it can be chosen (`MnemonicsSearch`, `ListPopupImpl.onSelectByMnemonic`).
+    fn numbered(&self, key: &str) -> Option<usize> {
+        let mut signs = key.chars();
+        let (Some(sign), None) = (signs.next(), signs.next()) else { return None };
+        let is_enabled = |index: &usize| matches!(&self.entries[*index], ListEntry::Item(item) if item.enabled);
+        let index = (0..self.entries.len()).find(|&index| self.mnemonic(index) == Some(sign.to_ascii_uppercase()));
+        index.filter(is_enabled)
     }
 
     /// The number column's width (`PopupListElementRenderer`'s New UI mnemonic label): an "W"
     /// wide, with 4 before it and `ActionsList.mnemonicsInsets` (8 after).
     fn mnemonic_room(&self, window: &Window, cx: &App) -> f32 {
-        if !self.style.numbering {
+        if self.style.numbering == Numbering::None {
             return 0.;
         }
         let theme = cx.theme();
@@ -1684,14 +1711,11 @@ impl ListPopup {
             }
             // `WizardPopup.goBack`.
             "left" if self.style.nested => cx.emit(ListPopupEvent::Dismissed),
-            // `ListPopupImpl`'s digit mnemonics: the item with the number is chosen.
-            key if self.style.numbering && key.len() == 1 && key.chars().all(|c| c.is_ascii_digit()) => {
-                let digit = key.chars().next();
-                let index = (0..self.entries.len()).find(|&index| self.mnemonic(index) == digit);
-                if let Some(index) = index {
-                    self.set_selected(index, cx);
-                    self.choose(index, None, cx);
-                }
+            key if !keystroke.modifiers.modified()
+                && let Some(index) = self.numbered(key) =>
+            {
+                self.set_selected(index, cx);
+                self.choose(index, None, cx);
             }
             _ => {
                 let modifiers = keystroke.modifiers;
@@ -1739,7 +1763,7 @@ impl ListPopup {
             return icon + renderer.icon_gap + crate::colored_text::TEXT_BORDER;
         }
         let gap = if self.style.grouped_renderer { GROUPED_ICON_GAP } else { ICON_GAP };
-        if any { slot + gap } else { 0. }
+        if any { slot + gap } else { self.style.empty_icon.map_or(0., |empty| empty + gap) }
     }
 
     /// Where the items' columns start from the renderer's left (`OptionListCellRenderer`): the
@@ -2648,6 +2672,8 @@ pub struct PopupWindow {
     /// Not closed yet, also while its window is still to come.
     open: std::rc::Rc<std::cell::Cell<bool>>,
     popup: gpui::Entity<ListPopup>,
+    /// Closes it and its steps without telling whoever opened it.
+    discard: std::rc::Rc<dyn Fn(&mut App)>,
 }
 
 impl PopupWindow {
@@ -2766,15 +2792,23 @@ impl PopupWindow {
                 }
             }
         };
-        let on_close = std::cell::RefCell::new(Some(on_close));
-        let finish: std::rc::Rc<dyn Fn(Option<SharedString>, &mut App)> = std::rc::Rc::new(move |chosen, cx| {
+        // Its next step, while that shows.
+        let next: std::rc::Rc<std::cell::RefCell<Option<Self>>> = std::rc::Rc::default();
+        let steps = next.clone();
+        // `WizardPopup.disposeChildren`: the steps after it close with it.
+        let discard: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx| {
+            let step = steps.take();
+            step.iter().for_each(|step| (step.discard)(cx));
             close(cx);
+        });
+        let on_close = std::cell::RefCell::new(Some(on_close));
+        let discarded = discard.clone();
+        let finish: std::rc::Rc<dyn Fn(Option<SharedString>, &mut App)> = std::rc::Rc::new(move |chosen, cx| {
+            discarded(cx);
             if let Some(on_close) = on_close.borrow_mut().take() {
                 on_close(chosen, cx);
             }
         });
-        // Its next step, while that shows.
-        let next: std::rc::Rc<std::cell::RefCell<Option<Self>>> = std::rc::Rc::default();
         let (chosen, opened, own) = (finish.clone(), next.clone(), handle.clone());
         cx.subscribe(&popup, move |popup, event: &ListPopupEvent, cx| match event {
             // Its owner listens for what is chosen.
@@ -2824,14 +2858,18 @@ impl PopupWindow {
             window.focus(&focus, cx);
             root
         });
-        let opened = handle.clone();
-        cx.spawn(async move |_| {
+        let (opened, still_open) = (handle.clone(), open.clone());
+        cx.spawn(async move |cx| {
             if let Ok(window) = task.await {
-                opened.set(Some(window));
+                if still_open.get() {
+                    opened.set(Some(window));
+                } else {
+                    window.update(cx, |_, window, _| window.remove_window()).ok();
+                }
             }
         })
         .detach();
-        Self { handle, open, popup: shown }
+        Self { handle, open, popup: shown, discard }
     }
 
     /// Opens a row's other actions beside it. What is chosen there is chosen from the popup too.
@@ -2843,7 +2881,10 @@ impl PopupWindow {
         cx: &mut App,
     ) {
         use gpui::AppContext as _;
-        let popup = cx.new(|cx| ListPopup::new(None, entries, cx));
+        // `ActionPopupOptions.convertForSubStep`.
+        let (numbering, empty_icon) = (parent.read(cx).style.numbering, parent.read(cx).style.empty_icon);
+        let style = ListStyle { nested: true, numbering, empty_icon, ..Default::default() };
+        let popup = cx.new(|cx| ListPopup::new(None, entries, cx).with_style(style));
         let Some((origin, _)) = step_place(parent, handle, &popup, cx) else { return };
         let (own, focus, parent) = (next.clone(), parent.focus_handle(cx), parent.clone());
         // `WizardPopup.goBack` leaves it for its parent; else both are left.
@@ -2852,9 +2893,22 @@ impl PopupWindow {
         cx.subscribe(&popup, move |_, event: &ListPopupEvent, _| went_back.set(matches!(event, ListPopupEvent::Dismissed))).detach();
         let on_close = move |id: Option<SharedString>, cx: &mut App| {
             own.take();
+            if let Some(id) = id {
+                return parent.update(cx, |_, cx| cx.emit(ListPopupEvent::Chosen(id)));
+            }
             if !goes_back.get() {
-                let event = id.map_or(ListPopupEvent::Dismissed, ListPopupEvent::Chosen);
-                return parent.update(cx, |_, cx| cx.emit(event));
+                // Left for its parent, it closes alone (`StackingPopupDispatcherImpl.dispatchMouseEvent`). Which window is
+                // active is known once that settles.
+                return cx
+                    .spawn(async move |cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                        cx.update(|cx| {
+                            if handle.update(cx, |_, window, _| !window.is_window_active()).unwrap_or(false) {
+                                parent.update(cx, |_, cx| cx.emit(ListPopupEvent::Dismissed));
+                            }
+                        });
+                    })
+                    .detach();
             }
             let back = move |_: &mut ListPopup, window: &mut Window, cx: &mut Context<ListPopup>| {
                 window.activate_window();

@@ -114,6 +114,8 @@ pub(crate) struct StructureView {
     from_source: Option<Task<()>>,
     /// The caret is moving because of a click here (`myAutoscrollFeedback`).
     feedback: bool,
+    /// The file whose symbol at the caret is to be selected (`pendingSelectionFunc`).
+    shows_current: Option<PathBuf>,
     focus_handle: FocusHandle,
 }
 
@@ -182,6 +184,7 @@ impl StructureView {
             update: None,
             from_source: None,
             feedback: false,
+            shows_current: None,
             focus_handle: cx.focus_handle(),
         }
     }
@@ -292,6 +295,7 @@ impl StructureView {
         if !same {
             self.scroll_to_selected(cx);
         }
+        self.select_awaited(cx);
         cx.notify();
     }
 
@@ -329,6 +333,33 @@ impl StructureView {
                 tree.reveal_path(key, cx);
             }
         });
+    }
+
+    /// `selectCurrentElement`: selects what the caret is in, once the structure of the file at `path` is known.
+    pub fn show_current(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.shows_current = Some(path.to_path_buf());
+        if self.path.as_deref() == Some(path) {
+            self.select_awaited(cx);
+        }
+    }
+
+    fn select_awaited(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.shows_current.take_if(|path| self.path.as_ref() == Some(path)) else { return };
+        let area = self.area.upgrade();
+        let Some(caret) = area.and_then(|area| Some(area.read(cx).cached_editor(&path)?.read(cx).caret_offset())) else { return };
+        let listed = self.listed.borrow();
+        let Some(key) = listed.nodes.around(caret).map(|id| listed.keys[id].clone()) else { return };
+        self.tree.update(cx, |tree, cx| tree.reveal_path(key, cx));
+    }
+
+    /// The file whose structure shows.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Where a popup for the selection goes, in the window.
+    pub fn popup_location(&self, cx: &App) -> Option<gpui::Point<gpui::Pixels>> {
+        self.tree.read(cx).popup_location()
     }
 
     fn scroll_to_source(&mut self, key: &Key, cx: &mut Context<Self>) {

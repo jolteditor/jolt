@@ -398,6 +398,11 @@ impl NavBar {
         self.show_popup(cx);
     }
 
+    /// `selectTail(false)`: selects the last item.
+    pub fn select_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select(self.items.len().saturating_sub(1), window, cx);
+    }
+
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         self.selected = Some(index);

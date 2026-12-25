@@ -197,8 +197,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Add to .gitignore, Mark Directory As's source roots and Checkout Revision are listed but marked.
   - Main menu: File > New has no Project…, Get from Version Control… or file templates.
   - Main menu: 190 of 381 items are enabled with a text file open (none in Help, Run, Tools).
-  - Main menu: actions on files use the Project view's, the navigation bar's or the editor's, not those
-    selected in the Commit tool window or shown in a comparison.
+  - Main menu: actions on files use those of the Project view, the navigation bar, the Commit and Structure tool windows
+    or the editor, not those shown in a comparison or in Git's log.
   - Main menu: Copy in Find, Hierarchy and Problems works by shortcut but shows disabled.
   - Main menu: bookmark entries that show on a marked line (Edit Bookmark, Delete Mnemonic) are left out.
   - File Properties: Associate with File Type; line separators skip IntelliJ's ignored files only by name.
@@ -605,7 +605,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Missing:**
   - Selecting several rows of a list.
   - In the context menu: Find Usages, Safe Delete, Reformat Code, Optimize Imports, Override File Type, Local History.
-  - The bar in detached editor windows. Select In | Navigation Bar.
+  - The bar in detached editor windows.
   - Java's class names and package icons.
 - **Differs:**
   - The bar follows at once; IntelliJ waits up to 300 ms.
@@ -1710,6 +1710,7 @@ What the language servers tell about a declaration, in a row of its own above it
 | [Recent files and locations](#recent-files-and-locations) | Navigation history, Back and Forward | Partial |
 | [Bookmarks](#bookmarks) | Line and file bookmarks | Partial |
 | [Project view](#project-view) | Project tree, nesting, compact folders, file operations | Partial |
+| [Select In and File Path](#select-in-and-file-path) | Showing a file in a tool window or the file manager | Partial |
 | [File structure](#file-structure) | Structure popup and tool window | Partial |
 | [Go to declaration](#go-to-declaration) | Going from a name to its declaration, type or implementations | Partial |
 | [Find Usages](#find-usages) | A name's usages in the Find tool window | Partial |
@@ -2220,6 +2221,26 @@ What the language servers tell about a declaration, in a row of its own above it
     remembered, for files and folders apart.
 - **Differs:** folder comparison isn't a port: it is a list of differing files, IntelliJ has `DirDiff`.
 - **Checked** against the reference, dark: the questions before deleting folders, what Undo is called in the menu.
+
+#### Select In and File Path
+
+- **Works** (`workbench/select_in.rs`, `file_path_popup.rs`), for the editor's file or what is selected in the Project view,
+  the navigation bar, and the Commit and Structure tool windows:
+  - Select In… (⌥F1, Navigate menu): Project View, File Structure (selects the symbol the caret is in), Navigation Bar, Commit,
+    Web Browser (after saving) and Reveal in Finder. What can't show the file is disabled.
+  - Project View's ⋮ or Right lists Project, Packages and Scope, and Scope's the scopes that have the file. Chosen itself, it
+    keeps the pane that shows if that has the file, else takes another scope for a scope, else Project.
+  - File Path (⌥⌘F12, Navigate menu and the Open In menus): the file and the folders it is in; the one chosen shows in Finder.
+  - Keys: 1 to 9, 0, then letters choose; Left and Escape go back a step. A click elsewhere closes all steps.
+  - Select Opened File, the Project view's button, goes to a scope that has the file; it hides while the view follows the editor.
+    Select File in Project View from Search Everywhere.
+- **Missing:** Bookmarks and Terminal, which Jolt doesn't have as tool windows yet (marked). IntelliJ also lists Coverage,
+  Project Structure and Maven, from Java's plugins.
+- **Checked:** against the reference, light: both popups and their steps (sizes, places, pixels) for an untracked and a changed
+  file and a folder, from the editor, the Project view and the Commit window; where Project View, Navigation Bar, Commit and
+  File Structure lead; Select Opened File from All Changed Files; the menus' entries. In Jolt only: the browser and the file
+  manager (what they are asked to open), File Structure with rust-analyzer, the mouse on ⋮.
+- **Not checked:** dark, going back to a step's parent by a click, the staging area's tree, detached windows.
 
 #### Copying and moving files
 
@@ -3073,6 +3094,7 @@ Apache 2.0.
   - Shelve and View Options in the Changes toolbar do nothing.
   - The commit options gear, the amend link and message history.
   - Stash tab, partial staging, before-commit checks.
+  - Copy (the selected files' names) and Delete (rolls back a change, deletes an unversioned file) in the changes tree.
   - An empty commit gives no feedback.
 - **To look into:**
   - At 1280×1000 in the default layout, the Commit tool window sits 5 px higher than the

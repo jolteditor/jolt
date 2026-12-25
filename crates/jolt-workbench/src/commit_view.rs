@@ -392,9 +392,21 @@ impl CommitView {
         }
     }
 
+    /// `ChangesViewManager.selectFile`.
+    pub fn select_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if let Some(node) = self.node_of(path) {
+            self.changes_tree.update(cx, |tree, cx| tree.reveal_path(node, cx));
+        }
+    }
+
     /// The changes tree's node of the last active editor's file, if it has one.
     fn locatable(&self) -> Option<Node> {
-        let relative = self.last_active_file.as_ref()?.strip_prefix(&self.root).ok()?;
+        self.node_of(self.last_active_file.as_ref()?)
+    }
+
+    fn node_of(&self, path: &Path) -> Option<Node> {
+        let root = self.absolute(Path::new(""));
+        let relative = path.strip_prefix(&root).ok()?;
         if self.status.changes.iter().any(|change| change.path == relative) {
             return Some(Node::Change(relative.to_path_buf()));
         }
@@ -656,7 +668,21 @@ impl CommitView {
 
     /// Where a popup for the changes tree's selection shows, in window coordinates.
     pub(crate) fn changes_popup_location(&self, cx: &App) -> Option<gpui::Point<gpui::Pixels>> {
-        self.changes_tree.read(cx).popup_location()
+        if self.staging { self.stage_tree.read(cx).popup_location() } else { self.changes_tree.read(cx).popup_location() }
+    }
+
+    /// The files under the selected node that are on disk (`VIRTUAL_FILE_ARRAY`).
+    pub(crate) fn selected_files(&self, cx: &App) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = if self.staging {
+            self.stage_selection(cx).into_iter().map(|(.., path)| self.absolute(&path)).collect()
+        } else {
+            self.changes_selection(cx).map(|(_, files)| files).unwrap_or_default()
+        };
+        // Many files aren't asked about at each frame.
+        if files.len() == 1 {
+            files.retain(|file| file.exists());
+        }
+        files
     }
 
     /// The project's folder.

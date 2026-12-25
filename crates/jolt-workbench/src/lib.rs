@@ -29,6 +29,7 @@ mod documentation_popup;
 mod editor_actions;
 mod editor_area;
 mod editor_config;
+mod file_path_popup;
 mod file_structure_popup;
 mod file_type;
 mod file_watcher;

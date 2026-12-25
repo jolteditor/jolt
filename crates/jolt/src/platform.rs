@@ -39,6 +39,15 @@ impl JoltPlatform {
     }
 }
 
+/// Whether what would open in another program is only logged: in tests, which must not open the user's browser or Finder.
+fn only_logs(opened: impl std::fmt::Display) -> bool {
+    let only_logs = cfg!(feature = "debug-port") && std::env::var_os("JOLT_LOG_LINKS").is_some();
+    if only_logs {
+        log::info!("Not opening {opened}");
+    }
+    only_logs
+}
+
 impl Platform for JoltPlatform {
     fn platform_info(&self) -> PlatformInfo {
         self.inner.platform_info()
@@ -159,12 +168,9 @@ impl Platform for JoltPlatform {
     }
 
     fn open_url(&self, url: &str) {
-        // For tests of links, which would open the user's browser.
-        if cfg!(feature = "debug-port") && std::env::var_os("JOLT_LOG_LINKS").is_some() {
-            log::info!("Not opening {url}");
-            return;
+        if !only_logs(url) {
+            self.inner.open_url(url)
         }
-        self.inner.open_url(url)
     }
 
     fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>) {
@@ -201,11 +207,15 @@ impl Platform for JoltPlatform {
     }
 
     fn reveal_path(&self, path: &Path) {
-        self.inner.reveal_path(path)
+        if !only_logs(path.display()) {
+            self.inner.reveal_path(path)
+        }
     }
 
     fn open_with_system(&self, path: &Path) {
-        self.inner.open_with_system(path)
+        if !only_logs(path.display()) {
+            self.inner.open_with_system(path)
+        }
     }
 
     fn on_quit(&self, callback: Box<dyn FnMut() -> bool>) {

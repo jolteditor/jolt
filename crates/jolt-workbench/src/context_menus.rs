@@ -287,6 +287,8 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
             return file;
         }
         "OverrideFileTypeAction" => return file,
+        // `ShowFilePathAction.getFile`: for one file.
+        "ShowFilePath" if context.paths().len() > 1 => return false,
         "RevealGroup" | "RevealIn" | "OpenInAssociatedApplication" | "ShowFilePath" => present_open_in(item, true),
         // `InspectCodeAction`: any selection in a project.
         "InspectCode" => {}
@@ -594,7 +596,12 @@ fn present_open_in(item: &mut MenuItem, path_popup: bool) {
             item.text = file_manager_name().into();
             item.set_enabled(true);
         }
-        "ShowFilePath" if path_popup => item.text = "Path Popup".into(),
+        "ShowFilePath" => {
+            if path_popup {
+                item.text = "Path Popup".into();
+            }
+            item.set_enabled(true);
+        }
         _ => {}
     }
 }
@@ -1210,32 +1217,14 @@ pub(crate) fn file_manager_name() -> &'static str {
     }
 }
 
-/// `RevealFileAction.openFile`: the system's file manager, showing `path` selected where it can.
-pub(crate) fn reveal(path: &Path) {
-    let result = if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg("-R").arg(path).spawn()
-    } else if cfg!(target_os = "windows") {
-        std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn()
-    } else {
-        std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn()
-    };
-    if let Err(error) = result {
-        log::error!("cannot show {} in the file manager: {error}", path.display());
-    }
+/// `RevealFileAction.openFile`: the system's file manager, showing `path` selected where it can, or a root's contents.
+pub(crate) fn reveal(path: &Path, cx: &App) {
+    if path.parent().is_some() { cx.reveal_path(path) } else { cx.open_with_system(path) }
 }
 
 /// `OpenInAssociatedApplicationAction`: the application the system opens the file with.
-pub(crate) fn open_in_associated_application(path: &Path) {
-    let result = if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(path).spawn()
-    } else if cfg!(target_os = "windows") {
-        std::process::Command::new("cmd").args(["/C", "start", ""]).arg(path).spawn()
-    } else {
-        std::process::Command::new("xdg-open").arg(path).spawn()
-    };
-    if let Err(error) = result {
-        log::error!("cannot open {}: {error}", path.display());
-    }
+pub(crate) fn open_in_associated_application(path: &Path, cx: &App) {
+    cx.open_with_system(path);
 }
 
 #[cfg(test)]

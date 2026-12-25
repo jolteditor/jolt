@@ -29,7 +29,7 @@ use jolt_ui::colored_text::Fragment;
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::form_layout::{Cell, Row};
 use jolt_ui::label_balloon::LabelBalloons;
-use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
+use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, Numbering};
 use jolt_ui::popup_menu::{ActionKeystrokes, ContextMenu};
 use jolt_ui::splitter::Splitter;
 use jolt_ui::table::Table;
@@ -332,7 +332,7 @@ impl PostfixTemplatesPage {
     /// `addTemplate`: asks for the language first.
     fn show_add_popup(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let entries = GROUPS.map(|(group, name)| ListEntry::Item(ListItem::new(group, name))).to_vec();
-        let style = ListStyle { numbering: true, ..Default::default() };
+        let style = ListStyle { numbering: Numbering::Digits, ..Default::default() };
         let choose = |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
             if let Some((group, _)) = GROUPS.iter().find(|(group, _)| *group == id.as_ref()) {
                 this.add(group, None, window, cx);

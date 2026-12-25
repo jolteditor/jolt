@@ -30,13 +30,20 @@ const FILE_ACTIONS: [&str; 9] = [
 
 impl Workbench {
     /// The files that actions act on (`VIRTUAL_FILE_ARRAY`), and whether they are the editor's: those selected in the
-    /// Project view or the navigation bar while it has the focus, else the selected editor's.
+    /// Project view, the navigation bar, or the Commit or Structure tool window while it has the focus, else the selected
+    /// editor's.
     fn current_files(&self, window: &Window, cx: &App) -> (Vec<PathBuf>, bool) {
         if self.project_view.focus_handle(cx).contains_focused(window, cx) {
             return (self.project_view.read(cx).selection(cx), false);
         }
         if let Some(path) = self.nav_bar_selection(window, cx) {
             return (vec![path], false);
+        }
+        if self.commit_view.focus_handle(cx).contains_focused(window, cx) {
+            return (self.commit_view.read(cx).selected_files(cx), false);
+        }
+        if self.structure_view.focus_handle(cx).contains_focused(window, cx) {
+            return (self.structure_view.read(cx).path().map(Path::to_path_buf).into_iter().collect(), false);
         }
         let in_tool_window = self.tool_windows.iter().any(|tool| tool.visible && self.is_active(tool.id, window, cx));
         let editor = self.editors.read(cx).active_path().filter(|_| !in_tool_window).map(|path| self.root.join(path));
@@ -47,6 +54,7 @@ impl Workbench {
     pub(super) fn file_state(&self, window: &Window, cx: &App) -> FileState {
         let editors = self.editors.read(cx);
         let (paths, in_editor) = self.current_files(window, cx);
+        let in_project_view = self.project_view.focus_handle(cx).contains_focused(window, cx);
         let editor = editors.active_path().map(|path| self.root.join(path));
         let is_read_only = |path: &&PathBuf| {
             editors.is_read_only(path).unwrap_or_else(|| std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly()))
@@ -69,8 +77,10 @@ impl Workbench {
             can_copy,
             can_move,
             in_editor,
+            has_operations: in_project_view || self.nav_bar_selection(window, cx).is_some(),
             format: single.and_then(|path| editors.format_of(path)),
             annotated: single.is_some_and(|path| editors.is_annotated(path, cx)),
+            project_view_follows: in_project_view.then(|| self.project_view.read(cx).follows_editor()),
             bookmarks: editor.as_ref().is_some_and(|path| editors.has_bookmarks(path)),
             any_bookmarks: editors.has_any_bookmarks(),
             can_paste: self.can_paste_files,
@@ -105,13 +115,23 @@ impl Workbench {
                 cx,
             ),
             "RemoveBom" => self.remove_boms(paths, window, cx),
+            select_in::ACTION | crate::file_path_popup::ACTION => {
+                let Some(path) = paths.first() else { return false };
+                let (context, place) = (self.file_context(path.clone(), cx), self.file_popup_place(window, cx));
+                self.show_file_popup(id, &context, place, window, cx);
+            }
+            SELECT_IN_PROJECT_VIEW => {
+                if self.project_view.focus_handle(cx).contains_focused(window, cx) {
+                    self.select_opened_file(window, cx);
+                } else if let Some(path) = paths.first() {
+                    self.select_in(select_in::PROJECT_VIEW, path, window, cx);
+                }
+            }
             "CopyReferencePopupGroup" => {
                 let editors = self.editors.read(cx);
                 let editor = paths.first().filter(|_| in_editor).and_then(|path| editors.cached_editor(path));
-                let (position, line) = match editor {
-                    Some(editor) => (editor.read(cx).popup_position(cx), Some(editor.read(cx).caret().line + 1)),
-                    None => (self.project_view.read(cx).popup_location(cx).unwrap_or_default(), None),
-                };
+                let line = editor.map(|editor| editor.read(cx).caret().line + 1);
+                let position = self.file_popup_place(window, cx).position;
                 let root = self.root.clone();
                 context_menus::show_copy_reference(self, |this| &mut this.context_menu, &paths, root, line, position, window, cx);
             }

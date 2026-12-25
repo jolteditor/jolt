@@ -12,7 +12,7 @@
 use gpui::{Context, Entity, SharedString, Window};
 use jolt_editor::{Editor, Refactorings};
 use jolt_ui::PerformAction;
-use jolt_ui::list_popup::{self, ListEntry, ListStyle};
+use jolt_ui::list_popup::{self, ListEntry, ListStyle, Numbering};
 use jolt_ui::popup_menu::{ActionGroups, ContextMenu, MenuEntry, MenuItem};
 
 use crate::editor_area::EditorArea;
@@ -135,7 +135,7 @@ pub(crate) fn show(area: &mut EditorArea, editor: &Entity<Editor>, window: &mut 
         (editor.popup_position(cx), editor.popup_line_top(cx), editor.refactorings(cx))
     };
     let entries = entries(ActionGroups::entries_at(GROUP, PLACE, cx), refactorings);
-    let style = ListStyle { numbering: true, above: Some(line_top.into()), ..ListStyle::default() };
+    let style = ListStyle { numbering: Numbering::Digits, above: Some(line_top.into()), ..ListStyle::default() };
     let choose = |_: &mut EditorArea, id: SharedString, window: &mut Window, cx: &mut Context<EditorArea>| {
         window.dispatch_action(Box::new(PerformAction { id }), cx);
     };

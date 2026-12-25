@@ -6,6 +6,9 @@
 // - platform/lang-impl/src/com/intellij/refactoring/actions/RenameFileAction.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/RemoveBomAction.java
 // - platform/editor-ui-ex/src/com/intellij/codeStyle/AbstractConvertLineSeparatorsAction.java
+// - platform/platform-impl/src/com/intellij/ide/actions/ShowFilePathAction.java
+// - platform/lang-impl/src/com/intellij/ide/actions/SelectInAction.java
+// - platform/projectView/shared/src/actions/SelectFileActionServiceImpl.kt
 // - platform/diff-impl/src/com/intellij/diff/actions/CompareFilesAction.java
 // - platform/diff-impl/src/com/intellij/diff/actions/CompareFileWithEditorAction.java
 // - plugins/git4idea/backend/src/actions/GitFileActionGroup.kt
@@ -32,6 +35,8 @@ pub(crate) struct FileState {
     pub can_copy: bool,
     pub can_move: bool,
     pub in_editor: bool,
+    /// Whether they are selected where files are copied, moved and deleted: in the Project view or the navigation bar.
+    pub has_operations: bool,
     /// A single file's, once it is open.
     pub format: Option<FileFormat>,
     /// The selected editor's file.
@@ -40,6 +45,8 @@ pub(crate) struct FileState {
     /// Whether the editor's file has bookmarks, and any file.
     pub bookmarks: bool,
     pub any_bookmarks: bool,
+    /// While the Project view has the focus, whether it follows the editor (`ProjectView.AutoscrollFromSource`).
+    pub project_view_follows: Option<bool>,
     /// Whether files were copied or cut (`CopyPasteManager`'s contents for the Project view).
     pub can_paste: bool,
 }
@@ -182,6 +189,25 @@ impl FileState {
                 item.enabled = self.files() == 1 && self.folders == 0 && self.read_only == 0;
                 item.visible = item.enabled;
             }
+            // `SelectInContextImpl.createContext`, `ShowFilePathAction.getFile`: with a file, and with a single one.
+            "SelectIn" => {
+                item.enabled = count > 0;
+                item.visible = item.enabled;
+            }
+            crate::file_path_popup::ACTION => {
+                item.enabled = count == 1;
+                item.visible = item.enabled;
+            }
+            // `SelectFileActionServiceImpl.update`.
+            crate::workbench::SELECT_IN_PROJECT_VIEW => {
+                if let Some(follows) = self.project_view_follows {
+                    (item.enabled, item.visible) = (self.editor.is_some(), !follows);
+                    item.text = crate::workbench::select_opened_file_text(cx);
+                } else {
+                    item.enabled = count > 0;
+                    item.visible = item.enabled;
+                }
+            }
             // For files chosen in a view of files only.
             "OpenInRightSplit" => {
                 item.enabled = !self.in_editor && self.files() == 1 && self.folders == 0;
@@ -201,15 +227,15 @@ impl FileState {
                     _ => "action.compare.files.text",
                 };
                 item.text = message("messages.ActionsBundle", key, &[], cx);
-                item.enabled = !self.in_editor && count == 1;
+                item.enabled = self.has_operations && count == 1;
                 item.unported = !item.enabled;
             }
             // `CopyAction` and others with the Project view's providers (`CopyPasteDelegator`, `DeleteProvider`).
-            "$Copy" | "$Cut" | "$Delete" if !self.in_editor && count > 0 => {}
-            "$Paste" if !self.in_editor && count > 0 => item.enabled = self.can_paste,
+            "$Copy" | "$Cut" | "$Delete" if self.has_operations && count > 0 => {}
+            "$Paste" if self.has_operations && count > 0 => item.enabled = self.can_paste,
             // `RenameElementAction`, `MoveAction` and `CopyElementAction` on a file or a folder.
-            "RenameElement" if !self.in_editor && count > 0 => item.enabled = count == 1,
-            "Move" | "CopyElement" if !self.in_editor && count > 0 => {
+            "RenameElement" if self.has_operations && count > 0 => item.enabled = count == 1,
+            "Move" | "CopyElement" if self.has_operations && count > 0 => {
                 item.enabled = if id == "Move" { self.can_move } else { self.can_copy };
                 item.text = crate::workbench::action_text(id, count - self.folders, self.folders).into();
             }
