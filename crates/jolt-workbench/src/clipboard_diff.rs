@@ -7,11 +7,12 @@
 // - platform/diff-impl/src/com/intellij/diff/util/DiffUtil.java (getStatusText)
 // - platform/diff-impl/src/com/intellij/diff/impl/ui/DiffHeaderToolbarUtil.kt
 // - platform/diff-impl/src/com/intellij/diff/impl/ui/DiffHeaderToolbarPanel.kt
+// - platform/diff-impl/src/com/intellij/openapi/vcs/ex/LineStatusMarkerPopupActions.kt (showDiff)
 
 //! A comparison's panel (`DiffRequestProcessor`): the header with its toolbars and status, and
 //! the side-by-side viewer under it.
 use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
-use jolt_ui::{ActionButton, ActiveTheme, action_toolbar::ActionToolbar};
+use jolt_ui::{ActionButton, ActiveTheme, action_toolbar::ActionToolbar, popup_menu::ActionTexts};
 
 use crate::diff_viewer::{DiffSide, DiffTitle, SimpleDiffViewer};
 
@@ -74,18 +75,16 @@ impl ClipboardDiff {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let clipboard = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
-        let selection = editor.read(cx).selected_text();
+        let clipboard = jolt_ui::clipboard::item(cx).and_then(|item| item.text()).unwrap_or_default();
+        let (start, end) = editor.read(cx).selected_range();
+        let selection = (start < end).then_some(start..end);
         let prefix = if selection.is_some() { "Selection from " } else { "" };
         let right_title = DiffTitle { revision: format!("{prefix}{name} ({})", path.parent().unwrap_or(path).display()), path: None };
         let right = match selection {
-            // The selection's own document (`DocumentFragmentContent`) isn't ported: it shows as
-            // a text of its own.
-            Some(text) => DiffSide { text, source: None, editable: false, title: right_title },
-            None => DiffSide { text: String::new(), source: Some(editor.clone()), editable: true, title: right_title },
+            Some(part) => DiffSide::part_of(editor, part, right_title),
+            None => DiffSide::document(editor, right_title),
         };
-        let left =
-            DiffSide { text: clipboard, source: None, editable: true, title: DiffTitle { revision: "From clipboard".into(), path: None } };
+        let left = DiffSide::text(clipboard, true, DiffTitle { revision: "From clipboard".into(), path: None });
         let mut diff = Self::with_viewer(format!("Clipboard vs {name}").into(), [left, right], None, window, cx);
         diff.source_path = Some(path.to_path_buf());
         diff.viewer.update(cx, |viewer, cx| viewer.set_language(path, cx));
@@ -103,18 +102,9 @@ impl ClipboardDiff {
         cx: &mut Context<Self>,
     ) -> Self {
         let name = |path: &std::path::Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let left = DiffSide {
-            text: String::new(),
-            source: Some(source.clone()),
-            editable: true,
-            title: DiffTitle { revision: other.display().to_string(), path: None },
-        };
-        let right = DiffSide {
-            text: String::new(),
-            source: Some(editor.clone()),
-            editable: true,
-            title: DiffTitle { revision: format!("{} ({})", name(path), path.parent().unwrap_or(path).display()), path: None },
-        };
+        let left = DiffSide::document(source, DiffTitle { revision: other.display().to_string(), path: None });
+        let right_title = format!("{} ({})", name(path), path.parent().unwrap_or(path).display());
+        let right = DiffSide::document(editor, DiffTitle { revision: right_title, path: None });
         let title = format!("{} vs {}", name(other), name(path));
         let mut diff = Self::with_viewer(title.into(), [left, right], None, window, cx);
         diff.source_path = Some(path.to_path_buf());
@@ -131,14 +121,34 @@ impl ClipboardDiff {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let left = DiffSide { text: left, source: None, editable: false, title: DiffTitle { revision: left_title, path: None } };
-        let right = DiffSide {
-            text: String::new(),
-            source: Some(editor.clone()),
-            editable: true,
-            title: DiffTitle { revision: right_title, path: None },
-        };
+        let left = DiffSide::text(left, false, DiffTitle { revision: left_title, path: None });
+        let right = DiffSide::document(editor, DiffTitle { revision: right_title, path: None });
         Self::with_viewer(title.into(), [left, right], None, window, cx)
+    }
+
+    /// `LineStatusMarkerPopupActions.showDiff`: the lines of a change, and one more at each end, in the last commit's text
+    /// `base` and in the document `editor` shows.
+    pub fn range(
+        path: &std::path::Path,
+        base: &str,
+        editor: &Entity<jolt_editor::Editor>,
+        range: jolt_editor::line_status::LineStatusRange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let text = |key: &str| ActionTexts::message("messages.DiffBundle", key, &[], cx).unwrap_or_default();
+        let title = text("dialog.title.diff.for.range");
+        let titles = ["diff.content.title.up.to.date", "diff.content.title.current.range"]
+            .map(|key| DiffTitle { revision: text(key).to_string(), path: None });
+        let [left_title, right_title] = titles;
+        let document = editor.read(cx).document().clone();
+        let range = range.expanded(document.line_count(), base.split('\n').count());
+        let left = DiffSide::lines(base, range.vcs_line1..range.vcs_line2, left_title);
+        let part = crate::diff_viewer::lines_range(&document, range.line1..range.line2);
+        let right = DiffSide::part_of(editor, part, right_title);
+        let mut diff = Self::with_viewer(title, [left, right], None, window, cx);
+        diff.source_path = Some(path.to_path_buf());
+        diff
     }
 
     /// A change's revisions (`ChangeDiffRequestProducer.createRequest`): `title` and each side's
@@ -154,15 +164,11 @@ impl ClipboardDiff {
         cx: &mut Context<Self>,
     ) -> Self {
         let ChainPlace { chain, counter, source_path, included, paths: [left_path, right_path] } = place;
-        let left = DiffSide { text: left, source: None, editable: false, title: DiffTitle { revision: left_title, path: left_path } };
+        let left = DiffSide::text(left, false, DiffTitle { revision: left_title, path: left_path });
+        let right_title = DiffTitle { revision: right_title, path: right_path };
         let right = match editor {
-            Some(editor) => DiffSide {
-                text: String::new(),
-                source: Some(editor.clone()),
-                editable: true,
-                title: DiffTitle { revision: right_title, path: right_path },
-            },
-            None => DiffSide { text: right, source: None, editable: false, title: DiffTitle { revision: right_title, path: right_path } },
+            Some(editor) => DiffSide::document(editor, right_title),
+            None => DiffSide::text(right, false, right_title),
         };
         let mut diff = Self::with_viewer(crate::change_diff::tab_title(&title).into(), [left, right], included, window, cx);
         diff.chain = chain;

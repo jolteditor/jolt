@@ -41,7 +41,7 @@ mod groups;
 pub(crate) mod indents;
 mod line_status;
 mod places;
-pub(crate) use line_status::{changed_lines, line_status_ranges};
+pub(crate) use line_status::{changed_lines, line_status_ranges, roll_back_changes};
 pub(crate) mod storage;
 mod tab_drag;
 mod tab_layout;
@@ -574,7 +574,7 @@ impl EditorArea {
     }
 
     /// Opens a comparison that isn't a change's in a new tab, `files` its sides' files.
-    fn show_diff(
+    pub(crate) fn show_diff(
         &mut self,
         view: Entity<crate::clipboard_diff::ClipboardDiff>,
         files: [Option<&Path>; 2],
@@ -752,7 +752,7 @@ impl EditorArea {
                                 if *other == editor {
                                     continue;
                                 }
-                                other.update(cx, |other, cx| other.sync_document(&editor, cx));
+                                other.update(cx, |other, cx| other.follow_document(&editor, change, cx));
                             }
                             for (path, line) in &mut this.history.bookmarks {
                                 if path == &tab.path {
@@ -774,6 +774,7 @@ impl EditorArea {
                             cx.notify();
                         }
                     }
+                    EditorEvent::DocumentFollowed => {}
                     // `trackMouseClick`: a press in the editor closes the marker popup.
                     EditorEvent::MousePressed => this.close_line_status_popup(cx),
                     EditorEvent::Navigated { from } => this.left(&editor, *from),
@@ -1342,6 +1343,7 @@ impl EditorArea {
             "VcsShowNextChangeMarker" | "VcsShowPrevChangeMarker" | "VcsShowCurrentChangeMarker" => {
                 self.go_to_change_marker(&action.id, window, cx)
             }
+            "Vcs.RollbackChangedLines" | "Vcs.ShowDiffChangedLines" => self.act_on_selected_changes(&action.id, window, cx),
             "GotoLine" => self.perform_goto_line(window, cx),
             "PasteMultiple" => crate::content_chooser::paste_from_history(&self.root, window, cx),
             "CompareClipboardWithSelection" => {

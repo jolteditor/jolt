@@ -48,7 +48,9 @@ pub(crate) mod excerpt;
 mod expand_word;
 pub(crate) mod find_next;
 pub(crate) mod folding;
+mod following;
 pub(crate) mod font_size;
+pub(crate) mod fragment;
 mod glide;
 pub(crate) mod highlighting;
 pub(crate) mod hover_popup;
@@ -69,6 +71,7 @@ pub(crate) mod postfix;
 mod projection;
 pub(crate) mod renaming;
 mod scrolling;
+mod selected_changes;
 pub(crate) mod semantic;
 mod smart_typing;
 pub(crate) mod snippet;
@@ -170,6 +173,8 @@ pub const ACTIONS: &[&str] = &[
     "VcsShowNextChangeMarker",
     "VcsShowPrevChangeMarker",
     "VcsShowCurrentChangeMarker",
+    "Vcs.RollbackChangedLines",
+    "Vcs.ShowDiffChangedLines",
     "EditorToggleShowWhitespaces",
     "EditorToggleShowLineNumbers",
     "EditorToggleShowGutterIcons",
@@ -358,6 +363,8 @@ pub struct Position {
 pub struct EditMenuState {
     /// Whether there is a change after the caret and one before it, in a file whose changes are known.
     pub changes: Option<(bool, bool)>,
+    /// Whether the caret or the selection is at a change (`LineStatusActionBase.isSomeChangeSelected`).
+    pub change_selected: bool,
     pub decorations: decorations::Decorations,
     pub soft_wraps: bool,
     pub can_fold: bool,
@@ -442,6 +449,8 @@ pub enum EditorEvent {
     WentToProblem(diagnostics::Diagnostic),
     /// Undo or Redo at an edit that is a part of a change of several files.
     UndoCommand { id: u64, redo: bool },
+    /// The document changed in another editor of the file.
+    DocumentFollowed,
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -662,6 +671,11 @@ pub struct Editor {
     marked_diagnostics: Rc<Vec<diagnostics::Diagnostic>>,
     /// The range highlighters (`MarkupModel`), by layer, lowest first.
     highlighters: Rc<Vec<crate::markup::RangeHighlighter>>,
+    range_markers: fragment::RangeMarkers,
+    /// The editor whose document this one's text is a part of.
+    original: Option<gpui::WeakEntity<Editor>>,
+    /// The line numbers of a comparison's side, which don't follow the settings' numeration.
+    line_numbers: Option<fragment::LineNumbers>,
     /// How wide the gutter's icons have made their area (`myIconsAreaWidth`), and at which scale.
     icons_area: std::cell::Cell<(f32, f32)>,
     /// `SelectInEditorManagerImpl`'s highlight, while there is one: the caret it was made at, and
@@ -683,7 +697,7 @@ pub struct Editor {
     /// Whether the text gets the full analysis (`FileHighlightingSetting.FORCE_HIGHLIGHTING`), as
     /// a project file's does; the status icon shows its finished analysis as `InspectionsOK`,
     /// or as `InspectionsOKEmpty` for text with less (a revision outside the project).
-    inspected: bool,
+    inspected: Inspected,
     /// An edit by the owner, which a viewer takes.
     programmatic: bool,
     /// A file's editor's icons area starts at `START_ICON_AREA_WIDTH` and a gap follows it; a
@@ -779,6 +793,17 @@ impl Edit {
     fn is_mention(&self) -> bool {
         self.removed.is_empty() && self.inserted.is_empty()
     }
+}
+
+/// How much of an analysis the text gets, which the icon over its stripe shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Inspected {
+    /// All of it, as a project file's (`minimumLevel` `FORCE_HIGHLIGHTING`).
+    Fully,
+    /// Less, as a file's revision's.
+    Partly,
+    /// None, without an icon: no file is behind the text (`ErrorStripeUpdateManager.repaintErrorStripePanel`).
+    Not,
 }
 
 /// What a mouse selection extends by: characters, or the words or lines a double or triple click
@@ -907,6 +932,7 @@ impl EditorThumbnail {
 struct Frame {
     thumbnail: bool,
     excerpt: Option<excerpt::Excerpt>,
+    line_numbers: Option<fragment::LineNumbers>,
     /// Text under the mouse is a link: the mouse pointer is a hand all over the editor.
     has_link: bool,
     line_height: Pixels,
@@ -1128,7 +1154,10 @@ impl Editor {
         let decorations = self.decorations(cx);
         let numbers = decorations.line_numbers;
         let embedded = self.embedded.is_some();
-        let mut layout = gutter_layout(&self.document, embedded, numbers, annotations, icons, file_editor, (font_size, scale), cx);
+        // `DiffLineNumberConverter.getMaxLineNumber`.
+        let lines = self.document.line_count();
+        let largest = self.line_numbers.map_or(lines, |numbers| numbers.number(lines - 1).unwrap_or(0));
+        let mut layout = gutter_layout(largest, embedded, numbers, annotations, icons, file_editor, (font_size, scale), cx);
         if !decorations.gutter_icons && !embedded {
             self.icons_area.take();
             layout = layout.without_icons(file_editor, scale);
@@ -1202,9 +1231,7 @@ impl Editor {
         self.viewer
     }
 
-    /// Whether the text gets the full analysis a project file's does (`minimumLevel`
-    /// `FORCE_HIGHLIGHTING`): a comparison's revision doesn't.
-    pub fn set_inspected(&mut self, inspected: bool, cx: &mut Context<Self>) {
+    pub fn set_inspected(&mut self, inspected: Inspected, cx: &mut Context<Self>) {
         self.inspected = inspected;
         cx.notify();
     }
@@ -1521,6 +1548,9 @@ impl Editor {
             diagnostics: Rc::default(),
             marked_diagnostics: Rc::default(),
             highlighters: Rc::default(),
+            range_markers: Default::default(),
+            original: None,
+            line_numbers: None,
             icons_area: Default::default(),
             segment: None,
             mirrored: false,
@@ -1529,7 +1559,7 @@ impl Editor {
             line_markers_hidden: false,
             excerpt: None,
             plain_bar: None,
-            inspected: true,
+            inspected: Inspected::Fully,
             programmatic: false,
             kind: EditorKind::MainEditor,
             center_pending: false,
@@ -1573,15 +1603,6 @@ impl Editor {
         (self.layout.soft, self.layout.soft_chosen, self.layout.folds) = (soft, soft_chosen, folds);
         self.find_again();
         self.restore_viewport(view, cx);
-    }
-
-    /// Takes `source`'s document and history as `sync_document` does, as an edit of its own: it
-    /// tells its listeners of the change `source` made (a comparison's side editing the file's
-    /// document, which the file's editor shows too).
-    pub fn adopt_document(&mut self, source: &gpui::Entity<Self>, change: crate::DocumentChange, cx: &mut Context<Self>) {
-        self.sync_document(source, cx);
-        cx.emit(EditorEvent::DocumentChanged(change));
-        cx.notify();
     }
 
     pub fn document(&self) -> &Arc<Document> {
@@ -1750,41 +1771,22 @@ impl Editor {
         !self.secondary.is_empty()
     }
 
-    /// Replace a character range as one undoable edit.
-    /// Changes the document as another component does (`Document.replaceString`): the caret and
-    /// selection ends move as range markers do (`RangeMarkerImpl.processIfOnePoint`), staying
-    /// before the change, shifting after it, and going to its start from inside it, where
-    /// IntelliJ's invalidated marker leaves the caret; the view doesn't scroll.
+    /// Replaces a character range as one undoable edit, as another component does (`Document.replaceString`): the carets,
+    /// the selections and the view stay with what is around the change.
     pub fn replace_text(&mut self, start: usize, end: usize, text: &str, cx: &mut Context<Self>) {
-        let delta = text.chars().count() as isize - (end - start) as isize;
-        let follow = |offset: usize| {
-            if start < offset && offset < end {
-                start
-            } else if offset > end || (offset == end && end > start) {
-                offset.saturating_add_signed(delta)
-            } else {
-                offset
-            }
-        };
-        let caret = follow(self.char_index(self.caret));
-        let anchor = self.anchor.map(|anchor| follow(self.char_index(anchor)));
-        let scroll = self.scroll;
-        let was = std::mem::replace(&mut self.programmatic, true);
-        self.edit(start, end, text, false, cx);
-        self.programmatic = was;
-        self.caret = self.position_of(caret);
-        self.anchor = anchor.map(|anchor| self.position_of(anchor)).filter(|anchor| *anchor != self.caret);
-        self.remember_caret();
-        self.scroll = scroll;
-        self.clamp_scroll(cx);
-        cx.notify();
+        self.replace_text_as(start, end, text, false, cx);
+    }
+
+    fn replace_text_as(&mut self, start: usize, end: usize, text: &str, typing: bool, cx: &mut Context<Self>) {
+        let followed = self.before_edits(&self.trimmed(&[(start..end, text.to_owned())]), cx);
+        self.edit_following(start, end, text, typing, followed, cx);
     }
 
     /// Redoing the last change puts the caret where it is now (`UndoableGroup.getStateAfter`).
     fn remember_caret(&mut self) {
-        let now = (self.caret, self.anchor);
+        let (now, others) = ((self.caret, self.anchor), self.secondary.clone());
         if let Some(last) = self.undo.last_mut().filter(|last| !last.typing) {
-            last.after = Some(now);
+            (last.after, last.extra_after) = (Some(now), others);
         }
     }
 
@@ -2563,6 +2565,7 @@ impl Editor {
                 let (line, ranges) = (self.caret.line, ranges.iter().map(|marked| marked.range).collect::<Vec<_>>());
                 (crate::line_status::next_range(&ranges, line).is_some(), crate::line_status::previous_range(&ranges, line).is_some())
             }),
+            change_selected: self.is_some_change_selected(cx),
             decorations: self.decorations(cx),
             soft_wraps: self.soft_wraps(),
             can_fold: self.can_fold_selection(),
@@ -2570,8 +2573,8 @@ impl Editor {
             in_search_field,
             selection: self.has_selection(),
             rich_copy: crate::GeneralSettings::get(cx).rich_copy,
-            undo: !self.undo.is_empty(),
-            redo: !self.redo.is_empty(),
+            undo: self.original().map_or(!self.undo.is_empty(), |original| !original.read(cx).undo.is_empty()),
+            redo: self.original().map_or(!self.redo.is_empty(), |original| !original.read(cx).redo.is_empty()),
             can_fill: self.document.syntax().is_none(),
             can_auto_indent: crate::auto_indent::is_supported(&self.document),
             can_fold_blocks: self.can_fold_blocks(),
@@ -3218,6 +3221,7 @@ impl Editor {
         };
         self.search_start.caret = follow(self.search_start.caret);
         self.search_start.anchor = self.search_start.anchor.map(follow);
+        self.range_markers.follow(&change);
         // `updateExcluded`.
         self.excluded = moved_ranges(&self.excluded, &change);
         self.move_diagnostics(&change);
@@ -3255,12 +3259,18 @@ impl Editor {
     }
 
     fn undo(&mut self, cx: &mut Context<Self>) {
+        if let Some(original) = self.original() {
+            return original.update(cx, |original, cx| original.undo(cx));
+        }
         if !self.viewer && !self.asks_to_undo_command(false, cx) {
             self.undo_edit(cx);
         }
     }
 
     fn redo(&mut self, cx: &mut Context<Self>) {
+        if let Some(original) = self.original() {
+            return original.update(cx, |original, cx| original.redo(cx));
+        }
         if !self.viewer && !self.asks_to_undo_command(true, cx) {
             self.redo_edit(cx);
         }
@@ -3275,7 +3285,10 @@ impl Editor {
         }
         let end = edit.start + edit.inserted.chars().count();
         let templates = self.templates.clone();
+        let followed = self.before_step(edit.start..end, &edit.removed, cx);
         self.apply(edit.start, end, &edit.removed, Some((edit.caret_before, edit.anchor_before)), cx);
+        self.keep_view(&followed, cx);
+        self.scroll_to_caret(cx);
         self.restore_templates(templates);
         self.secondary = edit.extra_before.clone();
         let more = edit.transparent;
@@ -3293,7 +3306,10 @@ impl Editor {
         }
         let end = edit.start + edit.removed.chars().count();
         let templates = self.templates.clone();
+        let followed = self.before_step(edit.start..end, &edit.inserted, cx);
         self.apply(edit.start, end, &edit.inserted, edit.after, cx);
+        self.keep_view(&followed, cx);
+        self.scroll_to_caret(cx);
         self.secondary = edit.extra_after.clone();
         self.undo.push(edit);
         self.restore_templates(templates);
@@ -3988,6 +4004,7 @@ impl Editor {
             has_link: self.link().is_some() || self.is_over_hint_link() || self.is_over_lens() || self.sample.is_some(),
             thumbnail: false,
             excerpt: self.excerpt,
+            line_numbers: self.line_numbers,
             line_height: metrics.line_height_px(),
             projection: projection.clone(),
             source: self.document.clone(),
@@ -4288,7 +4305,7 @@ impl Render for Editor {
         let small_status = self.kind == EditorKind::Diff;
         let status_shown = self.kind.error_stripe_visible();
         // A sample's `DumbTrafficLightRenderer` has nothing to show, but keeps the room (`RedesignedInspectionsManager`).
-        let has_status = status_shown && self.kind != EditorKind::Sample;
+        let has_status = status_shown && self.kind != EditorKind::Sample && self.inspected != Inspected::Not;
         let status_panel = (has_status && embedded.is_none()).then(|| self.status_panel(status_colors, gutter.width, window, cx));
         let hint = self.render_hint(cx);
         let balloons = self.balloons.render(&cx.entity(), window, cx);
@@ -4680,7 +4697,7 @@ impl Frame {
         let settings = EditorSettings::get(cx);
         let decorations = self.entity.read(cx).decorations(cx);
         let line_numbers = self.excerpt.map_or(decorations.line_numbers && !embedded, |excerpt| excerpt.first_line.is_some());
-        let first_number = self.excerpt.and_then(|excerpt| excerpt.first_line);
+        let numbers = self.excerpt.and_then(|excerpt| excerpt.first_line).map(fragment::LineNumbers::From).or(self.line_numbers);
         let line_top = |line: usize| bounds.origin.y + line_height * line as f32 - self.scroll.y;
         let text_x = text_area.origin.x - self.scroll.x;
 
@@ -4859,7 +4876,10 @@ impl Frame {
         for line in (first..last).filter(|_| line_numbers) {
             let Some(number) = self.projection.as_ref().map_or(Some(line), |p| p.number(line)) else { continue };
             let text: SharedString = match settings.numeration {
-                _ if first_number.is_some() => number + first_number.unwrap_or(0) + 1,
+                _ if let Some(numbers) = numbers => match numbers.number(number) {
+                    Some(number) => number,
+                    None => continue,
+                },
                 1 => number.abs_diff(caret_logical),
                 2 if number != caret_logical => number.abs_diff(caret_logical),
                 _ => number + 1,
@@ -5664,7 +5684,7 @@ fn paint_frame(row: Row, radius: f32, color: Hsla, window: &mut Window) {
 
 /// The same gutter layout for painting, scrolling, and hit testing.
 fn gutter_layout(
-    document: &Document,
+    largest_number: usize,
     embedded: bool,
     line_numbers: bool,
     annotations: Annotations,
@@ -5677,7 +5697,7 @@ fn gutter_layout(
         return GutterLayout::none();
     }
     if line_numbers {
-        GutterLayout::with_icons_area(line_number_width(document.line_count(), font_size, cx), annotations, icons, file_editor, scale)
+        GutterLayout::with_icons_area(line_number_width(largest_number, font_size, cx), annotations, icons, file_editor, scale)
     } else {
         GutterLayout::without_line_numbers(annotations, icons, file_editor, scale)
     }

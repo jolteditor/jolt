@@ -606,6 +606,10 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
             let (next, previous) = editor.changes.unwrap_or_default();
             item.enabled = if id == "VcsShowNextChangeMarker" { next } else { previous };
         }
+        "Vcs.RollbackChangedLines" | "Vcs.ShowDiffChangedLines" => {
+            item.visible = editor.changes.is_some();
+            item.enabled = editor.change_selected;
+        }
         "EditorToggleShowWhitespaces" => item.checked = editor.decorations.whitespaces,
         "EditorToggleShowLineNumbers" => item.checked = editor.decorations.line_numbers,
         "EditorToggleShowGutterIcons" => item.checked = editor.decorations.gutter_icons,
@@ -832,6 +836,7 @@ mod tests {
     fn edit_actions_follow_selection_and_history() {
         let mut state = jolt_editor::EditMenuState {
             changes: Some((false, true)),
+            change_selected: false,
             decorations: jolt_editor::Decorations { whitespaces: false, line_numbers: true, gutter_icons: true, indent_guides: true },
             soft_wraps: false,
             can_fold: false,
@@ -864,6 +869,7 @@ mod tests {
             ["Back", "Forward", "JumpToLastChange", "JumpToNextChange", "Undo"].map(|id| places.enabled(id)),
             [Some(true), Some(false), Some(true), Some(false), None]
         );
+        assert!(item("Vcs.RollbackChangedLines", state).visible && !item("Vcs.RollbackChangedLines", state).enabled);
         assert!(!item("VcsShowNextChangeMarker", state).enabled && item("VcsShowPrevChangeMarker", state).enabled);
         assert!(item("EditorToggleShowLineNumbers", state).checked && !item("EditorToggleShowWhitespaces", state).checked);
         assert!(!item("CollapseSelection", state).enabled && !item("ShowErrorDescription", state).enabled);

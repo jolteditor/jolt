@@ -313,7 +313,7 @@ impl Editor {
         let theme = cx.theme();
         let counts = self.severity_counts();
         let off = self.level == HighlightLevel::None;
-        let full = self.inspected && self.level == HighlightLevel::All;
+        let full = self.inspected == Inspected::Fully && self.level == HighlightLevel::All;
         let icon_of = |severity: Severity| jolt_ui::icon(severity.icon(full)).stroke(severity.icon_color(theme));
         let ok = if full { "expui/general/inspections/inspectionsOK.svg" } else { "expui/general/inspections/inspectionsOKEmpty.svg" };
         let mirrored = self.mirrored;

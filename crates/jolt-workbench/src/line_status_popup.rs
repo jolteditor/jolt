@@ -440,37 +440,21 @@ impl LineStatusPopup {
     /// `RollbackLineStatusAction.rollback`: the range's lines become the base's again.
     fn rollback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let range = self.range;
-        let old: String = self.old.concat();
         self.close(cx);
-        let rollback = move |editor: &mut jolt_editor::Editor, _: &mut Window, cx: &mut Context<jolt_editor::Editor>| {
-            let document = editor.document().clone();
-            let lines = document.line_count();
-            let index = |line: usize| if line < lines { document.char_index(line, 0) } else { document.len_chars() };
-            let (start, end) = (index(range.line1), index(range.line2));
-            // At the end of a document without a final line break, the line break moves with
-            // the text: the base's last line has one where the document's has none.
-            let ends_with_break = document.len_chars() == 0 || document.text(document.len_chars() - 1, document.len_chars()) == "\n";
-            let text = if end == document.len_chars() && !ends_with_break && old.ends_with('\n') {
-                old.trim_end_matches('\n').to_owned()
-            } else if start == document.len_chars() && !ends_with_break && !old.is_empty() {
-                format!("\n{}", old.trim_end_matches('\n'))
-            } else {
-                old.clone()
-            };
-            editor.replace_range(start, end, &text, cx);
-        };
-        self.editor.update(cx, |editor, cx| editor.change_with_access(rollback, window, cx)).ok();
+        let (Some(editor), base) = (self.editor.upgrade(), self.base.clone()) else { return };
+        editor.update(cx, |editor, cx| editor.move_caret_to_change(range, cx));
+        crate::editor_area::roll_back_changes(&editor, base, vec![range], window, cx);
     }
 
-    /// `ShowLineStatusRangeDiffAction`: the file's changes in the comparison tab.
+    /// `ShowLineStatusRangeDiffAction`: the range's lines in a comparison of their own.
     fn show_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close(cx);
-        let path = self.path.clone();
-        let Some(repository) = jolt_git::Repository::discover(&path) else { return };
-        let relative = path.strip_prefix(repository.root()).unwrap_or(&path).to_path_buf();
-        let change = jolt_git::Change { path: relative, status: jolt_git::FileStatus::Modified, old_path: None };
-        let request = crate::change_diff::ChangeRequest::local(repository.root(), &change, repository.head().as_deref());
-        self.owner.update(cx, |area, cx| area.show_change_diff(vec![request], 0, crate::editor_area::DiffSource::Chain, window, cx)).ok();
+        let Some(editor) = self.editor.upgrade() else { return };
+        let (path, base, range) = (self.path.clone(), self.base.clone(), self.range);
+        let show = |area: &mut crate::editor_area::EditorArea, cx: &mut Context<crate::editor_area::EditorArea>| {
+            area.show_range_diff(&path, &base, &editor, range, window, cx)
+        };
+        self.owner.update(cx, show).ok();
     }
 
     /// `CopyLineStatusRangeAction`: the base's lines of the range.

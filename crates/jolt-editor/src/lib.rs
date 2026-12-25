@@ -54,6 +54,7 @@ pub use editor::diagnostics::{Diagnostic, Severity, Tag};
 pub use editor::excerpt::{Excerpt, SnippetLook};
 pub use editor::folding::{ACTIONS as FOLDING_ACTIONS, FoldingKind, FoldingProvider, FoldingRange};
 pub use editor::font_size::FontSizeToReset;
+pub use editor::fragment::{LineNumbers, RangeMarker};
 pub use editor::highlighting::code_spans;
 pub use editor::hover_popup::{DocumentationProvider, HoverDocumentation};
 pub use editor::inlay_hints::{ColorProvider, InlayHint, InlayHintProvider};
@@ -68,7 +69,7 @@ pub use editor::renaming::{REFACTORINGS, RefactoringProvider, Refactorings};
 pub use editor::semantic::SemanticProvider;
 pub use editor::snippet::plain_text;
 pub use editor::writing::WriteAccess;
-pub use editor::{ACTIONS, EditMenuState, Editor, EditorEvent, EditorKind, EditorThumbnail, Position};
+pub use editor::{ACTIONS, EditMenuState, Editor, EditorEvent, EditorKind, EditorThumbnail, Inspected, Position};
 pub use range_marker::{DocumentChange, apply_change};
 pub use search::SearchOptions;
 pub use search_bar::{

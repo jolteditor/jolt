@@ -826,6 +826,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Page Up and Down scroll a page, then move the caret; the end of the text is centered; Select All
     leaves the view.
   - Dragging a selection past an edge scrolls, faster farther away; clicks never scroll.
+  - What changes the text elsewhere (a rollback, a quick fix, another half of a split, undo) leaves the caret and selection
+    with their text and the caret's row at its height; with the caret out of view, the first row.
   - Copy or Cut with nothing selected takes the caret's line; Paste then puts it above the caret's line.
   - Paste indents the lines to where they go: in code by the indentation the first line should have, in plain text
     below the caret. On a comment line they go on as comments. In a string they are escaped, and split over
@@ -2721,6 +2723,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Sides scroll together; the divider drags; the wheel over it scrolls the right side.
   - A side showing an open file's document follows it and can be edited; gutter arrows copy a
     change to an editable side (one undo step).
+  - A side can show a part of a document (a change's range, the selection compared with the clipboard): edits go both ways,
+    its lines have the file's numbers, Undo is the file's. Once its text is deleted it says "Invalid selection range".
   - Previous and Next Difference by the current side's caret, going on to the next file on a second
     press; the viewer opens at its first change.
   - The header (`DiffHeaderToolbarPanel`) with its tooltips: Previous/Next Difference, Jump to
@@ -2740,14 +2744,14 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Checked:** the Commit view's diffs (top, scrolled, wide, narrow), the header and its tooltips,
   the previews (tab row, title, status bar, selection moves, both open, Escape). The Git submenu's
   Show Diff, light and dark: a changed, unchanged, renamed, wide and too big file; both banners, Hide
-  and its tooltip; the banner going and coming back with an edit and its undoing.
+  and its tooltip; the banner going and coming back with an edit and its undoing. Parts: edited there and in the file,
+  undone, deleted. In Jolt only: the comparison with the clipboard.
 - **Differs:** the divider's curves (antialiasing).
 - **Missing:**
   - Gutter arrows' tooltips and their Ctrl variant (append).
   - The Commit view's inclusion check boxes (shown, marked).
   - Collapsing unchanged fragments.
   - Banners for texts that differ only in charset or line separators, and for added or removed files.
-  - The clipboard-vs-selection comparison edits the selection's document (it is read-only text).
   - Go to Changed File popup, unified viewer, whitespace and highlighting options, settings.
   - The "Press again" hint; a previous file opens at its first change, not its last.
   - Jump to Source from a revision (IntelliJ maps the line and keeps the column).
@@ -2784,14 +2788,17 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - The old lines are an editor: syntax colors (the reference has none for Rust there), the changed words marked in
     both texts, and a menu with Copy and Highlight Words.
   - Next, Previous and Show Current Change open the popup under the caret's line.
+  - Rollback Lines (⌥⌘Z) and Show Diff for Lines at the carets or for the selected lines. Without a change there, ⌥⌘Z opens
+    Git's Rollback dialog.
+  - Show Diff compares the range alone, with a line around it, in a tab of its own ("Diff for Range").
 - **Checked:** the popup and its tooltips, pixel for pixel; changed words, light and dark; a deletion, light; the menu's
   size and entries; the markers' places and widths, plain, folded and hovered (light); white space changes, dark and light, with
-  hover and popup. Not checked: a popup wider or
-  taller than the window; markers in wrapped lines against the reference.
+  hover and popup; Rollback Lines at a caret, a selection and for all, and its undoing: text, caret, selection and view; ranges
+  at the start, in the middle and at the end of a file, light and dark. Not checked: a popup wider or
+  taller than the window; markers in wrapped lines against the reference; Rollback Lines with several carets.
 - **Missing:**
   - The changelists group does nothing (no changelists); the message isn't kept across restarts;
     the balloon's Edit Commit Message link.
-  - Show Diff opens the file's diff at its first change, not this one.
   - Settings | Version Control with its Gutter options (markers in the gutter, in the error stripe, white space), all on here.
   - The outline of changes left out of the commit.
   - Separate staged and unstaged markers.

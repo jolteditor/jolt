@@ -114,22 +114,8 @@ impl Editor {
     /// Makes several replacements, in order and apart, as one undoable edit, each as
     /// [`Self::replace_text`] makes one.
     pub fn replace_ranges(&mut self, edits: &[(Range<usize>, String)], cx: &mut Context<Self>) {
-        let (Some((first, _)), Some((last, _))) = (edits.first(), edits.last()) else { return };
-        let (start, end) = (first.start, last.end);
-        let mut text = String::new();
-        let mut from = start;
-        for (range, replacement) in edits {
-            text.push_str(&self.document.text(from, range.start));
-            text.push_str(replacement);
-            from = range.end;
-        }
-        let caret = self.follow_edits(self.char_index(self.caret), edits);
-        let anchor = self.anchor.map(|anchor| self.follow_edits(self.char_index(anchor), edits));
-        self.replace_text(start, end, &text, cx);
-        self.caret = self.position_of(caret);
-        self.anchor = anchor.map(|anchor| self.position_of(anchor)).filter(|anchor| *anchor != self.caret);
-        self.remember_caret();
-        cx.notify();
+        let followed = self.before_change(|offset| self.follow_edits(offset, edits), cx);
+        self.make_edits(edits, followed, cx);
     }
 
     /// Where an offset is after `edits`. In a part that is replaced it goes by how the texts differ: some servers
@@ -159,7 +145,7 @@ impl Editor {
 }
 
 /// What makes one text like another, by characters.
-fn differences(old: &str, new: &str) -> Vec<(Range<usize>, String)> {
+pub(super) fn differences(old: &str, new: &str) -> Vec<(Range<usize>, String)> {
     let (old, new) = (jolt_diff::Utf16Text::new(old), jolt_diff::Utf16Text::new(new));
     let edit = |fragment: jolt_diff::DiffFragment| {
         let range = old.char_offset(fragment.start_offset1)..old.char_offset(fragment.end_offset1);
@@ -170,12 +156,12 @@ fn differences(old: &str, new: &str) -> Vec<(Range<usize>, String)> {
     fragments.map(|fragments| fragments.into_iter().map(edit).collect()).unwrap_or_else(whole)
 }
 
-/// Where an offset is after `edits`, moving as [`Editor::replace_text`] says.
+/// Where an offset is after `edits`: one in replaced text stays, or goes to the new text's end (`CaretPositionMarkerPolicy`).
 pub(super) fn offset_after(offset: usize, edits: &[(Range<usize>, String)]) -> usize {
     let mut delta = 0;
     for (range, text) in edits {
         if range.start < offset && offset < range.end {
-            return range.start.saturating_add_signed(delta);
+            return range.start.saturating_add_signed(delta) + (offset - range.start).min(text.chars().count());
         }
         if offset > range.end || (offset == range.end && !range.is_empty()) {
             delta += text.chars().count() as isize - range.len() as isize;
@@ -201,6 +187,6 @@ mod tests {
         let edits = [(0..0, "X".to_owned()), (3..5, String::new()), (8..8, "gh".to_owned())];
         let after = [0, 1, 4, 5, 8].map(|offset| offset_after(offset, &edits));
         assert_eq!(after, [0, 2, 4, 4, 7]);
-        assert_eq!(offset_after(2, &[(0..1, "12".to_owned()), (1..5, "z".to_owned())]), 2);
+        assert_eq!(offset_after(2, &[(0..1, "12".to_owned()), (1..5, "z".to_owned())]), 3);
     }
 }

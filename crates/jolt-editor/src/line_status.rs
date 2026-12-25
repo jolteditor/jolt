@@ -24,6 +24,20 @@ pub struct LineStatusRange {
     pub vcs_line2: usize,
 }
 
+impl LineStatusRange {
+    /// One more line at each end, where both texts, of so many lines, have one (`LineStatusMarkerPopupActions.expand`).
+    pub fn expanded(self, line_count: usize, vcs_line_count: usize) -> Self {
+        let before = usize::from(self.line1 != 0 && self.vcs_line1 != 0);
+        let after = usize::from(self.line2 < line_count && self.vcs_line2 < vcs_line_count);
+        Self {
+            line1: self.line1 - before,
+            line2: self.line2 + after,
+            vcs_line1: self.vcs_line1 - before,
+            vcs_line2: self.vcs_line2 + after,
+        }
+    }
+}
+
 /// `Range.getType`, `Range.InnerRange.getType`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RangeType {
@@ -221,8 +235,16 @@ fn append_lines(lines: Range<usize>, kind: RangeType, rows: &impl Fn(usize) -> L
 }
 
 /// `DiffUtil.isSelectedByLine`.
-fn is_selected_by_line(range: &LineStatusRange, line: usize) -> bool {
+pub(crate) fn is_selected_by_line(range: &LineStatusRange, line: usize) -> bool {
     range.line1 == range.line2 && line == range.line1 || (range.line1..range.line2).contains(&line)
+}
+
+/// The changes in the `selected` lines (`LineStatusTrackerBlockOperations.getRangesForLines`).
+pub fn ranges_for_lines(ranges: &[LineStatusRange], selected: &[std::ops::Range<usize>]) -> Vec<LineStatusRange> {
+    // `DiffUtil.isSelectedByLine` for a `BitSet`: deleted lines are in the one they were before.
+    let is_selected =
+        |range: &&LineStatusRange| selected.iter().any(|lines| lines.start < range.line2.max(range.line1 + 1) && range.line1 < lines.end);
+    ranges.iter().filter(is_selected).copied().collect()
 }
 
 /// The first change after `line` (`LineStatusTrackerBlockOperations.getNextRange`).

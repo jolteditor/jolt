@@ -4,7 +4,6 @@
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/FoldingAnchorsOverlayStrategy.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorGutterComponentImpl.java (the folding outline)
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorImpl.java (presses on an arrow and a placeholder)
-// - platform/platform-impl/src/com/intellij/openapi/editor/ex/util/EditorScrollingPositionKeeper.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/FoldingPopupManager.java
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/DocumentFragmentTooltipRenderer.java
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/EditorFragmentHint.java
@@ -635,17 +634,7 @@ impl Editor {
     /// `runBatchFoldingOperation`: carets that get hidden go to the region's start, and back when it is expanded. With `keep`,
     /// the caret's row stays where it is in the view, or the first one if the caret is out of it.
     fn change_folds(&mut self, keep: bool, change: impl FnOnce(&mut Folds), cx: &mut Context<Self>) {
-        self.scroll_at_once();
-        let line_height = self.metrics(cx).line_height_px();
-        let height = self.painted.get().0.size.height;
-        let top = |this: &Self, place: Position, cx: &App| {
-            line_height * this.projection(cx).map_or(place, |view| view.visual(place)).line as f32 - this.scroll.y
-        };
-        let caret_top = top(self, self.caret, cx);
-        let caret_shows = caret_top + line_height > px(0.) && caret_top < height || height <= px(0.);
-        let first = Position { line: (self.scroll.y / line_height).floor().max(0.) as usize, column: 0 };
-        let first = self.projection(cx).map_or(first, |view| view.logical(first));
-        let before = if caret_shows { caret_top } else { top(self, first, cx) };
+        let kept = self.save_position(cx);
 
         change(&mut self.layout.folds);
         self.layout.forget();
@@ -679,8 +668,7 @@ impl Editor {
         self.merge_carets();
 
         if keep {
-            let after = top(self, if caret_shows { self.caret } else { first }, cx);
-            self.scroll.y += after - before;
+            self.restore_position(kept, cx);
         }
         self.clamp_scroll(cx);
         cx.notify();

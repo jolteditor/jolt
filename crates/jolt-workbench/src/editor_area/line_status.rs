@@ -2,6 +2,10 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/impl/LineStatusTrackerManager.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/LineStatusTracker.kt
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/LineStatusActionBase.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/RollbackLineStatusAction.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/ShowDiffLineStatusAction.java
+// - platform/diff-impl/src/com/intellij/openapi/vcs/ex/LineStatusTrackerBase.kt (rollbackChanges)
 
 //! The editors' VCS markers (`LineStatusTrackerManager`): each open file's text against its
 //! content in `HEAD`, recomputed off the UI thread as the document changes.
@@ -11,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{AppContext as _, Context, Entity};
-use jolt_editor::Editor;
+use jolt_editor::{Editor, line_status::LineStatusRange};
 
 use super::{EditorArea, TabContent};
 
@@ -21,6 +25,25 @@ use super::{EditorArea, TabContent};
 pub(super) struct LineStatusBases {
     bases: HashMap<PathBuf, Option<Arc<String>>>,
     generations: HashMap<PathBuf, u64>,
+}
+
+/// `LineStatusTrackerBase.rollbackChanges`: the ranges' lines become those of the last commit's text `base` again, in one step.
+pub(crate) fn roll_back_changes(
+    editor: &Entity<Editor>,
+    base: Arc<String>,
+    ranges: Vec<LineStatusRange>,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) {
+    let roll_back = move |editor: &mut Editor, _: &mut gpui::Window, cx: &mut Context<Editor>| {
+        let (document, base) = (editor.document().clone(), jolt_editor::Document::from_text(&base));
+        let old = |range: &LineStatusRange| {
+            crate::diff_viewer::apply_modification(&document, range.line1..range.line2, &base, range.vcs_line1..range.vcs_line2)
+        };
+        let edits: Vec<_> = ranges.iter().filter_map(old).map(|(start, end, text)| (start..end, text)).collect();
+        editor.replace_differences(&edits, cx);
+    };
+    editor.update(cx, |editor, cx| editor.change_with_access(roll_back, window, cx));
 }
 
 impl EditorArea {
@@ -74,6 +97,40 @@ impl EditorArea {
             .ok();
         })
         .detach();
+    }
+
+    /// `RollbackLineStatusAction` and `ShowDiffLineStatusAction` on the changes in the selected lines: undoes them all, or
+    /// compares the lines from the first to the last.
+    pub(super) fn act_on_selected_changes(&mut self, id: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let Some((path, editor)) = self.active_editor() else { return cx.propagate() };
+        // Disabled, it leaves its shortcut to the other actions that have it.
+        if !editor.read(cx).is_some_change_selected(cx) {
+            return cx.propagate();
+        }
+        let changes = editor.read(cx).selected_changes(cx);
+        let (Some(first), Some(last), Some(base)) = (changes.first(), changes.last(), self.line_status.bases.get(&path).cloned().flatten())
+        else {
+            return;
+        };
+        if id == "Vcs.RollbackChangedLines" {
+            return roll_back_changes(&editor, base, changes, window, cx);
+        }
+        let range = LineStatusRange { line2: last.line2, vcs_line2: last.vcs_line2, ..*first };
+        self.show_range_diff(&path, &base, &editor, range, window, cx);
+    }
+
+    /// `LineStatusMarkerPopupActions.showDiff`: the range's lines in a comparison of their own.
+    pub(crate) fn show_range_diff(
+        &mut self,
+        path: &Path,
+        base: &str,
+        editor: &Entity<Editor>,
+        range: LineStatusRange,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| crate::clipboard_diff::ClipboardDiff::range(path, base, editor, range, window, cx));
+        self.show_diff(view, [None, Some(path)], window, cx);
     }
 
     /// Shows a marker's popup (`LineStatusMarkerPopupService.showPopupAt`) at `anchor` in the

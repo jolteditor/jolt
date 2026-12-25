@@ -124,8 +124,10 @@ impl State {
         if self.project_of(path).is_none_or(|project| project.enabled) { self.files_for(path) } else { Vec::new() }
     }
 
+    /// Never in plain text: `IndentOptionsDetectorImpl.calcLineIndentInfo` needs the language's formatter.
     fn detects_indents(&self, path: &Path) -> bool {
-        self.project_of(path).is_none_or(|project| project.detects_indents) && !self.rejected.contains(path)
+        let project_detects = self.project_of(path).is_none_or(|project| project.detects_indents);
+        project_detects && !self.rejected.contains(path) && jolt_syntax::Language::for_path(path).is_some()
     }
 }
 
@@ -290,8 +292,7 @@ pub(crate) fn indent_source(path: &Path) -> IndentSource {
         return IndentSource::EditorConfig(files.into_iter().map(|(folder, _)| folder.join(FILE_NAME)).collect());
     }
     let rejected = state.rejected.contains(path);
-    let detects = rejected || state.detects_indents(path);
-    if detects && jolt_syntax::Language::for_path(path).is_some() { IndentSource::Text { rejected } } else { IndentSource::Language }
+    if rejected || state.detects_indents(path) { IndentSource::Text { rejected } } else { IndentSource::Language }
 }
 
 /// Whether there are files for one at `path` that don't count because the project doesn't use them.
@@ -380,5 +381,7 @@ mod tests {
         assert_eq!(state.active_files_for(&root.join("a/x.c")).len(), 0);
         assert_eq!(state.files_for(&root.join("a/x.c")).len(), 2);
         assert_eq!(state.active_files_for(&root.join("x.c")).len(), 1);
+        // Indents are found in code only.
+        assert!(state.detects_indents(&root.join("x.c")) && !state.detects_indents(&root.join("x.txt")));
     }
 }

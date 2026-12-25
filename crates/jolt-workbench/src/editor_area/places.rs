@@ -24,7 +24,7 @@ impl EditorArea {
         self.tabs.iter().find(|tab| shows(&tab.content) || tab.mirrors.values().any(shows)).map(|tab| tab.path.clone())
     }
 
-    fn active_editor(&self) -> Option<(PathBuf, Entity<Editor>)> {
+    pub(super) fn active_editor(&self) -> Option<(PathBuf, Entity<Editor>)> {
         let tab = self.tabs.get(self.active?)?;
         let TabContent::Editor(editor) = &tab.content else { return None };
         Some((tab.path.clone(), editor.clone()))

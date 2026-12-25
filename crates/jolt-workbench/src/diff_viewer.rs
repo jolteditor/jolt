@@ -33,8 +33,9 @@ use gpui::{
 };
 use jolt_diff::{ComparisonPolicy, InnerFragmentsPolicy, Utf16Text};
 use jolt_editor::markup::{DiffGutterMarker, GutterIcon, LineSeparator, PaintMode, RangeHighlighter, SeparatorPlacement, TargetArea};
-use jolt_editor::{Document, Editor, EditorEvent, EditorKind};
+use jolt_editor::{Document, Editor, EditorEvent, EditorKind, Inspected, LineNumbers, RangeMarker};
 use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
+use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::{ActiveTheme as _, Theme};
 
 /// `HighlighterLayer.SELECTION` and `HighlighterLayer.ERROR`.
@@ -194,9 +195,39 @@ pub struct DiffSide {
     pub text: String,
     /// The editor whose document the side shows (a file's document content).
     pub source: Option<Entity<Editor>>,
+    /// The characters of `source`'s document that are the side's text, rather than all of it (`DocumentFragmentContent`).
+    pub part: Option<Range<usize>>,
+    /// The index the text's first line has in the whole text that it is a part of.
+    pub first_line: usize,
     /// Whether the user can change the side's text: one following an editor always can.
     pub editable: bool,
+    pub inspected: Inspected,
     pub title: DiffTitle,
+}
+
+impl DiffSide {
+    /// A text of its own.
+    pub fn text(text: String, editable: bool, title: DiffTitle) -> Self {
+        Self { text, source: None, part: None, first_line: 0, editable, inspected: Inspected::Partly, title }
+    }
+
+    /// The document that `editor` shows.
+    pub fn document(editor: &Entity<Editor>, title: DiffTitle) -> Self {
+        Self { source: Some(editor.clone()), inspected: Inspected::Fully, ..Self::text(String::new(), true, title) }
+    }
+
+    /// The characters `part` of the document that `editor` shows (`DiffContentFactory.createFragment`).
+    pub fn part_of(editor: &Entity<Editor>, part: Range<usize>, title: DiffTitle) -> Self {
+        Self { part: Some(part), inspected: Inspected::Not, ..Self::document(editor, title) }
+    }
+
+    /// Lines of a text that can't be changed.
+    pub fn lines(text: &str, lines: Range<usize>, title: DiffTitle) -> Self {
+        let document = Document::from_text(text);
+        let part = lines_range(&document, lines.clone());
+        let text = document.text(part.start, part.end);
+        Self { first_line: lines.start, inspected: Inspected::Not, ..Self::text(text, false, title) }
+    }
 }
 
 /// The anchor of a scroll to a change (`SyncScrollSupport.Anchor`): while the master moves from
@@ -230,7 +261,11 @@ pub struct SimpleDiffViewer {
     editors: [Entity<Editor>; 2],
     /// The editors each side follows, whose document it shows and changes.
     sources: [Option<WeakEntity<Editor>>; 2],
+    /// The parts of their documents that the sides show, rather than all.
+    parts: [Option<Rc<RangeMarker>>; 2],
     titles: [DiffTitle; 2],
+    /// Whether the titles show a lock: the sides that couldn't be changed at first (`DiffUtil.createTextTitles`).
+    locked: [bool; 2],
     editable: [bool; 2],
     /// Whether the commit includes the changes, for a local change the commit view shows
     /// (`SimpleLocalChangeListDiffViewer`): all of them are, or none.
@@ -277,11 +312,15 @@ impl SimpleDiffViewer {
         // `referent`).
         let paths = [left.title.path.clone(), right.title.path.clone()];
         let path = |side: usize| paths[side].clone().or(paths[1 - side].clone());
+        let parts = [&left, &right].map(|side| {
+            let (source, part) = (side.source.as_ref()?, side.part.clone()?);
+            Some(source.update(cx, |source, _| source.mark_range(part)))
+        });
         let mut languages = [path(0), path(1)].into_iter();
         let mut others = [right.source.clone(), left.source.clone()].into_iter();
         let editors = [left, right].map(|side| {
             let language = languages.next().flatten();
-            let other = others.next().flatten();
+            let other = others.next().flatten().or(side.source.clone());
             let editable = side.editable || side.source.is_some();
             cx.new(|cx| {
                 let mut document = Document::from_text(&side.text);
@@ -291,14 +330,17 @@ impl SimpleDiffViewer {
                     (None, None) => {}
                 }
                 let mut editor = Editor::new(Arc::new(document), window, cx);
-                if let Some(source) = &side.source {
-                    editor.sync_document(source, cx);
+                match &side.source {
+                    Some(source) if side.part.is_some() => editor.set_original(source, cx),
+                    Some(source) => editor.sync_document(source, cx),
+                    None => {}
                 }
+                editor.set_line_numbers(LineNumbers::From(side.first_line), cx);
                 // `DiffUtil.createEditor`: a diff editor, a viewer when it can't be changed.
                 editor.set_kind(EditorKind::Diff, cx);
                 editor.set_viewer(!editable, cx);
                 // A text of its own isn't a project file: less is analyzed.
-                editor.set_inspected(side.source.is_some(), cx);
+                editor.set_inspected(side.inspected, cx);
                 editor
             })
         });
@@ -327,7 +369,7 @@ impl SimpleDiffViewer {
             }));
             if let Some(source) = sources[side].as_ref().and_then(WeakEntity::upgrade) {
                 subscriptions.push(cx.subscribe(&source, move |this, source, event, cx| {
-                    if matches!(event, EditorEvent::DocumentChanged(_)) {
+                    if matches!(event, EditorEvent::DocumentChanged(_) | EditorEvent::DocumentFollowed) {
                         this.source_changed(side, &source, cx);
                     }
                 }));
@@ -336,7 +378,9 @@ impl SimpleDiffViewer {
         let mut this = Self {
             editors,
             sources,
+            parts,
             titles,
+            locked: editable.map(|editable| !editable),
             editable,
             included,
             changes: Rc::default(),
@@ -352,6 +396,9 @@ impl SimpleDiffViewer {
             current: 1,
             _subscriptions: subscriptions,
         };
+        for side in 0..2 {
+            this.show_part(side, cx);
+        }
         this.schedule_rediff(cx);
         this
     }
@@ -364,17 +411,59 @@ impl SimpleDiffViewer {
     /// A side's editor changed its document: the side's editor follows it into its source's,
     /// and the comparison is redone (`scheduleRediff`).
     fn side_changed(&mut self, side: usize, editor: &Entity<Editor>, change: jolt_editor::DocumentChange, cx: &mut Context<Self>) {
-        if let Some(source) = self.sources[side].as_ref().and_then(WeakEntity::upgrade)
-            && !Arc::ptr_eq(source.read(cx).document(), editor.read(cx).document())
-        {
-            source.update(cx, |source, cx| source.adopt_document(editor, change, cx));
+        let source = self.sources[side].as_ref().and_then(WeakEntity::upgrade);
+        match (source, &self.parts[side]) {
+            (Some(source), Some(part)) => {
+                if let Some(range) = part.range()
+                    && source.read(cx).document().text(range.start, range.end) != editor.read(cx).text()
+                {
+                    let typed = editor.read(cx).last_change_was_typed();
+                    source.update(cx, |source, cx| source.take_change_of_part(range.start, &change, typed, cx));
+                }
+            }
+            (Some(source), None) if !Arc::ptr_eq(source.read(cx).document(), editor.read(cx).document()) => {
+                source.update(cx, |source, cx| source.adopt_document(editor, change, cx));
+            }
+            _ => {}
         }
         self.schedule_rediff(cx);
+    }
+
+    /// A side that shows a part of its source's document takes the text that is there now (`onDocumentChanged1`).
+    fn show_part(&mut self, side: usize, cx: &mut Context<Self>) {
+        let (Some(source), Some(part)) = (self.sources[side].as_ref().and_then(WeakEntity::upgrade), &self.parts[side]) else {
+            return;
+        };
+        let (text, numbers) = match part.range() {
+            Some(range) => {
+                let document = source.read(cx).document();
+                (document.text(range.start, range.end), LineNumbers::From(document.position_of(range.start).0))
+            }
+            None => {
+                // DiffBundle `synchronize.document.and.its.fragment.range.error`.
+                let text = ActionTexts::message("messages.DiffBundle", "synchronize.document.and.its.fragment.range.error", &[], cx);
+                self.editable[side] = false;
+                (text.unwrap_or_default().to_string(), LineNumbers::Hidden)
+            }
+        };
+        let editable = self.editable[side];
+        self.editors[side].update(cx, |editor, cx| {
+            editor.show_text(&text, cx);
+            editor.set_line_numbers(numbers, cx);
+            editor.set_viewer(!editable, cx);
+        });
     }
 
     /// The editor a side follows changed its document.
     fn source_changed(&mut self, side: usize, source: &Entity<Editor>, cx: &mut Context<Self>) {
         let editor = self.editors[side].clone();
+        if self.parts[side].is_some() {
+            // Once every change of this step is known.
+            let this = cx.weak_entity();
+            return cx.defer(move |cx| {
+                this.update(cx, |this, cx| this.show_part(side, cx)).ok();
+            });
+        }
         if !Arc::ptr_eq(source.read(cx).document(), editor.read(cx).document()) {
             editor.update(cx, |editor, cx| editor.sync_document(source, cx));
             self.schedule_rediff(cx);
@@ -813,7 +902,10 @@ impl SimpleDiffViewer {
 
     pub fn source_line(&self, cx: &App) -> usize {
         let line = self.caret_line(cx);
-        if self.current == 1 { line } else { self.transfer_line(0, line, cx) }
+        let line = if self.current == 1 { line } else { self.transfer_line(0, line, cx) };
+        // `DocumentFragmentContent.getNavigatable`.
+        let part = self.parts[1].as_ref().and_then(|part| part.range()).zip(self.sources[1].as_ref().and_then(WeakEntity::upgrade));
+        line + part.map_or(0, |(range, source)| source.read(cx).document().position_of(range.start).0)
     }
 
     /// The divider between the editors (`MyDividerPainter`): the left gutter's background, and a
@@ -882,7 +974,7 @@ impl SimpleDiffViewer {
         let foreground = jolt_ui::current_theme::editor::foreground(theme);
         let path_color = jolt_ui::current_theme::window::info_foreground(theme);
         let title = &self.titles[side];
-        let read_only = !self.editable[side];
+        let read_only = self.locked[side];
         let revision_width = f32::from(jolt_ui::text_metrics::java_string_width(&title.revision, &font, size, window));
         let mut row = div().flex().items_center().h(px(TITLE_LABEL_HEIGHT)).whitespace_nowrap().overflow_hidden();
         // `ExcludeAllCheckboxPanel` for a local change: the check box over the gutter's.
@@ -1078,7 +1170,7 @@ fn curve_path(x1: f32, x2: f32, y11: f32, y12: f32, y21: f32, y22: f32) -> Vec<j
 
 /// `DiffUtil.getLinesRange` without the last line break: from the first line's start to the
 /// last line's end; an empty range sits at its line's start, or the text's end past the last.
-fn lines_range(document: &Document, lines: Range<usize>) -> Range<usize> {
+pub(super) fn lines_range(document: &Document, lines: Range<usize>) -> Range<usize> {
     let count = document.line_count();
     if lines.is_empty() {
         let offset = if lines.start < count { document.char_index(lines.start, 0) } else { document.len_chars() };
@@ -1091,7 +1183,7 @@ fn lines_range(document: &Document, lines: Range<usize>) -> Range<usize> {
 /// `DiffUtil.applyModification`: the replacement that puts `source`'s lines in place of
 /// `target`'s, as the characters to replace and the text: inserted lines take a line break
 /// after them (before them at the end), deleted ones take one of their neighbors'.
-fn apply_modification(
+pub(super) fn apply_modification(
     target: &Document,
     lines: Range<usize>,
     source: &Document,
