@@ -26,24 +26,23 @@ These can't change after the first release: macOS, Linux desktops and winget kno
 | The same for nightly, installed beside the stable version | `com.jolteditor.JoltNightly` |
 | winget package | `JoltEditor.Jolt` |
 | Update feeds | `https://updates.jolteditor.com/stable.json` and `nightly.json` |
-| Install scripts | `https://jolteditor.com/install.sh` and `install.ps1` |
+| Install scripts | `https://updates.jolteditor.com/install.sh` and `install.ps1` |
 
 The domain has to be kept: whoever holds it controls the install scripts. It can't push an update, which
 needs our signature.
 
-### Hosting the feeds
+### Hosting the feeds and scripts
 
-- **The feeds have a subdomain of their own.** Their address is built into every installed copy, so changes to the
-  website must not be able to break it. The install scripts stay on the main domain, where people read and type them.
+- **They have a subdomain of their own.** The feeds' address is built into every installed copy, so changes to the
+  website must not be able to break it. The website shows the install commands to copy.
 - **Cloudflare Pages serves it**, since the domain's DNS is at Cloudflare. It costs nothing at this size and lets us set
   how long files are cached (`_headers`): a few minutes, so that a release shows up soon. GitHub Pages would do as well,
   but doesn't document a way to set that.
 - **The DNS record is "DNS only", not proxied.** Cloudflare's Bot Fight Mode may challenge programs that aren't browsers,
   covers the whole domain and
   [can't be skipped for one address](https://developers.cloudflare.com/bots/get-started/bot-fight-mode/) on the free
-  plan. An updater can't answer a challenge. A Pages site behind a DNS-only record
-  [doesn't get the domain's HTTP settings](https://developers.cloudflare.com/pages/configuration/custom-domains/). The
-  install scripts, fetched with `curl` from the main domain, need Bot Fight Mode off or the same setup.
+  plan. Neither the updater nor `curl` can answer a challenge. A Pages site behind a DNS-only record
+  [doesn't get the domain's HTTP settings](https://developers.cloudflare.com/pages/configuration/custom-domains/).
 - **Downloads stay on GitHub Releases.** Pages takes files of up to 25 MiB. If they have to move, Cloudflare R2 charges
   nothing for traffic.
 - **The apt and dnf repositories** get their own subdomain later, `packages.jolteditor.com`.
@@ -268,7 +267,7 @@ It is made with `openssl req -x509 -newkey rsa:3072 -nodes -days 10950`, with th
 - **Windows:** the executable is a console program, so a console window opens with it
   (`windows_subsystem`).
 - **App icon, `Info.plist`**, **`.desktop` file** and the file types Jolt opens.
-- **jolteditor.com** serving the install scripts, and `updates.jolteditor.com` the feeds.
+- **updates.jolteditor.com** serving the feeds and install scripts.
 - **The keys:** the macOS certificate, and those of the update feed with their spare.
 - **A release profile**, and the size and startup time it gives.
 - **Licenses:** packages have to carry `LICENSE`, `NOTICE`, the font licenses and those of the Rust
