@@ -1,0 +1,332 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorGutterComponentImpl.java (processIconsRowForY,
+//   getPointInfo, calcLineMarkerAreaWidth, invokeGutterAction, invokePopup, computeTooltipInBackground, showToolTip)
+// - platform/bookmarks/src/com/intellij/ide/bookmark/GutterLineBookmarkRenderer.kt
+// - platform/bookmarks/frontend/src/LineBookmarkListener.kt
+
+//! The icons in the gutter: where they are, their tooltips and what clicks on them do.
+
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, MouseButton, MouseUpEvent, ParentElement, Pixels, Point, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, div, point, px,
+};
+use jolt_ui::bookmark_icon::{BookmarkIcon, BookmarkIconSize};
+use jolt_ui::editor_hint;
+use jolt_ui::ide_tooltip::IdeTooltips;
+
+use super::{Editor, EditorEvent, line_row};
+use crate::gutter::{GAP_BETWEEN_ICONS, GutterArea, GutterLayout, GutterScale};
+use crate::markup::{GutterIcon, RangeHighlighter, TargetArea, lines_area};
+
+/// `HighlighterLayer.ERROR + 1`, a bookmark's.
+pub(super) const BOOKMARK_LAYER: i32 = 5001;
+/// `buildGutterRenderersCache`: the most icons a row shows.
+const MOST_ICONS: usize = 4;
+
+/// A line's bookmark, as its owner tells it (`GutterLineBookmarkRenderer`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GutterBookmark {
+    pub line: usize,
+    pub sign: Option<char>,
+    pub tooltip: SharedString,
+}
+
+/// What a click on a bookmark's icon, or where one would be, asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BookmarkClick {
+    /// `getClickAction`, or `LineBookmarkListener.mouseClicked` beside the icons.
+    Toggle,
+    /// `getMiddleButtonClickAction`: with the middle button, or the left one and Alt.
+    Edit,
+}
+
+enum Icon {
+    Marker(GutterIcon),
+    Bookmark(GutterBookmark),
+}
+
+/// An icon in view.
+struct PlacedIcon {
+    /// Its number among all, in view or not.
+    index: usize,
+    icon: Icon,
+    row: usize,
+    line: usize,
+    /// From the gutter's left, or, mirrored, its right, and from the editor's top.
+    x: f32,
+    y: Pixels,
+    /// The image's side, and the room it takes.
+    side: f32,
+    width: f32,
+}
+
+/// The icon tooltips' state.
+#[derive(Default)]
+pub(super) struct IconTooltips {
+    tooltips: IdeTooltips,
+    /// The texts asked for last, by their keys.
+    texts: Vec<(u64, SharedString)>,
+    asked: u64,
+}
+
+impl Editor {
+    /// The bookmarks of the file's lines, for the gutter and the error stripe.
+    pub fn set_bookmarks(&mut self, bookmarks: Vec<GutterBookmark>, cx: &mut Context<Self>) {
+        if *self.bookmarks == bookmarks {
+            return;
+        }
+        self.bookmarks = Rc::new(bookmarks);
+        self.update_stripe_marks(cx);
+        cx.notify();
+    }
+
+    /// The line highlighters of the bookmarks, where the color scheme gives them a background.
+    pub(super) fn bookmark_highlighters(&self, cx: &App) -> Vec<RangeHighlighter> {
+        let attributes = self.scheme(cx).attributes_or_fallback("BOOKMARKS_ATTRIBUTES");
+        let Some(background) = attributes.and_then(|attributes| attributes.background) else { return Vec::new() };
+        let highlighter = |bookmark: &GutterBookmark| {
+            let mut highlighter =
+                RangeHighlighter::new(TargetArea::Lines { start_line: bookmark.line, end_line: bookmark.line + 1 }, BOOKMARK_LAYER);
+            highlighter.background = Some(jolt_ui::hsla(background));
+            highlighter
+        };
+        self.bookmarks.iter().map(highlighter).collect()
+    }
+
+    /// The icons of the lines, by the row that `row_of` gives a line and then as they were added, no more than a row shows. Those
+    /// whose lines are wholly folded don't show (`FoldingUtil.isHighlighterFolded`).
+    fn icon_rows(&self, row_of: impl Fn(usize) -> usize) -> Vec<(usize, Vec<(usize, usize, Icon)>)> {
+        let folds: Vec<_> = self.layout.folds.outermost().map(|region| region.range.clone()).collect();
+        let folded = |area: Range<usize>| folds.iter().any(|fold| fold.contains(&area.start) && area.end <= fold.end);
+        let markers = self.highlighters.iter().filter_map(|highlighter| {
+            let icon = highlighter.gutter_icon.clone().filter(|_| !folded(highlighter.affected_area(&self.document)))?;
+            Some((highlighter.first_line(&self.document), Icon::Marker(icon)))
+        });
+        let shown = |bookmark: &&GutterBookmark| !folded(lines_area(&self.document, bookmark.line, bookmark.line + 1));
+        let bookmarks = self.bookmarks.iter().filter(shown).map(|bookmark| (bookmark.line, Icon::Bookmark(bookmark.clone())));
+        let mut icons: Vec<_> = markers.chain(bookmarks).collect();
+        icons.sort_by_key(|(line, _)| *line);
+        let mut rows: Vec<(usize, Vec<(usize, usize, Icon)>)> = Vec::new();
+        for (index, (line, icon)) in icons.into_iter().enumerate() {
+            let row = row_of(line);
+            match rows.last_mut().filter(|(at, _)| *at == row) {
+                Some((_, icons)) if icons.len() == MOST_ICONS => {}
+                Some((_, icons)) => icons.push((index, line, icon)),
+                None => rows.push((row, vec![(index, line, icon)])),
+            }
+        }
+        rows
+    }
+
+    /// The room that the icons of each row take, for the width of their area. How long lines wrap depends on that, and doesn't
+    /// bring icons together.
+    pub(super) fn icon_widths(&self, cx: &App) -> Vec<Vec<f32>> {
+        if self.bookmarks.is_empty() && self.highlighters.is_empty() {
+            return Vec::new();
+        }
+        let folds: Vec<_> = self.layout.folds.outermost().map(|region| region.range.clone()).collect();
+        // The line whose row a line starts in, which folds may join it to.
+        let first_line = |mut line| {
+            let hidden = |line| self.document.char_index(line, 0);
+            while let Some(fold) = folds.iter().find(|fold| fold.start < hidden(line) && hidden(line) <= fold.end) {
+                line = self.document.position_of(fold.start).0;
+            }
+            line
+        };
+        let scale = self.gutter_scale(cx);
+        let width = |(_, _, icon): &(usize, usize, Icon)| icon.measures(scale).1;
+        self.icon_rows(first_line).iter().map(|(_, icons)| icons.iter().map(width).collect()).collect()
+    }
+
+    /// `processIconsRowForY`, for the rows in view: icons from the area's left plus 2, each a gap after the last, and
+    /// bookmarks (`Alignment.RIGHT`) from its right in the same way, at the height of the line's text
+    /// (`getTextAlignmentShift`).
+    fn placed_icons(&self, gutter: &GutterLayout, cx: &App) -> Vec<PlacedIcon> {
+        if self.embedded.is_some() || gutter.width == 0. || !self.decorations(cx).gutter_icons {
+            return Vec::new();
+        }
+        let metrics = self.metrics(cx);
+        let line_height = metrics.line_height;
+        let scale = self.gutter_scale(cx);
+        let view = self.painted_bounds().size.height;
+        let mut placed = Vec::new();
+        if self.bookmarks.is_empty() && self.highlighters.is_empty() {
+            return placed;
+        }
+        let projection = self.projection(cx);
+        for (row, icons) in self.icon_rows(|line| line_row(&self.document, projection.as_deref(), line, true)) {
+            let top = metrics.line_height_px() * row as f32 - self.scroll.y;
+            if top + px(line_height as f32) < px(0.) || (view > px(0.) && top > view) {
+                continue;
+            }
+            let (mut left, mut right) = (gutter.icons_x + 2., gutter.icons_x + gutter.icons_width);
+            for (index, line, icon) in icons {
+                let (side, width) = icon.measures(scale);
+                let x = match &icon {
+                    Icon::Marker(_) => {
+                        left += width + GAP_BETWEEN_ICONS;
+                        left - width - GAP_BETWEEN_ICONS
+                    }
+                    Icon::Bookmark(_) => {
+                        right -= width + GAP_BETWEEN_ICONS;
+                        right + GAP_BETWEEN_ICONS
+                    }
+                };
+                let size = width as i32;
+                let shift = ((line_height - size) / 2).max(metrics.ascent - size);
+                placed.push(PlacedIcon { index, icon, row, line, x, y: top + px(shift as f32), side, width });
+            }
+        }
+        placed
+    }
+
+    /// The icons in view. A marker's click performs its action (`isNavigateAction`, which also gives the hand cursor).
+    pub(super) fn gutter_icons(&self, gutter: &GutterLayout, cx: &App) -> Vec<AnyElement> {
+        let element = |placed: PlacedIcon| {
+            let PlacedIcon { index, icon, x, y, side, .. } = placed;
+            let base = div()
+                .id(("gutter-icon", index))
+                .absolute()
+                .top(y)
+                .when(self.mirrored, |d| d.right(px(x)))
+                .when(!self.mirrored, |d| d.left(px(x)))
+                .size(px(side));
+            match icon {
+                Icon::Marker(icon) => {
+                    let on_click = icon.on_click.clone();
+                    base.cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |event, window, cx| {
+                            if event.standard_click() {
+                                on_click(window, cx);
+                            }
+                        })
+                        .child(jolt_ui::icon(icon.path.clone()).size(px(side)))
+                        .when(icon.unported, jolt_ui::unported::Unported::unported)
+                        .into_any_element()
+                }
+                Icon::Bookmark(bookmark) => {
+                    base.child(BookmarkIcon::new(bookmark.sign, BookmarkIconSize::Gutter).scaled(side)).into_any_element()
+                }
+            }
+        };
+        self.placed_icons(gutter, cx).into_iter().map(element).collect()
+    }
+
+    /// `getPointInfo`: the icon at `at`, its middle in the window (in whole points), and whether its tooltip goes below it: the
+    /// first of several in a row does.
+    fn icon_under(&self, at: Point<Pixels>, cx: &App) -> Option<(PlacedIcon, Point<Pixels>, bool)> {
+        self.gutter_area(at, cx)?;
+        let gutter = self.gutter(cx);
+        let bounds = self.painted_bounds();
+        let placed = self.placed_icons(&gutter, cx);
+        let on_component = |x: f32| if self.mirrored { bounds.right() - px(x) } else { bounds.origin.x + px(x) };
+        let over = |icon: &PlacedIcon| {
+            let (one, other) = (on_component(icon.x), on_component(icon.x + icon.width));
+            let top = bounds.origin.y + icon.y;
+            one.min(other) <= at.x && at.x <= one.max(other) && top <= at.y && at.y <= top + px(icon.width)
+        };
+        let found = placed.iter().position(over)?;
+        let row = placed[found].row;
+        let in_row = || placed.iter().filter(|icon| icon.row == row);
+        let below = in_row().count() > 1 && in_row().all(|icon| icon.x >= placed[found].x);
+        let icon = placed.into_iter().nth(found)?;
+        let half = (icon.width as i32 / 2) as f32;
+        let middle = point(on_component(icon.x + half), bounds.origin.y + icon.y + px(half));
+        Some((icon, middle, below))
+    }
+
+    /// The line whose bookmark's icon is at `at`.
+    pub(super) fn bookmark_under(&self, at: Point<Pixels>, cx: &App) -> Option<usize> {
+        self.icon_under(at, cx).filter(|(placed, ..)| matches!(placed.icon, Icon::Bookmark(_))).map(|(placed, ..)| placed.line)
+    }
+
+    /// `invokeGutterAction`: a button that was pressed in the gutter is released over a bookmark's icon, or elsewhere among the
+    /// icons, where a bookmark is put.
+    pub(super) fn release_over_icon(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        let Some(press) = self.gutter_press else { return };
+        let click = match event.button {
+            MouseButton::Middle => BookmarkClick::Edit,
+            MouseButton::Left if event.modifiers.alt => BookmarkClick::Edit,
+            MouseButton::Left => BookmarkClick::Toggle,
+            _ => return,
+        };
+        // `ToggleBookmarkAction.isUnexpected`: a plain click with the left button does nothing, one with Command (Control
+        // elsewhere) does.
+        if click == BookmarkClick::Toggle && !event.modifiers.secondary(cx) {
+            return;
+        }
+        if let Some(line) = self.bookmark_under(event.position, cx) {
+            cx.emit(EditorEvent::BookmarkClicked { line, click });
+        } else if click == BookmarkClick::Toggle
+            && press.area == GutterArea::LineMarkers
+            && !press.dragged
+            && self.gutter_area(event.position, cx) == Some(GutterArea::LineMarkers)
+            && let Some(line) = self.line_at(event.position.y, cx)
+        {
+            cx.emit(EditorEvent::BookmarkClicked { line, click });
+        }
+    }
+
+    /// `mouseMoved` in the gutter: the tooltip of the icon there is to show, and one that shows for another place to go.
+    pub(super) fn move_over_icons(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        fn this(editor: &mut Editor) -> &mut IdeTooltips {
+            &mut editor.icon_tooltips.tooltips
+        }
+        if self.gutter_area(at, cx).is_none() {
+            if self.icon_tooltips.asked > 0 {
+                self.icon_tooltips.tooltips.mouse_moved_away(at, this, window, cx);
+            }
+            return;
+        }
+        if self.icon_tooltips.asked > 0 {
+            self.icon_tooltips.tooltips.owner_mouse_moved(at, this, window, cx);
+        }
+        let tooltip = self.icon_under(at, cx).and_then(|(placed, middle, below)| match placed.icon {
+            Icon::Marker(icon) => Some((icon.tooltip?, middle, below)),
+            Icon::Bookmark(bookmark) => Some((bookmark.tooltip, middle, below)),
+        });
+        let Some((text, middle, below)) = tooltip.filter(|_| window.is_window_active()) else { return };
+        let size = editor_hint::gutter_tooltip_size(&text, window, cx);
+        let icons = &mut self.icon_tooltips;
+        icons.asked += 1;
+        let (key, shown) = (icons.asked, icons.tooltips.painted());
+        icons.texts.retain(|(key, _)| Some(*key) == shown);
+        icons.texts.push((key, text));
+        let look = if below { editor_hint::gutter_tooltip_below } else { editor_hint::gutter_tooltip_at_right };
+        icons.tooltips.show_with(key, middle, size, look, this, window, cx);
+    }
+
+    /// A button goes down in the gutter (`IdeTooltipManager`'s `MOUSE_PRESSED`).
+    pub(super) fn hide_icon_tooltip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.icon_tooltips.asked > 0 {
+            self.icon_tooltips.tooltips.hide_now(true, |editor: &mut Self| &mut editor.icon_tooltips.tooltips, window, cx);
+        }
+    }
+
+    pub(super) fn render_icon_tooltip(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let key = self.icon_tooltips.tooltips.painted()?;
+        let (_, text) = self.icon_tooltips.texts.iter().find(|(at, _)| *at == key)?;
+        let content = editor_hint::gutter_tooltip_content(text, window, cx);
+        self.icon_tooltips.tooltips.render(content, window, cx)
+    }
+}
+
+impl Icon {
+    /// Its side as drawn, and the room it takes (`scaleIcon`, `getIconWidth`).
+    fn measures(&self, scale: GutterScale) -> (f32, f32) {
+        match self {
+            Self::Marker(icon) => (scale.icon(icon.size), scale.icon_width(icon.size)),
+            // The icons around a bookmark's hide that it can be scaled.
+            Self::Bookmark(_) => {
+                let side = BookmarkIconSize::Gutter.side();
+                (scale.stretched(side), scale.width(side))
+            }
+        }
+    }
+}

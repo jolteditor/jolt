@@ -9,6 +9,7 @@ pub mod alert_dialog;
 pub mod animator;
 pub mod badge;
 pub mod balloon;
+pub mod bookmark_icon;
 pub mod button;
 pub mod calendar_pane;
 pub mod checkbox;

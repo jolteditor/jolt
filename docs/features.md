@@ -180,6 +180,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     repository; compact menus (View, Tools) leave out what is disabled.
   - Recent Projects, the open projects in the Window menu, Close (All, Other) Projects, Next and Previous Project Window.
   - File Properties: read-only, BOM and line separators, for the open file or files and folders of the Project view.
+  - Actions that name themselves in code have their names (`scripts/action-texts.py`), so Find Action and the keymap list them.
   - Copy Path/Reference's popup (`CopyReferencePopup`): each item with its shortcut and what it
     copies, one path to a line for several files, under the selected row or in the middle of the
     tab.
@@ -200,7 +201,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Main menu: actions on files use those of the Project view, the navigation bar, the Commit and Structure tool windows
     or the editor, not those shown in a comparison or in Git's log.
   - Main menu: Copy in Find, Hierarchy and Problems works by shortcut but shows disabled.
-  - Main menu: bookmark entries that show on a marked line (Edit Bookmark, Delete Mnemonic) are left out.
+  - Find Action: popup groups (Line Separators), the "Show … Widget" toggles, inspections, intentions and settings.
+    About 60 actions that name themselves in code have no name yet.
   - File Properties: Associate with File Type; line separators skip IntelliJ's ignored files only by name.
   - Close Project quits after the last one: there is no welcome screen. Merge All Project Windows, grouped
     recent projects and Manage Projects….
@@ -1537,6 +1539,8 @@ What the language servers tell about a declaration, in a row of its own above it
 
 - **Works:**
   - The tab menu; 7 of IntelliJ's tab options in Settings.
+  - The ⋮ button's menu: recent files and places, Go to File, closing, reopening, bookmarking the open tabs, splits, the settings.
+  - Reopen Closed Tab opens the tabs closed in that split, the last one first, where they were.
   - Tabs, the frame's title and detached windows' titles show the folders that differ for open files
     of the same name (`UniqueNameEditorTabTitleProvider`), unless turned off.
   - Tabs above, below, left or right of the editor, or none; a column at a side is as wide as its widest tab and gets
@@ -1557,7 +1561,8 @@ What the language servers tell about a declaration, in a row of its own above it
   - A caret that the editor gets too short to show, as by a split or a tool window below, is scrolled back into view.
 - **Checked** against the reference: rows and columns at each side, scrolled, hovered, cut off, pinned, split, with the
   button right, left and hidden, without icons, light and compact; the hidden tabs' list; tooltips; the tab menu's entries;
-  the order after pinning and unsplitting; dragging along, out, between groups and into splits, with the tabs at each side,
+  the ⋮ menu with and without splits and closed tabs; closing and reopening in splits; the order after pinning and unsplitting;
+  dragging along, out, between groups and into splits, with the tabs at each side,
   pinned, cut off and scrolled, in light and dark; the divider at every step. In Jolt only: ⌥-click, the names' settings row,
   detached windows, tooltips hiding on a press or a drag, and the new group taking the focus.
   - Opening again: 8 cases with folds, selections, several carets and partly scrolled rows, and splits with the caret at three
@@ -1578,9 +1583,9 @@ What the language servers tell about a declaration, in a row of its own above it
   - Tabs in several rows, pinned tabs in a row of their own, sorting by name, opening new tabs at the end, "Mark modified"
     with an asterisk, turning tooltips off, and the page's closing policy.
   - The buttons for editor and preview beside a Markdown file's tabs.
-  - Next and Previous Splitter, Maximize Editor in Split, Stretch Split.
+  - Next and Previous Splitter, Maximize Editor in Split, Stretch Split. Select Tab #1 to #9 and Select Last Tab.
   - Detached windows hold a single tab: no dropping other tabs in, no splits; only closing, saving,
-    encoding, pinning, Go to Line and Copy Reference are handled there.
+    encoding, pinning, bookmarks, Go to Line and Copy Reference are handled there. Its ⋮ menu's recent files and Go to File don't.
 
 #### Encodings and line separators
 
@@ -1680,8 +1685,8 @@ What the language servers tell about a declaration, in a row of its own above it
 
 #### Gutter menu
 
-- **Works:** Annotate, Add Bookmark, Soft-Wrap, the Appearance toggles.
-- **Missing:** Add Mnemonic Bookmark, Configure Soft Wraps, Gutter Icons settings and breadcrumbs
+- **Works:** Annotate, the bookmark entries, Soft-Wrap, the Appearance toggles.
+- **Missing:** Configure Soft Wraps, Gutter Icons settings and breadcrumbs
   choices are disabled; no breakpoint items (no debugger).
 
 #### Editor settings
@@ -2203,9 +2208,31 @@ What the language servers tell about a declaration, in a row of its own above it
 
 #### Bookmarks
 
-- **Works:** line bookmarks.
-- **Missing:** gutter icons, mnemonic and file bookmarks, descriptions, lists; the Bookmarks tool
-  window is empty.
+- **Works:**
+  - F3 toggles one on the caret's line, or on the file from the Project view, the navigation bar and a tab's menu; ⌥F3 picks its
+    letter or digit in a popup, with a description; ⌃⇧1 to ⌃⇧9 put a digit at once and ⌃1 to ⌃9 go there.
+  - Several files at once (Add Bookmarks…, Bookmark Open Tabs…) and the dialogs for making and choosing a list. A letter or digit
+    that is taken asks whether to move it.
+  - Editing the description, removing the letter or digit, going to the next and previous one, in the file or in all.
+  - In the gutter: the icons with their tooltip and menu; ⌘-click on a line toggles one, a middle or ⌥-click edits its description.
+    Marks beside the scroll bar.
+  - They stay with their line as the text changes, here or on disk, and with a file or folder that is renamed or moved. One whose
+    line is gone waits, grey, for its text to come back.
+  - Kept with the project, with its lists and which is the default one.
+- **Missing:**
+  - The Bookmarks tool window is empty. ⌘F3 shows a plain list. The popup to go to a letter or digit.
+  - Alt or ⌃⌥ with a letter for the buttons of the ⌥F3 popup.
+  - Icons, and the click to toggle one, in comparisons and in Find in Files' preview.
+- **Checked** against the reference:
+  - The gutter, stripe and tooltips, light and dark, with folded and wrapped lines, long texts and four font sizes; the ⌥F3 popup;
+    the four dialogs; the menus.
+  - 28 edits and 6 changes on disk: the same bookmarks but for what is under Differs. 20 jumps, toggles and clicks.
+  - In Jolt only: the ⌥F3 popup's keys, renaming and moving files, detached windows.
+- **Differs:**
+  - Joining lines and typing over several of them remember the text that was there; IntelliJ some text from the middle of the change.
+  - A taken letter or digit asks too when there are several lists; IntelliJ fails to add it then.
+  - ⌘-click below the text does nothing; IntelliJ marks a line that doesn't exist.
+- **Not checked:** the popup's edges on screen (it was locked).
 
 #### Project view
 

@@ -23,6 +23,9 @@ use super::tab_drag::{self, DROP_TOLERANCE};
 use super::tab_layout::{self, SingleRow};
 use super::*;
 
+/// `EDITOR_TABS_ENTRY_POINT_ACTION_GROUP_ID`.
+const ENTRY_POINT: &str = "EditorTabsEntryPoint";
+
 /// What `JBTabsImpl` keeps of the pointer and the scroll bar for a group's tabs.
 #[derive(Default)]
 pub(super) struct TabsActivity {
@@ -689,16 +692,33 @@ impl EditorArea {
         label.child(area).into_any_element()
     }
 
-    /// The button with the tabs' actions (`JBTabsImpl.entryPointToolbar`).
+    /// The button with recent files and the tabs' actions (`JBTabsImpl.entryPointToolbar`).
     fn entry_point(&self, side: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
-        ActionButton::new("editor-tabs-entry-point", general::MORE_VERTICAL).action("EditorTabsEntryPoint", None).on_click(cx.listener(
-            move |this, event: &ClickEvent, window, cx| {
-                if let Some(index) = this.selected(side) {
+        let show = cx.listener(move |this, bounds: &Bounds<Pixels>, window, cx| this.show_entry_point(side, *bounds, window, cx));
+        ActionButton::new("editor-tabs-entry-point", general::MORE_VERTICAL).action(ENTRY_POINT, None).on_click_bounds(show)
+    }
+
+    /// The popup of the button at `button` (`ActionButton.showActionGroupPopup`).
+    fn show_entry_point(&mut self, side: usize, button: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(context) = self.selected(side).and_then(|index| self.tab_context(index, cx)) else { return };
+        let floats = self.floating_side(window).is_some();
+        let entries = present(crate::context_menus::entry_point_menu(ENTRY_POINT, &context, cx), &|item| {
+            // Those of the main window don't work in a detached one yet.
+            item.unported |= floats && matches!(item.id.as_ref(), "RecentFiles" | "RecentLocations" | "GotoFile");
+            true
+        });
+        let entries = jolt_ui::list_popup::from_menu(entries);
+        let popup = cx.new(|cx| ListPopup::new(None, entries, cx));
+        let position = gpui::point(button.left() + px(2.), button.bottom());
+        let choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
+            if let Some(index) = this.selected(side) {
+                if !floats {
                     this.choose_side(index, side);
-                    this.tab_popup(index, event.position(), window, cx);
                 }
-            },
-        ))
+                window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx);
+            }
+        };
+        ContextMenu::show_popup(self, |this| &mut this.context_menu, popup, position, None, choose, window, cx);
     }
 
     /// The button that lists the tabs out of view (`JBTabsImpl.moreToolbar`, `TabListAction`).

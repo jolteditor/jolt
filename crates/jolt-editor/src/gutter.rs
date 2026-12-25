@@ -86,6 +86,12 @@ impl GutterScale {
         self.icon(side).round()
     }
 
+    /// An icon's side as drawn, if it is none that has an image for each scale: its drawing is stretched
+    /// (`IconUtil.OldScaledIcon`), and [`Self::width`] is its room.
+    pub fn stretched(self, side: f32) -> f32 {
+        side * self.icons()
+    }
+
     /// `EditorUIUtil.scaleWidth`.
     pub fn width(self, width: f32) -> f32 {
         (width * self.icons()).trunc()

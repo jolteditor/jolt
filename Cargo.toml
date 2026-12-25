@@ -42,6 +42,7 @@ trash = "5"
 image = { opt-level = 3 }
 png = { opt-level = 3 }
 fdeflate = { opt-level = 3 }
+gpui_platform_apple = { opt-level = 3 }
 simd-adler32 = { opt-level = 3 }
 crc32fast = { opt-level = 3 }
 # Comparing big files takes minutes unoptimized.

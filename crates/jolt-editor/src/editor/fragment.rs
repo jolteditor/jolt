@@ -138,6 +138,7 @@ mod tests {
             inserted: text.chars().count(),
             range,
             text: text.into(),
+            parts: Default::default(),
         };
         let text = |cx: &mut gpui::TestAppContext| original.read_with(cx, |whole, _| whole.text());
         // Typed at the part's end, it joins the part.

@@ -1,0 +1,97 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorWindow.kt
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/ReopenClosedTabAction.kt
+
+//! The tabs that were closed in each group, which open again one after the other.
+
+use super::*;
+
+/// `RemovedTabInfo`, with its group.
+pub(super) struct ClosedTab {
+    pub path: PathBuf,
+    pub side: usize,
+    /// Its place among the group's tabs.
+    index: usize,
+    pinned: bool,
+}
+
+impl EditorArea {
+    /// `EditorWindow.closeFile`: remembers tab `index`, which is about to close in `side`.
+    pub(super) fn note_closed(&mut self, index: usize, side: usize, cx: &App) {
+        let tab = &self.tabs[index];
+        // A comparison doesn't open again (`EditorHistoryManager` keeps no `DiffVirtualFile`).
+        if tab.is_diff() {
+            return;
+        }
+        let place = self.tabs[..index].iter().filter(|tab| tab.in_side(side)).count();
+        self.closed.push(ClosedTab { path: tab.path.clone(), side, index: place, pinned: tab.pinned });
+        if self.closed.iter().filter(|old| old.side == side).count() >= jolt_settings::view_modes::tab_limit(cx)
+            && let Some(oldest) = self.closed.iter().position(|old| old.side == side)
+        {
+            self.closed.remove(oldest);
+        }
+    }
+
+    /// `EditorWindow.hasClosedTabs`.
+    pub(super) fn has_closed(&self, side: usize) -> bool {
+        self.closed.iter().any(|old| old.side == side)
+    }
+
+    /// `ReopenClosedTabAction.isReopenAvailable` with the focus where it is now. Outside of the editors, the last file opens too.
+    pub(crate) fn can_reopen(&self, window: &Window, cx: &App) -> bool {
+        self.has_closed(self.side()) || (!self.focus_handle.contains_focused(window, cx) && !self.history.recent.is_empty())
+    }
+
+    /// `ReopenClosedTabAction.actionPerformed`.
+    pub(crate) fn reopen_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let side = self.side();
+        if self.has_closed(side) {
+            self.reopen_closed_in(side, window, cx);
+        } else if !self.focus_handle.contains_focused(window, cx)
+            && let Some(last) = self.history.recent.first().filter(|path| path.is_file())
+        {
+            self.open(last.clone(), window, cx);
+        }
+    }
+
+    /// `EditorWindow.restoreClosedTab`.
+    pub(crate) fn reopen_closed_in(&mut self, side: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(last) = self.closed.iter().rposition(|old| old.side == side) else { return };
+        let old = self.closed.remove(last);
+        if !old.path.is_file() {
+            return;
+        }
+        let index = match self.tabs.iter().position(|tab| tab.path == old.path) {
+            Some(index) if self.tabs[index].in_side(side) => index,
+            Some(index) => {
+                self.tabs[index].mirror(side, window, cx);
+                self.restore_view(index, cx);
+                index
+            }
+            None => {
+                let index = self.open_tab(side, None, old.path, false, window, cx);
+                let mut tab = self.tabs.remove(index);
+                tab.side = side;
+                tab.pinned = old.pinned;
+                let place = self.tabs.iter().enumerate().filter(|(_, tab)| tab.in_side(side)).nth(old.index);
+                let index = place.map_or(self.tabs.len(), |(index, _)| index);
+                self.tabs.insert(index, tab);
+                self.normalize_groups();
+                index
+            }
+        };
+        self.choose_side(index, side);
+        self.activate(index, window, cx);
+        self.trim_group(side, cx);
+    }
+
+    /// The closed tabs of groups that are gone go with them. The last group of all stays, empty, as the first one.
+    pub(super) fn forget_closed(&mut self, last: Option<usize>) {
+        if let Some(last) = last {
+            self.closed.iter_mut().filter(|old| old.side == last).for_each(|old| old.side = 0);
+        }
+        let groups = &self.groups;
+        self.closed.retain(|old| groups.layout.contains(old.side) || groups.floating.contains_key(&old.side));
+    }
+}

@@ -13,6 +13,7 @@
 
 use gpui::{App, Hsla, SharedString, Window};
 use jolt_ui::ActiveTheme as _;
+use std::ops::Range;
 use std::rc::Rc;
 
 /// What a highlighter's background covers (`HighlighterTargetArea`).
@@ -129,6 +130,14 @@ impl RangeHighlighter {
         highlighter
     }
 
+    /// `getAffectedAreaStartOffset` and `getAffectedAreaEndOffset`.
+    pub fn affected_area(&self, document: &crate::Document) -> Range<usize> {
+        match self.target {
+            TargetArea::Lines { start_line, end_line } => lines_area(document, start_line, end_line),
+            TargetArea::Exact { start, end } => start..end,
+        }
+    }
+
     /// The line its gutter icon shows on: the first of its range.
     pub fn first_line(&self, document: &crate::Document) -> usize {
         match self.target {
@@ -136,6 +145,12 @@ impl RangeHighlighter {
             TargetArea::Exact { start, .. } => document.position_of(start.min(document.len_chars())).0,
         }
     }
+}
+
+/// The text of whole lines, the last one's line break included.
+pub fn lines_area(document: &crate::Document, start_line: usize, end_line: usize) -> Range<usize> {
+    let start = |line| if line < document.line_count() { document.char_index(line, 0) } else { document.len_chars() };
+    start(start_line)..start(end_line.max(start_line))
 }
 
 /// `EditorGutterComponentImpl.calcIconAreaWidth` for an editor that starts its icons area at

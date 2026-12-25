@@ -175,6 +175,7 @@ mod tests {
                     inserted: text.chars().count(),
                     range,
                     text: text.into(),
+                    parts: Default::default(),
                 },
             );
             names.into_iter().map(|name| name.range).collect::<Vec<_>>()

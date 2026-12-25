@@ -550,6 +550,9 @@ impl State {
                 "caret" => {
                     return jolt_workbench::debug_put_caret(window, line.split_once(' ').map_or("", |(_, rest)| rest), cx);
                 }
+                // bookmarks [[[LINE,TYPE,DESCRIPTION|null],...]]: the project's lists of bookmarks. With an argument, first makes
+                // a single list "t" with these bookmarks of the selected file.
+                "bookmarks" => return jolt_workbench::debug_bookmarks(window, line.split_once(' ').map(|(_, rest)| rest), cx),
                 // navbar: the navigation bar's items, the selected one in brackets, and what its popup lists.
                 "navbar" => return jolt_workbench::debug_nav_bar(window, cx),
                 // hierarchy: the Hierarchy tool window's tabs, and what the selected one lists.
@@ -679,6 +682,15 @@ impl State {
                 "tooltips" => {
                     let shown = jolt_ui::help_tooltip::describe_shown(cx);
                     return Ok(if shown.is_empty() { "none".into() } else { shown.join("\n") });
+                }
+                // htmlwidth TEXT: how wide IntelliJ's HTML panes would show the plain TEXT.
+                "htmlwidth" => {
+                    let text = line.split_once(' ').map_or("", |(_, text)| text);
+                    let theme = jolt_ui::ActiveTheme::theme(cx);
+                    let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+                    let text = jolt_ui::wrapped_text::soft_breaks(text);
+                    let runs = [jolt_ui::wrapped_text::Run::new(text, font, gpui::black())];
+                    return Ok(jolt_ui::wrapped_text::natural_width(&runs, theme.ui_font_size, window, cx).to_string());
                 }
                 "textwidth" => {
                     // textwidth [@SIZE] TEXT: at the UI font's size unless one is given.

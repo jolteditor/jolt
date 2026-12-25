@@ -2506,6 +2506,7 @@ impl Workbench {
             active_editor: None,
             selection: Vec::new(),
             exclusion: Default::default(),
+            bookmark: Default::default(),
             can_paste: false,
         };
         let items = context_menus::new_items(&context, cx);
@@ -2540,6 +2541,7 @@ impl Workbench {
         };
         context.active_editor = self.editors.read(cx).active_path().map(|path| self.root.join(path));
         context.can_paste = !jolt_ui::clipboard::files(cx).is_empty();
+        context.bookmark = self.bookmark_state(std::slice::from_ref(&context.path), cx);
         context
     }
 
@@ -2550,6 +2552,7 @@ impl Workbench {
             let selection = this.project_view.read(cx).selection(cx);
             let mut context = this.file_context(path, cx);
             if selection.len() > 1 && selection.contains(&context.path) {
+                context.bookmark = this.bookmark_state(&selection, cx);
                 context.selection = selection;
             }
             context
@@ -2655,7 +2658,7 @@ impl Workbench {
         // The other close actions run in `EditorArea::tab_action` above.
         self.editors.update(cx, |editors, cx| match id {
             "CloseAllUnmodifiedEditors" => editors.close_unmodified(Some(side), window, cx),
-            "ReopenClosedTab" => editors.reopen_closed(window, cx),
+            "ReopenClosedTab" => editors.reopen_closed_in(side, window, cx),
             _ => {}
         });
         match id {
@@ -2981,6 +2984,11 @@ impl Workbench {
             return;
         }
         let place = self.file_popup_place(window, cx);
+        if crate::bookmarks::is_action(id) {
+            let bookmark = file_actions::bookmark_of(selection);
+            self.editors.update(cx, |editors, cx| editors.perform_on_bookmark(id, bookmark, None, place, window, cx));
+            return;
+        }
         if self.show_file_popup(id, context, place, window, cx) {
             return;
         }

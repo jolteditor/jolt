@@ -259,6 +259,11 @@ platform/icons/src/expui/nodes/type.svg
 platform/icons/src/expui/nodes/package.svg
 platform/icons/src/expui/nodes/parameter.svg
 platform/icons/src/expui/json/object.svg
+platform/icons/src/expui/gutter/bookmark.svg
+platform/icons/src/expui/gutter/mnemonic.svg
+platform/icons/src/expui/bookmarks/bookmark.svg
+platform/icons/src/expui/bookmarks/mnemonic.svg
+platform/icons/src/expui/bookmarks/bookmarksList.svg
 platform/icons/src/expui/gutter/fold.svg
 platform/icons/src/expui/gutter/foldBottom.svg
 platform/icons/src/expui/gutter/unfold.svg

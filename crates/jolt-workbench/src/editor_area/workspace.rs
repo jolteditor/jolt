@@ -2,7 +2,6 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorsSplitters.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/history/EditorHistoryManager.kt
-// - platform/bookmarks/src/com/intellij/ide/bookmark/actions/ToggleBookmarkAction.kt
 // - platform/editor-ui-api/src/com/intellij/ide/ui/UISettingsState.kt
 
 use super::*;
@@ -21,7 +20,6 @@ pub(super) struct History {
     pub recent: Vec<PathBuf>,
     /// The files last edited, the newest first (`RECENTLY_EDITED`).
     pub changed: Vec<PathBuf>,
-    pub bookmarks: Vec<Location>,
     /// How the closed files were looked at last (`HistoryEntry.getState`), the last one closed last.
     pub views: Vec<(PathBuf, ViewState)>,
 }
@@ -57,6 +55,12 @@ fn restore_view(content: &TabContent, state: &Value, cx: &mut App) {
         }
     });
 }
+/// The bookmarked lines that earlier versions kept with the open files.
+pub(super) fn older_bookmarks(root: &Path) -> Vec<Location> {
+    let data = ProjectProperties::get(root, KEY).unwrap_or_default();
+    serde_json::from_value(data["bookmarks"].clone()).unwrap_or_default()
+}
+
 impl EditorArea {
     /// `updateHistoryEntry`: before the tab at `index` closes, keeps how its file is looked at.
     pub(super) fn keep_view(&mut self, index: usize, cx: &App) {
@@ -97,9 +101,8 @@ impl EditorArea {
             KEY,
             json!({
                 "tabs":tabs, "active":active, "layout":self.groups.layout, "sideTabs":self.groups.tab_limits, "next":self.groups.next,
-                "selected":self.groups.selected, "recent":self.history.recent, "changed":self.history.changed, "bookmarks":self.history.bookmarks, "views":self.history.views,
+                "selected":self.groups.selected, "recent":self.history.recent, "changed":self.history.changed, "views":self.history.views,
                 "back":self.places.back_places().take(KEPT_PLACES).collect::<Vec<_>>(),
-                "closed":self.closed.iter().rev().take(RECENT_FILES).collect::<Vec<_>>(),
             }),
         );
     }
@@ -152,29 +155,16 @@ impl EditorArea {
         self.normalize_groups();
         self.history.recent = serde_json::from_value(data["recent"].clone()).unwrap_or_default();
         self.history.changed = serde_json::from_value(data["changed"].clone()).unwrap_or_default();
-        self.history.bookmarks = serde_json::from_value(data["bookmarks"].clone()).unwrap_or_default();
         self.history.views = serde_json::from_value(data["views"].clone()).unwrap_or_default();
         self.places.restore(serde_json::from_value(data["back"].clone()).unwrap_or_default());
-        self.closed = data["closed"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| {
-                if let Some(path) = v.as_str() {
-                    Some(ClosedTab { path: path.into(), index: usize::MAX, ..Default::default() })
-                } else {
-                    serde_json::from_value(v.clone()).ok()
-                }
-            })
-            .collect();
-        self.closed.reverse();
         if !self.tabs.is_empty() {
             let i = self.tabs.iter().position(|t| t.path.to_str() == data["active"].as_str()).unwrap_or(0);
             self.activate(i, window, cx);
         }
     }
 
-    fn jump(&mut self, path: PathBuf, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `OpenFileDescriptor.navigate`: opens the file, the caret at a line's start.
+    pub(super) fn jump(&mut self, path: PathBuf, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         if !path.is_file() {
             return;
         }
@@ -186,30 +176,10 @@ impl EditorArea {
             ed.update(cx, |ed, cx| {
                 let doc = ed.document();
                 let offset = doc.char_index(line.min(doc.line_count() - 1), 0);
-                ed.select_range(offset, offset, cx);
+                ed.move_caret_and_center(offset, cx);
             });
         }
     }
-    pub(crate) fn has_any_bookmarks(&self) -> bool {
-        !self.history.bookmarks.is_empty()
-    }
-
-    /// Whether the file has bookmarks.
-    pub(crate) fn has_bookmarks(&self, path: &Path) -> bool {
-        self.history.bookmarks.iter().any(|(marked, _)| marked == path)
-    }
-
-    pub(super) fn toggle_bookmark(&mut self, loc: Location, cx: &mut Context<Self>) {
-        let marks = &mut self.history.bookmarks;
-        if let Some(i) = marks.iter().position(|x| x == &loc) {
-            marks.remove(i);
-        } else {
-            marks.push(loc);
-        }
-        self.persist(cx);
-        cx.notify();
-    }
-
     /// The files of Recent Files, or of the Switcher: the open ones, the last looked at first.
     pub(crate) fn switcher_items(
         &self,
@@ -292,11 +262,9 @@ impl EditorArea {
     }
 
     pub(crate) fn navigation_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let here = self.active.and_then(|i| {
-            let t = &self.tabs[i];
-            let TabContent::Editor(ed) = &t.content else { return None };
-            Some((t.path.clone(), ed.read(cx).caret().line))
-        });
+        if self.go_to_bookmark_action(id, window, cx) {
+            return true;
+        }
         let mut targets: Vec<(PathBuf, Option<usize>)> = vec![];
         let title = match id {
             "ReopenClosedTab" => {
@@ -311,31 +279,16 @@ impl EditorArea {
                 self.go_to_edit(id == "JumpToNextChange", window, cx);
                 return true;
             }
-            "ToggleBookmark" => {
-                if let Some(loc) = here {
-                    self.toggle_bookmark(loc, cx);
+            "BookmarkOpenTabs" => {
+                let files: Vec<_> = self.tabs.iter().filter(|tab| !tab.is_diff()).map(|tab| tab.path.clone()).collect();
+                if !files.is_empty() {
+                    crate::bookmarks::bookmark_open_tabs(&self.bookmarks, files, window, cx);
                 }
                 return true;
             }
-            "ShowBookmarks" | "GotoNextBookmark" | "GotoPreviousBookmark" | "GotoNextBookmarkInEditor" | "GotoPreviousBookmarkInEditor" => {
-                let mut marks = self.history.bookmarks.clone();
-                marks.retain(|(p, _)| p.is_file() && (!id.ends_with("InEditor") || here.as_ref().is_some_and(|(path, _)| p == path)));
-                if id != "ShowBookmarks" {
-                    marks.sort();
-                    let previous = id.contains("Previous");
-                    if previous {
-                        marks.reverse();
-                    }
-                    if let Some((p, line)) = marks
-                        .iter()
-                        .find(|m| here.as_ref().is_none_or(|current| if previous { *m < current } else { *m > current }))
-                        .or(marks.first())
-                    {
-                        self.jump(p.clone(), Some(*line), window, cx);
-                    }
-                    return true;
-                }
-                targets.extend(marks.into_iter().map(|(p, n)| (p, Some(n))));
+            "ShowBookmarks" => {
+                let lines = self.bookmarks.read(cx).bookmarks().bookmarks().filter_map(crate::bookmarks::Bookmark::as_line);
+                targets.extend(lines.map(|bookmark| (bookmark.path.clone(), Some(bookmark.line))));
                 "Bookmarks"
             }
             _ => return false,

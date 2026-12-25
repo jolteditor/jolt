@@ -526,7 +526,7 @@ impl Layout<'_> {
                 // `padding: 1px 4px; margin: 1px 0`.
                 padding: if span.code { (css(4), css(1) + css(1)) } else { (0., 0.) },
                 icon: (span.text == ICON).then_some(LINK_ICON_SIZE),
-                ..Run::new(span.text.clone(), font, span.color.unwrap_or(default))
+                ..Run::new(wrapped_text::soft_breaks(&span.text), font, span.color.unwrap_or(default))
             }
         });
         Some((Text { runs: runs.collect(), line_height, size }, spans))
@@ -729,7 +729,7 @@ impl Layout<'_> {
     /// The width of a block's text with no line wrapped.
     fn natural_width(&self, block: &Block) -> f32 {
         let Some((text, _)) = self.text(block) else { return 0. };
-        let width = |line: Line| line.pieces.last().map_or(0., |piece| piece.x + piece.width);
+        let width = |line: Line| line.width();
         self.lines(&text, f32::MAX).into_iter().map(width).fold(0., f32::max)
     }
 

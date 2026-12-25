@@ -16,8 +16,8 @@ use gpui::{
 };
 
 use crate::balloon::{self, BalloonStyle, Placement, Position};
-use crate::text_metrics::java_string_width;
 use crate::tool_window_balloon::MessageType;
+use crate::wrapped_text::{Run, WrappedText, natural_width, soft_breaks};
 use crate::{ActiveTheme as _, FontMetrics, Theme};
 
 /// `BalloonPopupBuilderImpl.myAnimationCycle`.
@@ -116,7 +116,8 @@ impl<V: 'static> LabelBalloons<V> {
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-        let content = (f32::from(java_string_width(&text, &font, theme.ui_font_size, window)).ceil(), metrics.height as f32);
+        let runs = [Run::new(soft_breaks(&text), font, gpui::Hsla::default())];
+        let content = (natural_width(&runs, theme.ui_font_size, window, cx), metrics.height as f32);
         let content = if message.is_some() {
             let (left, top) = MESSAGE_BORDER;
             (left + ICON_SIZE + ICON_GAP + content.0 + left, top + content.1.max(ICON_SIZE) + top)
@@ -193,6 +194,7 @@ impl<V: 'static> LabelBalloons<V> {
                 None => theme.color_or("Label.foreground", 0xDFE1E5),
             })
             .collect();
+        let (font, size) = (crate::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size);
         let this = self.this;
         self.shown
             .iter()
@@ -213,23 +215,24 @@ impl<V: 'static> LabelBalloons<V> {
                 )
                 .absolute()
                 .size(px(0.));
-                let text = div()
-                    .relative()
-                    .h(px(metrics.height as f32))
-                    .child(
-                        div()
-                            .mt(metrics.top_for_baseline(metrics.label_baseline(0, metrics.height)))
-                            .line_height(metrics.line_height())
-                            .whitespace_nowrap()
-                            .text_color(color)
-                            .when(shown.cut > 0., |text| {
-                                let borders = if shown.message.is_some() { MESSAGE_BORDER.0 * 2. + ICON_SIZE + ICON_GAP } else { 0. };
-                                let insets = shown.style.insets.1 + shown.style.insets.3;
-                                text.w(px(shown.placement.width - insets - borders)).overflow_hidden().text_ellipsis()
-                            })
-                            .child(shown.text.clone()),
-                    )
-                    .child(watch);
+                let line = if shown.cut == 0. {
+                    let runs = vec![Run::new(soft_breaks(&shown.text), font.clone(), color)];
+                    WrappedText::new(runs, shown.placement.width, size).into_any_element()
+                } else {
+                    div()
+                        .mt(metrics.top_for_baseline(metrics.label_baseline(0, metrics.height)))
+                        .line_height(metrics.line_height())
+                        .whitespace_nowrap()
+                        .text_color(color)
+                        .map(|text| {
+                            let borders = if shown.message.is_some() { MESSAGE_BORDER.0 * 2. + ICON_SIZE + ICON_GAP } else { 0. };
+                            let insets = shown.style.insets.1 + shown.style.insets.3;
+                            text.w(px(shown.placement.width - insets - borders)).overflow_hidden().text_ellipsis()
+                        })
+                        .child(shown.text.clone())
+                        .into_any_element()
+                };
+                let text = div().relative().h(px(metrics.height as f32)).child(line).child(watch);
                 let text = if let Some(kind) = shown.message {
                     // `MessageType.getDefaultIcon`.
                     let icon = match kind {

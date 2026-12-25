@@ -5,6 +5,7 @@ mod analysis_ignore;
 mod annotate;
 mod autosave;
 mod background_processes;
+mod bookmarks;
 mod branch_actions;
 mod branches_popup;
 mod cannot_undo_dialog;
@@ -108,6 +109,7 @@ use std::path::PathBuf;
 
 use gpui::{App, AppContext as _, Bounds, Task, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size};
 
+pub use bookmarks::BookmarkType;
 pub use commit_view::VcsSettings;
 pub use workbench::{Workbench, choose_frame_option, frame_option, save_all};
 
@@ -534,6 +536,19 @@ pub fn debug_carets(window: &mut gpui::Window, cx: &mut App) -> Result<String, S
         carets.sort_by_key(|caret| caret[1]);
         serde_json::json!([editor.text(), carets, own]).to_string()
     }))
+}
+
+/// For the debug port: the project's lists of bookmarks, after making one of `lines` of the selected file.
+pub fn debug_bookmarks(window: &mut gpui::Window, lines: Option<&str>, cx: &mut App) -> Result<String, String> {
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let area = workbench.read(cx).editors.clone();
+    let manager = area.read(cx).bookmarks().clone();
+    if let Some(lines) = lines {
+        let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no file")?;
+        let lines: Vec<(usize, String, Option<String>)> = serde_json::from_str(lines).map_err(|error| error.to_string())?;
+        manager.update(cx, |manager, cx| manager.change(cx, |model| model.set_only("t", &path, lines)));
+    }
+    Ok(manager.read(cx).bookmarks().describe().to_string())
 }
 
 /// For the debug port: puts the caret of the selected editor at the bar in the first `text` of the file, or after it.

@@ -22,7 +22,7 @@
 //! The Window and View menus' actions on the tool windows and the frame.
 
 use super::*;
-use crate::main_menu::{ActiveToolWindow, HideAll, WindowState};
+use crate::main_menu::{ActiveToolWindow, HideAll, TabsState, WindowState};
 use jolt_ui::popup_menu::{MenuEntry, MenuItem};
 
 /// Before the ids of the active tool window's options (`tool_options_entries`) in the main menu.
@@ -131,7 +131,10 @@ impl Workbench {
             tool_windows,
             occurrences: self.has_occurrences(cx),
             files: self.file_state(window, cx),
-            tabs: self.editors.read(cx).tabs_state(None, cx),
+            tabs: {
+                let editors = self.editors.read(cx);
+                TabsState { has_closed: editors.can_reopen(window, cx), ..editors.tabs_state(None, cx) }
+            },
         }
     }
 

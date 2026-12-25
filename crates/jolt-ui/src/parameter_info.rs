@@ -22,7 +22,7 @@ use crate::ide_tooltip::contains;
 use crate::java2d::{self, Paint, Segment, Stroke, StrokeControl};
 use crate::text_metrics::java_string_width;
 use crate::theme::{ActiveTheme, Theme};
-use crate::wrapped_text::{Line, Run, height, layout_spaced, text_at};
+use crate::wrapped_text::{Line, Run, height, layout_spaced, soft_breaks, text_at};
 
 /// `OneElementComponent.LEFT_RIGHT_PADDING`, and its `lineGap` without and with compact mode.
 const PADDING: f32 = 8.;
@@ -89,15 +89,14 @@ fn lines(signature: &Signature, limit: f32, theme: &Theme, window: &Window, cx: 
         let (from, to) = (current.start.clamp(line.start, line.end), current.end.clamp(line.start, line.end));
         let parts = [(line.start..from, &font), (from..to, &bold), (to..line.end, &font)];
         let runs = parts.into_iter().filter(|(range, _)| !range.is_empty());
-        let runs: Vec<Run> = runs.map(|(range, font)| Run::new(label[range].to_owned(), font.clone(), foreground)).collect();
+        let runs: Vec<Run> = runs.map(|(range, font)| Run::new(soft_breaks(&label[range]), font.clone(), foreground)).collect();
         layout_spaced(&runs, f32::INFINITY, size, false, Some(LINE_HEIGHT), window, cx)
     };
     split_text(label, limit, ',', measure).into_iter().map(line).collect()
 }
 
 fn width(lines: &[Vec<Line>]) -> f32 {
-    let ends = lines.iter().flatten().filter_map(|line| line.pieces.last().map(|piece| piece.x + piece.width));
-    ends.fold(0., f32::max).ceil()
+    lines.iter().flatten().map(Line::width).fold(0., f32::max).ceil()
 }
 
 impl ParameterInfo {

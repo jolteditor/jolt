@@ -354,17 +354,22 @@ struct State {
     /// Where the pointer was last.
     pointer: Point<Pixels>,
     initial_show_scheduled: bool,
-    /// The owner was pressed since the pointer came: a popup showing now is its own (`setMasterPopup`).
+    /// The owner was pressed since the pointer came, or since its popup opened: one showing now is its own (`setMasterPopup`).
     pressed: bool,
     /// The pending request of `popupAlarm`, a single scheduler: each request replaces the last.
     alarm: u64,
 }
 
 impl State {
+    /// Whether a popup of the owner's window shows.
+    fn owns_popup(&self) -> bool {
+        self.owner_window.is_some_and(|owner| crate::popup_window::owns_popup(owner.window_id()))
+    }
+
     fn mouse_entered(&mut self, tooltip: &HelpTooltip, mouse: Point<Pixels>, cx: &mut Context<Self>) {
         self.hovered = true;
         self.pointer = mouse;
-        self.pressed = false;
+        self.pressed &= self.owns_popup();
         // `mouseEntered`: a popup still showing (the pointer came back before it hid) is
         // cancelled, its window closed.
         self.popup = None;
@@ -402,9 +407,7 @@ impl State {
                 }
                 state.initial_show_scheduled = false;
                 // A drag in progress keeps the pointer's events with the dragged component.
-                let under_popup =
-                    state.pressed && state.owner_window.is_some_and(|owner| crate::popup_window::owns_popup(owner.window_id()));
-                if state.popup.is_some() || cx.has_active_drag() || under_popup {
+                if state.popup.is_some() || cx.has_active_drag() || (state.pressed && state.owns_popup()) {
                     return;
                 }
                 // `HelpTooltip`'s popup shows at once (`AbstractPopup` has no fade).
@@ -707,6 +710,8 @@ impl TipLayout {
         let gap = t.int("HelpTooltip.verticalGap", 4);
         // `HelpTooltip.maxWidth`: a label wider than this wraps in a `<div>` this wide.
         let max_width = px(t.int("HelpTooltip.maxWidth", 250) as f32);
+        // `XmlStringUtil.stripHtml`.
+        let title = title.trim_start_matches("<html>").trim_end_matches("</html>");
         let slanted = title.strip_prefix("<i>").and_then(|title| title.split_once("</i>")).map(|(slanted, _)| slanted);
         let mut rows = Vec::new();
         let mut width = px(0.);

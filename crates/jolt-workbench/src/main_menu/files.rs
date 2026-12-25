@@ -42,9 +42,10 @@ pub(crate) struct FileState {
     /// The selected editor's file.
     pub editor: Option<PathBuf>,
     pub annotated: bool,
-    /// Whether the editor's file has bookmarks, and any file.
-    pub bookmarks: bool,
-    pub any_bookmarks: bool,
+    /// The bookmark that actions are on, the actions that have one to go to, and the bookmarks' signs.
+    pub bookmark: crate::bookmarks::BookmarkState,
+    pub bookmark_targets: Vec<&'static str>,
+    pub signs: Vec<crate::bookmarks::BookmarkType>,
     /// While the Project view has the focus, whether it follows the editor (`ProjectView.AutoscrollFromSource`).
     pub project_view_follows: Option<bool>,
     /// Whether files were copied or cut (`CopyPasteManager`'s contents for the Project view).
@@ -241,9 +242,19 @@ impl FileState {
             }
             // `FindInPathAction`: in any project.
             "FindInPath" | "ReplaceInPath" => {}
-            "GotoNextBookmark" | "GotoPreviousBookmark" => item.enabled = self.any_bookmarks,
-            "GotoNextBookmarkInEditor" | "GotoPreviousBookmarkInEditor" => item.enabled = self.bookmarks,
-            _ => return None,
+            "BookmarkOpenTabs" => item.enabled = self.editor.is_some(),
+            "GotoNextBookmark" | "GotoPreviousBookmark" | "GotoNextBookmarkInEditor" | "GotoPreviousBookmarkInEditor" => {
+                item.enabled = self.bookmark_targets.contains(&id);
+            }
+            _ if crate::bookmarks::is_action(id) => match self.bookmark.present(id, false, cx) {
+                Some((text, enabled)) => (item.text, item.enabled) = (text.unwrap_or(item.text), enabled),
+                None => (item.visible, item.enabled) = (false, false),
+            },
+            _ => {
+                let sign = crate::bookmarks::sign_of(id, "GotoBookmark")?;
+                item.enabled = self.signs.contains(&sign);
+                item.visible = item.enabled;
+            }
         }
         Some(item)
     }

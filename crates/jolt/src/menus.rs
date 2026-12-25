@@ -144,6 +144,9 @@ fn install(cx: &mut App) {
     // The app menu's own items, which macOS puts outside the main menu.
     ids.insert("ShowSettings".to_owned());
     ids.extend(IN_NO_MENU.map(str::to_owned));
+    // The actions on the bookmark with a digit or letter.
+    let signs = jolt_workbench::BookmarkType::all_signs().filter_map(|sign| sign.mnemonic());
+    ids.extend(signs.flat_map(|sign| [format!("ToggleBookmark{sign}"), format!("GotoBookmark{sign}")]));
     ids.extend(overrides.0.keys().filter(|id| !jolt_editor::ACTIONS.contains(&id.as_str())).cloned());
     // The tool windows' activation actions (`ActivateToolWindowAction`), which the main menu's
     // dynamic Tool Windows group holds.

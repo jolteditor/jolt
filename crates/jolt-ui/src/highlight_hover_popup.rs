@@ -230,22 +230,15 @@ fn layout(message: &str, fix: Option<&Fix>, shows_fix: bool, highlighted: bool, 
     };
     let font_size = theme.ui_font_size;
     let parts: Vec<_> = message.split(BORDER_LINE).map(|part| html::runs(part, &style)).collect();
-    let line_width = |line: &wrapped_text::Line| {
-        let measure = |piece: &wrapped_text::Piece| crate::text_metrics::java_string_width(&piece.text, &piece.font, font_size, window);
-        line.pieces.last().map_or(0., |piece| piece.x + f32::from(measure(piece)))
-    };
     let mut blocks: Vec<Block> = parts
         .into_iter()
         .map(|part| {
-            let (runs, links) = part.into_iter().map(|run| (run.run, run.link)).unzip();
+            let marked = |run: Run| Run { text: wrapped_text::soft_breaks(&run.text).into(), ..run };
+            let (runs, links) = part.into_iter().map(|run| (marked(run.run), run.link)).unzip();
             Block { runs, links, top: 0. }
         })
         .collect();
-    let widest = blocks
-        .iter()
-        .flat_map(|block| wrapped_text::layout(&block.runs, f32::MAX, font_size, false, window, cx))
-        .map(|line| line_width(&line))
-        .fold(0., f32::max);
+    let widest = blocks.iter().map(|block| wrapped_text::natural_width(&block.runs, font_size, window, cx)).fold(0., f32::max);
     let menu = fix.is_some() || blocks.iter().any(|block| block.links.iter().any(Option::is_some));
     let row = fix.filter(|_| shows_fix).map(|fix| layout_row(fix, highlighted, window, cx));
     let bottom = match &row {
@@ -253,7 +246,7 @@ fn layout(message: &str, fix: Option<&Fix>, shows_fix: bool, highlighted: bool, 
         Some(row) if !row.highlighted => BOTTOM_OVER_FIX,
         _ => PADDING_Y,
     };
-    let text_width = widest.ceil().min(MAX_WIDTH - LEFT - RIGHT - side_width(menu));
+    let text_width = widest.min(MAX_WIDTH - LEFT - RIGHT - side_width(menu));
     let mut y = 0.;
     for (index, block) in blocks.iter_mut().enumerate() {
         if index > 0 {

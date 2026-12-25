@@ -3,6 +3,8 @@
 // - platform/platform-impl/src/com/intellij/ui/dsl/builder/impl/PanelBuilder.kt
 // - platform/platform-api/src/com/intellij/ui/dsl/gridLayout/impl/GridImpl.kt
 // - platform/platform-api/src/com/intellij/ui/dsl/builder/SpacingConfiguration.kt
+// - platform/platform-impl/src/com/intellij/ide/ui/html/LafCssProvider.kt
+// - platform/platform-impl/src/com/intellij/ui/dsl/builder/components/DslLabel.kt
 
 //! A form (a settings page's, a dialog's), laid out as the Kotlin UI DSL lays out a panel: rows of cells, the
 //! labels of `row("Label:")` rows sharing a column, cells 16 pixels apart (6 for a small gap),
@@ -347,6 +349,34 @@ pub fn comment(text: &str, cx: &App) -> (AnyElement, f32) {
         element = element.child(parts);
     }
     (element.into_any_element(), height)
+}
+
+/// The room a `<ul>` has above and below its lines: its margin (`LafCssProvider`) and what the Java runtime adds to it.
+const LIST_MARGIN: f32 = 10. + 3.;
+/// Where its lines start: its margin at the left, and as much again as above.
+const LIST_INDENT: f32 = 12. + 3.;
+/// The runtime's bullet: a circle, how far it is left of the text and below its line's top.
+const BULLET: f32 = 4.;
+const BULLET_LEFT: f32 = 9.;
+const BULLET_TOP: f32 = 5.;
+
+/// A comment that is a list, `<ul><li>…</li></ul>`: its element with its size.
+pub fn comment_list(text: &str, window: &Window, cx: &App) -> (AnyElement, f32, f32) {
+    let theme = cx.theme();
+    let (font, size) = (crate::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size - px(1.));
+    let color = theme.color_or("Label.infoForeground", 0x73767C);
+    let (mut list, mut width, mut top) = (div().relative().size_full(), 0_f32, LIST_MARGIN);
+    for item in text.split("<li>").skip(1) {
+        let item = item.split("</li>").next().unwrap_or_default();
+        for line in item.split("<br>") {
+            width = width.max(f32::from(java_string_width(line, &font, size, window)));
+        }
+        let (lines, height) = comment(item, cx);
+        let bullet = div().absolute().left(px(LIST_INDENT - BULLET_LEFT)).top(px(top + BULLET_TOP)).size(px(BULLET));
+        list = list.child(bullet.rounded_full().bg(color)).child(div().absolute().left(px(LIST_INDENT)).top(px(top)).child(lines));
+        top += height;
+    }
+    (list.into_any_element(), LIST_INDENT + width, top + LIST_MARGIN)
 }
 
 /// A row: `row("Label:") { … }` when it has a label, `row { … }` otherwise.

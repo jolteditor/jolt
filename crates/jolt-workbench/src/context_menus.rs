@@ -31,6 +31,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::analysis_ignore::Cancel;
+use crate::bookmarks::BookmarkState;
 use gpui::App;
 use jolt_git::{FileStatus, Repository, RepositoryState};
 use jolt_ui::input_popup::InputMessage;
@@ -52,6 +53,8 @@ pub(crate) struct FileContext {
     pub selection: Vec<PathBuf>,
     /// What excludes the file, in the Project view.
     pub exclusion: Exclusion,
+    /// The bookmark of what is selected.
+    pub bookmark: BookmarkState,
     /// Whether there are files on the clipboard.
     pub can_paste: bool,
 }
@@ -143,6 +146,7 @@ impl FileContext {
             active_editor: None,
             selection: Vec::new(),
             exclusion: Default::default(),
+            bookmark: Default::default(),
             can_paste: false,
         }
     }
@@ -164,8 +168,9 @@ const PROJECT_VIEW_POPUP: &str = "ProjectViewPopup";
 pub(crate) fn project_view_menu(context: &FileContext, cx: &App) -> Vec<MenuEntry> {
     let new_group = ActionGroups::entries_at("NewGroup", PROJECT_VIEW_POPUP, cx);
     let git_group = ActionGroups::entries_at("Git.ContextMenu", PROJECT_VIEW_POPUP, cx);
-    present(ActionGroups::entries_at("ProjectViewPopupMenu", PROJECT_VIEW_POPUP, cx), &|item| {
-        present_project_view(item, context, &new_group, &git_group)
+    present(ActionGroups::entries_at("ProjectViewPopupMenu", PROJECT_VIEW_POPUP, cx), &|item| match item.id.as_ref() {
+        id if crate::bookmarks::is_action(id) => context.bookmark.present_item(item, cx),
+        _ => present_project_view(item, context, &new_group, &git_group),
     })
 }
 
@@ -273,9 +278,7 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
                 crate::workbench::can_copy(paths)
             });
         }
-        "popup@ExpandableBookmarkContextMenu" => {}
-        // A file without a bookmark gets one.
-        "ToggleBookmark" => item.text = "Add Bookmark".into(),
+        "popup@ExpandableBookmarkContextMenu" => item.set_enabled(true),
         // `DeleteAction`: not the project's own folder.
         "$Delete" => {
             item.text = "Delete\u{2026}".into();
@@ -619,6 +622,18 @@ pub(crate) fn editor_tab_menu(context: &TabContext, cx: &App) -> Vec<MenuEntry> 
     present(ActionGroups::entries_at("EditorTabPopupMenu", "EditorTabPopup", cx), &|item| present_editor_tab(item, context, &git_group, cx))
 }
 
+/// The popup of the button at the end of the tabs, whose group is `group`.
+pub(crate) fn entry_point_menu(group: &str, context: &TabContext, cx: &App) -> Vec<MenuEntry> {
+    present(ActionGroups::entries(group, cx), &|item| match item.id.as_ref() {
+        "RecentFilesFallback" => false,
+        "RecentFiles" | "RecentLocations" | "GotoFile" | "BookmarkOpenTabs" => {
+            item.set_enabled(true);
+            true
+        }
+        _ => present_editor_tab(item, context, &[], cx),
+    })
+}
+
 fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[MenuEntry], cx: &App) -> bool {
     if let Some(enabled) = context.tabs.enabled(&item.id) {
         let enabled = enabled
@@ -637,6 +652,7 @@ fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[Me
         return enabled || matches!(item.id.as_ref(), "CloseContent" | "CloseAllEditorsButActive" | "CloseAllEditors");
     }
     match item.id.as_ref() {
+        id if crate::bookmarks::is_action(id) => return context.file.bookmark.present_item(item, cx),
         // A tool window's tab moved into the editor.
         "MoveToolWindowTabFromEditorToToolWindowAction" => return false,
         // The welcome screen's, a diff editor's and template languages' actions.
@@ -650,11 +666,6 @@ fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[Me
         "Scratch.ChangeLanguage" | "AssociateWithFileType" | "ReverteOverrideFileTypeAction" | "OpenInRightSplit" => return false,
         // `RenameFileAction`: the Rename dialog for the file.
         "RenameFile" => item.set_enabled(true),
-        // `ExpandableBookmarkContextMenu`: the file's bookmark, added or removed from its tab.
-        "popup@ExpandableBookmarkContextMenu" => {
-            item.set_enabled(true);
-            return true;
-        }
         // The file's own actions, as the Project view presents them.
         _ => return present_project_view(item, &context.file, &[], git_group),
     }

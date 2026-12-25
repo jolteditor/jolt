@@ -492,6 +492,7 @@ mod tests {
             range,
             inserted: text.chars().count(),
             text: text.into(),
+            parts: Default::default(),
         };
         // Text before them moves them, and replacing one takes it away.
         occurrences.follow(&change(0..1, "abc"));

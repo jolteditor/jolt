@@ -949,6 +949,11 @@ impl ComboBox {
         self.width = width;
     }
 
+    /// The columns of an editor of its own (`JTextField(int)`), whose width it asks for.
+    pub fn set_editor_columns(&mut self, columns: usize) {
+        self.editor_columns = Some(columns);
+    }
+
     pub fn lay_out(&mut self, width: f32) {
         self.laid_out_width = Some(width);
     }

@@ -9,6 +9,7 @@
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/FileEditorManagerImpl.kt
 
 use super::*;
+use crate::bookmarks::{Bookmark, BookmarkContext};
 use gpui::{TitlebarOptions, WeakEntity, WindowBounds, WindowOptions};
 
 /// A satellite is a view on the project's file state. Saving, conflict
@@ -29,6 +30,11 @@ impl Satellite {
                 "CloseContent" | "CloseAllEditors" => {
                     area.close_floating(side, window, cx);
                 }
+                "CloseAllUnmodifiedEditors" => area.close_unmodified(Some(side), window, cx),
+                "ReopenClosedTab" => area.reopen_closed_in(side, window, cx),
+                "BookmarkOpenTabs" => {
+                    area.navigation_action(&event.id, window, cx);
+                }
                 "SaveAll" => {
                     area.save_all(SaveReason::Asked, window, cx);
                 }
@@ -48,7 +54,12 @@ impl Satellite {
                 | "OpenInAssociatedApplication"
                 | "CopyReference"
                 | "$SearchWeb" => area.perform(event, window, cx),
-                _ => cx.propagate(),
+                id if crate::bookmarks::is_action(id) => area.perform(event, window, cx),
+                id => {
+                    if !area.go_to_bookmark_action(id, window, cx) {
+                        cx.propagate()
+                    }
+                }
             }
         });
     }
@@ -174,7 +185,9 @@ impl EditorArea {
                 | "RevealIn"
                 | crate::file_path_popup::ACTION
                 | "OpenInAssociatedApplication"
+                | "popup@ExpandableBookmarkContextMenu"
                 | "CopyReferencePopupGroup" => {}
+                id if crate::bookmarks::is_action(id) => {}
                 _ => item.set_enabled(false),
             }
             true
@@ -200,6 +213,10 @@ impl EditorArea {
                         window,
                         cx,
                     );
+                } else if crate::bookmarks::is_action(&id) {
+                    let bookmark = Some(BookmarkContext::One(Bookmark::File(context.file.path.clone())));
+                    let place = crate::file_path_popup::PopupPlace::at(area.tab_popup_location(index, position));
+                    area.perform_on_bookmark(&id, bookmark, None, place, window, cx);
                 } else if id == crate::file_path_popup::ACTION {
                     let place = crate::file_path_popup::PopupPlace::at(area.tab_popup_location(index, position));
                     crate::file_path_popup::show(area, |this| &mut this.context_menu, &context.file.path, place, window, cx);

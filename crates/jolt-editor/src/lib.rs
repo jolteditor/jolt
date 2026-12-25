@@ -55,6 +55,7 @@ pub use editor::excerpt::{Excerpt, SnippetLook};
 pub use editor::folding::{ACTIONS as FOLDING_ACTIONS, FoldingKind, FoldingProvider, FoldingRange};
 pub use editor::font_size::FontSizeToReset;
 pub use editor::fragment::{LineNumbers, RangeMarker};
+pub use editor::gutter_icons::{BookmarkClick, GutterBookmark};
 pub use editor::highlighting::code_spans;
 pub use editor::hover_popup::{DocumentationProvider, HoverDocumentation};
 pub use editor::inlay_hints::{ColorProvider, InlayHint, InlayHintProvider};

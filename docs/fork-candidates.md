@@ -958,6 +958,33 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same.
 - **Fork:** write `$$` for each dollar sign that would start a variable.
 
+### An edited line leaves its old text among the bookmarks
+
+- **IntelliJ:** two seconds after a bookmarked line is changed, a grey bookmark for its old text appears beside it, in case that text
+  comes back (`LineBookmarkProvider.kt`). Editing a marked line a few times leaves several.
+- **Jolt:** the same (`crates/jolt-workbench/src/bookmarks/following.rs`).
+- **Fork:** keep one only when the line itself is deleted.
+
+### A bookmark in several lists can't be removed at once
+
+- **IntelliJ:** toggling a line that several lists have asks nothing and leaves it, a TODO in `BookmarksManagerImpl.kt`.
+- **Jolt:** the same (`crates/jolt-workbench/src/bookmarks/model.rs`).
+- **Fork:** remove it from the list in use, or from all.
+
+### A wrong list name turns the button off for good
+
+- **IntelliJ:** pressing Create or Add with a name that is taken shows the error and disables the button. A right name typed then
+  doesn't enable it again (`GroupInputDialog.kt`).
+- **Jolt:** the same (`crates/jolt-workbench/src/bookmarks/group_dialogs.rs`).
+- **Fork:** check the name as it is typed.
+
+### Closed tabs are forgotten at a restart
+
+- **IntelliJ:** Reopen Closed Tab knows the tabs closed since the start, by split; closing a split drops its own
+  (`EditorWindow.kt`).
+- **Jolt:** the same (`crates/jolt-workbench/src/editor_area/closed_tabs.rs`).
+- **Fork:** keep them with the project, for all splits.
+
 ## Text fields
 
 ### Two word rules in one text field

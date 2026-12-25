@@ -19,15 +19,17 @@ const DRAG_SENSITIVITY: f32 = 5.;
 /// A press in the gutter.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct GutterPress {
-    area: GutterArea,
+    pub(super) area: GutterArea,
     at: Point<Pixels>,
     /// The line pressed, until the caret goes there: `mySuppressedByBreakpointsLastPressPosition` at the first drag from a line
     /// number, `myDragOnGutterSelectionStartLine` at the first one over the icons from there.
     line: Option<Position>,
     /// `myMouseDragStarted`.
-    dragged: bool,
+    pub(super) dragged: bool,
     /// `myDragSelectionStarted`.
     selects: bool,
+    /// `myLastPressedOnGutterIcon`: a drag from there selects nothing.
+    on_icon: bool,
 }
 
 /// `isBreakPointsOnLineNumbers`, with `showBreakpointsOverLineNumbers` as it is by default.
@@ -50,6 +52,13 @@ impl Editor {
     /// The row at a height, which may be past the last one.
     fn row_at(&self, y: Pixels, cx: &App) -> usize {
         ((y - self.painted.get().0.origin.y + self.scroll.y) / self.metrics(cx).line_height_px()).floor().max(0.) as usize
+    }
+
+    /// The line at a height, if there is one.
+    pub(super) fn line_at(&self, y: Pixels, cx: &App) -> Option<usize> {
+        let view = self.projection(cx);
+        let rows = view.as_ref().map_or(&self.document, |view| &view.doc).line_count();
+        (self.row_at(y, cx) < rows).then(|| self.line_start_at(y, cx).line)
     }
 
     /// The start of the line at a height, or the text's end below it.
@@ -109,7 +118,8 @@ impl Editor {
         let moves = numbers && !breakpoints_on_line_numbers(cx) || area == GutterArea::Folding { beside_text: true };
         let marks = matches!(area, GutterArea::LineMarkers | GutterArea::Folding { beside_text: false });
         let line = (!moves && (numbers || marks)).then_some(place);
-        self.gutter_press = Some(GutterPress { area, at: event.position, line, dragged: false, selects: false });
+        let on_icon = self.bookmark_under(event.position, cx).is_some();
+        self.gutter_press = Some(GutterPress { area, at: event.position, line, dragged: false, selects: false, on_icon });
         self.drag = Some(Granularity::Character);
         if moves && numbers && event.click_count == 1 {
             self.secondary.clear();
@@ -153,7 +163,7 @@ impl Editor {
                 self.without_scrolling(|this| this.set_caret(place, false, cx));
             }
             let by_lines = matches!(self.drag, Some(Granularity::Line(_)));
-            if over == Some(GutterArea::LineNumbers) && breakpoints_on_line_numbers(cx) && !by_lines && !press.selects {
+            if over == Some(GutterArea::LineNumbers) && breakpoints_on_line_numbers(cx) && !by_lines && !press.selects && !press.on_icon {
                 self.select_line_at_caret(cx);
                 if !numbers {
                     self.drag = Some(Granularity::Character);
@@ -162,7 +172,7 @@ impl Editor {
             press.selects = true;
         }
         self.gutter_press = Some(press);
-        over != Some(GutterArea::Annotations)
+        over != Some(GutterArea::Annotations) && !press.on_icon
     }
 }
 

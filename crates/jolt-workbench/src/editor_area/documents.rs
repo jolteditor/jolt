@@ -149,6 +149,7 @@ impl EditorArea {
         tab.attach(&self.read_only_handler(cx.weak_entity()), cx);
         self.documents.push(tab);
         self.recall_commands(path, &editor, cx);
+        self.show_bookmarks(path, cx);
         Some(editor)
     }
 
@@ -185,6 +186,7 @@ impl EditorArea {
         if !is_open && let Some(old) = self.tabs.iter().position(|tab| tab.preview && tab.side == side) {
             // It makes room for the new one.
             self.keep_view(old, cx);
+            self.note_closed(old, side, cx);
         }
         let kept = self.documents.iter().position(|document| document.path == path).map(|at| self.documents.remove(at));
         // A changed file's tab isn't a preview (`FileEditorManagerImpl.fileUpdateChannel`).
@@ -213,6 +215,8 @@ impl EditorArea {
         if !is_open {
             self.restore_view(index, cx);
         }
+        let path = self.tabs[index].path.clone();
+        self.show_bookmarks(&path, cx);
         index
     }
 

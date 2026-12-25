@@ -65,6 +65,7 @@ impl EditorArea {
     /// new ones included, get the markers, the base read once.
     pub(super) fn track_line_status(&mut self, path: &Path, cx: &mut Context<Self>) {
         self.refresh_line_status(path, cx);
+        self.show_bookmarks(path, cx);
     }
 
     /// Recomputes a file's markers against its base, reading the base first if it has none yet.

@@ -11,6 +11,7 @@
 //! The main menu's actions on the current file and on projects.
 
 use super::*;
+use crate::bookmarks::{Bookmark, BookmarkContext, BookmarkState};
 use crate::main_menu::{FileState, PROJECT_ACTION, separator_of};
 use jolt_editor::document::{Encoding, FileFormat};
 use jolt_ui::notification_balloon::NotificationType;
@@ -27,6 +28,15 @@ const FILE_ACTIONS: [&str; 9] = [
     "Compare.SameVersion",
     "ChangesView.Revert",
 ];
+
+/// The bookmarks of files selected in the Project view.
+pub(super) fn bookmark_of(files: &[PathBuf]) -> Option<BookmarkContext> {
+    match files {
+        [] => None,
+        [file] => Some(BookmarkContext::One(Bookmark::File(file.clone()))),
+        files => Some(BookmarkContext::Files(files.to_vec())),
+    }
+}
 
 impl Workbench {
     /// The files that actions act on (`VIRTUAL_FILE_ARRAY`), and whether they are the editor's: those selected in the
@@ -48,6 +58,20 @@ impl Workbench {
         let in_tool_window = self.tool_windows.iter().any(|tool| tool.visible && self.is_active(tool.id, window, cx));
         let editor = self.editors.read(cx).active_path().filter(|_| !in_tool_window).map(|path| self.root.join(path));
         (editor.into_iter().collect(), !in_tool_window)
+    }
+
+    /// What the actions on bookmarks show for files.
+    pub(super) fn bookmark_state(&self, files: &[PathBuf], cx: &App) -> BookmarkState {
+        BookmarkState::new(bookmark_of(files), self.editors.read(cx).bookmarks().read(cx))
+    }
+
+    /// What the actions on bookmarks are on: the files selected in the Project view while it has the focus, else the line at
+    /// the editor's caret (`contextBookmark`, `contextBookmarks`).
+    fn bookmark_context(&self, window: &Window, cx: &App) -> Option<BookmarkContext> {
+        if !self.project_view.focus_handle(cx).contains_focused(window, cx) {
+            return self.editors.read(cx).bookmark_context(cx);
+        }
+        bookmark_of(&self.project_view.read(cx).selection(cx))
     }
 
     /// What the main menu's actions on files see.
@@ -81,8 +105,9 @@ impl Workbench {
             format: single.and_then(|path| editors.format_of(path)),
             annotated: single.is_some_and(|path| editors.is_annotated(path, cx)),
             project_view_follows: in_project_view.then(|| self.project_view.read(cx).follows_editor()),
-            bookmarks: editor.as_ref().is_some_and(|path| editors.has_bookmarks(path)),
-            any_bookmarks: editors.has_any_bookmarks(),
+            bookmark: BookmarkState::new(self.bookmark_context(window, cx), editors.bookmarks().read(cx)),
+            bookmark_targets: editors.bookmark_targets(cx),
+            signs: editors.bookmarks().read(cx).bookmarks().assigned_signs(),
             can_paste: self.can_paste_files,
             editor,
             paths,
@@ -93,6 +118,11 @@ impl Workbench {
     pub(super) fn perform_file_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(path) = id.strip_prefix(PROJECT_ACTION) {
             crate::reopen_project(PathBuf::from(path), window.window_handle(), cx);
+            return true;
+        }
+        if crate::bookmarks::is_action(id) {
+            let (context, place) = (self.bookmark_context(window, cx), self.file_popup_place(window, cx));
+            self.editors.update(cx, |editors, cx| editors.perform_on_bookmark(id, context, None, place, window, cx));
             return true;
         }
         let (paths, in_editor) = self.current_files(window, cx);

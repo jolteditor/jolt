@@ -1,3 +1,9 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/ui/components/impl/JBHtmlPaneInputTranspiler.kt
+// - platform/util/ui/src/com/intellij/util/ui/html/WbrView.kt
+// - platform/util/ui/src/com/intellij/util/ui/html/WordWrapParagraphView.kt
+
 //! Styled text wrapped to a width, laid out as Swing's HTML views lay out the simple HTML of
 //! IntelliJ's panels (`HtmlPanel`: a body of runs in a font, bold and colored spans, links and line
 //! breaks): words go on a line while they fit, the line breaking at the last opportunity before
@@ -16,6 +22,11 @@ use crate::text_metrics::{FontMetrics, TextSource, java_string_width};
 
 /// The text of a run that is an icon.
 pub const ICON: &str = "\u{FFFC}";
+
+/// Where a line may break within a word (`<wbr>`): what stands before and after it is measured apart.
+const SOFT_BREAK: char = '\u{200B}';
+/// `WbrView.getPreferredSpan`.
+const SOFT_BREAK_SPAN: f32 = 0.01;
 
 /// How far apart the tab stops are (`ParagraphView.nextTabStop`). A tab is a piece of its own.
 const TAB_STOP: f32 = 72.;
@@ -41,6 +52,28 @@ impl Run {
     }
 }
 
+/// `text` with the soft breaks a `JBHtmlPane` puts into it (`JBHtmlPaneInputTranspiler.transpileTextNode`): after a dot between
+/// letters, and after a `]`, `)` or `/` before a letter or digit.
+pub fn soft_breaks(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        result.push(c);
+        let breaks = if c.is_alphabetic() {
+            chars.next_if_eq(&'.').is_some_and(|dot| {
+                result.push(dot);
+                chars.peek().is_some_and(|next| next.is_alphabetic())
+            })
+        } else {
+            matches!(c, ')' | ']' | '/') && chars.peek().is_some_and(|next| next.is_alphanumeric())
+        };
+        if breaks {
+            result.push(SOFT_BREAK);
+        }
+    }
+    result
+}
+
 /// A piece of a run on a line, `x` from the line's start.
 #[derive(Clone)]
 pub struct Piece {
@@ -52,6 +85,8 @@ pub struct Piece {
     pub width: f32,
     /// The index of its run.
     pub run: usize,
+    /// Whether a soft break follows it, so that it ends its view.
+    ends: bool,
 }
 
 #[derive(Clone)]
@@ -61,6 +96,12 @@ pub struct Line {
     pub top: f32,
     pub ascent: f32,
     pub height: f32,
+}
+
+impl Line {
+    pub fn width(&self) -> f32 {
+        self.pieces.last().map_or(0., |piece| piece.x + piece.width)
+    }
 }
 
 /// A piece of one run within a unit.
@@ -76,6 +117,19 @@ struct Unit {
     width: f32,
     /// A line break (`<br>`, a newline) follows it.
     breaks: bool,
+    /// A soft break does.
+    ends: bool,
+}
+
+impl Unit {
+    fn new() -> Self {
+        Self { parts: Vec::new(), width: 0., breaks: false, ends: false }
+    }
+}
+
+/// How wide `runs` are without wrapping (`WordWrapParagraphView.unwrappedWidth`, rounded up).
+pub fn natural_width(runs: &[Run], size: Pixels, window: &impl TextSource, cx: &App) -> f32 {
+    layout(runs, f32::MAX, size, false, window, cx).iter().map(Line::width).fold(0., f32::max).ceil()
 }
 
 /// Lays `runs` out in `width`, at `size`, breaking words longer than a line when `break_words`.
@@ -102,7 +156,7 @@ pub fn layout_spaced(
     };
     // Break opportunities as the JDK's line `BreakIterator` finds them; a newline breaks the line.
     let mut units: Vec<Unit> = Vec::new();
-    let mut unit = Unit { parts: Vec::new(), width: 0., breaks: false };
+    let mut unit = Unit::new();
     let (mut before, mut previous): (Option<char>, Option<char>) = (None, None);
     for (index, run) in runs.iter().enumerate() {
         let mut part = String::new();
@@ -117,14 +171,22 @@ pub fn layout_spaced(
             if ch == '\n' {
                 flush_part(&mut part, &mut unit);
                 unit.breaks = true;
-                units.push(std::mem::replace(&mut unit, Unit { parts: Vec::new(), width: 0., breaks: false }));
+                units.push(std::mem::replace(&mut unit, Unit::new()));
+                (before, previous) = (None, None);
+                continue;
+            }
+            if ch == SOFT_BREAK {
+                flush_part(&mut part, &mut unit);
+                // The views of a run with padding share it: they are measured as one here.
+                unit.ends = run.padding.0 == 0.;
+                units.push(std::mem::replace(&mut unit, Unit::new()));
                 (before, previous) = (None, None);
                 continue;
             }
             if ch == '\t' {
                 flush_part(&mut part, &mut unit);
-                units.push(std::mem::replace(&mut unit, Unit { parts: Vec::new(), width: 0., breaks: false }));
-                units.push(Unit { parts: vec![UnitPart { run: index, text: TAB.into() }], width: 0., breaks: false });
+                units.push(std::mem::replace(&mut unit, Unit::new()));
+                units.push(Unit { parts: vec![UnitPart { run: index, text: TAB.into() }], ..Unit::new() });
                 (before, previous) = (None, None);
                 continue;
             }
@@ -132,7 +194,7 @@ pub fn layout_spaced(
                 && breaks_between(before, previous, ch)
             {
                 flush_part(&mut part, &mut unit);
-                units.push(std::mem::replace(&mut unit, Unit { parts: Vec::new(), width: 0., breaks: false }));
+                units.push(std::mem::replace(&mut unit, Unit::new()));
             }
             part.push(ch);
             (before, previous) = (previous, Some(ch));
@@ -169,19 +231,19 @@ pub fn layout_spaced(
         let run = &runs[part.run];
         if text == TAB {
             let width = ((*x / TAB_STOP).floor() + 1.) * TAB_STOP - *x;
-            pieces.push(Piece { text: text.into(), font: run.font.clone(), color: run.color, x: *x, width, run: part.run });
+            pieces.push(Piece { text: text.into(), font: run.font.clone(), color: run.color, x: *x, width, run: part.run, ends: false });
             *x += width;
             return;
         }
         // A run's text on a line is one view (`GlyphView`), measured as a whole.
-        if let Some(last) = pieces.last_mut().filter(|last| last.run == part.run && last.text != TAB) {
+        if let Some(last) = pieces.last_mut().filter(|last| last.run == part.run && last.text != TAB && !last.ends) {
             last.text = format!("{}{text}", last.text).into();
             last.width = measure(&last.text, run) + 2. * run.padding.0;
             *x = last.x + last.width;
             return;
         }
         let width = measure(&text, run) + 2. * run.padding.0;
-        pieces.push(Piece { text: text.into(), font: run.font.clone(), color: run.color, x: *x, width, run: part.run });
+        pieces.push(Piece { text: text.into(), font: run.font.clone(), color: run.color, x: *x, width, run: part.run, ends: false });
         *x += width;
     };
     // The padding that parts bring to a line where their runs have no piece yet.
@@ -193,7 +255,7 @@ pub fn layout_spaced(
     // How far a unit goes on a line. The part that continues a run's text is measured together with
     // it, as `place` does: widths rounded one by one can add up to more than the whole's.
     let end = |unit: &Unit, x: f32, pieces: &[Piece]| {
-        let joined = pieces.last().zip(unit.parts.first()).filter(|(last, part)| last.run == part.run && last.text != TAB);
+        let joined = pieces.last().zip(unit.parts.first()).filter(|(last, part)| last.run == part.run && last.text != TAB && !last.ends);
         let more = joined.map_or(0., |(last, part)| {
             let run = &runs[part.run];
             measure(&format!("{}{}", last.text, part.text), run) - measure(&last.text, run) - measure(&part.text, run)
@@ -201,7 +263,8 @@ pub fn layout_spaced(
         x + unit.width + more + padding(&unit.parts, pieces)
     };
     for unit in units {
-        if x > 0. && end(&unit, x, &pieces) > width {
+        // The soft breaks before it don't count (`FlowView.FlowStrategy.layoutRow` takes whole pixels).
+        if x > 0. && end(&unit, x, &pieces).floor() > width {
             finish(&mut pieces, &mut x, &mut lines);
         }
         if x == 0. && unit.width + padding(&unit.parts, &pieces) > width && break_words {
@@ -225,6 +288,12 @@ pub fn layout_spaced(
             for part in &unit.parts {
                 place(part, part.text.clone(), &mut x, &mut pieces);
             }
+        }
+        if unit.ends
+            && let Some(last) = pieces.last_mut()
+        {
+            last.ends = true;
+            x += SOFT_BREAK_SPAN;
         }
         if unit.breaks {
             finish(&mut pieces, &mut x, &mut lines);
@@ -417,8 +486,8 @@ impl RenderOnce for WrappedText {
         let lines = layout(&self.runs, self.width, self.size, self.break_words, window, cx);
         let size = self.size;
         let mut text = div().relative().w(px(self.width)).h(px(height(&lines))).text_size(size);
-        for (line_index, line) in lines.into_iter().enumerate() {
-            for piece in line.pieces {
+        for line in &lines {
+            for (piece, place) in line.pieces.iter().cloned().zip(1..) {
                 let baseline = (line.top + line.ascent) as i32;
                 let run = piece.run;
                 let content = text_at(piece.text, piece.font, piece.color, size, piece.x, baseline, cx);
@@ -427,7 +496,7 @@ impl RenderOnce for WrappedText {
                     None => text.child(content),
                     Some((link, open)) => text.child(
                         content
-                            .id(("link", run * 1000 + line_index))
+                            .id(("link", (line.top as usize) * 1000 + place))
                             .cursor_pointer()
                             .hover(|style| style.underline())
                             .on_click(move |_, window, cx| open(&link, window, cx)),
@@ -456,7 +525,7 @@ pub fn text_at(text: SharedString, font: Font, color: Hsla, size: Pixels, x: f32
 
 #[cfg(test)]
 mod tests {
-    use super::breaks_between;
+    use super::{breaks_between, soft_breaks};
 
     fn breaks(text: &str) -> Vec<usize> {
         let chars: Vec<char> = text.chars().collect();
@@ -469,5 +538,12 @@ mod tests {
         assert_eq!(breaks("17/12/2026 1.5"), vec![11]);
         assert_eq!(breaks("aaa(bbb) don't"), vec![3, 9]);
         assert_eq!(breaks("well-known"), vec![5]);
+    }
+
+    #[test]
+    fn soft_breaks_follow_dots_brackets_and_slashes() {
+        let marked = |text: &str| soft_breaks(text).replace('\u{200B}', "|");
+        assert_eq!(marked("java.util.List 1.5 a. b..c"), "java.|util.|List 1.5 a. b..c");
+        assert_eq!(marked("/src/a(b)c [d]e) f"), "/|src/|a(b)|c [d]|e) f");
     }
 }

@@ -164,10 +164,14 @@ impl EditorArea {
             state.dirty = true;
             state.recovery = Arc::new(storage::Recovery::resume(journal));
             tab.file = Some(state);
-            cx.emit(EditorAreaEvent::Reloaded(tab.path.clone()));
+            let path = tab.path.clone();
+            cx.emit(EditorAreaEvent::Reloaded(path.clone()));
             if let TabContent::Editor(ed) = &tab.content {
+                let document = ed.read(cx).document().clone();
+                self.bookmarks.update(cx, |bookmarks, cx| bookmarks.text_replaced(&path, &document, cx));
                 ed.update(cx, |ed, cx| ed.information_hint("Recovered unsaved changes. Review before saving.", cx));
             }
+            self.show_bookmarks(&path, cx);
             self.activate(index, window, cx);
         }
     }
@@ -255,6 +259,7 @@ impl EditorArea {
         if self.conflicts.contains(&path) {
             return SaveOutcome::Vetoed;
         }
+        self.bookmarks.update(cx, |bookmarks, cx| bookmarks.saving(&path, cx));
         let Some(tab) = self.entry_mut(&path) else { return SaveOutcome::Vetoed };
         let (Some(state), TabContent::Editor(ed)) = (&mut tab.file, &tab.content) else { return SaveOutcome::Vetoed };
         // The carets of the editor that has the focus keep the spaces before them.
@@ -406,6 +411,7 @@ impl EditorArea {
                 state.clear();
             }
             tab.file = Some(FileState::new(document.clone()));
+            self.bookmarks.update(cx, |bookmarks, cx| bookmarks.reloading(path, &document, cx));
             editor.update(cx, |editor, cx| editor.reload(&document, cx));
             cx.emit(EditorAreaEvent::Refreshed(path.to_path_buf()));
             return cx.notify();
@@ -422,6 +428,8 @@ impl EditorArea {
             tab.mirror(side, window, cx);
         }
         if let TabContent::Editor(ed) = &tab.content {
+            let document = ed.read(cx).document().clone();
+            self.bookmarks.update(cx, |bookmarks, cx| bookmarks.text_replaced(path, &document, cx));
             if offset > 0 {
                 ed.update(cx, |ed, cx| {
                     let pos = offset.min(ed.document().len_chars());
@@ -449,6 +457,7 @@ impl EditorArea {
         if changes.files.iter().any(|file| file.path.file_name().is_some_and(|name| name == crate::editor_config::FILE_NAME)) {
             crate::editor_config::refresh(cx);
         }
+        self.bookmarks.update(cx, |bookmarks, cx| bookmarks.files_changed(|path| changes.concern(path), cx));
         let changed: Vec<PathBuf> = self.document_paths().into_iter().filter(|path| changes.concern(path)).collect();
         if !changed.is_empty() {
             self.refresh_files(&changed, false, window, cx);

@@ -537,6 +537,16 @@ thread_local! {
     static OPEN_LISTS: std::cell::RefCell<Vec<gpui::WeakEntity<ListPopup>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Chooses the enabled item `id` of the newest list popup that holds it, as `crate::popup_menu::choose_open` does.
+pub(crate) fn choose_open(id: &str, cx: &mut App) -> bool {
+    let lists = OPEN_LISTS.with_borrow(|lists| lists.iter().filter_map(|list| list.upgrade()).collect::<Vec<_>>());
+    let holds = |entry: &ListEntry| matches!(entry, ListEntry::Item(item) if item.enabled && item.id.as_ref() == id);
+    let Some(list) = lists.into_iter().rev().find(|list| list.read(cx).entries.iter().any(holds)) else { return false };
+    let id = SharedString::from(id.to_owned());
+    list.update(cx, |_, cx| cx.emit(ListPopupEvent::Chosen(id)));
+    true
+}
+
 /// The entries of the list popups alive, as `crate::popup_menu::describe_open` lists them, each
 /// headed by the popup's title.
 pub(crate) fn describe_open(cx: &App) -> Vec<String> {

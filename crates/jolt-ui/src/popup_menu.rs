@@ -408,7 +408,7 @@ thread_local! {
 }
 
 /// Chooses the enabled item `id` (at any depth, without a submenu) in the newest popup menu that
-/// holds it, as a click on it does, for development tools; whether one was found.
+/// holds it, or list popup if none does, as a click on it does, for development tools; whether one was found.
 pub fn choose_open(id: &str, cx: &mut App) -> bool {
     fn find(entries: &[MenuEntry], id: &str) -> bool {
         entries.iter().any(|entry| match entry {
@@ -420,7 +420,9 @@ pub fn choose_open(id: &str, cx: &mut App) -> bool {
         })
     }
     let menus = OPEN_MENUS.with_borrow(|menus| menus.iter().filter_map(|menu| menu.upgrade()).collect::<Vec<_>>());
-    let Some(menu) = menus.into_iter().rev().find(|menu| find(&menu.read(cx).entries, id)) else { return false };
+    let Some(menu) = menus.into_iter().rev().find(|menu| find(&menu.read(cx).entries, id)) else {
+        return crate::list_popup::choose_open(id, cx);
+    };
     let id = SharedString::from(id.to_owned());
     menu.update(cx, |_, cx| cx.emit(PopupMenuEvent::Chosen(id)));
     true

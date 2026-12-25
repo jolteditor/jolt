@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/HintManagerImpl.java
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/HintUtil.java
+// - platform/platform-impl/src/com/intellij/codeInsight/hint/LineTooltipRenderer.java (createLayoutingPanel)
 // - platform/platform-impl/src/com/intellij/ide/IdeTooltipManager.kt
 // - platform/platform-impl/src/com/intellij/ui/BalloonImpl.java
 // - platform/platform-impl/src/com/intellij/ui/HintHint.java
@@ -19,11 +20,10 @@ use gpui::{
 };
 
 use crate::balloon::{self, BalloonStyle, Placement, Position};
-use crate::ide_tooltip::{AUTO_DISMISS_DEAD_ZONE, contains, is_movement_towards};
+use crate::ide_tooltip::{AUTO_DISMISS_DEAD_ZONE, TooltipLook, contains, is_movement_towards};
 use crate::popup_window::{PopupCornerType, corner_radius};
-use crate::text_metrics::java_string_width;
 use crate::theme::ActiveTheme;
-use crate::wrapped_text::{Run, WrappedText, height, layout};
+use crate::wrapped_text::{Run, WrappedText, height, layout, natural_width, soft_breaks};
 
 /// `LimitedWidthJBHtmlPane.getPreferredSize`: the most of the frame's width the text takes.
 const FIT_WIDTH: f32 = 0.8;
@@ -58,6 +58,65 @@ pub(crate) fn style(fill: Hsla, border: Hsla, insets: (f32, f32, f32, f32), line
     }
 }
 
+/// `HintHint.Status.Info`: `JBUI.CurrentTheme.Editor.Tooltip`'s foreground, background and border.
+fn info_colors(cx: &App) -> (Hsla, Hsla, Hsla) {
+    let theme = cx.theme();
+    let dark = theme.is_dark();
+    (
+        theme.color_chain(&["Editor.ToolTip.foreground", "ToolTip.foreground"], if dark { 0xBFBFBF } else { 0 }),
+        theme.color_chain(&["Editor.ToolTip.background", "ToolTip.background"], if dark { 0x3C3F41 } else { 0xF2F2F2 }),
+        theme.color_or("Editor.ToolTip.border", if dark { 0x43454A } else { 0xC9CCD6 }),
+    )
+}
+
+/// `EditorGutterComponentImpl.showToolTip`'s border insets, and those of the panel inside
+/// (`LineTooltipRenderer.createLayoutingPanel`): the top, left, bottom and right ones.
+const GUTTER_INSETS: (f32, f32, f32, f32) = (0., 2., 4., 0.);
+const GUTTER_PADDING: (f32, f32, f32, f32) = (10., 20., 10., 12.);
+
+fn gutter_tooltip(position: Position, cx: &App) -> TooltipLook {
+    let (_, fill, border) = info_colors(cx);
+    // `HintHint` without a callout shift and a shift for another side.
+    TooltipLook { style: style(fill, border, GUTTER_INSETS, 0., cx), position }
+}
+
+/// The balloon with a gutter icon's tooltip (`EditorGutterComponentImpl.computeTooltipInBackground`), at the icon's right.
+pub fn gutter_tooltip_at_right(cx: &App) -> TooltipLook {
+    gutter_tooltip(Position::AtRight, cx)
+}
+
+/// The same below it.
+pub fn gutter_tooltip_below(cx: &App) -> TooltipLook {
+    gutter_tooltip(Position::Below, cx)
+}
+
+/// The text of a gutter icon's tooltip, as wide as it is or fits the frame, with the most it may take.
+fn gutter_tooltip_text(text: &SharedString, window: &Window, cx: &App) -> (Vec<Run>, f32, f32) {
+    let theme = cx.theme();
+    let font = crate::fonts::ui_font(&theme.ui_font_family);
+    let fit_width = (f32::from(window.viewport_size().width) * FIT_WIDTH).trunc();
+    let text = soft_breaks(&text.split_whitespace().collect::<Vec<_>>().join(" "));
+    let runs = vec![Run::new(text, font, info_colors(cx).0)];
+    let width = natural_width(&runs, theme.ui_font_size, window, cx).min(fit_width);
+    (runs, width, fit_width)
+}
+
+/// The size of a gutter icon's tooltip inside its balloon.
+pub fn gutter_tooltip_size(text: &SharedString, window: &Window, cx: &App) -> (f32, f32) {
+    let (runs, width, fit_width) = gutter_tooltip_text(text, window, cx);
+    let (top, left, bottom, right) = GUTTER_PADDING;
+    let text_height = height(&layout(&runs, fit_width, cx.theme().ui_font_size, false, window, cx));
+    (left + width + right, top + text_height + bottom)
+}
+
+/// What a gutter icon's tooltip shows in its balloon.
+pub fn gutter_tooltip_content(text: &SharedString, window: &Window, cx: &App) -> AnyElement {
+    let (runs, _, fit_width) = gutter_tooltip_text(text, window, cx);
+    let (top, left, ..) = GUTTER_PADDING;
+    // Laid out in the most it may take: at its own width, rounding could wrap a text that fits.
+    div().pt(px(top)).pl(px(left)).child(WrappedText::new(runs, fit_width, cx.theme().ui_font_size)).into_any_element()
+}
+
 /// `HintManagerImpl.getHintPosition`: over or under the line at `line`, on its other side when the content doesn't fit there.
 pub(crate) fn place(
     style: &BalloonStyle,
@@ -72,7 +131,7 @@ pub(crate) fn place(
         Position::Above if above < 0. && under + content.1 <= pane.1 => (under, position),
         Position::Above => (above, position),
         Position::Below if under + content.1 > pane.1 && above >= 0. => (above, position),
-        Position::Below | Position::AtLeft => (under, position),
+        Position::Below | Position::AtLeft | Position::AtRight => (under, position),
     };
     balloon::place(style, content, (line.0, y), position, pane)
 }
@@ -113,20 +172,16 @@ impl EditorHint {
         cx: &mut App,
     ) -> AnyElement {
         let theme = cx.theme();
-        // `HintHint.Status.Info`: `JBUI.CurrentTheme.Editor.Tooltip`'s colors.
-        let foreground =
-            theme.color_chain(&["Editor.ToolTip.foreground", "ToolTip.foreground"], if theme.is_dark() { 0xBFBFBF } else { 0 });
+        let (foreground, info_fill, info_border) = info_colors(cx);
         let fill = match self.status {
             Status::Error => theme.color_or("Editor.ToolTip.errorBackground", 0),
             Status::Warning => theme.color_or("Editor.ToolTip.warningBackground", 0),
-            Status::Info => {
-                theme.color_chain(&["Editor.ToolTip.background", "ToolTip.background"], if theme.is_dark() { 0x3C3F41 } else { 0xF2F2F2 })
-            }
+            Status::Info => info_fill,
         };
         let border = match self.status {
             Status::Error => theme.color_or("Editor.ToolTip.errorBorder", 0),
             Status::Warning => theme.color_or("Editor.ToolTip.warningBorder", 0),
-            Status::Info => theme.color_or("Editor.ToolTip.border", if theme.is_dark() { 0x43454A } else { 0xC9CCD6 }),
+            Status::Info => info_border,
         };
         // `HintHint.applyStatus`.
         let style = style(fill, border, (12., 12., 14., 12.), line_height, cx);
@@ -135,9 +190,8 @@ impl EditorHint {
         let viewport = window.viewport_size();
         let pane = (f32::from(viewport.width), f32::from(viewport.height));
         let fit_width = (pane.0 * FIT_WIDTH).trunc();
-        let runs = vec![Run::new(self.text.clone(), font.clone(), foreground)];
-        let widths = self.text.lines().map(|line| f32::from(java_string_width(line, &font, size, window)).ceil());
-        let width = widths.fold(0., f32::max).min(fit_width);
+        let runs = vec![Run::new(soft_breaks(&self.text), font, foreground)];
+        let width = natural_width(&runs, size, window, cx).min(fit_width);
         // `HintLabel`: the status's icon at the top left, a gap from the text.
         let status_icon = match self.status {
             Status::Info => None,

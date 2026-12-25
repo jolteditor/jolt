@@ -225,10 +225,6 @@ const NEVER_APPLY: &[&str] = &[
     "CopyPaths",
     // In a comparison's search.
     "Vcs.Diff.ToggleSearchInChanges",
-    // On a line with a bookmark.
-    "AddAnotherBookmark",
-    "EditBookmark",
-    "DeleteMnemonicFromBookmark",
     // Where there are pages or sources to show.
     "ExternalJavaDoc",
     "ViewSource",
@@ -270,12 +266,11 @@ const NEVER_APPLY: &[&str] = &[
 const EDITOR_ONLY: [&str; 2] = ["EditorToggleColumnMode", "GotoLine"];
 
 /// Actions that name themselves in their code when they show: the bundle and key of the text.
-const NAMED: [(&str, &str, &str); 7] = [
+const NAMED: [(&str, &str, &str); 6] = [
     ("TogglePresentationMode", "messages.ActionsBundle", "action.TogglePresentationMode.enter"),
     ("ToggleDistractionFreeMode", "messages.ActionsBundle", "action.ToggleDistractionFreeMode.enter"),
     ("ToggleZenMode", "messages.ActionsBundle", "action.ToggleZenMode.enter"),
     ("ShowBookmarks", "messages.BookmarkBundle", "show.line.bookmarks.action.text"),
-    ("ToggleBookmarkWithMnemonic", "messages.BookmarkBundle", "mnemonic.chooser.bookmark.create.action.text"),
     ("ToggleFindInSelection", "messages.FindBundle", "find.selection.only"),
     ("ImportTestsFromFile", "messages.SmRunnerBundle", "sm.test.runner.import.test"),
 ];

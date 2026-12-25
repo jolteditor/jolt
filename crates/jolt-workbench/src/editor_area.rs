@@ -28,6 +28,8 @@
 //! The editor area: editor tabs over the open file's editor.
 
 mod analysis_ignore_banner;
+mod bookmarks;
+mod closed_tabs;
 mod commands;
 pub(crate) use commands::FileStep;
 mod context_actions;
@@ -66,6 +68,7 @@ use jolt_ui::icons::general;
 use jolt_ui::popup_menu::{ActionGroups, ContextMenu, MenuIcon, present};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
+use crate::bookmarks::{Bookmark, BookmarkContext, BookmarkState};
 use crate::project_view::file_icon_for;
 
 /// A comparison tab's icon (`DiffVirtualFile`'s file type, `AllIcons.Actions.Diff`).
@@ -147,13 +150,6 @@ fn diff_key(name: &str) -> PathBuf {
     PathBuf::from(format!("diff:{name}"))
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Default)]
-struct ClosedTab {
-    path: PathBuf,
-    side: usize,
-    index: usize,
-    pinned: bool,
-}
 struct EditorTab {
     side: usize,
     pinned: bool,
@@ -240,6 +236,7 @@ enum OpenMode {
 }
 
 pub struct EditorArea {
+    bookmarks: Entity<crate::bookmarks::BookmarksManager>,
     groups: groups::Groups,
     history: workspace::History,
     prompting: bool,
@@ -277,7 +274,7 @@ pub struct EditorArea {
     find_model: crate::find_files::FindModel,
     commands: commands::Commands,
     /// The files of the closed tabs, the last closed last (`EditorHistoryManager`'s closed files).
-    closed: Vec<ClosedTab>,
+    closed: Vec<closed_tabs::ClosedTab>,
     places: crate::place_history::PlaceHistory,
     /// The change whose popup shows once the view has stopped.
     change_after_scroll: Option<gpui::Task<()>>,
@@ -358,7 +355,11 @@ impl EditorArea {
         analysis_ignore_banner::init(cx);
         cx.observe_global::<analysis_ignore_banner::Dismissed>(|_, cx| cx.notify()).detach();
         cx.observe_global::<jolt_editor::code_style::CodeStylesChanged>(|_, cx| cx.notify()).detach();
+        let older = workspace::older_bookmarks(&root);
+        let bookmarks = cx.new(|cx| crate::bookmarks::BookmarksManager::new(root.clone(), older, cx));
+        Self::observe_bookmarks(&bookmarks, cx);
         Self {
+            bookmarks,
             groups: Default::default(),
             history: Default::default(),
             prompting: false,
@@ -698,7 +699,13 @@ impl EditorArea {
             else {
                 break;
             };
-            if !self.remove_view(i, side) { self.close(i, cx) } else { self.normalize_groups() }
+            if self.tabs[i].mirrors.is_empty() {
+                self.close(i, cx);
+            } else {
+                self.note_closed(i, side, cx);
+                self.remove_view(i, side);
+                self.normalize_groups();
+            }
         }
         if let Some(i) = self.active {
             self.select_group(i)
@@ -740,7 +747,6 @@ impl EditorArea {
                 cx.subscribe(&editor, |this, editor, event, cx| match event {
                     // FileEditorManagerImpl.fileUpdateChannel promotes modified documents.
                     EditorEvent::DocumentChanged(change) => {
-                        let jolt_editor::DocumentChange { start, end, inserted_lines, .. } = change;
                         if let Some(tab) = this.tabs.iter_mut().chain(&mut this.documents).find(|tab| {
                             std::iter::once(&tab.content)
                                 .chain(tab.mirrors.values())
@@ -753,19 +759,11 @@ impl EditorArea {
                                 }
                                 other.update(cx, |other, cx| other.follow_document(&editor, change, cx));
                             }
-                            for (path, line) in &mut this.history.bookmarks {
-                                if path == &tab.path {
-                                    if *line > end.line || (*line == end.line && end.column == 0) {
-                                        *line = *line - end.line + start.line + inserted_lines;
-                                    } else if *line > start.line {
-                                        *line = start.line;
-                                    }
-                                }
-                            }
                             tab.preview = false;
                             tab.record(this.recovery_dir.as_deref(), cx);
                             // `LocalLineStatusTracker` follows the document's changes.
                             let path = tab.path.clone();
+                            this.bookmarks.update(cx, |bookmarks, cx| bookmarks.text_changed(&path, change, cx));
                             this.refresh_line_status(&path, cx);
                             this.note_change(&path, cx);
                             this.notify_find(&path, &editor, change, cx);
@@ -855,6 +853,7 @@ impl EditorArea {
                             });
                         });
                     }
+                    EditorEvent::BookmarkClicked { line, click } => this.bookmark_clicked(&editor, *line, *click, cx),
                     EditorEvent::PreviewCommand(selected) => {
                         let Some(path) = this.path_of(&editor) else { return };
                         this.command_preview.show(path, selected.clone(), cx);
@@ -862,7 +861,7 @@ impl EditorArea {
                     EditorEvent::ToggleCommandPreview => this.command_preview.toggle(cx),
                     EditorEvent::ContentPopup { position } | EditorEvent::GutterPopup { position, .. } => {
                         let gutter = match event {
-                            EditorEvent::GutterPopup { line, .. } => Some(*line),
+                            EditorEvent::GutterPopup { line, bookmark, .. } => Some((*line, *bookmark)),
                             _ => None,
                         };
                         let position = *position;
@@ -871,12 +870,10 @@ impl EditorArea {
                         // area's main window stays put.
                         cx.defer(move |cx| {
                             cx.with_window(editor.entity_id(), |window, cx| {
-                                let _ = owner.update(cx, |this, cx| {
-                                    if let Some(line) = gutter {
-                                        this.show_gutter_popup(editor, line, position, window, cx);
-                                    } else {
-                                        this.show_editor_popup(editor, position, window, cx);
-                                    }
+                                let _ = owner.update(cx, |this, cx| match gutter {
+                                    Some((line, true)) => this.show_bookmark_popup(editor, line, position, window, cx),
+                                    Some((line, false)) => this.show_gutter_popup(editor, line, position, window, cx),
+                                    None => this.show_editor_popup(editor, position, window, cx),
                                 });
                             });
                         });
@@ -926,13 +923,9 @@ impl EditorArea {
             self.select_neighbor(index, side);
         }
         self.keep_view(index, cx);
+        self.note_closed(index, self.tabs[index].side, cx);
         let tab = self.tabs.remove(index);
         self.diffs_requested.remove(&tab.path);
-        // A comparison doesn't open again (`EditorHistoryManager` keeps no `DiffVirtualFile`).
-        if !tab.is_diff() {
-            self.closed.retain(|old| old.path != tab.path || old.side != tab.side);
-            self.closed.push(ClosedTab { path: tab.path, side: tab.side, index, pinned: tab.pinned });
-        }
         self.active = match self.active {
             _ if self.tabs.is_empty() => None,
             Some(active) if active == index && self.tabs.iter().any(|t| t.in_side(tab.side)) => {
@@ -972,11 +965,6 @@ impl EditorArea {
         self.tabs.iter().map(|tab| tab.path.clone()).collect()
     }
 
-    /// Whether a closed tab can open again (`ReopenClosedTabAction`).
-    pub(crate) fn has_closed(&self) -> bool {
-        !self.closed.is_empty()
-    }
-
     /// `CloseEditorAction` on tab `index`.
     pub(crate) fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_view(index, window, cx) {
@@ -1006,7 +994,9 @@ impl EditorArea {
         for path in doomed {
             if let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
                 self.select_neighbor(index, side);
-                if self.remove_view(index, side) {
+                if !self.tabs[index].mirrors.is_empty() {
+                    self.note_closed(index, side, cx);
+                    self.remove_view(index, side);
                     self.normalize_groups();
                     continue;
                 }
@@ -1021,36 +1011,6 @@ impl EditorArea {
             self.select_group(i)
         }
         self.focus_active(window, cx);
-    }
-
-    /// `ReopenClosedTabAction`: the last closed file opens again.
-    pub(crate) fn reopen_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        while let Some(old) = self.closed.pop() {
-            if let Some(i) = self.tabs.iter().position(|t| t.path == old.path) {
-                if self.groups.layout.contains(old.side) && !self.tabs[i].in_side(old.side) {
-                    self.tabs[i].mirror(old.side, window, cx);
-                    self.choose_side(i, old.side);
-                    self.restore_view(i, cx);
-                    self.activate(i, window, cx);
-                    self.trim_group(old.side, cx);
-                    return;
-                }
-                continue;
-            }
-            if old.path.is_file() {
-                let side = if self.groups.layout.contains(old.side) { old.side } else { self.side() };
-                let i = self.open_tab(side, None, old.path, false, window, cx);
-                let mut tab = self.tabs.remove(i);
-                tab.side = side;
-                tab.pinned = old.pinned;
-                let index = old.index.min(self.tabs.len());
-                self.tabs.insert(index, tab);
-                self.normalize_groups();
-                self.activate(index, window, cx);
-                self.trim_group(side, cx);
-                return;
-            }
-        }
     }
 
     pub(crate) fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1079,7 +1039,6 @@ impl EditorArea {
             .iter_mut()
             .chain(self.closed.iter_mut().map(|old| &mut old.path))
             .chain(self.groups.selected.values_mut())
-            .chain(self.history.bookmarks.iter_mut().map(|p| &mut p.0))
             .chain(self.history.views.iter_mut().map(|(path, _)| path))
             .chain(self.places.paths())
         {
@@ -1087,6 +1046,7 @@ impl EditorArea {
                 *path = if rest.as_os_str().is_empty() { new.to_owned() } else { new.join(rest) };
             }
         }
+        self.bookmarks.update(cx, |bookmarks, cx| bookmarks.renamed(old, new, cx));
         let access = self.read_only_handler(cx.weak_entity());
         for tab in self.tabs.iter_mut().chain(&mut self.documents) {
             let Ok(rest) = tab.path.strip_prefix(old) else { continue };
@@ -1146,34 +1106,31 @@ impl EditorArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tab) = self.tabs.iter().find(|tab| matches!(&tab.content, TabContent::Editor(e) if *e == editor)) else { return };
-        let loc = (tab.path.clone(), line);
-        let entries = self.gutter_entries(&editor, &loc, cx);
-        let place = loc.clone();
+        let Some(path) = self.path_of(&editor) else { return };
+        let entries = self.gutter_entries(&editor, &path, line, cx);
+        let (file, marked) = (path.clone(), editor.clone());
         ContextMenu::show(
             self,
             |this| &mut this.context_menu,
             entries,
             position,
             move |this, id, window, cx| {
-                if id == "ToggleBookmark" {
-                    this.toggle_bookmark(loc.clone(), cx)
-                } else {
+                if !this.perform_on_line_bookmark(&id, &marked, &path, line, window, cx) {
                     window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx)
                 }
             },
             window,
             cx,
         );
-        let entries = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| this.gutter_entries(&editor, &place, cx);
+        let entries = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| this.gutter_entries(&editor, &file, line, cx);
         ContextMenu::keep_for_toggles(self, |this| &mut this.context_menu, entries, window, cx);
     }
 
-    fn gutter_entries(&self, editor: &Entity<Editor>, loc: &(PathBuf, usize), cx: &App) -> Vec<jolt_ui::popup_menu::MenuEntry> {
+    fn gutter_entries(&self, editor: &Entity<Editor>, path: &Path, line: usize, cx: &App) -> Vec<jolt_ui::popup_menu::MenuEntry> {
         // `AnnotateToggleAction`: for a file under Git, "Annotate with Git Blame"
         // (`GitAnnotationProvider.getCustomActionName`), checked while the annotation shows.
-        let marked = self.history.bookmarks.contains(loc);
-        let in_git = jolt_git::Repository::discover(&loc.0).is_some();
+        let bookmark = self.line_bookmark_state(path, line, cx);
+        let in_git = jolt_git::Repository::discover(path).is_some();
         let annotated = editor.read(cx).has_annotation();
         let line_numbers = jolt_editor::EditorSettings::get(cx).line_numbers;
         present(ActionGroups::entries_at("EditorGutterPopupMenu", "ICON_NAVIGATION_SECONDARY_BUTTON", cx), &|item| {
@@ -1183,11 +1140,7 @@ impl EditorArea {
                     item.set_enabled(true);
                     item.icon = if annotated { MenuIcon::Checked } else { MenuIcon::Unchecked };
                 }
-                "ToggleBookmark" => {
-                    item.set_enabled(true);
-                    item.text = if marked { "Remove Bookmark" } else { "Add Bookmark" }.into()
-                }
-                "ToggleBookmarkWithMnemonic" => item.text = "Add Mnemonic Bookmark\u{2026}".into(),
+                id if crate::bookmarks::is_action(id) => return bookmark.present_item(item, cx),
                 "EditorToggleUseSoftWraps" => {
                     item.set_enabled(true);
                     item.icon = if editor.read(cx).soft_wraps() { MenuIcon::Checked } else { MenuIcon::Unchecked };
@@ -1340,6 +1293,13 @@ impl EditorArea {
             }
             "Vcs.RollbackChangedLines" | "Vcs.ShowDiffChangedLines" => self.act_on_selected_changes(&action.id, window, cx),
             "GotoLine" => self.perform_goto_line(window, cx),
+            id if crate::bookmarks::is_action(id) => {
+                let content = self.floating_side(window).and_then(|side| tab.mirrors.get(&side)).unwrap_or(&tab.content);
+                let TabContent::Editor(editor) = content else { return cx.propagate() };
+                let (path, editor) = (tab.path.clone(), editor.clone());
+                let line = editor.read(cx).caret().line;
+                self.perform_on_line_bookmark(id, &editor, &path, line, window, cx);
+            }
             "GotoCustomRegion" => {
                 let TabContent::Editor(editor) = &tab.content else { return };
                 crate::target_chooser::show_named_regions(&editor.clone(), window, cx);
@@ -1522,7 +1482,9 @@ impl EditorArea {
         let path = &self.tabs.get(index)?.path;
         let annotated = self.is_annotated(path, cx);
         let staging = crate::VcsSettings::get(cx).staging_area;
-        let file = crate::context_menus::FileContext::read(path, annotated, staging);
+        let mut file = crate::context_menus::FileContext::read(path, annotated, staging);
+        let bookmark = Some(BookmarkContext::One(Bookmark::File(path.clone())));
+        file.bookmark = BookmarkState::new(bookmark, self.bookmarks.read(cx));
         let mut tabs = self.tabs_state(Some(index), cx);
         tabs.unmodified &= file.vcs.is_some();
         Some(crate::context_menus::TabContext { file, tabs })
@@ -1530,10 +1492,10 @@ impl EditorArea {
 
     /// What the actions on tab `index`, or on the selected one, see.
     pub(crate) fn tabs_state(&self, index: Option<usize>, cx: &App) -> crate::main_menu::TabsState {
-        let mut state = crate::main_menu::TabsState { has_closed: self.has_closed(), ..Default::default() };
-        let Some(index) = index.or(self.active) else { return state };
-        let Some(tab) = self.tabs.get(index) else { return state };
-        let side = tab.side;
+        let tab = index.or(self.active).and_then(|index| Some((index, self.tabs.get(index)?)));
+        let side = tab.map_or(self.side(), |(_, tab)| tab.side);
+        let mut state = crate::main_menu::TabsState { has_closed: self.has_closed(side), ..Default::default() };
+        let Some((index, _)) = tab else { return state };
         // `CloseEditorsActionBase.getFilesToClose`.
         let closes_in = |tabs: &[EditorTab], close: &dyn Fn(&EditorTab) -> bool| tabs.iter().any(|tab| tab.in_side(side) && close(tab));
         let closes = |close: &dyn Fn(&EditorTab) -> bool| closes_in(&self.tabs, &|tab| !tab.pinned && close(tab));

@@ -23,16 +23,13 @@ pub enum Position {
     Below,
     Above,
     AtLeft,
+    AtRight,
 }
 
 impl Position {
-    /// `getOtherPositions`, without those at the right of the target.
-    fn others(self) -> &'static [Self] {
-        match self {
-            Self::Below => &[Self::Above],
-            Self::Above => &[Self::Below],
-            Self::AtLeft => &[Self::Below, Self::Above],
-        }
+    /// `getOtherPositions`.
+    fn others(self) -> impl Iterator<Item = Self> {
+        [Self::Below, Self::Above, Self::AtRight, Self::AtLeft].into_iter().filter(move |other| *other != self)
     }
 }
 
@@ -101,7 +98,7 @@ impl BalloonStyle {
         let (top, left, bottom, right) = self.insets;
         let (width, height) = (content.0 + left + right, content.1 + top + bottom);
         match position {
-            Position::AtLeft => (width + self.pointer_length, height),
+            Position::AtLeft | Position::AtRight => (width + self.pointer_length, height),
             Position::Below | Position::Above => (width, height + self.pointer_length),
         }
     }
@@ -124,8 +121,8 @@ impl Placement {
     /// The content's origin in the pane (`createBorder`: the insets, the pointer's length on
     /// the target's side).
     pub fn content_origin(&self, style: &BalloonStyle) -> (f32, f32) {
-        let pointer_top = if self.pointer && self.position == Position::Below { style.pointer_length } else { 0. };
-        (self.x + style.insets.1, self.y + style.insets.0 + pointer_top)
+        let pointer = |position| if self.pointer && self.position == position { style.pointer_length } else { 0. };
+        (self.x + style.insets.1 + pointer(Position::AtRight), self.y + style.insets.0 + pointer(Position::Below))
     }
 
     /// The shadowed component's bounds (`MyComponent`), which `isInside` and the movement
@@ -141,6 +138,7 @@ fn shifted(position: Position, (x, y): (f32, f32), shift: f32) -> (f32, f32) {
         Position::Below => (x, y + shift),
         Position::Above => (x, y - shift),
         Position::AtLeft => (x - shift, y),
+        Position::AtRight => (x + shift, y),
     }
 }
 
@@ -192,10 +190,11 @@ fn updated_bounds(
         match position {
             Position::Below => (x, target.1),
             Position::Above => (x, target.1 - h),
-            Position::AtLeft => {
+            Position::AtLeft | Position::AtRight => {
                 let to_start = style.pointer_to_start && (h as i32) / 2 > START_OFFSET;
                 let center_y = target.1 + ((-(h as i32)) / 2) as f32;
-                (target.0 - w, if to_start { target.1 - START_OFFSET as f32 } else { center_y })
+                let x = if position == Position::AtLeft { target.0 - w } else { target.0 };
+                (x, if to_start { target.1 - START_OFFSET as f32 } else { center_y })
             }
         }
     } else {
@@ -219,12 +218,14 @@ fn ok_to_have_pointer(style: &BalloonStyle, position: Position, target: (f32, f3
         Position::Below => (y + length) - target.1,
         Position::Above => target.1 - (y + h - length),
         Position::AtLeft => target.0 - (x + w - length),
+        Position::AtRight => (x + length) - target.0,
     };
     if distance < length - 1. || distance > 2. * length {
         return false;
     }
     let half = ((style.pointer_width as i32) / 2) as f32;
-    let (start, length, at) = if position == Position::AtLeft { (y, h, target.1) } else { (x, w, target.0) };
+    let beside = matches!(position, Position::AtLeft | Position::AtRight);
+    let (start, length, at) = if beside { (y, h, target.1) } else { (x, w, target.0) };
     let (from, to) = (start + style.arc - 1., start + length - style.arc + 1.);
     from <= at - half && at + half <= to
 }
@@ -247,6 +248,7 @@ pub fn place(style: &BalloonStyle, content: (f32, f32), point: (f32, f32), prefe
                 Position::Below => (center_x, target.1),
                 Position::Above => (center_x, target.1 - size.1),
                 Position::AtLeft => (target.0 - size.0, target.1 - ((size.1 as i32) / 2) as f32),
+                Position::AtRight => (target.0, target.1 - ((size.1 as i32) / 2) as f32),
             };
             (x - style.shadow, y - style.shadow, size.0 + 2. * style.shadow, size.1 + 2. * style.shadow)
         };
@@ -264,7 +266,7 @@ pub fn place(style: &BalloonStyle, content: (f32, f32), point: (f32, f32), prefe
             && rect.1 + rect.3 <= pane_rect.1 + pane_rect.3;
         if !fits {
             let mut most = area(rect);
-            for &other in preferred.others() {
+            for other in preferred.others() {
                 if area(relative(other, target)) > most {
                     most = area(relative(other, target));
                     position = other;
@@ -272,10 +274,10 @@ pub fn place(style: &BalloonStyle, content: (f32, f32), point: (f32, f32), prefe
             }
             if position != preferred {
                 // `getChangeShift`.
-                let change = match position {
-                    _ if preferred == Position::AtLeft => 0.,
-                    Position::Below => style.position_change_shift,
-                    _ => -style.position_change_shift,
+                let change = match (preferred, position) {
+                    (Position::Above, Position::Below) => style.position_change_shift,
+                    (Position::Below, Position::Above) => -style.position_change_shift,
+                    _ => 0.,
                 };
                 target = shifted(position, point, style.callout_shift.max(0.) + change);
                 size = style.size(content, position);
@@ -391,6 +393,26 @@ pub fn shape(style: &BalloonStyle, placement: &Placement) -> Vec<Segment> {
             path.push(Segment::Line(right - arc, top));
             path.push(quad((right - arc, top), (right, top), (right, top + arc)));
             path.push(Segment::Line(right, tip.1 - half));
+            path.push(Segment::Line(tip.0, tip.1));
+            path.push(Segment::Close);
+        }
+        Position::AtRight => {
+            // From the tip: up the left side, round the top, right and bottom sides, and back up the left side to the
+            // pointer.
+            let tip = (target.0.min(x), target.1);
+            let left = tip.0 + length;
+            let (right, top, bottom) = (max_x - 1., y, max_y - 1.);
+            path.push(Segment::Move(tip.0, tip.1));
+            path.push(Segment::Line(left, tip.1 - half));
+            path.push(Segment::Line(left, top + arc));
+            path.push(quad((left, top + arc), (left, top), (left + arc, top)));
+            path.push(Segment::Line(right - arc, top));
+            path.push(quad((right - arc, top), (right, top), (right, top + arc)));
+            path.push(Segment::Line(right, bottom - arc));
+            path.push(quad((right, bottom - arc), (right, bottom), (right - arc, bottom)));
+            path.push(Segment::Line(left + arc, bottom));
+            path.push(quad((left + arc, bottom), (left, bottom), (left, bottom - arc)));
+            path.push(Segment::Line(left, tip.1 + half));
             path.push(Segment::Line(tip.0, tip.1));
             path.push(Segment::Close);
         }
@@ -528,6 +550,7 @@ pub fn render(
                 Position::Below => (x, y, w, reach),
                 Position::Above => (x, y + h - reach, w, reach),
                 Position::AtLeft => (x + w - reach, y, reach, h),
+                Position::AtRight => (x, y, reach, h),
             };
             let part = gpui::Bounds::new(point(px(part.0), px(part.1)), gpui::size(px(part.2), px(part.3)));
             let filled = Paint { fill: Some(pointer), stroke: None, ..paint };

@@ -24,9 +24,24 @@ const RESHOW_DELAY: Duration = Duration::from_millis(500);
 pub(crate) const AUTO_DISMISS_DEAD_ZONE: Duration = Duration::from_millis(300);
 const ANIMATION_CYCLE: Duration = Duration::from_millis(150);
 
+/// How a tooltip looks and where it is from its point.
+#[derive(Clone, Copy)]
+pub struct TooltipLook {
+    pub style: BalloonStyle,
+    pub position: Position,
+}
+
+impl TooltipLook {
+    /// A component's custom tooltip, below its point.
+    fn custom(cx: &App) -> Self {
+        Self { style: BalloonStyle::tooltip(crate::ActiveTheme::theme(cx)), position: Position::Below }
+    }
+}
+
 struct Shown {
     /// What the owner shows, as it last asked.
     key: u64,
+    look: TooltipLook,
     point: (f32, f32),
     content: (f32, f32),
     placement: Placement,
@@ -101,6 +116,21 @@ impl IdeTooltips {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
+        self.show_with(key, point, content, TooltipLook::custom, this, window, cx);
+    }
+
+    /// [`Self::show`] with a look of the owner's.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_with<V: 'static>(
+        &mut self,
+        key: u64,
+        point: Point<Pixels>,
+        content: (f32, f32),
+        look: fn(&App) -> TooltipLook,
+        this: fn(&mut V) -> &mut IdeTooltips,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
         self.hide_request += 1;
         self.show_request += 1;
         let request = self.show_request;
@@ -109,35 +139,36 @@ impl IdeTooltips {
         after(delay, window, cx, move |view, window, cx| {
             let tooltips = this(view);
             if tooltips.show_request == request {
-                tooltips.do_show(key, point, content, window, this, cx);
+                let look = look(cx);
+                tooltips.do_show(key, point, content, look, window, this, cx);
             }
         });
     }
 
     /// `doShow`: the balloon placed for the point; a new one fades in, the one showing moves.
+    #[allow(clippy::too_many_arguments)]
     fn do_show<V: 'static>(
         &mut self,
         key: u64,
         point: (f32, f32),
         content: (f32, f32),
+        look: TooltipLook,
         window: &mut Window,
         this: fn(&mut V) -> &mut IdeTooltips,
         cx: &mut Context<V>,
     ) {
-        let theme = crate::ActiveTheme::theme(&**cx);
-        let style = BalloonStyle::tooltip(theme);
         let viewport = window.viewport_size();
         let pane = (f32::from(viewport.width), f32::from(viewport.height));
-        let placement = balloon::place(&style, content, point, Position::Below, pane);
+        let placement = balloon::place(&look.style, content, point, look.position, pane);
         // `doShow` for the component already showing a tooltip moves its balloon
         // (`balloon.show(point)`), which keeps the content it was made with.
         if let Some(shown) = self.shown.as_mut().filter(|shown| !shown.hiding) {
             shown.point = point;
-            shown.placement = balloon::place(&style, shown.content, point, Position::Below, pane);
+            shown.placement = balloon::place(&shown.look.style, shown.content, point, shown.look.position, pane);
             cx.notify();
             return;
         }
-        self.shown = Some(Shown { key, point, content, placement, opacity: 0., hiding: false });
+        self.shown = Some(Shown { key, look, point, content, placement, opacity: 0., hiding: false });
         self.previous = None;
         self.animate(true, this, cx);
         cx.notify();
@@ -156,8 +187,7 @@ impl IdeTooltips {
         self.show_request += 1;
         let Some(shown) = self.shown.as_ref().filter(|shown| !shown.hiding) else { return };
         let mouse = (f32::from(mouse.x), f32::from(mouse.y));
-        let style = BalloonStyle::tooltip(crate::ActiveTheme::theme(&**cx));
-        let bounds = shown.placement.component_bounds(&style);
+        let bounds = shown.placement.component_bounds(&shown.look.style);
         let inside = contains(bounds, mouse);
         // `isMovingForward`, which remembers the point.
         let forward = is_movement_towards(self.previous, mouse, bounds);
@@ -223,8 +253,7 @@ impl IdeTooltips {
     /// The tooltip painted, with `content` (the painted key's), as a balloon in the frame.
     pub fn render(&self, content: AnyElement, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let shown = self.shown.as_ref()?;
-        let style = BalloonStyle::tooltip(crate::ActiveTheme::theme(cx));
-        Some(balloon::render(&style, &shown.placement, shown.opacity, content, window, cx))
+        Some(balloon::render(&shown.look.style, &shown.placement, shown.opacity, content, window, cx))
     }
 }
 

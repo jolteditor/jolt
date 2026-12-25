@@ -389,7 +389,12 @@ impl EditorArea {
     }
     pub(super) fn normalize_groups(&mut self) {
         let used = |side| self.tabs.iter().any(|t| t.in_side(side));
-        if !self.groups.layout.prune(&used) {
+        let last = match self.groups.layout {
+            Layout::Leaf(side) => Some(side),
+            Layout::Split { .. } => None,
+        };
+        let is_empty = !self.groups.layout.prune(&used);
+        if is_empty {
             self.groups.layout = Layout::default()
         }
         self.groups.floating.retain(|n, _| used(*n));
@@ -398,6 +403,7 @@ impl EditorArea {
         self.groups.scroll.retain(|n, _| used(*n));
         self.groups.activity.retain(|n, _| used(*n));
         self.groups.selected.retain(|side, path| self.tabs.iter().any(|t| t.in_side(*side) && t.path == *path));
+        self.forget_closed(last.filter(|_| is_empty));
     }
     pub(crate) fn split(&self) -> bool {
         matches!(self.groups.layout, Layout::Split { .. })
@@ -424,10 +430,7 @@ impl EditorArea {
     pub(super) fn close_view(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(tab) = self.tabs.get(i).filter(|t| !t.mirrors.is_empty()) else { return false };
         let side = tab.side;
-        if self.tabs.iter().enumerate().any(|(j, t)| j != i && t.in_side(side)) {
-            self.closed.retain(|old| old.path != tab.path || old.side != side);
-            self.closed.push(ClosedTab { path: tab.path.clone(), side, index: i, pinned: tab.pinned });
-        }
+        self.note_closed(i, side, cx);
         self.keep_view(i, cx);
         self.select_neighbor(i, side);
         if !self.remove_view(i, side) {

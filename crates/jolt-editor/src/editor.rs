@@ -53,6 +53,7 @@ mod following;
 pub(crate) mod font_size;
 pub(crate) mod fragment;
 mod glide;
+pub(crate) mod gutter_icons;
 mod gutter_mouse;
 pub(crate) mod highlighting;
 pub(crate) mod hover_popup;
@@ -416,7 +417,10 @@ pub enum EditorEvent {
     DocumentChanged(crate::DocumentChange),
     /// A right click in the gutter at a window position, on a line: its popup menu
     /// (`EditorGutterComponentImpl.invokePopup` with `IdeActions.GROUP_EDITOR_GUTTER`).
-    GutterPopup { position: Point<Pixels>, line: usize },
+    /// Over a bookmark's icon it is that icon's (`getPopupMenuActions`).
+    GutterPopup { position: Point<Pixels>, line: usize, bookmark: bool },
+    /// A click on a bookmark's icon in the gutter.
+    BookmarkClicked { line: usize, click: gutter_icons::BookmarkClick },
     /// The editor content's popup, separate from the gutter (EditorImpl.invokePopupIfNeeded).
     ContentPopup { position: Point<Pixels> },
     /// A click on a VCS marker (`LineStatusMarkerRendererWithPopupController.doAction`): the
@@ -689,6 +693,8 @@ pub struct Editor {
     marked_diagnostics: Rc<Vec<diagnostics::Diagnostic>>,
     /// The range highlighters (`MarkupModel`), by layer, lowest first.
     highlighters: Rc<Vec<crate::markup::RangeHighlighter>>,
+    bookmarks: Rc<Vec<gutter_icons::GutterBookmark>>,
+    icon_tooltips: gutter_icons::IconTooltips,
     range_markers: fragment::RangeMarkers,
     /// The editor whose document this one's text is a part of.
     original: Option<gpui::WeakEntity<Editor>>,
@@ -1157,22 +1163,13 @@ impl Editor {
         let file_editor = self.kind == EditorKind::MainEditor;
         let start = if file_editor { crate::gutter::ICONS_AREA_WIDTH } else { 0. };
         let scale = self.gutter_scale(cx);
-        let mut rows: Vec<(usize, Vec<f32>)> = Vec::new();
-        for highlighter in self.highlighters.iter() {
-            if let Some(icon) = &highlighter.gutter_icon {
-                let line = highlighter.first_line(&self.document);
-                match rows.iter_mut().find(|(at, _)| *at == line) {
-                    Some((_, row)) => row.push(scale.icon_width(icon.size)),
-                    None => rows.push((line, vec![scale.icon_width(icon.size)])),
-                }
-            }
-        }
+        let rows = self.icon_widths(cx);
         // `calcLineMarkerAreaWidth`: the area grows for its icons and stays that wide without them, until the
         // settings change.
         let widest = Some(self.icons_area.get()).filter(|(at, _)| *at == scale.editor).map_or(0., |(_, width)| width);
         let icons = crate::markup::icons_area_width(
             scale.width(start).max(widest),
-            rows.iter().map(|(_, row)| row.as_slice()),
+            rows.iter().map(Vec::as_slice),
             crate::gutter::GAP_BETWEEN_ICONS,
         );
         self.icons_area.set((scale.editor, icons));
@@ -1335,63 +1332,6 @@ impl Editor {
         let projection = self.projection(cx);
         let doc = projection.as_ref().map_or(&self.document, |p| &p.doc);
         scroll_ranges(doc, &metrics, bounds, widest, self.beside_text(&gutter, cx), self.scroll, self.additional(cx)).0.max_offset()
-    }
-
-    /// The highlighters' gutter icons on the lines in view (`paintIconRow`): from the icons area's
-    /// left plus 2, each `GAP_BETWEEN_ICONS` after the last, at the line's text height
-    /// (`getTextAlignmentShift`); mirrored, as far from the gutter's right. A click performs the
-    /// icon's action (`isNavigateAction`, which also gives the hand cursor).
-    fn gutter_icons(&self, gutter: &GutterLayout, cx: &App) -> Vec<gpui::AnyElement> {
-        if self.embedded.is_some() || gutter.width == 0. || !self.decorations(cx).gutter_icons {
-            return Vec::new();
-        }
-        let metrics = self.metrics(cx);
-        let line_height = metrics.line_height;
-        let scale = self.gutter_scale(cx);
-        let view = self.painted_bounds().size.height;
-        let mut next_x: Vec<(usize, f32)> = Vec::new();
-        let mut icons = Vec::new();
-        for (index, highlighter) in self.highlighters.iter().enumerate() {
-            let Some(icon) = highlighter.gutter_icon.clone() else { continue };
-            let line = highlighter.first_line(&self.document);
-            let top = self.line_y(line, true, cx);
-            if top + px(line_height as f32) < px(0.) || (view > px(0.) && top > view) {
-                continue;
-            }
-            let x = match next_x.iter_mut().find(|(at, _)| *at == line) {
-                Some((_, x)) => x,
-                None => {
-                    next_x.push((line, gutter.icons_x + 2.));
-                    &mut next_x.last_mut().unwrap().1
-                }
-            };
-            let left = *x;
-            let (icon_size, icon_width) = (scale.icon(icon.size), scale.icon_width(icon.size));
-            *x += icon_width + crate::gutter::GAP_BETWEEN_ICONS;
-            let size = icon_width as i32;
-            let shift = ((line_height - size) / 2).max(metrics.ascent - size);
-            let on_click = icon.on_click.clone();
-            icons.push(
-                div()
-                    .id(("gutter-icon", index))
-                    .absolute()
-                    .top(top + px(shift as f32))
-                    .when(self.mirrored, |d| d.right(px(left)))
-                    .when(!self.mirrored, |d| d.left(px(left)))
-                    .size(px(icon_size))
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |event, window, cx| {
-                        if event.standard_click() {
-                            on_click(window, cx);
-                        }
-                    })
-                    .child(jolt_ui::icon(icon.path.clone()).size(px(icon_size)))
-                    .when(icon.unported, jolt_ui::unported::Unported::unported)
-                    .into_any_element(),
-            );
-        }
-        icons
     }
 
     /// Where the text starts in the editor's bounds: past the gutter, or, mirrored, past the
@@ -1580,6 +1520,8 @@ impl Editor {
             diagnostics: Rc::default(),
             marked_diagnostics: Rc::default(),
             highlighters: Rc::default(),
+            bookmarks: Rc::default(),
+            icon_tooltips: Default::default(),
             range_markers: Default::default(),
             original: None,
             line_numbers: None,
@@ -2797,7 +2739,9 @@ impl Editor {
         let target = self.position_at(position, window, cx);
         window.focus(&self.focus_handle, cx);
         if position.x - bounds.origin.x < px(self.gutter(cx).width) {
-            cx.emit(EditorEvent::GutterPopup { position, line: target.line });
+            self.hide_icon_tooltip(window, cx);
+            let bookmark = self.bookmark_under(position, cx);
+            cx.emit(EditorEvent::GutterPopup { position, line: bookmark.unwrap_or(target.line), bookmark: bookmark.is_some() });
         } else if self.press_lens(event, cx) {
             // Its menu comes when the button is released.
         } else {
@@ -2857,6 +2801,9 @@ impl Editor {
         }
         self.gutter_press = None;
         let area = self.gutter_area(event.position, cx);
+        if area.is_some() {
+            self.hide_icon_tooltip(window, cx);
+        }
         if area.is_some_and(|area| self.press_gutter(area, event, cx)) {
             return;
         }
@@ -3229,6 +3176,7 @@ impl Editor {
         self.layout.edit(start, end, text);
         self.tab_outs_changed(start, end, text.chars().count());
         self.folds_changed(self.document.rope().clone(), start, end, text.chars().count());
+        let replaced = self.document.text(start, end);
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
         let hints = self.hint_columns(cx);
         let above = self.lens_places();
@@ -3239,7 +3187,9 @@ impl Editor {
         if let Some(ranges) = &mut self.line_status {
             *ranges = Rc::new(crate::line_status::follow_edit(ranges, first_line, last_line, inserted_lines));
         }
+        let parts = crate::range_marker::ChangeParts::between(start, &replaced, text);
         let change = crate::DocumentChange {
+            parts,
             start: edit_start,
             end: edit_end,
             inserted_lines,
@@ -4104,6 +4054,7 @@ impl Editor {
             highlighters: self
                 .highlighters
                 .iter()
+                .chain(&self.bookmark_highlighters(cx))
                 .map(|highlighter| PaintedHighlighter {
                     exact: match highlighter.target {
                         crate::markup::TargetArea::Exact { start, end } => {
@@ -4131,18 +4082,25 @@ impl Editor {
         self.scheme(cx).attributes_or_fallback("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|attributes| attributes.error_stripe).map(hsla)
     }
 
-    /// The error stripe's marks: each highlighter with a stripe color, from its first line's top
-    /// to its last line's (`offsetsToYPositions` over its start and end offsets).
+    /// The error stripe's marks: each highlighter with a stripe color, from the top of the row that its start is in to the one
+    /// that its end is in (`offsetsToYPositions`).
     fn update_stripe_marks(&mut self, cx: &mut Context<Self>) {
-        let scroll = self.scroll.y;
         let shown = self.kind.error_stripe_visible();
-        // `DiffUtil.getLinesRange`: lines deleted at the end of the text have their place after its last one.
-        let line_start = |line| {
-            if line < self.document.line_count() { self.char_index(Position { line, column: 0 }) } else { self.document.len_chars() }
+        // `DiffUtil.getLinesRange`: lines deleted at the end of the text have their place in its last one.
+        let lines_range = |first: usize, end: usize| {
+            let line_start =
+                |line| if line < self.document.line_count() { self.document.char_index(line, 0) } else { self.document.len_chars() };
+            let start = line_start(first);
+            start..if end > first { line_start(end - 1) + self.document.line_len(end - 1) } else { start }
         };
-        let highlighted = |range, (first, last), color, thin, layer, problem| {
-            let top = f32::from(self.line_y(first, true, cx) + scroll);
-            let bottom = if last == first { top } else { f32::from(self.line_y(last, true, cx) + scroll) };
+        let projection = self.projection(cx);
+        let line_height = f32::from(self.metrics(cx).line_height_px());
+        let row_y = |offset: usize| {
+            let position = self.position_of(offset);
+            projection.as_ref().map_or(position, |projection| projection.visual(position)).line as f32 * line_height
+        };
+        let highlighted = |range: std::ops::Range<usize>, color, thin, layer, problem| {
+            let (top, bottom) = (row_y(range.start), row_y(range.end));
             stripe_hover::StripeHighlighter { range, mark: error_stripe::StripeMark { top, bottom, color, thin, layer }, problem }
         };
         let mut marks: Vec<_> = self
@@ -4151,45 +4109,43 @@ impl Editor {
             .filter(|_| shown)
             .filter_map(|highlighter| {
                 let color = highlighter.stripe_color?;
-                let (range, first, last) = match highlighter.target {
-                    crate::markup::TargetArea::Lines { start_line, end_line } => {
-                        let last = end_line.saturating_sub(1).max(start_line);
-                        (line_start(start_line)..line_start(last), start_line, last)
-                    }
-                    crate::markup::TargetArea::Exact { start, end } => {
-                        let end = end.min(self.document.len_chars());
-                        (start..end, self.document.position_of(start).0, self.document.position_of(end).0)
-                    }
+                let range = match highlighter.target {
+                    crate::markup::TargetArea::Lines { start_line, end_line } => lines_range(start_line, end_line),
+                    crate::markup::TargetArea::Exact { start, end } => start..end.min(self.document.len_chars()),
                 };
-                Some(highlighted(range, (first, last), color, false, highlighter.layer, None))
+                Some(highlighted(range, color, false, highlighter.layer, None))
             })
             .collect();
         if shown {
             marks.extend(self.diagnostic_marks(cx).into_iter().map(|(range, color, layer, problem)| {
-                let line = |offset| self.document.position_of(offset).0;
-                let lines = (line(range.start), line(range.end));
-                highlighted(range, lines, color, false, layer, Some((stripe_hover::Rank::Problem(problem.0), problem.1)))
+                highlighted(range, color, false, layer, Some((stripe_hover::Rank::Problem(problem.0), problem.1)))
             }));
-            marks.extend(self.sample_stripe_marks(cx).into_iter().map(|(range, color, layer, name)| {
-                let line = |offset| self.document.position_of(offset).0;
-                let lines = (line(range.start), line(range.end));
-                highlighted(range, lines, color, false, layer, Some((stripe_hover::Rank::Usage, name)))
-            }));
+            marks.extend(
+                self.sample_stripe_marks(cx)
+                    .into_iter()
+                    .map(|(range, color, layer, name)| highlighted(range, color, false, layer, Some((stripe_hover::Rank::Usage, name)))),
+            );
             marks.extend(self.occurrence_marks(cx).into_iter().map(|(range, color, layer, tooltip)| {
-                let line = |offset| self.document.position_of(offset).0;
-                let lines = (line(range.start), line(range.end));
-                highlighted(range, lines, color, false, layer, tooltip.map(|text| (stripe_hover::Rank::Usage, text)))
+                highlighted(range, color, false, layer, tooltip.map(|text| (stripe_hover::Rank::Usage, text)))
             }));
             if let Some((from, color)) = self.expanded_from.as_ref().map(|from| from.range).zip(self.search_stripe_color(cx)) {
                 let range = self.char_index(from.0)..self.char_index(from.1);
-                marks.push(highlighted(range, (from.0.line, from.1.line), color, false, expand_word::LAYER, None));
+                marks.push(highlighted(range, color, false, expand_word::LAYER, None));
             }
             // `LineStatusMarkerRenderer.createErrorStripeHighlighter`: the changes since the last commit.
             for change in self.line_status() {
                 let attributes = self.scheme(cx).attributes_or_fallback(change.stripe_key());
                 let Some(color) = attributes.and_then(|attributes| attributes.error_stripe).map(hsla) else { continue };
-                let lines = (change.line1, change.line2.saturating_sub(1).max(change.line1));
-                marks.push(highlighted(line_start(lines.0)..line_start(lines.1), lines, color, true, STATUS_LAYER, None));
+                marks.push(highlighted(lines_range(change.line1, change.line2), color, true, STATUS_LAYER, None));
+            }
+        }
+        // `GutterLineBookmarkRenderer.createHighlighter`.
+        let color = self.scheme(cx).attributes_or_fallback("BOOKMARKS_ATTRIBUTES").and_then(|attributes| attributes.error_stripe);
+        if let Some(color) = color.filter(|_| shown).map(hsla) {
+            for bookmark in self.bookmarks.iter().filter(|bookmark| bookmark.line < self.document.line_count()) {
+                let tooltip = Some((stripe_hover::Rank::Usage, bookmark.tooltip.clone()));
+                let range = lines_range(bookmark.line, bookmark.line + 1);
+                marks.push(highlighted(range, color, false, gutter_icons::BOOKMARK_LAYER, tooltip));
             }
         }
         // The find bar's matches (`EditorLivePreviewPresentation.defaultAttributes`; the excluded ones have no
@@ -4201,14 +4157,10 @@ impl Editor {
                 .matches
                 .iter()
                 .filter(|range| !self.excluded.contains(range))
-                .map(|&(start, end)| (start, self.document.position_of(start).0, self.document.position_of(end).0))
+                .map(|&(start, end)| (start..end, self.document.position_of(start).0, self.document.position_of(end).0))
                 .collect();
             lines.dedup_by_key(|(_, first, last)| (*first, *last));
-            marks.extend(
-                lines
-                    .into_iter()
-                    .map(|(start, first, last)| highlighted(start..start, (first, last), color, false, OCCURRENCE_LAYER, None)),
-            );
+            marks.extend(lines.into_iter().map(|(range, ..)| highlighted(range, color, false, OCCURRENCE_LAYER, None)));
         }
         marks.sort_by_key(|highlighter| highlighter.range.start);
         let mirrored = self.mirrored;
@@ -4344,6 +4296,7 @@ impl Render for Editor {
         let preview = self.render_preview(window, cx);
         let arrows = self.fold_arrows(&gutter, window, cx);
         let folded_text = self.render_folded_text(window, cx);
+        let icon_tooltip = self.render_icon_tooltip(window, cx);
         let stripe_cursor = if self.stripe_hover.hand { gpui::CursorStyle::PointingHand } else { gpui::CursorStyle::Arrow };
         let main = div()
             .id("editor")
@@ -4366,6 +4319,7 @@ impl Render for Editor {
             .on_mouse_up(
                 MouseButton::Middle,
                 cx.listener(|this, event, window, cx| {
+                    this.release_over_icon(event, cx);
                     this.end_drag();
                     this.release_link(event, window, cx);
                     cx.notify();
@@ -4376,12 +4330,14 @@ impl Render for Editor {
             .on_mouse_move(cx.listener(Self::on_hover_move))
             .on_mouse_move(cx.listener(Self::on_link_move))
             .on_mouse_move(cx.listener(Self::on_folding_move))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| this.move_over_icons(event.position, window, cx)))
             .on_modifiers_changed(cx.listener(Self::on_link_keys))
             .on_hover(cx.listener(|this, inside: &bool, window, cx| {
                 this.on_hover_change(inside, window, cx);
                 if !inside {
                     this.on_gutter_hover(false, cx);
                     this.close_folded_text(cx);
+                    this.move_over_icons(window.mouse_position(), window, cx);
                     this.update_hovered_lens(None, cx);
                 }
             }))
@@ -4391,6 +4347,7 @@ impl Render for Editor {
                 cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
                     // The listeners of a drag come with the next frame, which a quick click doesn't wait for.
                     this.release_kept(cx);
+                    this.release_over_icon(event, cx);
                     this.release_placeholder(event.position, window, cx);
                     this.release_lens(event, window, cx);
                     if this.end_drag() {
@@ -4505,6 +4462,7 @@ impl Render for Editor {
             .child(main)
             .children(preview)
             .children(folded_text)
+            .children(icon_tooltip)
             .children(self.stripe_hover.menu.render(window))
             .children(self.render_lens_menu(window))
     }
@@ -4562,8 +4520,9 @@ fn moved_ranges(ranges: &[(usize, usize)], change: &crate::DocumentChange) -> Ve
 fn ranges_after_replacing(ranges: &[(usize, usize)], replacements: &[(usize, usize, String)]) -> Vec<(usize, usize)> {
     let at = Position { line: 0, column: 0 };
     replacements.iter().rev().fold(ranges.to_vec(), |ranges, (start, end, text)| {
-        let (inserted, text) = (text.chars().count(), text.as_str().into());
-        moved_ranges(&ranges, &crate::DocumentChange { start: at, end: at, inserted_lines: 0, range: *start..*end, inserted, text })
+        let (range, inserted, parts) = (*start..*end, text.chars().count(), Default::default());
+        let text = text.as_str().into();
+        moved_ranges(&ranges, &crate::DocumentChange { start: at, end: at, inserted_lines: 0, range, inserted, text, parts })
     })
 }
 

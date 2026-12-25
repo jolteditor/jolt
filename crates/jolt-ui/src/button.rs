@@ -23,6 +23,8 @@ use crate::{ActiveTheme, FontMetrics, Theme};
 pub const INSETS: f32 = 3.;
 /// `Button.minimumSize`'s width plus the insets.
 pub const MIN_WIDTH: f32 = 78.;
+/// A small button's insets at its sides, and at its top and bottom (`DarculaButtonPainter.getBorderInsets`).
+const SMALL_INSETS: (f32, f32) = (2., 1.);
 
 /// A button's height: `Button.minimumSize`'s with the focus room.
 pub fn height(cx: &App) -> f32 {
@@ -61,6 +63,8 @@ pub struct Button {
     focus: Option<FocusHandle>,
     /// Whether the button takes the focus (`setFocusable`).
     focusable: bool,
+    /// Whether it is a small one (`DarculaButtonUI.isSmallVariant`).
+    small: bool,
 }
 
 impl Button {
@@ -87,7 +91,14 @@ impl Button {
             unported: false,
             focus: None,
             focusable: true,
+            small: false,
         }
+    }
+
+    /// `ActionToolbar.smallVariant`: with hardly any room around its body, where the focus shows.
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
     }
 
     /// Takes the focus through `handle`, which its owner can focus (`requestFocus`).
@@ -219,20 +230,22 @@ impl Button {
         let size = theme.ui_font_size;
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
         let text_width = f32::from(java_string_width(&self.label, &font, size, window));
+        let (inset_x, inset_y) = if self.small { SMALL_INSETS } else { (INSETS, INSETS) };
         // `BasicButtonUI` lays the text out centered in the body (3 in from the sides), halving each
         // width as an int.
-        let body_width = width - 2. * INSETS;
-        let text_x = INSETS + ((body_width as i32) / 2 - (text_width as i32) / 2) as f32;
+        let body_width = width - 2. * inset_x;
+        let text_x = inset_x + ((body_width as i32) / 2 - (text_width as i32) / 2) as f32;
         // ...and its height the same way (`layoutCompoundLabel`).
-        let body_height = (height - 2. * INSETS) as i32;
-        let baseline = metrics.label_baseline(INSETS as i32, body_height);
+        let body_height = (height - 2. * inset_y) as i32;
+        let baseline = metrics.label_baseline(inset_y as i32, body_height);
 
         let ring = focus_ring(focus.as_ref(), self.default, window, cx);
         let border = match ring {
             Some((true, ..)) if self.custom.is_none() => cx.theme().color_or("Button.default.focusedBorderColor", 0x537699),
             _ => colors.border,
         };
-        let body = body_layers(body_width, colors.fill, border, ring, cx);
+        let body =
+            if self.small { vec![small_body(colors, ring.is_some(), cx)] } else { body_layers(body_width, colors.fill, border, ring, cx) };
         let mut button = div()
             .id(self.id)
             .relative()
@@ -355,6 +368,31 @@ fn body_layers(
         layers.push(outline.into_any_element());
     }
     layers
+}
+
+/// A small button's body (`DarculaButtonUI.paint`), and its outline a pixel in from the bounds, for which a ring 2 pixels wide
+/// on the bounds stands in while it is focused (`DarculaButtonPainter.paintBorder`).
+fn small_body(colors: Colors, focused: bool, cx: &App) -> gpui::AnyElement {
+    let arc = cx.theme().int("Button.arc", 6) as f32;
+    let focus = cx.theme().color_or("Component.focusColor", 0x3871E1);
+    let paint = move |bounds: gpui::Bounds<gpui::Pixels>, _: (), window: &mut Window, cx: &mut App| {
+        let rectangle = |inset_x: f32, inset_y: f32, arc: f32| {
+            let bounds = bounds.map(f32::from);
+            let (width, height) = (bounds.size.width - 2. * inset_x, bounds.size.height - 2. * inset_y);
+            crate::java2d::round_rectangle(bounds.origin.x + inset_x, bounds.origin.y + inset_y, width, height, arc, arc)
+        };
+        let ring = |inset: f32, width: f32, arc: f32| {
+            let mut ring = rectangle(inset, inset, arc);
+            ring.extend(rectangle(inset + width, inset + width, arc - 1.));
+            ring
+        };
+        if let Some(fill) = colors.fill {
+            crate::java2d::fill_even_odd(&rectangle(SMALL_INSETS.0, SMALL_INSETS.1, arc), fill, bounds, window, cx);
+        }
+        let (outline, color) = if focused { (ring(0., 2., arc + 1.), focus) } else { (ring(1., 1., arc), colors.border) };
+        crate::java2d::fill_even_odd(&outline, color, bounds, window, cx);
+    };
+    gpui::canvas(|_, _, _| {}, paint).absolute().size_full().into_any_element()
 }
 
 /// Paints [`focus_ring`]'s ring across the button's bounds.
