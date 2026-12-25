@@ -533,6 +533,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The project and branch widgets, highlighted while their popup is open.
   - The project's color behind it, also in the themes without islands; "Use project colors in main toolbar" or Show Project
     Gradient in the right-click menu turns it off, which changes the hover colors too.
+  - Narrow windows, down to IntelliJ's least size (340 wide): the names get shorter, then the right part is cut off.
   - The selected file, with "Always show full path in window header" or without editor tabs: its status color, its path as a
     tooltip, a click for the recent files, a middle or Shift click to close it. The window's title has the full paths then.
 - **Missing:**
@@ -542,7 +543,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The settings menu enables only Settings and Theme.
   - Run widget: Current File does nothing; running isn't ported.
 - **Checked:** against the reference, the same pixels: Islands Dark and Light and the light theme with a dark header; the gradient
-  on and off; every widget hovered, those with popups open; four window widths; a file outside the project; no tabs; the tooltip.
+  on and off; every widget hovered, those with popups open; eight window widths from 340 to 1200; a file outside the project; no tabs; the tooltip.
 - **Not checked:** a comparison in the tab; two open projects of the same name; the popups' edges on screen.
 
 #### Tool windows
@@ -554,7 +555,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Floating windows (`FloatingDecorator`) with the full header (in the title bar row on macOS), its menus and the rows',
     remembered bounds, kept floating when hidden. The first time they are as large as they were docked.
   - The macOS window buttons sit where the Java runtime puts them, in the frame and floating windows, normal and compact.
-  - The line under a header, and the paler header in light themes.
+  - The line under a header, and the paler header in light themes. A view's name that doesn't fit the Project window's header ends
+    in "...".
   - Hide All (⇧⌘F12), which brings them back when chosen again, also after a restart; Hide Side, Bottom and Active (⇧Esc);
     Jump to Last (F12); Close Active Tab (⌃⇧F4); Maximize (⇧⌘') and Stretch (⌃⌥ and an arrow).
   - View | Appearance | Tool Window Bars hides the bars. ⌘ pressed twice and held shows them for as long.
@@ -1435,11 +1437,12 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Markdown, `.txt`, `.rst` and `.adoc` files open wrapped; the names are an option.
   - Wrapped rows start at their line's indentation, and more if set. The signs show on the caret's line only, or on all.
   - An edit wraps only the lines it changed.
+  - The first visible row stays the first when the width changes.
   - End goes to the row's end, then the line's; Home to the row's text, the start of its indentation, then the line's text.
     The caret can stand at a row's end, or in the space around a wrap, as when moving up and down.
 - **Checked:** where rows break and start against the reference, in a `.txt` file; indented lists; 754 moves in wrapped lines (3 differed,
     by Extend Selection's caret, which stays now), clicks and drags; the signs' places.
-- **Differs:** the sign before a row is a column wide, a pixel more than IntelliJ's; files over 2.5 MB don't wrap by
+- **Differs:** the sign before a row is painted a column wide, up to a pixel off IntelliJ's; files over 2.5 MB don't wrap by
   themselves.
 - **Missing:** showing whitespace in wrapped rows marks their indentation too; an edit in wrapped lines in a split
   editor wraps the whole text again.
@@ -1557,6 +1560,13 @@ What the language servers tell about a declaration, in a row of its own above it
     where. Escape cancels it, and so does releasing ⌥ where only ⌥ may drag.
   - A closed tab passes the selection to the one before it.
   - The divider between groups sits on whole pixels and stops at the groups' least sizes.
+  - Going round the splits (⌥⇥, ⌥⇧⇥), stretching one to a side, and Maximize Editor / Normalize Splits, which moves the dividers
+    over 350 ms.
+  - Select Next, Previous and Last Tab and Select Tab #1 to #9. In an active tool window they step through its tabs, or the Project
+    window's views.
+  - A double click on a tab or beside the tabs hides the tool windows and brings them back; on a preview tab it makes it stay.
+    A middle or ⇧-click closes the tab where the button is released, ⌥⇧-click the others; ⌘-click lists the file's folders.
+  - The Editor Tabs menu while a tool window is active: closing works on all splits then, and the focus stays.
   - Tooltips: the file's path, with "Preview Tab" before it; what its icon stands for over that; the button's.
   - Close All Tabs also closes pinned ones; the other close actions keep them. Their texts in splits and for a column.
   - A file opens again as it was left: its carets and what they select, what is folded, and the caret's row where it was in the
@@ -1568,6 +1578,9 @@ What the language servers tell about a declaration, in a row of its own above it
   dragging along, out, between groups and into splits, with the tabs at each side,
   pinned, cut off and scrolled, in light and dark; the divider at every step. In Jolt only: ⌥-click, the names' settings row,
   detached windows, tooltips hiding on a press or a drag, and the new group taking the focus.
+  - Stretching, maximizing and normalizing two, three and nested splits; the Editor Tabs menu in each, and from a tool window; tabs clicked
+    once to four times, with ⇧, ⌥, ⌘ and the middle button, released elsewhere; preview tabs; the close button clicked twice;
+    tab steps in the Project and Problems windows. In light.
   - Opening again: 8 cases with folds, selections, several carets and partly scrolled rows, and splits with the caret at three
     heights: the same carets, folds and rows. A tool window opening below the caret and closing. In Jolt only: restarts, files changed elsewhere, opening at a line.
 - **Not checked:**
@@ -1575,18 +1588,22 @@ What the language servers tell about a declaration, in a row of its own above it
     darker in the reference at times then, for no known reason.
   - Tabs with a file color, themes without islands, Linux and Windows.
   - Opening again: preview tabs, wrapped lines, files with a server.
+  - Where ⌥⇥ goes: ported from the source only, as the reference doesn't move the focus while in the background. Tab steps in Find and
+    Hierarchy.
 - **Differs:**
   - A file pinned in one group is pinned in the others too, and moving it in one group moves it in the others.
   - Unsplitting beyond the tab limit closes the least recently used tabs; IntelliJ leaves out those added last.
   - Opening a file that is open in a detached window goes to that window; IntelliJ opens it in the active group too, except from
     the Switcher, navigation and comparisons.
   - The tooltip over a read-only file's icon has fewer lines.
+  - After maximizing, an editor whose caret went out of view while it shrank can be scrolled up to a line apart: in both it depends on
+    how many steps the movement had.
 - **Missing:**
   - A detached window's tab can only go back as a whole: not to a place or side of a group, nor into another window.
   - Tabs in several rows, pinned tabs in a row of their own, sorting by name, opening new tabs at the end, "Mark modified"
     with an asterisk, turning tooltips off, and the page's closing policy.
   - The buttons for editor and preview beside a Markdown file's tabs.
-  - Next and Previous Splitter, Maximize Editor in Split, Stretch Split. Select Tab #1 to #9 and Select Last Tab.
+  - IntelliJ's advanced settings for a double click on a tab: doing nothing, or maximizing the split too.
   - Detached windows hold a single tab: no dropping other tabs in, no splits; only closing, saving,
     encoding, pinning, bookmarks, Go to Line and Copy Reference are handled there. Its ⋮ menu's recent files and Go to File don't.
 

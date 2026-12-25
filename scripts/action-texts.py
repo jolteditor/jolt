@@ -23,6 +23,8 @@ SERIES = [
     ("ToggleBookmark", "BookmarkBundle", "bookmark.type.toggle.action.text"),
 ]
 # What `AbstractConvertLineSeparatorsAction` puts before its subclasses' texts.
+# `MaximizeEditorInSplitAction` joins two texts.
+JOINED = {"MaximizeEditorInSplit": ("messages.IdeBundle", "action.normalize.splits", "Maximize Editor/")}
 PREFIXES = {"ConvertToWindowsLineSeparators": "CRLF - ", "ConvertToUnixLineSeparators": "LF - ", "ConvertToMacLineSeparators": "CR - "}
 SUPPLIER = r"(?:\w+\s*=\s*)?(?:\{\s*|\(\)\s*->\s*)?"
 
@@ -73,6 +75,9 @@ def main(upstream, descriptors):
             series = [row for row in SERIES if re.fullmatch(row[0] + "[0-9A-Z]", id)]
             if series:
                 lines.add("\t".join((id, f"messages.{series[0][1]}", series[0][2], id[-1])))
+                continue
+            if id in JOINED:
+                lines.add("\t".join((id, *JOINED[id])))
                 continue
             package, _, classes = name.rpartition(".")
             classes = classes.split("$")

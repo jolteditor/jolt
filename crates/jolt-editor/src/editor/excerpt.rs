@@ -94,8 +94,9 @@ impl Excerpt {
     pub fn height(&self, document: &Document, width: f32, cx: &App) -> f32 {
         let metrics = Editor::editor_metrics(cx);
         let area = width - self.gutter(cx).width - f32::from(scrollbar::THICKNESS);
-        let columns = (area / metrics.space_width).floor().max(1.) as usize;
-        (projection::wrapped_lines(document, columns, projection::wrap_indent(cx)) as i32 * metrics.line_height) as f32
+        let theme = cx.theme();
+        let room = projection::Room::new(area, &metrics, &theme.editor_font(), theme.editor_font_size, cx);
+        (projection::wrapped_lines(document, room, projection::wrap_indent(cx)) as i32 * metrics.line_height) as f32
     }
 
     /// An editor for it.

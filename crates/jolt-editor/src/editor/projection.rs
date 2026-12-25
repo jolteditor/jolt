@@ -4,6 +4,7 @@
 // - platform/editor-ui-api/src/com/intellij/openapi/editor/LineWrapPositionStrategy.java
 // - platform/code-style-api/src/com/intellij/openapi/editor/DefaultLineWrapPositionStrategy.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/softwrap/CompositeSoftWrapPainter.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/softwrap/mapping/SoftWrapApplianceManager.java
 
 use super::*;
 use std::ops::Range;
@@ -12,7 +13,36 @@ use std::ops::Range;
 /// none (`SoftWrapEngine.myRelativeIndent`).
 pub(super) type Indent = Option<usize>;
 
-// CompositeSoftWrapPainter.SYMBOLS, first pair. Each sign occupies one editor cell, the second beside the text.
+/// The room for a row, in columns; none where lines aren't wrapped.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct Room {
+    width: f32,
+    /// The signs at a wrapped row's end and at the start of the next (`updateSignWidths`), which another font than the text's may have.
+    signs: [f32; 2],
+}
+
+impl Room {
+    /// The room in a view `width` wide.
+    pub fn new(width: f32, metrics: &EditorMetrics, font: &Font, size: Pixels, cx: &App) -> Self {
+        let sign = |sign: &str| match f32::from(jolt_ui::text_metrics::java_string_width(sign, font, size, cx)) {
+            0. => 1.,
+            width => width / metrics.space_width,
+        };
+        Self { width: (width / metrics.space_width).max(1.), signs: [sign("⤦"), sign("⤥")] }
+    }
+    fn wraps(self) -> bool {
+        self.width > 0.
+    }
+}
+
+#[cfg(test)]
+impl From<usize> for Room {
+    fn from(columns: usize) -> Self {
+        Self { width: columns as f32, signs: [1.; 2] }
+    }
+}
+
+// CompositeSoftWrapPainter.SYMBOLS, first pair, the second beside the text.
 fn wrap_text(indent: usize) -> String {
     format!("⤦\n{}⤥", " ".repeat(indent))
 }
@@ -34,6 +64,18 @@ pub(super) struct Layout {
     cache: std::cell::RefCell<Option<Rc<Projection>>>,
     /// What the last edit made out of date, for `rewrap`.
     before_edit: Option<Rc<Projection>>,
+    /// As the last frame showed them.
+    top: Option<TopRow>,
+}
+
+/// The row under the view's top one, by which the text stays in place as the view gets wider or narrower.
+struct TopRow {
+    /// What the lines were wrapped for.
+    room: Room,
+    /// `myLastTopLeftCornerOffset`.
+    offset: usize,
+    /// How many wraps are before it.
+    wraps: usize,
 }
 
 impl Layout {
@@ -135,7 +177,7 @@ impl Map {
 pub(super) struct Projection {
     pub doc: Arc<Document>,
     pub source: Arc<Document>,
-    width: usize,
+    room: Room,
     folds: Map,
     /// The text with what is folded replaced.
     folded: Arc<Document>,
@@ -176,7 +218,7 @@ impl Beside<'_> {
 fn put_in(
     doc: &Document,
     lines: Range<usize>,
-    width: usize,
+    room: Room,
     folds: &Map,
     indent: Indent,
     (hints, above): (&[Hint], &[usize]),
@@ -185,25 +227,26 @@ fn put_in(
     let last = doc.char_index(lines.end - 1, doc.line_len(lines.end - 1));
     let above = above.iter().filter(|at| (first..=last).contains(*at));
     let mut rows: Vec<_> = above.map(|&at| (doc.char_index(doc.position_of(at).0, 0), EMPTY_ROW.to_owned())).collect();
-    rows.extend(wrap_offsets(doc, lines, width, folds, indent, hints).into_iter().map(|(at, indent)| (at, wrap_text(indent))));
+    rows.extend(wrap_offsets(doc, lines, room, folds, indent, hints).into_iter().map(|(at, indent)| (at, wrap_text(indent))));
     rows.sort_by_key(|(at, _)| *at);
     rows.dedup_by_key(|(at, _)| *at);
     rows
 }
 
 /// Where lines are wrapped, and how many columns the rows after are indented by.
-fn wrap_offsets(doc: &Document, lines: Range<usize>, width: usize, folds: &Map, indent: Indent, hints: &[Hint]) -> Vec<(usize, usize)> {
+fn wrap_offsets(doc: &Document, lines: Range<usize>, room: Room, folds: &Map, indent: Indent, hints: &[Hint]) -> Vec<(usize, usize)> {
     let mut breaks = Vec::new();
-    if width == 0 {
+    if !room.wraps() {
         return breaks;
     }
+    let [sign_before, sign_after] = room.signs;
     let tab = doc.tab_size();
     for line in lines {
         let base = doc.char_index(line, 0);
         let hints = &hints[hints.partition_point(|hint| hint.0 < base)..];
         let hints = &hints[..hints.partition_point(|hint| hint.0 <= base + doc.line_len(line))];
         // `skipFittingLines`: even one of tabs only fits.
-        if doc.line_len(line) * tab + hints.iter().map(|hint| hint.1).sum::<usize>() <= width {
+        if doc.line_len(line) * tab + hints.iter().map(|hint| hint.1).sum::<usize>() <= room.width as usize {
             continue;
         }
         let row: Vec<_> = doc.line(line).chars().collect();
@@ -211,14 +254,14 @@ fn wrap_offsets(doc: &Document, lines: Range<usize>, width: usize, folds: &Map, 
         let mut first = 0;
         let mut row_indent = None;
         while first < row.len() {
-            let mut x = row_indent.map_or(0, |indent| indent + 1);
+            let mut x = row_indent.map_or(0., |indent| indent as f32 + sign_after);
             let mut limit = first;
             for (i, &c) in row.iter().enumerate().skip(first) {
-                x += hint_before(i) + if c == '\t' { tab - x % tab } else { 1 };
-                if x > width {
+                x += hint_before(i) as f32 + if c == '\t' { tab as f32 - x % tab as f32 } else { 1. };
+                if x > room.width {
                     break;
                 }
-                if x < width || i + 1 == row.len() {
+                if x + sign_before <= room.width || i + 1 == row.len() {
                     limit = i + 1
                 }
             }
@@ -266,22 +309,29 @@ fn wrap_offsets(doc: &Document, lines: Range<usize>, width: usize, folds: &Map, 
     breaks
 }
 
-/// How many lines `doc` has when wrapped at `width` columns.
-pub(super) fn wrapped_lines(doc: &Document, width: usize, indent: Indent) -> usize {
-    doc.line_count() + wrap_offsets(doc, 0..doc.line_count(), width, &Map::default(), indent, &[]).len()
+/// How many lines `doc` has when wrapped for `room`.
+pub(super) fn wrapped_lines(doc: &Document, room: Room, indent: Indent) -> usize {
+    doc.line_count() + wrap_offsets(doc, 0..doc.line_count(), room, &Map::default(), indent, &[]).len()
 }
 
 impl Projection {
-    fn build(source: Arc<Document>, width: usize, folded: &[(Range<usize>, SharedString)], indent: Indent, beside: Beside) -> Self {
+    fn build(
+        source: Arc<Document>,
+        room: impl Into<Room>,
+        folded: &[(Range<usize>, SharedString)],
+        indent: Indent,
+        beside: Beside,
+    ) -> Self {
+        let room = room.into();
         let mut folds = Map::default();
         let mut wraps = Map::default();
         let folded = folds.replace(&source, folded.iter().map(|(range, placeholder)| (range.clone(), placeholder.to_string())));
         let folded = folded.map_or_else(|| source.clone(), Arc::new);
         let (hints, above) = beside.folded(&folds);
-        let rows = put_in(&folded, 0..folded.line_count(), width, &folds, indent, (&hints, &above));
+        let rows = put_in(&folded, 0..folded.line_count(), room, &folds, indent, (&hints, &above));
         let doc = wraps.replace(&folded, rows.into_iter().map(|(at, text)| (at..at, text)));
         let doc = doc.map_or_else(|| folded.clone(), Arc::new);
-        Self { doc, source, width, folds, folded, wraps }
+        Self { doc, source, room, folds, folded, wraps }
     }
     /// After an edit apart from what is folded.
     fn edited(&self, source: &Arc<Document>, start: usize, end: usize, inserted: &str, indent: Indent, beside: Beside) -> Self {
@@ -299,7 +349,7 @@ impl Projection {
         let mut wraps = Map(self.wraps.0[..self.wraps.0.partition_point(|(at, _)| at.start < from)].to_vec());
         let mut text = String::new();
         let (mut done, mut length) = (from, shown_from);
-        for (at, put) in put_in(&folded, first..last + 1, self.width, &folds, indent, (&hints, &above)) {
+        for (at, put) in put_in(&folded, first..last + 1, self.room, &folds, indent, (&hints, &above)) {
             text.push_str(&folded.text(done, at));
             text.push_str(&put);
             let shown = length + at - done;
@@ -316,7 +366,7 @@ impl Projection {
         }));
         let mut doc = (*self.doc).clone();
         doc.replace(shown_from, shown_to, &text);
-        Self { doc: Arc::new(doc), source: source.clone(), width: self.width, folds, folded, wraps }
+        Self { doc: Arc::new(doc), source: source.clone(), room: self.room, folds, folded, wraps }
     }
     /// What is folded after an edit apart from it, and the text with it replaced.
     fn refolded(&self, source: &Arc<Document>, start: usize, end: usize, inserted: &str) -> (Map, Arc<Document>) {
@@ -377,6 +427,12 @@ impl Projection {
     /// The row itself, or the one under an empty one above a line.
     pub fn text_row(&self, row: usize) -> usize {
         row + usize::from(self.is_empty_row(row))
+    }
+    /// `getNumberOfSoftWrapsBefore`.
+    fn wraps_before(&self, offset: usize) -> usize {
+        let at = self.folds.forward(offset);
+        let before = &self.wraps.0[..self.wraps.0.partition_point(|(wrap, _)| wrap.start < at)];
+        before.iter().filter(|(_, shown)| !is_empty_row(shown)).count()
     }
     /// The next row of text up or down.
     pub fn next_row(&self, row: usize, up: bool) -> Option<usize> {
@@ -489,26 +545,50 @@ impl Editor {
         if self.column_mode || (!self.layout.soft && self.layout.folds.outermost().next().is_none() && !self.has_lens_rows()) {
             return None;
         }
-        let width = if self.layout.soft {
-            let space = self.metrics(cx).space_width;
+        let room = if self.layout.soft {
             let bar = self.bar_width(cx);
             let area = self.view_width() - px(self.gutter(cx).width) - bar;
             // `DefaultVisibleAreaWidthProvider`: centered text wraps at the right margin.
             let has_margin = self.document.right_margin() > 0 && self.is_distraction_free(cx);
             let area = if has_margin { area.min(px(self.centered_width(cx))) } else { area };
-            (f32::from(area) / space).floor() as usize
+            let (font, size) = self.font(cx);
+            Room::new(f32::from(area), &self.metrics(cx), &font, size, cx)
         } else {
-            0
+            Room::default()
         };
         let mut cache = self.layout.cache.borrow_mut();
-        if cache.as_ref().is_none_or(|p| p.width != width) {
-            let hints = if width > 0 { self.hint_columns(cx) } else { Vec::new() };
+        if cache.as_ref().is_none_or(|p| p.room != room) {
+            let hints = if room.wraps() { self.hint_columns(cx) } else { Vec::new() };
             let folded: Vec<_> = self.layout.folds.outermost().map(|region| (region.range.clone(), region.placeholder.clone())).collect();
             let above = self.lens_places();
             let beside = Beside { hints: &hints, above: &above };
-            *cache = Some(Rc::new(Projection::build(self.document.clone(), width, &folded, wrap_indent(cx), beside)));
+            *cache = Some(Rc::new(Projection::build(self.document.clone(), room, &folded, wrap_indent(cx), beside)));
         }
         cache.clone()
+    }
+    /// `recalculateIfNecessary`: once the view has another width, it scrolls by as many rows as came or went above it.
+    pub(super) fn keep_top_row(&mut self, cx: &App) {
+        let Some(before) = self.layout.top.take() else { return };
+        let Some(view) = self.projection(cx).filter(|view| view.room.wraps() && view.room != before.room) else { return };
+        let more = view.wraps_before(before.offset) as f32 - before.wraps as f32;
+        if more != 0. {
+            self.scroll_at_once();
+            self.scroll.y += self.metrics(cx).line_height_px() * more;
+            self.clamp_scroll(cx);
+        }
+    }
+    /// `updateLastTopLeftCornerOffset`.
+    pub(super) fn note_top_row(&mut self, cx: &App) {
+        self.layout.top = self.projection(cx).filter(|view| view.room.wraps()).map(|view| {
+            let offset = if self.scroll.y == px(0.) {
+                0
+            } else {
+                let row = 1 + (self.scroll.y / self.metrics(cx).line_height_px()) as usize;
+                let row = view.doc.char_index(row.min(view.doc.line_count() - 1), 0);
+                view.source_range(row..row).start
+            };
+            TopRow { room: view.room, offset, wraps: view.wraps_before(offset) }
+        });
     }
     pub(super) fn view_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.fold_action(id, window, cx) {
@@ -565,6 +645,23 @@ mod tests {
         assert_eq!(wrapped("            ab", Some(0)), "           ⤦\n⤥ ab");
         // An indentation wider than the view still leaves room for a character.
         assert_eq!(wrapped("        ab cdef", Some(10)).matches('\n').count(), 4);
+    }
+
+    #[test]
+    fn signs_take_the_room_of_their_font() {
+        let wrapped = |room| Projection::build(Arc::new(Document::from_text("longer")), room, &[], None, Beside::default()).doc.contents();
+        assert_eq!(wrapped(Room { width: 4.9, signs: [1.; 2] }), "lon⤦\n⤥ger");
+        assert_eq!(wrapped(Room { width: 4.9, signs: [0.9; 2] }), "long⤦\n⤥er");
+    }
+
+    #[test]
+    fn wraps_are_counted_before_a_place() {
+        let source = Arc::new(Document::from_text("one two three\none two three"));
+        let narrow = Projection::build(source.clone(), 7, &[], None, Beside { above: &[14], ..Beside::default() });
+        assert_eq!(narrow.doc.contents(), "one ⤦\n⤥two ⤦\n⤥three\n\none ⤦\n⤥two ⤦\n⤥three");
+        // A wrap at the place itself isn't before it, nor is an empty row above a line one.
+        assert_eq!([0, 4, 5, 14, 27].map(|offset| narrow.wraps_before(offset)), [0, 0, 1, 2, 4]);
+        assert_eq!(Projection::build(source, 80, &[], None, Beside::default()).wraps_before(27), 0);
     }
 
     #[test]

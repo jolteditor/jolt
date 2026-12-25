@@ -81,7 +81,7 @@ GotoBookmarkZ	messages.BookmarkBundle	goto.bookmark.type.action.text	Z
 LightEditOpenFileInProject	messages.ActionsBundle	action.LightEditOpenFileInProjectAction.text
 ManageTargets	messages.ExecutionBundle	action.manage.targets.text
 MarkNotificationsAsRead	messages.IdeBundle	action.MarkAllNotificationsAsReadAction.text
-MaximizeEditorInSplit	messages.IdeBundle	action.maximize.editor
+MaximizeEditorInSplit	messages.IdeBundle	action.normalize.splits	Maximize Editor/
 MaximizeToolWindow	messages.ActionsBundle	action.ResizeToolWindowMaximize.text
 PauseOutput	messages.ExecutionBundle	run.configuration.pause.output.action.name
 RunConfigurationTemplatesForNewProjects	messages.ExecutionBundle	edit.configuration.templates.action

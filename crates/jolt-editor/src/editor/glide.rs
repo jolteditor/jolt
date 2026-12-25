@@ -1,7 +1,6 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
-// - platform/platform-impl/src/com/intellij/openapi/editor/impl/ScrollingModelImpl.java (AnimatedScrollingRunnable)
-// - platform/platform-api/src/com/intellij/util/animation/Easing.java (EASE_OUT)
+// Modified by the Jolt authors: ported to Rust from
+// platform/platform-impl/src/com/intellij/openapi/editor/impl/ScrollingModelImpl.java (AnimatedScrollingRunnable).
 
 //! Smooth scrolling: a scroll the editor makes to show a place glides there. What scrolls sets the
 //! view's place at once, for what is asked of it before the next frame; that frame then takes the
@@ -39,24 +38,13 @@ fn duration(from: Point<Pixels>, to: Point<Pixels>, line_height: f32) -> Duratio
     Duration::from_millis((((distance - 1.) / 10.).clamp(0., 1.) * DURATION).round() as u64)
 }
 
-/// `Easing.EASE_OUT`: the curve from (0, 0) to (1, 1) with the control points (0, 0) and (.58, 1).
-fn ease_out(x: f32) -> f32 {
-    let curve = |t: f32, second: f32| 3. * (1. - t) * t * t * second + t * t * t;
-    let (mut low, mut high) = (0., 1.);
-    for _ in 0..20 {
-        let middle = (low + high) / 2.;
-        if curve(middle, 0.58) < x { low = middle } else { high = middle }
-    }
-    curve((low + high) / 2., 1.)
-}
-
 impl Glide {
     fn place(&self, now: Instant) -> Option<Point<Pixels>> {
         let passed = now.saturating_duration_since(self.start);
         if passed >= self.duration {
             return None;
         }
-        let fraction = ease_out(passed.as_secs_f32() / self.duration.as_secs_f32());
+        let fraction = jolt_ui::easing::EASE_OUT.calc(passed.as_secs_f32() / self.duration.as_secs_f32());
         let between = |from: Pixels, to: Pixels| px((f32::from(from) + f32::from(to - from) * fraction + 0.5).trunc());
         Some(point(between(self.from.x, self.to.x), between(self.from.y, self.to.y)))
     }
@@ -133,12 +121,6 @@ mod tests {
     fn farther_takes_longer_up_to_a_tenth_of_a_second() {
         let millis = |lines: f32| duration(Point::default(), point(px(0.), px(lines * 20.)), 20.).as_millis();
         assert_eq!([1., 2., 6., 11., 500.].map(millis), [0, 10, 50, 100, 100]);
-    }
-
-    #[test]
-    fn starts_fast_and_ends_slowly() {
-        assert!(ease_out(0.).abs() < 1e-4 && (ease_out(1.) - 1.).abs() < 1e-4);
-        assert!(ease_out(0.5) > 0.6 && ease_out(0.5) < 0.75);
     }
 
     #[test]

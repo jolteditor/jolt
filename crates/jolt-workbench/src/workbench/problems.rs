@@ -10,6 +10,7 @@ use jolt_ui::popup_menu::ContextMenu;
 
 use super::*;
 use crate::problems_view::{ProblemsView, ProblemsViewEvent, Tab};
+use crate::tab_navigation::TabStep;
 
 impl Workbench {
     pub(super) fn problems_view_event(
@@ -129,11 +130,11 @@ impl Workbench {
         self.problems_tab_strip.render(tabs, Tab::ALL.iter().position(|tab| *tab == selected), cx)
     }
 
-    /// `NextTabAction` and `PreviousTabAction`, of which each leads to the other of two tabs.
-    pub(super) fn select_other_problems_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn step_problems_tab(&mut self, step: TabStep, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.problems_view.read(cx).selected();
-        if let Some(other) = Tab::ALL.into_iter().find(|tab| *tab != selected) {
-            self.select_problems_tab(other, window, cx);
+        let selected = Tab::ALL.iter().position(|tab| *tab == selected).unwrap_or_default();
+        if let Some(target) = step.target(selected, Tab::ALL.len()) {
+            self.select_problems_tab(Tab::ALL[target], window, cx);
         }
     }
 

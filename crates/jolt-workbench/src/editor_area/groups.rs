@@ -11,16 +11,39 @@
 // - platform/platform-impl/src/com/intellij/ide/actions/SplitAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/CloseEditorsActionBase.java
 // - platform/platform-impl/src/com/intellij/ide/actions/PinActiveTabAction.java
+// - platform/platform-impl/src/com/intellij/ide/actions/SplitterAction.java
+// - platform/platform-impl/src/com/intellij/ide/actions/StretchSplitAction.kt
+// - platform/platform-impl/src/com/intellij/ide/actions/MaximizeEditorInSplitAction.kt
 
 use super::*;
+use crate::tab_navigation::TabStep;
 use gpui::Div;
 use jolt_ui::splitter::Splitter;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 /// `EditorWindow.split`: the least part of the room that a side of a split keeps (`minProp`, and `maxProp` less than 1).
 const MIN_PROPORTION: f32 = 0.1;
+
+/// `MaximizeEditorInSplitAction.setProportion`: how long the splitters move, and `JBAnimator`'s period.
+const MAXIMIZE_DURATION: Duration = Duration::from_millis(350);
+const ANIMATION_PERIOD: Duration = Duration::from_millis(16);
+
+/// `StretchSplitAction.moveDivider`: how far it moves the divider, and what both sides keep.
+const STRETCH_STEP: f32 = 50.;
+const STRETCH_DELTA: f32 = 10.;
+
+/// A splitter that a group is in.
+struct SplitterAround {
+    id: usize,
+    down: bool,
+    ratio: f32,
+    in_first: bool,
+    /// The groups in its two sides.
+    sides: [Vec<usize>; 2],
+}
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub(super) enum Layout {
@@ -79,6 +102,44 @@ impl Layout {
     fn opposite(&mut self, side: usize) -> Option<usize> {
         let Self::Split { children, .. } = self.parent(side)? else { return None };
         Some(children[usize::from(children[0] == Self::Leaf(side))].first())
+    }
+    /// `EditorsSplitters.getNextWindowImpl`: the group after `side`, or before it, round from the other end.
+    fn beside(&self, side: usize, forward: bool) -> Option<usize> {
+        let mut leaves = Vec::new();
+        self.leaves(&mut leaves);
+        let at = leaves.iter().position(|leaf| *leaf == side)?;
+        Some(leaves[(at + if forward { 1 } else { leaves.len() - 1 }) % leaves.len()])
+    }
+    /// The splitters around the group `side`, the nearest first.
+    fn around(&self, side: usize) -> Vec<SplitterAround> {
+        let Self::Split { id, down, ratio, children } = self else { return Vec::new() };
+        let Some(own) = children.iter().position(|child| child.contains(side)) else { return Vec::new() };
+        let mut around = children[own].around(side);
+        let sides = children.each_ref().map(|child| {
+            let mut leaves = Vec::new();
+            child.leaves(&mut leaves);
+            leaves
+        });
+        around.push(SplitterAround { id: *id, down: *down, ratio: *ratio, in_first: own == 0, sides });
+        around
+    }
+    /// Every splitter and its proportion.
+    fn proportions(&self) -> Vec<(usize, f32)> {
+        let Self::Split { id, ratio, children, .. } = self else { return Vec::new() };
+        std::iter::once((*id, *ratio)).chain(children.iter().flat_map(Self::proportions)).collect()
+    }
+    /// `MaximizeEditorInSplitAction`: the proportions that give the group `side` the most room, or half of it to each side once it
+    /// has it; and whether it is the first.
+    fn maximized(&self, side: usize) -> (Vec<(usize, f32)>, bool) {
+        let most = |splitter: SplitterAround| {
+            let ratio = if splitter.in_first { 1. - MIN_PROPORTION } else { MIN_PROPORTION };
+            (splitter.ratio != ratio).then_some((splitter.id, ratio))
+        };
+        let maximized: Vec<_> = self.around(side).into_iter().filter_map(most).collect();
+        if !maximized.is_empty() {
+            return (maximized, true);
+        }
+        (self.proportions().into_iter().map(|(id, _)| (id, 0.5)).collect(), false)
     }
     pub fn leaves(&self, sides: &mut Vec<usize>) {
         match self {
@@ -156,6 +217,12 @@ pub(super) struct Groups {
     pub hovered: Option<(PathBuf, usize)>,
     /// The editors' backgrounds, which the island around them paints.
     pub fills: crate::island::IslandFills,
+    /// A tab was pressed to close the one where the button is released (`UIUtil.isCloseClick`).
+    pub closing: bool,
+    /// The row was pressed beside its tabs. A tab may move away before the button is released.
+    pub pressed_beside_tabs: bool,
+    /// Moves the splitters as a group is maximized (`activeAnimators`).
+    pub moving: Option<gpui::Task<()>>,
 }
 impl Groups {
     /// How many groups the editor area is split into.
@@ -606,18 +673,140 @@ impl EditorArea {
                 self.activate(i, window, cx);
                 self.trim_group(side, cx);
             }
-            "NextTab" | "PreviousTab" => {
-                let n = self.tabs.len();
-                let forward = id == "NextTab";
-                if let Some(j) = (1..=n).map(|d| if forward { (i + d) % n } else { (i + n - d) % n }).find(|j| self.tabs[*j].in_side(side))
-                {
-                    self.choose_side(j, side);
-                    self.activate(j, window, cx);
-                }
+            "NextSplitter" | "PrevSplitter" => {
+                let Some(next) = self.groups.layout.beside(side, id == "NextSplitter") else { return false };
+                let Some(tab) = self.selected(next).filter(|_| next != side) else { return false };
+                self.choose_side(tab, next);
+                self.activate(tab, window, cx);
             }
-            _ => return false,
+            "StretchSplitToTop" | "StretchSplitToLeft" | "StretchSplitToBottom" | "StretchSplitToRight" => {
+                let down = matches!(id, "StretchSplitToTop" | "StretchSplitToBottom");
+                return self.stretch(side, down, matches!(id, "StretchSplitToTop" | "StretchSplitToLeft"), cx);
+            }
+            "MaximizeEditorInSplit" => {
+                let (proportions, _) = self.groups.layout.maximized(side);
+                self.move_splitters(proportions, cx);
+            }
+            _ => {
+                let Some(step) = TabStep::of(id) else { return false };
+                let members = self.members(side);
+                let selected = members.iter().position(|member| *member == i).unwrap_or_default();
+                let Some(&tab) = step.target(selected, members.len()).and_then(|target| members.get(target)) else { return false };
+                self.choose_side(tab, side);
+                self.activate(tab, window, cx);
+            }
         }
         cx.notify();
+        true
+    }
+    /// `EditorTabbedContainer.doProcessDoubleClick`, on a tab or on the row beside them: a preview tab is kept; otherwise the tool
+    /// windows hide or come back, as `editor.maximize.on.double.click` has it by default.
+    pub(super) fn double_click_tabs(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        match index.and_then(|index| self.tabs.get_mut(index)) {
+            Some(tab) if tab.preview => {
+                tab.preview = false;
+                cx.notify();
+            }
+            _ => cx.emit(EditorAreaEvent::HideToolWindows),
+        }
+    }
+    /// The button was released outside a tab, but perhaps on another, which hears of it after this.
+    pub(super) fn end_closing_click(&mut self, cx: &mut Context<Self>) {
+        if self.groups.closing {
+            let area = cx.entity();
+            cx.defer(move |cx| area.update(cx, |area, _| area.groups.closing = false));
+        }
+    }
+    pub(super) fn close_clicked_tab(&mut self, index: usize, side: usize, others: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_side(index, side);
+        match others {
+            true => self.close_where(side, |other, _| other != index, window, cx),
+            false => self.close_label(index, window, cx),
+        }
+    }
+    /// `MaximizeEditorInSplitAction.setProportion`: the splitters go to `proportions` in a moment.
+    fn move_splitters(&mut self, proportions: Vec<(usize, f32)>, cx: &mut Context<Self>) {
+        let now = self.groups.layout.proportions();
+        let from = |id: usize| now.iter().find(|(splitter, _)| *splitter == id).map(|(_, ratio)| *ratio);
+        let moves: Vec<_> = proportions.into_iter().filter_map(|(id, to)| Some((id, from(id)?, to))).collect();
+        let start = Instant::now();
+        self.groups.moving = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let passed = (start.elapsed().as_secs_f32() / MAXIMIZE_DURATION.as_secs_f32()).min(1.);
+                let fraction = if passed < 1. { jolt_ui::easing::EASE.calc(passed) } else { 1. };
+                let moved = this.update(cx, |area, cx| {
+                    for &(id, from, to) in &moves {
+                        area.groups.layout.resize(id, if passed < 1. { from + (to - from) * fraction } else { to });
+                    }
+                    if passed >= 1. {
+                        area.persist(cx);
+                    }
+                    cx.notify();
+                });
+                if moved.is_err() || passed >= 1. {
+                    return;
+                }
+                cx.background_executor().timer(ANIMATION_PERIOD).await;
+            }
+        }));
+    }
+    /// `StretchSplitAction.stretch`: moves the divider of the nearest splitter in a direction towards its first side or its second.
+    fn stretch(&mut self, side: usize, down: bool, shrinks_first: bool, cx: &mut Context<Self>) -> bool {
+        let Some(splitter) = self.groups.layout.around(side).into_iter().find(|splitter| splitter.down == down) else { return false };
+        let length = |sides: &Vec<usize>| {
+            let panes = sides.iter().filter_map(|side| Some(self.groups.panes.get(side)?.get()));
+            let ends = panes.map(|pane| if down { (pane.top(), pane.bottom()) } else { (pane.left(), pane.right()) });
+            ends.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).map_or(0., |(start, end)| f32::from(end - start))
+        };
+        let [first, second] = splitter.sides.each_ref().map(length);
+        let (shrinking, by) = if shrinks_first { (first, -STRETCH_STEP) } else { (second, STRETCH_STEP) };
+        if shrinking > STRETCH_STEP + STRETCH_DELTA {
+            self.groups.layout.resize(splitter.id, (first + by) / (first + second));
+            self.persist(cx);
+            cx.notify();
+        }
+        true
+    }
+    /// What the actions on splitters see of the group `side`: whether it can stretch sideways and up or down, and whether it can
+    /// be maximized, or else the splitters halved.
+    pub(super) fn splitter_state(&self, side: usize) -> ([bool; 2], Option<bool>) {
+        let around = self.groups.layout.around(side);
+        let stretches = [false, true].map(|down| around.iter().any(|splitter| splitter.down == down));
+        (stretches, (!around.is_empty()).then(|| self.groups.layout.maximized(side).1))
+    }
+    /// `CloseEditorsActionBase.getFilesToClose` without a group in the context, as while a tool window has the focus: the action
+    /// closes tabs of every group.
+    pub(crate) fn close_in_all_groups(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // It has the tabs of the current group.
+        if id == "CloseAllEditorsButActive" {
+            return self.active_tab_action(id, window, cx);
+        }
+        const ACTIONS: [&str; 6] = [
+            "CloseAllEditors",
+            "CloseAllUnmodifiedEditors",
+            "CloseAllUnpinnedEditors",
+            "CloseAllReadonly",
+            "CloseAllToTheLeft",
+            "CloseAllToTheRight",
+        ];
+        if !ACTIONS.contains(&id) {
+            return false;
+        }
+        let own = self.side();
+        let mut sides = Vec::new();
+        self.groups.layout.leaves(&mut sides);
+        for side in sides {
+            let Some(selected) = self.selected(side) else { continue };
+            self.choose_side(selected, side);
+            match id {
+                "CloseAllUnmodifiedEditors" => self.close_unmodified(Some(side), window, cx),
+                _ => _ = self.tab_action(id, selected, window, cx),
+            }
+        }
+        if let Some(selected) = self.groups.layout.contains(own).then(|| self.selected(own)).flatten() {
+            self.choose_side(selected, own);
+            self.select_group(selected);
+        }
         true
     }
     pub(crate) fn active_tab_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -765,6 +954,24 @@ mod tests {
         assert_eq!(thumbnail_size(size(800., 1200.)).0, size(146., 219.));
         assert_eq!(thumbnail_size(size(1200., 800.)).0, size(219., 146.));
     }
+    #[test]
+    fn a_group_takes_the_most_room_and_gives_it_back() {
+        // 0 | (1 over 2)
+        let mut layout = Layout::default();
+        layout.split(0, 3, false, false);
+        layout.split(3, 4, true, false);
+        let ids: Vec<_> = layout.around(4).into_iter().map(|splitter| (splitter.down, splitter.in_first)).collect();
+        assert_eq!(ids, [(true, false), (false, false)]);
+        assert_eq!((layout.beside(0, true), layout.beside(0, false), layout.beside(4, true)), (Some(3), Some(4), Some(0)));
+        let (most, is_maximizing) = layout.maximized(4);
+        assert!(is_maximizing && most.iter().all(|(_, ratio)| *ratio == MIN_PROPORTION) && most.len() == 2);
+        most.iter().for_each(|&(id, ratio)| layout.resize(id, ratio));
+        let (halves, is_maximizing) = layout.maximized(4);
+        assert!(!is_maximizing && halves.iter().all(|(_, ratio)| *ratio == 0.5) && halves.len() == 2);
+        assert!(layout.maximized(0).1);
+        assert!(layout.around(9).is_empty());
+    }
+
     #[test]
     fn nested_split_survives_roundtrip_and_local_collapse() {
         let mut groups = Groups::default();

@@ -2032,6 +2032,34 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   (`EditorGutterComponentImpl.updateSize`), so a file with a wide right margin isn't centered by its text.
 - **Jolt:** the same (`GutterLayout::extra_width_to_center`).
 
+### Closing a tab with two quick clicks hides the tool windows
+
+- **IntelliJ:** the second press counts as a double click on what moved under the pointer, another tab or the empty part of the row,
+  and that hides all tool windows (`EditorTabbedContainer`, `TabMouseListener`).
+- **Jolt:** the same (`EditorArea::double_click_tabs` in `crates/jolt-workbench/src/editor_area/groups.rs`).
+- **Fork:** count clicks on one tab only, and start again after a close.
+
+### Maximizing a split leaves the others scrolled by chance
+
+- **IntelliJ:** the dividers move in steps of 16 ms (`MaximizeEditorInSplitAction`), and at each one an editor scrolls its caret
+  back into view, by an amount that depends on the step's size. How many steps there are depends on the computer's load.
+- **Jolt:** the same (`EditorArea::move_splitters`).
+- **Fork:** keep each editor's first row, and scroll to the caret once at the end.
+
+### A view's name takes its arrow's place
+
+- **IntelliJ:** in a narrow Project window the view's name gets all the room, so the arrow that says it opens a list is
+  the first thing to go (`ContentComboLabel`).
+- **Jolt:** the same (`Workbench::render_tool_window`).
+- **Fork:** shorten the name first and keep the arrow.
+
+### The main toolbar runs out of a narrow window
+
+- **IntelliJ:** below about 630 the toolbar's right part is wider than what is left, and the search and settings buttons are cut off
+  (`HorizontalLayout` in `MainToolbar`), with no other way to them in the window.
+- **Jolt:** the same (`crates/jolt-workbench/src/main_toolbar.rs`).
+- **Fork:** move what doesn't fit into a menu.
+
 ### The islands' outline is soft
 
 - **IntelliJ:** a line a pixel wide is centered on a device pixel, so at 2x it covers half of the device pixels beside it, one of

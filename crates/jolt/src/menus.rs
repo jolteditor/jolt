@@ -78,6 +78,13 @@ const IMPLEMENTED: &[&str] = &[
     "Unsplit",
     "UnsplitAll",
     "ChangeSplitOrientation",
+    "NextSplitter",
+    "PrevSplitter",
+    "StretchSplitToTop",
+    "StretchSplitToLeft",
+    "StretchSplitToBottom",
+    "StretchSplitToRight",
+    "MaximizeEditorInSplit",
 ];
 
 struct Actions(std::rc::Rc<ActionSystem>);

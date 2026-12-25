@@ -224,7 +224,9 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &mut Wind
                 &on_click,
             )
         }))
-        .child(div().flex_1())
+        // `HorizontalLayout.layoutContainer`: with too little room, two gaps stay at both sides of the middle toolbar, and what
+        // is right of it runs out of the window.
+        .child(div().flex_1().min_w(px((texts.middle_width + 4 * LAYOUT_GAP) as f32)))
         .children(file)
         // The right toolbar (`MainToolbarRight`): the run widget (`RunToolbarMainActionGroup`) first,
         // then the right-aligned Search Everywhere and Settings buttons, flush with the window edge.
@@ -437,9 +439,10 @@ struct CompressedTexts {
     branch: Option<ComboText>,
     /// The selected file's, and where its widget starts in the toolbar.
     file: Option<(ComboText, i32)>,
+    middle_width: i32,
     run_configuration: SharedString,
-    /// The run configuration's text width, as the selector measures it (fractional metrics).
-    run_configuration_width: i32,
+    /// The run configuration's text width, as the selector measures it (fractional metrics), and the room its toolbar gives it.
+    run_configuration_width: (i32, i32),
 }
 
 /// A combo widget's text as it shows, and the room it has.
@@ -468,6 +471,9 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
     let fractional = |text: &str| -> i32 {
         f32::from(jolt_ui::text_metrics::fractional_string_width(text, &fractional_font, run_widget::selector_font_size(theme), window))
             as i32
+    };
+    let integer = |text: &str| -> i32 {
+        f32::from(jolt_ui::text_metrics::integer_string_width(text, &font, run_widget::selector_font_size(theme), window)) as i32
     };
     let px_i = |p: Pixels| f32::from(p) as i32;
     let icon_insets = main_toolbar::icon_insets(theme);
@@ -509,7 +515,7 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
                     return *pref;
                 }
                 let kept: String = text.chars().take(SELECTOR_MIN_LENGTH).collect();
-                return pref - (measure(text) - measure(&format!("{kept}{ELLIPSIS}")));
+                return pref - (integer(text) - integer(&format!("{kept}{ELLIPSIS}")));
             }
             if text.chars().count() <= CUT_MIN_LENGTH { *pref } else { frame + measure(&cut_prefix(text)) }
         })
@@ -539,15 +545,16 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
         true => trim_run_configuration_name(name, widths[selector] - (frame - TEXT_ARROW_SPACE), &fractional).into(),
         false => name.clone().into(),
     };
-    let run_configuration_width = fractional(&run_configuration);
+    let run_configuration_width = (fractional(&run_configuration), widths[selector] - frame);
     let left = 1 + usize::from(model.branch.is_some());
     let file = model.file.as_ref().map(|_| {
         let right_width = widths[selector] + run_buttons + px_i(run_widget::TOOLBAR_RIGHT_INSET) + icon_buttons;
         let toolbars = (widths[..left].iter().sum(), widths[left], right_width);
         (shown(left), middle_start(toolbar_width + 4 * LAYOUT_GAP, toolbars))
     });
+    let middle_width = if model.file.is_some() { widths[left] } else { 0 };
     let branch = model.branch.as_ref().map(|_| shown(1));
-    CompressedTexts { project: shown(0), branch, file, run_configuration, run_configuration_width }
+    CompressedTexts { project: shown(0), branch, file, middle_width, run_configuration, run_configuration_width }
 }
 
 /// `HorizontalLayout.layoutContainer`: where the middle one of toolbars this wide starts in `width`. It is in the middle,
@@ -734,7 +741,7 @@ pub fn popup_x_offset(theme: &Theme) -> Pixels {
 /// the run widget button border, its own margins, the text and the chevron. The text takes the width
 /// the layout measured and sits on the label baseline of the button's inner height; the button
 /// paints it after `UISettings.setupAntialiasing`, so with the painter font.
-fn run_configuration_selector(gradient: bool, theme: &Theme, text: SharedString, text_width: i32, cx: &App) -> Div {
+fn run_configuration_selector(gradient: bool, theme: &Theme, text: SharedString, (text_width, room): (i32, i32), cx: &App) -> Div {
     const BEFORE_CHEVRON_GAP: f32 = TEXT_ARROW_SPACE as f32;
     let height = run_widget::button_size(theme).height;
     let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, run_widget::selector_font_size(theme), FontWeight::NORMAL, cx);
@@ -761,7 +768,8 @@ fn run_configuration_selector(gradient: bool, theme: &Theme, text: SharedString,
         // the text rect being the label layout's (its top the baseline less the ascent, as tall as
         // the font's height).
         .child(
-            div().relative().flex_none().w(px(ARROW_ICON_SIZE as f32)).h(height).child(
+            // The arrow follows the text, whatever room is left after it.
+            div().relative().flex_none().w(px((ARROW_ICON_SIZE + room - text_width) as f32)).h(height).child(
                 div()
                     .absolute()
                     .top(px((baseline - metrics.ascent + (metrics.height - ARROW_ICON_SIZE) / 2 + 1) as f32))

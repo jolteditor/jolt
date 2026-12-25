@@ -508,6 +508,21 @@ impl EditorArea {
         tabs.child(place.child(labels))
             .children(line)
             .child(track)
+            // The listener of `EditorTabbedContainer`, beside the tabs.
+            .when(!self.groups.floating.contains_key(&side), |tabs| {
+                tabs.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|area, event: &gpui::MouseDownEvent, _, _| {
+                        area.groups.pressed_beside_tabs = !area.tab_bounds.borrow().values().any(|tab| tab.contains(&event.position));
+                    }),
+                )
+                .on_click(cx.listener(|area, event: &gpui::ClickEvent, _, cx| {
+                    let on_tab = area.tab_bounds.borrow().values().any(|tab| tab.contains(&event.position()));
+                    if area.groups.pressed_beside_tabs && event.click_count() == 2 && !event.is_right_click() && !on_tab {
+                        area.double_click_tabs(None, cx);
+                    }
+                }))
+            })
             // `addMouseMotionAwtListener`: a motion tells that the pointer is over the tabs, but not one of a drag.
             .on_mouse_move(cx.listener(move |area, event: &gpui::MouseMoveEvent, _, _| {
                 let activity = area.groups.activity.entry(side).or_default();

@@ -4236,6 +4236,7 @@ impl Render for Editor {
         self.watch_code_lenses(cx);
         self.watch_folding(cx);
         self.follow_rows(cx);
+        self.keep_top_row(cx);
         self.update_search_marks(cx);
         if self.center_pending || self.from_top_pending.is_some() {
             if self.painted.get().0.size.height > px(0.) {
@@ -4262,6 +4263,7 @@ impl Render for Editor {
         }
         self.reveal_caret_column(window, cx);
         self.glide(window, cx);
+        self.note_top_row(cx);
         self.update_inspection_popup(window, cx);
         self.ensure_parsed(cx);
         let frame = self.frame(window, cx);
