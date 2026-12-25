@@ -82,6 +82,7 @@ mod surrounding;
 mod tag_names;
 mod tag_tree;
 mod text_actions;
+mod undoing;
 mod unwrapping;
 mod usage_example;
 mod word_completion;
@@ -536,7 +537,7 @@ pub struct Editor {
     parameters: parameter_info::ParameterHint,
     occurrences: occurrences::Occurrences,
     tab_outs: Vec<smart_typing::TabOut>,
-    deleted: Option<deleting::Deleted>,
+    grouped: Option<deleting::Grouped>,
     /// The names of an element's tags that are edited together.
     tag_names: Option<tag_names::TagNames>,
     /// The carets between quotes that `=` brought, as offsets, until something else is typed.
@@ -614,6 +615,10 @@ pub struct Editor {
     /// The carets that aren't at an end of what they select. One counts while a caret is where it says.
     apart: Vec<CaretState>,
     undo: Vec<Edit>,
+    /// Whether the last step's command may still move the carets.
+    command_open: bool,
+    /// Whether something else was done since the last typing, which then doesn't go on in its step.
+    typing_ended: bool,
     /// How many steps there are when the next one is to be undone together with the last (`runUndoTransparentAction`).
     joins_step: Option<usize>,
     redo: Vec<Edit>,
@@ -782,7 +787,7 @@ struct Edit {
     removed: String,
     inserted: String,
     caret_before: CaretState,
-    /// Line actions can select the result or keep the caret inside the replacement.
+    /// Where its command left the caret, if that is known.
     after: Option<CaretState>,
     /// Typing merges into the previous edit (`CommandProcessor` groups consecutive typing).
     typing: bool,
@@ -1471,7 +1476,7 @@ impl Editor {
             occurrences: Default::default(),
             tab_outs: Vec::new(),
             quoted_at: Vec::new(),
-            deleted: None,
+            grouped: None,
             tag_names: None,
             other_humps: false,
             commented_lines: false,
@@ -1526,6 +1531,8 @@ impl Editor {
             marked: None,
             apart: Vec::new(),
             undo: Vec::new(),
+            command_open: false,
+            typing_ended: false,
             joins_step: None,
             redo: Vec::new(),
             search: None,
@@ -1604,8 +1611,7 @@ impl Editor {
         self.take_inlay_hints(source);
         self.take_links(source);
         self.take_code_lenses(source);
-        self.undo.clone_from(&source.undo);
-        self.redo.clone_from(&source.redo);
+        self.take_steps(source);
         self.changed_lines = source.changed_lines.clone();
         self.writing.access = source.writing.access.clone();
         let (soft, soft_chosen) = (self.layout.soft, self.layout.soft_chosen);
@@ -1790,14 +1796,6 @@ impl Editor {
     fn replace_text_as(&mut self, start: usize, end: usize, text: &str, typing: bool, cx: &mut Context<Self>) {
         let followed = self.before_edits(&self.trimmed(&[(start..end, text.to_owned())]), cx);
         self.edit_following(start, end, text, typing, followed, cx);
-    }
-
-    /// Redoing the last change puts the caret where it is now (`UndoableGroup.getStateAfter`).
-    fn remember_caret(&mut self) {
-        let (now, others) = (self.own_caret(), self.other_carets());
-        if let Some(last) = self.undo.last_mut().filter(|last| !last.typing) {
-            (last.after, last.extra_after) = (Some(now), others);
-        }
     }
 
     pub fn replace_range(&mut self, start: usize, end: usize, text: &str, cx: &mut Context<Self>) {
@@ -2814,6 +2812,7 @@ impl Editor {
 
     fn mouse_pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.emit(EditorEvent::MousePressed);
+        self.start_command();
         window.focus(&self.focus_handle, cx);
         // A click on a VCS marker (`LineStatusMarkerRendererWithPopup.doAction`) shows its popup under the clicked line
         // (`LineStatusMarkerPopupService.showPopupAt` with the mouse position), or goes to the first of several changes.
@@ -3116,6 +3115,7 @@ impl Editor {
         if !self.programmatic && self.is_write_protected() {
             return self.ask_for_access(true, cx);
         }
+        self.end_command();
         self.leave_renaming(start, end, cx);
         let removed = self.document.text(start, end);
         if removed == inserted
@@ -3138,28 +3138,24 @@ impl Editor {
             command: None,
             transparent: self.joins_step.take().is_some_and(|step| step > 0 && step == self.undo.len()) && !typing,
         };
+        let goes_on = typing && self.is_still_typing(edit.caret_before);
         self.apply(start, end, &edit.inserted, after, cx);
-        let now = self.own_caret();
         match self.undo.last_mut() {
             // Consecutive typing is one undo step, between a pair too.
             Some(last)
-                if typing
-                    && last.typing
+                if goes_on
                     && last.extra_after.is_empty()
                     && edit.removed.is_empty()
                     && !edit.inserted.contains('\n')
-                    && (last.start + last.inserted.chars().count() == start
-                        || last.after == Some(edit.caret_before)
-                            && (last.start..last.start + last.inserted.chars().count()).contains(&start)) =>
+                    && (last.start..=last.start + last.inserted.chars().count()).contains(&start) =>
             {
                 let at = last.inserted.char_indices().nth(start - last.start).map_or(last.inserted.len(), |(at, _)| at);
-                if at < last.inserted.len() || last.after.is_some() || after.is_some() {
-                    last.after = Some(now);
-                }
                 last.inserted.insert_str(at, &edit.inserted);
             }
             _ => self.undo.push(edit),
         }
+        self.typing_ended = false;
+        self.text_changed_by_command(cx);
         self.redo.clear();
         self.repeat_name(cx);
         self.repeat_tag_name(start, length_removed, length_inserted, typing, cx);
@@ -3275,66 +3271,6 @@ impl Editor {
         }
     }
 
-    fn undo(&mut self, cx: &mut Context<Self>) {
-        if let Some(original) = self.original() {
-            return original.update(cx, |original, cx| original.undo(cx));
-        }
-        if !self.viewer && !self.asks_to_undo_command(false, cx) {
-            self.undo_edit(cx);
-        }
-    }
-
-    fn redo(&mut self, cx: &mut Context<Self>) {
-        if let Some(original) = self.original() {
-            return original.update(cx, |original, cx| original.redo(cx));
-        }
-        if !self.viewer && !self.asks_to_undo_command(true, cx) {
-            self.redo_edit(cx);
-        }
-    }
-
-    fn undo_edit(&mut self, cx: &mut Context<Self>) {
-        self.joins_step = None;
-        self.tag_names = None;
-        let Some(edit) = self.undo.pop() else { return };
-        if edit.is_mention() {
-            return self.redo.push(edit);
-        }
-        let end = edit.start + edit.inserted.chars().count();
-        let templates = self.templates.clone();
-        let followed = self.before_step(edit.start..end, &edit.removed, cx);
-        self.apply(edit.start, end, &edit.removed, Some(edit.caret_before.restored()), cx);
-        self.keep_view(&followed, cx);
-        self.scroll_to_caret(cx);
-        self.restore_templates(templates);
-        self.put_other_carets(edit.extra_before.iter().map(|caret| caret.restored()).collect::<Vec<_>>());
-        let more = edit.transparent;
-        self.redo.push(edit);
-        if more {
-            self.undo_edit(cx);
-        }
-    }
-
-    fn redo_edit(&mut self, cx: &mut Context<Self>) {
-        self.tag_names = None;
-        let Some(edit) = self.redo.pop() else { return };
-        if edit.is_mention() {
-            return self.undo.push(edit);
-        }
-        let end = edit.start + edit.removed.chars().count();
-        let templates = self.templates.clone();
-        let followed = self.before_step(edit.start..end, &edit.inserted, cx);
-        self.apply(edit.start, end, &edit.inserted, edit.after.map(CaretState::restored), cx);
-        self.keep_view(&followed, cx);
-        self.scroll_to_caret(cx);
-        self.put_other_carets(edit.extra_after.iter().map(|caret| caret.restored()).collect::<Vec<_>>());
-        self.undo.push(edit);
-        self.restore_templates(templates);
-        if self.redo.last().is_some_and(|edit| edit.transparent) {
-            self.redo_edit(cx);
-        }
-    }
-
     /// Runs an editor action (`PerformAction` with one of [`ACTIONS`]).
     // Plain text selection ranges. Language-specific ranges belong to the language server.
     /// Extend and Shrink Selection, at every caret.
@@ -3364,6 +3300,12 @@ impl Editor {
 
     fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_automatic_parameters();
+        // Each `EditorAction` runs in a command (`EditorActionHandler.executeInCommand`).
+        if action.id.starts_with("Editor") || matches!(&*action.id, "$SelectAll" | "$Copy") {
+            self.start_command();
+        } else {
+            self.end_command();
+        }
         if self.action_waits(action, window, cx) {
             return;
         }
@@ -3393,7 +3335,7 @@ impl Editor {
 
     fn perform_and_note(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.caret;
-        self.joining_deletions(&action.id, |this| this.perform_action(action, window, cx));
+        self.joining_group(&action.id, |this| this.perform_action(action, window, cx));
         if declarations::is_navigation(&action.id) {
             self.navigated(from, cx);
         }
@@ -3877,7 +3819,7 @@ impl Editor {
             "EditorTab" => {
                 let (start, end) = self.selected_chars();
                 let text = self.document.tab_text(crate::column::logical(&self.document, self.position_of(start)));
-                self.edit(start, end, &text, true, cx);
+                self.edit(start, end, &text, false, cx);
                 return;
             }
             "Find" | "Replace" => {

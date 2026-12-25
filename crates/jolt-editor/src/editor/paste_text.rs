@@ -168,9 +168,6 @@ impl Editor {
             self.anchor = None;
         }
         self.without_scrolling(|this| this.set_caret(this.position_of(caret), false, cx));
-        if let Some(edit) = self.undo.last_mut() {
-            edit.after = Some(caret_state::CaretState::at(self.caret));
-        }
         self.scroll_to_caret(cx);
     }
 

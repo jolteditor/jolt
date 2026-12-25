@@ -430,13 +430,6 @@ impl Editor {
         .detach();
     }
 
-    /// Redo puts the caret where it is now.
-    fn keep_caret_in_step(&mut self) {
-        if let Some(step) = self.undo.last_mut() {
-            step.after = Some(caret_state::CaretState::at(self.caret));
-        }
-    }
-
     fn do_command(&mut self, act: &Act, found: &[ContextAction], window: &mut Window, cx: &mut Context<Self>) {
         let select = |this: &mut Self, range: &Range<usize>, cx: &mut Context<Self>| {
             this.anchor = (!range.is_empty()).then(|| this.position_of(range.start));
@@ -473,7 +466,6 @@ impl Editor {
                     let added = (self.document.len_chars() - length.min(self.document.len_chars())).saturating_sub(suffix);
                     let removed = length.saturating_sub(self.document.len_chars());
                     self.caret = self.position_of(range.end + added - removed);
-                    self.keep_caret_in_step();
                 }
                 cx.notify();
             }
@@ -486,7 +478,6 @@ impl Editor {
                 if self.caret.column == 0 && !line.trim().is_empty() {
                     let column = line.chars().take_while(|character| character.is_whitespace()).count();
                     self.move_caret(Position { column, ..self.caret }, cx);
-                    self.keep_caret_in_step();
                 }
             }
             Act::Found(index) => {

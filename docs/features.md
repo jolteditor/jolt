@@ -834,6 +834,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Selected text has the color scheme's own text color, if it sets one.
   - What changes the text elsewhere (a rollback, a quick fix, another half of a split, undo) leaves the caret and selection
     with their text and the caret's row at its height; with the caret out of view, the first row.
+  - Undo and Redo take the caret and the selection back to where the change left them, if they moved since, and change the
+    text only the next time. In a split's other half too.
+  - Typing is one step until something else is done, even a move and back or a click; so are tabs in a row.
   - Copy or Cut with nothing selected takes the caret's line; Paste then puts it above the caret's line.
   - Paste indents the lines to where they go: in code by the indentation the first line should have, in plain text
     below the caret. On a comment line they go on as comments. In a string they are escaped, and split over
@@ -868,6 +871,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   text, Java and HTML (2 differ, by which end stays), 189 keys typed over a selection, 77 clicks and drags, 44 in the gutter
   (also over folded and wrapped lines, and in distraction free mode), 192 line actions on folded lines (4 differ, by the
   caret's place), and the looks of 10 selections.
+- **Checked:** undo step by step against the reference: 31 sequences in plain text and in Java, with moves, selections,
+  several carets and pairs, 6 with clicks and drags, 4 in a running live template. None differ. Splits, servers' changes and
+  the find bar only in Jolt.
 - **Not checked:** these with several carets; dragging over wrapped or folded lines; the outline against the reference.
 - **Differs:**
   - Pasted code keeps its own shape below the first line; IntelliJ's formatter indents each line anew.
@@ -879,6 +885,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Missing:**
   - Fill Paragraph in Markdown, Python and other code.
   - Breakpoints on line numbers, and the option for it; the gutter's clicks count on them.
+  - The advanced setting that undoes the text at once, wherever the caret is.
   - Dragging text to and from other apps and other windows; the outline sliding back after a drop that did nothing.
   - Colors with copied text on Linux and Windows (the clipboard gets plain text); colors in text dragged or pasted.
   - Java's text blocks and JSON, Markdown and Python's own paste rules.

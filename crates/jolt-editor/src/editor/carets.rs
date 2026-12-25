@@ -225,26 +225,22 @@ impl Editor {
         if self.document.text(first, cursor) == value {
             return false;
         }
+        let goes_on = typing && self.is_still_typing(self.own_caret());
         self.edit_with_caret(first, cursor, value, false, Some(primary), cx);
-        self.put_other_carets(carets.clone());
+        self.put_other_carets(carets);
         let mut edit = self.undo.pop().expect("changed text recorded above");
-        edit.extra_after = carets;
         edit.typing = typing;
         // Consecutive typing replaces the span from the first through the last caret.
         // Preserve the first edit's original selection and all intervening text for undo.
-        if edit.typing
+        if goes_on
             && let Some(last) = self.undo.last_mut()
-            && last.typing
             && last.extra_after == edit.extra_before
             && !last.extra_after.is_empty()
-            && last.after == Some(edit.caret_before)
             && !edit.caret_before.selects()
             && edit.start >= last.start
             && edit.start + edit.removed.chars().count() == last.start + last.inserted.chars().count()
         {
             last.inserted = self.document.text(last.start, edit.start + edit.inserted.chars().count());
-            last.after = edit.after;
-            last.extra_after = edit.extra_after;
         } else {
             self.undo.push(edit);
         }

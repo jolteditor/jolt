@@ -810,11 +810,11 @@ impl EditorArea {
                         });
                     }
                     EditorEvent::UndoCommand { id, redo } => {
-                        let (area, id, redo) = (cx.weak_entity(), *id, *redo);
+                        let (area, editor, id, redo) = (cx.weak_entity(), editor.clone(), *id, *redo);
                         cx.defer(move |cx| {
                             let Some(area) = area.upgrade() else { return };
                             cx.with_window(area.entity_id(), |window, cx| {
-                                area.update(cx, |area, cx| area.undo_command(id, redo, window, cx))
+                                area.update(cx, |area, cx| area.undo_command(id, redo, Some(&editor), window, cx))
                             });
                         });
                     }

@@ -1347,6 +1347,16 @@ impl Editor {
             let text = text.to_owned();
             return self.request_writing(true, move |this, window, cx| this.type_text(&text, window, cx), window, cx);
         }
+        self.end_command();
+        // Typing over a bracket is a part of the step too.
+        let goes_on = !self.typing_ended && self.undo.last().is_some_and(|step| step.typing);
+        self.type_text_now(text, window, cx);
+        if goes_on && !self.typing_ended && self.undo.last().is_some_and(|step| step.typing) {
+            self.text_changed_by_command(cx);
+        }
+    }
+
+    fn type_text_now(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_glide();
         self.cancel_automatic_parameters();
         let mut characters = text.chars();

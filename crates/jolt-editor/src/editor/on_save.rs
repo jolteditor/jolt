@@ -211,9 +211,8 @@ impl Editor {
         let before = self.undo.last().and_then(|edit| edit.command);
         self.edit_with_caret(range.start, range.end, text, false, Some(own), cx);
         self.programmatic = programmatic;
-        self.put_other_carets(others.clone());
+        self.put_other_carets(others);
         if let Some(edit) = self.undo.get_mut(steps..).and_then(|edits| edits.last_mut()) {
-            edit.extra_after = others;
             if transparent {
                 edit.transparent = steps > 0;
                 edit.command = before;

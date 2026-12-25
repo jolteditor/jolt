@@ -107,7 +107,8 @@ impl Editor {
                     continue;
                 }
             };
-            self.perform_action(&PerformAction { id: id.into() }, window, cx);
+            self.start_command();
+            self.perform_and_note(&PerformAction { id: id.into() }, window, cx);
         }
     }
 

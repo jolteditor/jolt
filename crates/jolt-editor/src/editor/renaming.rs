@@ -195,7 +195,8 @@ impl Editor {
         }
         let (Some(first), Some(last)) = (renaming.places.first(), renaming.places.last()) else { return };
         let changed = (first.start, self.document.len_chars() - last.end);
-        self.join_steps(renaming.steps, &renaming.before, changed, CaretState::at(renaming.caret_before), CaretState::at(self.caret));
+        let after = self.undo.last().and_then(|step| step.after).unwrap_or(self.own_caret());
+        self.join_steps(renaming.steps, &renaming.before, changed, CaretState::at(renaming.caret_before), after);
     }
 
     /// Makes what was done since there were `steps` to undo, when the text was `before`, one step. It changed the text from

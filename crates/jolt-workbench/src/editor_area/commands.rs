@@ -595,13 +595,20 @@ impl EditorArea {
     /// Undoes or redoes the last command, without an editor in use; whether there is one.
     pub(crate) fn undo_last_command(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(id) = self.commands.stack(redo).last().map(|command| command.id) else { return false };
-        self.undo_command(id, redo, window, cx);
+        self.undo_command(id, redo, None, window, cx);
         true
     }
 
     /// Undoes or redoes a command that one of its files' editors came to
     /// (`UndoClientState.undoOrRedo`): asks first, or says what is in the way.
-    pub(crate) fn undo_command(&mut self, id: u64, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn undo_command(
+        &mut self,
+        id: u64,
+        redo: bool,
+        editor: Option<&Entity<Editor>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let stack = self.commands.stack(redo);
         let Some(command) = stack.iter().find(|command| command.id == id).cloned() else {
             return log::error!("there is no command {id} to undo or redo");
@@ -623,7 +630,12 @@ impl EditorArea {
                 (last, text)
             }
             None if !obstacles.changed.is_empty() => return self.report_obstacles(&command, obstacles, redo, window, cx),
-            None if !command.asks => return self.execute(command, redo, window, cx),
+            None if !command.asks => {
+                if editor.is_none_or(|editor| !editor.update(cx, |editor, cx| editor.take_carets_back(redo, cx))) {
+                    self.execute(command, redo, window, cx);
+                }
+                return;
+            }
             None => {
                 let text = question(&command);
                 (command, text)

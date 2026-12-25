@@ -251,11 +251,11 @@ impl UsagePreview {
                 let file = path.clone();
                 cx.subscribe(&editor, move |this, editor, event: &jolt_editor::EditorEvent, cx| {
                     if let jolt_editor::EditorEvent::UndoCommand { id, redo } = event {
-                        let (area, id, redo) = (this.area.clone(), *id, *redo);
+                        let (area, editor, id, redo) = (this.area.clone(), editor.clone(), *id, *redo);
                         cx.defer(move |cx| {
                             let Some(area) = area.upgrade() else { return };
                             cx.with_window(area.entity_id(), |window, cx| {
-                                area.update(cx, |area, cx| area.undo_command(id, redo, window, cx))
+                                area.update(cx, |area, cx| area.undo_command(id, redo, Some(&editor), window, cx))
                             });
                         });
                     }

@@ -205,7 +205,6 @@ impl Editor {
         self.edit(start, end, text, typing, cx);
         self.programmatic = was;
         self.after_edits(followed, cx);
-        self.remember_caret();
         cx.notify();
     }
 

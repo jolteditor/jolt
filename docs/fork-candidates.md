@@ -613,6 +613,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `drag_from_gutter` in `crates/jolt-editor/src/editor/gutter_mouse.rs`.
 - **Fork:** always from the pressed line.
 
+### Undo moves the caret before it undoes
+
+- **IntelliJ:** if the caret or the selection isn't where the last change left it, the first Undo only takes it back there
+  (`UndoRedo.execute`), so undoing takes twice as many key presses after looking around. An advanced setting turns it off
+  (`editor.undo.transparent.caret.movement`).
+- **Jolt:** `take_carets_back` in `crates/jolt-editor/src/editor/undoing.rs`.
+- **Fork:** only if the change is out of view.
+
 ### Moving a last line without a line break adds one
 
 - **IntelliJ:** Move Line Up on the text's last line first gives it a line break (`insertLineBreakInTheEndIfMissing`), and keeps it.
