@@ -308,6 +308,7 @@ It is made with `openssl req -x509 -newkey rsa:3072 -nodes -days 10950`, with th
   (`editor_area.rs`) and not taken from the keymap.
 - **Ubuntu 22.04.** The window stays empty with its software renderer (Mesa 23.2). It isn't known whether a graphics card
   helps. Debian 13, Ubuntu 24.04 and Fedora are fine.
+- **The purple marks** on what isn't ported yet: release builds show them too (`JOLT_UNPORTED_MARKS=0` hides them).
 - **A log file.** What Jolt logs is lost when it isn't started from a terminal.
 - **updates.jolteditor.com**, and a workflow that signs the feeds and writes the lists for the install scripts.
 - **The keys:** the macOS certificate, and those of the update feed with their spare.

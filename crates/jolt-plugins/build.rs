@@ -10,7 +10,14 @@ include!("src/config.rs");
 
 const WASM_TARGET: &str = "wasm32-unknown-unknown";
 
+/// What the main thread has on macOS and Linux. On Windows it has 1 MB, too little to compile the plugins in a release build.
+const STACK: usize = 8 << 20;
+
 fn main() {
+    std::thread::Builder::new().stack_size(STACK).spawn(build).unwrap().join().unwrap();
+}
+
+fn build() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let plugins_dir = manifest_dir.join("../../plugins").canonicalize().unwrap();
