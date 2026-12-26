@@ -352,9 +352,9 @@ The `.deb` and `.rpm` aren't in the release as long as there is no repository fo
 
 ### To set up once
 
-1. **The certificate:** `packaging/certificate.sh new FILE`. Commit `packaging/certificate.crt`, which is public.
+1. **The certificate:** `packaging/certificate.sh new FILE`. Commit `packaging/certificate.crt`, which is public. Done.
 2. **The feeds' keys:** `cargo run -p jolt-update --example release -- key FILE` for stable, for canary and for the spare.
-   The public halves that it prints go in `crates/jolt-update/src/feed.rs`.
+   The public halves that it prints go in `crates/jolt-update/src/feed.rs`. Done.
 3. **The secrets**, each the contents of a file, in two environments in the repository's settings. So a workflow on
    `master` can't get at the stable feed's key:
    - `release`, only for tags `v*`: `MACOS_CERTIFICATE` and `STABLE_FEED_KEY`.
