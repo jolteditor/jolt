@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=@NAME@
+GenericName=Code Editor
+Comment=Edit code, compare files and work with Git
+Exec=@EXEC@ %f
+Icon=@ID@
+Terminal=false
+Categories=Development;IDE;TextEditor;
+MimeType=inode/directory;
+StartupNotify=true
+StartupWMClass=@ID@

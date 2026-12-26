@@ -1,0 +1,166 @@
+"""Installs Jolt with the install script, lets it update itself, and offers it an update that doesn't start.
+
+    python packaging/test_update.py SERVE OUT OLD NEW BROKEN
+
+SERVE is jolt-update's example `serve`, and OLD, NEW and BROKEN are packages that the updater takes: two of Jolt built
+with the feature `update-test`, and one of broken.rs. The log and pictures of the screen go to OUT. It installs to where
+users have Jolt and stops the Jolts that run there, so it is only for CI.
+"""
+
+import functools
+import hashlib
+import http.server
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+MACOS, WINDOWS = sys.platform == "darwin", sys.platform == "win32"
+HOME = pathlib.Path.home()
+HERE = pathlib.Path(__file__).resolve().parent
+if MACOS:
+    PLATFORM, ROOT, CACHES = "macos-aarch64", pathlib.Path("/Applications/Jolt.app"), HOME / "Library/Caches/Jolt"
+    PROGRAM = ROOT / "Contents/MacOS/jolt"
+elif WINDOWS:
+    LOCAL = pathlib.Path(os.environ["LOCALAPPDATA"])
+    PLATFORM, ROOT, CACHES = "windows-x86_64", LOCAL / "Programs/Jolt", LOCAL / "Jolt"
+    PROGRAM = ROOT / "jolt.exe"
+else:
+    PLATFORM, ROOT, CACHES = "linux-x86_64", HOME / ".local/share/jolt", HOME / ".cache/jolt"
+    PROGRAM = ROOT / "jolt"
+
+
+def version():
+    try:
+        return subprocess.run([PROGRAM, "--version"], stdout=subprocess.PIPE, text=True).stdout.strip()
+    except OSError as error:
+        return str(error)
+
+
+def helper_log():
+    logs = list(CACHES.glob("updates/*/update.log"))
+    return logs[0].read_text(errors="replace") if logs else ""
+
+
+def wait(what, done, seconds=120):
+    end = time.monotonic() + seconds
+    while not done():
+        if time.monotonic() > end:
+            sys.exit(f"waited too long until {what}\n{version()}\n{helper_log()}")
+        time.sleep(0.25)
+    print(f"{what} ({seconds - (end - time.monotonic()):.1f} s)", flush=True)
+
+
+def is_running():
+    if WINDOWS:
+        return b"jolt.exe" in subprocess.run(["tasklist", "/FI", "IMAGENAME eq jolt.exe"], stdout=subprocess.PIPE).stdout
+    return subprocess.run(["pgrep", "-f", f"^{PROGRAM}"], stdout=subprocess.DEVNULL).returncode == 0
+
+
+def stop():
+    if WINDOWS:
+        subprocess.run(["taskkill", "/F", "/IM", "jolt.exe"], stdout=subprocess.DEVNULL)
+    else:
+        subprocess.run(["pkill", "-f", f"^{PROGRAM}"])
+    wait("Jolt is closed", lambda: not is_running(), 20)
+
+
+def picture(path):
+    if MACOS:
+        command = ["screencapture", "-x", path]
+    elif WINDOWS:
+        code = (
+            "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $s = [Windows.Forms.Screen]::PrimaryScreen.Bounds;"
+            "$b = New-Object Drawing.Bitmap $s.Width, $s.Height; $g = [Drawing.Graphics]::FromImage($b);"
+            f"$g.CopyFromScreen($s.Location, [Drawing.Point]::Empty, $s.Size); $b.Save('{path}')"
+        )
+        command = ["powershell", "-NoProfile", "-Command", code]
+    else:
+        command = ["import", "-window", "root", path]
+    subprocess.run(command)
+
+
+def install(package):
+    """With the script that users run, which gets the package from a server here."""
+    with tempfile.TemporaryDirectory() as folder:
+        shutil.copy(package, folder)
+        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=folder)
+        handler.log_message = lambda *_: None
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            address = f"http://127.0.0.1:{server.server_port}"
+            line = f"{PLATFORM} {hashlib.sha256(package.read_bytes()).hexdigest()} {address}/{package.name}\n"
+            pathlib.Path(folder, "stable.txt").write_text(line)
+            shell = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"] if WINDOWS else ["sh"]
+            script = HERE / ("install.ps1" if WINDOWS else "install.sh")
+            subprocess.run([*shell, script], env={**os.environ, "JOLT_UPDATES": address}, check=True)
+            server.shutdown()
+
+
+def version_of(package):
+    return re.match(r"jolt-(.+?)-(macos|windows|linux)-", package.name)[1]
+
+
+def update(serve, package, project, log):
+    """Starts Jolt where there is an update for it."""
+    for old_log in CACHES.glob("updates/*/update.log"):
+        old_log.unlink()
+    server = subprocess.Popen([serve, version_of(package), package], stdout=subprocess.PIPE, text=True)
+    variables = dict(server.stdout.readline().strip().split("=", 1) for _ in range(2))
+    environment = {**os.environ, **variables, "JOLT_TRUST_ALL_PROJECTS": "1", "RUST_BACKTRACE": "1"}
+    jolt = subprocess.Popen([PROGRAM, project], env=environment, stdout=log, stderr=log)
+    try:
+        wait("Jolt has quit for the update", lambda: jolt.poll() is not None)
+        wait("the update is over", lambda: re.search(r" done$", helper_log(), re.MULTILINE) and is_running())
+    finally:
+        server.terminate()
+    print(helper_log(), flush=True)
+
+
+def main():
+    if not os.environ.get("CI"):
+        sys.exit("This replaces the Jolt you have. It is only for CI.")
+    serve, out, *packages = [pathlib.Path(argument).resolve() for argument in sys.argv[1:]]
+    old, new, broken = packages
+    out.mkdir(parents=True, exist_ok=True)
+    project = pathlib.Path(tempfile.mkdtemp(prefix="a project "))
+    (project / "main.rs").write_text('fn main() {\n    println!("Hello");\n}\n')
+
+    install(old)
+    assert version() == f"Jolt {version_of(old)}", version()
+    with open(out / "jolt.log", "w") as log:
+        update(serve, new, project, log)
+        assert version() == f"Jolt {version_of(new)}", version()
+        time.sleep(3)
+        picture(out / "updated.png")
+        assert is_running(), "the new version has ended"
+        stop()
+
+        update(serve, broken, project, log)
+        assert version() == f"Jolt {version_of(new)}", version()
+        assert "going back" in helper_log()
+        time.sleep(3)
+        picture(out / "went-back.png")
+        assert is_running(), "the old version has ended"
+        stop()
+    left = [entry.name for entry in ROOT.parent.iterdir() if "jolt-update" in entry.name]
+    assert not left, left
+
+    # Over a version that is there, which is newer.
+    install(old)
+    assert version() == f"Jolt {version_of(old)}", version()
+    if WINDOWS:
+        subprocess.run([ROOT / "uninstall.exe", "/S"], check=True)
+        # A copy of it goes on after it has ended.
+        wait("Jolt is uninstalled", lambda: not ROOT.exists(), 30)
+        found = subprocess.run(["reg", "query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\com.jolteditor.Jolt"])
+        assert found.returncode != 0, "it is still in the list of apps"
+    print("ok")
+
+
+main()

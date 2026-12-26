@@ -1,7 +1,8 @@
 # Distribution
 
-How Jolt gets onto people's machines and stays up to date. Most of this is a plan: so far there are the
-builds and tests in `.github/workflows/ci.yml` and the updater without its UI, in `crates/jolt-update`.
+How Jolt gets onto people's machines and stays up to date. So far there are the builds and tests in
+`.github/workflows/ci.yml`, the updater without its UI in `crates/jolt-update`, and the packages in `packaging`. Nothing
+is released yet: the rest is a plan.
 
 ## Decisions
 
@@ -63,6 +64,27 @@ address is ours, moving later changes nothing for installed copies.
 | Linux x64 | AUR, `jolt-bin` | `/usr` | The package manager |
 
 Linux arm64, Windows arm64 and Intel Macs follow once the first three work.
+
+### Making them
+
+| File in `packaging` | What it does |
+|---|---|
+| `macos.sh`, `windows.ps1`, `linux.sh` | Make the packages from a release build. The version is the one the program tells, and with `-nightly` in it the package is Jolt Nightly |
+| `licenses.sh` | Collects the licenses that come with Jolt. It stops at a crate whose license `about.toml` doesn't accept |
+| `install.sh`, `install.ps1` | The install scripts for updates.jolteditor.com |
+| `test_update.py` | Installs a version with the script, lets it update itself, and offers it one that doesn't start. Only for CI |
+| `icon/make.swift` | Makes the icons from `jolt.svg`, which is a placeholder |
+
+`.github/workflows/packages.yml` makes them all, tries them on each system and keeps them for two weeks. It publishes
+nothing.
+
+- **The version is in one crate** (`JOLT_VERSION` when building, or else the one in `Cargo.toml`), so another version
+  of the same source only builds that crate again.
+- **The install scripts read a list**, `stable.txt` or `nightly.txt` beside the feeds, since a shell can't read JSON. It
+  has a line for each platform: `macos-aarch64 <SHA-256> <address>`. It isn't signed. It comes from the same server as
+  the script, so a signature would prove nothing more.
+- **The Windows installer keeps to its own files.** Uninstalling leaves other files in the folder, and the settings.
+- **A nightly package sorts before its release** in apt and dnf, as `0.3.0~nightly.20270105`.
 
 NSIS rather than Inno Setup, because Inno Setup asks commercial users to buy a license.
 
@@ -277,29 +299,24 @@ It is made with `openssl req -x509 -newkey rsa:3072 -nodes -days 10950`, with th
 
 ## Before the first release
 
-- **Starting without a project:** Jolt opens the working directory, which is `/` for an app started
-  from the Dock. It needs the welcome screen, or the last project.
-- **Windows:** the executable is a console program, so a console window opens with it
-  (`windows_subsystem`).
-- **App icon, `Info.plist`**, **`.desktop` file** and the file types Jolt opens.
-- **updates.jolteditor.com** serving the feeds and install scripts.
+- **An icon** in place of the placeholder.
+- **A welcome screen.** Without a project on the command line, Jolt opens the last one, or asks for a folder if there is
+  none.
+- **Opening folders from the Finder**, and with Jolt's icon in the Dock (`on_open_urls`).
+- **The `jolt` command** on macOS and Windows, where nothing puts it in the `PATH`.
+- **A log file.** What Jolt logs is lost when it isn't started from a terminal.
+- **updates.jolteditor.com**, and a workflow that signs the feeds and writes the lists for the install scripts.
 - **The keys:** the macOS certificate, and those of the update feed with their spare.
-- **A release profile**, and the size and startup time it gives.
-- **Licenses:** packages have to carry `LICENSE`, `NOTICE`, the font licenses and those of the Rust
-  crates in the executable.
-- **Settings folders:** nightly needs its own, so that it can't break the stable version's settings.
-- **Linux:** a build needs at least the glibc of the system it was made on. CI uses Ubuntu 22.04
-  (glibc 2.35).
 
 ## Order of work
 
-1. Builds and tests on all three platforms.
-2. The items above.
-3. Packages that update themselves, tested with an update from one version to the next on each
+1. Builds and tests on all three platforms. Done.
+2. Packages that update themselves, tested with an update from one version to the next on each
    platform, including one that fails to start.
+3. The items above.
 4. Preview releases.
 5. The update UI.
 6. Homebrew, winget, then the apt, dnf and AUR packages.
 
-From step 3 on, CI installs the previous release and updates it to the new one on every platform before
+From step 4 on, CI installs the previous release and updates it to the new one on every platform before
 a release is published. A broken updater can't be fixed by an update.
