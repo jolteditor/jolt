@@ -12,7 +12,7 @@ Lines of code that form a bolt, with the name beside it.
 | `social.png` | The picture that shows with links to the repository |
 | `avatar.png` | The picture of an account |
 
-The files named after a background are transparent. The app icon is in `packaging/icon`.
+The files named after a background are transparent. The app icons are in `packaging/icon`.
 
 - **Colors:** black `#111317`, white `#FFFFFF`, yellow `#FFD21F`. The yellow is the same on every background.
 - **Small sizes:** on white, yellow fades when the logo is less than 24 px high. Use the app icon there.

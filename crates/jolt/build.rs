@@ -10,14 +10,15 @@ fn main() {
 
 #[cfg(windows)]
 fn resources() {
-    const ICON: &str = "../../packaging/icon/jolt.ico";
-    println!("cargo::rerun-if-changed={ICON}");
     let version = std::env::var("JOLT_VERSION").unwrap_or_else(|_| std::env::var("CARGO_PKG_VERSION").unwrap());
+    let (name, icon) = if version.contains("-canary") { ("Jolt Canary", "jolt-canary") } else { ("Jolt", "jolt") };
+    let icon = format!("../../packaging/icon/{icon}.ico");
+    println!("cargo::rerun-if-changed={icon}");
     let mut resource = winresource::WindowsResource::new();
     // gpui takes the windows' icon from the resource 1.
-    resource.set_icon_with_id(ICON, "1");
+    resource.set_icon_with_id(&icon, "1");
     // Task Manager and the like show the description as the name.
-    resource.set("ProductName", "Jolt").set("FileDescription", "Jolt");
+    resource.set("ProductName", name).set("FileDescription", name);
     resource.set("ProductVersion", &version).set("FileVersion", &version);
     resource.compile().expect("the resources compile");
 }

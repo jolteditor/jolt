@@ -24,7 +24,7 @@ try {
     Set-Content "$files/install.json" '{ "updates": "self" }' -Encoding ascii
     $kilobytes = [math]::Ceiling((Get-ChildItem $files -Recurse -File | Measure-Object Length -Sum).Sum / 1kb)
     $installer = Join-Path (Resolve-Path $Out) "jolt-$version-windows-x86_64.exe"
-    $icon = Resolve-Path "$PSScriptRoot/icon/jolt.ico"
+    $icon = Resolve-Path "$PSScriptRoot/icon/$command.ico"
     $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
     if (-not $makensis) { $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
     & $makensis -V2 -WX "-DNAME=$name" "-DID=$id" "-DCOMMAND=$command" "-DVERSION=$version" "-DNUMBERS=$numbers" `

@@ -25,7 +25,7 @@ desktop_file() {
 folder="$work/archive/$command"
 mkdir -p "$folder"
 install -m 755 "$program" "$folder/jolt"
-install -m 644 "$here/icon/jolt-512.png" "$folder/$id.png"
+install -m 644 "$here/icon/$command-512.png" "$folder/$id.png"
 cp -R "$licenses" "$folder/licenses"
 desktop_file @EXEC@ > "$folder/$id.desktop"
 echo '{ "updates": "self" }' > "$folder/install.json"
@@ -43,9 +43,9 @@ lay_out() {
     ln -s "../lib/$command/jolt" "$root/usr/bin/$command"
     desktop_file "$command" > "$root/usr/share/applications/$id.desktop"
     for size in 16 24 32 48 64 512; do
-        install -D -m 644 "$here/icon/jolt-$size.png" "$root/usr/share/icons/hicolor/${size}x$size/apps/$id.png"
+        install -D -m 644 "$here/icon/$command-$size.png" "$root/usr/share/icons/hicolor/${size}x$size/apps/$id.png"
     done
-    install -m 644 "$here/icon/jolt.svg" "$root/usr/share/icons/hicolor/scalable/apps/$id.svg"
+    install -m 644 "$here/icon/$command.svg" "$root/usr/share/icons/hicolor/scalable/apps/$id.svg"
     install -m 644 "$licenses"/* "$root/usr/share/doc/$command"
     printf '{ "updates": "external", "manager": "%s", "command": "%s" }\n' "$1" "$2" > "$root/usr/lib/$command/install.json"
 }

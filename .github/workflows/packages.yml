@@ -208,6 +208,10 @@ jobs:
           if ($process.ExitCode) { throw "the installer ended with $($process.ExitCode)" }
           $version = (& "$folder\jolt.exe" --version | Out-String).Trim()
           if ($version -ne "Jolt $env:JOLT_VERSION") { throw "it installed '$version'" }
+          # The build script chooses the name together with the icon.
+          $name = (Get-Item "$folder\jolt.exe").VersionInfo.ProductName
+          $expected = if ($version.Contains('-canary')) { 'Jolt Canary' } else { 'Jolt' }
+          if ($name -ne $expected) { throw "the program is called '$name'" }
       - name: Open the disk image
         if: runner.os == 'macOS'
         run: |

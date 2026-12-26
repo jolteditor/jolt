@@ -16,7 +16,7 @@ app="$work/image/$name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out"
 
 cp "$program" "$app/Contents/MacOS/jolt"
-cp "$here/icon/jolt.icns" "$app/Contents/Resources"
+cp "$here/icon/$command.icns" "$app/Contents/Resources/jolt.icns"
 cp -R "$licenses" "$app/Contents/Resources/licenses"
 echo '{ "updates": "self" }' > "$app/Contents/Resources/install.json"
 # The oldest system that the program was built for.
