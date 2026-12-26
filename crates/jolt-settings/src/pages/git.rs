@@ -15,6 +15,7 @@
 use gpui::{
     App, AppContext as _, Context, Entity, Global, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
+use jolt_ui::browse_field::{Browse, BrowseField};
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
@@ -386,13 +387,7 @@ impl GitPage {
             .h(px(height))
             // `GridBagConstraints.WEST`: the label centered in the field's row.
             .child(div().absolute().left_0().top(px(((field_height - label_height) / 2.).floor())).child(label_cell.element))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(field_x))
-                    .top_0()
-                    .child(BorderedField::new(self.executable.clone(), field_width).extension("expui/inline/browse.svg")),
-            )
+            .child(div().absolute().left(px(field_x)).top_0().child(BrowseField::new(self.executable.clone(), field_width, Browse::File)))
             .child(div().absolute().left(px(width - test_width)).top_0().child(Button::new("git-test", test.clone()).unported()))
             .child(div().absolute().left(px(field_x)).top(px(field_height)).child(check.element));
         // The field takes what is left, so the check box's column is what the panel needs.

@@ -326,10 +326,13 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Owners that handle keys (popup lists, Search Everywhere, speed search, find bar) claim them
     first.
   - Search fields show the hand over their clickable icons.
+  - Fields for a path have a browse button (`browse_field.rs`, `TextFieldWithBrowseButton`): a click, Tab and Space, or Shift+Enter
+    in the field opens the system's chooser, and the path chosen goes into the field. On the Git page and System Settings.
 - **Checked:** 47 keys and double clicks on 29 texts, text, caret and selection after each. How far a color field's digits
   scroll, for each place of the caret.
 - **Missing:** search history popup (and Alt+Up/Down through it), field tooltips, camel-hump word
-  moves, kill ring actions, the word iterator for ideographs and kana. A read-only field's caret is fainter in the
+  moves, kill ring actions, the word iterator for ideographs and kana. The browse button's chooser starts in the folder used last,
+  not at the field's path. A read-only field's caret is fainter in the
   reference build; the rule for it isn't in IntelliJ's code or the Java source at hand.
 
 #### Combo boxes

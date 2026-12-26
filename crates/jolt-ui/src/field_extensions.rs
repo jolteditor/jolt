@@ -129,6 +129,12 @@ impl Extension {
         }
     }
 
+    /// The button of a field for a path (`ComponentWithBrowseButton`), which does nothing without `on_click`.
+    pub fn browse(tooltip: crate::help_tooltip::HelpTooltip, on_click: Option<impl Fn(&mut Window, &mut App) + 'static>) -> Self {
+        let on_click = on_click.map(|on_click| Rc::new(on_click) as ClickHandler);
+        Self { on_click, tooltip: Some(tooltip), ..Self::button("expui/inline/browse.svg") }
+    }
+
     /// An icon after the text that runs `on_click` (`Extension.create(icon, hoverIcon, tooltip, action)`).
     pub fn action(
         icon: impl Into<SharedString>,
@@ -321,6 +327,9 @@ pub fn render_holder(id: impl Into<gpui::ElementId>, extension: &Extension, hold
     let group = SharedString::from(format!("field-extension-{id}"));
     let tip = gpui::ElementId::from(SharedString::from(format!("{id}-tip")));
     let on_click = extension.on_click.clone();
+    if let Some(on_click) = on_click.clone().filter(|_| extension.focusable) {
+        return Some(IconButton { id, icon, hovered, holder, tooltip: extension.tooltip.clone(), on_click }.into_any_element());
+    }
     // The history popup's icon counts too, though it isn't ported.
     let clickable = on_click.is_some() || extension.unported;
     // `paintHoverEffect`: the New UI's background under a clickable icon, but the clear one's.
@@ -349,6 +358,63 @@ pub fn render_holder(id: impl Into<gpui::ElementId>, extension: &Extension, hold
         Some(tooltip) => tooltip.wrap(element, tip).into_any_element(),
         None => element.into_any_element(),
     })
+}
+
+/// `TextFieldWithPopupHandlerUI.IconButton`: a focusable extension is a button of its own, which Tab reaches and Space presses.
+#[derive(gpui::IntoElement)]
+struct IconButton {
+    id: gpui::ElementId,
+    icon: SharedString,
+    hovered: SharedString,
+    holder: Holder,
+    tooltip: Option<crate::help_tooltip::HelpTooltip>,
+    on_click: ClickHandler,
+}
+
+impl gpui::RenderOnce for IconButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl gpui::IntoElement {
+        use crate::ActiveTheme as _;
+        use gpui::{
+            InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
+        };
+        let focus = crate::button::take_focus(&self.id, None, true, window, cx);
+        let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active();
+        let theme = cx.theme();
+        let (ring, arc) = (theme.color_or("Component.focusColor", 0x3871E1), theme.int("Button.arc", 8) as f32);
+        let group = SharedString::from(format!("field-extension-{}", self.id));
+        let tip = gpui::ElementId::from(SharedString::from(format!("{}-tip", self.id)));
+        let Holder { x, y, size, height, icon_x, icon_y } = self.holder;
+        let place = move || div().absolute().left(px(icon_x - x)).top(px(icon_y - y)).size(px(ICON_SIZE));
+        let on_click = self.on_click;
+        let button = div()
+            .id(self.id)
+            .group(group.clone())
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(size))
+            .h(px(height))
+            .cursor(gpui::CursorStyle::PointingHand)
+            // The field around it doesn't take the focus from it. The handlers added last run first, so this one runs after
+            // the button took the focus.
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(HoverBackground { group: group.clone() })
+            .when(focused, |button| {
+                // `DarculaNewUIUtil.drawRoundedRectangle`, `DarculaUIUtil.LW` thick.
+                button.child(div().absolute().size_full().rounded(px(arc / 2.)).border_1().border_color(ring))
+            })
+            .child(place().group_hover(group.clone(), |style| style.invisible()).child(crate::icon(self.icon)))
+            .child(place().invisible().group_hover(group, |style| style.visible()).child(crate::icon(self.hovered)));
+        let button = match focus {
+            Some(focus) => crate::button::with_focus(button, focus, None),
+            None => button,
+        };
+        let button = button.on_click(move |_, window, cx| on_click(window, cx));
+        match self.tooltip {
+            Some(tooltip) => tooltip.install_on(button, tip, window, cx),
+            None => button,
+        }
+    }
 }
 
 /// The background a hovered icon's holder gets (`ActionButton.hoverBackground`,

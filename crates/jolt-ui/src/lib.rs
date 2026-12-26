@@ -11,6 +11,7 @@ pub mod application_activation;
 pub mod badge;
 pub mod balloon;
 pub mod bookmark_icon;
+pub mod browse_field;
 pub mod button;
 pub mod calendar_pane;
 pub mod checkbox;

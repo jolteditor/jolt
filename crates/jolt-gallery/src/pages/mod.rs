@@ -58,7 +58,7 @@ pub const PAGES: &[Page] = &[
     page!("checkboxes", "Check boxes and radio buttons", INPUTS, ["checkbox"], choices::checkboxes),
     page!("combo-boxes", "Combo boxes", INPUTS, ["combo_box", "combo_box_button"], choices::combo_boxes),
     page!("slider", "Slider", INPUTS, ["slider"], choices::slider),
-    page!("text-fields", "Text fields", INPUTS, ["text_field", "form", "int_text_field", "spinner"], fields::text_fields),
+    page!("text-fields", "Text fields", INPUTS, ["text_field", "form", "browse_field", "int_text_field", "spinner"], fields::text_fields),
     page!(
         "search-fields",
         "Search fields",

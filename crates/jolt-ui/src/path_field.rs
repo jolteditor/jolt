@@ -16,6 +16,7 @@ use gpui::{
 };
 
 use crate::ActiveTheme;
+use crate::browse_field::{self, Browse};
 use crate::button::Button;
 use crate::combo_box::ComboBox;
 use crate::help_tooltip::HelpTooltip;
@@ -128,22 +129,9 @@ impl PathField {
 
     /// `BrowseFolderRunnable`: the system's chooser of a folder, whose path goes into the field.
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let options = gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(self.prompt.clone()) };
-        let chosen = cx.prompt_for_paths(options);
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = chosen.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            this.update_in(cx, |this, window, cx| {
-                this.field.update(cx, |field, cx| {
-                    field.set_text(&path.display().to_string(), cx);
-                    field.move_to_end(cx);
-                });
-                let focus = this.field.focus_handle(cx);
-                window.focus(&focus, cx);
-            })
-            .ok();
-        })
-        .detach();
+        let focus = self.field.focus_handle(cx);
+        let prompt = Some(self.prompt.clone());
+        browse_field::browse(&self.field, Browse::Folder, prompt, window, cx, move |window, cx| window.focus(&focus, cx));
     }
 }
 
@@ -165,12 +153,7 @@ impl Render for PathField {
             combo.lay_out(width - button);
         });
         // `MyDoClickAction`: the button's shortcut, which its tooltip shows.
-        let shortcut = if cfg!(target_os = "macos") {
-            crate::popup_menu::mac_shortcut_text(&[(false, false, true, false, "enter")])
-        } else {
-            "Shift+Enter".to_owned()
-        };
-        let tooltip = HelpTooltip::new(shortcut);
+        let tooltip = HelpTooltip::new(browse_field::shortcut_text());
         let browse = Button::browse("browse")
             .focusable(false)
             .laid_out_height(height)
@@ -180,8 +163,7 @@ impl Render for PathField {
             .h(px(height))
             .flex()
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                let key = &event.keystroke;
-                if key.key == "enter" && key.modifiers == gpui::Modifiers::shift() {
+                if browse_field::is_shortcut(event) {
                     this.browse(window, cx);
                     cx.stop_propagation();
                 }

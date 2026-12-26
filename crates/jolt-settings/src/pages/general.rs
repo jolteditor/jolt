@@ -10,8 +10,9 @@ use std::time::Duration;
 use gpui::{
     App, AppContext as _, Context, Entity, Global, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
+use jolt_ui::browse_field::{Browse, BrowseField};
 use jolt_ui::checkbox::CheckBox;
-use jolt_ui::form::{BorderedField, field_width};
+use jolt_ui::form::field_width;
 use jolt_ui::int_text_field::{self, IntTextField};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use serde_json::{Value, json};
@@ -231,12 +232,9 @@ impl Render for GeneralPage {
             Row::labeled(
                 directory.clone(),
                 vec![
-                    Cell::field(
-                        BorderedField::new(self.default_directory.clone(), directory_width).extension("expui/inline/browse.svg"),
-                        directory_width,
-                    )
-                    .unported()
-                    .searchable(directory.clone()),
+                    Cell::field(BrowseField::new(self.default_directory.clone(), directory_width, Browse::Folder), directory_width)
+                        .unported()
+                        .searchable(directory.clone()),
                 ],
             )
             .indent(1),

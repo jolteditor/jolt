@@ -1,0 +1,192 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-api/src/com/intellij/openapi/ui/TextFieldWithBrowseButton.java
+// - platform/platform-api/src/com/intellij/openapi/ui/ComponentWithBrowseButton.java
+// - platform/platform-api/src/com/intellij/openapi/ui/BrowseFolderRunnable.java
+
+//! A text field for a path, with a button in it that opens the system's chooser (`TextFieldWithBrowseButton`).
+
+use gpui::{App, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, RenderOnce, SharedString, Window, div};
+
+use crate::field_extensions::Extension;
+use crate::form::BorderedField;
+use crate::help_tooltip::HelpTooltip;
+use crate::popup_menu::ActionTexts;
+use crate::text_field::TextField;
+
+/// What the chooser lets choose (`FileChooserDescriptor`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Browse {
+    File,
+    Folder,
+}
+
+/// `BrowseFolderRunnable`: opens the system's chooser, with `prompt` on its button, and puts the path chosen into `field`; `then`
+/// runs after that.
+pub fn browse(
+    field: &Entity<TextField>,
+    what: Browse,
+    prompt: Option<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    let folder = what == Browse::Folder;
+    let chosen = cx.prompt_for_paths(gpui::PathPromptOptions { files: !folder, directories: folder, multiple: false, prompt });
+    let field = field.clone();
+    window
+        .spawn(cx, async move |cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            cx.update(|window, cx| {
+                field.update(cx, |field, cx| {
+                    field.set_text(&path.display().to_string(), cx);
+                    field.move_to_end(cx);
+                });
+                then(window, cx);
+            })
+            .ok();
+        })
+        .detach();
+}
+
+/// The browse button's shortcut (`ComponentWithBrowseButton`), as its tooltip shows it.
+pub(crate) fn shortcut_text() -> String {
+    if cfg!(target_os = "macos") {
+        crate::popup_menu::mac_shortcut_text(&[(false, false, true, false, "enter")])
+    } else {
+        "Shift+Enter".to_owned()
+    }
+}
+
+/// Whether a key is the browse button's shortcut.
+pub(crate) fn is_shortcut(event: &KeyDownEvent) -> bool {
+    event.keystroke.key == "enter" && event.keystroke.modifiers == gpui::Modifiers::shift()
+}
+
+#[derive(IntoElement)]
+pub struct BrowseField {
+    field: Entity<TextField>,
+    width: f32,
+    what: Browse,
+}
+
+impl BrowseField {
+    pub fn new(field: Entity<TextField>, width: f32, what: Browse) -> Self {
+        Self { field, width, what }
+    }
+}
+
+impl RenderOnce for BrowseField {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let enabled = self.field.read(cx).is_enabled();
+        let (field, what) = (self.field.clone(), self.what);
+        let choose = move |window: &mut Window, cx: &mut App| browse(&field, what, None, window, cx, |_, _| {});
+        // `ComponentWithBrowseButton.getTooltip`.
+        let text = ActionTexts::message("messages.UIBundle", "component.with.browse.button.browse.button.tooltip.text", &[], cx);
+        let tooltip = HelpTooltip::new(format!("{} ({})", text.unwrap_or_else(|| "Browse\u{2026}".into()), shortcut_text()));
+        let button = Extension::browse(tooltip, enabled.then(|| choose.clone()));
+        let field = BorderedField::new(self.field, self.width).with_extension(button);
+        div()
+            .capture_key_down(move |event, window, cx| {
+                if enabled && is_shortcut(event) {
+                    choose(window, cx);
+                    cx.stop_propagation();
+                }
+            })
+            .child(field)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext as _, Context, Focusable as _, Modifiers, Render, TestAppContext, VisualTestContext, point, px};
+
+    use super::*;
+    use crate::form::{FIELD_INSETS, field_height};
+
+    const WIDTH: f32 = 200.;
+
+    struct Fields([Entity<TextField>; 2]);
+
+    impl Render for Fields {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let [file, folder] = self.0.clone();
+            div().child(BrowseField::new(file, WIDTH, Browse::File)).child(BrowseField::new(folder, WIDTH, Browse::Folder))
+        }
+    }
+
+    fn texts(fields: &Entity<Fields>, cx: &mut VisualTestContext) -> [String; 2] {
+        fields.read_with(cx, |fields, cx| fields.0.each_ref().map(|field| field.read(cx).text().to_owned()))
+    }
+
+    /// Answers the chooser that opened, checking what it lets choose, with `path`.
+    fn choose(path: &str, folder: bool, cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_paths(), "no chooser opened for {path}");
+        cx.simulate_path_prompt_response(|options| {
+            assert_eq!((options.files, options.directories, options.multiple), (!folder, folder, false));
+            Some(vec![path.into()])
+        });
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_paths(), "another chooser opened");
+    }
+
+    /// A key presses a button as it comes up.
+    fn press_space(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        let keystroke = gpui::Keystroke::parse("space").expect("a key");
+        cx.simulate_event(gpui::KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    }
+
+    #[gpui::test]
+    fn the_button_opens_the_chooser(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (fields, cx) = cx.add_window_view(|_, cx| Fields(std::array::from_fn(|_| cx.new(TextField::new))));
+        cx.run_until_parked();
+        let height = cx.update(|_, cx| field_height(cx));
+        // The margin at the right and half of the button.
+        let button = |row: f32| point(px(WIDTH - FIELD_INSETS - 6. - 10.), px(height * (row + 0.5)));
+
+        cx.simulate_click(button(0.), Modifiers::default());
+        choose("/bin/git", false, cx);
+        cx.simulate_click(button(1.), Modifiers::default());
+        choose("/home", true, cx);
+        assert_eq!(texts(&fields, cx), ["/bin/git", "/home"]);
+        // A click leaves the focus on the button.
+        press_space(cx);
+        choose("/usr", true, cx);
+        assert_eq!(texts(&fields, cx), ["/bin/git", "/usr"]);
+
+        // The text takes the focus and opens nothing; the shortcut does.
+        cx.simulate_click(point(px(20.), px(height / 2.)), Modifiers::default());
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_paths());
+        cx.simulate_keystrokes("shift-enter");
+        choose("/bin/sh", false, cx);
+
+        // Tab goes on to the button, which Space presses, and from there to the next field.
+        let first = fields.read_with(cx, |fields, _| fields.0[0].clone());
+        cx.update(|window, cx| {
+            assert!(first.focus_handle(cx).is_focused(window));
+            window.focus_next(cx);
+            assert!(!first.focus_handle(cx).is_focused(window));
+        });
+        press_space(cx);
+        choose("/bin/ls", false, cx);
+        assert_eq!(texts(&fields, cx), ["/bin/ls", "/usr"]);
+        let second = fields.read_with(cx, |fields, _| fields.0[1].clone());
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            assert!(second.focus_handle(cx).is_focused(window));
+        });
+
+        // A disabled field's button does nothing.
+        first.update(cx, |field, cx| field.set_enabled(false, cx));
+        cx.run_until_parked();
+        cx.simulate_click(button(0.), Modifiers::default());
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_paths());
+    }
+}

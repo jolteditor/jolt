@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Entity, ParentElement as _, SharedString, Styled as _, Window, div, px};
 use jolt_theme::Color;
+use jolt_ui::browse_field::{Browse, BrowseField};
 use jolt_ui::calendar_pane::CalendarPane;
 use jolt_ui::color_panel::ColorPanel;
 use jolt_ui::date_picker::DatePicker;
@@ -57,7 +58,7 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
                     focusable("Disabled", field(disabled).enabled(false)),
                     focusable("Warning", field(warning).outline(Some(Outline::Warning))),
                     focusable("Error", field(error).outline(Some(Outline::Error))),
-                    focusable("Browse button", field(extended.clone()).extension("expui/inline/browse.svg")),
+                    focusable("Browse button", BrowseField::new(extended.clone(), WIDTH, Browse::File)),
                 ],
             ),
             section(

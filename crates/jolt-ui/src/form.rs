@@ -140,13 +140,7 @@ impl BorderedField {
         self
     }
 
-    /// A button extension (`Extension.create`) with `icon`, such as a browse button's folder.
-    pub fn extension(mut self, icon: impl Into<SharedString>) -> Self {
-        self.extensions.push(Extension::button(icon));
-        self
-    }
-
-    /// An extension of any kind, laid out after those added before it.
+    /// An extension, laid out after those added before it.
     pub fn with_extension(mut self, extension: Extension) -> Self {
         self.extensions.push(extension);
         self
@@ -219,6 +213,8 @@ impl RenderOnce for BorderedField {
                     theme.color_or("Component.disabledBorderColor", 0x393B40)
                 })
         };
+        // Each field's extensions have a focus and a tooltip of their own.
+        let id = gpui::ElementId::from(("field-extension", self.field.entity_id()));
         let field = self.field.clone();
         div()
             .relative()
@@ -249,11 +245,9 @@ impl RenderOnce for BorderedField {
                     .h(px(body_height))
                     .child(field.clone()),
             )
-            .children(
-                self.extensions.iter().zip(&layout.holders).enumerate().filter_map(|(index, (extension, holder))| {
-                    field_extensions::render_holder(("field-extension", index), extension, *holder)
-                }),
-            )
+            .children(self.extensions.iter().zip(&layout.holders).enumerate().filter_map(|(index, (extension, holder))| {
+                field_extensions::render_holder((id.clone(), index.to_string()), extension, *holder)
+            }))
             .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| TextField::focus(&field, window, cx))
     }
 }
