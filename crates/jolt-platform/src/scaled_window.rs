@@ -85,6 +85,11 @@ pub(super) fn window_params(mut params: WindowParams, app_id: &str) -> WindowPar
     params
 }
 
+/// A window's content, at the bottom of its frame.
+fn below_title_bar(frame: Bounds<Pixels>, content: Size<Pixels>) -> Bounds<Pixels> {
+    Bounds::new(gpui::point(frame.origin.x, frame.bottom() - content.height), content)
+}
+
 fn unscaled_input(mut input: PlatformInput) -> PlatformInput {
     let position = match &mut input {
         PlatformInput::MouseDown(event) => &mut event.position,
@@ -172,8 +177,11 @@ macro_rules! forward_mut {
 }
 
 impl PlatformWindow for ScaledWindow {
+    /// Where the content is, for a place in it to be found on the screen. gpui has the title bar in them on macOS, unless the
+    /// content is under it, and on no other system.
     fn bounds(&self) -> Bounds<Pixels> {
-        unscaled_bounds(self.inner.bounds())
+        let bounds = self.inner.bounds();
+        unscaled_bounds(if cfg!(target_os = "macos") { below_title_bar(bounds, self.inner.content_size()) } else { bounds })
     }
 
     fn window_bounds(&self) -> WindowBounds {
@@ -434,5 +442,19 @@ impl PlatformDisplay for ScaledDisplay {
 
     fn default_bounds(&self) -> Bounds<Pixels> {
         unscaled_bounds(self.0.default_bounds())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_content_is_below_the_title_bar() {
+        let frame = Bounds::new(gpui::point(px(100.), px(50.)), gpui::size(px(800.), px(632.)));
+        let content = Bounds::new(gpui::point(px(100.), px(82.)), gpui::size(px(800.), px(600.)));
+        assert_eq!(below_title_bar(frame, content.size), content);
+        // Under a title bar, or in full screen, it is all of the window.
+        assert_eq!(below_title_bar(frame, frame.size), frame);
     }
 }

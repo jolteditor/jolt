@@ -15,7 +15,7 @@ use std::sync::Arc;
 use chrono::{Datelike as _, TimeZone as _};
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, Render, RenderImage, Styled, Subscription, Window, WindowHandle, canvas, div, point, px,
+    ParentElement, Pixels, Render, RenderImage, Styled, Subscription, Window, WindowHandle, canvas, div, px,
 };
 
 use crate::calendar_pane::{CalendarEvent, CalendarPane};
@@ -146,10 +146,8 @@ impl DatePicker {
         let year = date.unwrap_or_else(|| chrono::Local::now().date_naive()).year();
         let (width, height) = CalendarPane::preferred_size(year, window, cx);
         let size = gpui::size(px(width + 2. * POPUP_INSETS_X), px(height + 2. * POPUP_INSETS_Y));
-        // `popup.show(peer, 0, peer.getHeight())`, in the screen: the window's content may sit
-        // under a title bar.
-        let title = window.bounds().size.height - window.viewport_size().height;
-        let origin = window.bounds().origin + point(bounds.left(), bounds.bottom() + title);
+        // `popup.show(peer, 0, peer.getHeight())`, in the screen.
+        let origin = window.bounds().origin + bounds.bottom_left();
         let options = gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(origin, size))),
             titlebar: None,
