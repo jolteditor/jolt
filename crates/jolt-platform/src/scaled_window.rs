@@ -65,9 +65,9 @@ fn screen_size(size: Size<Pixels>) -> Size<Pixels> {
     if factor() == 1. { size } else { size.map(|value| px((f32::from(value) * factor() - 0.01).ceil())) }
 }
 
+/// At a whole position, as all of AWT's are: AppKit makes a new window at a fraction larger, up to the next whole one.
 fn screen_bounds(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
-    let origin = if factor() == 1. { bounds.origin } else { to_screen(bounds.origin).map(|value| value.round()) };
-    Bounds::new(origin, screen_size(bounds.size))
+    Bounds::new(to_screen(bounds.origin).map(|value| value.round()), screen_size(bounds.size))
 }
 
 fn unscaled_window_bounds(bounds: WindowBounds) -> WindowBounds {
@@ -448,6 +448,14 @@ impl PlatformDisplay for ScaledDisplay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_window_is_at_a_whole_position() {
+        let size = gpui::size(px(256.), px(268.));
+        let at = |x, y| Bounds::new(gpui::point(px(x), px(y)), size);
+        assert_eq!(screen_bounds(at(100.4, 300.5)), at(100., 301.));
+        assert_eq!(screen_bounds(at(-100.4, 300.)), at(-100., 300.));
+    }
 
     #[test]
     fn the_content_is_below_the_title_bar() {
