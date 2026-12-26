@@ -17,17 +17,8 @@ use jolt_editor::document::{Encoding, FileFormat};
 use jolt_ui::notification_balloon::NotificationType;
 
 /// The actions that run on the current file as they do from its popup menu.
-const FILE_ACTIONS: [&str; 9] = [
-    "RenameFile",
-    "NewFile",
-    "NewDir",
-    "NewScratchFile",
-    "OpenInRightSplit",
-    "Git.Add",
-    "Annotate",
-    "Compare.SameVersion",
-    "ChangesView.Revert",
-];
+const FILE_ACTIONS: [&str; 8] =
+    ["RenameFile", "NewFile", "NewDir", "OpenInRightSplit", "Git.Add", "Annotate", "Compare.SameVersion", "ChangesView.Revert"];
 
 /// The bookmarks of files selected in the Project view.
 pub(super) fn bookmark_of(files: &[PathBuf]) -> Option<BookmarkContext> {
@@ -187,6 +178,12 @@ impl Workbench {
                 };
                 cx.defer(move |cx| _ = next.update(cx, |_, window, _| window.activate_window()));
             }
+            "NewScratchFile" => self.new_scratch_file(paths.into_iter().next(), in_editor, window, cx),
+            crate::scratches::NEW_BUFFER => self.editors.update(cx, |editors, cx| editors.new_scratch_buffer(window, cx)),
+            crate::scratches::SHOW_FILES => {
+                self.show_recent_locations(crate::recent_locations::Source::Scratches, false, window, cx);
+            }
+            crate::scratches::CHANGE_LANGUAGE => self.change_language(paths, window, cx),
             id if FILE_ACTIONS.contains(&id) => {
                 let path = paths.into_iter().next().unwrap_or_else(|| self.root.clone());
                 let context = self.file_context(path, cx);

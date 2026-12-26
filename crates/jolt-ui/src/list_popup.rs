@@ -4,6 +4,7 @@
 // - platform/platform-impl/src/com/intellij/ui/popup/AbstractPopup.java
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/ToolWindowContentUi.java
 // - platform/platform-impl/src/com/intellij/ui/popup/list/PopupListElementRenderer.java
+// - platform/platform-api/src/com/intellij/ui/popup/list/GroupedItemsListRenderer.java
 // - platform/platform-impl/src/com/intellij/ui/popup/list/PopupInlineActionsSupportImpl.kt
 // - platform/platform-impl/src/com/intellij/ui/popup/list/InlineActionsUtil.kt
 // - platform/platform-impl/src/com/intellij/ui/popup/PopupFactoryImpl.java (scaleIconToSize)
@@ -172,6 +173,8 @@ pub struct ListItem {
     pub mnemonic: Option<char>,
     /// The text's color, where it isn't the list's; a selected one has the selection's.
     pub color: Option<gpui::Hsla>,
+    /// What typing finds it by besides its text (`ListPopupStep.getIndexedString`).
+    pub indexed: Option<SharedString>,
 }
 
 /// A row's own font (`listCellRenderer`'s `text { font = … }`, `SimpleColoredComponent.setFont`).
@@ -309,6 +312,20 @@ impl ListItem {
             search: SearchShow::Always,
             mnemonic: None,
             color: None,
+            indexed: None,
+        }
+    }
+
+    pub fn indexed(mut self, indexed: impl Into<SharedString>) -> Self {
+        self.indexed = Some(indexed.into());
+        self
+    }
+
+    /// Whether what is typed finds it (`WizardPopup.shouldBeShowing`).
+    fn matches(&self, matcher: &crate::name_matcher::MinusculeMatcher) -> bool {
+        match &self.indexed {
+            Some(indexed) => matcher.matches(&format!("{}{}{indexed}", self.text, crate::speed_search::HARD_SEPARATORS)),
+            None => matcher.matches(&self.text),
         }
     }
 
@@ -405,6 +422,8 @@ pub enum ListPopupEvent {
 /// How a list popup looks where its owner sets it: its least width and its list's background.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ListStyle {
+    /// Its size with its border, whatever it holds (`JBPopup.setSize`).
+    pub size: Option<gpui::Size<f32>>,
     pub initial: Option<&'static str>,
     /// The item selected at first, by its place among the items (`getDefaultOptionIndex`).
     pub initial_index: Option<usize>,
@@ -692,6 +711,10 @@ impl ListPopup {
 
     pub fn with_style(mut self, style: ListStyle) -> Self {
         self.style = style;
+        // It selects the first item.
+        if style.speed_search {
+            self = self.with_speed_search();
+        }
         if let Some(id) = style.initial {
             self = self.with_selected(id)
         }
@@ -817,11 +840,14 @@ impl ListPopup {
                         SearchShow::Always => true,
                         SearchShow::OnlyWhileSearching => holding,
                         SearchShow::NotWhileSearching => !holding,
-                    } && matcher.as_ref().is_none_or(|matcher| matcher.matches(&item.text));
+                    } && matcher.as_ref().is_none_or(|matcher| item.matches(matcher));
                     if !passes {
                         continue;
                     }
-                    entries.extend(separator.take());
+                    // `GroupedItemsListRenderer.hasSeparator`: the first row has only one with a caption above it.
+                    let is_shown = |separator: &ListEntry| !entries.is_empty() || !matches!(separator, ListEntry::Separator);
+                    let separator = separator.take().filter(is_shown);
+                    entries.extend(separator);
                     shown.push((at, entries.len()));
                     let text = item.text.to_uppercase();
                     if holding && full.is_none() && text == upper {
@@ -1833,6 +1859,9 @@ impl ListPopup {
     fn size(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
         if let Some(size) = self.speed_search.as_ref().and_then(|search| search.size) {
             return size;
+        }
+        if let Some(size) = self.style.size {
+            return size.map(|side| side - 2. * crate::popup_window::border_inset(crate::popup_window::default_content_border(cx)));
         }
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);

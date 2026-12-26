@@ -105,6 +105,7 @@ icons! {
         GITIGNORE = "expui/fileTypes/gitignore.svg",
         IGNORED = "expui/fileTypes/ignored.svg",
         SHELL = "expui/fileTypes/shell.svg",
+        SCRATCH = "expui/fileTypes/scratch.svg",
         HTML = "expui/fileTypes/html.svg",
         CSS = "expui/fileTypes/css.svg",
         JAVASCRIPT = "expui/fileTypes/javaScript.svg",

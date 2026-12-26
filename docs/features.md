@@ -1695,8 +1695,25 @@ What the language servers tell about a declaration, in a row of its own above it
 
 #### Scratch files
 
-- **Works:** the Scratches pane, scratch from selection, New Scratch File (plain text).
-- **Missing:** language chooser (always plain text), scratch buffers.
+- **Works:**
+  - The Scratches pane; the badge on scratch files' icons; "Scratches" as the navigation bar's first item.
+  - New Scratch File (⇧⌘N): the language popup with the last four used, plain text and "From selection", search by name or
+    extension. The file goes next to the current one if that is a scratch file, and undoing asks first.
+  - New Scratch Buffer (`buffer1.txt` to `buffer5.txt` in turn), only through Find Action or a shortcut of one's own.
+  - Change Language in the editor's, tabs' and Project view's menus, with undo.
+  - Show Scratch Files: the Recent Locations popup over them, with Show edited only and Delete.
+  - "Create new scratch file from selection" in Show Context Actions.
+- **Missing:**
+  - Export to Scratch File (a list's, tree's or console's text).
+  - The language at the caret where one is embedded in another; "From selection" takes the file's.
+  - List popups selecting the entry chosen most often for the typed text (`autoSelectUsingStatistics`).
+- **Differs:**
+  - A scratch file's language is always its extension's. IntelliJ keeps a language per file, and renames only files whose
+    extension matched the old one.
+  - The languages listed are those Jolt knows, so the popup is narrower.
+- **Checked:** popup (opened, searching, nothing found, with a selection), badge, navigation bar, menus' entries and Show
+  Scratch Files against the reference; the popup in the dark theme too.
+- **Not checked:** the popup's edges on screen, the error for a file that can't be created, Windows and Linux.
 
 #### Editor context menu
 

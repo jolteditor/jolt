@@ -83,6 +83,7 @@ pub(crate) use quick_switch::{is_compact, is_enabled as is_quick_switch_enabled}
 mod problems;
 mod process_balloons;
 mod quick_switch;
+mod scratches;
 mod select_in;
 mod stripe_drag;
 mod stripes;
@@ -1129,13 +1130,19 @@ impl Workbench {
         self.switcher = Some(popup);
     }
 
-    fn show_recent_locations(&mut self, only_edited: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_recent_locations(
+        &mut self,
+        source: crate::recent_locations::Source,
+        only_edited: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use crate::recent_locations::{self, RecentLocationsEvent};
         if self.recent_locations.is_some() {
             return;
         }
         let (area, servers) = (self.editors.downgrade(), self.language_servers.downgrade());
-        let popup = recent_locations::show(self.root.clone(), area, servers, only_edited, window, cx);
+        let popup = recent_locations::show(self.root.clone(), area, servers, (source, only_edited), window, cx);
         cx.subscribe_in(&popup, window, |this, _, event, window, cx| match event {
             RecentLocationsEvent::Closed => {
                 // Kept until what was chosen, which it tells next, has arrived.
@@ -1146,6 +1153,8 @@ impl Workbench {
                 let places = places.clone();
                 this.editors.update(cx, |editors, cx| editors.go_to_places(places, window, cx));
             }
+            RecentLocationsEvent::Open(paths) => paths.iter().for_each(|path| this.open_file(path.clone(), window, cx)),
+            RecentLocationsEvent::Delete(paths) => this.delete(paths, window, cx),
         })
         .detach();
         self.recent_locations = Some(popup);
@@ -1172,7 +1181,7 @@ impl Workbench {
             SwitcherEvent::CloseFile(path, edited) => {
                 self.editors.update(cx, |editors, cx| editors.close_recent(path, *edited, window, cx));
             }
-            SwitcherEvent::Locations(edited) => self.show_recent_locations(*edited, window, cx),
+            SwitcherEvent::Locations(edited) => self.show_recent_locations(Default::default(), *edited, window, cx),
             SwitcherEvent::FindFile(text) => {
                 self.search_everywhere_for("FileSearchEverywhereContributor", Some(text.clone()), window, cx);
             }
@@ -2888,7 +2897,7 @@ impl Workbench {
             "GotoSymbol" => self.show_search_everywhere("SymbolSearchEverywhereContributor", window, cx),
             "SearchEverywhere" => self.show_search_everywhere("AllTab", window, cx),
             "RecentFiles" | "RecentChangedFiles" | "Switcher" => self.show_switcher(id, window, cx),
-            "RecentLocations" => self.show_recent_locations(false, window, cx),
+            "RecentLocations" => self.show_recent_locations(Default::default(), false, window, cx),
             crate::usage_view::history::ACTION => self.show_recent_usages(window, cx),
             "ShowBookmarks" => self.show_line_bookmarks(window, cx),
             "ShowTypeBookmarks" => self.show_sign_bookmarks(window, cx),
@@ -3038,10 +3047,8 @@ impl Workbench {
             }
             // `CreateFileAction` and `CreateDirectoryOrPackageAction`: a name, then the new file
             // (opened) or folder, in the selected folder or the selected file's.
-            "NewScratchFile" => match crate::editor_actions::create_scratch(Path::new("scratch.txt"), "") {
-                Ok(path) => self.open_file(path, window, cx),
-                Err(e) => log::error!("cannot create scratch file: {e}"),
-            },
+            "NewScratchFile" => self.new_scratch_file(Some(context.path.clone()), false, window, cx),
+            crate::scratches::CHANGE_LANGUAGE => self.change_language(context.paths().to_vec(), window, cx),
             "NewFile" | "NewDir" => {
                 let directory = if context.is_directory {
                     context.path.clone()

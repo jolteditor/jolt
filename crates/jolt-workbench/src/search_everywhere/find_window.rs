@@ -86,7 +86,7 @@ fn target(path: &Path, folder: bool, root: &Path) -> Target {
     let icon = match folder {
         true if path == root => jolt_ui::icons::nodes::MODULE,
         true => jolt_ui::icons::nodes::FOLDER,
-        false => crate::file_type::of_file(path).icon,
+        false => crate::file_type::file_icon_for(path),
     };
     Target { path: Arc::new(path.to_owned()), offset: 0, location: folder.then(|| path.display().to_string()), name, folder, icon }
 }

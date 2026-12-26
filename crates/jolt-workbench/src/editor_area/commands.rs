@@ -61,8 +61,8 @@ struct TextStep {
 
 #[derive(Clone)]
 pub(crate) enum FileStep {
-    /// An empty file.
-    Create(PathBuf),
+    /// A file with a text.
+    Create(PathBuf, String),
     CreateFolder(PathBuf),
     Rename {
         old: PathBuf,
@@ -218,7 +218,7 @@ impl FileStep {
     /// Whether the step made the file at `path`, as it is now, or moved it there.
     fn leads_to(&self, path: &Path) -> bool {
         match self {
-            Self::Create(new) => new == path && fs::metadata(new).is_ok_and(|metadata| metadata.len() == 0),
+            Self::Create(new, text) => new == path && fs::metadata(new).is_ok_and(|metadata| metadata.len() == text.len() as u64),
             Self::Copy { to, made, .. } => to == path && stamp(to) == made.get(),
             Self::Rename { new, .. } => path.starts_with(new),
             Self::CreateFolder(_) | Self::Delete(..) => false,
@@ -228,7 +228,7 @@ impl FileStep {
     /// Where a file that is at `path` after the step was before it; none if it wasn't there.
     fn before(&self, path: PathBuf) -> Option<PathBuf> {
         match self {
-            Self::Create(new) | Self::Copy { to: new, .. } if *new == path => None,
+            Self::Create(new, _) | Self::Copy { to: new, .. } if *new == path => None,
             Self::Rename { old, new } => Some(moved(&path, new, old).unwrap_or(path)),
             _ => Some(path),
         }
@@ -334,7 +334,7 @@ impl EditorArea {
             }
             for path in self.document_paths() {
                 let is_of_step = |step: &FileStep| match step {
-                    FileStep::Create(new) | FileStep::Rename { new, .. } | FileStep::Copy { to: new, .. } => path.starts_with(new),
+                    FileStep::Create(new, _) | FileStep::Rename { new, .. } | FileStep::Copy { to: new, .. } => path.starts_with(new),
                     FileStep::CreateFolder(_) | FileStep::Delete(..) => false,
                 };
                 if !files.iter().any(is_of_step) && used.as_ref() != Some(&path) || texts.iter().any(|text| text.path == path) {
@@ -418,7 +418,7 @@ impl EditorArea {
                         self.delete(&path, done, window, cx)?;
                     }
                     self.create_folders(&path, done)?;
-                    self.make_step(FileStep::Create(path), done, cx)?;
+                    self.make_step(FileStep::Create(path, String::new()), done, cx)?;
                 }
                 FileChange::Rename { old, new, overwrite, ignore_if_exists } => {
                     if !is_there(&old) {
@@ -479,11 +479,46 @@ impl EditorArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        let path = path.to_owned();
+        self.create_step(name, if is_folder { FileStep::CreateFolder(path) } else { FileStep::Create(path, String::new()) }, window, cx)
+    }
+
+    /// The same for a file with a text.
+    pub(super) fn create_file(
+        &mut self,
+        name: &str,
+        path: &Path,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.create_step(name, FileStep::Create(path.to_owned(), text), window, cx)
+    }
+
+    fn create_step(&mut self, name: &str, step: FileStep, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let (FileStep::Create(path, _) | FileStep::CreateFolder(path)) = &step else { return Ok(()) };
         let mut done = Vec::new();
-        let step = if is_folder { FileStep::CreateFolder(path.to_owned()) } else { FileStep::Create(path.to_owned()) };
-        let made = self.create_folders(path, &mut done).and_then(|()| self.make_step(step, &mut done, cx));
+        let made = self.create_folders(&path.clone(), &mut done).and_then(|()| self.make_step(step, &mut done, cx));
         self.add_command(name, done, window, cx);
         made
+    }
+
+    /// Renames files, in the project or not, as one step to undo without a question, up to one that can't be.
+    pub(super) fn rename_files(
+        &mut self,
+        name: &str,
+        files: Vec<(PathBuf, PathBuf)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let mut done = Vec::new();
+        let had_focus = self.focus_handle.contains_focused(window, cx);
+        let renamed = files.into_iter().try_for_each(|(old, new)| self.make_step(FileStep::Rename { old, new }, &mut done, cx));
+        if !done.is_empty() {
+            self.files_changed(had_focus, window, cx);
+            self.run_command(name, false, done, Vec::new(), None, cx);
+        }
+        renamed
     }
 
     /// Deletes files and folders as one step to undo (`DeleteHandler.deleteInCommand`), up to one that can't be.
@@ -534,7 +569,10 @@ impl EditorArea {
 
     fn do_step(&mut self, step: &FileStep, cx: &mut Context<Self>) -> Result<(), String> {
         match step {
-            FileStep::Create(path) => fs::File::create_new(path).map(drop).map_err(at(path)),
+            FileStep::Create(path, text) => {
+                let made = fs::File::create_new(path).and_then(|mut file| io::Write::write_all(&mut file, text.as_bytes()));
+                made.map_err(at(path))
+            }
             FileStep::CreateFolder(path) => fs::create_dir(path).map_err(at(path)),
             FileStep::Copy { .. } => step.make_copy(),
             FileStep::Rename { old, new } => self.rename_file(old, new, cx).map_err(at(old)),
@@ -551,7 +589,7 @@ impl EditorArea {
 
     fn reverse_step(&mut self, step: &FileStep, cx: &mut Context<Self>) -> Result<(), String> {
         match step {
-            FileStep::Create(path) | FileStep::Copy { to: path, .. } => {
+            FileStep::Create(path, _) | FileStep::Copy { to: path, .. } => {
                 fs::remove_file(path).map_err(at(path))?;
                 self.close_missing(cx);
                 Ok(())
@@ -778,9 +816,10 @@ impl EditorArea {
                         (None, None)
                     }
                 }
-                FileStep::Create(path) => {
+                FileStep::Create(path, text) => {
+                    let length = text.len() as u64;
                     let has_text = command.texts.iter().any(|text| text.path == *path);
-                    if !redo && !has_text && fs::metadata(path).is_ok_and(|metadata| metadata.len() > 0) {
+                    if !redo && !has_text && fs::metadata(path).is_ok_and(|metadata| metadata.len() != length) {
                         found.changed.push(path.clone());
                     }
                     if redo { (None, Some(path)) } else { (Some(path), None) }
@@ -887,7 +926,7 @@ mod tests {
     #[test]
     fn paths_follow_the_steps() {
         let path = |text: &str| PathBuf::from(text);
-        let steps = [FileStep::Rename { old: path("/a"), new: path("/b") }, FileStep::Create(path("/b/new"))];
+        let steps = [FileStep::Rename { old: path("/a"), new: path("/b") }, FileStep::Create(path("/b/new"), String::new())];
         let before = |of: &str| steps.iter().rev().try_fold(path(of), |path, step| step.before(path));
         assert_eq!(before("/b/x"), Some(path("/a/x")));
         assert_eq!(before("/b"), Some(path("/a")));

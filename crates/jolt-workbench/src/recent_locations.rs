@@ -62,9 +62,21 @@ const SEPARATOR: f32 = 1.;
 /// The editor's border: at the left, and below the lines.
 const EDITOR_INSETS: (f32, f32) = (4., 6.);
 
+/// Whose places the popup shows (`showPopup`'s supplier and remover).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Source {
+    #[default]
+    History,
+    /// The scratch files (`ScratchFileActions.ShowFilesPopupAction`).
+    Scratches,
+}
+
 pub(crate) enum RecentLocationsEvent {
     /// Go to these places, one after another.
     Go(Vec<Place>),
+    /// Open these files, wherever their carets are.
+    Open(Vec<PathBuf>),
+    Delete(Vec<PathBuf>),
     Closed,
 }
 
@@ -118,10 +130,15 @@ fn message(key: &str, cx: &App) -> SharedString {
     ActionTexts::message("messages.IdeBundle", key, &[], cx).unwrap_or_default()
 }
 
+fn scratch_message(key: &str, cx: &App) -> SharedString {
+    crate::main_menu::message("messages.LangBundle", key, &[], cx).into()
+}
+
 pub(crate) struct RecentLocations {
     root: PathBuf,
     area: WeakEntity<EditorArea>,
     servers: WeakEntity<LanguageServers>,
+    source: Source,
     only_edited: bool,
     items: Vec<Item>,
     /// The items there were when the header was last told (`titleUpdater`).
@@ -150,12 +167,12 @@ pub(crate) fn show(
     root: PathBuf,
     area: WeakEntity<EditorArea>,
     servers: WeakEntity<LanguageServers>,
-    only_edited: bool,
+    shown: (Source, bool),
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<RecentLocations> {
     let frame = window.window_handle();
-    let popup = cx.new(|cx| RecentLocations::new(root.clone(), area, servers, only_edited, frame, cx));
+    let popup = cx.new(|cx| RecentLocations::new(root.clone(), area, servers, shown, frame, cx));
     let stored = jolt_settings::window_state::restore(&root, DIMENSION_KEY, window, cx);
     let (display, bounds) = match stored {
         Some((display, bounds)) => (Some(display), bounds),
@@ -198,7 +215,7 @@ impl RecentLocations {
         root: PathBuf,
         area: WeakEntity<EditorArea>,
         servers: WeakEntity<LanguageServers>,
-        only_edited: bool,
+        (source, only_edited): (Source, bool),
         frame: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -219,6 +236,7 @@ impl RecentLocations {
             root,
             area,
             servers,
+            source,
             only_edited,
             items: Vec::new(),
             count: 0,
@@ -253,7 +271,16 @@ impl RecentLocations {
             read.clone()
         };
         let mut items = Vec::new();
-        for place in area.read(cx).recent_places(self.only_edited) {
+        let places = match self.source {
+            Source::History => area.read(cx).recent_places(self.only_edited),
+            Source::Scratches => {
+                let edited = self.only_edited.then(|| area.read(cx).edited_files());
+                let mut files = crate::scratches::files();
+                files.retain(|file| edited.as_ref().is_none_or(|edited| edited.contains(file)));
+                files.into_iter().map(|path| Place { path, line: 0, column: 0, time: None }).collect()
+            }
+        };
+        for place in places {
             let Some(document) = document(&place.path, cx) else { continue };
             let lines = lines_around(&document, place.line);
             let lines = *lines.start()..lines.end() + 1;
@@ -461,7 +488,10 @@ impl RecentLocations {
         let mut places = self.selected_places();
         places.reverse();
         self.close(cx);
-        cx.emit(RecentLocationsEvent::Go(places));
+        cx.emit(match self.source {
+            Source::History => RecentLocationsEvent::Go(places),
+            Source::Scratches => RecentLocationsEvent::Open(places.into_iter().map(|place| place.path).collect()),
+        });
     }
 
     /// `removeItems`: takes the selected places out of the history.
@@ -469,7 +499,17 @@ impl RecentLocations {
         let places = self.selected_places();
         let Some(first) = self.selection.min().filter(|_| !places.is_empty()) else { return };
         let edited = self.only_edited;
+        if self.source == Source::Scratches {
+            cx.emit(RecentLocationsEvent::Delete(places.into_iter().map(|place| place.path).collect()));
+            // Once they are gone.
+            return cx.defer_in(window, move |this, window, cx| this.removed(first, window, cx));
+        }
         self.area.update(cx, |area, _| area.remove_places(edited, &places)).ok();
+        self.removed(first, window, cx);
+    }
+
+    /// `updateModel`, with the row selected that is now where the first one removed was.
+    fn removed(&mut self, first: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.load(window, cx);
         // Before the list is drawn again, for `hide_search` changes it.
         self.follow_search(cx);
@@ -500,13 +540,17 @@ impl RecentLocations {
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let key = if self.only_edited { "recent.locations.changed.locations" } else { "recent.locations.popup.title" };
+        let title = match (self.source, self.only_edited) {
+            (Source::History, false) => message("recent.locations.popup.title", cx),
+            (Source::History, true) => message("recent.locations.changed.locations", cx),
+            (Source::Scratches, false) => scratch_message("scratch.file.popup.title", cx),
+            (Source::Scratches, true) => scratch_message("scratch.file.popup.changed.title", cx),
+        };
         let foreground = theme.color_or("Label.foreground", 0xD1D3D9);
         let grey = theme.color_chain(&["Component.infoForeground", "Label.infoForeground"], 0x868A91);
         let height = HEADER_HEIGHT - 2. * HEADER_INSETS.0;
-        let title = ColoredCell::new(height)
-            .append(Fragment::bold(message(key, cx), foreground))
-            .append(Fragment::new(format!("  ({})", self.count), grey));
+        let title =
+            ColoredCell::new(height).append(Fragment::bold(title, foreground)).append(Fragment::new(format!("  ({})", self.count), grey));
         let shortcut = ActionShortcuts::text("RecentLocations", cx).unwrap_or_default();
         // `UIUtil.getContextHelpForeground`.
         let help = theme.color_chain(&["Label.infoForeground", "Component.infoForeground"], 0x868A91);

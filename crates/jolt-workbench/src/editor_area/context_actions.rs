@@ -57,16 +57,11 @@ impl EditorArea {
     ) {
         let file = path.clone();
         if let Some(text) = editor.read(cx).selected_text() {
-            let (this, editor) = (cx.weak_entity(), editor.clone());
+            let this = cx.weak_entity();
+            // `ScratchFromSelectionIntention.invoke`.
             let run = move |window: &mut Window, cx: &mut App| {
-                let made = crate::editor_actions::create_scratch(&path, &text);
-                let shown = this.update(cx, |this, cx| match made {
-                    Ok(file) => this.open(file, window, cx),
-                    Err(error) => {
-                        editor.update(cx, |editor, cx| editor.information_hint(format!("Cannot create scratch file: {error}"), cx));
-                    }
-                });
-                shown.ok();
+                let language = crate::scratches::language_of_selection(&path);
+                this.update(cx, |this, cx| this.create_scratch(language, text.clone(), path.parent(), window, cx)).ok();
             };
             actions.push(ContextAction { text: SCRATCH.into(), fixes: None, run: Rc::new(run), changed: None });
         }
@@ -107,9 +102,7 @@ impl EditorArea {
         let preview: Rc<std::cell::RefCell<Option<Entity<IntentionPreview>>>> = Rc::default();
         let (selected, toggled) = (preview.clone(), preview.clone());
         let popup = cx.new(|cx| {
-            let searches = style.speed_search;
             let list = ListPopup::new(title, entries, cx).with_style(style).with_ad_text(advertisement(cx));
-            let list = if searches { list.with_speed_search() } else { list };
             let list = list.with_on_select(move |_, cx| {
                 if let Some(preview) = selected.borrow().clone() {
                     preview.update(cx, |preview, cx| preview.update(cx));
