@@ -309,6 +309,33 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `hovered_background` in `log_view.rs`.
 - **Fork:** treat the colour's alpha as plain alpha compositing, and fix the theme values to suit.
 
+### Regrouping a changes tree folds it
+
+- **IntelliJ:** `ChangesTree.onGroupingChanged` rebuilds with `KEEP_SELECTED_OBJECTS`, which restores the selection alone. Only the
+  folders above selected files are open afterwards, and with nothing selected the tree folds to its top.
+- **Jolt:** `ChangesTree::regroup` in `changes_tree.rs`.
+- **Fork:** keep the open folders that both groupings have, and open the rest as at first.
+
+### A refreshed tree can select another file
+
+- **IntelliJ:** `TreeState` looks for a node that is gone by its index among its parent's children, so when a selected file or
+  folder disappears (or the grouping changes in the Commit window) the selection lands on whatever has its place now.
+- **Jolt:** `jolt_ui::tree_state`.
+- **Fork:** select the nearest sibling after a removal, and keep the selected files after regrouping.
+
+### ⌃P never groups by directory
+
+- **IntelliJ:** `ChangesView.GroupBy.Directory` has ⌃P in the macOS keymap, but a focused tree takes ⌃P for the row above.
+  The popup shows the shortcut all the same.
+- **Jolt:** `ACTIONS_BELOW_THE_TREE` in `changes_tree.rs`.
+- **Fork:** give it a shortcut that works.
+
+### The folder for the repository's root has no name
+
+- **IntelliJ:** grouped by directory alone, the files are under a folder node with an empty text, only its count.
+- **Jolt:** `stage_tree.rs`, `group`.
+- **Fork:** leave the node out, or show the project's name.
+
 ## Layout
 
 ### Find Previous skips a match beside the caret

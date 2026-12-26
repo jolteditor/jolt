@@ -91,6 +91,7 @@ mod rollback_dialog;
 mod scratches;
 mod search_everywhere;
 mod semantic_colors;
+mod specific_files_dialog;
 mod stage_tree;
 mod stash_dialog;
 mod status_bar;
@@ -154,13 +155,13 @@ pub const SPEED_SEARCH_KEY_CONTEXTS: [&str; 1] = [log_view::FILTER_POPUP_KEY_CON
 pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
     vec![
         (jolt_ui::list_selection::SCROLLING_KEY_CONTEXT, jolt_ui::list_selection::ACTIONS.iter().map(|(id, _)| *id).collect()),
+        ("ChangesTree > Tree", changes_tree::ACTIONS_BELOW_THE_TREE.to_vec()),
         (jolt_ui::tree::KEY_CONTEXT, jolt_ui::tree::ACTIONS.to_vec()),
         (jolt_editor::SEARCH_BAR_KEY_CONTEXT, jolt_editor::SEARCH_BAR_ACTIONS.to_vec()),
         (jolt_editor::SEARCH_BAR_FIELD_KEY_CONTEXT, jolt_editor::SEARCH_BAR_ACTIONS.to_vec()),
         // Bound at the tree itself: gpui takes a shortcut without a context, as the menus' are, for the innermost one's.
         ("ChangesTree > Tree", changes_tree::ACTIONS.to_vec()),
         (log_view::TABLE_KEY_CONTEXT, log_view::TABLE_ACTIONS.to_vec()),
-        ("VcsLogChanges > Tree", log_view::CHANGES_ACTIONS.to_vec()),
         (log_view::FILTER_POPUP_KEY_CONTEXT, log_view::FILTER_POPUP_ACTIONS.to_vec()),
         (jolt_settings::PATTERNS_LIST_KEY_CONTEXT, jolt_settings::PATTERNS_LIST_ACTIONS.to_vec()),
     ]

@@ -3334,10 +3334,17 @@ Apache 2.0.
   - The staging area's rows have their Stage or Unstage button under the mouse and on the selected row, with its tooltip.
   - The trees' context menus by IntelliJ's rules. Delete rolls back a change or deletes an unversioned file, after asking.
   - Add to .gitignore (the ones above the file, or a new one after a question), .git/info/exclude and Remove from Repository.
+  - The trees' View Options: Group By Directory and Module (⌃M), and Ignored Files. Kept per project,
+    with what is open and selected after a refresh as IntelliJ keeps it.
+  - More than 1,000 unversioned or ignored files show as a count with a "browse" link to a dialog with all of them: Add to VCS,
+    Delete, the ignore actions, Group By; Enter and a double click open the files.
 - **Checked:**
   - Commit's and the staging area's trees in light: hovered, one and several rows chosen, folded, the button hovered and pressed,
     its tooltip; their menus entry by entry for changed, added, renamed, unversioned and mixed files. The Rollback and Push
     trees and the log's changes against the build before they shared a tree.
+  - View Options in light: the popups with every row hovered and ticked; the Commit and Rollback trees and the dialog through each
+    grouping with and without a selection; ignored files and folders; the "browse" row; the dialog's toolbar, folding and menus.
+    In Jolt only: what the dialog's actions do, and the shortcuts in the message.
   - The question about a new .gitignore. In Jolt only: what the ignore actions and Remove from Repository write.
   - The settings page in light: at rest, with each check chosen, off, with another severity and with unsaved changes; its
     keys and Reset. The message's underlines, popup and list; 24 wrapped texts, and ones wrapped while typing.
@@ -3353,7 +3360,7 @@ Apache 2.0.
   Project view, tabs and the main menu; Remove from Repository's error.
 - **Missing:**
   - ⌥⇧⏎, which lists the other ways to commit.
-  - Shelve and View Options in the Changes toolbar do nothing.
+  - Shelve in the Changes toolbar does nothing.
   - The commit options gear and the amend link.
   - Spell checking in the message.
   - On the settings page: Edit Severities…, and the severities Grammar Error, Typo and Style Suggestion; ⌘C for a row's text. The
@@ -3361,8 +3368,7 @@ Apache 2.0.
     them after the commit); Rearrange code, Update copyright and Run Configuration aren't there.
   - A changed template file is only noticed when the window refreshes.
   - Stash tab, partial staging, before-commit checks.
-  - The trees' View Options: grouping by directory, module and repository. Changelists, ignored files, the Merge Conflicts node,
-    and the "browse" link for more than 1,000 unversioned files.
+  - Changelists (also the dialog's Move to Another Changelist), the Merge Conflicts node, and grouping by repository.
   - In the trees' menus: patches, shelving, stashing files, comparing with a revision or branch, Show History, Local History.
   - Errors of rolling back don't have IntelliJ's tab in the Messages tool window.
 - **Differs:** after a fix in the message IntelliJ leaves the bulb there, though nothing is left to do.
@@ -3419,10 +3425,9 @@ Apache 2.0.
   - Changes: multiple selection; Diff shows the selected ones; a double click, Enter or Diff opens
     the diff preview (see Diff).
   - Presentation settings (the eye): Group By Directory and Module (Ctrl+P, Ctrl+M) keeping the
-    selection, and Show Details.
+    selection, and Show Details. Both kept per project.
 - **Checked:** stacked details, overflow label, copied text, each grouping and hidden details.
 - **Missing:**
-  - Grouping and details visibility last only for the session.
   - Show Diff Preview, Revert Selected Changes and Show History for Revision are marked.
 
 **Graph**
@@ -3552,7 +3557,7 @@ Apache 2.0.
 - **Checked** against the reference: Pull's dialog, lists and tooltip in both densities.
 - **Differs:** Pull's list of remotes is 96 wide after another remote was chosen, 98 in IntelliJ.
 - **Missing:**
-  - Edit Source and Group By do nothing; the target can't be edited.
+  - Edit Source does nothing; the target can't be edited.
   - Push, pull and update can't be cancelled.
   - Automatic fetch is saved but never runs.
   - Update always stashes and shows no updated files.

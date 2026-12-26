@@ -290,7 +290,7 @@ impl Files {
             Self::ChangedLines(Some(file)) => return vec![file.clone()],
             Self::Changed | Self::ChangedLines(None) => {
                 let Some(repository) = jolt_git::Repository::discover(root) else { return Vec::new() };
-                let changes = repository.status().map(|status| status.changes).unwrap_or_default();
+                let changes = repository.status(false).map(|status| status.changes).unwrap_or_default();
                 let files = changes.into_iter().map(|change| repository.root().join(change.path));
                 return files.filter(|file| file.starts_with(root) && file.is_file()).collect();
             }
