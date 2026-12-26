@@ -499,11 +499,12 @@ impl Workbench {
     /// Resizes what the dragged divider bounds: a docked area ends at the mouse (`ThreeComponentsSplitter.Divider`), and
     /// so does the first of two tool windows (`OnePixelDivider`).
     pub(super) fn drag_divider(&mut self, event: &DragMoveEvent<DraggedDivider>, window: &mut Window, cx: &mut Context<Self>) {
-        let position = event.event.position;
-        let viewport = window.viewport_size();
+        let border = jolt_ui::window_header::border_width(window, cx);
+        let position = event.event.position - gpui::point(border, border);
+        let viewport = window.viewport_size().map(|side| side - border * 2.);
         let (left, right) = self.side_widths(cx);
         match *event.drag(cx) {
-            DraggedDivider::Bar(side) => self.drag_bar(side, position.x, window, cx),
+            DraggedDivider::Bar(side) => self.drag_bar(side, event.event.position.x, window, cx),
             DraggedDivider::Area(anchor) => {
                 let size = match anchor {
                     Anchor::Left => position.x - left,
@@ -531,7 +532,8 @@ impl Workbench {
 
     /// The room the docked areas share with the editors, across and down.
     pub(super) fn splitter_sizes(&self, window: &Window, cx: &App) -> (Pixels, Pixels) {
-        let viewport = window.viewport_size();
+        let border = jolt_ui::window_header::border_width(window, cx);
+        let viewport = window.viewport_size().map(|side| side - border * 2.);
         let (left, right) = self.side_widths(cx);
         let toolbar = view_modes::shown_header_height(window, cx) + self.top_nav_bar_height(cx);
         (viewport.width - left - right, viewport.height - toolbar - status_bar_height(cx))

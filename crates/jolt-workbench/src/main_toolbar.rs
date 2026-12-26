@@ -16,52 +16,54 @@
 //! the traffic lights. Left: project and branch widgets; right: run widget, search, settings.
 
 use gpui::{
-    AnyElement, App, Div, Edges, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
-    Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient,
+    AnyElement, App, Div, Edges, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder as _, px,
 };
 use jolt_ui::current_theme::{main_toolbar, run_widget, window as window_theme};
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::icons::{general, run};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
-use jolt_ui::{ActionButton, ActiveTheme, Theme, icon};
+use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, window_header};
 
 /// `CompactHeaderView`: the window's title (`SimpleCustomDecorationPath`) in a narrow header, in place of the toolbar.
-pub fn render_compact(title: &str, window: &mut Window, cx: &App) -> impl IntoElement + use<> {
+pub fn render_compact(title: &str, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     /// `SimpleCustomDecorationPath.insets`.
     const TOP_INSET: i32 = 2;
     let theme = cx.theme();
     let active = jolt_ui::popup_window::is_active(window, cx);
     let label = jolt_ui::gui_form::label_size(title, window, cx);
     let height = main_toolbar::COMPACT_HEADER_HEIGHT;
+    let background = main_toolbar::background(theme, active);
+    // A header of the app's own has the title between the icon and the buttons.
+    let room = window_header::frame_room(window, cx).unwrap_or_default();
+    let width = f32::from(window.viewport_size().width - room.left - room.right - room.border * 2.) as i32;
     // `GridBagLayout` has the label's cell in the middle, at whole pixels, also one wider than the window.
-    let left = (f32::from(window.viewport_size().width) as i32 - label.width) / 2;
+    let left = (width - label.width) / 2 + f32::from(room.left) as i32;
     let top = (f32::from(height) as i32 - TOP_INSET - label.height) / 2 + TOP_INSET;
     let bounds = jolt_ui::gui_form::Rectangle { x: left, y: top, width: label.width, height: label.height };
-    header_mouse(div().id("window-title"))
+    let label = jolt_ui::gui_form::colored_label(title.to_owned(), Some(bounds), main_toolbar::dropdown::title_foreground(theme), cx);
+    let controls = window_header::frame_controls(height, background, window, cx);
+    window_header::moves_window(div().id("window-title"), window, cx)
         .relative()
         .h(height)
         .flex_none()
         .overflow_hidden()
-        .bg(main_toolbar::background(theme, active))
-        .children(jolt_ui::gui_form::colored_label(title.to_owned(), Some(bounds), main_toolbar::dropdown::title_foreground(theme), cx))
-}
-
-/// The header moves the window, and a double click zooms or minimizes it as the system is set to.
-fn header_mouse(header: Stateful<Div>) -> Stateful<Div> {
-    header.on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
-        if event.click_count == 2 {
-            window.titlebar_double_click();
-        } else {
-            window.start_window_move();
-        }
-    })
+        .bg(background)
+        .child(window_header::drag_area().absolute().top_0().bottom_0().left(room.left).right(room.right))
+        .children(label)
+        .children(controls)
 }
 
 /// Width kept free for the macOS window buttons (`macWindowButtonsGap`), which stay 52 wide whatever the UI's scale, with a gap
 /// of 13 at each side.
 pub(crate) fn mac_window_buttons_gap() -> f32 {
     if cfg!(target_os = "macos") { 26. + 52. / jolt_ui::ide_scale::factor() } else { 0. }
+}
+
+/// Where the toolbar starts in the header: after the window buttons, or the window's icon.
+pub fn toolbar_left(window: &Window, cx: &App) -> f32 {
+    window_header::frame_room(window, cx).map_or_else(mac_window_buttons_gap, |room| room.left.into())
 }
 
 /// `MainToolbar`'s `layoutGap`: its `HorizontalLayout` gap, of which it keeps four out of the width
@@ -174,6 +176,11 @@ fn clickable(element: Div, widget: ToolbarWidget, on_click: &WidgetClick) -> Div
 pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     let texts = compressed_texts(model, window, cx);
     let file = file_widget(model, &texts, &on_click, window, cx);
+    let (left, right) = (toolbar_left(window, cx), window_header::frame_room(window, cx).unwrap_or_default().right);
+    let height = main_toolbar::height(cx.theme());
+    // `LinuxFrameButton.updateUI`: the icons are for the active window's background.
+    let controls = window_header::frame_controls(height, main_toolbar::background(cx.theme(), true), window, cx);
+    let header = window_header::moves_window(div().id("main-toolbar"), window, cx);
     let on_dark = is_dark_on_light(cx.theme());
     let click = on_click.clone();
     let update =
@@ -184,22 +191,15 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &mut Wind
     let run_color = run_widget::run_icon_color(theme);
     let icon_color = run_widget::icon_color(theme);
 
-    header_mouse(div().id("main-toolbar"))
+    let toolbar = div()
         .relative()
-        .h(main_toolbar::height(theme))
-        .flex_none()
+        .h_full()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
         .flex()
         .items_center()
-        // With Islands the frame gradient shows through the toolbar.
-        .when(!theme.is_islands(), |d| {
-            let background = main_toolbar::background(theme, active);
-            d.bg(background).children(model.gradient.then(|| header_gradient(model, background, theme)).flatten())
-        })
-        .text_color(main_toolbar::foreground(theme))
-        .text_size(main_toolbar::font_size(theme))
-        // The header leaves `macWindowButtonsGap` free; the left toolbar (`MainToolbarLeft`) starts
-        // there, its widgets side by side.
-        .child(div().w(px(mac_window_buttons_gap())).flex_none())
+        // The left toolbar (`MainToolbarLeft`), its widgets side by side.
         .child(clickable(
             combo_cell(
                 "project-widget",
@@ -232,7 +232,7 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &mut Wind
         }))
         // `HorizontalLayout.layoutContainer`: with too little room, two gaps stay at both sides of the middle toolbar, and what
         // is right of it runs out of the window.
-        .child(div().flex_1().min_w(px((texts.middle_width + 4 * LAYOUT_GAP) as f32)))
+        .child(empty_middle(&texts).flex_1().min_w(px((texts.middle_width + 4 * LAYOUT_GAP) as f32)))
         .children(file)
         // The right toolbar (`MainToolbarRight`): the run widget (`RunToolbarMainActionGroup`) first,
         // then the right-aligned Search Everywhere and Settings buttons, flush with the window edge.
@@ -285,7 +285,33 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &mut Wind
             ToolbarWidget::Settings,
             &on_click,
         ))
-        .children(update)
+        .children(update);
+    header
+        .relative()
+        .h(height)
+        .flex_none()
+        .flex()
+        // With Islands the frame gradient shows through the toolbar.
+        .when(!theme.is_islands(), |d| {
+            let background = main_toolbar::background(theme, active);
+            d.bg(background).children(model.gradient.then(|| header_gradient(model, left, background, theme)).flatten())
+        })
+        .text_color(main_toolbar::foreground(theme))
+        .text_size(main_toolbar::font_size(theme))
+        // The header leaves `macWindowButtonsGap` free, or the room for the window's own icon and buttons.
+        .child(div().w(px(left)).flex_none())
+        .child(toolbar)
+        .child(div().w(right).flex_none())
+        .children(controls)
+}
+
+/// The toolbar's part without widgets, which moves the window: at both sides of the selected file's.
+fn empty_middle(texts: &CompressedTexts) -> Div {
+    let Some((_, x)) = texts.file else { return window_header::drag_area() };
+    let file = (x - texts.left_width) as f32;
+    let side = || window_header::drag_area().absolute().top_0().bottom_0();
+    let after = px(file + texts.middle_width as f32);
+    div().relative().h_full().child(side().left_0().w(px(file))).child(side().left(after).right_0())
 }
 
 /// The selected file's widget, where the toolbar's layout puts it. A middle click or a click with Shift
@@ -308,17 +334,7 @@ fn file_widget(
         combo.on_mouse_up(MouseButton::Middle, move |_, window, cx| close(ToolbarWidget::CloseFile, Default::default(), window, cx));
     let combo = HelpTooltip::new(file.tooltip.clone()).install_on(combo, "file-widget-tooltip", window, cx);
     let widget = clickable(cell(main_toolbar::icon_insets(cx.theme()), combo), ToolbarWidget::File, on_click);
-    Some(
-        div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(px(mac_window_buttons_gap() + x as f32))
-            .flex()
-            .items_center()
-            .child(widget)
-            .into_any_element(),
-    )
+    Some(div().absolute().top_0().bottom_0().left(px(x as f32)).flex().items_center().child(widget).into_any_element())
 }
 
 /// A widget's icon, its dark version on a dark header in a light theme (`adjustIconForHeader`).
@@ -362,8 +378,8 @@ fn search_everywhere_tooltip(cx: &App) -> HelpTooltip {
 /// Where the frame gradient peaks (`ProjectWidgetGradientLocationService`):
 /// `WidgetPositionListeners.updatePosition` takes the widget's x, its margin and half the project
 /// icon, leaving out the widget's border, so the peak is that far left of the icon's center.
-pub fn project_icon_center(theme: &Theme) -> Pixels {
-    px(mac_window_buttons_gap()) + main_toolbar::dropdown::border_insets(theme).left + px(main_toolbar::icon_size(theme) as f32 / 2.)
+fn project_icon_center(toolbar_left: f32, theme: &Theme) -> Pixels {
+    px(toolbar_left) + main_toolbar::dropdown::border_insets(theme).left + px(main_toolbar::icon_size(theme) as f32 / 2.)
 }
 
 /// The Islands frame gradient (`IslandsGradientPainter.doGradientPaint`): behind the toolbar and
@@ -387,15 +403,15 @@ pub struct FrameGradient {
 }
 
 impl FrameGradient {
-    /// The gradient of the project's color. In a window that isn't active it is painted at `opacity` over the window color.
-    pub fn new(model: &MainToolbarModel, opacity: f32, theme: &Theme) -> Option<Self> {
+    /// The gradient of the project's color, for a toolbar that starts at `left`. In a window that isn't active it is painted at `opacity` over the window color.
+    pub fn new(model: &MainToolbarModel, left: f32, opacity: f32, theme: &Theme) -> Option<Self> {
         let center = theme.color_opt(&format!("RecentProject.Color{}.MainToolbarGradientStart", model.color_index()))?;
         let main = window_theme::background(theme);
         let blended = jolt_ui::color_util::blend_colors_in_rgb(main, center, 0.85 * f64::from(center.a));
         Some(Self {
             main,
             blended: jolt_ui::color_util::alpha_blending(blended.opacity(opacity), main),
-            center_x: project_icon_center(theme),
+            center_x: project_icon_center(left, theme),
             length: px(theme.int("RecentProject.MainToolbarGradient.width", 700) as f32),
             height: px(theme.int("RecentProject.MainToolbarGradient.height", 200) as f32),
         })
@@ -429,12 +445,12 @@ impl FrameGradient {
 
 /// The gradient of the themes without islands (`ProjectWindowCustomizerService.paint`): the header's background turns into
 /// the project's color toward the project icon and back within `ide.colorful.toolbar.gradient.radius` of it.
-fn header_gradient(model: &MainToolbarModel, background: gpui::Hsla, theme: &Theme) -> Option<AnyElement> {
+fn header_gradient(model: &MainToolbarModel, left: f32, background: gpui::Hsla, theme: &Theme) -> Option<AnyElement> {
     const RADIUS: f32 = 300.;
     const SATURATION: f64 = 0.85;
     let color = theme.color_opt(&format!("RecentProject.Color{}.MainToolbarGradientStart", model.color_index()))?;
     let blended = jolt_ui::color_util::blend_colors_in_rgb(background, color, SATURATION * f64::from(color.a));
-    let offset = f32::from(project_icon_center(theme));
+    let offset = f32::from(project_icon_center(left, theme));
     let left = (offset - RADIUS).max(0.).trunc();
     let center = left + (offset - left).trunc();
     let ramp = |x: f32, width: f32, from: gpui::Hsla, to: gpui::Hsla| {
@@ -451,6 +467,7 @@ struct CompressedTexts {
     branch: Option<ComboText>,
     /// The selected file's, and where its widget starts in the toolbar.
     file: Option<(ComboText, i32)>,
+    left_width: i32,
     middle_width: i32,
     run_configuration: SharedString,
     /// The run configuration's text width, as the selector measures it (fractional metrics), and the room its toolbar gives it.
@@ -541,7 +558,9 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
         + px_i(run_widget::TOOLBAR_RIGHT_INSET)
         + icon_buttons
         + (0..combos.len()).filter(|i| !resizable.contains(i)).map(|i| preferred[i]).sum::<i32>();
-    let toolbar_width = px_i(window.viewport_size().width) - mac_window_buttons_gap() as i32 - 4 * LAYOUT_GAP;
+    let room = window_header::frame_room(window, cx).unwrap_or_default();
+    let toolbar_width =
+        px_i(window.viewport_size().width - room.right - room.border * 2.) - toolbar_left(window, cx) as i32 - 4 * LAYOUT_GAP;
     let shared = distribute(toolbar_width - fixed, &resizable.iter().map(|&i| (minimum[i], preferred[i])).collect::<Vec<_>>());
     let mut widths = preferred;
     for (width, &i) in shared.into_iter().zip(&resizable) {
@@ -560,14 +579,15 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
     };
     let run_configuration_width = (fractional(&run_configuration), widths[selector] - frame);
     let left = 1 + usize::from(model.branch.is_some());
+    let left_width = widths[..left].iter().sum();
     let file = model.file.as_ref().map(|_| {
         let right_width = widths[selector] + run_buttons + px_i(run_widget::TOOLBAR_RIGHT_INSET) + icon_buttons;
-        let toolbars = (widths[..left].iter().sum(), widths[left], right_width);
+        let toolbars = (left_width, widths[left], right_width);
         (shown(left), middle_start(toolbar_width + 4 * LAYOUT_GAP, toolbars))
     });
     let middle_width = if model.file.is_some() { widths[left] } else { 0 };
     let branch = model.branch.as_ref().map(|_| shown(1));
-    CompressedTexts { project: shown(0), branch, file, middle_width, run_configuration, run_configuration_width }
+    CompressedTexts { project: shown(0), branch, file, left_width, middle_width, run_configuration, run_configuration_width }
 }
 
 /// `HorizontalLayout.layoutContainer`: where the middle one of toolbars this wide starts in `width`. It is in the middle,

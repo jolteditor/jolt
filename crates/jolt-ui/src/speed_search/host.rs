@@ -308,7 +308,7 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
     /// above it, no higher than the window's content (`moveSearchPopup`).
     fn render_search_popup(&mut self, view: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let popup = self.speed_search().popup.as_ref()?;
-        let top = (view.y - px(popup.size(window, cx).height)).max(px(crate::dialog::content_top(window)));
+        let top = (view.y - px(popup.size(window, cx).height)).max(px(crate::dialog::content_top(window, cx)));
         let origin = point(view.x, top);
         let shown = gpui::deferred(gpui::anchored().position(origin).child(popup.render(window, cx))).with_priority(1);
         self.speed_search().popup_origin = origin;

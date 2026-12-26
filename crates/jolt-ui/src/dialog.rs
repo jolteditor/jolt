@@ -23,9 +23,13 @@ use crate::{ActiveTheme, button};
 /// which `MacSystemTitleBarBorder` keeps as the root pane's top inset.
 const TITLE_BAR_HEIGHT: f32 = 29.;
 
-/// It is the system's, whose size doesn't change with the UI's.
-fn title_bar_height() -> f32 {
-    TITLE_BAR_HEIGHT / crate::ide_scale::factor()
+/// That of the system's is part of the window only on macOS, and doesn't change with the UI's size.
+fn title_bar_height(cx: &App) -> f32 {
+    if cfg!(target_os = "macos") && !crate::window_header::imitates(cx) {
+        TITLE_BAR_HEIGHT / crate::ide_scale::factor()
+    } else {
+        crate::window_header::expected_titled_height(cx).into()
+    }
 }
 
 /// The content pane's border (`createContentPaneBorder`: `UIUtil.PANEL_REGULAR_INSETS`).
@@ -587,6 +591,8 @@ impl DialogWrapper {
         cx.open_window(window_options, move |window, cx| {
             show_native_title(window);
             crate::owned_window::decorate_window_header(window, cx);
+            let header = crate::window_header::expect_titled(window, cx);
+            let [window_size, min_size] = [window_size, min_size].map(|least| size(least.width, least.height + header));
             let dialog = cx.new(|cx| Self {
                 title,
                 content,
@@ -626,7 +632,7 @@ impl DialogWrapper {
             window.focus(&focus, cx);
             // `MyWindowListener.windowClosing`: the window's close button cancels.
             let closing = dialog.downgrade();
-            window.on_window_should_close(cx, move |window, cx| {
+            crate::window_header::on_close(window, cx, move |window, cx| {
                 closing.update(cx, |dialog, cx| dialog.close(DialogResult::Cancel, window, cx)).is_err()
             });
             match modal {
@@ -752,36 +758,22 @@ impl DialogWrapper {
     }
 }
 
-/// The room a dialog keeps for the system title bar row (`MacSystemTitleBarBorder`), which macOS
-/// draws over the content: the window buttons and the title, see [`show_native_title`]. The border
-/// fills the row with the panel background, which the dialog's own background already is.
-#[cfg(target_os = "macos")]
-pub fn title_bar(_title: SharedString, _cx: &App) -> impl IntoElement {
-    div().h(px(title_bar_height())).w_full().flex_none()
-}
-
-/// Elsewhere the title is drawn here, centered in the row, until the window decorations of Linux
-/// and Windows are ported.
-#[cfg(not(target_os = "macos"))]
-pub fn title_bar(title: SharedString, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    div()
-        .h(px(title_bar_height()))
-        .w_full()
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .font_weight(FontWeight::BOLD)
-        .text_color(theme.color_or("Label.foreground", 0xD1D3D9))
-        .child(title)
+/// A dialog's title bar. On macOS it is the room for the system's (`MacSystemTitleBarBorder`), which macOS draws over the
+/// content: the window buttons and the title, see [`show_native_title`]. The border fills the row with the panel background,
+/// which the dialog's own background already is. Elsewhere it is a [header](crate::window_header::titled), if the system has
+/// none.
+pub fn title_bar(title: SharedString, window: &mut Window, cx: &mut App) -> gpui::AnyElement {
+    match crate::window_header::titled(title, false, window, cx) {
+        Some(header) => header.into_any_element(),
+        None => div().h(px(title_bar_height(cx))).w_full().flex_none().into_any_element(),
+    }
 }
 
 /// Where a window's content pane starts (`getContentPane().getLocationOnScreen()`): below a
 /// dialog's title bar row, at the top of other windows.
-pub fn content_top(window: &Window) -> f32 {
+pub fn content_top(window: &Window, cx: &App) -> f32 {
     match window.root::<DialogWrapper>() {
-        Some(Some(_)) => title_bar_height(),
+        Some(Some(_)) => title_bar_height(cx),
         _ => 0.,
     }
 }
@@ -821,7 +813,7 @@ fn window_size_for(content: Size<f32>, border: bool, south: Option<Size<f32>>, i
         size(south.width + 2. * insets.side, insets.top + button::height(cx).max(south.height) + insets.bottom)
     });
     let width = (content.width + 2. * inset_x).max(south.width);
-    let height = title_bar_height() + inset_y + content.height + south.height;
+    let height = title_bar_height(cx) + inset_y + content.height + south.height;
     size(px(width.ceil()), px(height.ceil()))
 }
 
@@ -857,6 +849,9 @@ fn set_min_size(window: &Window, min: Size<Pixels>) {
 
 impl Render for DialogWrapper {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title_bar = title_bar(self.title.clone(), window, cx);
+        let border = crate::window_header::border(window, cx);
+        let resize = crate::window_header::resize_handler(self.set_min_size, window, cx);
         let error = self.error.as_ref().and_then(|error| error(cx));
         let metrics = {
             let theme = cx.theme();
@@ -995,7 +990,7 @@ impl Render for DialogWrapper {
             .bg(background)
             .font(font)
             .text_size(size)
-            .child(title_bar(self.title.clone(), cx))
+            .child(title_bar)
             .child(
                 div()
                     .flex_1()
@@ -1035,6 +1030,8 @@ impl Render for DialogWrapper {
             }))
             .children(options_popup)
             .children(blocker)
+            .when_some(border, |dialog, border| dialog.border_1().border_color(border))
+            .children(resize)
     }
 }
 

@@ -113,7 +113,22 @@ impl Render for Satellite {
         if frame.is_none() {
             window.defer(cx, |window, _| window.remove_window());
         }
-        div().size_full().overflow_hidden().on_action(cx.listener(Self::perform)).children(frame)
+        let header = jolt_ui::window_header::titled(self.title.clone(), true, window, cx);
+        let border = jolt_ui::window_header::border(window, cx);
+        let resize = jolt_ui::window_header::resize_handler(Default::default(), window, cx);
+        let theme = cx.theme();
+        div()
+            .size_full()
+            .overflow_hidden()
+            .on_action(cx.listener(Self::perform))
+            .flex()
+            .flex_col()
+            .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
+            .text_size(theme.ui_font_size)
+            .when_some(border, |frame, border| frame.border_1().border_color(border))
+            .children(header)
+            .child(div().flex_1().min_h_0().children(frame))
+            .children(resize)
     }
 }
 impl EditorArea {
@@ -249,7 +264,12 @@ impl EditorArea {
         let options = WindowOptions {
             display_id,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some(title.clone()), ..Default::default() }),
+            // `DefaultFrameHeader` on Windows.
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.clone()),
+                appears_transparent: cfg!(target_os = "windows"),
+                ..Default::default()
+            }),
             ..Default::default()
         };
         self.groups.next += 1;
@@ -294,7 +314,7 @@ impl EditorArea {
                     });
                 }
                 let weak = owner.clone();
-                window.on_window_should_close(cx, move |window, cx| {
+                jolt_ui::window_header::on_close(window, cx, move |window, cx| {
                     weak.update(cx, |area, cx| area.close_floating(side, window, cx)).unwrap_or(true)
                 });
                 Satellite { owner, side, source, title }

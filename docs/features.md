@@ -199,7 +199,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Repair IDE on File in the Project view menu.
   - Titled separators (Configure Local Changes' "Display as") show as plain lines.
   - Mark Directory As's source roots and Checkout Revision are listed but marked.
-  - Main menu: not there on Windows and Linux, and neither are the title bar's minimize, maximize and close buttons.
+  - Main menu: not there on Windows and Linux.
   - Main menu: File > New has no Project…, Get from Version Control… or file templates.
   - Main menu: 190 of 381 items are enabled with a text file open (none in Help, Run, Tools).
   - Main menu: actions on files use those of the Project view, the navigation bar, the Commit and Structure tool windows

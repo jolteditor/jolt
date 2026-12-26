@@ -223,7 +223,7 @@ fn open_dialog_now(project: Option<(SharedString, PathBuf)>, filter: &'static st
         jolt_ui::owned_window::decorate_window_header(window, cx);
         let dialog = cx.new(|cx| SettingsDialog::new(place, cx));
         let closing = dialog.downgrade();
-        window.on_window_should_close(cx, move |window, cx| closing.update(cx, |dialog, cx| dialog.close(window, cx)).is_err());
+        jolt_ui::window_header::on_close(window, cx, move |window, cx| closing.update(cx, |dialog, cx| dialog.close(window, cx)).is_err());
         modal.hold_for(&dialog, cx);
         dialog
     });

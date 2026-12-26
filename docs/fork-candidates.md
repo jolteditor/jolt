@@ -2250,3 +2250,18 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   them outside of the panel (`IslandsUICustomization.paintIslandBorder`).
 - **Jolt:** the same (`line_coverage` in `crates/jolt-workbench/src/island.rs`).
 - **Fork:** put the line on whole device pixels inside the panel.
+
+### Message dialogs' close button is off its own center
+
+- **IntelliJ:** outside macOS the button is 22 wide, but its icon of 16 is painted at its corner instead of the middle, which
+  shows once the pointer is over it (`InplaceButton.paintComponent`, sized by `AlertDialog`).
+- **Jolt:** the same (`crates/jolt-ui/src/alert_dialog.rs`).
+- **Fork:** center the icon.
+
+### Linux windows have two kinds of title bar
+
+- **IntelliJ:** the project's window draws its own buttons, dialogs and floating windows have the window manager's title bar
+  (`CustomWindowHeaderUtil.hideNativeLinuxTitle`, `isCustomDecorationActive`). Only two icon sets are there, GNOME's and KDE's,
+  whatever theme the desktop has.
+- **Jolt:** the same (`crates/jolt-ui/src/window_header.rs`), but dialogs draw their own where the window manager has none.
+- **Fork:** the same header everywhere, with the desktop theme's icons.
