@@ -4,10 +4,10 @@
 #
 #   packaging/plan_canary.sh NUMBER
 #
-# NUMBER is larger each time. The version before it is that of the next stable one, which is in Cargo.toml.
+# NUMBER is larger each time. GH_REPO is the repository. The version before it is that of the next stable one, which is in Cargo.toml.
 set -eu
 number=$1
-last=$(git show origin/updates:canary.json 2> /dev/null | jq -r '.feed | fromjson | .commit') || last=
+last=$(gh release download canary --pattern canary.json --output - 2> /dev/null | jq -r '.feed | fromjson | .commit') || last=
 # It is gone if master has been rewritten.
 if [ -n "$last" ] && git cat-file -e "$last^{commit}" 2> /dev/null; then
     if git merge-base --is-ancestor HEAD "$last"; then

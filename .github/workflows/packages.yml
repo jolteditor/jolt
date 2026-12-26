@@ -233,6 +233,7 @@ jobs:
           echo "New things" > notes.md
           git init --quiet --bare --object-format="$(git rev-parse --show-object-format)" served.git
           python3 -m http.server --bind 127.0.0.1 --directory . 8000 > /dev/null 2>&1 &
-          JOLT_FEED_KEY=$(cat key) JOLT_TRIAL=1 JOLT_SITE=$PWD/served.git JOLT_UPDATES=http://127.0.0.1:8000/site \
-            packaging/feed.sh packages https://example.com/packages 2027-01-05 notes.md "$(git rev-parse HEAD)"
+          mkdir assets
+          JOLT_FEED_KEY=$(cat key) JOLT_TRIAL=1 JOLT_SITE=$PWD/served.git JOLT_ASSETS=assets JOLT_UPDATES=http://127.0.0.1:8000/assets \
+            packaging/feed.sh canary packages https://example.com/packages 2027-01-05 notes.md "$(git rev-parse HEAD)"
           git --git-dir served.git show --stat updates

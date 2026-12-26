@@ -50,4 +50,4 @@ jobs:
           JOLT_FEED_KEY: ${{ secrets.STABLE_FEED_KEY }}
         run: |
           gh auth setup-git
-          packaging/feed.sh packages "https://github.com/$GH_REPO/releases/download/$TAG" "$(cat date)" notes.md "$GITHUB_SHA"
+          packaging/feed.sh stable packages "https://github.com/$GH_REPO/releases/download/$TAG" "$(cat date)" notes.md "$GITHUB_SHA"

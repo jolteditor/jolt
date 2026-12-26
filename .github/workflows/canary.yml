@@ -34,6 +34,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: packaging/plan_canary.sh "$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
 
   packages:
@@ -91,7 +94,7 @@ jobs:
         run: |
           gh auth setup-git
           if [ -n "$LAST" ]; then git log --reverse --format='- %s' "$LAST..$COMMIT"; else echo "- First version"; fi > notes.md
-          packaging/feed.sh packages "https://github.com/$GH_REPO/releases/download/canary" "$(date -u +%F)" notes.md "$COMMIT"
+          packaging/feed.sh canary packages "https://github.com/$GH_REPO/releases/download/canary" "$(date -u +%F)" notes.md "$COMMIT"
       - name: Describe it, and delete old versions
         run: |
           sed -e "s/@VERSION@/$VERSION/" -e "s/@COMMIT@/$COMMIT/" packaging/canary.md > description.md

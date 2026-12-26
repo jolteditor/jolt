@@ -41,6 +41,9 @@ needs our signature.
   but doesn't document a way to set that.
 - **It serves the branch `updates`** of this repository, which only has the site's files. The workflows that sign a feed
   commit it there, so GitHub needs no access to Cloudflare, and there is a history of what was offered when.
+- **Canary's feed isn't in it, only a redirect** to a file of canary's release. Cloudflare builds the site
+  [500 times a month](https://developers.cloudflare.com/pages/platform/limits/) for free, and there are more canaries. It
+  makes no difference to the updater, which trusts the signature and not the place.
 - **The DNS record is "DNS only", not proxied.** Cloudflare's Bot Fight Mode may challenge programs that aren't browsers,
   covers the whole domain and
   [can't be skipped for one address](https://developers.cloudflare.com/bots/get-started/bot-fight-mode/) on the free
@@ -357,8 +360,8 @@ The `.deb` and `.rpm` aren't in the release as long as there is no repository fo
 4. **Backups** of all four files outside GitHub, which doesn't show secrets again. The spare key is nowhere else.
 5. **The variable `CANARY`** with the value `on`, also in the settings. Without it there are no canaries.
 6. **updates.jolteditor.com:** a Cloudflare Pages project for this repository with the production branch `updates`, no build
-   command, and no builds for other branches. The branch is there after the first canary, whose run waits 10 minutes for
-   the site and then fails. Run that again.
+   command, and no builds for other branches, which would use up the free ones. The branch is there after the first canary,
+   whose run waits 10 minutes for the site and then fails. Run that again.
 7. **[Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)** in
    the settings, so that nobody can exchange the files of a stable release. Not before the first canary: the setting is only
    for releases made after it, and that one has to stay as it is.
