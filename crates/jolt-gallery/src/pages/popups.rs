@@ -3,17 +3,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{
-    App, AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _, Window, div, px,
-};
-use jolt_ui::ActiveTheme as _;
+use gpui::{App, AppContext as _, Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div, px};
 use jolt_ui::button::Button;
 use jolt_ui::documentation_pane::{self, Documentation, MarkdownText};
 use jolt_ui::form::context_help_for;
 use jolt_ui::help_tooltip::{HelpTooltip, TipPanel};
 use jolt_ui::highlight_hover_popup::{self, Contents, Fix, Place, ShownPopup};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, Numbering};
-use jolt_ui::lookup_popup::{Anchor, Lookup, LookupContents, LookupItem};
 use jolt_ui::popup_menu::{ContextMenu, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::validation_popup::ValidationTooltip;
 
@@ -121,45 +117,6 @@ pub fn list_popups(_: &mut Window, _: &mut App) -> Content {
                 list("Empty", None, style, Vec::new),
             ],
         )]
-    })
-}
-
-pub fn completion(_: &mut Window, _: &mut App) -> Content {
-    fn contents() -> LookupContents {
-        let item = |text: &'static str, tail: &'static str, kind: &'static str, icon: &str| LookupItem {
-            text: text.into(),
-            matched: vec![0..2],
-            tail: tail.into(),
-            type_text: kind.into(),
-            icon: Some(format!("expui/nodes/{icon}.svg").into()),
-            ..Default::default()
-        };
-        let items = vec![
-            LookupItem { bold: true, ..item("render", "(&mut self, window, cx)", "impl IntoElement", "method") },
-            item("rev", "()", "Rev<Self>", "method"),
-            item("reduce", "(f)", "Option<Self::Item>", "method"),
-            LookupItem { strikeout: true, ..item("rename_ids", "(renamed)", "()", "method") },
-            item("reference", "", "Vec<Function>", "field"),
-        ];
-        LookupContents { items: Rc::new(items), focused: true, documents: true, ..Default::default() }
-    }
-    let shown: Rc<RefCell<Option<Lookup>>> = Rc::default();
-    Content::new(move |_, _| {
-        let shown = shown.clone();
-        let open = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
-            if let Some(lookup) = shown.borrow_mut().take() {
-                return lookup.close(cx);
-            }
-            let theme = cx.theme();
-            let (font, size) = (theme.editor_font(), theme.editor_font_size);
-            let anchor = Anchor { at: bounds.bottom_left(), line_height: px(22.) };
-            *shown.borrow_mut() =
-                Some(Lookup::open(contents(), anchor, font, size, Rc::new(|_, cx| say("Chose a completion", cx)), window, cx));
-        };
-        vec![
-            section("Suggestions", vec![opened("List", open)])
-                .note("The editor keeps the focus and the keys. Press the button again to close it."),
-        ]
     })
 }
 

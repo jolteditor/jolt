@@ -4,6 +4,7 @@
 mod balloons;
 mod buttons;
 mod choices;
+mod completion;
 mod dialogs;
 mod fields;
 mod lists;
@@ -82,7 +83,7 @@ pub const PAGES: &[Page] = &[
     page!("editable-table", "Editable table", LISTS, ["editable_table"], lists::editable_table),
     page!("menus", "Menus", POPUPS, ["popup_menu"], popups::menus),
     page!("list-popups", "List popups", POPUPS, ["list_popup", "popup_window"], popups::list_popups),
-    page!("completion", "Completion", POPUPS, ["lookup_popup"], popups::completion),
+    page!("completion", "Completion", POPUPS, ["lookup_popup"], completion::completion),
     page!("documentation", "Documentation", POPUPS, ["highlight_hover_popup", "documentation_pane"], popups::documentation),
     page!("tooltips", "Tooltips", POPUPS, ["help_tooltip", "validation_popup", "expandable_items"], popups::tooltips),
     page!("hints", "Editor hints", POPUPS, ["editor_hint", "parameter_info"], balloons::hints),
