@@ -54,6 +54,8 @@ fn make_feed(packages: &str, address: &str, date: &str, notes: &str, out: &str, 
     ensure!(address.starts_with("https://"), "The updater only takes packages from https addresses, not from {address}");
     let (version, files) = find_packages(Path::new(packages), address.trim_end_matches('/'))?;
     let channel = Channel::of(&version);
+    // Without a channel of its own, a beta would go to everyone who has the stable version.
+    ensure!(version.pre.is_empty() || channel == Channel::Nightly, "{version} is neither a stable version nor a nightly one");
     let notes = fs::read_to_string(notes).with_context(|| format!("Cannot read {notes}"))?;
 
     let secret = std::env::var("JOLT_FEED_KEY").context("JOLT_FEED_KEY has the secret key")?;

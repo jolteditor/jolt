@@ -73,7 +73,8 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::$TAG is not a version"; exit 1; }
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-nightly\.[0-9]{8})?$ ]] ||
+            { echo "::error::$TAG is neither a stable version, v0.1.0, nor a nightly one, v0.2.0-nightly.20270105"; exit 1; }
           echo "JOLT_VERSION=${TAG#v}" >> "$GITHUB_ENV"
       - name: Install system libraries
         if: runner.os == 'Linux'
