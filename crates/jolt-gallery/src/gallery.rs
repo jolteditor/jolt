@@ -438,38 +438,113 @@ mod tests {
         assert_eq!(turn("Empty", 0., -30.), -30.);
     }
 
-    /// The popups of an editor, which don't close by themselves.
+    /// On every page but the dialogs', which stay until they are answered.
     #[gpui::test]
-    fn a_press_elsewhere_closes_what_an_editor_would(cx: &mut TestAppContext) {
+    fn a_press_elsewhere_closes_every_popup(cx: &mut TestAppContext) {
+        use crate::specimen::Kind;
         cx.update(|cx| {
             jolt_ui::init("Islands Dark", cx).expect("the theme");
             crate::actions::init(cx);
             cx.set_global(Specimens::recorded());
         });
-        for page in ["completion", "documentation"] {
-            cx.update(|cx| open(Some(page), true, cx).detach());
+        let (mut opened, mut stay) = (0, Vec::new());
+        for page in PAGES.iter().filter(|page| page.id != "dialogs") {
+            cx.update(|cx| open(Some(page.id), true, cx).detach());
             cx.run_until_parked();
             let window = cx.windows()[0];
             let placed = cx.update(|cx| cx.global::<Specimens>().placed());
-            let buttons: Vec<_> =
-                placed.iter().filter(|placed| placed.kind == crate::specimen::Kind::Opened).map(|placed| placed.bounds.center()).collect();
-            let mut popups_after = |at| {
+            let press = |at, cx: &mut TestAppContext| {
+                // As the system does: a press goes to the front window, and a popup that wants the focus gets it.
+                window.update(cx, |_, window, _| window.activate_window()).ok();
+                cx.run_until_parked();
                 VisualTestContext::from_window(window, cx).simulate_click(at, gpui::Modifiers::default());
                 cx.run_until_parked();
-                cx.windows().len() - 1
+                // `close_on_focus_lost` waits for the focus to settle.
+                cx.executor().advance_clock(std::time::Duration::from_millis(60));
+                cx.run_until_parked();
+                let popups: Vec<_> = cx.windows().into_iter().filter(|other| *other != window).collect();
+                for popup in &popups {
+                    popup.update(cx, |_, window, cx| window.focused(cx).is_some().then(|| window.activate_window())).ok();
+                }
+                cx.run_until_parked();
+                popups.len()
             };
-            let elsewhere = gpui::point(placed[0].bounds.left(), placed[0].bounds.top() - px(12.));
-            for (index, &button) in buttons.iter().enumerate() {
-                assert_eq!([button, elsewhere].map(&mut popups_after), [1, 0], "{page}: opened, then a press elsewhere");
-                assert_eq!([button, button].map(&mut popups_after), [1, 0], "{page}: its button again");
-                let other = buttons[(index + 1) % buttons.len()];
-                if other != button {
-                    assert_eq!([button, other, elsewhere].map(&mut popups_after), [1, 1, 0], "{page}: another button");
+            for placed in placed.iter().filter(|placed| matches!(placed.kind, Kind::Opened | Kind::OpenedAtEnd)) {
+                let end = gpui::point(placed.bounds.right() - px(8.), placed.bounds.center().y);
+                let at = if placed.kind == Kind::OpenedAtEnd { end } else { placed.bounds.center() };
+                if press(at, cx) == 0 {
+                    continue;
+                }
+                opened += 1;
+                if press(gpui::point(placed.bounds.left(), placed.bounds.top() - px(12.)), cx) > 0 {
+                    stay.push(format!("{}: {}", page.id, placed.name));
+                    for popup in cx.windows().into_iter().filter(|other| *other != window) {
+                        popup.update(cx, |_, window, _| window.remove_window()).ok();
+                    }
+                    cx.run_until_parked();
                 }
             }
             window.update(cx, |_, window, _| window.remove_window()).ok();
             cx.run_until_parked();
         }
+        assert!(stay.is_empty() && opened > 20, "of {opened}, these stay: {stay:#?}");
+    }
+
+    /// Its own button closes a popup of the editor's too, and another's shows that one instead.
+    #[gpui::test]
+    fn buttons_change_what_an_editor_would_show(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            crate::actions::init(cx);
+            cx.set_global(Specimens::recorded());
+        });
+        cx.update(|cx| open(Some("documentation"), true, cx).detach());
+        cx.run_until_parked();
+        let window = cx.windows()[0];
+        let placed = cx.update(|cx| cx.global::<Specimens>().placed());
+        let [first, second] = [0, 1].map(|index: usize| placed[index].bounds.center());
+        let after = [first, second, second].map(|at| {
+            VisualTestContext::from_window(window, cx).simulate_click(at, gpui::Modifiers::default());
+            cx.run_until_parked();
+            cx.windows().len() - 1
+        });
+        assert_eq!(after, [1, 1, 0]);
+    }
+
+    #[gpui::test]
+    fn a_wrong_field_says_so_while_it_is_used(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            crate::actions::init(cx);
+            cx.set_global(Specimens::recorded());
+        });
+        cx.update(jolt_ui::text_field::bind_keys);
+        cx.update(|cx| open(Some("tooltips"), true, cx).detach());
+        cx.run_until_parked();
+        let window = cx.windows()[0];
+        let field = cx.update(|cx| cx.global::<Specimens>().placed().into_iter().find(|placed| placed.name == "An error"));
+        let field = field.expect("the field").bounds;
+        let elsewhere = gpui::point(field.left(), field.top() - px(12.));
+        window.update(cx, |_, window, _| window.activate_window()).ok();
+        let mut input = VisualTestContext::from_window(window, cx);
+        let none = gpui::Modifiers::default();
+        let shown = |input: &mut VisualTestContext| {
+            input.run_until_parked();
+            input.windows().len() - 1
+        };
+        input.simulate_mouse_move(field.center(), None, none);
+        assert_eq!(shown(&mut input), 1, "under the mouse");
+        input.simulate_mouse_move(elsewhere, None, none);
+        assert_eq!(shown(&mut input), 0, "the mouse left");
+        input.simulate_click(field.center(), none);
+        input.simulate_mouse_move(elsewhere, None, none);
+        assert_eq!(shown(&mut input), 1, "with the focus");
+        input.simulate_keystrokes("escape");
+        assert_eq!(shown(&mut input), 0, "after Escape");
+        input.simulate_keystrokes("end x");
+        assert_eq!(shown(&mut input), 1, "still wrong after a change");
+        input.simulate_keystrokes("home delete delete delete delete delete delete delete delete");
+        assert_eq!(shown(&mut input), 0, "right");
     }
 
     /// Presses everything on the pages whose popups belong to a component, and looks where on the screen they open.

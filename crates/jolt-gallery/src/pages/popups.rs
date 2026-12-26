@@ -1,18 +1,19 @@
 //! What opens in a window of its own.
 
-use std::rc::Rc;
-
-use gpui::{App, AppContext as _, Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div};
+use gpui::{
+    App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
+};
 use jolt_ui::button::Button;
-use jolt_ui::form::context_help_for;
+use jolt_ui::form::{BorderedField, FIELD_INSETS, Outline, context_help_for};
 use jolt_ui::help_tooltip::{HelpTooltip, TipPanel};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, Numbering};
 use jolt_ui::popup_menu::{ContextMenu, MenuEntry, MenuIcon, MenuItem};
+use jolt_ui::text_field::TextField;
 use jolt_ui::validation_popup::ValidationTooltip;
 
-use super::{open_list, say_choice};
+use super::{open_list, say_choice, text_field};
 use crate::gallery::Content;
-use crate::specimen::{Specimen, opened, rested, section, still};
+use crate::specimen::{Specimen, opened, opens, rested, section, still};
 
 /// Has the menu that the page shows, and draws it over the window.
 #[derive(Default)]
@@ -117,20 +118,44 @@ pub fn list_popups(_: &mut Window, _: &mut App) -> Content {
     })
 }
 
+/// A field whose text is checked, with what is wrong with it over it.
+struct Checked {
+    field: Entity<TextField>,
+    warning: bool,
+    check: Box<dyn Fn(&str) -> Option<&'static str>>,
+    tooltip: ValidationTooltip,
+}
+
+impl Checked {
+    fn new(text: &str, warning: bool, check: impl Fn(&str) -> Option<&'static str> + 'static, cx: &mut Context<Self>) -> Self {
+        let field = text_field(text, cx);
+        cx.observe(&field, |_, _, cx| cx.notify()).detach();
+        cx.on_release(|this, cx| this.tooltip.close(cx)).detach();
+        Self { field, warning, check: Box::new(check), tooltip: ValidationTooltip::default() }
+    }
+}
+
+impl Render for Checked {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let field = self.field.read(cx);
+        let wrong = (self.check)(field.text()).map(|message| (message.to_owned(), self.warning));
+        let outline = wrong.is_some().then_some(if self.warning { Outline::Warning } else { Outline::Error });
+        let tooltip = self.tooltip.over(wrong, self.field.focus_handle(cx), field.text(), FIELD_INSETS);
+        div().relative().flex_none().child(tooltip).child(BorderedField::new(self.field.clone(), 200.).outline(outline))
+    }
+}
+
 pub fn tooltips(_: &mut Window, cx: &mut App) -> Content {
     let panel = cx.new(|_| TipPanel("Refresh".into()));
-    let validation = [ValidationTooltip::default(), ValidationTooltip::default()].map(Rc::new);
+    let branch = cx.new(|cx| Checked::new("feature..login", false, |text| text.contains("..").then_some("Branch name contains .."), cx));
+    let case = cx.new(|cx| {
+        let differs = |text: &str| text != "main" && text.eq_ignore_ascii_case("main");
+        Checked::new("Main", true, move |text| differs(text).then_some("Another branch differs only in case"), cx)
+    });
     Content::new(move |window, cx| {
         let button = |id: &'static str, help: HelpTooltip| help.wrap(div_with_id(id).child(Button::new((id, 0usize), "Rest here")), id);
         let tip = panel.read(cx).size(window, cx);
         let text = "Shows the changes since the last commit, with those that are staged.";
-        let field = |index: usize, message: &'static str, warning: bool| {
-            let tooltip = validation[index].clone();
-            opened(message, move |bounds, window, cx| {
-                tooltip.show(None, bounds.origin, 0., window, cx);
-                tooltip.show(Some((message.to_owned(), warning)), bounds.origin, 0., window, cx);
-            })
-        };
         vec![
             section(
                 "Help tooltips",
@@ -145,7 +170,9 @@ pub fn tooltips(_: &mut Window, cx: &mut App) -> Content {
             section("Context help", vec![rested("Icon", context_help_for("context-help", text, window, cx))])
                 .note("It goes beside a setting that needs explaining."),
             section("Contents", vec![still("Title alone", div().w(tip.width).h(tip.height).child(panel.clone()))]),
-            section("Validation", vec![field(0, "Branch name contains ..", false), field(1, "Another branch differs only in case", true)]),
+            section("Validation", vec![opens("An error", branch.clone()), opens("A warning", case.clone())]).note(
+                "While the field has the focus or the mouse is over it, and its text is wrong. Escape or a press elsewhere hides it.",
+            ),
         ]
     })
 }
