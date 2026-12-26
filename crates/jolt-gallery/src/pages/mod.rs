@@ -81,7 +81,7 @@ pub const PAGES: &[Page] = &[
     page!("hints", "Editor hints", POPUPS, ["editor_hint", "parameter_info"], balloons::hints),
     page!("balloons", "Balloons", POPUPS, ["balloon", "tool_window_balloon", "label_balloon"], balloons::balloons),
     page!("notifications", "Notifications", POPUPS, ["notification_balloon"], balloons::notifications),
-    page!("dialogs", "Dialogs", DIALOGS, ["dialog", "alert_dialog", "input_dialog"], dialogs::dialogs),
+    page!("dialogs", "Dialogs", DIALOGS, ["dialog", "alert_dialog", "input_dialog", "window_header"], dialogs::dialogs),
     page!("input-popup", "Input popup", DIALOGS, ["input_popup"], dialogs::input_popup),
     page!("forms", "Forms", DIALOGS, ["form_layout", "titled_separator"], dialogs::forms),
     page!("progress", "Progress", DIALOGS, ["progress_bar", "spinning_icon", "progress_dialog"], dialogs::progress),

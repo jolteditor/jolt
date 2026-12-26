@@ -308,7 +308,9 @@ impl Workbench {
             async {}
         })
         .detach();
-        window.on_window_should_close(cx, move |window, cx| weak.update(cx, |this, cx| this.prepare_to_close(window, cx)).unwrap_or(true));
+        jolt_ui::window_header::on_close(window, cx, move |window, cx| {
+            weak.update(cx, |this, cx| this.prepare_to_close(window, cx)).unwrap_or(true)
+        });
         cx.defer_in(window, move |this, window, cx| this.editors.update(cx, |ed, cx| ed.recover(window, cx)));
         let notifications = cx.new(|cx| NotificationBalloons::new(window, cx));
         let tool_window_balloon = cx.new(|_| ToolWindowBalloon::default());
@@ -4432,6 +4434,10 @@ impl Render for Workbench {
             self.more_drag = None;
         }
         let blocker = jolt_ui::dialog::input_blocker(window, cx);
+        // `createIdeFrame`'s least size, on the screen.
+        let least = gpui::size(px(crate::MIN_FRAME_SIZE.0), px(crate::MIN_FRAME_SIZE.1)).map(|side| side / jolt_ui::ide_scale::factor());
+        let resize = jolt_ui::window_header::resize_handler(least, window, cx);
+        let frame_border = jolt_ui::window_header::border(window, cx);
         let status_bar = frame_options::shows_status_bar(cx).then(|| self.render_status_bar(window, cx));
         let workbench = cx.weak_entity();
         let on_widget: main_toolbar::WidgetClick = std::rc::Rc::new(move |widget, bounds, window, cx| {
@@ -4458,7 +4464,9 @@ impl Render for Workbench {
         // `isIslandsGradientEnabled`.
         let opacity = self.frame_opacity(window, cx);
         let shows_gradient = theme.is_islands() && self.toolbar.gradient && !compact_header;
-        let gradient = shows_gradient.then(|| main_toolbar::FrameGradient::new(&self.toolbar, opacity, theme)).flatten();
+        let gradient = shows_gradient
+            .then(|| main_toolbar::FrameGradient::new(&self.toolbar, main_toolbar::toolbar_left(window, cx), opacity, theme))
+            .flatten();
         // The island paints the editor's background: gpui clips children to a rectangle, so a
         // background painted inside would cover the island's corners.
         // Stretched by its row: a full height plus the island's margins would overflow the row and
@@ -4733,6 +4741,8 @@ impl Render for Workbench {
             .children(self.context_menu.render(window))
             .children(self.modal_progress.clone())
             .children(blocker)
+            .when_some(frame_border, |frame, border| frame.border_1().border_color(border))
+            .children(resize)
     }
 }
 

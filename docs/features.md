@@ -199,7 +199,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Repair IDE on File in the Project view menu.
   - Titled separators (Configure Local Changes' "Display as") show as plain lines.
   - Mark Directory As's source roots and Checkout Revision are listed but marked.
-  - Main menu: not there on Windows and Linux, and neither are the title bar's minimize, maximize and close buttons.
+  - Main menu: not there on Windows and Linux.
   - Main menu: File > New has no Project…, Get from Version Control… or file templates.
   - Main menu: 190 of 381 items are enabled with a text file open (none in Help, Run, Tools).
   - Main menu: actions on files use those of the Project view, the navigation bar, the Commit and Structure tool windows
@@ -262,6 +262,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Active popups show macOS's brighter key-window rim (`47494F` vs `43454B`); unchecked against an
     active reference.
   - Windows 11 rounded corners and border color (DWM).
+  - On Windows every popup is 4 pixels too high (`WindowBorderOffset` in gpui).
   - Light themes are checked only for the popups named above.
 
 #### Message dialogs
@@ -746,6 +747,33 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   full screen, cancelling a task, the panels giving way to the Processes popup.
 - **Not checked:** real full screen on any system, the tasks above a notification or a tool window at the bottom, the window buttons'
   place in the narrow title bar, themes without islands, the bars held open with ⌘, Windows and Linux.
+
+#### Window buttons on Windows and Linux
+
+- **Works:**
+  - Frames: the window's icon, minimize, maximize or restore, and close, in the main toolbar and in the narrow title bar. None in
+    full screen.
+  - Linux: GNOME's or KDE's icons by the desktop's icon theme, plain, hovered, pressed and inactive, with tooltips. On GNOME and KDE
+    the desktop's setting says which buttons there are, their order and side.
+  - Linux: a drag on the toolbar moves the window, a double click maximizes or restores it, its edges resize it, and it has a border.
+  - Linux keeps the window manager's title bar where IntelliJ does: tiling window managers, WSL, an unknown desktop. Dialogs and
+    floating windows keep it everywhere but on Wayland without one (GNOME), where they have the header that Windows dialogs have.
+  - Windows: the system's own icon font, sizes and colors, IntelliJ's hover color. The system moves the window by the toolbar's empty
+    part, and maximizes or restores it at a double click.
+  - The icon's menu: Restore, Minimize, Maximize, Close. Message dialogs have their close button.
+- **Missing:**
+  - The option to keep the system's title bar (Merge main menu with window title).
+  - Windows: popups can't be moved by their titles (Switcher, Recent Locations, File Structure and others), and the buttons have no
+    tooltips, which the system's do.
+  - X11 without compositing: the system's title bar stays, as gpui has it.
+- **Checked with the mouse:**
+  - Linux: every button, its looks, moving, double click and resizing on X11 with Xfce's and GNOME's window managers; KDE's icons;
+    a tiling window manager's name.
+  - GNOME on Wayland and labwc, with the debug port's clicks: buttons at the right, at the left and only close; the header of Settings.
+  - Windows Server 2025: every button, moving, double click, the icon's menu, Settings; dark and light, beside a window of the system.
+  - macOS: the same pixels as before.
+- **Not checked:** the reference, which hasn't been run on Linux or Windows; real KDE; snap layouts; screens with other scales; floating
+  editors and tool windows there; message dialogs' close button, which was only tried on macOS.
 
 #### Zoom IDE
 

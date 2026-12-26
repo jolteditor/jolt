@@ -401,8 +401,7 @@ After a release, `canary.yml` and `published.yml` start the workflows of
   none.
 - **Opening folders from the Finder**, and with Jolt's icon in the Dock (`on_open_urls`).
 - **The `jolt` command** on macOS and Windows, where nothing puts it in the `PATH`.
-- **The window's buttons and the main menu** on Windows and Linux. Jolt draws the title bar there, but nothing to
-  minimize, maximize or close the window with, and no menu.
+- **The main menu** on Windows and Linux, where it isn't anywhere yet.
 - **The empty editor's hints** on Linux and Windows: they show the shortcuts of macOS, as they are written in the code
   (`editor_area.rs`) and not taken from the keymap.
 - **Ubuntu 22.04.** The window stays empty with its software renderer (Mesa 23.2). It isn't known whether a graphics card

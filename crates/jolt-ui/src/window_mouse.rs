@@ -12,11 +12,17 @@
 
 use gpui::{
     App, Bounds, Context, CursorStyle, DispatchPhase, Entity, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ResizeEdge, Size, Styled, Window, canvas, point, px, size,
+    ResizeEdge, Size, Styled, Tiling, Window, canvas, point, px, size,
 };
 
 /// `WindowResizeListenerEx.defaultZone`: `popup.resize.zone.macos`, and that of Windows and X11.
 const ZONE: f32 = if cfg!(target_os = "macos") { 8. } else { 4. };
+/// `popup.resize.zone.wayland`.
+const WAYLAND_ZONE: f32 = 8.;
+
+fn zone(cx: &App) -> f32 {
+    if cx.compositor_name() == "Wayland" { WAYLAND_ZONE } else { ZONE }
+}
 
 /// Moves or resizes a window with the mouse; the view owning the window keeps one.
 #[derive(Default)]
@@ -108,12 +114,19 @@ pub fn move_window(window: &mut Window, from: Bounds<Pixels>, to: Bounds<Pixels>
 
 /// The zones along the window's edges, over its content (`IdeGlassPane.addMousePreprocessor`), and
 /// the drags `mouse` has started. Goes last in the window's root, which must be positioned.
-pub fn resize_zones(mouse: &Entity<WindowMouse>, minimum: Size<f32>) -> impl IntoElement {
+pub fn resize_zones(mouse: &Entity<WindowMouse>, minimum: Size<f32>) -> impl IntoElement + use<> {
+    resize_zones_but(Tiling::default(), mouse, minimum)
+}
+
+/// [`resize_zones`] of a frame, whose `fixed` sides stay where they are: those that it is maximized to.
+pub fn resize_zones_but(fixed: Tiling, mouse: &Entity<WindowMouse>, minimum: Size<f32>) -> impl IntoElement + use<> {
     let mouse = mouse.clone();
     canvas(
-        |bounds, window, _| {
-            zones(size(f32::from(bounds.size.width), f32::from(bounds.size.height)))
+        move |bounds, window, cx| {
+            zones(size(f32::from(bounds.size.width), f32::from(bounds.size.height)), zone(cx), fixed)
+                .into_iter()
                 .map(|(zone, edge)| (window.insert_hitbox(zone.map(px) + bounds.origin, gpui::HitboxBehavior::Normal), edge))
+                .collect::<Vec<_>>()
         },
         move |bounds, zones, window, cx| {
             for (hitbox, edge) in &zones {
@@ -132,7 +145,7 @@ pub fn resize_zones(mouse: &Entity<WindowMouse>, minimum: Size<f32>) -> impl Int
                 let position = event.position - bounds.origin;
                 let size = size(f32::from(bounds.size.width), f32::from(bounds.size.height));
                 pressed.update(cx, |mouse, _| mouse.session = None);
-                let Some(edge) = edge_at(point(f32::from(position.x), f32::from(position.y)), size) else { return };
+                let Some(edge) = edge_at(point(f32::from(position.x), f32::from(position.y)), size, zone(cx), fixed) else { return };
                 cx.stop_propagation();
                 window.prevent_default();
                 if platform::resize_with_mouse(window, edge) {
@@ -170,43 +183,47 @@ fn on_screen(window: Bounds<f32>, position: Point<Pixels>) -> Point<f32> {
 
 /// `WindowMouseListenerSupport.getResizeCursor`: an edge within the zone, and a corner along twice
 /// its length.
-fn edge_at(position: Point<f32>, size: Size<f32>) -> Option<ResizeEdge> {
+fn edge_at(position: Point<f32>, size: Size<f32>, zone: f32, fixed: Tiling) -> Option<ResizeEdge> {
     let (left, top) = (position.x, position.y);
     let (right, bottom) = (size.width - left, size.height - top);
     if left < 0. || top < 0. || right < 0. || bottom < 0. {
         return None;
     }
-    if top < ZONE {
-        return Some(if left < 2. * ZONE {
+    // `WindowResizeListener.getCursorType`.
+    let distance = |distance: f32, fixed: bool| if fixed { f32::INFINITY } else { distance };
+    let (left, right) = (distance(left, fixed.left), distance(right, fixed.right));
+    let (top, bottom) = (distance(top, fixed.top), distance(bottom, fixed.bottom));
+    if top < zone {
+        return Some(if left < 2. * zone {
             ResizeEdge::TopLeft
-        } else if right < 2. * ZONE {
+        } else if right < 2. * zone {
             ResizeEdge::TopRight
         } else {
             ResizeEdge::Top
         });
     }
-    if bottom < ZONE {
-        return Some(if left < 2. * ZONE {
+    if bottom < zone {
+        return Some(if left < 2. * zone {
             ResizeEdge::BottomLeft
-        } else if right < 2. * ZONE {
+        } else if right < 2. * zone {
             ResizeEdge::BottomRight
         } else {
             ResizeEdge::Bottom
         });
     }
-    if left < ZONE {
-        return Some(if top < 2. * ZONE {
+    if left < zone {
+        return Some(if top < 2. * zone {
             ResizeEdge::TopLeft
-        } else if bottom < 2. * ZONE {
+        } else if bottom < 2. * zone {
             ResizeEdge::BottomLeft
         } else {
             ResizeEdge::Left
         });
     }
-    if right < ZONE {
-        return Some(if top < 2. * ZONE {
+    if right < zone {
+        return Some(if top < 2. * zone {
             ResizeEdge::TopRight
-        } else if bottom < 2. * ZONE {
+        } else if bottom < 2. * zone {
             ResizeEdge::BottomRight
         } else {
             ResizeEdge::Right
@@ -216,23 +233,26 @@ fn edge_at(position: Point<f32>, size: Size<f32>) -> Option<ResizeEdge> {
 }
 
 /// [`edge_at`]'s areas, for the cursor.
-fn zones(size: Size<f32>) -> [(Bounds<f32>, ResizeEdge); 12] {
-    let (z, w, h) = (ZONE, size.width, size.height);
+fn zones(size: Size<f32>, zone: f32, fixed: Tiling) -> Vec<(Bounds<f32>, ResizeEdge)> {
+    let (z, w, h) = (zone, size.width, size.height);
     let area = |x, y, width: f32, height: f32| Bounds::new(point(x, y), gpui::size(width.max(0.), height.max(0.)));
     [
-        (area(0., 0., 2. * z, z), ResizeEdge::TopLeft),
-        (area(2. * z, 0., w - 4. * z, z), ResizeEdge::Top),
-        (area(w - 2. * z, 0., 2. * z, z), ResizeEdge::TopRight),
-        (area(0., h - z, 2. * z, z), ResizeEdge::BottomLeft),
-        (area(2. * z, h - z, w - 4. * z, z), ResizeEdge::Bottom),
-        (area(w - 2. * z, h - z, 2. * z, z), ResizeEdge::BottomRight),
-        (area(0., z, z, z), ResizeEdge::TopLeft),
-        (area(0., 2. * z, z, h - 4. * z), ResizeEdge::Left),
-        (area(0., h - 2. * z, z, z), ResizeEdge::BottomLeft),
-        (area(w - z, z, z, z), ResizeEdge::TopRight),
-        (area(w - z, 2. * z, z, h - 4. * z), ResizeEdge::Right),
-        (area(w - z, h - 2. * z, z, z), ResizeEdge::BottomRight),
+        area(0., 0., 2. * z, z),
+        area(2. * z, 0., w - 4. * z, z),
+        area(w - 2. * z, 0., 2. * z, z),
+        area(0., h - z, 2. * z, z),
+        area(2. * z, h - z, w - 4. * z, z),
+        area(w - 2. * z, h - z, 2. * z, z),
+        area(0., z, z, z),
+        area(0., 2. * z, z, h - 4. * z),
+        area(0., h - 2. * z, z, z),
+        area(w - z, z, z, z),
+        area(w - z, 2. * z, z, h - 4. * z),
+        area(w - z, h - 2. * z, z, z),
     ]
+    .into_iter()
+    .filter_map(|area| Some((area, edge_at(area.center(), size, zone, fixed)?)))
+    .collect()
 }
 
 fn cursor(edge: ResizeEdge) -> CursorStyle {
@@ -457,7 +477,7 @@ mod tests {
     #[test]
     fn edges_and_their_corners() {
         let window = size(600., 400.);
-        let at = |x, y| edge_at(point(x, y), window);
+        let at = |x, y| edge_at(point(x, y), window, ZONE, Tiling::default());
         assert_eq!(at(300., 200.), None);
         assert_eq!(at(300., ZONE - 1.), Some(ResizeEdge::Top));
         assert_eq!(at(2. * ZONE - 1., 1.), Some(ResizeEdge::TopLeft));
@@ -469,10 +489,22 @@ mod tests {
         // The cursor's areas are the same.
         for x in (0..600).map(|x| x as f32 + 0.5) {
             for y in [0.5, ZONE + 0.5, 2. * ZONE + 0.5, 200., 400. - 2. * ZONE + 0.5, 400. - ZONE + 0.5] {
-                let zone = zones(window).into_iter().find(|(zone, _)| zone.contains(&point(x, y)));
+                let zone = zones(window, ZONE, Tiling::default()).into_iter().find(|(zone, _)| zone.contains(&point(x, y)));
                 assert_eq!(zone.map(|(_, edge)| edge), at(x, y), "{x},{y}");
             }
         }
+    }
+
+    #[test]
+    fn a_maximized_side_stays() {
+        let window = size(600., 400.);
+        let sides = Tiling { left: true, right: true, ..Default::default() };
+        let at = |x, y, fixed| edge_at(point(x, y), window, WAYLAND_ZONE, fixed);
+        assert_eq!(at(1., 200., sides), None);
+        assert_eq!(at(1., 1., sides), Some(ResizeEdge::Top));
+        assert_eq!(at(7., 200., Tiling::default()), Some(ResizeEdge::Left));
+        assert_eq!(zones(window, WAYLAND_ZONE, Tiling::tiled()), []);
+        assert_eq!(zones(window, WAYLAND_ZONE, Tiling::default()).len(), 12);
     }
 
     #[test]

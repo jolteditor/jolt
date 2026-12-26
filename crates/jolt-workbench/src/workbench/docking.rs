@@ -52,14 +52,20 @@ impl Render for Detached {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tool = self.tool;
         // The workbench's menus open from this window as well.
-        let (decorator, menu) = self
+        let (decorator, menu, title) = self
             .owner
             .update(cx, |workbench, cx| {
                 let tw = workbench.tool_windows.iter().find(|tw| tw.id == tool).cloned();
-                (tw.map(|tw| workbench.render_tool_window(&tw, window, cx)), workbench.context_menu.render(window))
+                let title = tw.as_ref().map(|tw| tw.title.clone()).unwrap_or_default();
+                (tw.map(|tw| workbench.render_tool_window(&tw, window, cx)), workbench.context_menu.render(window), title)
             })
             .unwrap_or_default();
         let blocker = jolt_ui::dialog::input_blocker(window, cx);
+        // Where the window manager has no title bars: on Windows and macOS this window has the system's.
+        let draws_title = cfg!(not(any(target_os = "windows", target_os = "macos")));
+        let title = draws_title.then(|| jolt_ui::window_header::titled(title, false, window, cx)).flatten();
+        let border = title.is_some().then(|| jolt_ui::window_header::border(window, cx)).flatten();
+        let resize = title.is_some().then(|| jolt_ui::window_header::resize_handler(Default::default(), window, cx)).flatten();
         let theme = cx.theme();
         let insets = floating_insets(theme);
         // The compact mode has another header.
@@ -67,12 +73,9 @@ impl Render for Detached {
         if std::mem::replace(&mut self.title_bar_height, height) != height {
             crate::place_window_buttons(window, height);
         }
+        let content = div().flex_1().min_h_0().pt(insets.top).pr(insets.right).pb(insets.bottom).pl(insets.left).children(decorator);
         div()
             .size_full()
-            .pt(insets.top)
-            .pr(insets.right)
-            .pb(insets.bottom)
-            .pl(insets.left)
             .bg(tool_window::background(theme))
             .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
             .text_size(theme.ui_font_size)
@@ -93,9 +96,14 @@ impl Render for Detached {
                     });
                 });
             }))
-            .children(decorator)
+            .flex()
+            .flex_col()
+            .when_some(border, |frame, border| frame.border_1().border_color(border))
+            .children(title)
+            .child(content)
             .children(menu)
             .children(blocker)
+            .children(resize)
     }
 }
 impl Workbench {
@@ -197,7 +205,7 @@ impl Workbench {
         let task = cx.open_window(options, move |window, cx| {
             jolt_ui::owned_window::decorate_window_header(window, cx);
             let closing = owner.clone();
-            window.on_window_should_close(cx, move |window, cx| {
+            jolt_ui::window_header::on_close(window, cx, move |window, cx| {
                 // `FloatingDecorator.windowClosing`: it keeps its bounds and hides, still floating.
                 let (bounds, owner) = (area_to_screen(window.bounds()), closing.clone());
                 cx.defer(move |cx| {

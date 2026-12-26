@@ -120,6 +120,7 @@ pub mod uniform_list;
 pub mod unported;
 pub mod validation_popup;
 pub mod wheel;
+pub mod window_header;
 pub mod window_mouse;
 pub mod words;
 pub mod wrapped_text;

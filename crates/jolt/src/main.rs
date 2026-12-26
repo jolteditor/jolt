@@ -59,6 +59,9 @@ fn main() -> ExitCode {
             log::error!("cannot load theme {theme:?}: {error}");
             jolt_ui::init(jolt_theme::default_theme_id(true), cx).expect("the default theme loads");
         }
+        jolt_ui::window_header::init(updates::window_icons(), cx);
+        #[cfg(feature = "debug-port")]
+        imitate_window_buttons(cx);
         jolt_workbench::init(cx);
         jolt_settings::init(cx);
         // `MacUIUtil.hideCursor`: typing a character into an editor or a text field hides the
@@ -111,4 +114,19 @@ fn sync_vcs_settings(cx: &mut App) {
     let executable = options.executable.trim();
     jolt_git::set_executable((!executable.is_empty()).then(|| PathBuf::from(executable)));
     cx.set_global(jolt_workbench::VcsSettings { staging_area: options.staging_area });
+}
+
+/// `JOLT_WINDOW_BUTTONS`: shows the window buttons of another system, `windows`, `gnome` or `kde`, for the last two also with
+/// GNOME's setting for them (`gnome:close,minimize:`).
+#[cfg(feature = "debug-port")]
+fn imitate_window_buttons(cx: &mut App) {
+    use jolt_ui::window_header::{Buttons, Look};
+    let Ok(wanted) = std::env::var("JOLT_WINDOW_BUTTONS") else { return };
+    let (look, setting) = wanted.split_once(':').unwrap_or((&wanted, ""));
+    let look = match look {
+        "windows" => Look::Windows,
+        "kde" => Look::Kde,
+        _ => Look::Gnome,
+    };
+    jolt_ui::window_header::imitate(look, Buttons::parse(setting).unwrap_or_default(), cx);
 }

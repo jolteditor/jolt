@@ -15,7 +15,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
     KeyBinding, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, WeakEntity, Window, actions, canvas, div, point, px,
+    Subscription, WeakEntity, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 use jolt_ui::button::{Button, HelpButton};
 use jolt_ui::dialog::DialogPlace;
@@ -838,6 +838,10 @@ impl Render for SettingsDialog {
 
         let left = self.render_left(rows, left_width, window, cx).into_any_element();
         let (dragged, moved) = (cx.weak_entity(), cx.weak_entity());
+        let title_bar = self.render_title_bar(window, cx);
+        let frame_border = jolt_ui::window_header::border(window, cx);
+        let least = gpui::size(WIDTH, HEIGHT);
+        let resize = jolt_ui::window_header::resize_handler(least, window, cx);
         div()
             .id("settings")
             .key_context("SettingsDialog")
@@ -854,7 +858,7 @@ impl Render for SettingsDialog {
             .bg(background)
             .font(font)
             .text_size(ui_size)
-            .child(self.render_title_bar(cx))
+            .child(title_bar)
             .child(
                 div().flex_1().min_h_0().child(
                     Splitter::new(
@@ -918,14 +922,16 @@ impl Render for SettingsDialog {
             )
             .child(div().h(px(1.)).w_full().flex_none().bg(border))
             .child(self.render_buttons(cx))
+            .when_some(frame_border, |dialog, border| dialog.border_1().border_color(border))
+            .children(resize)
     }
 }
 
 impl SettingsDialog {
     /// The title bar (`jolt_ui::dialog::title_bar`): "Settings \u{2013} project".
-    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let title = cx.try_global::<crate::DialogTitle>().map_or(SharedString::from(TITLE), |title| title.0.clone());
-        jolt_ui::dialog::title_bar(title, cx)
+        jolt_ui::dialog::title_bar(title, window, cx)
     }
 
     fn render_left(&self, rows: Vec<Row>, left_width: f32, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

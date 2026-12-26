@@ -8,8 +8,8 @@
 
 use gpui::{
     App, AppContext as _, Bounds, Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement,
-    Render, SharedString, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, actions, div, point, px,
-    size,
+    Render, SharedString, StatefulInteractiveElement as _, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    WindowOptions, actions, div, point, px, size,
 };
 
 use crate::button::Button;
@@ -39,6 +39,11 @@ const CHECK_BOX_BUTTONS_GAP: f32 = 22. - button::INSETS;
 actions!(alert_dialog, [CancelAlert, ConfirmAlert, FocusPreviousButton, FocusNextButton]);
 
 pub const KEY_CONTEXT: &str = "AlertDialog";
+
+/// `RootLayout.layoutContainer`: how far the close button starts from the right, and ends from the top.
+const CLOSE_OFFSET: f32 = 24.;
+/// The close button's size (`JBDimension(22, 22)`), and its icon's.
+const CLOSE_SIZE: (f32, f32) = (22., 16.);
 
 /// Escape and Enter, and Tab and Shift+Tab through the dialog's components (`DialogWrapper`'s
 /// focus traversal, as [`crate::dialog`]'s).
@@ -152,7 +157,7 @@ pub fn window_border(cx: &App) -> Option<impl IntoElement + use<>> {
 /// The panels of an alert, by which it is dragged (its `MouseDragHelper`): what is over them and
 /// isn't a panel keeps the press to itself ([`not_draggable`]).
 pub fn drag_area() -> impl IntoElement {
-    div().absolute().inset_0().on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.start_window_move())
+    crate::window_header::drag_area().absolute().inset_0().on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.start_window_move())
 }
 
 /// Keeps a press on `element` from dragging the alert.
@@ -432,6 +437,21 @@ impl Render for AlertDialog {
                 .into_any_element();
             gap.into_iter().chain(std::iter::once(element))
         });
+        // `myCloseButton`, everywhere but on macOS.
+        let close = (cfg!(not(target_os = "macos")) || crate::window_header::imitates(cx)).then(|| {
+            let hover = theme.color_or("ActionButton.hoverBorderColor", 0xDFDFDF);
+            not_draggable(div())
+                .id("alert-close")
+                .absolute()
+                .right(px(CLOSE_OFFSET - CLOSE_SIZE.0))
+                .top(px(CLOSE_OFFSET - CLOSE_SIZE.0))
+                .size(px(CLOSE_SIZE.0))
+                .rounded(px(theme.int("Button.arc", 6) as f32 / 2.))
+                .hover(move |style| style.bg(hover))
+                // `InplaceButton.paintComponent`: at the corner, however large the button is.
+                .child(crate::icon("expui/windows/closeActive.svg").size(px(CLOSE_SIZE.1)))
+                .on_click(cx.listener(|this, _, window, cx| this.close(None, window, cx)))
+        });
         let size = theme.ui_font_size;
         let line = |text: SharedString, top: f32, metrics: FontMetrics, weight: FontWeight| {
             let size = if weight == FontWeight::BOLD { size + px(1.) } else { size };
@@ -479,6 +499,7 @@ impl Render for AlertDialog {
             .children(check_box)
             .child(div().absolute().right(px(RIGHT)).top(px(buttons_top)).flex().children(buttons))
             .children(help)
+            .children(close)
             .children(window_border(cx))
     }
 }

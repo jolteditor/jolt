@@ -383,7 +383,7 @@ pub fn open_project(
 }
 
 /// `createIdeFrame`: a frame's least width, and its least height, that of its title bar on macOS.
-const MIN_FRAME_SIZE: (f32, f32) = (340., 28.);
+pub(crate) const MIN_FRAME_SIZE: (f32, f32) = (340., 28.);
 
 fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<WindowHandle<Workbench>>> {
     let title = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
@@ -417,6 +417,7 @@ fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<
             traffic_light_position: Some(traffic_light_position(toolbar_height)),
         }),
         app_owns_titlebar_drag: true,
+        window_decorations: jolt_ui::window_header::frame_decorations(cx),
         // On the screen, whatever the UI's scale.
         window_min_size: Some(size(px(MIN_FRAME_SIZE.0), px(MIN_FRAME_SIZE.1)).map(|side| side / jolt_ui::ide_scale::factor())),
         ..Default::default()
