@@ -56,5 +56,5 @@ pub use signature_help::{Signature, Signatures};
 pub use supposition::Supposition;
 pub use uri::{path_to_uri, uri_to_path};
 pub use watched_files::FileEvent;
-pub use workspace_edit::{FileChange, FileEdit, ServerEdit, file_changes, placed_edits};
+pub use workspace_edit::{FileChange, FileEdit, ServerEdit, edited, file_changes, placed_edits};
 pub use workspace_symbols::Symbol;

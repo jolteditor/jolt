@@ -1262,8 +1262,12 @@ fn usages_hint(text: String, again: Option<String>, restart: Restart, editor: &E
         let source = area.read(cx).search_everywhere(cx).0;
         restart.ask(source, editor, window, cx);
     };
-    let link =
-        HintLink { text: message("link.display.name.find.options", &[], cx).into(), suffix: options_shortcut(cx), run: Rc::new(run) };
+    let link = HintLink {
+        text: message("link.display.name.find.options", &[], cx).into(),
+        suffix: options_shortcut(cx),
+        run: Rc::new(run),
+        is_gray: false,
+    };
     EditorHint::new(text, Position::Above).paragraph(again).link(link)
 }
 

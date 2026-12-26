@@ -27,8 +27,8 @@ which a plugin in `plugins/` names.
 
 | Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion and parameter info | Navigation, rename, formatting | Inlay hints | Code lenses | Folding |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; the file's structure; renaming, extracting and inlining; reformatting whole files; what calls a function and what it calls. rust-analyzer can't reformat a selection, organize imports or tell the hierarchy of types | Types and parameter names | Implementations | Yes |
-| Go | Yes | gopls | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports; reformatting a selection isn't offered | Parameter names, type arguments and values of constants | gopls's commands in `go.mod` | Yes |
+| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; the file's structure; renaming, extracting and inlining; reformatting files, selections and changed lines; what calls a function and what it calls. rust-analyzer can't organize imports or tell the hierarchy of types | Types and parameter names | Implementations | Yes |
+| Go | Yes | gopls | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports | Parameter names, type arguments and values of constants | gopls's commands in `go.mod` | Yes |
 | Python | Yes | ty and Ruff | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports and reformatting a selection | Types and argument names | Its servers have none | Yes |
 | JavaScript, TypeScript, JSX, TSX | Yes | TypeScript itself, version 7 or newer | Yes, while typing | Partial: missing imports and the members of an interface, all its server has | Yes | Yes, importing what it inserts | Yes, with organizing imports and reformatting a selection. Its server can't extract, inline or tell the hierarchy of types | Types, enum values and the names of parameters that get a literal | References and implementations | Yes |
 | C, C++ | Yes | clangd | Yes, while typing | Yes | Yes | Yes, adding the `#include` of what it inserts | Yes, with the hierarchy of types, switching between header and source, and reformatting a selection; clangd can't organize includes | Types, parameter names and positions in lists | clangd has none | Yes |
@@ -387,10 +387,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Darcula focus rings; Space presses buttons and toggles check boxes; Enter is the default
     button's.
   - Dialogs focus their preferred component, else the default button.
+  - Tab reaches the chosen one of several radio buttons; the arrow keys choose the next or previous enabled one, going round.
 - **Checked:** the Checkout alert and the New Branch dialog.
 - **Missing:**
   - Buttons IntelliJ makes unfocusable still take focus.
-  - Radio groups' arrow keys.
   - An editor field's text shifts by a fraction of a pixel.
 
 #### Help tooltips
@@ -2618,8 +2618,9 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 #### Rename, Reformat Code and Optimize Imports
 
 `refactoring.rs` in `jolt-lsp` and `jolt-workbench`, `editor/renaming.rs` in `jolt-editor`, ported from
-`LspRenameHandler`, `InplaceRefactoring`, `TemplateState`, `LspFormattingService`, `LspOnTypeFormatting` and
-`LspRefactoringCodeActions`; `refactor_this.rs` in `jolt-workbench` from `RefactoringQuickListPopupAction`.
+`LspRenameHandler`, `InplaceRefactoring`, `TemplateState`, `LspOnTypeFormatting` and `LspRefactoringCodeActions`;
+`refactor_this.rs` in `jolt-workbench` from `RefactoringQuickListPopupAction`; `layout_code.rs` and `layout_code/` there from
+`ReformatCodeAction`, `FileInEditorProcessor`, `LayoutCodeDialog` and `LspFormattingService`.
 
 - **Works:**
   - Rename (⇧F6, the Refactor menu and the editor's menu): the new name is typed over the old one, in a box.
@@ -2628,7 +2629,13 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     selection, then puts the old name back; Undo does that at once.
   - An edit elsewhere ends it and leaves what was typed, as one step to undo.
   - What the server says against a name or place shows in a hint above the caret.
-  - Reformat Code (⌥⌘L, the Code menu): the whole file, with the file's own indent size, as one step to undo.
+  - Reformat Code (⌥⌘L, the Code menu): the selected text, else the whole file, with the file's own indent size, as one step to
+    undo.
+  - Reformat File… (⌥⇧⌘L, the Code menu): a dialog asks what to reformat (changes that aren't committed, the selected text, the
+    whole file) and whether to optimize imports and clean up the code, too. Tooltips say why a choice is disabled.
+  - Reformat Code then does to other files what the dialog was last told, except for the cleanup.
+  - A hint under the caret says how many lines changed, and has a link to the dialog. With the caret out of view, it is at the
+    view's top or bottom.
   - Formatting while typing (`LspOnTypeFormatting.kt`), where a language's plugin asks for it. For Rust: `=` in
     `let a = 1` adds the missing `;`, and a line that starts with `.` is indented. Undo takes back only that.
   - Optimize Imports (⌃⌥O, the Code menu), where the server organizes imports (gopls does): unused ones go,
@@ -2648,7 +2655,9 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - The Rename dialog (⇧F6 twice), suggested names, and the options next to the name (comments, texts).
   - Renaming a file from the name of what is in it.
   - Servers that ask to be told of renames only after they have started (dynamic registration).
-  - Reformatting a selection in Rust: rust-analyzer can't. Reformat File, on paste, and folders.
+  - Reformatting on paste, and several files or folders.
+  - The dialog's "Rearrange code" and "Do not keep line breaks": servers have neither. Its help button.
+  - "Formatting is disabled for …", for files that the settings leave out.
   - Optimize Imports in Rust: rust-analyzer doesn't offer it. On paste, and on folders for any language.
   - Introduce Parameter, Change Signature, Move for symbols, Safe Delete: servers have no common way for them.
   - A name for what gopls extracts: it stays `newVar` or `newMethod` until renamed.
@@ -2659,7 +2668,10 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     only the one typed in. If the server is slow to tell them (over .5 s), Jolt does that too.
   - Asking the server doesn't block the window as IntelliJ's modal progress does: typing before the box
     shows goes into the text, and no name is asked for.
-  - With a selection that the server can't reformat, a hint says so. In IntelliJ nothing happens.
+  - Where a server can't format a part of a file (rust-analyzer, gopls), the whole text is formatted, and only the changes in the
+    lines wanted are made. IntelliJ does nothing then.
+  - The hint shows after a language server's formatting, too; IntelliJ has it only for its own formatters.
+  - "Code cleanup" is disabled where no server can do it. It and the imports come before the format.
   - For Go, Extract Method offers methods too, and Introduce Variable all places of the expression. IntelliJ asks only for
     functions and for the one place.
 - **Checked:**
@@ -2669,7 +2681,11 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     name, a keyword; 2,000 uses of a name; with gopls: each of the three, and undo; the file open in two editors side by side.
   - Extract and Inline: with rust-analyzer each but Field, with the name typed, and undo; with gopls Extract Method on a method.
     The list that asks which, and Refactor This, pixel by pixel against IntelliJ's (light).
-- **Not checked:** dark themes, a name on a wrapped or folded line, Extract and Inline with Python.
+  - The Reformat File dialog against IntelliJ's for a Java file (light): the same but for the boxes that Jolt doesn't have. The
+    radio buttons' keys. The hint, also with the caret out of view. Each scope with rust-analyzer; selections with gopls; imports
+    and cleanup with Ruff; undo.
+- **Not checked:** renaming in dark themes, a name on a wrapped or folded line, Extract and Inline with Python; the Reformat
+  dialog's window edges on screen.
 
 #### Actions on save
 

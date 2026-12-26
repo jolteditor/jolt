@@ -1034,6 +1034,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`crates/jolt-workbench/src/editor_area/closed_tabs.rs`).
 - **Fork:** keep them with the project, for all splits.
 
+### The hint after reformatting leaves the cleanup out
+
+- **IntelliJ:** if Reformat File only had something to clean up, its hint says "No lines changed: content is already properly
+  formatted" (`FileInEditorProcessor.FormattedMessageBuilder`, which `LayoutCodeInfoCollector` tells nothing of the cleanup).
+- **Jolt:** the same, in `notice` (`crates/jolt-workbench/src/layout_code.rs`).
+- **Fork:** say that the code was cleaned up.
+
 ## Text fields
 
 ### Two word rules in one text field

@@ -83,6 +83,7 @@ const EDITS_OF_FILES: &[&str] = &[
     "OptimizeImports",
     "ReformatCode",
     "RenameElement",
+    "ShowReformatFileDialog",
 ];
 
 /// Whether an editor's file can be written, and whom to ask to make it so (`ReadonlyStatusHandler`).

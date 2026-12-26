@@ -16,7 +16,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, Global, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use jolt_ui::button::Button;
-use jolt_ui::checkbox::CheckBox;
+use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::form::BorderedField;
 use jolt_ui::spinner::Spinner;
@@ -301,6 +301,7 @@ impl GitPage {
         &self,
         id: &'static str,
         text: SharedString,
+        group: &RadioGroup,
         option: fn(&mut GitOptions) -> &mut bool,
         value: bool,
         window: &Window,
@@ -309,7 +310,7 @@ impl GitPage {
         let width = CheckBox::width(&text, window, cx);
         let selected = *option(&mut self.options.clone()) == value;
         let page = cx.weak_entity();
-        let radio = CheckBox::radio(id, text.clone(), selected).on_toggle(move |_, _, cx| {
+        let radio = CheckBox::radio(id, text.clone(), selected).in_group(group).on_toggle(move |_, _, cx| {
             page.update(cx, |page, cx| {
                 *option(&mut page.options) = value;
                 cx.notify();
@@ -400,6 +401,7 @@ impl Render for GitPage {
             Cell::new(label.element, label.width, label.height, Padding::default(), label.baseline)
         };
         let filter_label = message(GIT, "settings.filter.update.info", cx);
+        let (update, save, stash) = (RadioGroup::default(), RadioGroup::default(), RadioGroup::default());
         let rows = vec![
             Row::new(vec![self.executable_panel(self.width, window, cx)]),
             Row::new(vec![self.checkbox(
@@ -531,6 +533,7 @@ impl Render for GitPage {
                     self.radio(
                         "git-update-merge",
                         message(GIT, "settings.git.update.method.merge", cx),
+                        &update,
                         |o| &mut o.update_rebase,
                         false,
                         window,
@@ -539,6 +542,7 @@ impl Render for GitPage {
                     self.radio(
                         "git-update-rebase",
                         message(GIT, "settings.git.update.method.rebase", cx),
+                        &update,
                         |o| &mut o.update_rebase,
                         true,
                         window,
@@ -554,6 +558,7 @@ impl Render for GitPage {
                     self.radio(
                         "git-save-stash",
                         message(GIT, "local.changes.save.policy.stash", cx),
+                        &save,
                         |o| &mut o.save_with_stash,
                         true,
                         window,
@@ -562,6 +567,7 @@ impl Render for GitPage {
                     self.radio(
                         "git-save-shelve",
                         message(GIT, "local.changes.save.policy.shelve", cx),
+                        &save,
                         |o| &mut o.save_with_stash,
                         false,
                         window,
@@ -626,6 +632,7 @@ impl Render for GitPage {
             Row::new(vec![self.radio(
                 "git-stash-local",
                 message(GIT, "settings.stash.show.diff.with.local", cx),
+                &stash,
                 |o| &mut o.stash_diff_with_local,
                 true,
                 window,
@@ -635,6 +642,7 @@ impl Render for GitPage {
             Row::new(vec![self.radio(
                 "git-stash-head",
                 message(GIT, "settings.stash.show.diff.with.head", cx),
+                &stash,
                 |o| &mut o.stash_diff_with_local,
                 false,
                 window,

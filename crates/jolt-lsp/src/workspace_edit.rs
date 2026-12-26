@@ -180,7 +180,7 @@ pub(crate) fn text_edits(text: &Rope, edits: &[TextEdit]) -> Option<Vec<(Range<u
 }
 
 /// `text` after `edits`, which are in order.
-pub(crate) fn edited(text: &Rope, edits: &[(Range<usize>, String)]) -> String {
+pub fn edited(text: &Rope, edits: &[(Range<usize>, String)]) -> String {
     let mut result = String::with_capacity(text.len_bytes());
     let mut from = 0;
     for (range, new) in edits {

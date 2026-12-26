@@ -9,7 +9,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use jolt_editor::{GeneralSettings, StripSpaces};
-use jolt_ui::checkbox::CheckBox;
+use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::form::{BorderedField, field_width};
 use jolt_ui::int_text_field::{self, IntTextField};
@@ -215,11 +215,11 @@ impl EditorGeneralPage {
         cx.notify();
     }
 
-    /// A check box, or a radio button, that sets something of the page.
+    /// A check box, or a radio button of `group`, that sets something of the page.
     fn toggle(
         &self,
         key: &'static str,
-        radio: bool,
+        group: Option<&RadioGroup>,
         (checked, enabled): (bool, bool),
         set: fn(&mut Self, bool, &App),
         window: &Window,
@@ -228,8 +228,11 @@ impl EditorGeneralPage {
         let text = if key == RICH_COPY { rich_copy(cx) } else { message(BUNDLE, key, cx) };
         let width = CheckBox::width(&text, window, cx);
         let page = cx.weak_entity();
-        let make = if radio { CheckBox::radio } else { CheckBox::new };
-        let check = make(key, text.clone(), checked).enabled(enabled).on_toggle(move |checked, _, cx| {
+        let check = match group {
+            Some(group) => CheckBox::radio(key, text.clone(), checked).in_group(group),
+            None => CheckBox::new(key, text.clone(), checked),
+        };
+        let check = check.enabled(enabled).on_toggle(move |checked, _, cx| {
             page.update(cx, |page, cx| {
                 set(page, checked, cx);
                 cx.notify();
@@ -284,7 +287,7 @@ impl Render for EditorGeneralPage {
         let wraps = self
             .toggle(
                 "checkbox.use.soft.wraps.at.editor",
-                false,
+                None,
                 (settings.soft_wraps, true),
                 |page, on, _| page.settings.soft_wraps = on,
                 window,
@@ -294,11 +297,12 @@ impl Render for EditorGeneralPage {
         // The comment starts where the field is drawn: gaps are between what components draw, without their padding.
         let masks_left = wraps.width - wraps.padding.left - wraps.padding.right + SMALL_GAP;
 
+        let (zoomed, scrolling) = (RadioGroup::default(), RadioGroup::default());
         let mut rows = vec![
             Row::group(label("group.advanced.mouse.usages", cx)),
             Row::new(vec![self.toggle(
                 WHEEL,
-                false,
+                None,
                 (settings.wheel_zooms, true),
                 |page, on, _| page.settings.wheel_zooms = on,
                 window,
@@ -308,7 +312,7 @@ impl Render for EditorGeneralPage {
             Row::new(vec![
                 self.toggle(
                     "radio.enable.ctrl.mousewheel.changes.font.size.current",
-                    true,
+                    Some(&zoomed),
                     (!settings.wheel_zooms_all, settings.wheel_zooms),
                     |page, _, _| page.settings.wheel_zooms_all = false,
                     window,
@@ -316,7 +320,7 @@ impl Render for EditorGeneralPage {
                 ),
                 self.toggle(
                     "radio.enable.ctrl.mousewheel.changes.font.size.all",
-                    true,
+                    Some(&zoomed),
                     (settings.wheel_zooms_all, settings.wheel_zooms),
                     |page, _, _| page.settings.wheel_zooms_all = true,
                     window,
@@ -327,7 +331,7 @@ impl Render for EditorGeneralPage {
             Row::new(vec![
                 self.toggle(
                     "checkbox.enable.drag.n.drop.functionality.in.editor",
-                    false,
+                    None,
                     (settings.drag_text, true),
                     |page, on, _| page.settings.drag_text = on,
                     window,
@@ -342,7 +346,7 @@ impl Render for EditorGeneralPage {
             Row::comment_at(label("soft.wraps.file.masks.hint", cx), masks_left).indent(1),
             Row::new(vec![self.toggle(
                 "checkbox.use.custom.soft.wraps.indent",
-                false,
+                None,
                 (settings.wrap_at_indent, true),
                 |page, on, _| page.settings.wrap_at_indent = on,
                 window,
@@ -365,7 +369,7 @@ impl Render for EditorGeneralPage {
             .indent(2),
             Row::new(vec![self.toggle(
                 "checkbox.show.softwraps.only.for.caret.line",
-                false,
+                None,
                 (!settings.all_wrap_signs, true),
                 |page, on, _| page.settings.all_wrap_signs = !on,
                 window,
@@ -378,7 +382,7 @@ impl Render for EditorGeneralPage {
                 vec![
                     self.toggle(
                         "checkbox.allow.placement.of.caret.after.end.of.line",
-                        false,
+                        None,
                         (settings.virtual_space, true),
                         |page, on, _| page.settings.virtual_space = on,
                         window,
@@ -386,7 +390,7 @@ impl Render for EditorGeneralPage {
                     ),
                     self.toggle(
                         "checkbox.allow.placement.of.caret.inside.tabs",
-                        false,
+                        None,
                         (settings.caret_inside_tabs, true),
                         |page, on, _| page.settings.caret_inside_tabs = on,
                         window,
@@ -398,7 +402,7 @@ impl Render for EditorGeneralPage {
             .indent(1),
             Row::new(vec![self.toggle(
                 "checkbox.show.virtual.space.at.file.bottom",
-                false,
+                None,
                 (settings.page_at_bottom, true),
                 |page, on, _| page.settings.page_at_bottom = on,
                 window,
@@ -430,7 +434,7 @@ impl Render for EditorGeneralPage {
             Row::group(label("editor.options.scrolling", cx)),
             Row::new(vec![self.toggle(
                 "checkbox.smooth.scrolling",
-                false,
+                None,
                 (settings.smooth_scrolling, true),
                 |page, on, _| page.settings.smooth_scrolling = on,
                 window,
@@ -442,7 +446,7 @@ impl Render for EditorGeneralPage {
                 .indent(1),
             Row::new(vec![self.toggle(
                 "editor.options.prefer.scrolling.editor.canvas.to.keep.caret.line.centered",
-                true,
+                Some(&scrolling),
                 (!settings.scrolling.refrain, true),
                 |page, _, _| page.settings.scrolling.refrain = false,
                 window,
@@ -451,7 +455,7 @@ impl Render for EditorGeneralPage {
             .indent(2),
             Row::new(vec![self.toggle(
                 "editor.options.prefer.moving.caret.line.to.minimize.editor.scrolling",
-                true,
+                Some(&scrolling),
                 (settings.scrolling.refrain, true),
                 |page, _, _| page.settings.scrolling.refrain = true,
                 window,
@@ -460,7 +464,7 @@ impl Render for EditorGeneralPage {
             .indent(2),
             Row::group(label("group.richcopy", cx)),
             Row::new(vec![
-                self.toggle(RICH_COPY, false, (settings.rich_copy, true), |page, on, _| page.settings.rich_copy = on, window, cx)
+                self.toggle(RICH_COPY, None, (settings.rich_copy, true), |page, on, _| page.settings.rich_copy = on, window, cx)
                     .gap(COMMENT_GAP),
                 Cell::comment_right(&rich_comment, window, cx),
             ])
@@ -470,7 +474,7 @@ impl Render for EditorGeneralPage {
             Row::new(vec![
                 self.toggle(
                     "combobox.strip.trailing.spaces.on.save",
-                    false,
+                    None,
                     (strips, true),
                     |page, on, cx| {
                         let lines = STRIP[page.strip.read(cx).selected()].0;
@@ -485,7 +489,7 @@ impl Render for EditorGeneralPage {
             .indent(1),
             Row::new(vec![self.toggle(
                 "editor.settings.keep.trailing.spaces.on.caret.line",
-                false,
+                None,
                 (settings.on_save.keep_spaces_on_caret_line, strips),
                 |page, on, _| page.settings.on_save.keep_spaces_on_caret_line = on,
                 window,
@@ -495,7 +499,7 @@ impl Render for EditorGeneralPage {
             .indent(2),
             Row::new(vec![self.toggle(
                 "editor.options.remove.trailing.blank.lines",
-                false,
+                None,
                 (settings.on_save.remove_blank_lines, true),
                 |page, on, _| page.settings.on_save.remove_blank_lines = on,
                 window,
@@ -504,7 +508,7 @@ impl Render for EditorGeneralPage {
             .indent(1),
             Row::new(vec![self.toggle(
                 "editor.options.line.feed",
-                false,
+                None,
                 (settings.on_save.ensure_line_break, true),
                 |page, on, _| page.settings.on_save.ensure_line_break = on,
                 window,

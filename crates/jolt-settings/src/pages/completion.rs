@@ -14,7 +14,7 @@ use gpui::{
 };
 use jolt_editor::CompletionSettings;
 use jolt_ui::badge::Badge;
-use jolt_ui::checkbox::CheckBox;
+use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::form::{context_help_for, field_width};
 use jolt_ui::int_text_field::{self, IntTextField};
 use jolt_ui::name_matcher::MatchingMode;
@@ -147,12 +147,12 @@ impl CompletionPopupPage {
         };
     }
 
-    /// A check box, or a radio button, that sets something of the page.
+    /// A check box, or a radio button of `group`, that sets something of the page.
     #[allow(clippy::too_many_arguments)]
     fn toggle(
         &self,
         (bundle, key): (&str, &'static str),
-        radio: bool,
+        group: Option<&RadioGroup>,
         checked: bool,
         enabled: bool,
         set: fn(&mut Self, bool),
@@ -162,8 +162,11 @@ impl CompletionPopupPage {
         let text = message(bundle, key, cx);
         let width = CheckBox::width(&text, window, cx);
         let page = cx.weak_entity();
-        let make = if radio { CheckBox::radio } else { CheckBox::new };
-        let check = make(key, text.clone(), checked).enabled(enabled).on_toggle(move |checked, _, cx| {
+        let check = match group {
+            Some(group) => CheckBox::radio(key, text.clone(), checked).in_group(group),
+            None => CheckBox::new(key, text.clone(), checked),
+        };
+        let check = check.enabled(enabled).on_toggle(move |checked, _, cx| {
             page.update(cx, |page, cx| {
                 set(page, checked);
                 cx.notify();
@@ -174,7 +177,7 @@ impl CompletionPopupPage {
     }
 
     fn checkbox(&self, key: &'static str, checked: bool, set: fn(&mut Self, bool), window: &Window, cx: &mut Context<Self>) -> Cell {
-        self.toggle((APPLICATION, key), false, checked, true, set, window, cx)
+        self.toggle((APPLICATION, key), None, checked, true, set, window, cx)
     }
 }
 
@@ -191,6 +194,7 @@ impl Render for CompletionPopupPage {
         self.documentation_delay.update(cx, |field, cx| field.set_enabled(settings.documentation, cx));
         self.parameter_info_delay.update(cx, |field, cx| field.set_enabled(settings.parameter_info, cx));
         let matches_case = self.matches_case();
+        let letters = RadioGroup::default();
         let milliseconds = message(APPLICATION, "editbox.ms", cx);
         let basic =
             self.checkbox("checkbox.autocomplete.basic", settings.insert_single, |page, on| page.settings.insert_single = on, window, cx);
@@ -213,7 +217,7 @@ impl Render for CompletionPopupPage {
                 self.checkbox("completion.option.match.case", matches_case, |page, on| page.set_case(on, page.all_letters), window, cx),
                 self.toggle(
                     (APPLICATION, "completion.option.first.letter.only"),
-                    true,
+                    Some(&letters),
                     !self.all_letters,
                     matches_case,
                     |page, _| page.set_case(true, false),
@@ -222,7 +226,7 @@ impl Render for CompletionPopupPage {
                 ),
                 self.toggle(
                     (APPLICATION, "completion.option.all.letters"),
-                    true,
+                    Some(&letters),
                     self.all_letters,
                     matches_case,
                     |page, _| page.set_case(true, true),
@@ -250,7 +254,7 @@ impl Render for CompletionPopupPage {
             )]),
             Row::new(vec![self.toggle(
                 (IDE, SELECT_BY_CHARACTERS),
-                false,
+                None,
                 settings.select_by_characters,
                 settings.auto_popup,
                 |page, on| page.settings.select_by_characters = on,
@@ -289,7 +293,7 @@ impl Render for CompletionPopupPage {
             Row::new(vec![
                 self.toggle(
                     (CODE_INSIGHT, "options.command.completion.enabled"),
-                    false,
+                    None,
                     settings.commands,
                     true,
                     |page, on| page.settings.commands = on,
@@ -302,7 +306,7 @@ impl Render for CompletionPopupPage {
             .indent(1),
             Row::new(vec![self.toggle(
                 (CODE_INSIGHT, "options.command.completion.show.group"),
-                false,
+                None,
                 settings.commands_as_group,
                 settings.commands,
                 |page, on| page.settings.commands_as_group = on,

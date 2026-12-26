@@ -14,8 +14,9 @@ use super::context_actions::offset_after;
 use super::*;
 
 /// The actions that change code by what it means.
-pub const REFACTORINGS: [&str; 8] = [
+pub const REFACTORINGS: [&str; 9] = [
     "ReformatCode",
+    "ShowReformatFileDialog",
     "RenameElement",
     "OptimizeImports",
     "IntroduceVariable",

@@ -289,6 +289,7 @@ pub const ACTIONS: &[&str] = &[
     "GotoImplementation",
     "GotoRelated",
     "ReformatCode",
+    "ShowReformatFileDialog",
     "OptimizeImports",
     "RenameElement",
     "IntroduceVariable",
@@ -520,12 +521,20 @@ impl EditorKind {
 }
 
 /// The hint showing.
+/// What a hint points at.
+#[derive(Clone, Copy)]
+enum HintPlace {
+    /// The character at an offset.
+    Character(usize),
+    /// `x` in the text's width, in the line with the character at `offset`.
+    InLine { offset: usize, x: f32 },
+    /// A place in the text, which is a line's top for a hint below that line.
+    Point(f32, f32),
+}
+
 struct ShownHint {
     hint: EditorHint,
-    /// The character that it is for.
-    offset: usize,
-    /// Where it points in the text's width, if not at the character.
-    x: Option<f32>,
+    place: HintPlace,
     /// Hides it on a key.
     _keys: gpui::Subscription,
 }
@@ -2646,11 +2655,31 @@ impl Editor {
 
     /// `HintManagerImpl.showEditorHint` with `HIDE_BY_ANY_KEY`, at the character `offset`.
     pub(crate) fn show_hint(&mut self, hint: EditorHint, offset: usize, cx: &mut Context<Self>) {
-        self.show_hint_at(hint, offset, None, cx);
+        self.show_hint_at(hint, HintPlace::Character(offset), cx);
     }
 
-    /// The same, pointing at a place `x` in the text's width.
-    fn show_hint_at(&mut self, hint: EditorHint, offset: usize, x: Option<f32>, cx: &mut Context<Self>) {
+    /// `FileInEditorProcessor.showHint`: under the caret, or in the middle of the view's edge that it is beyond.
+    pub fn hint_under_caret(&mut self, mut hint: EditorHint, cx: &mut Context<Self>) {
+        let (bounds, _) = self.painted.get();
+        let (width, height) = (f32::from(bounds.size.width) - self.gutter(cx).width, f32::from(bounds.size.height));
+        let (left, top) = (f32::from(self.scroll.x), f32::from(self.scroll.y));
+        let (x, y) = self.hint_place(self.caret_offset(), cx);
+        // `EditorUtil.isPrimaryCaretVisible`.
+        if (left..left + width).contains(&x) && (top..top + height).contains(&y) {
+            return self.show_hint(hint, self.caret_offset(), cx);
+        }
+        let middle = left + (width / 2.).trunc();
+        let y = if y < top {
+            hint.position = HintPosition::Below;
+            top - self.metrics(cx).line_height as f32
+        } else {
+            hint.position = HintPosition::Above;
+            top + height
+        };
+        self.show_hint_at(hint, HintPlace::Point(middle, y), cx);
+    }
+
+    fn show_hint_at(&mut self, hint: EditorHint, place: HintPlace, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let keys = cx.intercept_keystrokes(move |_, _, cx| {
             this.update(cx, |this, cx| {
@@ -2662,7 +2691,7 @@ impl Editor {
             })
             .ok();
         });
-        self.hint = Some(ShownHint { hint, offset, x, _keys: keys });
+        self.hint = Some(ShownHint { hint, place, _keys: keys });
         cx.notify();
     }
 
@@ -2686,10 +2715,13 @@ impl Editor {
     }
 
     fn render_hint(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let ShownHint { hint, offset, x: pointed, .. } = self.hint.as_ref()?;
+        let ShownHint { hint, place, .. } = self.hint.as_ref()?;
         let hint = hint.clone();
-        let (x, y) = self.hint_place(*offset, cx);
-        let x = pointed.unwrap_or(x);
+        let (x, y) = match *place {
+            HintPlace::Character(offset) => self.hint_place(offset, cx),
+            HintPlace::InLine { offset, x } => (x, self.hint_place(offset, cx).1),
+            HintPlace::Point(x, y) => (x, y),
+        };
         let (gutter, scroll, line_height) = (px(self.gutter(cx).width), self.scroll, self.metrics(cx).line_height as f32);
         let this = cx.weak_entity();
         Some(jolt_ui::size_aware::with_allocation(move |bounds, window, cx| {

@@ -815,7 +815,8 @@ impl Editor {
             // `PresentationFactory.showTooltip`: at the mouse.
             let (bounds, _) = self.painted.get();
             let x = event.position.x - self.text_left(bounds, &self.gutter(cx), cx) + self.scroll.x;
-            self.show_hint_at(EditorHint::new(color_text(color), HintPosition::Above), offset, Some(f32::from(x)), cx);
+            let place = HintPlace::InLine { offset, x: f32::from(x) };
+            self.show_hint_at(EditorHint::new(color_text(color), HintPosition::Above), place, cx);
             return true;
         }
         let asked =

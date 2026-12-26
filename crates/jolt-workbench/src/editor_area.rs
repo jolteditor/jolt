@@ -44,7 +44,7 @@ pub(crate) mod indents;
 mod line_status;
 mod places;
 mod scratches;
-pub(crate) use line_status::{changed_lines, line_status_ranges, roll_back_changes};
+pub(crate) use line_status::{FileChanges, changed_lines, changes_of, line_status_ranges, roll_back_changes};
 pub(crate) mod storage;
 mod tab_drag;
 mod tab_layout;

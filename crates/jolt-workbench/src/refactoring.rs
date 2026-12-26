@@ -1,6 +1,5 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
-// - platform/lsp-impl/src/impl/features/formatter/LspFormattingService.kt
 // - platform/lsp-impl/src/impl/features/formatter/LspImportOptimizer.kt
 // - platform/lsp-impl/src/impl/features/formatter/LspOnTypeFormatting.kt
 // - platform/lsp-impl/src/impl/features/rename/LspRenameHandler.kt
@@ -9,9 +8,8 @@
 // - platform/lsp-impl/src/impl/features/extract/LspRefactoringSupportProvider.kt
 // - platform/lsp-impl/src/impl/features/inline/LspInlineActionHandler.kt
 // - platform/lang-impl/src/com/intellij/codeInsight/actions/OptimizeImportsAction.java
-// - platform/lang-impl/src/com/intellij/codeInsight/actions/ReformatCodeAction.java
 
-//! Reformat Code, Optimize Imports and Rename in an editor, through the file's language servers, of which the first
+//! Optimize Imports and Rename in an editor, through the file's language servers, of which the first
 //! that can does it; and Extract and Inline, by the actions that all of them have.
 
 use std::path::PathBuf;
@@ -27,6 +25,7 @@ use jolt_ui::popup_menu::ContextMenu;
 
 use crate::editor_area::EditorArea;
 use crate::language_servers::LanguageServers;
+use crate::layout_code;
 
 /// How long typing a name waits to hear where else the name is in the file.
 const OTHERS_DELAY: Duration = Duration::from_millis(500);
@@ -81,31 +80,6 @@ impl Refactorer {
 
     fn wait_for<T: 'static>(&self, title: &str, answer: impl Future<Output = T> + 'static, cx: &mut App) -> Option<Task<Option<T>>> {
         self.servers.update(cx, |servers, cx| servers.wait_for(title, answer, cx)).ok()
-    }
-
-    fn reformat(&self, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
-        let (document, selection) = {
-            let editor = editor.read(cx);
-            let (start, end) = editor.selected_range();
-            (editor.document().clone(), (start != end).then_some(start..end))
-        };
-        let is_part = selection.is_some();
-        let can = |client: &Client| if is_part { client.formats_ranges() } else { client.formats() };
-        let Some((run, client)) = self.client(can, cx) else {
-            // Nothing happens in IntelliJ, which leaves one wondering.
-            return editor.update(cx, |editor, cx| editor.information_hint("The language server cannot reformat a selection", cx));
-        };
-        let Some(asked) = client.format(&self.path, selection, document.indent_style()) else { return };
-        let (servers, path, version) = (self.servers.clone(), self.path.clone(), client.version(&self.path));
-        let Some(asked) = self.wait_for("Reformatting code\u{2026}", asked, cx) else { return };
-        window
-            .spawn(cx, async move |cx| {
-                let Some(edits) = asked.await else { return };
-                let edits = edits.map_err(jolt_lsp::message);
-                let edits = edits.map(|edits| if edits.is_empty() { vec![] } else { vec![FileChange::Edit { path, version, edits }] });
-                cx.update(|window, cx| apply(&servers, run, "Reformat Code", false, edits, &editor, window, cx)).ok();
-            })
-            .detach();
     }
 
     fn optimize_imports(&self, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
@@ -273,7 +247,8 @@ impl RefactoringProvider for Refactorer {
         match action {
             "RenameElement" => self.start_renaming(editor, window, cx),
             "OptimizeImports" => self.optimize_imports(editor, window, cx),
-            _ => self.reformat(editor, window, cx),
+            layout_code::SHOW_DIALOG => layout_code::show_dialog(&self.servers, &self.path, editor, window, cx),
+            _ => layout_code::reformat(&self.servers, &self.path, editor, window, cx),
         }
     }
 
