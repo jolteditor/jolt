@@ -29,6 +29,7 @@
 //! A text editor: the gutter with line numbers, then the text, painted for the visible lines only
 //! so the cost does not grow with the file.
 
+pub(crate) mod annotations;
 mod asking;
 mod backdrops;
 mod braces;
@@ -114,7 +115,7 @@ use jolt_ui::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use jolt_ui::words::{CaretStop, CharClass, char_class};
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, hsla};
 
-use crate::annotation::{GutterAnnotation, ShownAnnotation};
+use crate::annotation::{AnnotatedLine, GutterAnnotation, ShownAnnotation};
 use crate::gutter::Annotations;
 
 use crate::document::Document;
@@ -434,6 +435,8 @@ pub enum EditorEvent {
     /// (`EditorGutterComponentImpl.invokePopup` with `IdeActions.GROUP_EDITOR_GUTTER`).
     /// Over a bookmark's icon it is that icon's (`getPopupMenuActions`).
     GutterPopup { position: Point<Pixels>, line: usize, bookmark: bool },
+    /// A right click on the annotations of a provider, on a line it annotates or on none.
+    AnnotationPopup { position: Point<Pixels>, line: AnnotatedLine },
     /// A click on a bookmark's icon in the gutter.
     BookmarkClicked { line: usize, click: gutter_icons::BookmarkClick },
     /// The editor content's popup, separate from the gutter (EditorImpl.invokePopupIfNeeded).
@@ -702,6 +705,7 @@ pub struct Editor {
     embedded: Option<SharedString>,
     /// Text annotations in the gutter.
     annotation: Option<ShownAnnotation>,
+    annotation_hover: annotations::AnnotationHover,
     /// The lines changed against the VCS base (`LineStatusTracker`), marked in the gutter.
     line_status: Option<Rc<Vec<crate::line_status::MarkedRange>>>,
     /// The changes of a document whose marks this editor doesn't show ([`Self::follow_annotated_changes`]).
@@ -1145,6 +1149,7 @@ impl Editor {
     /// Shows text annotations in the gutter (`EditorGutter.registerTextAnnotation`), or closes
     /// them (`closeAllAnnotations`).
     pub fn set_annotation(&mut self, annotation: Option<GutterAnnotation>, cx: &mut Context<Self>) {
+        self.leave_annotation(cx);
         let changes = self.annotated_changes();
         self.annotation = annotation
             .map(|annotation| ShownAnnotation::new(annotation, changes.as_deref().map(Vec::as_slice), self.document.line_count(), cx));
@@ -1640,6 +1645,7 @@ impl Editor {
             _search_bar_events: None,
             embedded: None,
             annotation: None,
+            annotation_hover: Default::default(),
             line_status: None,
             unmarked_changes: None,
             marker_hover_y: None,
@@ -2921,7 +2927,9 @@ impl Editor {
         let position = event.position;
         let (target, spot) = (self.position_at(position, window, cx), self.place_under(position, window, cx));
         window.focus(&self.focus_handle, cx);
-        if self.gutter_area(position, cx).is_some() {
+        if self.annotation_popup(position, cx) {
+            self.hide_icon_tooltip(window, cx);
+        } else if self.gutter_area(position, cx).is_some() {
             self.hide_icon_tooltip(window, cx);
             let bookmark = self.bookmark_under(position, cx);
             cx.emit(EditorEvent::GutterPopup { position, line: bookmark.unwrap_or(target.line), bookmark: bookmark.is_some() });
@@ -3411,6 +3419,7 @@ impl Editor {
         if let Some(annotation) = self.annotation.as_mut() {
             annotation.edit(first_line, last_line, inserted_lines);
         }
+        self.leave_annotation(cx);
         // Scroll once to the final caret. A whole-document sort must not scroll to EOF
         // or make the find bar choose a match there before following the moved line.
         let after = after.unwrap_or_else(|| CaretState::at(self.position_of(start + text.chars().count())));
@@ -4224,6 +4233,7 @@ impl Editor {
             highlighters: self
                 .highlighters
                 .iter()
+                .chain(self.annotation_marks())
                 .chain(&self.bookmark_highlighters(cx))
                 .map(|highlighter| PaintedHighlighter {
                     exact: match highlighter.target {
@@ -4512,14 +4522,18 @@ impl Render for Editor {
             .on_mouse_move(cx.listener(Self::on_hover_move))
             .on_mouse_move(cx.listener(Self::on_link_move))
             .on_mouse_move(cx.listener(Self::on_folding_move))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| this.move_over_icons(event.position, window, cx)))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.move_over_icons(event.position, window, cx);
+                this.hover_annotation(Some(event.position), cx);
+            }))
             .on_modifiers_changed(cx.listener(Self::on_link_keys))
             .on_hover(cx.listener(|this, inside: &bool, window, cx| {
                 this.on_hover_change(inside, window, cx);
                 if !inside {
                     this.on_gutter_hover(false, cx);
                     this.close_folded_text(cx);
-                    this.move_over_icons(window.mouse_position(), window, cx);
+                    this.move_off_icons(window.mouse_position(), window, cx);
+                    this.hover_annotation(None, cx);
                     this.update_hovered_lens(None, cx);
                 }
             }))
@@ -4530,6 +4544,7 @@ impl Render for Editor {
                     // The listeners of a drag come with the next frame, which a quick click doesn't wait for.
                     this.release_kept(cx);
                     this.release_over_icon(event, cx);
+                    this.click_annotation(event, window, cx);
                     this.release_placeholder(event.position, window, cx);
                     this.release_lens(event, window, cx);
                     if this.end_drag() {
@@ -4553,6 +4568,7 @@ impl Render for Editor {
                     .pb(if horizontal_space { scrollbar::THICKNESS } else { px(0.) })
                     .child(frame.canvas(gutter, dragging))
                     .children(self.gutter_icons(&gutter, cx))
+                    .children(self.annotation_cursor(&gutter))
                     .children(arrows)
                     // `updateFreePainters`: the pointer's height while it is over the extra right
                     // free painters area, where the VCS markers are.

@@ -32,6 +32,7 @@ use jolt_ui::lookup_popup::LookupLimits;
 use jolt_ui::name_matcher::MatchingMode;
 
 use crate::TextDiffSettings;
+use crate::annotations::AnnotationSettings;
 use crate::pages::{AppearanceOptions, DiffSettings, EditorAppearanceOptions, GeneralOptions, GitOptions, UpdateOptions};
 use crate::theme_sync::ThemeSync;
 
@@ -337,6 +338,9 @@ pub fn load(cx: &mut App) {
     }
     if let Some(Value::Object(comparisons)) = options.get("comparisons") {
         cx.set_global(TextDiffSettings::from_json(comparisons));
+    }
+    if let Some(Value::Object(annotations)) = options.get("annotations") {
+        cx.set_global(AnnotationSettings::from_json(annotations));
     }
     if let Some(Value::Object(git)) = options.get("git") {
         cx.set_global(GitOptions::from_json(git));
@@ -938,6 +942,10 @@ pub fn save(cx: &App) {
     let comparisons = TextDiffSettings::get(cx).to_json();
     if !comparisons.is_empty() {
         options.insert("comparisons".into(), Value::Object(comparisons));
+    }
+    let annotations = AnnotationSettings::get(cx).to_json();
+    if !annotations.is_empty() {
+        options.insert("annotations".into(), Value::Object(annotations));
     }
     if let Some(git) = cx.try_global::<GitOptions>() {
         options.insert("git".into(), Value::Object(git.to_json()));

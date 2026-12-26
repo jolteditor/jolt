@@ -58,6 +58,18 @@ fn is_web(address: &str) -> bool {
     ["http://", "https://", "about:", "mailto:"].iter().any(|start| address.starts_with(start))
 }
 
+/// The addresses in a plain text and what they lead to (`IssueNavigationConfiguration.findIssueLinks` without issues).
+pub fn links_in(text: &str) -> Vec<(Range<usize>, String)> {
+    let mut links = Vec::new();
+    let mut at = 0;
+    while let Some(found) = find(text, at).filter(|found| !found.is_empty()) {
+        let address = &text[found.clone()];
+        at = found.end;
+        links.push((found, if address.starts_with("www.") { format!("http://{address}") } else { address.to_owned() }));
+    }
+    links
+}
+
 /// The addresses that lead somewhere in the characters `range`, which are whole lines.
 pub(crate) fn web_links(document: &Document, range: Range<usize>) -> Vec<WebLink> {
     let Some(syntax) = document.syntax() else { return Vec::new() };

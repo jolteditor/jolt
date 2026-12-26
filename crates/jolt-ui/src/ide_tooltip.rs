@@ -174,6 +174,17 @@ impl IdeTooltips {
         cx.notify();
     }
 
+    /// Whether a point is on the balloon of the tooltip showing, which hides what is under it from the mouse.
+    pub fn is_under(&self, at: Point<Pixels>) -> bool {
+        let shown = self.shown.as_ref().filter(|shown| !shown.hiding);
+        shown.is_some_and(|shown| shown.placement.contains(&shown.look.style, (f32::from(at.x), f32::from(at.y))))
+    }
+
+    /// The tooltip showing stays (`cancelAutoHide`).
+    pub fn keep(&mut self) {
+        self.hide_request += 1;
+    }
+
     /// `hideCurrent` for a mouse move to `mouse` (in the window) away from where the tooltip
     /// shows: a pending show is dropped; the tooltip stays while the mouse is over it (its
     /// shadow too) or moves toward it, and otherwise hides after `AUTO_DISMISS_DEAD_ZONE`.

@@ -33,13 +33,16 @@
 
 pub mod ref_name;
 
+mod file_history;
 mod progress;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
+pub use file_history::FileRevision;
 pub use progress::Progress;
 
 /// The git executable Settings names (`GitExecutableManager.getPathToGit`); `None` runs `git`
@@ -138,6 +141,28 @@ pub struct Commit {
     pub message: String,
 }
 
+impl Commit {
+    /// A commit in the format of `Repository::log_records`.
+    fn parse(record: &str) -> Option<Self> {
+        let fields: Vec<&str> = record.split('\x1f').collect();
+        let [hash, parents, author, email, time, committer, committer_email, commit_time, subject, message] = fields[..] else {
+            return None;
+        };
+        Some(Self {
+            hash: hash.to_owned(),
+            parents: parents.split_whitespace().map(str::to_owned).collect(),
+            author: author.to_owned(),
+            author_email: email.to_owned(),
+            author_time: time.parse().unwrap_or(0),
+            committer: committer.to_owned(),
+            committer_email: committer_email.to_owned(),
+            commit_time: commit_time.parse().unwrap_or(0),
+            subject: subject.to_owned(),
+            message: message.trim_end_matches('\n').to_owned(),
+        })
+    }
+}
+
 /// What the log's details show of a commit besides its row (`VcsCommitMetadata`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitDetails {
@@ -148,9 +173,9 @@ pub struct CommitDetails {
     pub message: String,
 }
 
-/// Where a line comes from, as `git blame --porcelain` reports it (`GitFileAnnotation.LineInfo`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BlameLine {
+/// A commit that lines of a file come from, as `git blame --porcelain` reports it (`GitFileAnnotation.CommitInfo`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlameCommit {
     pub hash: String,
     pub author: String,
     pub author_mail: String,
@@ -158,6 +183,42 @@ pub struct BlameLine {
     pub author_time: i64,
     pub committer_time: i64,
     pub summary: String,
+    /// The file's path in it, from the repository's root.
+    pub path: PathBuf,
+    /// The commit that the file had before, and its path in that one.
+    pub previous: Option<(String, PathBuf)>,
+}
+
+/// Where a line comes from (`GitFileAnnotation.LineInfo`): its commit, and its index in the file there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlameLine {
+    pub commit: Arc<BlameCommit>,
+    pub original_line: usize,
+}
+
+/// `GitVcsApplicationSettings.AnnotateDetectMovementsOption`: whose lines are followed where they were moved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DetectMovements {
+    #[default]
+    None,
+    /// Within the file.
+    Inner,
+    /// Across the files of a commit.
+    Outer,
+}
+
+/// How lines are followed to their commits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlameOptions {
+    /// `ANNOTATE_IGNORE_SPACES`.
+    pub ignore_whitespaces: bool,
+    pub movements: DetectMovements,
+}
+
+impl Default for BlameOptions {
+    fn default() -> Self {
+        Self { ignore_whitespaces: true, movements: DetectMovements::None }
+    }
 }
 
 /// The kind of a reference (`GitRefManager`'s types).
@@ -990,40 +1051,20 @@ impl Repository {
 
     /// `git log` with these arguments, read into commits.
     fn log_with(&self, arguments: &[&str]) -> Result<Vec<Commit>> {
+        let records = self.log_records(arguments)?;
+        Ok(records.split('\0').filter_map(|record| Commit::parse(record.trim_start_matches('\n'))).collect())
+    }
+
+    /// What `git log` with these arguments prints, a record for each commit and what is told beside it.
+    fn log_records(&self, arguments: &[&str]) -> Result<String> {
         let mut command = self.git();
-        command.args(["log", "-z"]);
-        command.args(arguments);
-        command.arg("--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%s%x1f%B");
-        let output = match self.run(&mut command) {
-            Ok(output) => output,
+        command.args(["log", "-z", "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%s%x1f%B"]).args(arguments);
+        match self.run(&mut command) {
+            Ok(output) => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
             // A repository without commits has no log.
-            Err(error) if error.0.contains("does not have any commits") || error.0.contains("unknown revision") => return Ok(Vec::new()),
-            Err(error) => return Err(error),
-        };
-        let text = String::from_utf8_lossy(&output.stdout);
-        let commits = text
-            .split('\0')
-            .filter(|record| !record.trim().is_empty())
-            .filter_map(|record| {
-                let fields: Vec<&str> = record.trim_start_matches('\n').split('\x1f').collect();
-                let [hash, parents, author, email, time, committer, committer_email, commit_time, subject, message] = fields[..] else {
-                    return None;
-                };
-                Some(Commit {
-                    hash: hash.to_owned(),
-                    parents: parents.split_whitespace().map(str::to_owned).collect(),
-                    author: author.to_owned(),
-                    author_email: email.to_owned(),
-                    author_time: time.parse().unwrap_or(0),
-                    committer: committer.to_owned(),
-                    committer_email: committer_email.to_owned(),
-                    commit_time: commit_time.parse().unwrap_or(0),
-                    subject: subject.to_owned(),
-                    message: message.trim_end_matches('\n').to_owned(),
-                })
-            })
-            .collect();
-        Ok(commits)
+            Err(error) if error.0.contains("does not have any commits") || error.0.contains("unknown revision") => Ok(String::new()),
+            Err(error) => Err(error),
+        }
     }
 
     /// What the log's details show of a commit besides its row: the committer, when they
@@ -1716,25 +1757,47 @@ impl Repository {
         Ok(changes)
     }
 
-    /// The origin of each line that a file has in `HEAD` (`GitAnnotationProvider`: `git blame
-    /// --porcelain -l -t`, whitespace changes ignored as `ANNOTATE_IGNORE_SPACES` is by default).
+    /// The origin of each line that a file has in `HEAD` (`GitAnnotationProvider`: `git blame --porcelain -l -t`).
     /// For a file that `HEAD` has under another name, those of its lines in the work tree, the ones not committed yet having
     /// none.
-    pub fn blame(&self, path: &Path) -> Result<Vec<Option<BlameLine>>> {
-        self.blame_with(&["HEAD"], path).or_else(|_| self.blame_with(&[], path))
+    pub fn blame(&self, path: &Path, options: BlameOptions) -> Result<Vec<Option<BlameLine>>> {
+        self.blame_with(&["HEAD"], path, options).or_else(|_| self.blame_with(&[], path, options))
     }
 
     /// The same for the lines that a file has in a commit (`GitAnnotationProvider.annotate` with a revision).
-    pub fn blame_at(&self, path: &Path, commit: &str) -> Result<Vec<Option<BlameLine>>> {
-        self.blame_with(&[commit], path)
+    pub fn blame_at(&self, path: &Path, commit: &str, options: BlameOptions) -> Result<Vec<Option<BlameLine>>> {
+        self.blame_with(&[commit], path, options)
     }
 
-    fn blame_with(&self, revision: &[&str], path: &Path) -> Result<Vec<Option<BlameLine>>> {
+    fn blame_with(&self, revision: &[&str], path: &Path, options: BlameOptions) -> Result<Vec<Option<BlameLine>>> {
         let relative = path.strip_prefix(&self.root).unwrap_or(path);
         let mut command = self.git();
-        command.args(["blame", "--porcelain", "-l", "-t", "--encoding=UTF-8", "-w"]).args(revision).arg("--").arg(relative);
+        command.args(["blame", "--porcelain", "-l", "-t", "--encoding=UTF-8"]);
+        command.args(options.ignore_whitespaces.then_some("-w"));
+        command.args(match options.movements {
+            DetectMovements::None => None,
+            DetectMovements::Inner => Some("-M"),
+            DetectMovements::Outer => Some("-C"),
+        });
+        command.args(revision).arg("--").arg(relative);
         let output = self.run(&mut command)?;
         Ok(parse_blame(&String::from_utf8_lossy(&output.stdout)))
+    }
+
+    /// The whole messages of some commits (`IndexDataGetter.getFullMessage`), by their hashes.
+    pub fn messages(&self, commits: &[String]) -> Result<HashMap<String, String>> {
+        let mut messages = HashMap::new();
+        for part in commits.chunks(COMMITS_AT_ONCE) {
+            let mut command = self.git();
+            command.args(["show", "-s", "--encoding=UTF-8", "--format=%H%x00%B%x00"]).args(part);
+            let output = self.run(&mut command)?;
+            let output = String::from_utf8_lossy(&output.stdout);
+            let mut fields = output.split('\0');
+            while let (Some(hash), Some(message)) = (fields.next(), fields.next()) {
+                messages.insert(hash.trim().to_owned(), message.trim_end().to_owned());
+            }
+        }
+        Ok(messages)
     }
 
     /// The path a file has in `HEAD` (`VcsUtil.getLastCommitPath`): its old one if it was renamed since.
@@ -1943,48 +2006,50 @@ fn file_status(code: char) -> Option<FileStatus> {
     }
 }
 
+/// How many commits one command is given.
+const COMMITS_AT_ONCE: usize = 500;
+
 /// `GitAnnotationProvider.parseAnnotations`: a header (`<hash> <original line> <final line>
 /// [<lines>]`) for each line, the commit's fields after its first header, and the line's text
 /// after a tab. The all-zero hash marks lines not committed yet.
 fn parse_blame(output: &str) -> Vec<Option<BlameLine>> {
-    use std::collections::HashMap;
-    let mut commits: HashMap<String, BlameLine> = HashMap::new();
+    let mut commits: HashMap<&str, Arc<BlameCommit>> = HashMap::new();
     let mut lines: Vec<Option<BlameLine>> = Vec::new();
-    let mut current: Option<(String, usize)> = None;
+    // The line's commit, its places before and now, and what is told about the commit if it is new.
+    let mut current: Option<(&str, usize, usize, Option<BlameCommit>)> = None;
     for line in output.lines() {
         if line.starts_with('\t') {
-            if let Some((hash, final_line)) = current.take() {
-                let info = commits.get(&hash).cloned().filter(|_| hash.chars().any(|ch| ch != '0'));
-                if lines.len() < final_line {
-                    lines.resize(final_line, None);
-                }
-                lines[final_line - 1] = info;
+            let Some((hash, original, number, told)) = current.take() else { continue };
+            if let Some(told) = told {
+                commits.insert(hash, Arc::new(told));
+            }
+            let commit = commits.get(hash).filter(|_| hash.chars().any(|ch| ch != '0'));
+            if lines.len() < number {
+                lines.resize(number, None);
+            }
+            lines[number - 1] = commit.map(|commit| BlameLine { commit: commit.clone(), original_line: original.saturating_sub(1) });
+            continue;
+        }
+        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+        let Some((_, _, _, told)) = &mut current else {
+            let mut numbers = value.split(' ').map(|number| number.parse().unwrap_or(0));
+            let (original, number) = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
+            let is_hash = key.len() >= 40 && key.chars().all(|ch| ch.is_ascii_hexdigit());
+            if is_hash && number > 0 {
+                let new = !commits.contains_key(key);
+                current = Some((key, original, number, new.then(|| BlameCommit { hash: key.to_owned(), ..Default::default() })));
             }
             continue;
-        }
-        let mut fields = line.splitn(2, ' ');
-        let (key, value) = (fields.next().unwrap_or(""), fields.next().unwrap_or(""));
-        if key.len() == 40 && key.chars().all(|ch| ch.is_ascii_hexdigit()) {
-            let final_line = value.split(' ').nth(1).and_then(|number| number.parse().ok()).unwrap_or(0);
-            commits.entry(key.to_owned()).or_insert_with(|| BlameLine {
-                hash: key.to_owned(),
-                author: String::new(),
-                author_mail: String::new(),
-                author_time: 0,
-                committer_time: 0,
-                summary: String::new(),
-            });
-            current = (final_line > 0).then(|| (key.to_owned(), final_line));
-            continue;
-        }
-        let Some((hash, _)) = &current else { continue };
-        let Some(commit) = commits.get_mut(hash) else { continue };
+        };
+        let Some(commit) = told else { continue };
         match key {
             "author" => commit.author = value.to_owned(),
             "author-mail" => commit.author_mail = value.trim_matches(|ch| ch == '<' || ch == '>').to_owned(),
             "author-time" => commit.author_time = value.parse().unwrap_or(0),
             "committer-time" => commit.committer_time = value.parse().unwrap_or(0),
             "summary" => commit.summary = value.to_owned(),
+            "filename" => commit.path = PathBuf::from(value),
+            "previous" => commit.previous = value.split_once(' ').map(|(hash, path)| (hash.to_owned(), PathBuf::from(path))),
             _ => {}
         }
     }
@@ -2096,17 +2161,19 @@ mod tests {
         let b = "b".repeat(40);
         let zero = "0".repeat(40);
         let output = format!(
-            "{a} 1 1 2\nauthor Ada Lovelace\nauthor-mail <ada@example.com>\nauthor-time 100\ncommitter-time 101\nsummary First\nfilename f\n\tone\n\
-             {a} 2 2\n\ttwo\n\
+            "{a} 1 1 2\nauthor Ada Lovelace\nauthor-mail <ada@example.com>\nauthor-time 100\ncommitter-time 101\nsummary First\nprevious {b} old name\nfilename f\n\tone\n\
+             {a} 5 2\n\ttwo\n\
              {b} 3 3 1\nauthor Grace\nauthor-mail <g@example.com>\nauthor-time 200\ncommitter-time 201\nsummary Second\nfilename f\n\tthree\n\
              {zero} 4 4 1\nauthor Not Committed Yet\nauthor-time 300\nsummary Version of f from f\nfilename f\n\tfour\n"
         );
         let lines = parse_blame(&output);
         assert_eq!(lines.len(), 4);
-        assert_eq!(lines[0].as_ref().unwrap().author, "Ada Lovelace");
-        assert_eq!(lines[1].as_ref().unwrap().hash, a);
-        assert_eq!(lines[2].as_ref().unwrap().committer_time, 201);
-        assert_eq!(lines[0].as_ref().unwrap().author_mail, "ada@example.com");
+        let line = |index: usize| lines[index].as_ref().unwrap();
+        assert_eq!(line(0).commit.author, "Ada Lovelace");
+        assert_eq!(line(0).commit.author_mail, "ada@example.com");
+        assert_eq!(line(0).commit.previous, Some((b.clone(), PathBuf::from("old name"))));
+        assert_eq!((line(1).commit.hash.as_str(), line(1).original_line), (a.as_str(), 4));
+        assert_eq!((line(2).commit.committer_time, line(2).commit.path.as_path()), (201, Path::new("f")));
         assert!(lines[3].is_none());
     }
 

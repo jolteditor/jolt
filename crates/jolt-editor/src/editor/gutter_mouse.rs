@@ -109,6 +109,9 @@ impl Editor {
     /// of the line's text.
     pub(super) fn press_gutter(&mut self, area: GutterArea, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
         self.gutter_press = None;
+        if area == GutterArea::Annotations && self.close_pressed_annotation(event.button, event.modifiers, cx) {
+            return true;
+        }
         let numbers = area == GutterArea::LineNumbers;
         if numbers && event.button == MouseButton::Left && event.modifiers.shift && self.selection().is_some() {
             self.extend_to_row(self.row_at(event.position.y, cx), cx);

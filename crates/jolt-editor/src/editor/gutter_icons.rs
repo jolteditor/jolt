@@ -12,8 +12,8 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, InteractiveElement as _, IntoElement, MouseButton, MouseUpEvent, ParentElement, Pixels, Point, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, div, point, px,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Point, SharedString, StatefulInteractiveElement as _, Styled, Window, div, point, px,
 };
 use jolt_ui::bookmark_icon::{BookmarkIcon, BookmarkIconSize};
 use jolt_ui::editor_hint::{self, GutterTooltip};
@@ -291,16 +291,20 @@ impl Editor {
         }
     }
 
+    /// The mouse left the gutter for a point, which may be on the tooltip (`IdeTooltipManager`'s `MOUSE_EXITED`).
+    pub(super) fn move_off_icons(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.icon_tooltips.asked > 0 {
+            self.icon_tooltips.tooltips.mouse_moved_away(at, |editor: &mut Self| &mut editor.icon_tooltips.tooltips, window, cx);
+        }
+    }
+
     /// `mouseMoved` in the gutter: the tooltip of the icon there is to show, and one that shows for another place to go.
     pub(super) fn move_over_icons(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         fn this(editor: &mut Editor) -> &mut IdeTooltips {
             &mut editor.icon_tooltips.tooltips
         }
-        if self.gutter_area(at, cx).is_none() {
-            if self.icon_tooltips.asked > 0 {
-                self.icon_tooltips.tooltips.mouse_moved_away(at, this, window, cx);
-            }
-            return;
+        if self.gutter_area(at, cx).is_none() || self.icon_tooltips.tooltips.is_under(at) {
+            return self.move_off_icons(at, window, cx);
         }
         if self.icon_tooltips.asked > 0 {
             self.icon_tooltips.tooltips.owner_mouse_moved(at, this, window, cx);
@@ -309,15 +313,29 @@ impl Editor {
             Icon::Marker(icon) => Some((icon.tooltip?, middle, below)),
             Icon::Bookmark(bookmark) => Some((bookmark.tooltip.into(), middle, below)),
         });
+        // `mouseMoved`: beside the icons, that of the line's annotation, below the mouse.
+        let tooltip = tooltip.or_else(|| {
+            let (line, provider) = self.annotation_under(at, cx).zip(self.annotation_provider())?;
+            Some((provider.tooltip(line, cx)?, at, true))
+        });
         let Some((text, middle, below)) = tooltip.filter(|_| window.is_window_active()) else { return };
         let size = editor_hint::gutter_tooltip_size(&text, window, cx);
         let icons = &mut self.icon_tooltips;
+        // `showTooltipByMouseMove`: one with the same text (`LineTooltipRenderer.equals`) stays where it is.
+        if icons.tooltips.current().is_some_and(|shown| icons.texts.iter().any(|(key, known)| *key == shown && known.text == text.text)) {
+            return icons.tooltips.keep();
+        }
         icons.asked += 1;
         let (key, shown) = (icons.asked, icons.tooltips.painted());
         icons.texts.retain(|(key, _)| Some(*key) == shown);
         icons.texts.push((key, text));
         let look = if below { editor_hint::gutter_tooltip_below } else { editor_hint::gutter_tooltip_at_right };
         icons.tooltips.show_with(key, middle, size, look, this, window, cx);
+    }
+
+    /// Whether a tooltip of the gutter covers a point.
+    pub(super) fn is_under_icon_tooltip(&self, at: Point<Pixels>) -> bool {
+        self.icon_tooltips.tooltips.is_under(at)
     }
 
     /// A button goes down in the gutter (`IdeTooltipManager`'s `MOUSE_PRESSED`).
@@ -327,10 +345,29 @@ impl Editor {
         }
     }
 
-    pub(super) fn render_icon_tooltip(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    pub(super) fn render_icon_tooltip(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let key = self.icon_tooltips.tooltips.painted()?;
         let (_, text) = self.icon_tooltips.texts.iter().find(|(at, _)| *at == key)?;
-        let content = editor_hint::gutter_tooltip_content(text, window, cx);
+        let this = cx.weak_entity();
+        let open = move |link: &SharedString, window: &mut Window, cx: &mut App| {
+            let provider = this.update(cx, |editor, cx| {
+                editor.hide_icon_tooltip(window, cx);
+                editor.annotation_provider()
+            });
+            if let Ok(Some(provider)) = provider {
+                provider.open_link(link, window, cx);
+            }
+        };
+        let (width, height) = editor_hint::gutter_tooltip_size(text, window, cx);
+        // The balloon is before the editor: what is under it doesn't see the mouse.
+        let content = div()
+            .w(px(width))
+            .h(px(height))
+            .occlude()
+            .cursor_default()
+            .on_mouse_move(cx.listener(|editor, event: &MouseMoveEvent, window, cx| editor.move_over_icons(event.position, window, cx)))
+            .child(editor_hint::gutter_tooltip_content(text, Rc::new(open), window, cx))
+            .into_any_element();
         self.icon_tooltips.tooltips.render(content, window, cx)
     }
 }

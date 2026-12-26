@@ -15,7 +15,7 @@ mod ranges_builder;
 mod trim;
 
 pub use by_word::DiffFragment;
-pub use iterable::{DiffTooBig, Range};
+pub use iterable::{DiffIterable, DiffTooBig, Range};
 pub use manager::{
     InnerFragmentsPolicy, LineFragment, LineOffsets, compare_chars, compare_lines, compare_lines_inner, compare_ranges_inner,
     compare_words, process_blocks, squash, texts_equal,

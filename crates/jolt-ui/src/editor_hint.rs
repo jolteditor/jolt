@@ -12,6 +12,7 @@
 //! text, shown at once and without a fade, until a key, a press outside it or the mouse moving away hides it.
 
 use std::cell::Cell;
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
@@ -106,46 +107,89 @@ pub fn gutter_tooltip_below(cx: &App) -> TooltipLook {
 }
 
 /// A gutter icon's tooltip.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GutterTooltip {
     pub text: SharedString,
+    /// The links in it: where in the text they are, and what they lead to.
+    pub links: Vec<(Range<usize>, SharedString)>,
     /// A line under it, as a shortcut (`DiffUtil.createTooltipText`'s appendix).
     pub appendix: Option<SharedString>,
 }
 
 impl From<SharedString> for GutterTooltip {
     fn from(text: SharedString) -> Self {
-        Self { text, appendix: None }
+        Self { text, ..Self::default() }
     }
 }
 
+/// What a click on a link in a tooltip does.
+pub type OpenTooltipLink = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+
+/// Text as HTML shows it with its lines kept (`UIUtil.getHtmlBody`): one space for several, and none around a line break. It
+/// follows `before`.
+fn collapse_spaces(before: &str, text: &str) -> String {
+    let mut collapsed = String::new();
+    for ch in text.chars() {
+        let last = collapsed.chars().last().or_else(|| before.chars().last());
+        match ch {
+            '\n' => {
+                if collapsed.ends_with(' ') {
+                    collapsed.pop();
+                }
+                collapsed.push(ch);
+            }
+            _ if !matches!(ch, ' ' | '\t' | '\r' | '\u{c}') => collapsed.push(ch),
+            _ if last.is_some_and(|last| last != ' ' && last != '\n') => collapsed.push(' '),
+            _ => {}
+        }
+    }
+    collapsed
+}
+
 /// The lines of a gutter icon's tooltip, as wide as they are or fit the frame.
-fn gutter_tooltip_lines(tooltip: &GutterTooltip, window: &Window, cx: &App) -> Lines {
+fn gutter_tooltip_lines(tooltip: &GutterTooltip, open: Option<OpenTooltipLink>, window: &Window, cx: &App) -> Lines {
     let theme = cx.theme();
     let font = crate::fonts::ui_font(&theme.ui_font_family);
-    let run = |text: &SharedString| {
-        let text = soft_breaks(&text.split_whitespace().collect::<Vec<_>>().join(" "));
-        Run::new(text, font.clone(), info_colors(cx).0)
+    let (color, link_color) = (info_colors(cx).0, theme.color_or("Link.activeForeground", 0x548AF7));
+    // The text and its links, each with the text before it.
+    let (mut runs, mut links, mut shown) = (Vec::new(), Vec::new(), String::new());
+    let mut add = |text: &str, link: Option<SharedString>| {
+        let text = collapse_spaces(&shown, text);
+        if !text.is_empty() {
+            runs.push(Run::new(soft_breaks(&text), font.clone(), if link.is_some() { link_color } else { color }));
+            links.push(link);
+            shown.push_str(&text);
+        }
     };
+    let mut from = 0;
+    for (range, link) in &tooltip.links {
+        add(&tooltip.text[from..range.start], None);
+        add(&tooltip.text[range.clone()], Some(link.clone()));
+        from = range.end;
+    }
+    add(&tooltip.text[from..], None);
     let mut lines = Lines::new(window, cx);
-    lines.add(vec![run(&tooltip.text)], None, window, cx);
+    match open.filter(|_| !tooltip.links.is_empty()) {
+        Some(open) => lines.add_links(runs, links, open, window, cx),
+        None => lines.add(runs, None, window, cx),
+    }
     if let Some(appendix) = &tooltip.appendix {
         lines.height = (lines.height + APPENDIX_MARGIN).floor();
-        lines.add(vec![run(appendix)], None, window, cx);
+        lines.add(vec![Run::new(soft_breaks(&collapse_spaces("", appendix)), font.clone(), color)], None, window, cx);
     }
     lines
 }
 
 /// The size of a gutter icon's tooltip inside its balloon.
 pub fn gutter_tooltip_size(tooltip: &GutterTooltip, window: &Window, cx: &App) -> (f32, f32) {
-    let Lines { width, height, .. } = gutter_tooltip_lines(tooltip, window, cx);
+    let Lines { width, height, .. } = gutter_tooltip_lines(tooltip, None, window, cx);
     let (top, left, bottom, right) = GUTTER_PADDING;
     (left + width + right, top + height + bottom)
 }
 
 /// What a gutter icon's tooltip shows in its balloon.
-pub fn gutter_tooltip_content(tooltip: &GutterTooltip, window: &Window, cx: &App) -> AnyElement {
-    let Lines { width, height, element, .. } = gutter_tooltip_lines(tooltip, window, cx);
+pub fn gutter_tooltip_content(tooltip: &GutterTooltip, open: OpenTooltipLink, window: &Window, cx: &App) -> AnyElement {
+    let Lines { width, height, element, .. } = gutter_tooltip_lines(tooltip, Some(open), window, cx);
     let (top, left, ..) = GUTTER_PADDING;
     div().pt(px(top)).pl(px(left)).child(element.w(px(width)).h(px(height))).into_any_element()
 }
@@ -209,9 +253,14 @@ impl Lines {
     }
 
     /// Adds a line whose first run is a link.
-    fn add_link(&mut self, runs: Vec<Run>, open: Rc<dyn Fn(&SharedString, &mut Window, &mut App)>, window: &Window, cx: &App) {
+    fn add_link(&mut self, runs: Vec<Run>, open: OpenTooltipLink, window: &Window, cx: &App) {
+        self.add_links(runs, vec![Some(SharedString::default()), None], open, window, cx);
+    }
+
+    /// Adds `runs`, of which some are links.
+    fn add_links(&mut self, runs: Vec<Run>, links: Vec<Option<SharedString>>, open: OpenTooltipLink, window: &Window, cx: &App) {
         let tall = height(&layout(&runs, self.fit_width, self.size, false, window, cx));
-        let text = WrappedText::new(runs.clone(), self.fit_width, self.size).links(vec![Some(SharedString::default()), None], open);
+        let text = WrappedText::new(runs.clone(), self.fit_width, self.size).links(links, open);
         self.put(&runs, tall, text, window, cx);
     }
 

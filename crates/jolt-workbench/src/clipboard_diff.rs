@@ -41,10 +41,10 @@ impl gpui::EventEmitter<GoToChange> for ClipboardDiff {}
 
 /// Where a change's comparison sits in its chain, and what of it the header shows.
 pub(super) struct ChainPlace {
-    /// The shown change's index and the chain's length, none for one that isn't in a chain of changes.
+    /// The shown change's index and the chain's length, none for one that can't go to other files (`isNavigationEnabled`).
     pub chain: Option<(usize, usize)>,
-    /// The files counter's place and count (`change_diff::counter`).
-    pub counter: (usize, usize),
+    /// The files counter's place and count (`change_diff::counter`), none for one that isn't in a chain of changes.
+    pub counter: Option<(usize, usize)>,
     /// Each side's file, which Jump to Source opens.
     pub source_paths: [Option<PathBuf>; 2],
     /// The change's change list, if it is of one.
@@ -61,7 +61,7 @@ pub(super) struct ChainPlace {
 
 impl ChainPlace {
     /// That of `request`, at `chain` of its files.
-    pub(crate) fn of(request: &ChangeRequest, chain: Option<(usize, usize)>, counter: (usize, usize), cx: &gpui::App) -> Self {
+    pub(crate) fn of(request: &ChangeRequest, chain: Option<(usize, usize)>, counter: Option<(usize, usize)>, cx: &gpui::App) -> Self {
         Self {
             chain,
             counter,
@@ -280,7 +280,7 @@ impl ClipboardDiff {
         let right = side(right, DiffTitle { revision: right_title, path: right_path, has_plain_revision });
         let mut diff = Self::with_viewer(crate::change_diff::tab_title(&title).into(), [left, right], change_list, window, cx);
         diff.chain = chain;
-        diff.counter = Some(counter);
+        diff.counter = counter;
         diff.viewer.update(cx, |viewer, _| viewer.set_accept_texts(accept_texts));
         if let Some(path) = source_paths[1].as_ref().filter(|_| !has_document) {
             diff.viewer.update(cx, |viewer, cx| viewer.set_language(path, cx));
@@ -519,13 +519,19 @@ impl ClipboardDiff {
                     .on_click(cx.listener(|this, _, _, cx| this.jump_to_source(cx))),
             )
             .separator();
-        // Compare Previous File, which a chain with one file hasn't unless it can get others, the Go to Changed File link (`PresentableGoToChangePopupAction`)
-        // and Compare Next File, for a chain of changes. The link counts the change's group and
-        // is enabled when it holds several files; its popup isn't ported.
-        if let Some((index, count)) = self.chain {
+        // Compare Previous File and Compare Next File, which a chain with one file hasn't unless it can get others, and between
+        // them the Go to Changed File link (`PresentableGoToChangePopupAction`), which every chain of changes has. The link
+        // counts the change's group and is enabled when it holds several files; its popup isn't ported.
+        if let Some((index, _)) = self.chain {
             let back = jolt_icons::action_icon("AllIcons.Actions.Back").unwrap_or("expui/general/left.svg");
-            let forward = jolt_icons::action_icon("AllIcons.Actions.Forward").unwrap_or("expui/general/right.svg");
-            let (position, files) = self.counter.unwrap_or((index, count));
+            toolbar = toolbar.button(
+                ActionButton::new("previous-file", back)
+                    .action("Diff.PrevChange", None)
+                    .disabled(index == 0)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(GoToChange(index - 1, None)))),
+            );
+        }
+        if let Some((position, files)) = self.counter {
             // DiffBundle `diff.files.count.progress` (`DiffFilesCounterState.text`).
             let counter: SharedString = jolt_ui::popup_menu::ActionTexts::message(
                 "messages.DiffBundle",
@@ -547,25 +553,23 @@ impl ClipboardDiff {
             let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, ui_size, gpui::FontWeight::NORMAL, cx);
             let top = (BUTTON_HEIGHT as i32 - (metrics.height + 2)) / 2 + 1;
             let (text_top, line_height) = (metrics.top_for_baseline(top + metrics.ascent), metrics.line_height());
-            toolbar = toolbar
-                .button(
-                    ActionButton::new("previous-file", back)
-                        .action("Diff.PrevChange", None)
-                        .disabled(index == 0)
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(GoToChange(index - 1, None)))),
-                )
-                .custom(width, move |_, _| {
-                    let text = div().absolute().top(text_top).left(px(1.)).line_height(line_height).whitespace_nowrap();
-                    let link = div().relative().h(px(BUTTON_HEIGHT)).text_color(color).child(text.child(counter.clone()));
-                    if enabled { jolt_ui::unported::Unported::unported(link) } else { link }.into_any_element()
-                })
-                .button(
-                    ActionButton::new("next-file", forward)
-                        .action("Diff.NextChange", None)
-                        .disabled(index + 1 >= count)
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(GoToChange(index + 1, None)))),
-                )
-                .separator();
+            toolbar = toolbar.custom(width, move |_, _| {
+                let text = div().absolute().top(text_top).left(px(1.)).line_height(line_height).whitespace_nowrap();
+                let link = div().relative().h(px(BUTTON_HEIGHT)).text_color(color).child(text.child(counter.clone()));
+                if enabled { jolt_ui::unported::Unported::unported(link) } else { link }.into_any_element()
+            });
+        }
+        if let Some((index, count)) = self.chain {
+            let forward = jolt_icons::action_icon("AllIcons.Actions.Forward").unwrap_or("expui/general/right.svg");
+            toolbar = toolbar.button(
+                ActionButton::new("next-file", forward)
+                    .action("Diff.NextChange", None)
+                    .disabled(index + 1 >= count)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(GoToChange(index + 1, None)))),
+            );
+        }
+        if self.counter.is_some() || self.chain.is_some() {
+            toolbar = toolbar.separator();
         }
         // `SimpleDiffViewer.createToolbarActions`: `ToggleExpandByDefaultAction`, unselected while
         // unchanged fragments are expanded (the default); folding isn't ported.

@@ -461,6 +461,9 @@ impl Workbench {
             crate::log_view::LogRequest::ContextMenu(position) => this.show_log_menu(*position, window, cx),
             // `ContentMainUiHolder`: the tab takes the log's new name.
             crate::log_view::LogRequest::DisplayNameChanged => cx.notify(),
+            crate::log_view::LogRequest::CommitNotShown { target, filtered_out } => {
+                this.tell_commit_not_shown(target.clone(), *filtered_out, window, cx)
+            }
             crate::log_view::LogRequest::BranchMenu { kind, name, position } => {
                 let Some(repository) = jolt_git::Repository::discover(&this.root) else { return };
                 let refs = crate::branches_popup::RefsState::read(&repository);
@@ -2204,6 +2207,7 @@ impl Workbench {
         if changes.repository {
             self.refresh_branch(cx);
             self.editors.update(cx, |editors, cx| editors.reload_line_status_bases(cx));
+            crate::annotate::close_outdated(cx);
         } else {
             let exclusions = self.project_view.read(cx).exclusions();
             // Git doesn't look at what a build writes, as a rule.
@@ -3785,6 +3789,47 @@ impl Workbench {
         }
     }
 
+    /// Goes to a commit in the Git log: with a file, without taking the focus from the table's place until the file has it
+    /// (`IdeVcsProjectLog.showCommit`), else the commit's row takes it (`showRevisionInMainLog`).
+    fn show_in_log(&mut self, revision: &crate::annotate::ShowRevisionInLog, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_tool_window(VCS_TOOL_WINDOW, window, cx);
+        let target = crate::log_view::CommitTarget { hash: revision.hash.clone(), path: revision.path.clone() };
+        let to_changes = target.path.is_some();
+        self.log_view.update(cx, |log, cx| {
+            log.show_commit(target, cx);
+            if to_changes {
+                log.focus_changes(window, cx);
+            }
+        });
+    }
+
+    /// `VcsLogUiImpl.handleCommitNotFound`.
+    fn tell_commit_not_shown(
+        &mut self,
+        target: crate::log_view::CommitTarget,
+        filtered_out: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = |key: &str, args: &[&str]| {
+            jolt_ui::popup_menu::ActionTexts::message("messages.VcsLogBundle", key, args, cx).unwrap_or_default()
+        };
+        let commit = text("vcs.log.commit.or.reference.prefix", &[crate::change_diff::short_hash(&target.hash)]);
+        let message = text(if filtered_out { "vcs.log.commit.does.not.match" } else { "vcs.log.commit.not.found" }, &[&commit]);
+        let log = self.log_view.downgrade();
+        let links = filtered_out.then(|| jolt_ui::tool_window_balloon::BalloonLink {
+            prefix: "".into(),
+            text: text("vcs.log.commit.does.not.match.view.and.reset.link", &[]),
+            suffix: "".into(),
+            run: std::rc::Rc::new(move |_, cx| {
+                let target = target.clone();
+                log.update(cx, |log, cx| log.show_commit_without_filters(target, cx)).ok();
+            }),
+        });
+        let kind = jolt_ui::notification_balloon::NotificationType::Warning;
+        notify_in_tool_window(window, kind, "vcs.log.commit.not.found", "", &message, links.into_iter().collect(), cx);
+    }
+
     fn show_commit_tool_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_tool_window("Commit", window, cx);
     }
@@ -4582,6 +4627,11 @@ impl Render for Workbench {
                 }
             }))
             .on_modifiers_changed(crate::diff_viewer::follow_control_key)
+            .on_action(cx.listener(|this, action: &crate::annotate::ShowRevisionInLog, window, cx| this.show_in_log(action, window, cx)))
+            .on_action(cx.listener(|this, action: &crate::annotate::menu::ShowCommittedChange, window, cx| {
+                let crate::annotate::menu::ShowCommittedChange { chain, index, start } = action.clone();
+                this.editors.update(cx, |editors, cx| editors.show_change_diff_at(chain, index, DiffSource::Chain, start, window, cx));
+            }))
             .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
                 if this.modal_progress.is_some() {
                     return;
@@ -5202,14 +5252,25 @@ pub(crate) fn notify_success_with_links(
     links: Vec<jolt_ui::tool_window_balloon::BalloonLink>,
     cx: &mut App,
 ) {
+    let kind = jolt_ui::notification_balloon::NotificationType::Information;
+    notify_in_tool_window(window, kind, display_id, title, message, links, cx);
+}
+
+/// A message of a kind of its own in the Version Control tool window's balloon.
+fn notify_in_tool_window(
+    window: &Window,
+    kind: jolt_ui::notification_balloon::NotificationType,
+    display_id: &str,
+    title: &str,
+    message: &str,
+    links: Vec<jolt_ui::tool_window_balloon::BalloonLink>,
+    cx: &mut App,
+) {
+    use jolt_ui::notification_balloon::NotificationType;
+    use jolt_ui::tool_window_balloon::MessageType;
     // A blank message takes the title (`VcsNotifier.createNotification`).
     let (title, message) = if message.trim().is_empty() { ("", title) } else { (title, message) };
-    let mut notification = Notification::new(
-        "Vcs Messages",
-        title.to_owned(),
-        message.to_owned(),
-        jolt_ui::notification_balloon::NotificationType::Information,
-    );
+    let mut notification = Notification::new("Vcs Messages", title.to_owned(), message.to_owned(), kind);
     notification.display_id = Some(display_id.to_owned().into());
     let Some(target) = window_notifications(window, cx) else { return };
     if !can_show(&notification, &target.root, cx) {
@@ -5221,11 +5282,13 @@ pub(crate) fn notify_success_with_links(
         return;
     }
     let text = if title.is_empty() { message.to_owned() } else { format!("{title}\n{message}") };
+    let kind = match kind {
+        NotificationType::Error => MessageType::Error,
+        NotificationType::Warning => MessageType::Warning,
+        _ => MessageType::Info,
+    };
     let place = stripes::balloon_target(VCS_TOOL_WINDOW, &target.stripe_bounds, &target.stripe_buttons);
-    target
-        .tool_window_balloon
-        .update(cx, |balloon, cx| balloon.show(None, text.into(), jolt_ui::tool_window_balloon::MessageType::Info, links, place, cx))
-        .ok();
+    target.tool_window_balloon.update(cx, |balloon, cx| balloon.show(None, text.into(), kind, links, place, cx)).ok();
 }
 
 /// `path` with its `.` and `..` parts resolved, as the virtual file system resolves a typed path.

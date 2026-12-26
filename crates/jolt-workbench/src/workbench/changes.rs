@@ -178,6 +178,9 @@ impl Workbench {
 
     /// `AnnotateToggleAction` on a file: its editor opens and toggles the annotation.
     pub(super) fn annotate(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if path.is_dir() {
+            return;
+        }
         self.editors.update(cx, |editors, cx| {
             editors.open(path, window, cx);
             editors.toggle_annotation(cx);

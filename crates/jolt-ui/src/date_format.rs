@@ -35,6 +35,24 @@ pub fn pretty_date(time: i64, now: &chrono::DateTime<Local>) -> String {
     }
 }
 
+/// `DateFormatUtil.formatPrettyDate`: today or yesterday, else the date.
+pub fn pretty_day(time: i64, now: &chrono::DateTime<Local>) -> String {
+    let Some(date) = Local.timestamp_opt(time, 0).single() else { return String::new() };
+    if date.date_naive() == now.date_naive() {
+        "Today".into()
+    } else if Some(date.date_naive()) == now.date_naive().pred_opt() {
+        "Yesterday".into()
+    } else {
+        date.format("%d/%m/%Y").to_string()
+    }
+}
+
+/// `DateFormatUtil.formatDateTime`: the date and the time.
+pub fn date_time(time: i64) -> String {
+    let Some(date) = Local.timestamp_opt(time, 0).single() else { return String::new() };
+    format!("{}, {}", date.format("%d/%m/%Y"), date.format(TIME_FORMAT))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

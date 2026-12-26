@@ -464,10 +464,23 @@ impl EditorArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_change_diff_at(chain, index, source, None, window, cx);
+    }
+
+    /// [`Self::show_change_diff`], a new comparison starting at `start`.
+    pub(crate) fn show_change_diff_at(
+        &mut self,
+        chain: Vec<crate::change_diff::ChangeRequest>,
+        index: usize,
+        source: DiffSource,
+        start: Option<crate::diff_viewer::Start>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let key = self.diff_key(source);
         match self.keep_comparison(&key, &chain, index, cx) {
             Some(tab) => self.activate(tab, window, cx),
-            None => self.load_change_diff(key, source, chain, index, None, true, window, cx),
+            None => self.load_change_diff(key, source, chain, index, start, true, window, cx),
         }
     }
 
@@ -570,7 +583,7 @@ impl EditorArea {
                     let in_chain = request.titles.is_none();
                     // `isNavigationEnabled`: a preview can get other files.
                     let chain = Some(chain).filter(|(_, count)| in_chain && (*count > 1 || source.preview().is_some()));
-                    let place = crate::clipboard_diff::ChainPlace::of(&request, chain, counter, cx);
+                    let place = crate::clipboard_diff::ChainPlace::of(&request, chain, Some(counter).filter(|_| in_chain), cx);
                     let view = cx.new(|cx| crate::clipboard_diff::ClipboardDiff::change(title, titles, contents, place, window, cx));
                     // `DiffActionExecutor.getSelectedLine`: from the caret's line in the file's editor.
                     let local = request.local_path().filter(|_| !in_chain).and_then(|path| this.cached_editor(path));
@@ -588,7 +601,7 @@ impl EditorArea {
                         cx.subscribe_in(&view, window, move |this, _, event: &crate::clipboard_diff::GoToChange, window, cx| {
                             let Some(chain) = this.diffs_requested.get(&key).map(|requested| requested.chain.clone()) else { return };
                             let shown = chain.get(event.0).cloned();
-                            this.load_change_diff(key.clone(), source, chain, event.0, event.1, true, window, cx);
+                            this.load_change_diff(key.clone(), source, chain, event.0, event.1.clone(), true, window, cx);
                             if let Some(shown) = shown {
                                 cx.emit(EditorAreaEvent::PreviewShows(source, shown));
                             }
@@ -965,6 +978,27 @@ impl EditorArea {
                         this.command_preview.show(path, selected.clone(), cx);
                     }
                     EditorEvent::ToggleCommandPreview => this.command_preview.toggle(cx),
+                    EditorEvent::AnnotationPopup { position, line } => {
+                        let (position, line, owner) = (*position, *line, cx.weak_entity());
+                        cx.defer(move |cx| {
+                            cx.with_window(editor.entity_id(), |window, cx| {
+                                owner
+                                    .update(cx, |this, cx| {
+                                        crate::annotate::menu::show(
+                                            this,
+                                            |this| &mut this.context_menu,
+                                            &editor,
+                                            line,
+                                            false,
+                                            position,
+                                            window,
+                                            cx,
+                                        );
+                                    })
+                                    .ok();
+                            });
+                        });
+                    }
                     EditorEvent::ContentPopup { position } | EditorEvent::GutterPopup { position, .. } => {
                         let gutter = match event {
                             EditorEvent::GutterPopup { line, bookmark, .. } => Some((*line, *bookmark)),
@@ -1196,19 +1230,7 @@ impl EditorArea {
             editor.update(cx, |editor, cx| editor.set_annotation(None, cx));
             return;
         }
-        let path = tab.path.clone();
-        let Some(repository) = jolt_git::Repository::discover(&path) else { return };
-        let task = cx.background_spawn(async move { repository.blame(&path).map(|lines| (lines, repository.last_revision(&path))) });
-        cx.spawn(async move |_, cx| match task.await {
-            Ok((lines, last_revision)) => {
-                editor.update(cx, |editor, cx| {
-                    let annotation = crate::annotate::annotation(&lines, last_revision.as_deref(), cx.theme(), &chrono::Local::now());
-                    editor.set_annotation(Some(annotation), cx);
-                });
-            }
-            Err(error) => log::error!("cannot annotate: {error}"),
-        })
-        .detach();
+        crate::annotate::annotate(&editor, tab.path.clone(), None, cx);
     }
 
     /// The gutter's popup menu (`IdeActions.GROUP_EDITOR_GUTTER`), its actions presented for

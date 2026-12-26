@@ -737,6 +737,21 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`copy_selected` and the arrows in `crates/jolt-workbench/src/diff_viewer.rs`).
 - **Fork:** "Undo Revert Change" for both, or whatever the arrow's tooltip says.
 
+### Annotations on the left of a comparison react beside themselves
+
+- **IntelliJ:** the left side's gutter is mirrored, but the mouse is looked for where the columns would be without that
+  (`EditorGutterComponentImpl.getProviderAtPoint`, `InlineDiffFromAnnotation.mouseIsInsideAnnotationArea`): the hand, the tooltip
+  and the marks also show over the line numbers, and not over the end of the columns. A click needs both places.
+- **Jolt:** the same, in `annotations_x` (`crates/jolt-editor/src/editor/annotations.rs`).
+- **Fork:** react where the columns are.
+
+### The commit numbers of annotations can't be clicked
+
+- **IntelliJ:** every column of the annotations has a tooltip and leads to the commit, but the commit number's has neither
+  (`HistoryIdColumn` keeps `AnnotationFieldGutter`'s empty answers).
+- **Jolt:** the same (`is_inert` in `crates/jolt-workbench/src/annotate.rs`).
+- **Fork:** let it do what its neighbours do.
+
 ### Moving a last line without a line break adds one
 
 - **IntelliJ:** Move Line Up on the text's last line first gives it a line break (`insertLineBreakInTheEndIfMissing`), and keeps it.

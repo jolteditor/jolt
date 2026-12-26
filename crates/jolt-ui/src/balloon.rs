@@ -125,6 +125,21 @@ impl Placement {
         (self.x + style.insets.1 + pointer(Position::AtRight), self.y + style.insets.0 + pointer(Position::Below))
     }
 
+    /// Whether a point is on the balloon or its pointer, not on the shadow (`MyComponent.contains`).
+    pub fn contains(&self, style: &BalloonStyle, (x, y): (f32, f32)) -> bool {
+        let length = if self.pointer { style.pointer_length } else { 0. };
+        // How far the point is into the balloon from the side its pointer is on, and beside the pointer's tip.
+        let (depth, beside) = match self.position {
+            Position::Below => (y - self.y, x - self.target.0),
+            Position::Above => (self.y + self.height - y, x - self.target.0),
+            Position::AtLeft => (self.x + self.width - x, y - self.target.1),
+            Position::AtRight => (x - self.x, y - self.target.1),
+        };
+        let in_bounds = (self.x..self.x + self.width).contains(&x) && (self.y..self.y + self.height).contains(&y);
+        let half = ((style.pointer_width as i32) / 2) as f32;
+        in_bounds && (depth >= length || beside.abs() <= half * depth / length)
+    }
+
     /// The shadowed component's bounds (`MyComponent`), which `isInside` and the movement
     /// toward the balloon look at.
     pub fn component_bounds(&self, style: &BalloonStyle) -> (f32, f32, f32, f32) {
@@ -606,5 +621,8 @@ mod tests {
         let placed = place(&style, (869., 220.), (1342., 701.), Position::AtLeft, (1400., 1000.));
         assert!(placed.position == Position::AtLeft && placed.pointer);
         assert_eq!((placed.x, placed.y, placed.width, placed.height), (441., 681., 901., 246.));
+        // The body, the pointer's tip and what is beside it.
+        let on = [(500., 700.), (1333., 690.), (1340., 701.), (1340., 710.), (1342.5, 701.)];
+        assert_eq!(on.map(|at| placed.contains(&style, at)), [true, true, true, false, false]);
     }
 }

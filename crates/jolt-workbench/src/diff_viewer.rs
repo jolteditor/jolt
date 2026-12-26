@@ -47,6 +47,8 @@ use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::{ActiveTheme as _, Theme};
 
+use crate::annotate::menu::LineContext;
+
 /// `HighlighterLayer.SELECTION` and `HighlighterLayer.ERROR`.
 const SELECTION_LAYER: i32 = 6000;
 const ERROR_LAYER: i32 = 5000;
@@ -54,6 +56,8 @@ const ERROR_LAYER: i32 = 5000;
 const DEFAULT_LAYER: i32 = SELECTION_LAYER - 102;
 const INLINE_LAYER: i32 = SELECTION_LAYER - 101;
 const LINE_MARKER_LAYER: i32 = SELECTION_LAYER - 100;
+/// `LAYER_PRIORITY_STEP` times `LAYER_PRIORITY_MAX`: above the marks of a comparison.
+pub const TOP_PRIORITY: i32 = 5 * 3;
 const STRIPE_LAYER: i32 = ERROR_LAYER - 1;
 /// The `diff.divider.width` registry value (`DiffSplitter`).
 pub const DIVIDER_WIDTH: f32 = 24.;
@@ -141,6 +145,24 @@ impl DiffType {
         line.background = Some(self.colors(theme).ignored);
         line
     }
+
+    /// Changed lines, marked in the gutter as well (`LineHighlighterBuilder`): the whole of them, or only `ignored` with the
+    /// changed words marked by themselves.
+    pub fn lines(self, lines: Range<usize>, ignored: bool, theme: &Theme) -> RangeHighlighter {
+        let colors = self.colors(theme);
+        let mut line = RangeHighlighter::new(TargetArea::Lines { start_line: lines.start, end_line: lines.end }, DEFAULT_LAYER);
+        line.background = (!lines.is_empty()).then_some(if ignored { colors.ignored } else { colors.color });
+        line.gutter = Some(DiffGutterMarker {
+            start_line: lines.start,
+            end_line: lines.end,
+            color: colors.color,
+            ignored_color: colors.ignored,
+            editor_mode: if ignored { PaintMode::IGNORED } else { PaintMode::DEFAULT },
+            gutter_mode: PaintMode::DEFAULT,
+            aligned_sides: false,
+        });
+        line
+    }
 }
 
 /// Whether the Control key is down, wherever the focus is (`KeyboardModifierListener`).
@@ -219,13 +241,15 @@ impl ChangeList {
 }
 
 /// Where a comparison starts, rather than at its first change (`InitialScrollPositionSupport`).
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum Start {
     /// `ScrollToPolicy.FIRST_CHANGE` and `LAST_CHANGE`.
     FirstChange,
     LastChange,
     /// A line of a side, in the middle of the view (`DiffUserDataKeys.SCROLL_TO_LINE`).
     Line(usize, usize),
+    /// The line that a commit's line is now, among the changed ones if it can be (`DiffUserDataKeysEx.NAVIGATION_CONTEXT`).
+    Context(Arc<LineContext>),
     /// Where it was left.
     Positions(VisiblePositions),
 }
@@ -771,19 +795,10 @@ impl SimpleDiffViewer {
             let empty = lines.is_empty();
             // `LineHighlighterBuilder.done` with `withIgnored` when there are inner fragments and
             // `withExcludedInGutter` for a change the commit leaves out.
-            let editor_mode = if change.inner.is_some() { PaintMode::IGNORED } else { PaintMode::DEFAULT };
-            let gutter_mode = if excluded { PaintMode::EXCLUDED_GUTTER } else { PaintMode::DEFAULT };
-            let mut line = RangeHighlighter::new(TargetArea::Lines { start_line: lines.start, end_line: lines.end }, DEFAULT_LAYER);
-            line.background = (!empty).then_some(if change.inner.is_some() { colors.ignored } else { colors.color });
-            line.gutter = Some(DiffGutterMarker {
-                start_line: lines.start,
-                end_line: lines.end,
-                color: colors.color,
-                ignored_color: colors.ignored,
-                editor_mode,
-                gutter_mode,
-                aligned_sides: false,
-            });
+            let mut line = kind.lines(lines.clone(), change.inner.is_some(), theme);
+            if let Some(marker) = line.gutter.as_mut().filter(|_| excluded) {
+                marker.gutter_mode = PaintMode::EXCLUDED_GUTTER;
+            }
             // `DiffGutterOperation`: the arrow that copies the change to the other side, when that
             // side can be changed (`createAcceptOperation`), on the change's first line here.
             if self.editable[1 - side] {
@@ -793,7 +808,7 @@ impl SimpleDiffViewer {
                     true => text("action.presentation.diff.append.text", cx).into(),
                     false => {
                         let action = if side == 0 { "Diff.ApplyLeftSide" } else { "Diff.ApplyRightSide" };
-                        GutterTooltip { text: self.accept_text(side, cx), appendix: ActionShortcuts::all(action, cx) }
+                        GutterTooltip { text: self.accept_text(side, cx), appendix: ActionShortcuts::all(action, cx), ..Default::default() }
                     }
                 };
                 line.gutter_icon = Some(GutterIcon {
@@ -1082,7 +1097,11 @@ impl SimpleDiffViewer {
             return true;
         }
         self.initial_scroll = false;
-        let change = match (self.start.take(), self.only) {
+        let start = match self.start.take() {
+            Some(Start::Context(context)) => self.line_in_context(&context, cx).map(|line| Start::Line(1, line)),
+            start => start,
+        };
+        let change = match (start, self.only) {
             (Some(Start::Positions(positions)), _) => {
                 self.scroll_to_positions(positions, cx);
                 None
@@ -1103,12 +1122,29 @@ impl SimpleDiffViewer {
             // `SimpleOnesideDiffViewer.doScrollToChange`: the top.
             (_, Some(_)) => None,
             (Some(Start::LastChange), None) => self.changes.last().cloned(),
-            (Some(Start::FirstChange) | None, None) => self.changes.first().cloned(),
+            (Some(Start::FirstChange | Start::Context(_)) | None, None) => self.changes.first().cloned(),
         };
         if let Some(change) = change {
             self.scroll_to_change(&change, false, cx);
         }
         false
+    }
+
+    /// `doScrollToContext`: the line on the right, looked for among the changed lines first.
+    fn line_in_context(&self, context: &LineContext, cx: &App) -> Option<usize> {
+        let document = self.editors[1].read(cx).document();
+        let text_of = |line: usize| {
+            let start = document.char_index(line, 0);
+            (line, document.text(start, start + document.line_len(line)))
+        };
+        match self.only {
+            Some(0) => None,
+            Some(_) => context.find((0..document.line_count()).map(text_of)),
+            None => {
+                let changed = self.changes.iter().flat_map(|change| change.lines[1].clone());
+                context.find(changed.map(text_of)).or_else(|| context.find((0..document.line_count()).map(text_of)))
+            }
+        }
     }
 
     /// Has it start elsewhere than at its first change.

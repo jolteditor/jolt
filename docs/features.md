@@ -3156,10 +3156,22 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Toggling and the gutter. Changed lines have no text, and get it back when the change is undone.
   - In a comparison, for the file on disk and for a commit's side. Next File and back keeps it.
   - The text and its background follow the rows of a wrapped line.
+  - A line's tooltip: the commit with its author, date, file and message. The mouse can move into it; its link leads to the log.
+  - A click selects the commit in the log, and the file in the commit's details. If the log's filters hide it, a balloon offers
+    to reset them.
+  - While the mouse is over a line's annotation, what its commit changed in the line is marked.
+  - The menu: Close, Show Diff, the columns, their colors and names, Show Diff On Hover, the options, Copy Revision Number.
+    The choices are kept.
+  - Show Diff opens all that the commit changed, at the line.
+  - A middle click or Shift and a click closes the annotations, as does a new commit of the file.
 - **Checked:** pixels with the reference, light, with lines added, changed and changed in white space only; typing and undo. Both
-  sides of a comparison, scrolled, wrapped (dark too), and after another file.
-- **Missing:** hover tooltip, click to open the commit, the annotation popup (close, options, Show
-  Diff, Annotate Revision).
+  sides of a comparison, scrolled, wrapped (dark too), and after another file. The tooltip, also with the mouse in it; the marks;
+  the menu; each column, color and name; Show Diff; the cursor over a mirrored gutter. Tooltip, marks and menu in dark too.
+- **Missing:**
+  - Annotate Revision and Annotate Previous Revision (need tabs for files at a revision), Show in File History.
+  - Links to issues in the tooltip.
+  - Show Diff in the comparison dialog; the details of a commit that isn't in the log.
+  - Opening another log tab for a commit that the filters hide.
 
 #### Gutter change markers
 

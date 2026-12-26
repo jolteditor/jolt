@@ -86,7 +86,12 @@ fn annotation(scheme: &EditorColorsScheme, lines: usize, cx: &App) -> GutterAnno
     let (normal, last) = (color("ANNOTATIONS_COLOR"), color("ANNOTATIONS_LAST_COMMIT_COLOR"));
     GutterAnnotation {
         // `getLeftMargin` isn't given: half the gap.
-        columns: vec![AnnotationColumn { lines: texts, filler: None, margin: true, left_margin: (GAP_BETWEEN_ANNOTATIONS / 2.).floor() }],
+        columns: vec![AnnotationColumn {
+            lines: texts,
+            margin: true,
+            left_margin: (GAP_BETWEEN_ANNOTATIONS / 2.).floor(),
+            ..Default::default()
+        }],
         foreground: (0..lines).map(|line| if line == LAST_COMMIT_LINE { last } else { normal }).collect(),
         background: palette.into_iter().map(Some).collect(),
     }

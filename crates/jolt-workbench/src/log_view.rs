@@ -253,12 +253,31 @@ pub enum LogRequest {
     StandaloneDiff(Vec<crate::change_diff::ChangeRequest>, usize),
     /// The filters changed, and with them the log's tab name (`onDisplayNameChange`).
     DisplayNameChanged,
+    /// The log doesn't show a commit it was to go to: the filters leave it out, or it isn't there (`handleCommitNotFound`).
+    CommitNotShown {
+        target: CommitTarget,
+        filtered_out: bool,
+    },
 }
+
+/// A commit to go to, and the file to select among its changes, from the repository's root.
+#[derive(Clone, Debug)]
+pub struct CommitTarget {
+    pub hash: String,
+    pub path: Option<PathBuf>,
+}
+
+/// How many commits the log reads at first.
+const FIRST_COMMITS: usize = 1000;
 
 impl gpui::EventEmitter<LogRequest> for GitLogView {}
 
 pub struct GitLogView {
     repository: Option<Repository>,
+    commit_limit: usize,
+    /// The commit to go to once the log is read.
+    target: Option<CommitTarget>,
+    path_to_select: Option<PathBuf>,
     commits: Vec<Commit>,
     refs: Vec<Ref>,
     /// The repository's remotes (`GitRepository.getRemotes`).
@@ -526,6 +545,9 @@ impl GitLogView {
             regex: false,
             match_case: false,
             repository,
+            commit_limit: FIRST_COMMITS,
+            target: None,
+            path_to_select: None,
             commits: Vec::new(),
             refs: Vec::new(),
             remotes: Vec::new(),
@@ -586,8 +608,9 @@ impl GitLogView {
         let Some(repository) = self.repository.clone() else { return };
         self.loading = true;
         self.path_commits = None;
+        let limit = self.commit_limit;
         let task = cx.background_spawn(async move {
-            let commits = repository.log(1000)?;
+            let commits = repository.log(limit)?;
             let refs = repository.refs()?;
             let remotes = repository.remotes()?;
             let me = repository.user_name().zip(repository.user_email());
@@ -612,8 +635,14 @@ impl GitLogView {
                         let _ = this.rebuild_branches(cx);
                         this.refilter(true, cx);
                         this.error = None;
+                        if let Some(target) = this.target.take() {
+                            this.show_commit(target, cx);
+                        }
                     }
-                    Err(error) => this.error = Some(error.to_string().into()),
+                    Err(error) => {
+                        this.error = Some(error.to_string().into());
+                        this.target = None;
+                    }
                 }
                 cx.notify();
             })
@@ -1464,6 +1493,48 @@ impl GitLogView {
         }
     }
 
+    /// Selects a commit and centers it (`VcsLogUiEx.jumpTo`), once it is read, and one of its files (`selectFilePath`).
+    pub(crate) fn show_commit(&mut self, target: CommitTarget, cx: &mut Context<Self>) {
+        if self.loading {
+            self.target = Some(target);
+            return;
+        }
+        if self.collapsed.hidden.contains(&target.hash) {
+            self.collapsed = Collapsed::default();
+            self.show_commits(false, false, cx);
+        }
+        if let Some(row) = self.commits.iter().position(|commit| commit.hash == target.hash) {
+            self.scroll_to_row(row, cx);
+            self.path_to_select = target.path;
+            self.set_selection(ListSelection::single(row), cx);
+            self.select_awaited_path(cx);
+            return;
+        }
+        let filtered_out = self.all_commits.iter().any(|commit| commit.hash == target.hash);
+        if !filtered_out && self.all_commits.len() >= self.commit_limit {
+            // An older commit: the log reads more of them.
+            self.commit_limit *= 10;
+            self.target = Some(target);
+            return self.refresh(cx);
+        }
+        cx.emit(LogRequest::CommitNotShown { target, filtered_out });
+    }
+
+    /// Selects the file asked for once the commit's changes show (`MainFrame.myPathToSelect`).
+    fn select_awaited_path(&mut self, cx: &mut Context<Self>) {
+        if self.changes_read
+            && let Some(path) = self.path_to_select.take()
+        {
+            self.changes_tree.update(cx, |tree, cx| tree.select_shown(|file| file.path == path, cx));
+        }
+    }
+
+    /// Goes to a commit with the filters gone (`vcs.log.commit.does.not.match.view.and.reset.link`).
+    pub(crate) fn show_commit_without_filters(&mut self, target: CommitTarget, cx: &mut Context<Self>) {
+        self.clear_filters(cx);
+        self.show_commit(target, cx);
+    }
+
     /// `VcsLogGraphTable.scrollToRowIndex` with `vcs.log.table.show.centered`: a view's worth of
     /// rows around the row brought into view, so that it shows in the middle, or the view at the
     /// table's end.
@@ -1665,6 +1736,7 @@ impl GitLogView {
             tree.expand_all(cx);
         });
         if self.changes_read {
+            self.select_awaited_path(cx);
             self.update_preview(cx);
         } else {
             self.changes_tree.update(cx, |tree, cx| tree.set_empty_text(None, cx));

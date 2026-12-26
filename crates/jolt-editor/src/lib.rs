@@ -44,8 +44,11 @@ pub mod text_field;
 pub mod unwrapping;
 mod web_links;
 
-pub use annotation::{AnnotationColumn, GAP_BETWEEN_ANNOTATIONS, GutterAnnotation, annotation_anchors, annotation_palette};
+pub use annotation::{
+    AnnotatedLine, AnnotationColumn, AnnotationProvider, GAP_BETWEEN_ANNOTATIONS, GutterAnnotation, annotation_anchors, annotation_palette,
+};
 pub use document::{Document, Opened};
+pub use editor::annotations::annotated_editors;
 pub use editor::code_lens::{CodeLens, CodeLensProvider};
 pub use editor::color_sample::{ColorSample, SampleMark};
 pub use editor::commands::{confirm_undo, undo_question};
@@ -88,3 +91,4 @@ pub use settings::{
 };
 pub use text_completion::TextCompletion;
 pub use text_field::{EditorTextField, Outline};
+pub use web_links::links_in;

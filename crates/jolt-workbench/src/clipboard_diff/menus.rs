@@ -14,7 +14,6 @@
 use gpui::{App, Context, Entity, Pixels, Point, SharedString, Subscription, WeakEntity, Window};
 use jolt_editor::{Editor, EditorEvent};
 use jolt_settings::TextDiffSettings;
-use jolt_ui::ActiveTheme as _;
 use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, ActionTexts, ContextMenu, MenuEntry, MenuIcon, MenuItem, present};
 
 use super::{ClipboardDiff, CompareWithClipboard, SideText};
@@ -50,12 +49,34 @@ impl ClipboardDiff {
         let editors = viewer.read(cx).editors().clone();
         [0, 1].map(|side| {
             cx.subscribe(&editors[side], move |_, editor, event, cx| {
+                let this: WeakEntity<Self> = cx.weak_entity();
                 let (place, position) = match event {
+                    EditorEvent::AnnotationPopup { position, line } => {
+                        let (position, line) = (*position, *line);
+                        cx.defer(move |cx| {
+                            cx.with_window(editor.entity_id(), |window, cx| {
+                                this.update(cx, |this, cx| {
+                                    let in_dialog = this.in_dialog;
+                                    crate::annotate::menu::show(
+                                        this,
+                                        |this| &mut this.menu,
+                                        &editor,
+                                        line,
+                                        in_dialog,
+                                        position,
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .ok();
+                            });
+                        });
+                        return;
+                    }
                     EditorEvent::ContentPopup { position } => (Place::Text, *position),
                     EditorEvent::GutterPopup { position, .. } => (Place::Gutter, *position),
                     _ => return,
                 };
-                let this: WeakEntity<Self> = cx.weak_entity();
                 cx.defer(move |cx| {
                     cx.with_window(editor.entity_id(), |window, cx| {
                         this.update(cx, |this, cx| this.show_menu(side, place, position, window, cx)).ok();
@@ -189,22 +210,11 @@ impl ClipboardDiff {
 
     fn annotate(&self, side: usize, editor: Entity<Editor>, cx: &mut Context<Self>) {
         let Some((revision, path)) = self.revisions[side].clone() else { return };
-        let task = gpui::AppContext::background_spawn(cx, async move {
-            let repository = jolt_git::Repository::discover(&path)?;
-            Some(match revision {
-                Revision::Commit(hash) => repository.blame_at(&path, &hash).map(|lines| (lines, Some(hash))),
-                Revision::Local | Revision::Staged => repository.blame(&path).map(|lines| (lines, repository.last_revision(&path))),
-            })
-        });
-        cx.spawn(async move |_, cx| match task.await {
-            Some(Ok((lines, revision))) => editor.update(cx, |editor, cx| {
-                let annotation = crate::annotate::annotation(&lines, revision.as_deref(), cx.theme(), &chrono::Local::now());
-                editor.set_annotation(Some(annotation), cx);
-            }),
-            Some(Err(error)) => log::error!("cannot annotate: {error}"),
-            None => {}
-        })
-        .detach();
+        let revision = match revision {
+            Revision::Commit(hash) => Some(hash),
+            Revision::Local | Revision::Staged => None,
+        };
+        crate::annotate::annotate(&editor, path, revision, cx);
     }
 
     /// The sides whose lines are annotated (`ViewerAnnotatorFactory.rememberShownAnnotations`).

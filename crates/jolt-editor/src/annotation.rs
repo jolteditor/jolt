@@ -10,10 +10,12 @@
 //! dates and authors: columns of text per line at the gutter's left, each line in its color over
 //! its background.
 
+use std::any::Any;
 use std::rc::Rc;
 
-use gpui::{App, Hsla, SharedString};
+use gpui::{App, Context, Hsla, SharedString, Window};
 use jolt_theme::{Color, EditorColorsScheme};
+use jolt_ui::editor_hint::GutterTooltip;
 use jolt_ui::text_metrics::java_string_width;
 
 use crate::gutter::Annotations;
@@ -58,6 +60,35 @@ fn palette_of(anchors: &[Color]) -> Vec<Color> {
     colors
 }
 
+/// What of an editor's annotations the mouse is on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AnnotatedLine {
+    /// A line of the text annotated.
+    Line(usize),
+    /// A line changed since (`UpToDateLineNumberProvider.ABSENT_LINE_NUMBER`).
+    Changed,
+    /// The space below the last line.
+    None,
+}
+
+/// Where annotations come from, and what the mouse does on them (`ActiveAnnotationGutter`, `EditorGutterAction`). Its lines are
+/// those annotated, not those shown.
+pub trait AnnotationProvider: Any {
+    fn annotation(&self, cx: &App) -> GutterAnnotation;
+
+    /// `getToolTip`.
+    fn tooltip(&self, line: usize, cx: &App) -> Option<GutterTooltip>;
+
+    /// `doAction`: a click on a line's texts.
+    fn click(&self, line: usize, window: &mut Window, cx: &mut App);
+
+    /// A click on a link in a tooltip (`TooltipLinkHandler.handleLink`).
+    fn open_link(&self, link: &str, window: &mut Window, cx: &mut App);
+
+    /// The mouse is over the annotation of the line `shown` now, which is the line `annotated`.
+    fn hover(&self, shown: usize, annotated: usize, cx: &mut Context<crate::Editor>);
+}
+
 /// The annotations an editor shows: their columns, and for each line its text color and
 /// background, which all columns share.
 #[derive(Clone, Debug, Default)]
@@ -76,12 +107,16 @@ pub struct AnnotationColumn {
     pub filler: Option<f32>,
     pub margin: bool,
     pub left_margin: f32,
+    /// Whether its texts are only to be read: a click on them does nothing, and they have no tooltip (it is no
+    /// `EditorGutterAction`).
+    pub is_inert: bool,
 }
 
 /// An editor's annotations, whose lines are those of the VCS's text: each line shown takes the one it is there, and a changed
 /// line has none (`UpToDateLineNumberProviderImpl`).
 #[derive(Clone)]
 pub(crate) struct ShownAnnotation {
+    pub(crate) provider: Option<Rc<dyn AnnotationProvider>>,
     annotation: Rc<GutterAnnotation>,
     /// For each line of the document its line in the VCS's text.
     lines: Rc<Vec<Option<usize>>>,
@@ -98,8 +133,13 @@ impl ShownAnnotation {
         let (font, size) = (jolt_ui::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size);
         let width = |text: &SharedString| f32::from(java_string_width(text, &font, size, cx));
         let text_widths = annotation.columns.iter().map(|column| column.lines.iter().map(width).collect()).collect();
-        let mut shown =
-            Self { annotation: Rc::new(annotation), lines: Rc::default(), text_widths: Rc::new(text_widths), widths: Vec::new() };
+        let mut shown = Self {
+            provider: None,
+            annotation: Rc::new(annotation),
+            lines: Rc::default(),
+            text_widths: Rc::new(text_widths),
+            widths: Vec::new(),
+        };
         shown.set_changes(changes, line_count);
         shown
     }
@@ -137,8 +177,12 @@ impl ShownAnnotation {
 
     /// A shown line's line in the VCS's text, with its text color and background.
     pub(crate) fn line(&self, line: usize) -> Option<(usize, Hsla, Option<Hsla>)> {
-        let line = self.lines.get(line).copied().flatten()?;
+        let line = self.annotated_line(line)?;
         Some((line, *self.annotation.foreground.get(line)?, self.annotation.background.get(line).copied().flatten()))
+    }
+
+    pub(crate) fn annotated_line(&self, line: usize) -> Option<usize> {
+        self.lines.get(line).copied().flatten()
     }
 
     /// The area the gutter keeps for the columns: their total width, and the gap after them when
@@ -191,6 +235,7 @@ mod tests {
     #[test]
     fn edits_clear_the_changed_lines_and_move_the_rest() {
         let mut shown = ShownAnnotation {
+            provider: None,
             annotation: Rc::default(),
             lines: Rc::new((0..4).map(Some).collect()),
             text_widths: Rc::default(),

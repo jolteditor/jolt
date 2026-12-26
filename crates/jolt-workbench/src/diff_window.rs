@@ -67,11 +67,13 @@ impl DiffWindow {
                     }
                     let title = request.title();
                     DialogWrapper::set_title(title.clone(), window, cx);
-                    let place = ChainPlace::of(&request, Some((index, count)).filter(|_| count > 1), counter, cx);
+                    let place = ChainPlace::of(&request, Some((index, count)).filter(|_| count > 1), Some(counter), cx);
                     let titles = request.side_titles(false);
                     let diff = cx.new(|cx| ClipboardDiff::change(title, titles, contents, place, window, cx));
                     this._subscriptions = vec![
-                        cx.subscribe_in(&diff, window, |this, _, event: &GoToChange, window, cx| this.show(event.0, event.1, window, cx)),
+                        cx.subscribe_in(&diff, window, |this, _, event: &GoToChange, window, cx| {
+                            this.show(event.0, event.1.clone(), window, cx)
+                        }),
                         cx.subscribe(&diff, |this, _, event: &JumpToSource, cx| {
                             let source = event.clone();
                             this.in_project(cx, |editors, window, cx| editors.open_source(source, window, cx));
