@@ -31,6 +31,10 @@ pub(super) struct ScaledWindow {
     fake_full_screen: Option<Cell<bool>>,
     /// Whether the app places the system's window buttons, in a title bar of its own.
     places_buttons: bool,
+    /// How far the window was moved down to its place as it opened (`windows_frame`).
+    lowered: Pixels,
+    #[cfg(target_os = "windows")]
+    cloak: Option<crate::windows_frame::Cloak>,
     options: PlatformOptions,
     executor: ForegroundExecutor,
     activation: WindowActivation,
@@ -133,9 +137,21 @@ impl ScaledWindow {
             _rescaled: rescaled,
             fake_full_screen: fakes.then(Cell::default),
             places_buttons,
+            lowered: px(0.),
+            #[cfg(target_os = "windows")]
+            cloak: None,
             options,
             executor,
             activation: Default::default(),
+        }
+    }
+
+    /// Puts right what gpui leaves of a window that was just opened (`windows_frame`).
+    #[cfg(target_os = "windows")]
+    pub fn correct_frame(&mut self, is_popup: bool, own_title_bar: bool) {
+        self.cloak = is_popup.then(|| crate::windows_frame::Cloak::put_on(self.inner.as_ref()));
+        if own_title_bar {
+            self.lowered = crate::windows_frame::correct(self.inner.as_ref());
         }
     }
 
@@ -185,7 +201,15 @@ impl PlatformWindow for ScaledWindow {
     }
 
     fn window_bounds(&self) -> WindowBounds {
-        let bounds = unscaled_window_bounds(self.inner.window_bounds());
+        let raised = |mut bounds: Bounds<Pixels>| {
+            bounds.origin.y -= self.lowered;
+            bounds
+        };
+        let bounds = unscaled_window_bounds(match self.inner.window_bounds() {
+            WindowBounds::Windowed(bounds) => WindowBounds::Windowed(raised(bounds)),
+            WindowBounds::Maximized(bounds) => WindowBounds::Maximized(raised(bounds)),
+            WindowBounds::Fullscreen(bounds) => WindowBounds::Fullscreen(raised(bounds)),
+        });
         if self.fake_full_screen.is_some() && self.is_fullscreen() { WindowBounds::Fullscreen(bounds.get_bounds()) } else { bounds }
     }
 
@@ -281,6 +305,10 @@ impl PlatformWindow for ScaledWindow {
     fn draw(&self, scene: &Scene) {
         self.space_buttons();
         self.inner.draw(scene);
+        #[cfg(target_os = "windows")]
+        if let Some(cloak) = &self.cloak {
+            cloak.take_off();
+        }
     }
 
     fn set_title(&mut self, title: &str) {

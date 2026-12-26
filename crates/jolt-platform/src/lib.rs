@@ -4,6 +4,8 @@
 mod scaled_window;
 #[cfg(target_os = "macos")]
 mod window_buttons;
+#[cfg(target_os = "windows")]
+mod windows_frame;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -159,7 +161,14 @@ impl Platform for JoltPlatform {
 
     fn open_window(&self, handle: AnyWindowHandle, options: WindowParams) -> anyhow::Result<Box<dyn PlatformWindow>> {
         let places_buttons = options.titlebar.as_ref().is_some_and(|titlebar| titlebar.traffic_light_position.is_some());
+        #[cfg(target_os = "windows")]
+        let (is_popup, own_title_bar) =
+            (options.kind == gpui::WindowKind::PopUp, options.titlebar.as_ref().is_none_or(|titlebar| titlebar.appears_transparent));
+        #[cfg(target_os = "windows")]
+        let cloak = is_popup.then(windows_frame::CloakAsShown::new);
         let window = self.inner.open_window(handle, scaled_window::window_params(options, self.options.app_id))?;
+        #[cfg(target_os = "windows")]
+        drop(cloak);
         #[cfg(target_os = "macos")]
         if let Some(view) = native_view(window.as_ref()) {
             // gpui_platform_macos uses NSViewLayerContentsRedrawDuringViewResize.
@@ -169,7 +178,11 @@ impl Platform for JoltPlatform {
             // (especially the project widget) don't move between submissions.
             view.setLayerContentsPlacement(objc2_app_kit::NSViewLayerContentsPlacement::TopLeft);
         }
-        Ok(Box::new(scaled_window::ScaledWindow::new(window, places_buttons, self.options, self.foreground_executor())))
+        #[allow(unused_mut)]
+        let mut window = scaled_window::ScaledWindow::new(window, places_buttons, self.options, self.foreground_executor());
+        #[cfg(target_os = "windows")]
+        window.correct_frame(is_popup, own_title_bar);
+        Ok(Box::new(window))
     }
 
     fn window_appearance(&self) -> WindowAppearance {
