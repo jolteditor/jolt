@@ -52,6 +52,7 @@ mod expand_word;
 pub(crate) mod find_next;
 pub(crate) mod folding;
 mod following;
+pub(crate) mod font_sample;
 pub(crate) mod font_size;
 pub(crate) mod fragment;
 mod glide;
@@ -115,7 +116,8 @@ use crate::gutter::Annotations;
 use crate::document::Document;
 use crate::error_stripe::{self, ErrorStripe};
 use crate::gutter::{GutterLayout, string_width};
-use crate::metrics::{DEFAULT_LINE_SPACING, EditorMetrics};
+use crate::letter_spacing::{self, Spacers};
+use crate::metrics::{EditorMetrics, Spacing};
 use crate::replacement::ReplacementPreview;
 use crate::search::{MATCHES_LIMIT, Search, SearchOptions, first_from};
 use inlay_hints::{Gap, Gaps};
@@ -593,6 +595,9 @@ pub struct Editor {
     /// The scheme that the text shows in, if not the editors'.
     own_scheme: Option<Arc<jolt_theme::EditorColorsScheme>>,
     sample: Option<color_sample::Sample>,
+    /// The font that the text shows in, if not the editors'.
+    own_font: Option<font_sample::EditorFont>,
+    preview_text: Option<font_sample::PreviewText>,
     /// The bounds of the last paint and the widest line painted so far, for scrolling.
     painted: Rc<Cell<(Bounds<Pixels>, Pixels)>>,
     /// Whether the view got too short to show the caret, which was in it.
@@ -950,6 +955,7 @@ impl EditorThumbnail {
         frame.font_size *= ratio;
         frame.number_font_size *= ratio;
         frame.metrics.space_width *= ratio;
+        frame.metrics.stub_width *= ratio;
         frame.metrics.ascent = (frame.metrics.ascent as f32 * ratio).round() as i32;
         frame.metrics.line_height = f32::from(frame.line_height).ceil() as i32;
         frame.metrics.font = FontMetrics::new(&frame.font.family, frame.font_size, gpui::FontWeight::NORMAL, cx);
@@ -998,6 +1004,7 @@ struct Frame {
     colors: Colors,
     font: Font,
     font_size: Pixels,
+    bold_weight: gpui::FontWeight,
     metrics: EditorMetrics,
     number_font_size: Pixels,
     number_metrics: FontMetrics,
@@ -1477,6 +1484,8 @@ impl Editor {
             blinker: usage_example::Blinker::default(),
             own_scheme: None,
             sample: None,
+            own_font: None,
+            preview_text: None,
             painted: Rc::new(Cell::new((Bounds::default(), px(0.)))),
             caret_covered: Default::default(),
             stripe,
@@ -1780,31 +1789,39 @@ impl Editor {
     /// one-line mode; a field font stands for a text area's (no spacing) unless it is an editor
     /// text field's ([`Self::set_editor_field_font`]).
     fn metrics(&self, cx: &App) -> EditorMetrics {
+        if let Some(own) = &self.own_font {
+            return EditorMetrics::new(&own.font.family, own.size, own.spacing, cx);
+        }
         match &self.field_font {
             Some((font, size)) => {
-                let spacing = if self.field_font_spaced && !self.one_line { Self::line_spacing(cx) } else { 1. };
+                let mut spacing = if self.field_font_spaced { Spacing::of(cx.theme()) } else { Spacing::NONE };
+                if self.one_line {
+                    spacing.line = 1.;
+                }
                 EditorMetrics::new(&font.family, *size, spacing, cx)
             }
             None => {
                 let (_, size) = self.font(cx);
-                EditorMetrics::new(&cx.theme().editor_font_family, size, Self::line_spacing(cx), cx)
+                EditorMetrics::new(&cx.theme().editor_font_family, size, Spacing::of(cx.theme()), cx)
             }
         }
     }
 
-    /// The colors scheme's line spacing (`EditorColorsScheme.getLineSpacing`).
-    fn line_spacing(cx: &App) -> f32 {
-        let theme = cx.theme();
-        theme.editor_line_spacing.or_else(|| theme.editor_scheme().line_spacing()).unwrap_or(DEFAULT_LINE_SPACING)
+    fn font(&self, cx: &App) -> (gpui::Font, Pixels) {
+        if let Some(own) = &self.own_font {
+            return (own.font.clone(), own.size);
+        }
+        self.field_font.clone().unwrap_or_else(|| (cx.theme().editor_font(), self.font_size.unwrap_or(cx.theme().editor_font_size)))
     }
 
-    fn font(&self, cx: &App) -> (gpui::Font, Pixels) {
-        self.field_font.clone().unwrap_or_else(|| (cx.theme().editor_font(), self.font_size.unwrap_or(cx.theme().editor_font_size)))
+    /// The weight of bold text (`FontPreferences.getBoldSubFamily`).
+    fn bold_weight(&self, cx: &App) -> gpui::FontWeight {
+        self.own_font.as_ref().map_or(cx.theme().editor_bold_weight, |own| own.bold_weight)
     }
 
     fn editor_metrics(cx: &App) -> EditorMetrics {
         let theme = cx.theme();
-        EditorMetrics::new(&theme.editor_font_family, theme.editor_font_size, Self::line_spacing(cx), cx)
+        EditorMetrics::new(&theme.editor_font_family, theme.editor_font_size, Spacing::of(theme), cx)
     }
 
     fn move_caret(&mut self, position: Position, cx: &mut Context<Self>) {
@@ -3196,6 +3213,7 @@ impl Editor {
         self.occurrences.follow(&change);
         self.expanded_from = None;
         self.close_link(cx);
+        self.preview_text_changed(start, end - start, change.inserted);
         self.templates_changed(start, end, change.inserted);
         self.renaming_changed(start, end, change.inserted);
         self.choice_changed(&change, cx);
@@ -3996,6 +4014,7 @@ impl Editor {
             colors,
             font: self.font(cx).0,
             font_size: self.font(cx).1,
+            bold_weight: self.bold_weight(cx),
             metrics,
             number_font_size,
             number_metrics: FontMetrics::new(&theme.editor_font_family, number_font_size, gpui::FontWeight::NORMAL, cx),
@@ -5368,7 +5387,7 @@ impl Frame {
             // The sign of a wrap isn't the text's.
             let text_end = || self.projection.as_ref().map_or_else(|| self.document.line_len(line), |view| view.row_end(line).0.column);
             let to = if line == end.line { end.column } else { text_end() };
-            let stub = if line < end.line { self.metrics.space_width } else { 0. };
+            let stub = if line < end.line { self.metrics.stub_width } else { 0. };
             // From after the hints at the range's start to before those at its end.
             let left = if line == start.line && start < end {
                 display.x_past_hints(from, &shaped, &self.metrics)
@@ -5488,7 +5507,7 @@ impl Frame {
         for shown in self.lenses.iter().flat_map(|lenses| &lenses.rows) {
             if rows.contains(&shown.row) && self.block.is_none() && self.is_row_selected(shown.row) {
                 let top = f32::from(bounds.origin.y + self.line_height * shown.row as f32 - self.scroll.y);
-                let right = if self.hugs { left + shown.right() + self.metrics.space_width } else { f32::from(text_area.right()) };
+                let right = if self.hugs { left + shown.right() + self.metrics.stub_width } else { f32::from(text_area.right()) };
                 let bottom = top + f32::from(self.line_height);
                 selection.push(Row { top: snap(top), bottom: snap(bottom), left: snap(left), right: snap(right) });
             }
@@ -5515,7 +5534,7 @@ impl Frame {
         // `adjustedLogicalRangeToVisualRanges`: the lines are drawn inside the range, unless it is empty.
         let inside = |left: f32, right: f32| if left == right { (left - 1., right) } else { (left, right - 1.) };
         // `rows` ends a line that goes on with its line break.
-        let stub = self.metrics.space_width;
+        let stub = self.metrics.stub_width;
         let min_x = f32::from(text_area.origin.x - self.scroll.x);
         let leading_range = inside(leading.left, leading.right - stub);
         let mut trailing_range = inside(trailing.left, trailing.right);
@@ -5765,11 +5784,14 @@ struct DisplayLine {
     starts: Vec<usize>,
     long: bool,
     gaps: Gaps,
+    letter_spacing: f32,
 }
 
 /// A line's text laid out: the pieces between its hints, each with where it starts in the text and in the line.
 struct LaidOut {
     pieces: Vec<(usize, Pixels, ShapedLine)>,
+    /// The pieces to paint, where the letters are spaced and so not at the left of their cells.
+    drawn: Vec<ShapedLine>,
     width: Pixels,
     /// From which byte on, and how much, a wrapped row's text is moved to start at a whole pixel. What is before isn't drawn.
     moved: (usize, Pixels),
@@ -5777,7 +5799,8 @@ struct LaidOut {
 
 impl LaidOut {
     fn paint(&self, origin: Point<Pixels>, line_height: Pixels, window: &mut Window, cx: &mut App) {
-        for (_, x, piece) in &self.pieces {
+        for (i, (_, x, piece)) in self.pieces.iter().enumerate() {
+            let piece = self.drawn.get(i).unwrap_or(piece);
             piece.paint(point(origin.x + *x + self.moved.1, origin.y), line_height, TextAlign::Left, None, window, cx).ok();
         }
     }
@@ -5825,7 +5848,7 @@ impl DisplayLine {
         }
         starts.push(text.len());
         let x = px(first_column as f32 * metrics.space_width);
-        Self { text, x, first_column, starts, long, gaps }
+        Self { text, x, first_column, starts, long, gaps, letter_spacing: metrics.letter_spacing }
     }
 
     /// Lays the text out, a wrapped row's from its place on.
@@ -5842,13 +5865,28 @@ impl DisplayLine {
 
     /// Lays the text out, apart where hints are.
     fn shape_pieces(&self, size: Pixels, runs: &[TextRun], window: &Window) -> LaidOut {
-        let shape = |from: usize, to: usize| {
-            window.text_system().shape_line(self.text[from..to].to_owned().into(), size, &runs_within(runs, from, to), None)
+        let spacers = (self.letter_spacing != 0.).then(|| Spacers::of(runs.iter().map(|run| &run.font), size, window));
+        let mut drawn = Vec::new();
+        let mut spaced = |line: ShapedLine| {
+            let Some(spacers) = &spacers else { return line };
+            match letter_spacing::space_out(&line, self.letter_spacing, spacers) {
+                Some(spaced) => {
+                    drawn.push(spaced.drawn);
+                    spaced.cells
+                }
+                None => {
+                    drawn.push(line.clone());
+                    line
+                }
+            }
         };
         if self.gaps.is_empty() {
-            let piece = window.text_system().shape_line(self.text.clone().into(), size, runs, None);
-            return LaidOut { width: piece.width, pieces: vec![(0, px(0.), piece)], moved: Default::default() };
+            let piece = spaced(window.text_system().shape_line(self.text.clone().into(), size, runs, None));
+            return LaidOut { width: piece.width, pieces: vec![(0, px(0.), piece)], drawn, moved: Default::default() };
         }
+        let mut shape = |from: usize, to: usize| {
+            spaced(window.text_system().shape_line(self.text[from..to].to_owned().into(), size, &runs_within(runs, from, to), None))
+        };
         let mut pieces = Vec::new();
         let (mut from, mut x) = (0, px(0.));
         for gaps in self.gaps.chunk_by(|a, b| a.column == b.column) {
@@ -5861,7 +5899,7 @@ impl DisplayLine {
         let last = shape(from, self.text.len());
         let width = x + last.width;
         pieces.push((from, x, last));
-        LaidOut { pieces, width, moved: Default::default() }
+        LaidOut { pieces, width, drawn, moved: Default::default() }
     }
 
     /// The hints and where each starts, from the line start.

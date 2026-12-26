@@ -321,6 +321,14 @@ impl Cell {
 /// a baseline the font's ascent below its top; `<br>` or a newline breaks a line and `<a>…</a>`
 /// is a link.
 pub fn comment(text: &str, cx: &App) -> (AnyElement, f32) {
+    linked_comment(text, None, cx)
+}
+
+/// What a click on a comment's link runs.
+pub type LinkHandler = std::rc::Rc<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
+
+/// A [`comment`] whose links run `on_link`.
+pub fn linked_comment(text: &str, on_link: Option<LinkHandler>, cx: &App) -> (AnyElement, f32) {
     let theme = cx.theme();
     let size = theme.ui_font_size - px(1.);
     let color = theme.color_or("Label.infoForeground", 0x73767C);
@@ -341,7 +349,11 @@ pub fn comment(text: &str, cx: &App) -> (AnyElement, f32) {
                 parts = parts.child(crate::form::text_at(plain.to_owned(), 0., baseline, size, color, cx).relative());
             }
             let (linked, after) = after.split_once("</a>").unwrap_or((after, ""));
-            if !linked.is_empty() {
+            if let Some(on_link) = on_link.clone().filter(|_| !linked.is_empty()) {
+                let label = crate::link_label::LinkLabel::new(SharedString::from(linked.to_owned()), linked.to_owned());
+                let label = label.html().font_size(size).color(link).on_click(move |event, window, cx| on_link(event, window, cx));
+                parts = parts.child(div().relative().top(px((baseline - metrics.ascent) as f32)).child(label));
+            } else if !linked.is_empty() {
                 parts = parts.child(crate::form::text_at(linked.to_owned(), 0., baseline, size, link, cx).relative());
             }
             rest = after;
@@ -394,6 +406,8 @@ pub struct Row {
     pub comment: Option<(SharedString, f32)>,
     /// An icon before the comment's text (`<icon src='…'>&nbsp;`).
     pub comment_icon: Option<SharedString>,
+    /// What a click on the comment's link runs.
+    pub comment_link: Option<LinkHandler>,
     /// `RowLayout.INDEPENDENT`: the label is not in the labels' column; the cells follow it.
     pub independent: bool,
     /// `Row.enabled`: whether its label is drawn as enabled.
@@ -412,6 +426,7 @@ impl Row {
             own_grid: false,
             comment: None,
             comment_icon: None,
+            comment_link: None,
             independent: false,
             label_enabled: true,
         }
@@ -455,6 +470,11 @@ impl Row {
     /// A comment `offset` pixels in, such as under a labeled row's component.
     pub fn comment_at(text: impl Into<SharedString>, offset: f32) -> Self {
         Self { comment: Some((text.into(), offset)), ..Self::new(Vec::new()) }
+    }
+
+    pub fn on_link(mut self, on_link: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.comment_link = Some(std::rc::Rc::new(on_link));
+        self
     }
 
     pub fn comment_icon(mut self, icon: impl Into<SharedString>) -> Self {
@@ -561,7 +581,7 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
         // replaces its gap with the row's.
         if let Some((text, offset)) = row.comment {
             let x = row.indent as f32 * INDENT + offset;
-            let (element, mut height) = comment(&text, cx);
+            let (element, mut height) = linked_comment(&text, row.comment_link, cx);
             let mut shift = (0., 0.);
             if let Some(icon) = row.comment_icon {
                 // `JBIconView.getAlignment`: the font's size of the icon is above the baseline.

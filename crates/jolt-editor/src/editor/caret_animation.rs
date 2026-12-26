@@ -25,6 +25,8 @@ use gpui::{App, Bounds, ContentMask, Context, Font, Pixels, TextAlign, TextRun, 
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::java2d;
 
+use crate::letter_spacing::{self, Spacers};
+
 use super::{DisplayLine, Editor, Frame, LaidOut, Position, highlighting};
 use crate::settings::{CaretEasing, EditorSettings};
 
@@ -569,6 +571,9 @@ impl Frame {
                             strikethrough: None,
                         };
                         let text = window.text_system().shape_line(text.clone().into(), self.font_size, &[run], None);
+                        let spacing = self.metrics.letter_spacing;
+                        let spaced = (spacing != 0.).then(|| letter_spacing::space_out(&text, spacing, &Spacers::default())).flatten();
+                        let text = spaced.map_or(text, |spaced| spaced.drawn);
                         let baseline = (top + overhang) as i32 + self.metrics.ascent;
                         let origin = point(px(left), text_metrics.top_for_baseline(baseline));
                         text.paint(origin, text_metrics.line_height(), TextAlign::Left, None, window, cx).ok();

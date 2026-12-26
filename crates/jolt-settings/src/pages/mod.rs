@@ -155,6 +155,17 @@ fn follow_links<P: EventEmitter<GoToPage>>(page: &Entity<P>, cx: &mut Context<Se
     cx.subscribe(page, |dialog, _, event: &GoToPage, cx| dialog.select(event.0, cx)).detach();
 }
 
+/// Goes to the color scheme options that a page asks for.
+fn follow_options<P: EventEmitter<color_scheme::GoToOption>>(page: &Entity<P>, cx: &mut Context<SettingsDialog>) {
+    cx.subscribe(page, |dialog, _, event: &color_scheme::GoToOption, cx| {
+        dialog.select(event.page, cx);
+        if let Some(page) = dialog.page::<color_scheme::ColorSchemePage>(event.page) {
+            page.update(cx, |page, cx| page.select_option(event.path, cx));
+        }
+    })
+    .detach();
+}
+
 pub type Page = Box<dyn AnyPage>;
 
 /// Makes a page of a type with the methods named in the braces; the others stay the trait's.
@@ -194,6 +205,13 @@ macro_rules! settings_page {
             follow_links(page, cx);
         }
     };
+    (@with_option_links) => {
+        fn observe(page: &Entity<Self>, cx: &mut Context<SettingsDialog>) {
+            cx.observe(page, |_, _, cx| cx.notify()).detach();
+            follow_links(page, cx);
+            follow_options(page, cx);
+        }
+    };
     (@preferred_width) => {
         fn preferred_width(&self) -> f32 {
             self.preferred_width()
@@ -221,7 +239,7 @@ settings_page!(DefaultExclusionsPage, Dsl, scrolls_itself: true {});
 settings_page!(InlayHintsPage, Panel, scrolls_itself: true { set_width });
 settings_page!(PostfixTemplatesPage, Panel, scrolls_itself: true { set_width });
 // `Configurable.NoMargin` and `NoScroll`.
-settings_page!(FontPage, None, scrolls_itself: true {});
+settings_page!(FontPage, None, scrolls_itself: true {} with_option_links);
 settings_page!(keymap::KeymapPage, None, scrolls_itself: true { set_width minimum_width });
 settings_page!(color_scheme::ColorSchemesPage, None, scrolls_itself: true { set_width } with_links);
 settings_page!(ActionsOnSavePage, Panel, scrolls_itself: true {} with_links);
@@ -254,13 +272,7 @@ impl SettingsPage for color_scheme::ColorSchemePage {
     fn observe(page: &Entity<Self>, cx: &mut Context<SettingsDialog>) {
         cx.observe(page, |_, _, cx| cx.notify()).detach();
         follow_links(page, cx);
-        cx.subscribe(page, |dialog, _, event: &color_scheme::GoToOption, cx| {
-            dialog.select(event.page, cx);
-            if let Some(page) = dialog.page::<Self>(event.page) {
-                page.update(cx, |page, cx| page.select_option(event.path, cx));
-            }
-        })
-        .detach();
+        follow_options(page, cx);
     }
 }
 

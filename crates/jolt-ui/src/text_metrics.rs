@@ -170,6 +170,13 @@ pub fn java_string_width(text: &str, font: &gpui::Font, size: Pixels, window: &i
     px(if crate::fonts::ui_fractional_metrics() { (width + 0.5).floor() } else { width })
 }
 
+/// The glyphs that `text`, one line, shows in `font` (`Font.layoutGlyphVector`).
+pub fn glyphs(text: &str, font: &gpui::Font, window: &gpui::Window) -> Vec<gpui::GlyphId> {
+    let run = gpui::TextRun { len: text.len(), font: font.clone(), ..gpui::TextRun::default() };
+    let line = window.text_system().shape_line(text.to_owned().into(), px(13.), &[run], None);
+    line.runs.iter().flat_map(|run| run.glyphs.iter().map(|glyph| glyph.id)).collect()
+}
+
 /// `FontMetrics.stringWidth` for a component whose font render context has no fractional metrics
 /// hint (`FRACTIONALMETRICS_DEFAULT`, integer): one no look and feel delegate set up, such as an
 /// `ActionButtonWithText`. Each glyph's advance is rounded to whole pixels, then summed, whatever

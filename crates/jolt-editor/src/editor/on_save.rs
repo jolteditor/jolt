@@ -191,6 +191,13 @@ impl Editor {
         cx.notify();
     }
 
+    /// `Document.setText`: the whole text as one change. The carets stay on their lines, wherever these went, and the view
+    /// where it is.
+    pub(super) fn replace_whole_text(&mut self, new: &str, cx: &mut Context<Self>) {
+        let hunks = crate::line_status::compute(&self.document.contents(), new);
+        self.edit_beneath(0..self.document.len_chars(), new.to_owned(), |line| line_after(line, &hunks), false, cx);
+    }
+
     /// Changes the text without moving the view; `line_after` says where the carets' lines are afterwards.
     fn edit_beneath(
         &mut self,

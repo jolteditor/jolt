@@ -258,6 +258,9 @@ impl Editor {
         if let Some(sample) = &self.sample {
             return self.painted_marks(sample, place, cx);
         }
+        if let Some(bold) = self.painted_bold(place) {
+            return bold;
+        }
         let found = cx.theme().scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES");
         let folded_matches = folded_matches.into_iter().filter_map(|span| {
             Some(PaintedDiagnostic { span, after_end_of_line: false, on_placeholder: true, attributes: found?.clone() })

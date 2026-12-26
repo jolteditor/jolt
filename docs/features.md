@@ -1734,11 +1734,13 @@ What the language servers tell about a declaration, in a row of its own above it
     at once. A bar, or a block with the text under it in black or white; as high as the text or the line.
   - Method separators (`editor/separators.rs`, `jolt-syntax/src/separators.rs`): a line above each method, class or function
     longer than a line, above its comment; not over folded text, and up to the right margin.
-  - End selection and highlighting at the end of the text: on, a selected line break is a space wide; off, it reaches the
+  - End selection and highlighting at the end of the text: on, a selected line break is as wide as an M; off, it reaches the
     editor's side. Until chosen, on in the Islands themes only.
   - The mouse is an arrow over the selection, also right of a selected line's end.
+  - Letter spacing (`letter_spacing.rs`), more or less: each letter is in the middle of its cell, a ligature in the middle of
+    all of its cells. Color schemes have one of their own (`LETTER_SPACING`).
+  - The bold weight chosen on the Font page.
 - **Missing:**
-  - Saved but not applied: letter spacing.
   - Editor > General: placing the caret past a line's end or in tabs (marked on the page).
   - Editor > Code Editing: the refactoring options, which renaming doesn't follow, and the autoreparse delay (language
     servers hear of each change at once); marked on the page.
@@ -1748,6 +1750,12 @@ What the language servers tell about a declaration, in a row of its own above it
   - Font size: not in comparisons or terminals; no balloon for a comparison's editor.
 - **Differs:** IntelliJ has method separators for Java, Kotlin and Python; Jolt has them for Java, Python, Rust, Go, TypeScript,
   JavaScript and C++, all but Python by Java's rule.
+- **Differs:** IntelliJ rounds how many cells a ligature covers, so that with letter spacing `|||>` is up to half a spacing right of
+  their middle. The Java runtime draws an emoji smaller than the system does, in as wide a cell.
+- **Checked:** letter spacing of 0.1, -0.1, 0.15 (dark) and 0.2 with ligatures against the reference: text, tabs, wide characters,
+  accents, wrapped rows, selections, several carets and the block caret. Only the two differences above.
+- **Not checked:** letter spacing beside inlay hints, in comparisons, with scripts that join their letters or run from right to
+  left; a selected line break in a font that isn't monospaced; a color scheme's own letter spacing.
 - **Not checked:** separators for other languages than Java, below code lens rows, in comparisons and previews.
 - **Checked:** the Code Editing page against the reference, light: only text smoothing differs. Higher stripe marks
   (4 pixels at most, as in IntelliJ) have the same height and left edge.
@@ -3004,14 +3012,16 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Search leaves out Keymap; the help button does nothing.
   - Appearance: smooth scrolling and the two mnemonics options are saved but not applied; antialiasing not saved; Background
     Image does nothing.
-  - Font: the banner that says the color scheme sets the font; `<Font missing: …>` for a font that isn't installed; letter
-    spacing.
+  - Font: the banner that says the color scheme sets the font; `<Font missing: …>` for a font that isn't installed; a
+    variant's comparison when its box gets the focus by Tab.
+  - Embedded editors have no context menu, except the Font page's preview: the color schemes' previews, the bodies of
+    live and postfix templates.
   - Git: the button that widens the protected branches field (`ExpandableTextField`).
   - Inlay Hints: only Code vision.
   - Editor Appearance: rendered documentation and focus on the current declaration are left out.
   - System Settings: only the idle time, saving when switching applications, syncing in the background and when switching
     back work. "How it works" does nothing.
-  - A page doesn't scroll to a control that Tab reaches out of sight. The Font page's sizes show no error.
+  - A page doesn't scroll to a control that Tab reaches out of sight.
 - **Appearance options:**
   - Keep popups open for toggles (`keep_popup.rs`): in menus and toolbar popups by click, Enter, Space, and Left and Right in lists;
     ⌘ click (Ctrl elsewhere) also with the option off. Entries that always close their menu in IntelliJ do so here.
@@ -3019,6 +3029,16 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     background for tool windows.
   - Checked against the reference: a menu, Search Everywhere's actions and the Keymap page without icons; the backgrounds, dark
     and light. The toggles and drags only in Jolt.
+- **Font page** (`pages/font.rs`, `font_sample.rs` in jolt-editor):
+  - Works: the numbers step with ↑ and ↓; an invalid letter spacing has an outline and a tooltip; Restore defaults; each family
+    keeps the variants chosen for it; the two links go to their pages.
+  - The preview is an editor: its text can be changed and is kept, ⌃B or its menu makes a selection bold, Restore Preview
+    Text; what a variant changes blinks.
+  - Hovering a variant shows its characters without and with it.
+  - Differs: that comparison has the font size on the page, IntelliJ's the one the page opened with. The preview's menu leaves
+    out the entries that need a file.
+  - Checked against the reference, light: the page at rest, after steps, with an error, with spacing and ligatures and after Restore
+    defaults; a variant's popup; both phases of the blinking. Not checked: the popup's edges on screen, the page in dark.
 - **Font lists** (`font_families.rs`):
   - Works: monospaced fonts first, then the others, each drawn in its own font; the two lists' own rules for what is monospaced.
   - Checked against the reference: the Font page, dark and light, normal and compact; the list's rows.

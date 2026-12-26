@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use gpui::{FontStyle, FontWeight};
+use gpui::FontStyle;
 use jolt_syntax::Backdrop;
 use jolt_theme::{Color, EditorColorsScheme, EffectType, FontStyle as SchemeFontStyle, TextAttributes};
 use jolt_ui::documentation_pane::CodeSpan;
@@ -387,9 +387,9 @@ impl Frame {
         let mut font = self.font.clone();
         match style.map(|style| style.font_style).unwrap_or_default() {
             SchemeFontStyle::Plain => {}
-            SchemeFontStyle::Bold => font.weight = FontWeight::BOLD,
+            SchemeFontStyle::Bold => font.weight = self.bold_weight,
             SchemeFontStyle::Italic => font.style = FontStyle::Italic,
-            SchemeFontStyle::BoldItalic => (font.weight, font.style) = (FontWeight::BOLD, FontStyle::Italic),
+            SchemeFontStyle::BoldItalic => (font.weight, font.style) = (self.bold_weight, FontStyle::Italic),
         }
         font
     }

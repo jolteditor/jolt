@@ -87,6 +87,8 @@ pub struct EditorColorsScheme {
     pub(crate) attributes: HashMap<String, OwnAttributes>,
     pub(crate) meta_info: BTreeMap<String, String>,
     pub line_spacing: Option<f32>,
+    /// The room between letters, as a fraction of the font size.
+    pub letter_spacing: Option<f32>,
     pub font_size: Option<f32>,
     pub font_name: Option<String>,
 }
@@ -202,7 +204,7 @@ impl EditorColorsScheme {
     /// (`SchemesPanel.differsFromDefault`).
     pub fn differs_from_original(&self) -> bool {
         let Some(original) = self.original() else { return false };
-        let font = |scheme: &Self| (scheme.line_spacing, scheme.font_size, scheme.font_name.clone());
+        let font = |scheme: &Self| (scheme.line_spacing, scheme.letter_spacing, scheme.font_size, scheme.font_name.clone());
         font(self) != Default::default()
             || self.colors.keys().any(|key| !key.starts_with(FILE_STATUS_PREFIX) && self.color(key) != original.color(key))
             || self.attributes.keys().any(|key| self.attributes_or_fallback(key) != original.attributes_or_fallback(key))
@@ -210,7 +212,7 @@ impl EditorColorsScheme {
 
     /// Whether the scheme is a changed copy without any change: there is nothing to keep of it.
     pub fn is_unchanged_copy(&self) -> bool {
-        let font = self.line_spacing.is_none() && self.font_size.is_none() && self.font_name.is_none();
+        let font = (self.line_spacing, self.letter_spacing, self.font_size, self.font_name.as_ref()) == Default::default();
         self.origin == SchemeOrigin::EditedCopy && self.colors.is_empty() && self.attributes.is_empty() && font
     }
 
@@ -219,7 +221,7 @@ impl EditorColorsScheme {
         if self.origin == SchemeOrigin::EditedCopy {
             self.colors.retain(|key, _| key.starts_with(FILE_STATUS_PREFIX));
             self.attributes.clear();
-            (self.line_spacing, self.font_size, self.font_name) = Default::default();
+            (self.line_spacing, self.letter_spacing, self.font_size, self.font_name) = Default::default();
         }
     }
 
@@ -251,6 +253,7 @@ impl EditorColorsScheme {
                 copy.attributes.entry(key.clone()).or_insert_with(|| attributes.clone());
             }
             copy.line_spacing = copy.line_spacing.or(layer.line_spacing);
+            copy.letter_spacing = copy.letter_spacing.or(layer.letter_spacing);
             copy.font_size = copy.font_size.or(layer.font_size);
             copy.font_name = copy.font_name.or_else(|| layer.font_name.clone());
             match parent {
@@ -285,6 +288,10 @@ impl EditorColorsScheme {
 
     pub fn line_spacing(&self) -> Option<f32> {
         self.line_spacing.or_else(|| self.parent.as_ref().and_then(|parent| parent.line_spacing()))
+    }
+
+    pub fn letter_spacing(&self) -> Option<f32> {
+        self.letter_spacing.or_else(|| self.parent.as_ref().and_then(|parent| parent.letter_spacing()))
     }
 
     pub fn font_size(&self) -> Option<f32> {
@@ -369,6 +376,7 @@ fn read_setting(scheme: &mut EditorColorsScheme, option: Node, os: Os) {
     let value = read_value(option, os);
     match option.attribute("name") {
         Some("LINE_SPACING") => scheme.line_spacing = value.and_then(|v| v.parse().ok()),
+        Some("LETTER_SPACING") => scheme.letter_spacing = value.and_then(|v| v.parse().ok()),
         Some("EDITOR_FONT_SIZE") => scheme.font_size = value.and_then(|v| v.parse().ok()),
         Some("EDITOR_FONT_NAME") => scheme.font_name = value.map(str::to_owned),
         _ => {}

@@ -34,6 +34,8 @@ pub struct Theme {
     /// The editor's line spacing (`AppEditorFontOptions.LINE_SPACING`); none for the color
     /// scheme's, or 1.2.
     pub editor_line_spacing: Option<f32>,
+    /// The room between letters, as a fraction of the font size.
+    pub editor_letter_spacing: Option<f32>,
     /// `AppEditorFontOptions.USE_LIGATURES`, off by default.
     pub editor_ligatures: bool,
     /// The editor font's main and bold weights (`FONT_REGULAR_SUB_FAMILY`, `FONT_BOLD_SUB_FAMILY`).
@@ -138,6 +140,7 @@ impl Theme {
             editor_font_family: crate::fonts::EDITOR_FONT_FAMILY.into(),
             editor_font_size: px(13.),
             editor_line_spacing: None,
+            editor_letter_spacing: None,
             editor_ligatures: false,
             editor_weight: gpui::FontWeight::NORMAL,
             editor_bold_weight: gpui::FontWeight::BOLD,
@@ -205,6 +208,7 @@ impl Theme {
             next.editor_font_family = current.editor_font_family.clone();
             next.editor_font_size = current.editor_font_size;
             next.editor_line_spacing = current.editor_line_spacing;
+            next.editor_letter_spacing = current.editor_letter_spacing;
             next.editor_ligatures = current.editor_ligatures;
             next.editor_weight = current.editor_weight;
             next.editor_bold_weight = current.editor_bold_weight;

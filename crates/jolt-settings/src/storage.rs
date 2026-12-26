@@ -136,6 +136,9 @@ pub fn load(cx: &mut App) {
             if let Some(spacing) = editor.get("lineSpacing").and_then(Value::as_f64) {
                 theme.editor_line_spacing = Some(spacing as f32);
             }
+            if let Some(spacing) = editor.get("letterSpacing").and_then(Value::as_f64) {
+                theme.editor_letter_spacing = Some(spacing as f32);
+            }
             if let Some(ligatures) = editor.get("ligatures").and_then(Value::as_bool) {
                 theme.editor_ligatures = ligatures;
             }
@@ -771,6 +774,7 @@ pub fn save(cx: &App) {
             "size": f32::from(theme.editor_font_size),
             // Rounded to the field's precision, without the float's noise.
             "lineSpacing": theme.editor_line_spacing.map(|spacing| (f64::from(spacing) * 100.).round() / 100.),
+            "letterSpacing": theme.editor_letter_spacing.map(|spacing| (f64::from(spacing) * 1000.).round() / 1000.),
             "ligatures": theme.editor_ligatures,
             "weight": theme.editor_weight.0,
             "boldWeight": theme.editor_bold_weight.0,

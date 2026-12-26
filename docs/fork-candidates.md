@@ -2001,6 +2001,21 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`Editor::centered_width`).
 - **Fork:** count columns.
 
+### Undoing "Restore Preview Text" loses the bold parts
+
+- **IntelliJ:** the Font page's preview forgets which parts are bold when its whole text is replaced
+  (`FontEditorPreview.PreviewTextModel.documentChanged`), so undoing Restore Preview Text brings back the text without them.
+  Toggling bold can't be undone at all.
+- **Jolt:** the same (`PreviewText::changed` in `editor/font_sample.rs`).
+- **Fork:** keep the bold parts with each undo step.
+
+### A selected line break ignores the letter spacing
+
+- **IntelliJ:** the selection reaches past a line's end by the width of an M without the letter spacing
+  (`EditorPainter.stubWidth`), so with spacing it is narrower than any character.
+- **Jolt:** the same (`EditorMetrics::stub_width`).
+- **Fork:** use a space's width with its spacing.
+
 ### The task panels over the editors don't scale with the UI
 
 - **IntelliJ:** the form (`PresentationModeProgressPanel.form`) gives the texts 209 px and gaps of 5 and 10 px at any scale, so at the

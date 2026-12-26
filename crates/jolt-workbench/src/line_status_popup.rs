@@ -417,7 +417,7 @@ impl LineStatusPopup {
         jolt_editor::metrics::EditorMetrics::new(
             &theme.editor_font_family,
             theme.editor_font_size,
-            theme.editor_line_spacing.unwrap_or(jolt_editor::metrics::DEFAULT_LINE_SPACING),
+            jolt_editor::metrics::Spacing::of(theme),
             cx,
         )
         .line_height_px()
