@@ -12,9 +12,9 @@ pub(super) fn first_non_space(document: &Document, line: usize) -> Option<usize>
 
 /// `moveCaretToLineStart` with Smart Home, for a caret on its line's first row: the first text,
 /// and from there the line's start. From the start, an empty line's text is where the last text
-/// above it starts.
-fn smart_start(document: &Document, caret: Position) -> Position {
-    let column = if caret.column == 0 {
+/// above it starts. A caret inside a tab isn't at the start.
+fn smart_start(document: &Document, caret: Position, in_tab: bool) -> Position {
+    let column = if caret.column == 0 && !in_tab {
         (0..=caret.line).rev().find_map(|line| first_non_space(document, line)).unwrap_or(0)
     } else {
         first_non_space(document, caret.line).filter(|column| *column < caret.column).unwrap_or(0)
@@ -71,7 +71,8 @@ impl Editor {
             let text = first_non_space(&self.document, first).filter(|column| smart && *column < shown);
             return self.set_caret(Position { line: first, column: text.unwrap_or(0) }, extend, cx);
         }
-        self.set_caret(if smart { smart_start(&self.document, caret) } else { Position { column: 0, ..caret } }, extend, cx);
+        let start = if smart { smart_start(&self.document, caret, self.in_tab() > 0) } else { Position { column: 0, ..caret } };
+        self.set_caret(start, extend, cx);
     }
 
     /// `moveCaretToLineEnd`.
@@ -101,7 +102,7 @@ impl Editor {
         } else {
             return false;
         };
-        self.preferred_column = None;
+        self.desired_x = None;
         match to {
             Some(end) => self.set_shown_caret(&view, end, extend, cx),
             None => self.set_caret(caret, extend, cx),
@@ -137,12 +138,13 @@ mod tests {
     #[test]
     fn home_goes_to_the_text_then_to_the_line_start() {
         let document = Document::from_text("    one\n\n  \n");
-        assert_eq!(smart_start(&document, at(0, 6)), at(0, 4));
-        assert_eq!(smart_start(&document, at(0, 4)), at(0, 0));
-        assert_eq!(smart_start(&document, at(0, 2)), at(0, 0));
-        assert_eq!(smart_start(&document, at(0, 0)), at(0, 4));
-        assert_eq!(smart_start(&document, at(1, 0)), at(1, 0));
-        assert_eq!(smart_start(&document, at(2, 0)), at(2, 2));
+        assert_eq!(smart_start(&document, at(0, 6), false), at(0, 4));
+        assert_eq!(smart_start(&document, at(0, 4), false), at(0, 0));
+        assert_eq!(smart_start(&document, at(0, 2), false), at(0, 0));
+        assert_eq!(smart_start(&document, at(0, 0), false), at(0, 4));
+        assert_eq!(smart_start(&document, at(1, 0), false), at(1, 0));
+        assert_eq!(smart_start(&document, at(2, 0), false), at(2, 2));
+        assert_eq!(smart_start(&Document::from_text("\tone"), at(0, 0), true), at(0, 0));
     }
 
     #[test]

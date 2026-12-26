@@ -408,6 +408,9 @@ pub struct GeneralSettings {
     pub rich_copy_scheme: Option<String>,
     /// `ADDITIONAL_PAGE_AT_BOTTOM`.
     pub page_at_bottom: bool,
+    /// The caret may be past a line's end (`IS_VIRTUAL_SPACE`), and inside tabs (`IS_CARET_INSIDE_TABS`).
+    pub virtual_space: bool,
+    pub caret_inside_tabs: bool,
 }
 
 impl Default for GeneralSettings {
@@ -434,6 +437,8 @@ impl Default for GeneralSettings {
             rich_copy: true,
             rich_copy_scheme: None,
             page_at_bottom: false,
+            virtual_space: false,
+            caret_inside_tabs: false,
         }
     }
 }

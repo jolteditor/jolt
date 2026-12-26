@@ -65,7 +65,7 @@ impl Editor {
         let others = self.other_carets().into_iter().map(|own| target(self, own.caret).map_or(own, caret_state::CaretState::at));
         let others: Vec<_> = others.collect();
         if let Some(to) = target(self, self.caret) {
-            self.preferred_column = None;
+            self.desired_x = None;
             self.set_caret(to, false, cx);
         }
         self.put_other_carets(others);
@@ -88,7 +88,7 @@ impl Editor {
             }
             None => braces::block_edge(&self.document, self.char_index(caret), end).map(|target| self.position_of(target)),
         };
-        self.preferred_column = None;
+        self.desired_x = None;
         match target {
             Some(target) => self.set_caret(target, extend, cx),
             None if !extend => self.set_caret(caret, false, cx),

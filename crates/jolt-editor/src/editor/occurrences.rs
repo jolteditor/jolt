@@ -367,7 +367,7 @@ impl Editor {
         }
         self.anchor = Some(self.position_of(range.end));
         self.caret = self.position_of(range.start);
-        self.preferred_column = None;
+        self.desired_x = None;
         self.scroll_toward(self.caret, forward != again, cx);
         self.restart_blink(cx);
         cx.notify();

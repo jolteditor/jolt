@@ -117,15 +117,15 @@ impl Editor {
             places
         };
         let wanted = places(own, &others);
-        let is_there =
-            |at: Position| at.line < self.document.line_count() && (self.column_mode || at.column <= self.document.line_len(at.line));
+        let past_end = self.has_virtual_space(cx);
+        let is_there = |at: Position| at.line < self.document.line_count() && (past_end || at.column <= self.document.line_len(at.line));
         if wanted == places(self.own_caret(), &self.other_carets())
             || !wanted.iter().all(|(caret, (start, end))| [*caret, *start, *end].into_iter().all(is_there))
         {
             return false;
         }
         self.typing_ended = true;
-        self.preferred_column = None;
+        self.desired_x = None;
         self.move_to(own.restored(), cx);
         self.put_other_carets(others);
         cx.notify();

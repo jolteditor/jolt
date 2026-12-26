@@ -376,8 +376,22 @@ impl Render for EditorGeneralPage {
             Row::labeled(
                 label("checkbox.allow.placement.of.caret.label", cx),
                 vec![
-                    unported("checkbox.allow.placement.of.caret.after.end.of.line", false, false, true, window, cx),
-                    unported("checkbox.allow.placement.of.caret.inside.tabs", false, false, true, window, cx),
+                    self.toggle(
+                        "checkbox.allow.placement.of.caret.after.end.of.line",
+                        false,
+                        (settings.virtual_space, true),
+                        |page, on, _| page.settings.virtual_space = on,
+                        window,
+                        cx,
+                    ),
+                    self.toggle(
+                        "checkbox.allow.placement.of.caret.inside.tabs",
+                        false,
+                        (settings.caret_inside_tabs, true),
+                        |page, on, _| page.settings.caret_inside_tabs = on,
+                        window,
+                        cx,
+                    ),
                 ],
             )
             .independent()

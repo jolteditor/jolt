@@ -557,7 +557,7 @@ impl Editor {
         self.inlay_hints.past = (past > 0).then_some((self.caret, past));
     }
 
-    fn hints_at_caret(&self) -> usize {
+    pub(super) fn hints_at_caret(&self) -> usize {
         if self.column_mode { 0 } else { at(&self.inlay_hints.hints, self.caret_offset()).len() }
     }
 
@@ -570,65 +570,16 @@ impl Editor {
     pub(super) fn cross_hint(&mut self, right: bool, cx: &mut Context<Self>) -> bool {
         let (past, count) = (self.past_hints(), self.hints_at_caret());
         let past = match right {
+            _ if self.in_tab() > 0 => return false,
             true if past < count => past + 1,
             false if past > 0 => past - 1,
             _ => return false,
         };
         self.anchor = None;
         self.move_caret(self.caret, cx);
-        self.preferred_column = None;
+        self.desired_x = None;
         self.set_past_hints(past);
         cx.notify();
-        true
-    }
-
-    /// `moveCaretRelatively` by rows in a text with hints, which keeps the caret at one x (`myDesiredX`) rather than in one
-    /// column. Whether it did.
-    pub(super) fn move_by_rows(&mut self, action: &str, page: usize, extend: bool, window: &Window, cx: &mut Context<Self>) -> bool {
-        if self.inlay_hints.hints.is_empty() || self.column_mode {
-            return false;
-        }
-        let view = self.projection(cx);
-        let shown = self.shown_caret(view.as_deref());
-        let (bounds, _) = self.painted.get();
-        let left = |this: &Self, cx: &App| this.text_left(bounds, &this.gutter(cx), cx) - this.scroll.x;
-        let known = self.preferred_x.filter(|_| self.preferred_column.is_some());
-        let x = known.unwrap_or_else(|| {
-            let gaps = self.gaps(shown.line, cx).hints.into_iter().filter(|gap| gap.column == shown.column);
-            let hints: f32 = gaps.take(self.past_hints()).map(|gap| gap.width).sum();
-            self.x_of(shown, window, cx) - left(self, cx) + px(hints)
-        });
-        let (paged, up) = (action.contains("Page"), action.ends_with("Up"));
-        if paged {
-            self.scroll_page(!up, cx);
-        }
-        let distance = if paged { page } else { 1 };
-        let last = view.as_ref().map_or(&self.document, |view| &view.doc).line_count() - 1;
-        let target = match &view {
-            Some(view) => view.row_from(shown.line, up, paged.then_some(page)),
-            None if up => shown.line.checked_sub(distance),
-            None => Some(shown.line + distance).filter(|row| *row <= last),
-        };
-        let (to, past) = match target {
-            Some(row) => {
-                let document = view.as_ref().map_or(&self.document, |view| &view.doc);
-                let (font, size) = self.font(cx);
-                let (column, past) = column_for_x(document, row, x, &self.metrics(cx), font, size, self.gaps(row, cx), window);
-                (Position { line: row, column }, past)
-            }
-            None if up => (Position::default(), 0),
-            None => {
-                let document = view.as_ref().map_or(&self.document, |view| &view.doc);
-                (Position { line: last, column: document.line_len(last) }, usize::MAX)
-            }
-        };
-        match &view {
-            Some(view) => self.set_shown_caret(view, to, extend, cx),
-            None => self.set_caret(to, extend, cx),
-        }
-        self.set_past_hints(past.min(self.hints_at_caret()));
-        self.preferred_column = Some(to.column);
-        self.preferred_x = Some(x);
         true
     }
 

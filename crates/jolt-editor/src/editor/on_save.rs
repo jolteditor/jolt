@@ -151,7 +151,7 @@ impl Editor {
     /// The text is what the file has now.
     pub fn saved(&mut self, active: bool, cx: &App) {
         // The lines whose spaces a caret kept are stripped the next time.
-        let kept = active && self.on_save(cx).strip == StripSpaces::Changed;
+        let kept = active && self.on_save(cx).strip == StripSpaces::Changed && !self.has_virtual_space(cx);
         let lines: Vec<_> = if kept { self.all_carets().map(|caret| caret.line).collect() } else { Vec::new() };
         let trailing = |line: &usize| self.document.line(*line).ends_with([' ', '\t']);
         let lines: Vec<_> = lines.into_iter().filter(trailing).collect();
@@ -209,14 +209,20 @@ impl Editor {
     ) {
         let mut after = (*self.document).clone();
         after.replace(range.start, range.end, &text);
+        let past_end = self.has_virtual_space(cx);
         let stay = |at: Position| {
+            let was = at;
             let at = Position { line: line_after(at.line), ..at };
             let line = at.line.min(after.line_count() - 1);
-            Position { line, column: if line < at.line { after.line_len(line) } else { at.column.min(after.line_len(line)) } }
+            let end = after.line_len(line);
+            // Spaces that are stripped leave the caret in its column where it may be past the line's end.
+            let column =
+                if past_end { crate::column::position(&after, line, crate::column::logical(&self.document, was)).column } else { end };
+            Position { line, column: if line < at.line { end } else { at.column.min(end.max(column)) } }
         };
         let others: Vec<_> = self.other_carets().into_iter().map(|own| own.moved(stay)).collect();
         let own = self.own_caret().moved(stay);
-        let (scroll, preferred, reveal) = (self.scroll, self.preferred_column, self.reveal_column);
+        let (scroll, preferred, reveal) = (self.scroll, self.desired_x, self.reveal_column);
         let (steps, programmatic) = (self.undo.len(), std::mem::replace(&mut self.programmatic, true));
         let before = self.undo.last().and_then(|edit| edit.command);
         self.edit_with_caret(range.start, range.end, text, false, Some(own), cx);
@@ -228,7 +234,7 @@ impl Editor {
                 edit.command = before;
             }
         }
-        (self.scroll, self.preferred_column, self.reveal_column) = (scroll, preferred, reveal);
+        (self.scroll, self.desired_x, self.reveal_column) = (scroll, preferred, reveal);
         self.clamp_scroll(cx);
     }
 }

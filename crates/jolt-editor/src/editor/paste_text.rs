@@ -147,6 +147,9 @@ impl Editor {
         // `ENTIRE_LINE_ABOVE_CARET`.
         let copied = clipboard::copied(cx);
         let lines = copied.as_ref().is_some_and(|copied| copied.lines) && !selects && !self.one_line;
+        if !lines && self.fill_virtual_space(false, cx) {
+            self.join_next_step();
+        }
         if !self.secondary.is_empty() {
             let carets = copied.map(|copied| copied.carets).filter(|carets| !carets.is_empty());
             let parts = text_per_caret(&text, carets.as_deref(), self.secondary.len() + 1);

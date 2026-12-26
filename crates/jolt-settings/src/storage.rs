@@ -404,7 +404,7 @@ fn editor_general_json(mut settings: GeneralSettings) -> serde_json::Map<String,
     saved
 }
 
-fn general_flags(settings: &mut GeneralSettings) -> [(&'static str, &mut bool); 16] {
+fn general_flags(settings: &mut GeneralSettings) -> [(&'static str, &mut bool); 18] {
     [
         ("softWraps", &mut settings.soft_wraps),
         ("wrapAtIndent", &mut settings.wrap_at_indent),
@@ -418,6 +418,8 @@ fn general_flags(settings: &mut GeneralSettings) -> [(&'static str, &mut bool); 
         ("smoothScrolling", &mut settings.smooth_scrolling),
         ("richCopy", &mut settings.rich_copy),
         ("pageAtBottom", &mut settings.page_at_bottom),
+        ("virtualSpace", &mut settings.virtual_space),
+        ("caretInsideTabs", &mut settings.caret_inside_tabs),
         ("refrainFromScrolling", &mut settings.scrolling.refrain),
         ("keepSpacesOnCaretLine", &mut settings.on_save.keep_spaces_on_caret_line),
         ("removeBlankLines", &mut settings.on_save.remove_blank_lines),

@@ -279,6 +279,7 @@ impl Editor {
     /// `ListTemplatesHandler`: the templates that start as what is typed, or else all.
     pub(super) fn list_templates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_completion(cx);
+        self.fill_virtual_space(false, cx);
         let caret = self.caret_offset();
         let applying = self.applying_templates(caret, cx);
         let mut found = LiveTemplates::begun(&text_before(&self.document, caret), applying.clone(), true);

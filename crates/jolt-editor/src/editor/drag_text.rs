@@ -218,7 +218,7 @@ impl Editor {
         if !drag.over.contains(&this) {
             cx.global_mut::<Dragging>().0.as_mut().unwrap().over.push(this);
         }
-        let at = self.position_at(event.position, window, cx);
+        let at = self.place_under(event.position, window, cx).place;
         self.show_drop_caret(at, cx);
         // `ScrollType.RELATIVE`.
         let caret = std::mem::replace(&mut self.caret, at);
@@ -235,7 +235,7 @@ impl Editor {
         if self.viewer || event.button != MouseButton::Left || cx.try_global::<Dragging>().is_none_or(|dragging| dragging.0.is_none()) {
             return;
         }
-        let at = self.position_at(event.position, window, cx);
+        let at = self.place_under(event.position, window, cx).place;
         let to = self.char_index(at);
         let drag = Self::take_text_drag(cx).unwrap();
         self.drop_caret = None;
@@ -251,10 +251,15 @@ impl Editor {
         let (range, text) = (drag.range, drag.text);
         let put = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.secondary.clear();
-            this.preferred_column = None;
+            this.desired_x = None;
+            // What comes from elsewhere goes past the line's end where it is dropped there, the editor's own to the end.
+            let filler = if own { String::new() } else { this.filler(at, cx) };
             let pasted = this.pasted(to..to, &text, None, cx);
             let name = ActionTexts::message("messages.EditorBundle", "paste.command.name", &[], cx);
-            let changes = moved(pasted, to, &text, (own && removes).then_some(range));
+            let mut changes = moved(pasted, to, &text, (own && removes).then_some(range));
+            if !filler.is_empty() {
+                changes.insert(0, Change { range: to..to, text: filler, caret: None, selects: None });
+            }
             this.in_named_command(name, |this| this.replace_at_carets(changes, false, cx));
             this.scroll_to_caret(cx);
             if !own && removes {

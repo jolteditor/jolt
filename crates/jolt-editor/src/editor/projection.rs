@@ -423,7 +423,10 @@ impl Projection {
     pub fn visual(&self, p: Position) -> Position {
         let i = self.source.char_index(p.line, p.column);
         let (line, column) = self.doc.position_of(self.wraps.forward(self.folds.forward(i)));
-        Position { line, column }
+        // As far past the row's end as it is past its line's.
+        let past = p.column.saturating_sub(self.source.line_len(p.line));
+        let past = if past > 0 && column == self.doc.line_len(line) { past } else { 0 };
+        Position { line, column: column.saturating_add(past) }
     }
     /// Whether a row starts at `p` in the middle of a line.
     pub fn wraps_at(&self, p: Position) -> bool {
@@ -497,7 +500,9 @@ impl Projection {
     pub fn logical(&self, p: Position) -> Position {
         let i = self.doc.char_index(p.line, p.column);
         let (line, column) = self.source.position_of(self.folds.backward(self.wraps.backward(i)));
-        Position { line, column }
+        let past = p.column.saturating_sub(self.doc.line_len(p.line));
+        let past = if past > 0 && !self.row_end(p.line).1 { past } else { 0 };
+        Position { line, column: column.saturating_add(past) }
     }
     /// The source characters shown in the characters `r`.
     pub fn source_range(&self, r: Range<usize>) -> Range<usize> {

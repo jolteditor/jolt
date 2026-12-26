@@ -627,6 +627,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `drag_kept` in `crates/jolt-editor/src/editor/drag_text.rs`.
 - **Fork:** at once in every editor.
 
+### Text dropped past a line's end goes to the end
+
+- **IntelliJ:** with the caret allowed after a line's end, text dragged within an editor and dropped there goes to the line's end,
+  though the caret showed another place. Text from another editor goes where it is dropped, after added spaces
+  (`EditorImpl.handleDrop` keeps only the caret's offset for its own text).
+- **Jolt:** `drop_text` in `crates/jolt-editor/src/editor/drag_text.rs`.
+- **Fork:** where it is dropped, for both.
+
 ### Undo moves the caret before it undoes
 
 - **IntelliJ:** if the caret or the selection isn't where the last change left it, the first Undo only takes it back there

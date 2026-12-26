@@ -498,7 +498,7 @@ impl Editor {
         self.column_mode = false;
         if start != caret {
             self.caret = self.position_of(start);
-            self.preferred_column = None;
+            self.desired_x = None;
             self.layout.reveal(start);
             self.scroll_toward(self.caret, start > caret, cx);
         }

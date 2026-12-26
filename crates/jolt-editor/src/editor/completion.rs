@@ -577,6 +577,9 @@ impl Editor {
         self.close_completion(cx);
         if explicit {
             CompletionStatistics::settle(cx);
+            if !self.viewer && !self.is_write_protected() {
+                self.fill_virtual_space(false, cx);
+            }
         }
         // A template's editor has no project, which completion needs.
         if self.viewer || self.is_composing() || self.document.is_template() {

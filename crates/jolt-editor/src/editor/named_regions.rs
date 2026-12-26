@@ -54,7 +54,7 @@ impl Editor {
         self.start_command();
         self.secondary.clear();
         self.anchor = None;
-        self.preferred_column = None;
+        self.desired_x = None;
         self.move_caret(self.position_of(region.offset), cx);
         self.scroll_to_center(self.caret, cx);
         self.navigated(from, cx);

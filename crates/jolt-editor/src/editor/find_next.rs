@@ -139,7 +139,7 @@ impl Editor {
         }
         let down = caret < start;
         self.put_own_caret(found);
-        self.preferred_column = None;
+        self.desired_x = None;
         self.layout.reveal(end);
         for offset in [end, start, end] {
             self.scroll_toward(self.position_of(offset), down, cx);

@@ -510,7 +510,7 @@ impl Frame {
                 .map(|place| (place, 0, place))
                 .collect(),
             None => {
-                let shown = self.secondary.iter().copied().chain([self.caret]);
+                let shown = self.secondary.iter().map(|(place, _)| *place).chain([self.caret]);
                 self.caret_places.iter().zip(shown).map(|(&(place, aside), shown)| (place, aside, shown)).collect()
             }
         };

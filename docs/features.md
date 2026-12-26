@@ -1158,6 +1158,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Deletions one after another are undone together, by characters or words. Deleting a line break is a step of its own.
   - The indentation's width, and tabs or spaces, come from the file.
   - All of it can be turned off on the Smart Keys settings page.
+  - In plain text brackets, `<>` too, and quotes at a word's start come in pairs, are typed over and are deleted together. Enter
+    puts the caret after the blanks before what goes to the next line. Match Brace and Code Block moves count all brackets.
+- **Checked:** plain text against the reference: 288 cases of typing, Backspace and block moves, 64 of Enter; all equal.
 - **Differs:**
   - No formatter: IntelliJ's lexer rules for C-like languages first, then rules of our own for what isn't finished, for all
     languages. A project's own habits, such as chains at the same depth, aren't known.
@@ -1740,8 +1743,13 @@ What the language servers tell about a declaration, in a row of its own above it
   - Letter spacing (`letter_spacing.rs`), more or less: each letter is in the middle of its cell, a ligature in the middle of
     all of its cells. Color schemes have one of their own (`LETTER_SPACING`).
   - The bold weight chosen on the Font page.
+  - The caret past a line's end and inside tabs (`editor/caret_moves.rs`), each if its option on Editor > General is on: by keys,
+    clicks, drags and Clone Caret. What is typed, pasted or completed there gets the missing spaces before it.
+  - Up and Down keep the caret's place in pixels, so they stay in line in tabs and wide characters.
 - **Missing:**
-  - Editor > General: placing the caret past a line's end or in tabs (marked on the page).
+  - The caret beside a wrap, past the row's end: it stays at the row's end. Inside tabs in column mode, where IntelliJ always
+    allows it.
+  - Undo puts a caret that was inside a tab before the tab.
   - Editor > Code Editing: the refactoring options, which renaming doesn't follow, and the autoreparse delay (language
     servers hear of each change at once); marked on the page.
   - View > Active Editor: Show Whitespaces, Line Numbers, Gutter Icons and Indent Guides work, for the one editor;
@@ -1752,6 +1760,12 @@ What the language servers tell about a declaration, in a row of its own above it
   JavaScript and C++, all but Python by Java's rule.
 - **Differs:** IntelliJ rounds how many cells a ligature covers, so that with letter spacing `|||>` is up to half a spacing right of
   their middle. The Java runtime draws an emoji smaller than the system does, in as wide a cell.
+- **Differs:** with a caret inside a tab at a line's start, cloned there or shown there with the option off, IntelliJ's place
+  depends on which way the caret moved last. Its width of a tab narrower than 4 columns can be one too many: Right takes one
+  press more there.
+- **Checked:** carets past ends and in tabs against the reference: 123 sequences of moves, typing, deleting and cloning, with
+  both options, either and none; 40 clicks and drags; 6 with Undo and Redo; saving; the look in light. Only the differences above.
+- **Not checked:** the same in dark, in comparisons and split editors; completion, block comments and live templates past an end.
 - **Checked:** letter spacing of 0.1, -0.1, 0.15 (dark) and 0.2 with ligatures against the reference: text, tabs, wide characters,
   accents, wrapped rows, selections, several carets and the block caret. Only the two differences above.
 - **Not checked:** letter spacing beside inlay hints, in comparisons, with scripts that join their letters or run from right to

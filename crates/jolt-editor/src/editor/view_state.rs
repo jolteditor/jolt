@@ -44,17 +44,20 @@ impl Editor {
             let line = line.min(self.document.line_count() - 1);
             Position { line, column: column.min(self.document.line_len(line)) }
         };
+        let past_end = self.has_virtual_space(cx);
         let carets: Vec<_> = state
             .carets
             .iter()
             .map(|places| {
+                let (line, column) = places[0];
                 let [caret, start, end] = places.map(place);
+                let caret = if past_end && line == caret.line { Position { line, column } } else { caret };
                 CaretState::selecting((start, end), caret).restored()
             })
             .collect();
         let primary = carets.len().saturating_sub(1);
         self.column_mode = false;
-        self.preferred_column = None;
+        self.desired_x = None;
         self.beside_wrap = None;
         self.put_carets(carets, primary);
         self.merge_carets();

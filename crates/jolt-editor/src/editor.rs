@@ -34,6 +34,7 @@ mod backdrops;
 mod braces;
 mod calls;
 mod caret_animation;
+mod caret_moves;
 pub(crate) mod caret_state;
 mod carets;
 pub(crate) mod code_lens;
@@ -606,16 +607,18 @@ pub struct Editor {
     horizontal: Entity<Scrollbar>,
     /// Where the selection started; the caret is its other end. None without a selection.
     anchor: Option<Position>,
-    /// The column up and down moves keep through shorter lines.
-    preferred_column: Option<usize>,
+    /// What up and down moves keep to through shorter lines.
+    desired_x: Option<caret_moves::DesiredX>,
+    /// How many columns the caret is into the tab at its place.
+    in_tab: Option<(Position, usize)>,
+    /// The x of the caret furthest past its line's end, from the text's left.
+    far_caret: Cell<Pixels>,
     /// Where the caret is, and where in the rows shown, while it is in the space beside a wrap: a wrapped row's end, past it, or in
     /// the next one's indentation.
     beside_wrap: Option<(Position, Position)>,
     inlay_hints: inlay_hints::InlayHints,
     code_lenses: code_lens::CodeLenses,
     folding: folding::Folding,
-    /// Where the caret stays in moves up and down past hints, from the text's left; only while `preferred_column` is set.
-    preferred_x: Option<Pixels>,
     caret_memory: Vec<((Position, Position), each_caret::CaretMemory)>,
     /// An action runs for one of several carets.
     for_each_caret: bool,
@@ -983,8 +986,9 @@ struct Frame {
     lenses: Option<code_lens::ShownLenses>,
     /// How many of the hints at the caret's place are before it.
     caret_past_hints: usize,
-    /// Where the other carets are shown, and what they select.
-    secondary: Vec<Position>,
+    caret_in_tab: usize,
+    /// Where the other carets are shown, with how many columns they are into a tab there, and what they select.
+    secondary: Vec<(Position, usize)>,
     other_selections: Vec<Span>,
     /// The colors' scheme.
     scheme: Arc<jolt_theme::EditorColorsScheme>,
@@ -996,6 +1000,8 @@ struct Frame {
     caret_animation: Rc<RefCell<caret_animation::CaretAnimation>>,
     /// The carets' places in the text, and how far aside of them they are shown: the others' first.
     caret_places: Vec<(Position, usize)>,
+    /// The x of the caret furthest past its line's end, from the text's left.
+    far_caret: Pixels,
     /// Whether the caret row is marked in the gutter alone (a renderer's).
     caret_row_in_gutter: bool,
     /// The gutter is as wide as centers the text (`calcAnnotationExtraSize`).
@@ -1310,7 +1316,7 @@ impl Editor {
         self.column_mode = false;
         self.caret = self.position_of(offset.min(self.document.len_chars()));
         self.layout.reveal(offset);
-        self.preferred_column = None;
+        self.desired_x = None;
         if self.painted.get().0.size.height > px(0.) {
             self.scroll_caret_to_center(cx);
         } else {
@@ -1335,12 +1341,17 @@ impl Editor {
     /// visible height).
     /// The lines and columns to scroll past the text, a page of lines if the settings say so.
     fn additional(&self, cx: &App) -> (f32, f32) {
-        let (lines, columns) = self.kind.additional();
+        let (lines, mut columns) = self.kind.additional();
+        // `shouldRespectAdditionalColumns`.
+        let (bounds, widest) = self.painted.get();
+        if self.soft_wraps() && widest <= bounds.size.width - self.beside_text(&self.gutter(cx), cx) {
+            columns = 0.;
+        }
         if self.kind != EditorKind::MainEditor || !cx.try_global::<crate::GeneralSettings>().is_some_and(|it| it.page_at_bottom) {
             return (lines, columns);
         }
         // `EditorSizeManager.getPreferredHeight`.
-        let height = self.painted.get().0.size.height / self.metrics(cx).line_height_px();
+        let height = bounds.size.height / self.metrics(cx).line_height_px();
         ((height - 2.).max(1.), columns)
     }
 
@@ -1492,12 +1503,13 @@ impl Editor {
             horizontal,
             secondary: Vec::new(),
             anchor: None,
-            preferred_column: None,
+            desired_x: None,
             beside_wrap: None,
             inlay_hints: Default::default(),
             code_lenses: Default::default(),
             folding: Default::default(),
-            preferred_x: None,
+            in_tab: None,
+            far_caret: Cell::new(px(0.)),
             caret_memory: Vec::new(),
             for_each_caret: false,
             drag: None,
@@ -1829,10 +1841,15 @@ impl Editor {
         self.kill = None;
         self.completion_disturbed(cx);
         let line = position.line.min(self.document.line_count().saturating_sub(1));
-        let column = if self.column_mode { position.column } else { position.column.min(self.document.line_len(line)) };
+        let end = self.document.line_len(line);
+        let column = if self.has_virtual_space(cx) { position.column } else { position.column.min(end) };
         self.caret = Position { line, column };
         self.forget_apart();
+        if column > end || self.anchor.is_some_and(|anchor| self.in_text(anchor) != anchor) {
+            self.put_own_caret(self.own_caret());
+        }
         self.beside_wrap = None;
+        self.in_tab = None;
         self.set_past_hints(0);
         self.forget_folded_caret();
         self.layout.reveal(self.caret_offset());
@@ -1849,7 +1866,7 @@ impl Editor {
             projection.as_ref().map_or(&self.document, |p| &p.doc),
             &metrics,
             bounds,
-            widest,
+            widest.max(self.far_caret.get()),
             self.beside_text(&gutter, cx),
             self.scroll,
             self.additional(cx),
@@ -2297,7 +2314,7 @@ impl Editor {
         self.secondary = others.to_vec();
         self.anchor = Some(start);
         self.caret = end;
-        self.preferred_column = None;
+        self.desired_x = None;
         if reveal && let Some(&(_, next)) = spans.iter().find(|span| span.1 >= before) {
             self.scroll_to_center(next, cx);
         }
@@ -2330,7 +2347,7 @@ impl Editor {
         self.anchor = Some(self.position_of(start));
         self.caret = self.position_of(end);
         self.layout.reveal(end);
-        self.preferred_column = None;
+        self.desired_x = None;
         self.search_selected = Some(self.own_caret());
         self.scroll_caret_to_center(cx);
         self.restart_blink(cx);
@@ -2505,7 +2522,7 @@ impl Editor {
         if let Some(block) = self.block() {
             return format!("{} carets", block.last - block.first + 1);
         }
-        let column = self.document.visual_column(self.caret.line, self.caret.column);
+        let column = crate::column::logical(&self.document, self.caret) + self.in_tab();
         let mut text = format!("{}:{}", self.caret.line + 1, column + 1);
         if let Some((start, end)) = self.selection() {
             let chars = self.char_index(end) - self.char_index(start);
@@ -2595,7 +2612,7 @@ impl Editor {
         let width = px(self.gutter(cx).width);
         let view = self.projection(cx);
         let caret = self.shown_caret(view.as_deref());
-        let visual = view.as_ref().map_or(&self.document, |p| &p.doc).visual_column(caret.line, caret.column);
+        let visual = crate::column::logical(view.as_ref().map_or(&self.document, |p| &p.doc), caret) + self.in_tab();
         // `visualPositionToXY`, in whole pixels.
         let hints = self.hints_width_before(caret, cx);
         let x = width + px((visual as f32 * metrics.space_width + hints).trunc()) - self.scroll.x;
@@ -2706,11 +2723,12 @@ impl Editor {
 
     /// The text position under a window point.
     fn position_at(&self, point: Point<Pixels>, window: &Window, cx: &App) -> Position {
-        self.place_under(point, window, cx).0
+        let place = self.place_under(point, window, cx).place;
+        if self.column_mode { place } else { self.in_text(place) }
     }
 
-    /// The text position under a window point, and how many of the hints there are left of it.
-    fn place_under(&self, point: Point<Pixels>, window: &Window, cx: &App) -> (Position, usize) {
+    /// Where a click at a window point puts the caret (`EditorImpl.getTargetPosition`).
+    fn place_under(&self, point: Point<Pixels>, window: &Window, cx: &App) -> caret_moves::Spot {
         let metrics = self.metrics(cx);
         let (bounds, _) = self.painted.get();
         let gutter = self.gutter(cx);
@@ -2721,14 +2739,8 @@ impl Editor {
         // `yToVisualLine`: what is above a line belongs to it.
         let line = projection.as_ref().map_or(line, |view| view.text_row(line));
         let x = point.x - self.text_left(bounds, &gutter, cx) + self.scroll.x;
-        let (font, size) = self.font(cx);
-        let (mut column, past_hints) = column_for_x(doc, line, x, &metrics, font, size, self.gaps(line, cx), window);
-        if self.column_mode && column == self.document.line_len(line) {
-            let end = self.document.visual_column(line, usize::MAX);
-            column += ((f32::from(x) / metrics.space_width).round() as usize).saturating_sub(end);
-        }
-        let p = Position { line, column };
-        (projection.map_or(p, |view| view.logical(p)), past_hints)
+        let spot = self.spot_in_row(line, x, window, cx);
+        caret_moves::Spot { place: projection.map_or(spot.place, |view| view.logical(spot.place)), ..spot }
     }
 
     fn on_right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -2738,7 +2750,7 @@ impl Editor {
         }
         let (bounds, _) = self.painted.get();
         let position = event.position;
-        let target = self.position_at(position, window, cx);
+        let (target, spot) = (self.position_at(position, window, cx), self.place_under(position, window, cx));
         window.focus(&self.focus_handle, cx);
         if position.x - bounds.origin.x < px(self.gutter(cx).width) {
             self.hide_icon_tooltip(window, cx);
@@ -2755,8 +2767,9 @@ impl Editor {
                     |block| block.contains(&self.document, target),
                 )
             {
-                self.preferred_column = None;
-                self.without_scrolling(|this| this.set_caret(target, false, cx));
+                self.desired_x = None;
+                self.without_scrolling(|this| this.set_caret(spot.place, false, cx));
+                self.put_beside(spot);
             }
             cx.emit(EditorEvent::ContentPopup { position });
         }
@@ -2795,7 +2808,7 @@ impl Editor {
             self.press_placeholder(event.position, window, cx);
         }
         self.press_link(event, window, cx);
-        let (position, past_hints) = self.place_under(event.position, window, cx);
+        let (position, spot) = (self.position_at(event.position, window, cx), self.place_under(event.position, window, cx));
         self.whole_occurrence = false;
         self.wrap_occurrence = false;
         if self.press_carets(event, window, cx) {
@@ -2811,7 +2824,7 @@ impl Editor {
         }
         let position = if area.is_some() { self.line_start_at(event.position.y, cx) } else { position };
         self.secondary.clear();
-        self.preferred_column = None;
+        self.desired_x = None;
         if self.keep_selection(event, position, window, cx) {
             return;
         }
@@ -2830,7 +2843,7 @@ impl Editor {
                 self.clicked_selection = Some(((start, end), std::time::Instant::now()));
             }
             // More clicks leave the line selected.
-            3.. => self.select_clicked_line(position, cx),
+            3.. => self.select_clicked_line(spot, cx),
             _ => {
                 if extend {
                     let lead = self.lead_for_click(position);
@@ -2838,21 +2851,23 @@ impl Editor {
                 } else {
                     self.clicked_selection = None;
                 }
-                self.without_scrolling(|this| this.set_caret(position, extend, cx));
+                let place = if area.is_some() { position } else { spot.place };
+                self.without_scrolling(|this| this.set_caret(place, extend, cx));
                 self.beside_wrap = self.wrapped_end_at(event.position, cx).map(|end| (self.caret, end));
-                self.set_past_hints(past_hints);
+                self.put_beside(spot);
                 self.drag = Some(Granularity::Character);
             }
         }
     }
 
     /// Extends the selection being dragged to `position`.
-    fn select_to(&mut self, position: Position, cx: &mut Context<Self>) {
+    fn select_to(&mut self, place: Position, cx: &mut Context<Self>) {
         let Some(granularity) = self.drag else { return };
+        let position = self.in_text(place);
         match granularity {
             Granularity::Character => {
                 self.anchor.get_or_insert(self.caret);
-                self.move_caret(position, cx);
+                self.move_caret(place, cx);
                 self.merge_carets();
             }
             Granularity::Word(start, end) => {
@@ -2883,6 +2898,7 @@ impl Editor {
     /// The run of characters of one kind around `position`: identifier characters, white space,
     /// or a single other character (`SelectWordUtil` without language rules).
     fn word_at(&self, position: Position) -> (Position, Position) {
+        let position = self.in_text(position);
         let line = position.line;
         let len = self.document.line_len(line);
         let at = |column: usize| self.document.char_at(line, column).map(char_class);
@@ -3130,6 +3146,9 @@ impl Editor {
 
     /// Inserts typed text in place of the range or the selection, at every caret.
     fn replace_typed(&mut self, range: Option<std::ops::Range<usize>>, text: &str, cx: &mut Context<Self>) {
+        if range.is_none() && self.marked.is_none() {
+            self.fill_virtual_space(true, cx);
+        }
         let mut characters = text.chars();
         if range.is_none()
             && let (Some(character), None) = (characters.next(), characters.next())
@@ -3156,16 +3175,13 @@ impl Editor {
             None => self.marked.unwrap_or_else(|| self.selected_chars()),
         };
         self.marked = None;
-        if self.column_mode && start == end && self.caret.column > self.document.line_len(self.caret.line) {
-            let padding = " ".repeat(self.caret.column - self.document.line_len(self.caret.line));
-            return self.edit(start, end, &(padding + text), true, cx);
-        }
         self.edit(start, end, text, true, cx);
     }
 
     fn apply(&mut self, start: usize, end: usize, text: &str, after: Option<CaretState>, cx: &mut Context<Self>) {
         self.secondary.clear();
         self.apart.clear();
+        self.in_tab = None;
         let (edit_start, edit_end) = (self.position_of(start), self.position_of(end));
         let (first_line, last_line) = (edit_start.line, edit_end.line);
         self.whole_occurrence = false;
@@ -3225,7 +3241,7 @@ impl Editor {
         // Scroll once to the final caret. A whole-document sort must not scroll to EOF
         // or make the find bar choose a match there before following the moved line.
         let after = after.unwrap_or_else(|| CaretState::at(self.position_of(start + text.chars().count())));
-        self.preferred_column = None;
+        self.desired_x = None;
         self.move_to(after, cx);
         if deletes && self.caret_offset() == start {
             self.side_after_deletion(hints_beside.0, hints_beside.1);
@@ -3368,6 +3384,9 @@ impl Editor {
         if self.embedded.is_none() && self.move_each_caret(base, action, window, cx) {
             return;
         }
+        if id == base && !self.for_each_caret && self.delete_past_end(base, cx) {
+            return;
+        }
         let formats = base == "EditorEnter" && !self.for_each_caret && self.can_format_typed();
         if id == base && !self.for_each_caret && self.smart_action(base, cx) {
             if formats {
@@ -3413,7 +3432,7 @@ impl Editor {
             let from = if base == "EditorUp" { start } else { end };
             if from != self.caret {
                 self.caret = from;
-                self.preferred_column = None;
+                self.desired_x = None;
             }
         }
         let Position { line, column } = self.caret;
@@ -3472,6 +3491,9 @@ impl Editor {
         if matches!(base, "CommentByLineComment" | "CommentByBlockComment") {
             if !self.one_line && !self.viewer && self.block().is_none() {
                 self.commented_lines = base == "CommentByLineComment";
+                if !self.commented_lines && self.fill_virtual_space(false, cx) {
+                    self.join_next_step();
+                }
                 self.toggle_comments(self.commented_lines, again, cx);
             }
             return;
@@ -3511,7 +3533,7 @@ impl Editor {
         let selection = self.selection();
         if matches!(base, "MoveLineUp" | "MoveLineDown") {
             if !self.one_line
-                && let Some(mut change) = crate::line_actions::transform(&self.document, self.caret, selection, base)
+                && let Some(mut change) = crate::line_actions::transform(&self.document, self.in_text(self.caret), selection, base)
             {
                 change.after = change.after.staying_as(self.own_caret());
                 self.replace_lines(change, cx);
@@ -3594,73 +3616,33 @@ impl Editor {
                 _ => {}
             }
         }
-        let vertical = |this: &mut Self, line: usize| {
-            if this.column_mode {
-                return crate::column::position(
-                    &this.document,
-                    if line == usize::MAX { 0 } else { line.min(last_line) },
-                    crate::column::logical(&this.document, this.caret),
-                );
-            }
-            let preferred = *this.preferred_column.get_or_insert(column);
-            // Past the first line to its start, and past the last to its end (`moveCaretRelatively`).
-            if line == usize::MAX {
-                return Position::default();
-            } else if line > last_line {
-                return Position { line: last_line, column: this.document.line_len(last_line) };
-            }
-            Position { line, column: preferred.min(this.document.line_len(line)) }
-        };
-        if matches!(base, "EditorUp" | "EditorDown" | "EditorPageUp" | "EditorPageDown")
-            && self.move_by_rows(base, page, extend, window, cx)
-        {
-            return;
+        if matches!(base, "EditorUp" | "EditorDown" | "EditorPageUp" | "EditorPageDown") {
+            return self.move_by_rows(base, page, extend, window, cx);
         }
-        if matches!(base, "EditorUp" | "EditorDown" | "EditorPageUp" | "EditorPageDown")
-            && let Some(view) = self.projection(cx)
-        {
-            let paged = base.contains("Page");
-            if paged {
-                self.scroll_page(base.ends_with("Down"), cx);
-            }
-            let mut p = self.shown_caret(Some(&view));
-            let distance = page;
-            p.column = self.preferred_column.unwrap_or(p.column);
-            let last = view.doc.line_count() - 1;
-            let up = base.ends_with("Up");
-            let to = match view.row_from(p.line, up, paged.then_some(distance)) {
-                Some(line) => Position { line, ..p },
-                None if up => Position::default(),
-                None => Position { line: last, column: view.doc.line_len(last) },
-            };
-            self.set_shown_caret(&view, to, extend, cx);
-            self.preferred_column = Some(p.column);
+        let sideways = matches!(base, "EditorLeft" | "EditorRight") && (extend || selection.is_none());
+        if sideways && self.move_aside(base == "EditorRight", extend, cx) {
             return;
         }
         if !self.column_mode
-            && (extend || selection.is_none())
-            && matches!(base, "EditorLeft" | "EditorRight")
+            && sideways
             && let Some(i) = self.layout.across(self.caret_offset(), base == "EditorRight")
         {
             return self.set_caret(self.position_of(i), extend, cx);
         }
-        if !self.column_mode
-            && (extend || selection.is_none())
-            && matches!(base, "EditorLeft" | "EditorRight")
-            && self.cross_wrap(base == "EditorRight", extend, cx)
-        {
+        if !self.column_mode && sideways && self.cross_wrap(base == "EditorRight", extend, cx) {
             return;
         }
-        if !extend && selection.is_none() && self.secondary.is_empty() && matches!(base, "EditorLeft" | "EditorRight") {
-            if self.cross_hint(base == "EditorRight", cx) {
-                return;
-            }
-            // Back over a character: to after the hints before it.
-            if base == "EditorLeft" && column > 0 {
-                self.preferred_column = None;
-                self.set_caret(Position { line, column: column - 1 }, false, cx);
-                return self.go_past_hints();
-            }
+        if sideways && !extend && self.secondary.is_empty() && self.cross_hint(base == "EditorRight", cx) {
+            return;
+        }
+        if sideways && self.step_aside(base == "EditorRight", extend, cx) {
+            return;
+        }
+        // Back over a character: to after the hints before it.
+        if sideways && !extend && self.secondary.is_empty() && base == "EditorLeft" && column > 0 {
+            self.desired_x = None;
+            self.set_caret(Position { line, column: column - 1 }, false, cx);
+            return self.go_past_hints();
         }
         let target = match base {
             "EditorToggleColumnMode" => {
@@ -3683,35 +3665,17 @@ impl Editor {
             },
             "EditorRight" => match selection {
                 Some((_, end)) if !extend => end,
-                _ if self.column_mode || column < self.document.line_len(line) => Position { line, column: column + 1 },
+                _ if column < self.document.line_len(line) => Position { line, column: column + 1 },
                 _ if line < last_line => Position { line: line + 1, column: 0 },
                 _ => self.caret,
             },
-            "EditorUp" => {
-                let target = vertical(self, line.wrapping_sub(1));
-                return self.set_caret_keeping_column(target, extend, cx);
-            }
-            "EditorDown" => {
-                let target = vertical(self, line + 1);
-                return self.set_caret_keeping_column(target, extend, cx);
-            }
-            "EditorPageUp" => {
-                self.scroll_page(false, cx);
-                let target = vertical(self, line.checked_sub(page).unwrap_or(usize::MAX));
-                return self.set_caret_keeping_column(target, extend, cx);
-            }
-            "EditorPageDown" => {
-                self.scroll_page(true, cx);
-                let target = vertical(self, line + page);
-                return self.set_caret_keeping_column(target, extend, cx);
-            }
             "EditorLineStart" => {
-                self.preferred_column = None;
+                self.desired_x = None;
                 return self.move_to_line_start(extend, cx);
             }
             "EditorLineEnd" => {
                 let (target, shown) = self.line_end(cx);
-                self.preferred_column = None;
+                self.desired_x = None;
                 self.set_caret(target, extend, cx);
                 if target.column == self.document.line_len(target.line) {
                     self.go_past_hints();
@@ -3770,13 +3734,14 @@ impl Editor {
             }
             "EditorDuplicate" => {
                 let lines = self.layout.folds.joined_lines(&self.document, (line, line));
-                return self.replace_lines(crate::line_actions::duplicate(&self.document, self.caret, selection, lines), cx);
+                return self.replace_lines(crate::line_actions::duplicate(&self.document, self.in_text(self.caret), selection, lines), cx);
             }
             "EditorDeleteLine" => {
                 let lines = crate::line_actions::lines(self.own_caret().selection());
                 let lines = self.layout.folds.joined_lines(&self.document, lines);
-                let column = self.shown_column(self.caret, cx);
-                return self.replace_lines(crate::line_actions::delete(&self.document, lines, column), cx);
+                let column = self.shown_column(self.caret, cx) + self.in_tab();
+                self.replace_lines(crate::line_actions::delete(&self.document, lines, column), cx);
+                return self.put_in_column(column, cx);
             }
             "EditorSortLines" | "EditorReverseLines" | "EditorUniqueLines" => {
                 if let Some(change) = crate::line_actions::permute(&self.document, self.caret, selection, base) {
@@ -3792,8 +3757,12 @@ impl Editor {
                 return;
             }
             "EditorTab" => {
+                if self.fill_virtual_space(false, cx) {
+                    self.join_next_step();
+                }
                 let (start, end) = self.selected_chars();
-                let text = self.document.tab_text(crate::column::logical(&self.document, self.position_of(start)));
+                let in_tab = if start == end { self.in_tab() } else { 0 };
+                let text = self.document.tab_text(crate::column::logical(&self.document, self.position_of(start)) + in_tab);
                 self.edit(start, end, &text, false, cx);
                 return;
             }
@@ -3853,7 +3822,7 @@ impl Editor {
             }
         };
         let _ = window;
-        self.preferred_column = None;
+        self.desired_x = None;
         self.set_caret(target, extend, cx);
     }
 
@@ -3867,9 +3836,9 @@ impl Editor {
         match self.projection(cx) {
             Some(view) => {
                 let shown = view.visual(place);
-                view.doc.visual_column(shown.line, shown.column)
+                crate::column::logical(&view.doc, shown)
             }
-            None => self.document.visual_column(place.line, place.column),
+            None => crate::column::logical(&self.document, place),
         }
     }
 
@@ -3882,10 +3851,10 @@ impl Editor {
     /// others', then the caret's.
     fn caret_places(&self, view: Option<&projection::Projection>) -> Vec<(Position, usize)> {
         let beside = |caret: Span| self.shown_beside_wrap(caret).filter(|_| view.is_some()).map_or(0, |shown| shown.column + 1);
-        let others = self.secondary.iter().map(|caret| (caret.1, beside(*caret)));
+        let others = self.secondary.iter().map(|caret| (caret.1, beside(*caret) + self.columns_into_tab(*caret)));
         let own = match self.drop_caret {
             Some(at) => (at, 0),
-            None => (self.caret, beside((self.caret, self.caret)) + self.past_hints()),
+            None => (self.caret, beside((self.caret, self.caret)) + self.past_hints() + self.in_tab()),
         };
         others.chain([own]).collect()
     }
@@ -3913,12 +3882,6 @@ impl Editor {
         if shown.is_some() {
             self.scroll_to_caret(cx);
         }
-    }
-
-    fn set_caret_keeping_column(&mut self, target: Position, extend: bool, cx: &mut Context<Self>) {
-        let preferred = self.preferred_column;
-        self.set_caret(target, extend, cx);
-        self.preferred_column = preferred;
     }
 
     /// JBTabsImpl.getComponentImage uses the component's last laid-out size.
@@ -3993,6 +3956,8 @@ impl Editor {
             hints: self.shown_hints(cx),
             lenses: self.shown_lenses(cx),
             caret_past_hints: if self.drop_caret.is_some() { 0 } else { self.past_hints() },
+            caret_in_tab: if self.drop_caret.is_some() { 0 } else { self.in_tab() },
+            far_caret: self.far_caret.get(),
             embedded: self.embedded.clone(),
             scheme,
             document: projection.as_ref().map_or_else(|| self.document.clone(), |p| p.doc.clone()),
@@ -4024,7 +3989,11 @@ impl Editor {
             horizontal_range: self.horizontal.read(cx).range(),
             entity: cx.entity(),
             focus_handle: self.focus_handle.clone(),
-            secondary: self.secondary.iter().map(|caret| self.shown_place(*caret, projection.as_deref())).collect(),
+            secondary: self
+                .secondary
+                .iter()
+                .map(|caret| (self.shown_place(*caret, projection.as_deref()), self.columns_into_tab(*caret)))
+                .collect(),
             other_selections: self
                 .other_carets()
                 .into_iter()
@@ -4283,6 +4252,7 @@ impl Render for Editor {
             self.scroll_at_once();
             self.scroll_to_center(self.caret, cx);
         }
+        self.note_far_carets(window, cx);
         self.reveal_caret_column(window, cx);
         self.glide(window, cx);
         self.note_top_row(cx);
@@ -5033,8 +5003,9 @@ impl Frame {
                     symbol.paint(origin, text_metrics.line_height(), TextAlign::Left, None, window, cx).ok();
                 }
                 if self.caret_visible {
-                    for p in self.secondary.iter().filter(|place| place.line == line) {
-                        let left = x + display.x_for_column(p.column, &shaped, &self.metrics);
+                    for (p, in_tab) in self.secondary.iter().filter(|(place, _)| place.line == line) {
+                        let in_tab = px(*in_tab as f32 * self.metrics.space_width);
+                        let left = x + display.x_for_column(p.column, &shaped, &self.metrics) + in_tab;
                         carets.push(self.drawn_caret(*p, left, (&display, &shaped, &styles), cx));
                     }
                 }
@@ -5042,7 +5013,8 @@ impl Frame {
                     let col = self.block.map_or(self.caret.column, |b| crate::column::position(&self.document, line, b.lead).column);
                     let gaps = display.gaps.iter().filter(|gap| gap.column == col).take(self.caret_past_hints);
                     let hints = px(gaps.map(|gap| gap.width).sum());
-                    let left = x + display.x_for_column(col, &shaped, &self.metrics) + hints;
+                    let in_tab = px(self.caret_in_tab as f32 * self.metrics.space_width);
+                    let left = x + display.x_for_column(col, &shaped, &self.metrics) + hints + in_tab;
                     carets.push(self.drawn_caret(Position { line, column: col }, left, (&display, &shaped, &styles), cx));
                 }
             }
@@ -5185,8 +5157,15 @@ impl Frame {
             window.refresh();
         }
         self.painted.set((bounds, widest));
-        let (vertical, horizontal) =
-            scroll_ranges(&self.document, &self.metrics, bounds, widest, px(gutter.width), self.scroll, self.additional);
+        let (vertical, horizontal) = scroll_ranges(
+            &self.document,
+            &self.metrics,
+            bounds,
+            widest.max(self.far_caret),
+            px(gutter.width),
+            self.scroll,
+            self.additional,
+        );
         self.vertical_range.set(vertical);
         self.horizontal_range.set(horizontal);
     }
@@ -5988,7 +5967,8 @@ impl DisplayLine {
     }
 }
 
-fn column_for_x(
+/// A line laid out as plain text around `x`.
+fn plain_line(
     document: &Document,
     line: usize,
     x: Pixels,
@@ -5997,8 +5977,8 @@ fn column_for_x(
     size: Pixels,
     gaps: Gaps,
     window: &Window,
-) -> (usize, usize) {
-    let display = DisplayLine::new(document, line, x.max(px(0.)), px(0.), metrics, gaps);
+) -> (DisplayLine, LaidOut) {
+    let display = DisplayLine::new(document, line, x, px(0.), metrics, gaps);
     let run = TextRun {
         len: display.text.len(),
         font,
@@ -6008,8 +5988,7 @@ fn column_for_x(
         strikethrough: None,
     };
     let shaped = display.shape(size, &[run], window);
-    let (column, past_hints) = display.column_for_x(x.max(px(0.)), &shaped);
-    (column.min(document.line_len(line)), past_hints)
+    (display, shaped)
 }
 
 /// Where a column of a line starts, from the text's left.
@@ -6023,16 +6002,7 @@ fn x_for_column(
     gaps: Gaps,
     window: &Window,
 ) -> Pixels {
-    let display = DisplayLine::new(document, line, px(column as f32 * metrics.space_width), px(0.), metrics, gaps);
-    let run = TextRun {
-        len: display.text.len(),
-        font,
-        color: hsla(jolt_theme::Color::from_rgb(0)),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let shaped = display.shape(size, &[run], window);
+    let (display, shaped) = plain_line(document, line, px(column as f32 * metrics.space_width), metrics, font, size, gaps, window);
     display.x_for_column(column, &shaped, metrics)
 }
 
@@ -6090,6 +6060,9 @@ impl EntityInputHandler for Editor {
         }
         if self.is_write_protected() {
             return self.ask_for_access(true, cx);
+        }
+        if range.is_none() && self.marked.is_none() {
+            self.fill_virtual_space(true, cx);
         }
         let (start, end) = match range {
             Some(range) => (self.document.utf16_to_char(range.start), self.document.utf16_to_char(range.end)),
