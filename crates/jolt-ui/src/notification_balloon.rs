@@ -169,6 +169,8 @@ const ALL_ACTIONS_OFFSET: f32 = CLOSE_OFFSET + AFTER_GEAR_SPACE + ICON_SIZE;
 /// `NotificationBalloonActionProvider.CloseHoverBounds`: a button's area around its icon (its
 /// icon's offset, and what it adds to the icon's size).
 const HOVER_BOUNDS: (f32, f32, f32, f32) = (5., 5., 12., 10.);
+/// How far around an action the mouse is over it too (`createActionPanel`'s `hover`): top, left, bottom, right.
+const ACTION_HOVER: (f32, f32, f32, f32) = (8., 5., 8., 7.);
 /// The distance of the visible card from the pane's sides (`ActionCenterBalloonLayout`'s 10).
 const LAYOUT_GAP: f32 = 10.;
 /// `NotificationsManagerImpl`: how long a balloon stays (`BALLOON`, `STICKY_BALLOON`), after the
@@ -390,12 +392,16 @@ fn layout(notification: &Notification, expanded: bool, window: &Window, cx: &App
         }
     }
     let content = content.map(|lines| {
-        // "..." after the last line shown (`getCollapsedTextEndLocation`).
+        // "..." over the last character of the last line shown (`getCollapsedTextEndLocation`): the space it wrapped at, or its
+        // line break.
         let ellipsis = collapsed
             .then(|| {
                 let line = lines.iter().take_while(|line| line.top + line.height <= two_line_height).last()?;
-                let end = line.pieces.last().map_or(0., |piece| piece.x + measure(&piece.text, &piece.font));
-                Some((center_x + end, BORDER_TOP + top + line.top))
+                let end = line.pieces.last().map_or(0., |piece| {
+                    let last = if line.breaks { None } else { piece.text.char_indices().next_back() };
+                    piece.x + measure(last.map_or(&piece.text, |(start, _)| &piece.text[..start]), &piece.font)
+                });
+                Some((center_x + end.floor(), BORDER_TOP + top + line.top))
             })
             .flatten();
         ContentGeometry { y: BORDER_TOP + top, lines, height: content_shown, ellipsis }
@@ -762,11 +768,30 @@ impl NotificationBalloons {
             );
         }
         let link_color = theme.color_or("Notification.linkForeground", 0x71A1FE);
-        for (item, x, y, _, _) in &geometry.actions {
+        for (item, x, y, width, height) in &geometry.actions {
             let element: AnyElement = match item {
                 ActionItem::Button(index) => {
                     let action = notification.actions[*index].clone();
                     let unported = action.unported;
+                    let (above, left, below, right) = ACTION_HOVER;
+                    let button_bounds = gpui::Bounds::new(gpui::point(px(SHADOW + x), px(SHADOW + y)), gpui::size(px(*width), px(*height)));
+                    let balloon_bounds = balloon.bounds.clone();
+                    let run = self.action_handler(id, action.clone(), cx);
+                    card = card.child(
+                        div()
+                            .id(("balloon-button-hover", id))
+                            .absolute()
+                            .left(px(x - left))
+                            .top(px(y - above))
+                            .w(px(left + width + right))
+                            .h(px(above + height + below))
+                            .on_click(move |event, window, cx| {
+                                // The button hears of its own clicks itself.
+                                if !(button_bounds + balloon_bounds.get().origin).contains(&event.position()) {
+                                    run(event, window, cx);
+                                }
+                            }),
+                    );
                     let button = Button::new(("balloon-button", id), action.text.clone())
                         .colors(
                             theme.color_or("Notification.Button.background", 0x33353B),
@@ -781,6 +806,7 @@ impl NotificationBalloons {
                     let unported = action.unported;
                     let link = LinkLabel::new(("balloon-link", id * 100 + *index as u64), action.text.clone())
                         .color(link_color)
+                        .reach(ACTION_HOVER)
                         .on_click(self.action_handler(id, action, cx));
                     crate::unported::wrap(link, unported)
                 }
@@ -788,6 +814,7 @@ impl NotificationBalloons {
                     let actions: Vec<NotificationAction> = hidden.iter().map(|&index| notification.actions[index].clone()).collect();
                     LinkLabel::new(("balloon-more-link", id), "More")
                         .color(link_color)
+                        .reach(ACTION_HOVER)
                         .icon_after("expui/general/chevronDown.svg")
                         .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                             this.show_more_actions(id, actions.clone(), event.position(), window, cx)

@@ -439,11 +439,13 @@ impl Render for ToolWindowBalloon {
                 content = content.child(plain(0., &link.prefix));
             }
             content = content.child(div().absolute().left(px(link_x)).top(px(y)).child(
-                LinkLabel::new(("tool-window-balloon-link", index), link.text.clone()).color(link_color).on_click(move |_, window, cx| {
-                    // `BalloonHyperlinkListener`: the balloon hides, then the link runs.
-                    this.update(cx, |this, cx| this.hide(cx)).ok();
-                    run(window, cx);
-                }),
+                LinkLabel::new(("tool-window-balloon-link", index), link.text.clone()).html().color(link_color).on_click(
+                    move |_, window, cx| {
+                        // `BalloonHyperlinkListener`: the balloon hides, then the link runs.
+                        this.update(cx, |this, cx| this.hide(cx)).ok();
+                        run(window, cx);
+                    },
+                ),
             ));
             if !link.suffix.is_empty() {
                 content = content.child(plain(link_x + link_width, &link.suffix));

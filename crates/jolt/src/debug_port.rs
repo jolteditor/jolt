@@ -511,6 +511,9 @@ impl State {
                 // modalprogress [TITLE|TEXT|DETAILS|FRACTION]: has the window wait for something, or changes how far that is;
                 // ends it without arguments. `modalprogress ?` only says whether the window waits.
                 "modalprogress" => return jolt_workbench::debug_modal_progress(window, &args.join(" "), cx),
+                // notify [KIND|TITLE|CONTENT|ACTION|...]: shows a made-up notification (KIND: info, suggestion, warning or
+                // error) whose actions do nothing, or gives the actions run since the last time.
+                "notify" => return jolt_workbench::debug_notify(window, line.split_once(' ').map_or("", |(_, rest)| rest), cx),
                 // problems: what the language servers have found, by file.
                 "problems" => return jolt_workbench::debug_problems(window, cx),
                 // diagnose [START|END|SEVERITY|TAG|TOOLTIP|MESSAGE ;; ...]: shows made-up problems in the

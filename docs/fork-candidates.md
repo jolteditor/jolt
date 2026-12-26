@@ -1115,6 +1115,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`crates/jolt-editor/src/editor/line_widths.rs`).
 - **Fork:** measure all lines in the background.
 
+### A notification's button keeps the cursor of its link
+
+- **IntelliJ:** the part of a balloon under the mouse takes the cursor of the action near it. A button has none of its own, so it gets
+  the hand that a link left on their panel, once the mouse was over that link (`NotificationsManagerImpl.HoverAdapter`).
+- **Jolt:** not reproduced: always an arrow over the button (`crates/jolt-ui/src/notification_balloon.rs`).
+- **Fork:** nothing to do.
+
 ### Closed tabs are forgotten at a restart
 
 - **IntelliJ:** Reopen Closed Tab knows the tabs closed since the start, by split; closing a split drops its own

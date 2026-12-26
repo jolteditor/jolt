@@ -668,9 +668,12 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 #### Notifications
 
 - **Works:** balloons, raised by Git and for language servers that aren't installed. The mouse over one is an arrow, or a hand
-  over its links and the text that expands it; what is behind it gets no clicks.
-- **Checked:** the cursor over each part of a balloon and at 296 points of the main window, against
-  the reference.
+  over its links and the text that expands it; what is behind it gets no clicks. Links and buttons react a few pixels
+  around them too.
+- **Checked:** against the reference, light: a balloon with a button and a link, its links hovered and beside them; the cursor at
+  900 points of it and at 296 of the main window.
+- **Not checked:** the underline of links in tool windows' balloons; dark.
+- **Differs:** over a button the mouse is always an arrow (see fork-candidates).
 - **Missing:** balloons past the visible maximum are dropped; the Notifications tool window is
   empty; the balloon's Settings opens an empty page.
 

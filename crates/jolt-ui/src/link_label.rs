@@ -47,6 +47,8 @@ pub struct LinkLabel {
     disabled: bool,
     /// An icon after the text, a pixel lower (a drop-down link's chevron).
     icon_after: Option<SharedString>,
+    /// How far around it (top, left, bottom, right) the mouse is over the link too.
+    reach: (f32, f32, f32, f32),
     on_click: Option<ClickHandler>,
 }
 
@@ -62,8 +64,15 @@ impl LinkLabel {
             opens_popup: false,
             disabled: false,
             icon_after: None,
+            reach: (0., 0., 0., 0.),
             on_click: None,
         }
+    }
+
+    /// The mouse this far around it (top, left, bottom, right) is over the link too, without the link taking more room.
+    pub fn reach(mut self, reach: (f32, f32, f32, f32)) -> Self {
+        self.reach = reach;
+        self
     }
 
     /// The text's color, in place of the theme's link color (`getTextColor` overridden).
@@ -160,18 +169,16 @@ impl RenderOnce for LinkLabel {
         let underline = if self.html {
             html_underline(baseline as f32, text_width, color, window)(group.clone())
         } else {
-            // `ActionLink`'s underline is as wide as its text. A drawn line covers its last pixel too.
-            let width = if self.font_size.is_some() || self.action { text_width } else { text_width + 1. };
+            // `ActionLink`'s underline is as wide as its text. A drawn line covers its last pixel too, which is outside of a
+            // component without an icon there.
+            let width = if self.font_size.is_some() || self.action { text_width } else { (text_width + 1.).min(width) };
             hover_line(group.clone(), (0., (baseline + 1) as f32), width, color)
         };
-        let mut link = div()
-            .id(self.id)
-            .group(group.clone())
+        let (above, left, below, right) = self.reach;
+        let label = div()
             .relative()
-            .flex_none()
             .w(px(width))
             .h(px(height))
-            .when(!disabled, |link| link.cursor_pointer())
             .child(
                 div()
                     .absolute()
@@ -189,6 +196,21 @@ impl RenderOnce for LinkLabel {
                 let top = icon_top(ICON_SIZE as i32, metrics.height, height as i32);
                 div().absolute().left(px(text_width + ICON_GAP)).top(px(top as f32)).child(crate::icon(icon))
             }));
+        let mut link = div()
+            .id(self.id)
+            .group(group)
+            .relative()
+            .flex_none()
+            .pt(px(above))
+            .pl(px(left))
+            .pb(px(below))
+            .pr(px(right))
+            .mt(px(-above))
+            .ml(px(-left))
+            .mb(px(-below))
+            .mr(px(-right))
+            .when(!disabled, |link| link.cursor_pointer())
+            .child(label);
         link = link.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
         let handler = self.on_click.filter(|_| !disabled);
         if let Some(focus) = focus {

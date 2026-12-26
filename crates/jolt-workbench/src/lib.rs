@@ -892,6 +892,37 @@ pub fn debug_docs(window: &gpui::Window, file: Option<&str>, cx: &mut App) -> Re
     Ok("ok".into())
 }
 
+/// For the debug port: shows a made-up notification from `KIND|TITLE|CONTENT|ACTION|...`, whose actions do nothing; those of a
+/// `suggestion` start with a button. Without one, gives the actions run since the last time.
+pub fn debug_notify(window: &mut gpui::Window, spec: &str, cx: &mut App) -> Result<String, String> {
+    use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType};
+    thread_local! {
+        static RUN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    if spec.is_empty() {
+        return Ok(RUN.take().join("|"));
+    }
+    let parts: Vec<_> = spec.split('|').collect();
+    let [kind, title, content, actions @ ..] = &parts[..] else { return Err("expected KIND|TITLE|CONTENT|ACTION|...".into()) };
+    let shown_as = match *kind {
+        "info" | "suggestion" => NotificationType::Information,
+        "warning" => NotificationType::Warning,
+        "error" => NotificationType::Error,
+        _ => return Err("expected info, suggestion, warning or error".into()),
+    };
+    let mut notification = Notification::new("debug", title.to_string(), content.to_string(), shown_as);
+    notification.suggestion = *kind == "suggestion";
+    notification.sticky = true;
+    let action = |text: &&str| {
+        let name = text.to_string();
+        let run = move |_: &mut gpui::Window, _: &mut App| RUN.with_borrow_mut(|run| run.push(name.clone()));
+        NotificationAction { expire: false, ..NotificationAction::expiring(text.to_string(), run) }
+    };
+    notification.actions = actions.iter().map(action).collect();
+    workbench::notify(window, notification, cx);
+    Ok("ok".into())
+}
+
 /// For the debug port: has the window wait for something that does nothing, or changes how far it is, from
 /// `TITLE|TEXT|DETAILS|FRACTION`; ends it without a title, and does nothing for `?`. Says whether the window waits.
 pub fn debug_modal_progress(window: &mut gpui::Window, spec: &str, cx: &mut App) -> Result<String, String> {

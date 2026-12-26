@@ -105,6 +105,8 @@ pub struct Line {
     pub top: f32,
     pub ascent: f32,
     pub height: f32,
+    /// Whether a line break (`<br>`, a newline) ends it.
+    pub breaks: bool,
 }
 
 impl Line {
@@ -234,7 +236,7 @@ pub fn layout_spaced(
             let space = (factor * font - (ascent + descent) as f32).max(0.) as i32 / 2;
             (ascent, descent) = (ascent + space, descent + space);
         }
-        lines.push(Line { pieces: std::mem::take(pieces), top, ascent: ascent as f32, height: (ascent + descent) as f32 });
+        lines.push(Line { pieces: std::mem::take(pieces), top, ascent: ascent as f32, height: (ascent + descent) as f32, breaks: false });
         *x = 0.;
     };
     let place = |part: &UnitPart, text: String, x: &mut f32, pieces: &mut Vec<Piece>| {
@@ -309,6 +311,9 @@ pub fn layout_spaced(
         }
         if unit.breaks {
             finish(&mut pieces, &mut x, &mut lines);
+            if let Some(line) = lines.last_mut() {
+                line.breaks = true;
+            }
         }
     }
     if !pieces.is_empty() {
