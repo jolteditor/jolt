@@ -361,7 +361,7 @@ there. Someone who installs one by hand gets no updates.
   (`packaging/plan_canary.sh`).
 - **The notes** are the subjects of the commits since the last canary. The feed has the commit it was made from.
 - **One release on GitHub, `canary`, has them all**, with the files of the newest 30 (`packaging/old_canaries.sh`). With one
-  for each, nobody would find the stable ones. Its tag stays at the first canary's commit.
+  for each, nobody would find the stable ones. Its tag stays where it was first made, and means nothing.
 
 ### The other repositories
 
@@ -384,12 +384,13 @@ After a release, `canary.yml` and `published.yml` start the workflows of
    `master` can't get at the stable feed's key:
    - `release`, only for tags `v*`: `MACOS_CERTIFICATE` and `STABLE_FEED_KEY`.
    - `canary`, only for the branch `master`: `MACOS_CERTIFICATE` and `CANARY_FEED_KEY`.
-   Done.
-   Both also need `PACKAGES_TOKEN`, a fine-grained token for the repositories `packages` and `homebrew-tap` of the
-   organization, with the permission "Actions: read and write" and no other.
+   - Both: `PACKAGES_TOKEN`, a fine-grained token for the repositories `packages` and `homebrew-tap` of the organization, with
+     the permission "Actions: read and write" and no other.
+   Done. The token expires in December 2027.
 4. **Backups** of all four files outside GitHub, which doesn't show secrets again. The spare key is nowhere else.
-5. **The variable `CANARY`** with the value `on`, also in the settings. Without it there are no canaries.
-6. **updates.jolteditor.com** at Cloudflare, as the README of jolteditor/updates tells.
+5. **The variable `CANARY`** with the value `on`, also in the settings. Without it there are no canaries. Done.
+6. **updates.jolteditor.com and packages.jolteditor.com** at Cloudflare, as the READMEs of jolteditor/updates and
+   jolteditor/packages tell. Done.
 7. **[Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)** in
    the settings, so that nobody can exchange the files of a stable release. Not before the first canary: the setting is only
    for releases made after it, and that one has to stay as it is.
@@ -408,8 +409,10 @@ After a release, `canary.yml` and `published.yml` start the workflows of
   helps. Debian 13, Ubuntu 24.04 and Fedora are fine.
 - **The purple marks** on what isn't ported yet: release builds show them too (`JOLT_UNPORTED_MARKS=0` hides them).
 - **A log file.** What Jolt logs is lost when it isn't started from a terminal.
-- **[The keys and updates.jolteditor.com](#to-set-up-once).** `release.yml` and `canary.yml` have only been checked in parts,
-  as they need them.
+- **`release.yml` and `published.yml`** have only been checked in parts, as they run for the first stable version. Canaries have
+  gone all the way: on 2026-12-26, one updated itself to the next, and apt, dnf and Homebrew installed them.
+- **The cask `jolt`** in [jolteditor/homebrew-tap](https://github.com/jolteditor/homebrew-tap), as soon as the first stable
+  version is out.
 
 ## Order of work
 
@@ -417,9 +420,10 @@ After a release, `canary.yml` and `published.yml` start the workflows of
 2. Packages that update themselves, tested with an update from one version to the next on each
    platform, including one that fails to start. Done.
 3. The items above.
-4. Preview releases.
+4. Preview releases: canaries. Done.
 5. The update UI. Done.
-6. Homebrew, winget, then the apt, dnf and AUR packages.
+6. Homebrew, apt and dnf. Done, for canary.
+7. winget and AUR, after the first stable version.
 
 From step 4 on, CI installs the previous release and updates it to the new one on every platform before
 a release is published. A broken updater can't be fixed by an update.

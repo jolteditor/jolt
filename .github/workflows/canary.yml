@@ -95,8 +95,8 @@ jobs:
       # All of them are in one release, whose tag stays where it is. One for each would bury the stable ones.
       - name: Upload it
         run: |
-          gh release view canary > /dev/null 2>&1 ||
-            gh release create canary --target "$COMMIT" --prerelease --title "Jolt Canary" --notes ""
+          # Not with this commit as its target: GitHub refuses that if master has a newer one by now.
+          gh release view canary > /dev/null 2>&1 || gh release create canary --prerelease --title "Jolt Canary" --notes ""
           gh release upload canary packages/* --clobber
           gh release upload canary feed/* --clobber
       - name: Describe it, and delete old versions
