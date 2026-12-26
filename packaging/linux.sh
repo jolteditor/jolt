@@ -25,7 +25,7 @@ desktop_file() {
 folder="$work/archive/$command"
 mkdir -p "$folder"
 install -m 755 "$program" "$folder/jolt"
-install -m 644 "$here/icon/jolt.png" "$folder/$id.png"
+install -m 644 "$here/icon/jolt-512.png" "$folder/$id.png"
 cp -R "$licenses" "$folder/licenses"
 desktop_file @EXEC@ > "$folder/$id.desktop"
 echo '{ "updates": "self" }' > "$folder/install.json"
@@ -38,11 +38,13 @@ root="$work/root"
 lay_out() {
     rm -rf "$root"
     mkdir -p "$root/usr/bin" "$root/usr/lib/$command" "$root/usr/share/applications" "$root/usr/share/doc/$command" \
-        "$root/usr/share/icons/hicolor/512x512/apps" "$root/usr/share/icons/hicolor/scalable/apps"
+        "$root/usr/share/icons/hicolor/scalable/apps"
     install -m 755 "$program" "$root/usr/lib/$command/jolt"
     ln -s "../lib/$command/jolt" "$root/usr/bin/$command"
     desktop_file "$command" > "$root/usr/share/applications/$id.desktop"
-    install -m 644 "$here/icon/jolt.png" "$root/usr/share/icons/hicolor/512x512/apps/$id.png"
+    for size in 16 24 32 48 64 512; do
+        install -D -m 644 "$here/icon/jolt-$size.png" "$root/usr/share/icons/hicolor/${size}x$size/apps/$id.png"
+    done
     install -m 644 "$here/icon/jolt.svg" "$root/usr/share/icons/hicolor/scalable/apps/$id.svg"
     install -m 644 "$licenses"/* "$root/usr/share/doc/$command"
     printf '{ "updates": "external", "manager": "%s", "command": "%s" }\n' "$1" "$2" > "$root/usr/lib/$command/install.json"
@@ -105,8 +107,7 @@ cp -a $root/usr %{buildroot}
 /usr/bin/$command
 /usr/lib/$command
 /usr/share/applications/$id.desktop
-/usr/share/icons/hicolor/512x512/apps/$id.png
-/usr/share/icons/hicolor/scalable/apps/$id.svg
+/usr/share/icons/hicolor/*/apps/$id.*
 %doc /usr/share/doc/$command
 END
 rpmbuild -bb --quiet --define "_topdir $work/rpm" --define "_rpmdir $work/rpms" "$work/jolt.spec"

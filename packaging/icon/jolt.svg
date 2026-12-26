@@ -1,6 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <!-- A placeholder until there is an icon. -->
-  <rect width="64" height="64" rx="15" fill="#1D4FBF"/>
-  <path d="M39 25v17a9 9 0 0 1-9 9h-6" fill="none" stroke="#fff" stroke-width="7"/>
-  <rect x="35.5" y="11" width="7" height="8" fill="#fff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="115.2" fill="#111317"/>
+  <rect x="243.36" y="79.04" width="37.92" height="35.392" rx="17.696" fill="#FFD21F"/>
+  <rect x="296.448" y="79.04" width="73.312" height="35.392" rx="17.696" fill="#FFFFFF"/>
+  <rect x="211.76" y="132.128" width="69.52" height="35.392" rx="17.696" fill="#FFFFFF"/>
+  <rect x="296.448" y="132.128" width="41.712" height="35.392" rx="17.696" fill="#FFD21F"/>
+  <rect x="180.16" y="185.216" width="37.92" height="35.392" rx="17.696" fill="#FFFFFF"/>
+  <rect x="233.248" y="185.216" width="73.312" height="35.392" rx="17.696" fill="#FFFFFF"/>
+  <rect x="142.24" y="238.304" width="88.48" height="35.392" rx="17.696" fill="#FFD21F"/>
+  <rect x="245.888" y="238.304" width="123.872" height="35.392" rx="17.696" fill="#FFFFFF"/>
+  <rect x="218.08" y="291.392" width="69.52" height="35.392" rx="17.696" fill="#FFFFFF"/>
+  <rect x="302.768" y="291.392" width="41.712" height="35.392" rx="17.696" fill="#FFD21F"/>
+  <rect x="186.48" y="344.48" width="37.92" height="35.392" rx="17.696" fill="#FFD21F"/>
+  <rect x="239.568" y="344.48" width="73.312" height="35.392" rx="17.696" fill="#FFFFFF"/>
+  <rect x="154.88" y="397.568" width="69.52" height="35.392" rx="17.696" fill="#FFFFFF"/>
+  <rect x="239.568" y="397.568" width="41.712" height="35.392" rx="17.696" fill="#FFFFFF"/>
 </svg>

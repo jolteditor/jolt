@@ -73,7 +73,7 @@ Linux arm64, Windows arm64 and Intel Macs follow once the first three work.
 | `licenses.sh` | Collects the licenses that come with Jolt. It stops at a crate whose license `about.toml` doesn't accept |
 | `install.sh`, `install.ps1` | The install scripts for updates.jolteditor.com |
 | `test_update.py` | Installs a version with the script, lets it update itself, and offers it one that doesn't start. Only for CI |
-| `icon/make.swift` | Makes the icons from `jolt.svg`, which is a placeholder |
+| `icon/make.swift` | Draws the icon and writes the files in `icon`: lines of code that form a bolt. Sizes up to 64 px are fitted to whole pixels, and 16 and 20 px have five lines in place of seven |
 
 `.github/workflows/packages.yml` makes them all, tries them on each system and keeps them for two weeks. It publishes
 nothing.
@@ -299,7 +299,6 @@ It is made with `openssl req -x509 -newkey rsa:3072 -nodes -days 10950`, with th
 
 ## Before the first release
 
-- **An icon** in place of the placeholder.
 - **A welcome screen.** Without a project on the command line, Jolt opens the last one, or asks for a folder if there is
   none.
 - **Opening folders from the Finder**, and with Jolt's icon in the Dock (`on_open_urls`).
