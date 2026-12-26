@@ -2470,3 +2470,18 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`label_balloon.rs`), as for a postfix template that can't be duplicated, whose row is in a tree that scrolls.
   A tool window's balloon asks for its place each time it is drawn (`BalloonTarget`).
 - **Fork:** the balloon follows what it points at, and goes once that is scrolled out of view.
+
+### The close button of an editor's banner has no hover look
+
+- **IntelliJ:** under the mouse only the cursor changes, to a hand, and the "Close" tooltip comes. `EditorNotificationPanel.setCloseAction`
+  gives `InplaceButton` one icon for both states, and that class paints no background (`paintHover` is empty). The same button on an
+  `InlineBanner` and on a notification has a hover background.
+- **Jolt:** the same (`editor_notification_panel.rs`).
+- **Fork:** the hover and pressed backgrounds of `InlineBanner`'s buttons (`JBUI.CurrentTheme.InlineBanner`).
+
+### Links in an empty component's text don't react
+
+- **IntelliJ:** under the mouse only the cursor changes, to a hand (`StatusText`'s mouse listener): the link is a colored piece of a
+  `SimpleColoredComponent`. A `HyperlinkLabel`, such as a banner's link in the same color, is underlined.
+- **Jolt:** the same (`status_text.rs`).
+- **Fork:** underline the link under the mouse everywhere.
