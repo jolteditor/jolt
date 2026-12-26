@@ -2316,3 +2316,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   what is to the right.
 - **Jolt:** the same (`validation_popup.rs`), except for the New File popup's, which is level with the field in IntelliJ too.
 - **Fork:** level with the field's left edge everywhere (`ValidationTooltip::at_left`).
+
+### A spinner's arrows don't react
+
+- **IntelliJ:** the arrows look the same under the mouse, while held down, and when the number is at the end of its range and can't
+  go further (`DarculaSpinnerUI.paintArrowButton` only asks whether the spinner is enabled).
+- **Jolt:** the same (`spinner.rs`).
+- **Fork:** the half under the mouse gets the hover background of a toolbar button, and its pressed one while held down. The arrow
+  that can't go further is drawn as a disabled one.
