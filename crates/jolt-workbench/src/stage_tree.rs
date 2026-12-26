@@ -5,20 +5,26 @@
 // - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/DirectoryChangesGroupingPolicy.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/ui/ChangesBrowserModuleNode.java
 // - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/ChangesBrowserNodeRenderer.java
-// - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/ChangesBrowserFilePathNode.kt (getTextPresentation)
+// - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/ChangesBrowserFilePathNode.kt (getTextPresentation, OriginInfo)
+// - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/ChangesBrowserChangeNode.java (render)
+// - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/ChangesTree.java (resetTreeState)
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/impl/ModuleVcsPathPresenter.java (getPresentableRelativePath)
+// - platform/vcs-api/vcs-api-core/src/com/intellij/openapi/vcs/changes/patch/RelativePathCalculator.java
 
 //! The staging area's tree (`GitStageTree`): a node for each kind of change (staged, unstaged,
 //! unmerged), and under it the files grouped as the default grouping does, by the project's
 //! module and then by directory. A commit's changes in the log are grouped the same way
 //! ([`commit_changes`]), and both trees draw their nodes with [`node_cell`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use gpui::Context;
 use jolt_git::{FileStatus, StatusRecord};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::current_theme::{tree, window};
 use jolt_ui::icons::nodes;
+use jolt_ui::tree::Tree;
 
 use crate::changes_comparator::compare_paths;
 
@@ -109,6 +115,48 @@ pub(crate) struct FileEntry {
     pub path: PathBuf,
     pub status: Option<FileStatus>,
     pub orig_path: Option<PathBuf>,
+    /// What a renamed or moved file's name is followed by ([`origin_text`]).
+    pub origin: Option<String>,
+}
+
+impl FileEntry {
+    fn new(kind: Kind, path: PathBuf, status: Option<FileStatus>, orig_path: Option<PathBuf>, module: &Path, name: &str) -> Self {
+        let origin = orig_path.as_ref().and_then(|from| origin_text(&path, from, module, name));
+        Self { kind, path, status, orig_path, origin }
+    }
+}
+
+/// `Change.getOriginText`: where the file at `path` came from, its old name in the same folder or the old place in another
+/// (VcsBundle `change.file.renamed.from.text`, `change.file.moved.from.text`). `module` is the project's folder and `name` its name.
+fn origin_text(path: &Path, from: &Path, module: &Path, name: &str) -> Option<String> {
+    if path.parent() != from.parent() {
+        return Some(format!("- moved from {}", moved_from(path, from, module, name)));
+    }
+    (path != from).then(|| format!("- renamed from {}", from.file_name().unwrap_or_default().to_string_lossy()))
+}
+
+/// `ModuleVcsPathPresenter.getPresentableRelativePath`: the way from one place to the other, or the old place in its module when that
+/// is too long, the file's name left out while it is the same.
+fn moved_from(path: &Path, from: &Path, module: &Path, name: &str) -> String {
+    // `RelativePathCalculator`.
+    const MAX_STEPS_UP: usize = 3;
+    const MAX_STEPS_DOWN: usize = 4;
+    let (new, old) = (components(path), components(from));
+    let same = new.iter().zip(&old).take(new.len().min(old.len()) - 1).take_while(|(new, old)| new == old).count();
+    let (up, down) = (new.len() - 1 - same, &old[same..old.len() - 1]);
+    let file = if new.last() == old.last() { "" } else { old.last().map_or("", String::as_str) };
+    let folders = |folders: &[String]| folders.iter().map(|folder| format!("{folder}/")).collect::<String>();
+    if down.len() <= MAX_STEPS_DOWN {
+        let up = if up < MAX_STEPS_UP { "../".repeat(up) } else { "\u{2026}/".to_owned() };
+        return format!("{up}{}{file}", folders(down));
+    }
+    match from.strip_prefix(module) {
+        Ok(inside) => {
+            let inside = components(inside);
+            format!("[{name}] {name}/{}{file}", folders(&inside[..inside.len() - 1]))
+        }
+        Err(_) => from.display().to_string(),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,7 +230,7 @@ pub(crate) fn build(records: &[StatusRecord], module: &Path, name: &str) -> Vec<
             if !kind.matches(record) {
                 continue;
             }
-            let entry = FileEntry { kind, path: record.path.clone(), status: kind.status(record), orig_path: kind.orig_path(record) };
+            let entry = FileEntry::new(kind, record.path.clone(), kind.status(record), kind.orig_path(record), module, name);
             if kind == Kind::Untracked {
                 untracked.push(entry);
             } else {
@@ -218,25 +266,65 @@ pub(crate) fn build(records: &[StatusRecord], module: &Path, name: &str) -> Vec<
 /// module and directory, with no kind node above them. Their ids take `Kind::Staged`, which only
 /// keeps them apart from other trees' ids.
 pub(crate) fn commit_changes(changes: &[jolt_git::Change], module: &Path, name: &str, grouping: Grouping) -> Vec<Node> {
-    group(Kind::Staged, change_entries(Kind::Staged, changes), module, name, grouping)
+    group(Kind::Staged, change_entries(Kind::Staged, changes, module, name), module, name, grouping)
 }
 
 /// The local changes as `LocalChangesBrowser` shows them (`TreeModelBuilder.setChangeLists`): under their change list,
 /// the default one.
 pub(crate) fn local_changes(changes: &[jolt_git::Change], module: &Path, name: &str) -> Vec<Node> {
     let kind = Kind::Changes;
-    let children = group(kind, change_entries(kind, changes), module, name, Grouping::default());
+    let children = group(kind, change_entries(kind, changes, module, name), module, name, Grouping::default());
     vec![Node { id: NodeId::Kind(kind), text: kind.text().into(), file: None, files: changes.len(), children, location: None }]
 }
 
-fn change_entries(kind: Kind, changes: &[jolt_git::Change]) -> Vec<FileEntry> {
-    let entry = |change: &jolt_git::Change| FileEntry {
-        kind,
-        path: change.path.clone(),
-        status: Some(change.status),
-        orig_path: change.old_path.clone(),
-    };
+fn change_entries(kind: Kind, changes: &[jolt_git::Change], module: &Path, name: &str) -> Vec<FileEntry> {
+    let entry =
+        |change: &jolt_git::Change| FileEntry::new(kind, change.path.clone(), Some(change.status), change.old_path.clone(), module, name);
     changes.iter().map(entry).collect()
+}
+
+/// `ChangesTree.EXPAND_NODES_THRESHOLD`.
+const EXPAND_NODES_THRESHOLD: usize = 30_000;
+
+/// How a tree with check boxes opens (`ChangesTree.resetTreeState`): everything expanded, but for what has nothing in `included` if
+/// that holds something, and its first file selected. A huge tree stays closed.
+pub(crate) fn reset_tree_state(tree: &mut Tree<NodeId>, nodes: &[Node], included: &HashSet<PathBuf>, cx: &mut Context<Tree<NodeId>>) {
+    let (expanded, first) = opening_state(nodes, included);
+    tree.set_expanded_set(expanded, cx);
+    if let Some(first) = first {
+        tree.select_path_centered(first, cx);
+    }
+}
+
+fn opening_state(nodes: &[Node], included: &HashSet<PathBuf>) -> (HashSet<NodeId>, Option<NodeId>) {
+    fn count(nodes: &[Node]) -> usize {
+        nodes.iter().map(|node| 1 + count(&node.children)).sum()
+    }
+    /// Whether something below is included.
+    fn walk(nodes: &[Node], included: &HashSet<PathBuf>, expanded: &mut HashSet<NodeId>, first: &mut Option<NodeId>) -> bool {
+        let mut any = false;
+        for node in nodes {
+            let is_included = match &node.file {
+                Some(file) => included.contains(&file.path),
+                None => walk(&node.children, included, expanded, first),
+            };
+            if node.file.is_some() && is_included {
+                first.get_or_insert_with(|| node.id.clone());
+            }
+            if !node.is_leaf() && (is_included || included.is_empty()) {
+                expanded.insert(node.id.clone());
+            }
+            any |= is_included;
+        }
+        any
+    }
+    if count(nodes) > EXPAND_NODES_THRESHOLD {
+        // `TreeUtil.collapseAll`: a single node at the top stays open.
+        return (nodes.iter().filter(|_| nodes.len() == 1).map(|node| node.id.clone()).collect(), None);
+    }
+    let (mut expanded, mut first) = (HashSet::new(), None);
+    walk(nodes, included, &mut expanded, &mut first);
+    (expanded, first)
 }
 
 /// A node as `ChangesBrowserNodeRenderer` draws it: a kind in bold with its count, the module
@@ -267,6 +355,10 @@ pub(crate) fn node_cell(
         NodeId::File(_, _, path) => {
             let status = node.file.as_ref().and_then(|file| file.status);
             let cell = cell.icon(file_icon(path)).append(Fragment::new(node.text.clone(), crate::commit_view::status_color(status, theme)));
+            let cell = match node.file.as_ref().and_then(|file| file.origin.as_ref()) {
+                Some(origin) => cell.append(Fragment::new(format!("{thin_space}{origin}"), foreground)),
+                None => cell,
+            };
             // `GRAYED_ATTRIBUTES` after `spaceAndThinSpace`.
             match &node.location {
                 Some(location) => cell.append(Fragment::new(format!("{thin_space}{location}"), grey)),
@@ -508,6 +600,31 @@ mod tests {
 
     fn record(index: char, work_tree: char, path: &str) -> StatusRecord {
         StatusRecord { index, work_tree, path: PathBuf::from(path), orig_path: None }
+    }
+
+    #[test]
+    fn opens_down_to_what_is_included() {
+        let change = |path: &str| jolt_git::Change { path: path.into(), old_path: None, status: FileStatus::Modified };
+        let nodes = local_changes(&["a/x.txt", "b/y.txt", "b/z.txt"].map(change), Path::new(""), "app");
+        let open = |included: &[&str]| {
+            let (expanded, first) = opening_state(&nodes, &included.iter().map(PathBuf::from).collect());
+            let shown = rows(&nodes, &|id| expanded.contains(id)).into_iter().map(|(node, _)| node.text.to_string()).collect::<Vec<_>>();
+            (shown.join(" "), first.and_then(|id| find(&nodes, &id).map(|node| node.text.to_string())))
+        };
+        assert_eq!(open(&[]), ("Changes app a x.txt b y.txt z.txt".into(), None));
+        assert_eq!(open(&["b/z.txt"]), ("Changes app a b y.txt z.txt".into(), Some("z.txt".into())));
+    }
+
+    #[test]
+    fn a_renamed_or_moved_file_says_where_it_was() {
+        let text = |path: &str, from: &str| origin_text(Path::new(path), Path::new(from), Path::new("app"), "demo");
+        assert_eq!(text("app/new.txt", "app/old.txt").as_deref(), Some("- renamed from old.txt"));
+        assert_eq!(text("app/a.txt", "app/a.txt"), None);
+        assert_eq!(text("app/b/a.txt", "app/a.txt").as_deref(), Some("- moved from ../"));
+        assert_eq!(text("app/a.txt", "app/b/c.txt").as_deref(), Some("- moved from b/c.txt"));
+        assert_eq!(text("app/1/2/3/a.txt", "app/x/a.txt").as_deref(), Some("- moved from \u{2026}/x/"));
+        assert_eq!(text("app/a.txt", "app/1/2/3/4/5/b.txt").as_deref(), Some("- moved from [demo] demo/1/2/3/4/5/b.txt"));
+        assert_eq!(text("a.txt", "1/2/3/4/5/a.txt").as_deref(), Some("- moved from 1/2/3/4/5/a.txt"));
     }
 
     #[test]

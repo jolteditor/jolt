@@ -1,6 +1,8 @@
 //! The IDE frame: the window of an open project.
 
+mod action_list;
 mod actions_on_save;
+mod amend_commit;
 mod analysis_ignore;
 mod annotate;
 mod autosave;
@@ -16,6 +18,8 @@ mod clipboard_diff;
 mod code_lens;
 mod command_actions;
 mod commit_details;
+mod commit_input_border;
+mod commit_message;
 mod commit_view;
 mod content_chooser;
 mod contents;
@@ -38,12 +42,14 @@ mod find_files;
 mod folding;
 mod git_operations;
 mod git_options;
+mod goto_line_dialog;
 mod hierarchy_view;
 mod inlay_hints;
 mod intention_preview;
 mod island;
 mod language_servers;
 mod language_service_widget;
+mod layout_code;
 mod line_status_popup;
 mod log_changes;
 mod log_filter;
@@ -53,6 +59,7 @@ mod log_view;
 pub mod main_menu;
 mod main_toolbar;
 mod merge_dialog;
+mod message_history;
 mod multiline_popup;
 mod nav_bar;
 mod navigation;
@@ -492,9 +499,9 @@ pub fn debug_fixes(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<St
             _ => return Err(format!("not a kind: {kind}")),
         };
         let (editor, done) = (editors.first().ok_or("no editor")?.downgrade(), format!("Done: {text}"));
-        let run = std::rc::Rc::new(move |_: &mut gpui::Window, cx: &mut App| {
+        let run = move |_: &mut gpui::Window, cx: &mut App| {
             editor.update(cx, |editor, cx| editor.information_hint(done.clone(), cx)).ok();
-        });
+        };
         let editor = editors.first().ok_or("no editor")?.downgrade();
         let changed = (!replacements.is_empty()).then(|| {
             std::rc::Rc::new(move |cx: &mut App| {
@@ -503,7 +510,7 @@ pub fn debug_fixes(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<St
                 Task::ready(Some(replacements.chunks(2).fold(text, change)))
             }) as jolt_editor::ChangedText
         });
-        actions.push(ContextAction { text: text.to_owned().into(), fixes, run, changed });
+        actions.push(ContextAction { fixes, changed, ..ContextAction::new(text.to_owned(), run) });
     }
     let loading = spec == "loading";
     let provider: ActionProvider = std::rc::Rc::new(move |request, cx| {
@@ -570,12 +577,23 @@ pub fn debug_carets(window: &mut gpui::Window, cx: &mut App) -> Result<String, S
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
-    Ok(editor.update(cx, |editor, cx| {
+    Ok(text_and_carets(&editor, window, cx))
+}
+
+/// For the debug port: the Commit window's message and its carets.
+pub fn debug_commit_message(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let message = workbench.read(cx).commit_view.read(cx).message().clone();
+    Ok(text_and_carets(&message, window, cx))
+}
+
+fn text_and_carets(editor: &gpui::Entity<jolt_editor::Editor>, window: &mut gpui::Window, cx: &mut App) -> String {
+    editor.update(cx, |editor, cx| {
         let mut carets = editor.perform_all(&[], window, cx);
         let own = carets.pop();
         carets.sort_by_key(|caret| caret[1]);
         serde_json::json!([editor.text(), carets, own]).to_string()
-    }))
+    })
 }
 
 /// For the debug port: the project's lists of bookmarks, after making one of `lines` of the selected file.
@@ -860,6 +878,41 @@ pub fn debug_docs(window: &gpui::Window, file: Option<&str>, cx: &mut App) -> Re
         editor.update(cx, |editor, _| editor.set_documentation_provider(provider.clone()));
     }
     Ok("ok".into())
+}
+
+/// For the debug port: has the window wait for something that does nothing, or changes how far it is, from
+/// `TITLE|TEXT|DETAILS|FRACTION`; ends it without a title, and does nothing for `?`. Says whether the window waits.
+pub fn debug_modal_progress(window: &mut gpui::Window, spec: &str, cx: &mut App) -> Result<String, String> {
+    use workbench::modal_progress::ModalProgress;
+    thread_local! {
+        /// The wait's progress, and what ends it.
+        static SHOWN: std::cell::RefCell<Option<(ModalProgress, async_channel::Sender<()>)>> = Default::default();
+    }
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    match spec.split('|').collect::<Vec<_>>()[..] {
+        ["?"] => {}
+        [""] => _ = SHOWN.take(),
+        [title, text, details, fraction] => {
+            let fraction = (!fraction.is_empty()).then(|| fraction.parse()).transpose().map_err(|_| "expected a fraction")?;
+            let (text, details) = (text.to_owned(), details.to_owned());
+            let is_shown = SHOWN.with_borrow(|shown| {
+                let shown = shown.as_ref().filter(|(progress, _)| !progress.is_cancelled());
+                shown.inspect(|(progress, _)| progress.set(text.clone(), details.clone(), fraction)).is_some()
+            });
+            if !is_shown {
+                let (end, ended) = async_channel::bounded(1);
+                let work = async move |progress: ModalProgress, _: &mut gpui::AsyncWindowContext| {
+                    progress.set(text, details, fraction);
+                    SHOWN.set(Some((progress.clone(), end)));
+                    progress.unless_cancelled(ended.recv()).await;
+                };
+                let title = title.to_owned();
+                workbench.update(cx, |workbench, cx| workbench.run_modally(title, work, |_, _, _, _| {}, window, cx));
+            }
+        }
+        _ => return Err("expected TITLE|TEXT|DETAILS|FRACTION".into()),
+    }
+    Ok(if workbench.read(cx).is_waiting() { "waiting" } else { "not waiting" }.to_owned())
 }
 
 /// For the debug port: starts, changes or ends a background task of `window`'s project that does

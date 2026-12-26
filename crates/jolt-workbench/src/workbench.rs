@@ -72,6 +72,7 @@ mod file_actions;
 mod frame_options;
 mod hierarchy;
 mod ide_zoom;
+pub(crate) mod modal_progress;
 mod navigation_bar;
 use navigation_bar::{choose_nav_bar_option, nav_bar_option};
 mod window_actions;
@@ -110,13 +111,15 @@ pub struct Workbench {
     toolbar: MainToolbarModel,
     tool_windows: Vec<ToolWindowInfo>,
     project_view: Entity<ProjectView>,
-    commit_view: Entity<CommitView>,
+    pub(crate) commit_view: Entity<CommitView>,
     log_view: Entity<GitLogView>,
     /// Whether the project is trusted (`IsProjectTrustedCacheService`).
     trusted: bool,
     pub(crate) editors: Entity<EditorArea>,
     /// Focus handles of the tool windows that have no focusable content of their own yet.
     focus_handles: HashMap<&'static str, FocusHandle>,
+    /// Those of the tool windows' decorators, for whether the focus is anywhere in one.
+    focus_scopes: HashMap<&'static str, FocusHandle>,
     /// The sizes of the areas that tool windows dock in.
     docked: docked_areas::DockedAreas,
     /// A tool window's popup menu while it shows.
@@ -173,6 +176,10 @@ pub struct Workbench {
     /// The window's notification balloons.
     notifications: Entity<NotificationBalloons>,
     process_balloons: Entity<process_balloons::ProcessBalloons>,
+    /// What the window waits for.
+    modal_progress: Option<Entity<jolt_ui::progress_dialog::ProgressDialog>>,
+    /// Whether files were saved that what shows the project's files doesn't know of yet.
+    has_saved: bool,
     /// The tool windows' notification balloon, and the stripe buttons it points at, by tool window.
     tool_window_balloon: Entity<ToolWindowBalloon>,
     scale_indicator: Entity<ide_zoom::ScaleIndicator>,
@@ -400,7 +407,8 @@ impl Workbench {
         });
         let trusted = jolt_settings::trusted_projects::is_trusted(&root);
         cx.observe_global::<jolt_settings::trusted_projects::TrustChanged>(|this, cx| this.trust_changed(cx)).detach();
-        let commit_view = cx.new(|cx| CommitView::new(root.clone(), window, cx));
+        let processes = cx.new(|_| crate::background_processes::BackgroundProcesses::default());
+        let commit_view = cx.new(|cx| CommitView::new(root.clone(), editors.downgrade(), processes.clone(), window, cx));
         let log_view = cx.new(|cx| GitLogView::new(root.clone(), cx));
         let commit_open = cx.subscribe_in(&commit_view, window, |this, _, event: &OpenFile, window, cx| {
             this.editors.update(cx, |editors, cx| editors.open(event.0.clone(), window, cx));
@@ -584,8 +592,14 @@ impl Workbench {
                 if path.file_name().is_some_and(|name| name == crate::editor_config::FILE_NAME) {
                     crate::editor_config::refresh(cx);
                 }
-                this.refresh_vcs(cx);
-                this.project_view.update(cx, |view, cx| view.refresh(cx));
+                // Once for all files that are saved together.
+                if !std::mem::replace(&mut this.has_saved, true) {
+                    cx.defer_in(window, |this, _, cx| {
+                        this.has_saved = false;
+                        this.refresh_vcs(cx);
+                        this.project_view.update(cx, |view, cx| view.refresh(cx));
+                    });
+                }
             }
             crate::editor_area::EditorAreaEvent::FindFile(text) => {
                 this.search_everywhere_for("FileSearchEverywhereContributor", Some(text.clone()), window, cx);
@@ -609,7 +623,6 @@ impl Workbench {
             }
         });
         editors.focus_handle(cx).focus(window, cx);
-        let processes = cx.new(|_| crate::background_processes::BackgroundProcesses::default());
         let progress_panel = cx.new(|cx| crate::progress_panel::ProgressPanel::new(processes.clone(), root.clone(), cx));
         cx.observe(&progress_panel, |_, _, cx| cx.notify()).detach();
         let island_bounds = StripeBounds::default();
@@ -670,6 +683,7 @@ impl Workbench {
                 .filter(|tw| tw.id != layout::PROJECT)
                 .map(|tw| (tw.id, cx.focus_handle()))
                 .collect(),
+            focus_scopes: layout::default_layout().iter().map(|tw| (tw.id, cx.focus_handle())).collect(),
             tool_windows: layout::default_layout(),
             project_view,
             commit_view,
@@ -703,6 +717,8 @@ impl Workbench {
             docked_sizes: Default::default(),
             notifications,
             process_balloons,
+            modal_progress: None,
+            has_saved: false,
             tool_window_balloon,
             scale_indicator: cx.new(|_| ide_zoom::ScaleIndicator::default()),
             usage_views,
@@ -1081,9 +1097,7 @@ impl Workbench {
     fn show_file_structure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.editors.read(cx).active_path().map(|path| self.root.join(path)) else { return };
         let client = self.language_servers.read(cx).clients_of(&path).find(|client| client.finds_file_symbols()).cloned();
-        if let Some(client) = client {
-            crate::file_structure_popup::show(path, &client, &self.editors, self.root.clone(), window, cx);
-        }
+        crate::file_structure_popup::show(path, client.as_ref(), &self.editors, self.root.clone(), window, cx);
     }
 
     /// `ShowRecentFilesAction`, `ShowRecentlyEditedFilesAction` and `ShowSwitcherForwardAction`.
@@ -1828,8 +1842,8 @@ impl Workbench {
     fn stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
         let branch = repository.current_branch();
-        let root = repository.root().to_path_buf();
-        let content = cx.new(|cx| crate::stash_dialog::StashDialog::new(&root, branch, window, cx));
+        let (project, root) = (self.root.clone(), repository.root().to_path_buf());
+        let content = cx.new(|cx| crate::stash_dialog::StashDialog::new(&project, &root, branch, window, cx));
         let content_size = content.update(cx, |dialog, cx| dialog.preferred_size(window, cx));
         let focus = content.read(cx).focus(cx);
         let result = content.clone();
@@ -1846,11 +1860,15 @@ impl Workbench {
             options,
             window,
             move |closed, cx| {
+                let dialog = result.read(cx);
+                let (message, keep_index, include_untracked) = (dialog.message(cx), dialog.keep_index(), dialog.include_untracked());
+                // `GitStashDialog.dispose`, however it closes.
+                if !message.is_empty() {
+                    jolt_settings::vcs_configuration::save_commit_message(&project, &message);
+                }
                 if closed != jolt_ui::dialog::DialogResult::Button(1) {
                     return;
                 }
-                let dialog = result.read(cx);
-                let (message, keep_index, include_untracked) = (dialog.message(cx), dialog.keep_index(), dialog.include_untracked());
                 let root_name = repository.root().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
                 let task = cx.background_spawn(async move { repository.stash_push(keep_index, include_untracked, &message) });
                 cx.spawn(async move |cx| {
@@ -2542,6 +2560,7 @@ impl Workbench {
             exclusion: Default::default(),
             bookmark: Default::default(),
             can_paste: false,
+            layout_actions: Vec::new(),
         };
         let items = context_menus::new_items(&context, cx);
         self.activate(layout::PROJECT, window, cx);
@@ -2576,6 +2595,7 @@ impl Workbench {
         context.active_editor = self.editors.read(cx).active_path().map(|path| self.root.join(path));
         context.can_paste = !jolt_ui::clipboard::files(cx).is_empty();
         context.bookmark = self.bookmark_state(std::slice::from_ref(&context.path), cx);
+        context.layout_actions = self.layout_actions(std::slice::from_ref(&context.path), context.is_directory.into(), cx);
         context
     }
 
@@ -2584,6 +2604,7 @@ impl Workbench {
         let mut context = self.file_context(path, cx);
         if selection.len() > 1 && selection.contains(&context.path) {
             context.bookmark = self.bookmark_state(&selection, cx);
+            context.layout_actions = self.layout_actions(&selection, selection.iter().filter(|path| path.is_dir()).count(), cx);
             context.selection = selection;
         }
         context
@@ -3820,7 +3841,9 @@ impl Workbench {
 
     /// Whether the tool window `id` holds the focus: it is the active tool window.
     fn is_active(&self, id: &str, window: &Window, cx: &App) -> bool {
-        self.focus_handle_of(id, cx).is_some_and(|handle| handle.contains_focused(window, cx))
+        // What was only just shown and got the focus isn't in the decorator yet.
+        let handles = self.focus_scopes.get(id).cloned().into_iter().chain(self.focus_handle_of(id, cx));
+        handles.into_iter().any(|handle| handle.contains_focused(window, cx))
     }
 
     fn activate(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -4324,7 +4347,7 @@ impl Workbench {
                 .into_any_element()
         };
 
-        div()
+        let decorator = div()
             .id(group.clone())
             .group(group)
             .size_full()
@@ -4354,8 +4377,11 @@ impl Workbench {
                 )
             })
             .child(header)
-            .child(div().flex_1().min_h_0().child(content))
-            .into_any_element()
+            .child(div().flex_1().min_h_0().child(content));
+        match self.focus_scopes.get(id) {
+            Some(scope) => jolt_ui::focus_scope::focus_scope(scope, decorator).into_any_element(),
+            None => decorator.into_any_element(),
+        }
     }
 
     fn render_status_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -4681,6 +4707,9 @@ impl Render for Workbench {
                 }
             }))
             .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
+                if this.modal_progress.is_some() {
+                    return;
+                }
                 // `BalloonImpl`'s `hideOnAction`.
                 this.tool_window_balloon.update(cx, |balloon, cx| balloon.hide(cx));
                 let in_project_view = this.project_view.focus_handle(cx).contains_focused(window, cx);
@@ -4843,6 +4872,7 @@ impl Render for Workbench {
             .child(self.process_balloons.clone())
             .child(self.scale_indicator.clone())
             .children(self.context_menu.render(window))
+            .children(self.modal_progress.clone())
             .children(blocker)
     }
 }
@@ -5368,8 +5398,9 @@ pub fn save_all(cx: &mut App) -> bool {
 }
 
 impl Workbench {
-    fn save_workspace(&self, cx: &App) {
+    fn save_workspace(&self, cx: &mut App) {
         self.editors.read(cx).persist(cx);
+        self.commit_view.update(cx, |view, cx| view.store_message(cx));
         if let Some(project) = cx.global::<crate::OpenProjects>().0.iter().find(|project| project.root == self.root) {
             crate::find_files::save(&self.root, project.window, cx);
         }

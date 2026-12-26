@@ -40,12 +40,14 @@ const SELECTING_MOVES: &[&str] = &["EditorTextStart", "EditorTextEnd"];
 /// What a caret keeps from one action to the next, for as long as it is where the first left it.
 #[derive(Clone, Copy, Default)]
 pub(super) struct CaretMemory {
-    /// The column that up and down moves keep (`myDesiredX`).
-    column: Option<usize>,
+    /// What up and down moves keep to (`myDesiredX`).
+    desired_x: Option<caret_moves::DesiredX>,
     /// How often it was cloned, less than 0 upwards (`CloneCaretActionHandler.LEVEL`).
     level: i32,
     /// Where it is shown in the space beside a wrap.
     beside_wrap: Option<Position>,
+    /// How many columns it is into the tab at its place.
+    in_tab: usize,
     /// The columns of the first caret, and of its selection's ends, for lines that are shorter.
     cloned: Option<(usize, Option<(usize, usize)>)>,
 }
@@ -57,30 +59,61 @@ fn keeps_clones(id: &str) -> bool {
 }
 
 /// `CaretImpl.clone`: a caret on the next or the previous line.
-fn cloned(doc: &Document, own: CaretState, memory: CaretMemory, down: bool) -> Option<(CaretState, CaretMemory)> {
+fn cloned(
+    doc: &Document,
+    own: CaretState,
+    memory: CaretMemory,
+    down: bool,
+    freedom: caret_moves::Freedom,
+) -> Option<(CaretState, CaretMemory)> {
     let count = doc.line_count();
+    // By the columns that tabs take: also how far it is into one.
     let place = |line: usize, column: usize| match if down { Some(line + 1) } else { line.checked_sub(1) } {
-        None => Position::default(),
-        Some(line) if line >= count => Position { line: count - 1, column: doc.line_len(count - 1) },
-        Some(line) => Position { line, column: column.min(doc.line_len(line)) },
+        None => (Position::default(), 0),
+        Some(line) if line >= count => (Position { line: count - 1, column: doc.line_len(count - 1) }, 0),
+        Some(line) => {
+            let after = crate::column::position(doc, line, column);
+            if crate::column::logical(doc, after) == column {
+                return (after, 0);
+            }
+            let at = Position { column: after.column - 1, ..after };
+            (at, column - crate::column::logical(doc, at))
+        }
     };
+    let clamped = |at: Position| Position { column: at.column.min(doc.line_len(at.line)), ..at };
     let line = own.caret.line;
     if if down { line + 1 >= count } else { line == 0 } {
         return None;
     }
-    let (column, selected) = memory.cloned.unwrap_or((own.caret.column, None));
+    let column_of = |at: Position| crate::column::logical(doc, at);
+    let (column, selected) = memory.cloned.unwrap_or((column_of(own.caret) + memory.in_tab, None));
     let (start, end) = own.selection();
-    let selected = selected.or(own.selects().then_some((start.column, end.column)));
-    let to = place(line, column);
-    let to = selected.map_or(CaretState::at(to), |(first, last)| {
-        CaretState::selecting((place(start.line, first), place(end.line, last)), to).staying_as(own)
-    });
+    let selected = selected.or(own.selects().then_some((column_of(start), column_of(end))));
+    let (to, mut in_tab) = place(line, column);
+    let mut to = CaretState::at(if freedom.past_end { to } else { clamped(to) });
+    if let Some((first, last)) = selected {
+        // `leanToNextLogicalPosition`: the right one of the two takes in the tab it is in, with the caret if that is there.
+        let edge = |line: usize, column: usize, other: usize| {
+            let (at, in_tab) = place(line, column);
+            let leans = column > other && in_tab > 0;
+            (clamped(Position { column: at.column + usize::from(leans), ..at }), leans)
+        };
+        let ((from, from_leans), (until, until_leans)) = (edge(start.line, first, last), edge(end.line, last, first));
+        let leaned = if own.lead == end { from_leans.then_some(from) } else { until_leans.then_some(until) };
+        if leaned.is_some() {
+            in_tab = 0;
+        }
+        to = CaretState::selecting((from, until), leaned.unwrap_or(to.caret));
+        // Between the ends, as in a tab above, the first one stays.
+        to = if to.is_inside() { to.restored() } else { to.staying_as(own) };
+    }
     Some((
         to,
         CaretMemory {
-            column: memory.column.or(Some(own.caret.column)),
+            desired_x: memory.desired_x.or(Some(caret_moves::DesiredX::Of(own.caret))),
             level: memory.level,
             beside_wrap: None,
+            in_tab: if freedom.inside_tabs { in_tab } else { 0 },
             cloned: Some((column, selected)),
         },
     ))
@@ -103,7 +136,8 @@ impl Editor {
             let mut step = |this: &mut Self| {
                 this.put_own_caret(state);
                 this.beside_wrap = memory.beside_wrap.map(|shown| (state.caret, shown));
-                this.preferred_column = memory.column;
+                this.in_tab = Some((state.caret, memory.in_tab)).filter(|(_, columns)| *columns > 0);
+                this.desired_x = memory.desired_x;
                 this.perform_action(action, window, cx);
             };
             if last {
@@ -112,7 +146,13 @@ impl Editor {
                 self.without_scrolling(step)
             }
             moved.push(self.own_caret());
-            *memory = CaretMemory { column: self.preferred_column, level: memory.level, beside_wrap: self.own_beside_wrap(), cloned: None };
+            *memory = CaretMemory {
+                desired_x: self.desired_x,
+                level: memory.level,
+                beside_wrap: self.own_beside_wrap(),
+                in_tab: self.in_tab(),
+                cloned: None,
+            };
         }
         self.for_each_caret = false;
         self.beside_wrap = None;
@@ -122,6 +162,8 @@ impl Editor {
         self.put_carets(moved, primary);
         let shown = self.shown_beside_wrap((self.anchor.unwrap_or(self.caret), self.caret));
         self.beside_wrap = shown.map(|shown| (self.caret, shown));
+        let in_tab = self.columns_into_tab((self.anchor.unwrap_or(self.caret), self.caret));
+        self.set_in_tab(in_tab);
         cx.notify();
         true
     }
@@ -130,7 +172,7 @@ impl Editor {
         let known = self.caret_memory.iter().find(|(known, _)| *known == caret).map(|(_, memory)| *memory).unwrap_or_default();
         // The primary one's column is always known.
         if caret.1 == self.caret {
-            CaretMemory { column: self.preferred_column, beside_wrap: self.own_beside_wrap(), ..known }
+            CaretMemory { desired_x: self.desired_x, beside_wrap: self.own_beside_wrap(), in_tab: self.in_tab(), ..known }
         } else {
             known
         }
@@ -145,16 +187,26 @@ impl Editor {
         self.caret_memory.iter().find(|(known, _)| *known == caret).and_then(|(_, memory)| memory.beside_wrap)
     }
 
+    /// How far into a tab another caret was put.
+    pub(super) fn columns_into_tab(&self, caret: Caret) -> usize {
+        self.caret_memory.iter().find(|(known, _)| *known == caret).map_or(0, |(_, memory)| memory.in_tab)
+    }
+
     /// An action starts, or the text changes: after some, Clone Caret begins anew.
     pub(super) fn forget_clones(&mut self, id: &str) {
         if !keeps_clones(id) {
-            self.caret_memory.iter_mut().for_each(|(_, memory)| memory.level = 0);
+            self.caret_memory.iter_mut().for_each(|(_, memory)| (memory.level, memory.cloned) = (0, None));
+        }
+        // The text changed.
+        if id.is_empty() {
+            self.caret_memory.iter_mut().for_each(|(_, memory)| memory.in_tab = 0);
         }
     }
 
     /// `CloneCaretActionHandler`: clones the carets cloned last, or in the other direction takes them back.
     pub(super) fn clone_carets(&mut self, down: bool, cx: &mut Context<Self>) {
         self.column_mode = false;
+        let freedom = self.freedom(cx);
         let known = |caret: CaretState| (caret, CaretMemory { beside_wrap: None, ..self.memory_of(caret.pair()) });
         let mut carets: Vec<_> = self.carets().into_iter().map(known).collect();
         let level = carets.iter().map(|(_, memory)| memory.level).max_by_key(|level| level.abs()).unwrap_or(0);
@@ -163,13 +215,13 @@ impl Editor {
         } else {
             let last: Vec<_> = carets.iter().filter(|(_, memory)| memory.level == level).copied().collect();
             for (caret, memory) in last {
-                let mut next = cloned(&self.document, caret, memory, down);
+                let mut next = cloned(&self.document, caret, memory, down, freedom);
                 // Lines without anything to select in those columns are left out.
                 while let Some((clone, memory)) = next
                     && caret.selects()
                     && !clone.selects()
                 {
-                    next = cloned(&self.document, clone, memory, down);
+                    next = cloned(&self.document, clone, memory, down, freedom);
                 }
                 let Some((clone, mut memory)) = next else { continue };
                 if carets.len() >= MAX_CARET_COUNT {
@@ -183,10 +235,12 @@ impl Editor {
             }
         }
         let Some((_, memory)) = carets.last() else { return };
-        self.preferred_column = memory.column;
+        self.desired_x = memory.desired_x;
+        let in_tab = memory.in_tab;
         self.put_carets(carets.iter().map(|(caret, _)| *caret).collect(), carets.len() - 1);
         self.caret_memory = carets.into_iter().map(|(caret, memory)| (caret.pair(), memory)).collect();
         self.move_caret(self.caret, cx);
+        self.set_in_tab(in_tab);
     }
 
     /// Changes made by one caret after the other, the last first if `reverse`, as one. `moved` says where a position in the text

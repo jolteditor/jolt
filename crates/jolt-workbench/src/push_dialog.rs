@@ -678,20 +678,22 @@ impl PushDialog {
 
     pub fn render_options(&self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.weak_entity();
+        let push_tags = CheckBox::new("push-tags", PUSH_TAGS, self.push_tags).on_toggle(move |checked, _, cx| {
+            this.update(cx, |this, cx| {
+                this.push_tags = checked;
+                this.tag_mode.update(cx, |combo, cx| combo.set_enabled(checked, cx));
+                cx.notify();
+            })
+            .ok();
+        });
+        let height = jolt_ui::button::height(cx);
         div()
             .flex_none()
-            .h(px(jolt_ui::button::height(cx)))
+            .h(px(height))
             .pl(px(OPTIONS_LEFT))
             .flex()
-            .items_center()
-            .child(CheckBox::new("push-tags", PUSH_TAGS, self.push_tags).on_toggle(move |checked, _, cx| {
-                this.update(cx, |this, cx| {
-                    this.push_tags = checked;
-                    this.tag_mode.update(cx, |combo, cx| combo.set_enabled(checked, cx));
-                    cx.notify();
-                })
-                .ok();
-            }))
+            // `FlowLayout`: in the middle of the row, to a whole pixel.
+            .child(div().flex_none().pt(px(((height - CheckBox::height(1, cx)) / 2.).floor())).child(push_tags))
             .child(div().flex_none().w(px(TAGS_STRUT)))
             .child(div().flex_none().w(px(self.tag_mode_width)).child(self.tag_mode.clone()))
             .into_any_element()

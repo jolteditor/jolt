@@ -82,6 +82,7 @@ impl EditorArea {
     }
 
     pub(crate) fn persist(&self, cx: &App) {
+        self.chunk_commit.store();
         let tabs: Vec<_> = self
             .tabs
             .iter()

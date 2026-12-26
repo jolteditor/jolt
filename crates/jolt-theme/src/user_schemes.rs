@@ -244,7 +244,8 @@ fn write_named(scheme: &EditorColorsScheme, name: &str) -> String {
         let _ = write!(text, " parent_scheme=\"{}\"", escaped(&parent.name));
     }
     text.push_str(">\n");
-    let has_font = scheme.line_spacing.is_some() || scheme.font_size.is_some() || scheme.font_name.is_some();
+    let has_font =
+        scheme.line_spacing.is_some() || scheme.letter_spacing.is_some() || scheme.font_size.is_some() || scheme.font_name.is_some();
     if has_font {
         option(&mut text, 1, "FONT_SCALE", "1.0");
     }
@@ -257,6 +258,9 @@ fn write_named(scheme: &EditorColorsScheme, name: &str) -> String {
     }
     if let Some(spacing) = scheme.line_spacing {
         option(&mut text, 1, "LINE_SPACING", &format!("{spacing:?}"));
+    }
+    if let Some(spacing) = scheme.letter_spacing.filter(|spacing| *spacing != 0.) {
+        option(&mut text, 1, "LETTER_SPACING", &format!("{spacing:?}"));
     }
     if let Some(size) = scheme.font_size {
         option(&mut text, 1, "EDITOR_FONT_SIZE", &size.round().to_string());

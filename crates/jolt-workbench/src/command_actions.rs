@@ -150,8 +150,8 @@ impl Commands {
                 })
             })
         };
-        let text = title.clone().into();
-        let run = Rc::new(move |window: &mut Window, cx: &mut App| {
+        let text = title.clone();
+        let run = move |window: &mut Window, cx: &mut App| {
             let (servers, client, path, places, title) = (servers.clone(), client.clone(), path.clone(), places.clone(), title.clone());
             window
                 .spawn(cx, async move |cx| {
@@ -166,8 +166,8 @@ impl Commands {
                     .ok();
                 })
                 .detach();
-        });
-        ContextAction { text, fixes, run, changed: Some(changed) }
+        };
+        ContextAction { fixes, changed: Some(changed), ..ContextAction::new(text, run) }
     }
 }
 

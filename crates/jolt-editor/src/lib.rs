@@ -17,6 +17,7 @@ mod braces;
 pub mod code_style;
 mod comments;
 pub mod gutter;
+pub mod letter_spacing;
 mod line_actions;
 mod line_indents;
 mod line_joining;
@@ -53,9 +54,11 @@ pub use editor::decorations::Decorations;
 pub use editor::diagnostics::{Diagnostic, Severity, Tag};
 pub use editor::excerpt::{Excerpt, SnippetLook};
 pub use editor::folding::{ACTIONS as FOLDING_ACTIONS, FoldingKind, FoldingProvider, FoldingRange};
+pub use editor::font_sample::EditorFont;
 pub use editor::font_size::FontSizeToReset;
 pub use editor::fragment::{LineNumbers, RangeMarker};
 pub use editor::gutter_icons::{BookmarkClick, GutterBookmark};
+pub use editor::hard_wrap::FieldMargin;
 pub use editor::highlighting::code_spans;
 pub use editor::hover_popup::{DocumentationProvider, HoverDocumentation};
 pub use editor::inlay_hints::{ColorProvider, InlayHint, InlayHintProvider};
@@ -79,8 +82,8 @@ pub use search_bar::{
     KEY_CONTEXT as SEARCH_BAR_KEY_CONTEXT,
 };
 pub use settings::{
-    CodeEditingSettings, CodeFoldingSettings, CompletionSettings, EditorSettings, GeneralSettings, OnSaveSettings, ScrollSettings,
-    SmartBackspace, SmartKeysSettings, StripSpaces, TagSettings, TagTree, ViewMode,
+    CaretEasing, CodeEditingSettings, CodeFoldingSettings, CompletionSettings, EditorSettings, GeneralSettings, OnSaveSettings,
+    ScrollSettings, SmartBackspace, SmartKeysSettings, StripSpaces, TagSettings, TagTree, ViewMode,
 };
 pub use text_completion::TextCompletion;
 pub use text_field::{EditorTextField, Outline};

@@ -23,6 +23,7 @@
 //! of them on the brackets outside strings and comments, which the syntax tree tells.
 
 mod going_on;
+mod plain_text;
 mod tags;
 mod yaml;
 mod yaml_pasting;
@@ -88,6 +89,16 @@ fn opener(closer: char) -> Option<char> {
         '}' => '{',
         _ => return None,
     })
+}
+
+/// Whether the closing bracket at `caret` goes with the opening one before it: not if another one would then open it.
+fn is_pair_to_delete(mut brackets: Vec<(usize, char)>, caret: usize, closing: char) -> bool {
+    let Ok(index) = brackets.binary_search_by_key(&(caret - 1), |(at, _)| *at) else { return false };
+    if brackets.get(index + 1) != Some(&(caret, closing)) {
+        return false;
+    }
+    brackets.remove(index);
+    rightmost_closing(&brackets, index, closing).is_some_and(|last| opening_index(&brackets, last).is_none())
 }
 
 fn is_quote(c: char) -> bool {
@@ -403,6 +414,9 @@ impl<'a> Code<'a> {
             return Some(edit);
         }
         let caret = selection.start;
+        if self.document.syntax().is_none() {
+            return self.quote_in_plain_text(selection, character);
+        }
         self.typing?;
         if selection.is_empty()
             && let Some(edit) = self.typed_in_tags(caret, character)
@@ -585,6 +599,9 @@ impl<'a> Code<'a> {
 
     /// What Backspace at a caret does, if not only delete the character before it.
     pub fn backspace(&self, caret: usize) -> Option<Edit> {
+        if self.document.syntax().is_none() {
+            return self.backspace_in_plain_text(caret);
+        }
         let typing = self.typing?;
         let before = self.before(caret)?;
         if self.is_yaml()
@@ -597,14 +614,7 @@ impl<'a> Code<'a> {
         }
         let both = || Edit::new(caret - 1..caret + 1, String::new(), 0);
         if let Some(closing) = closer(before).filter(|_| self.settings.pair_brackets) {
-            let index = self.bracket_at(caret - 1)?;
-            if self.brackets.get(index + 1) != Some(&(caret, closing)) {
-                return None;
-            }
-            let mut brackets = self.brackets.clone();
-            brackets.remove(index);
-            let last = rightmost_closing(&brackets, index, closing)?;
-            return opening_index(&brackets, last).is_none().then(both);
+            return is_pair_to_delete(self.brackets.clone(), caret, closing).then(both);
         }
         let is_empty = |(literal, kind): &(Range<usize>, Literal)| *kind == Literal::String && *literal == (caret - 1..caret + 1);
         (self.settings.pair_quotes && is_quote(before) && self.at(caret) == Some(before) && self.literals.iter().any(is_empty)).then(both)
@@ -897,10 +907,10 @@ impl<'a> Code<'a> {
         let rest = self.skip_blanks(selection.end);
         let rest_character = self.at(rest).filter(|c| !matches!(c, '\n' | '\r'));
         if self.typing.is_none() || blanks_end == caret && (rest_character.is_some() || self.is_yaml()) {
-            let spaces = (selection.end..rest).take_while(|at| self.at(*at) == Some(' ')).count();
-            let blanks = if self.typing.is_none() && caret > start { spaces } else { 0 };
+            // In plain text the caret goes past the blanks before what goes to the next line, but not from the indentation.
+            let goes_past = self.typing.is_none() && self.settings.indent_on_enter && blanks_end < caret && rest_character.is_some();
+            let blanks = if goes_past { rest - selection.end } else { 0 };
             let mut edit = plain(selection, &own_indent);
-            // In plain text the caret goes past the blanks, which stay.
             edit.caret += blanks;
             return edit;
         }
@@ -1082,13 +1092,13 @@ mod tests {
         format!("{}|{}", &text[..at], &text[at..])
     }
 
-    fn typed(name: &str, text: &str, character: char) -> String {
+    pub(super) fn typed(name: &str, text: &str, character: char) -> String {
         after(name, text, |code, selected| code.typed(selected, true, character))
     }
-    fn enter(name: &str, text: &str) -> String {
+    pub(super) fn enter(name: &str, text: &str) -> String {
         after(name, text, |code, selected| Some(code.enter(selected)))
     }
-    fn backspace(name: &str, text: &str) -> String {
+    pub(super) fn backspace(name: &str, text: &str) -> String {
         after(name, text, |code, selected| code.backspace(selected.start))
     }
 

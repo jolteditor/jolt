@@ -753,7 +753,7 @@ impl LiveTemplatesPage {
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
         jolt_ui::size_aware(move |area, window: &mut Window, cx: &mut App| {
             let width = f32::from(jolt_ui::text_metrics::java_string_width(&text, &font, font_size, window));
-            let x = ((f32::from(area.width) - width) / 2.).floor();
+            let x = jolt_ui::text_metrics::centered(f32::from(area.width), width);
             let baseline = metrics.label_baseline(0, f32::from(area.height) as i32);
             jolt_ui::form::text_at(text.clone(), x, baseline, font_size, color, cx).into_any_element()
         })

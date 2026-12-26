@@ -15,6 +15,7 @@ use jolt_editor::{ContextAction, Editor, EditorEvent};
 use jolt_ui::list_popup::{InlineButton, ListEntry, ListItem, ListStyle};
 use jolt_ui::popup_menu::ActionTexts;
 
+use crate::action_list::show_with_previews;
 use crate::editor_area::EditorArea;
 
 pub(crate) const ACTION: &str = "SurroundWith";
@@ -60,23 +61,21 @@ fn add_template(
     actions.push(template_action(editor, template.clone()));
     for action in 0..2 {
         let (editor, template) = (editor.clone(), template.clone());
-        let run = Rc::new(move |_: &mut Window, cx: &mut App| {
+        actions.push(ContextAction::new("", move |_, cx| {
             if action == 0 {
                 editor.update(cx, |_, cx| cx.emit(EditorEvent::EditLiveTemplate(Rc::new(template.clone()))));
             } else {
                 LiveTemplates::turn_off(&template, cx);
             }
-        });
-        actions.push(ContextAction { text: "".into(), fixes: None, run, changed: None });
+        }));
     }
 }
 
 fn template_action(editor: &Entity<Editor>, template: LiveTemplate) -> ContextAction {
     let weak = editor.downgrade();
-    let run = move |_: &mut Window, cx: &mut App| {
+    ContextAction::new("", move |_, cx| {
         weak.update(cx, |editor, cx| editor.surround_with_template(&template, cx)).ok();
-    };
-    ContextAction { text: "".into(), fixes: None, run: Rc::new(run), changed: None }
+    })
 }
 
 /// `SurroundWithTemplateHandler`: the live templates that can go around the selection.
@@ -130,7 +129,7 @@ pub(crate) fn show(area: &mut EditorArea, editor: &Entity<Editor>, path: PathBuf
         };
         let weak = editor.downgrade();
         let changed = move |cx: &mut App| Task::ready(weak.read_with(cx, |editor, _| editor.surrounded(&with)).ok());
-        ContextAction { text: "".into(), fixes: None, run: Rc::new(run), changed: Some(Rc::new(changed)) }
+        ContextAction { changed: Some(Rc::new(changed)), ..ContextAction::new("", run) }
     });
     let mut actions: Vec<_> = actions.collect();
     if !templates.is_empty() {
@@ -143,10 +142,9 @@ pub(crate) fn show(area: &mut EditorArea, editor: &Entity<Editor>, path: PathBuf
         let configure = ActionTexts::message("messages.ActionsBundle", "action.ConfigureTemplatesAction.text", &[], cx).unwrap_or_default();
         entries.push(ListEntry::Item(ListItem::new(actions.len().to_string(), configure)));
         let area = cx.weak_entity();
-        let run = Rc::new(move |_: &mut Window, cx: &mut App| {
+        actions.push(ContextAction::new("", move |_, cx| {
             area.update(cx, |area, cx| area.open_settings(jolt_settings::LIVE_TEMPLATES, cx)).ok();
-        });
-        actions.push(ContextAction { text: "".into(), fixes: None, run, changed: None });
+        }));
     }
     show_list("surround.with.chooser.title", entries, actions, area, editor, path, window, cx);
 }
@@ -169,5 +167,6 @@ fn show_list(
     let title = ActionTexts::message("messages.CodeInsightBundle", title, &[], cx).map(Into::into);
     let on_close = |editor: &Entity<Editor>, cx: &mut App| editor.update(cx, |editor, cx| editor.forget_surroundings(cx));
     let at = (position, Some(line_top.into()));
-    area.show_with_previews(title, entries, actions, ListStyle::default(), at, (editor.clone(), path), on_close, window, cx);
+    let (look, listed) = ((title, ListStyle::default()), (entries, actions));
+    show_with_previews(area, |area| &mut area.context_menu, look, listed, at, (editor.clone(), path), on_close, window, cx);
 }

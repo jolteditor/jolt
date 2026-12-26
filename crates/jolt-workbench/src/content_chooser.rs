@@ -27,7 +27,7 @@ use jolt_ui::toolbar_decorator::{ButtonKeys, DecoratorButton, ToolbarDecorator};
 use jolt_ui::{ActiveTheme as _, PerformAction};
 
 /// `RETURN_SYMBOL`.
-const RETURN_SYMBOL: &str = "\u{23ce}";
+pub(crate) const RETURN_SYMBOL: &str = "\u{23ce}";
 /// `mySplitter.setPreferredSize`, and its proportion.
 const SIZE: gpui::Size<f32> = size(500., 500.);
 const PROPORTION: f32 = 0.3;

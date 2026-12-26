@@ -78,13 +78,18 @@ fn character(text: &str, column: usize, lean: bool, tab: usize) -> usize {
 }
 
 /// `calcBlockSelectionState`: each line's caret with what it selects, from the first corner's line on. Lines that select nothing
-/// are left out when others do.
+/// are left out when others do. Where both corners are past a line's end its caret is too.
 fn rectangle(doc: &Document, start: Place, end: Place) -> Vec<Span> {
     let last = doc.line_count() - 1;
     let (first, last) = (start.0.min(last), end.0.min(last));
     let span = |line: usize| {
         let text = doc.line(line);
         let (width, tab) = (visual_column(&text, doc.tab_size()), doc.tab_size());
+        let past = start.1.min(end.1).saturating_sub(width);
+        if past > 0 {
+            let caret = Position { line, column: text.chars().count() + past };
+            return (caret, caret);
+        }
         let (from, to) = (start.1.min(width), end.1.min(width));
         let at = |column, lean| Position { line, column: character(&text, column, lean, tab) };
         (at(from, to < from), at(to, from < to))
@@ -107,19 +112,12 @@ impl Editor {
         let line = row.min(doc.line_count() - 1);
         let line = projection.as_ref().map_or(line, |view| view.text_row(line));
         let x = point.x - self.text_left(bounds, &self.gutter(cx), cx) + self.scroll.x;
-        let (font, size) = self.font(cx);
-        let gaps = self.gaps(line, cx);
-        let hints: f32 = gaps.iter().map(|gap| gap.width).sum();
-        let (index, _) = column_for_x(doc, line, x, &metrics, font, size, gaps, window);
-        let visual = Position { line, column: index };
+        let freedom = caret_moves::Freedom { past_end: true, ..self.freedom(cx) };
+        let spot = self.free_spot_in_row(line, x, freedom, window, cx);
+        let past = spot.place.column.saturating_sub(doc.line_len(line));
+        let visual = Position { line, column: spot.place.column - past };
         let logical = projection.as_ref().map_or(visual, |view| view.logical(visual));
-        let column = self.document.visual_column(logical.line, logical.column);
-        let shown = doc.visual_column(line, index) as isize;
-        // Past the end, the nearest column.
-        let nearest =
-            if index == doc.line_len(line) { ((f32::from(x) - hints).max(0.) / metrics.space_width).round() as isize } else { shown };
-        let nearest = nearest.max(shown);
-        (logical.line, column.saturating_add_signed(nearest - shown))
+        (logical.line, self.document.visual_column(logical.line, logical.column) + past + spot.in_tab)
     }
 
     /// `processMousePressed` for the shortcuts with several carets. Whether the press was one.
@@ -149,11 +147,16 @@ impl Editor {
             // From the first caret's selection to here.
             let anchor = self.carets()[0].lead;
             let anchor = (anchor.line, crate::column::logical(&self.document, anchor));
-            let end = (from.0, crate::column::logical(&self.document, position));
+            let spot = self.place_under(event.position, window, cx);
+            let end = (from.0, crate::column::logical(&self.document, spot.place) + spot.in_tab);
             let spans = rectangle(&self.document, anchor, end);
             self.set_dragged_carets(spans, cx);
         } else if clicks == 1 {
-            let created = self.click_caret(position, cx);
+            let spot = self.place_under(event.position, window, cx);
+            let created = self.click_caret(spot.place, cx);
+            if created {
+                self.put_beside(spot);
+            }
             self.press.as_mut().unwrap().created = created;
         } else if created && event.button == MouseButton::Left {
             if clicks == 2 {
@@ -162,7 +165,7 @@ impl Editor {
                 self.anchor = Some(start);
                 self.without_scrolling(|this| this.move_caret(end, cx));
             } else {
-                self.select_clicked_line(position, cx);
+                self.select_clicked_line(self.place_under(event.position, window, cx), cx);
             }
             self.merge_carets();
         }
@@ -262,8 +265,12 @@ impl Editor {
             spans.truncate(MAX_CARET_COUNT);
             self.max_carets_hint(cx);
         }
-        self.preferred_column = None;
+        self.desired_x = None;
         let primary = spans.len() - 1;
+        let mut spans: Vec<CaretState> = spans.into_iter().map(Into::into).collect();
+        if !self.has_virtual_space(cx) {
+            spans.iter_mut().for_each(|own| *own = own.moved(|at| self.in_text(at)));
+        }
         self.put_carets(spans, primary);
         self.merge_carets();
         self.without_scrolling(|this| this.move_caret(this.caret, cx));
@@ -282,7 +289,8 @@ mod tests {
         assert_eq!(spans((0, 1), (3, 3)), [(0, 1, 3), (1, 1, 2), (2, 0, 1), (3, 1, 3)]);
         // Upwards and to the left, as dragged.
         assert_eq!(spans((3, 9), (0, 3)), [(3, 4, 3), (2, 6, 0), (0, 9, 3)]);
-        // Nothing is selected: a caret in each line, at most at its end.
-        assert_eq!(spans((0, 3), (1, 3)), [(0, 3, 3), (1, 2, 2)]);
+        // Nothing is selected: a caret in each line, or past its end.
+        assert_eq!(spans((0, 3), (1, 3)), [(0, 3, 3), (1, 3, 3)]);
+        assert_eq!(spans((1, 7), (2, 5)), [(1, 5, 5), (2, 4, 2)][1..]);
     }
 }

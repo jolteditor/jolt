@@ -220,20 +220,22 @@ impl Editor {
             return;
         }
         self.reveal_column = false;
-        if self.soft_wraps() {
+        // Wrapped rows fit: only a caret past their ends can be out of view.
+        if self.soft_wraps() && self.far_caret.get() == px(0.) {
             return;
         }
         let projection = self.projection(cx);
         let caret = self.shown_caret(projection.as_deref());
         let end = projection.as_ref().map_or(&self.document, |view| &view.doc).line_len(caret.line);
         let start = self.text_left(bounds, &gutter, cx) - self.scroll.x;
+        let in_tab = px(self.in_tab() as f32 * self.metrics(cx).space_width);
         let x = |column| self.x_of(Position { column, ..caret }, window, cx) - start;
         // The line may be wider than those painted so far.
         self.painted.set((bounds, widest.max(x(end))));
         let space = crate::gutter::string_width(self.metrics(cx).space_width) as i32;
         let left = f32::from(self.scroll.x);
         let settings = cx.try_global::<crate::GeneralSettings>().map(|settings| settings.scrolling).unwrap_or_default();
-        let offset = horizontal_offset(f32::from(x(caret.column)) as i32, left as i32, f32::from(width) as i32, space, settings);
+        let offset = horizontal_offset(f32::from(x(caret.column) + in_tab) as i32, left as i32, f32::from(width) as i32, space, settings);
         if offset != left as i32 {
             self.scroll.x = px(offset as f32);
             self.clamp_scroll(cx);
@@ -260,6 +262,7 @@ impl Editor {
         if !self.drag_from_gutter(event, cx) {
             return;
         }
+        self.caret_animation.borrow_mut().motion.is_dragged = true;
         let (bounds, _) = self.painted.get();
         let gutter = self.gutter(cx);
         let left = self.text_left(bounds, &gutter, cx);
@@ -279,8 +282,12 @@ impl Editor {
             if self.drag_carets(event, window, cx) {
                 return;
             }
-            let position = self.position_at(self.dragged_to(mouse, cx), window, cx);
+            let spot = self.place_under(self.dragged_to(mouse, cx), window, cx);
+            let position = spot.place;
             self.without_scrolling(|this| this.select_to(position, cx));
+            if self.caret == position {
+                self.set_in_tab(spot.in_tab);
+            }
             let end = self.wrapped_end_at(self.dragged_to(mouse, cx), cx).filter(|_| self.caret == position);
             self.beside_wrap = end.map(|end| (position, end));
             return;
@@ -319,7 +326,9 @@ impl Editor {
             }
             _ => line,
         };
-        let position = Position { line, column: moved(caret.column, across).min(document.line_len(line)) };
+        let column = moved(caret.column, across);
+        let column = if self.has_virtual_space(cx) { column } else { column.min(document.line_len(line)) };
+        let position = Position { line, column };
         let position = projection.as_ref().map_or(position, |view| view.logical(position));
         self.scroll_at_once();
         self.select_to(position, cx);
@@ -328,6 +337,7 @@ impl Editor {
     pub(super) fn end_drag(&mut self) -> bool {
         self.drag_scroll.timer = None;
         self.gutter_press = None;
+        self.caret_animation.borrow_mut().motion.is_dragged = false;
         self.drag.take().is_some()
     }
 }

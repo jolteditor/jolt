@@ -109,7 +109,9 @@ impl Document {
 
     /// The character index of `column` in `line`.
     pub fn char_index(&self, line: usize, column: usize) -> usize {
-        self.rope.line_to_char(line) + column.min(self.line_len(line))
+        // Finding a line's length takes time, and most ask for its start.
+        let within = if column == 0 { 0 } else { column.min(self.line_len(line)) };
+        self.rope.line_to_char(line) + within
     }
 
     pub fn rope(&self) -> &Rope {
@@ -276,6 +278,15 @@ impl Document {
         let found = syntax.backdrops(&self.code(), bytes).into_iter();
         let char = |byte: usize| self.rope.byte_to_char(byte.min(self.rope.len_bytes()));
         found.map(|(kind, range)| (kind, char(range.start)..char(range.end))).collect()
+    }
+
+    /// The declarations with a line above them that start in the lines of the characters `range` or the next one.
+    pub(crate) fn separators(&self, range: std::ops::Range<usize>) -> Vec<usize> {
+        let Some(syntax) = &self.syntax else { return Vec::new() };
+        let len = self.rope.len_chars();
+        let next = (self.rope.char_to_line(range.end.min(len)) + 1).min(self.rope.len_lines());
+        let bytes = self.rope.char_to_byte(range.start.min(len))..self.rope.line_to_byte(next);
+        syntax.separators(&self.code(), bytes).into_iter().map(|byte| self.rope.byte_to_char(byte.min(self.rope.len_bytes()))).collect()
     }
 
     /// The strings, characters and comments that touch the characters `range`.

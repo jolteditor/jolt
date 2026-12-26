@@ -58,9 +58,7 @@ impl DropDownLink {
     /// The same for a list to choose the link's text from, whose texts are under it, and the list's look
     /// (`calcHorizontalPopupShift`).
     pub fn list_place(link: Bounds<Pixels>, cx: &App) -> (Point<Pixels>, ListStyle) {
-        let theme = cx.theme();
-        let inner = theme.insets("Popup.Selection.innerInsets", crate::Insets::new(0, 8, 0, 8)).left;
-        let shift = theme.px("Popup.Selection.leftRightInset", 8) + inner;
+        let shift = crate::popup_window::content_left(cx.theme());
         let style = ListStyle { min_width: f32::from(link.size.width) + 2. * f32::from(shift), combo_box: true, ..Default::default() };
         (Self::popup_point(link) - point(shift, px(0.)), style)
     }
@@ -79,7 +77,7 @@ impl RenderOnce for DropDownLink {
             .w(px(width))
             .h(px(height))
             .px(px(ACTION_FOCUS_INSET))
-            .pt(px(((height - natural) / 2.).floor()))
+            .pt(px(crate::text_metrics::centered(height, natural)))
             .child(canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {}).absolute().left_0().top_0().size_full())
             .child(link.on_click(move |_, window, cx| on_open(bounds.get(), window, cx)))
     }

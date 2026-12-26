@@ -761,8 +761,9 @@ impl Editor {
         let own = self.own_caret();
         if caret != self.caret {
             self.beside_wrap = None;
-            self.preferred_column = None;
+            self.desired_x = None;
             self.set_past_hints(0);
+            self.set_in_tab(0);
         }
         // `onFoldProcessingEnd`: a selection with an end that isn't shown goes.
         let shown = |this: &Self, own: CaretState, caret: Position| {

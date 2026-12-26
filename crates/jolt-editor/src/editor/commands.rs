@@ -100,7 +100,13 @@ impl Editor {
 
     /// Undoes or redoes the last edit, whatever command it belongs to.
     pub fn undo_or_redo(&mut self, redo: bool, cx: &mut Context<Self>) {
-        if redo { self.redo_edit(cx) } else { self.undo_edit(cx) }
+        if redo {
+            self.redo_edit(cx)
+        } else {
+            self.undo_edit(cx)
+        }
+        // `UndoClientState.undoOrRedo` flushes the command merger: typing after it is a step of its own.
+        self.typing_ended = true;
     }
 
     /// Hands undoing a command's edit to the owner; whether the next edit was one.

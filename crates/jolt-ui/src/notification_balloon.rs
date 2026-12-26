@@ -3,7 +3,6 @@
 // - platform/platform-impl/src/com/intellij/notification/impl/NotificationsManagerImpl.java
 // - platform/platform-impl/src/com/intellij/ui/BalloonLayoutConfiguration.java
 // - platform/platform-impl/src/com/intellij/ui/NotificationBalloonRoundShadowBorderProvider.kt
-// - platform/platform-impl/src/com/intellij/ui/ShadowJava2DPainter.kt
 // - platform/platform-impl/src/com/intellij/ui/NotificationBalloonActionProvider.java
 // - platform/platform-impl/src/com/intellij/ui/ActionCenterBalloonLayout.kt
 // - platform/platform-impl/src/com/intellij/ui/BalloonLayoutImpl.kt
@@ -20,8 +19,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, Window, canvas, div, linear_color_stop, linear_gradient, point, px, rgba,
+    AnyElement, App, Bounds, Context, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
+    SharedString, StatefulInteractiveElement as _, Styled, Window, canvas, div, point, px, rgba,
 };
 
 use crate::button::Button;
@@ -29,6 +28,7 @@ use crate::html::{self, HtmlStyle};
 use crate::link_label::LinkLabel;
 use crate::list_popup::{ListEntry, ListItem};
 use crate::popup_menu::ContextMenu;
+use crate::shadow::{Shadow, gradient_rect};
 use crate::text_metrics::java_string_width;
 use crate::wrapped_text::{self, Run};
 use crate::{ActiveTheme, FontMetrics, Theme};
@@ -433,59 +433,6 @@ fn fill(theme: &Theme) -> Hsla {
     theme.color_or("Notification.background", 0x33353B)
 }
 
-/// `ShadowJava2DPainter.Type.NOTIFICATION.getColor`: a side's color at its outer (0) or inner (1)
-/// end, gray 200 at an alpha of 50 when the theme has none.
-fn shadow_color(theme: &Theme, side: &str, end: u8) -> Hsla {
-    theme.color_opt(&format!("Notification.Shadow.{side}{end}Color")).unwrap_or_else(|| rgba(0xC8C8C832).into())
-}
-
-/// A rectangle filled with `GradientPaint` from `from` (at `p0`) to `to` (at `p1`), both in the
-/// rectangle's coordinates: before `p0` the first color, after `p1` the second, as gpui's linear
-/// gradient along the same direction draws it with its stops where the points fall.
-fn gradient_rect(bounds: (f32, f32, f32, f32), p0: (f32, f32), from: Hsla, p1: (f32, f32), to: Hsla) -> Div {
-    let (x, y, width, height) = bounds;
-    let (dx, dy) = (p1.0 - p0.0, p1.1 - p0.1);
-    let length = (dx * dx + dy * dy).sqrt();
-    let direction = (dx / length, dy / length);
-    // CSS angles: 0 toward the top, clockwise.
-    let angle = direction.0.atan2(-direction.1).to_degrees();
-    // The gradient line runs through the center, as long as the box spans along it.
-    let span = width * direction.0.abs() + height * direction.1.abs();
-    let start = (width / 2. - direction.0 * span / 2., height / 2. - direction.1 * span / 2.);
-    let at = |p: (f32, f32)| ((p.0 - start.0) * direction.0 + (p.1 - start.1) * direction.1) / span;
-    div().absolute().left(px(x)).top(px(y)).w(px(width)).h(px(height)).bg(linear_gradient(
-        angle,
-        linear_color_stop(from, at(p0)),
-        linear_color_stop(to, at(p1)),
-    ))
-}
-
-/// `ShadowJava2DPainter.paintShadow` around a card in a `width` by `height` component.
-fn shadow(width: f32, height: f32, theme: &Theme) -> Vec<Div> {
-    let s = SHADOW;
-    let arc = SHADOW_ARC;
-    let color = |side: &str, end: u8| shadow_color(theme, side, end);
-    let (right, bottom) = (width - s, height - s);
-    let (inner_width, inner_height) = (width - 2. * s, height - 2. * s);
-    let half = (s as i32 / 2) as f32;
-    let square = |x: f32, y: f32, side: &str| div().absolute().left(px(x)).top(px(y)).w(px(arc)).h(px(arc)).bg(color(side, 1));
-    vec![
-        square(s, s, "topLeft"),
-        square(right - arc, s, "topRight"),
-        square(right - arc, bottom - arc, "bottomRight"),
-        square(s, bottom - arc, "bottomLeft"),
-        gradient_rect((s, 0., inner_width, s), (0., 0.), color("top", 0), (0., s), color("top", 1)),
-        gradient_rect((s, bottom, inner_width, s), (0., 0.), color("bottom", 1), (0., s), color("bottom", 0)),
-        gradient_rect((0., s, s, inner_height), (0., 0.), color("left", 0), (s, 0.), color("left", 1)),
-        gradient_rect((right, s, s, inner_height), (0., 0.), color("right", 1), (s, 0.), color("right", 0)),
-        // The corners, each from the middle of its square to the card's corner.
-        gradient_rect((0., 0., s, s), (half, half), color("topLeft", 0), (s, s), color("topLeft", 1)),
-        gradient_rect((right, 0., s, s), (half, half), color("topRight", 0), (0., s), color("topRight", 1)),
-        gradient_rect((right, bottom, s, s), (half, half), color("bottomRight", 0), (0., 0.), color("bottomRight", 1)),
-        gradient_rect((0., bottom, s, s), (half, half), color("bottomLeft", 0), (s, 0.), color("bottomLeft", 1)),
-    ]
-}
-
 /// A balloon's timer (`BalloonImpl.startSmartFadeoutTimer`).
 #[derive(Clone, Copy)]
 enum Timer {
@@ -859,7 +806,7 @@ impl NotificationBalloons {
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.hover(id, *hovered, cx)))
             // A middle click hides it (`BalloonImpl`'s `isCloseByMouse`).
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.remove(id, cx)))
-            .children(shadow(width, height, theme))
+            .children(Shadow::Notification.paint(width, height, SHADOW_ARC, None, theme))
             .child(card)
             .child(canvas(move |element_bounds, _, _| bounds.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
             .into_any_element()

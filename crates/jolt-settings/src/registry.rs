@@ -56,9 +56,11 @@ fn pages() -> impl Iterator<Item = PageDecl> {
     PAGES.iter().copied().chain(colors)
 }
 
-/// The pages declared as `projectConfigurable`: the tree marks them, and their children, with the
-/// project icon (`SettingsTreeView.findConfigurableProject`). Inlay Hints is one that says it isn't
-/// (`VariableProjectAppLevel`).
+/// The pages the tree marks with the project icon (`SettingsTreeView.findConfigurableProject`): those
+/// declared as `projectConfigurable`, and those that aren't declared but made by such a page (Version
+/// Control's, `VcsManagerConfigurable.buildConfigurables`). A declared page doesn't take after its parent,
+/// and Inlay Hints, File Status Colors and Code Style (unless its scheme is the project's) say they aren't
+/// the project's (`VariableProjectAppLevel`).
 const PROJECT_PAGES: &[&str] = &[
     "preferences.general",
     "reference.settings.ide.settings.file-colors",
@@ -66,12 +68,18 @@ const PROJECT_PAGES: &[&str] = &[
     "preferences.pathVariables",
     "preferences.externalDependencies",
     "build.tools",
-    "preferences.sourceCode",
     "Errors",
     "fileTemplates",
     "File.Encoding",
     "editor.reader.mode",
     "project.propVCSSupport.Mappings",
+    "project.propVCSSupport.Confirmation",
+    "project.propVCSSupport.DirectoryMappings",
+    "project.propVCSSupport.Issue.Navigation",
+    "project.propVCSSupport.ChangelistConflict",
+    "project.propVCSSupport.CommitDialog",
+    "Shelf.Project.Settings",
+    "vcs.log",
     "vcs.Git",
     "actions.on.save",
 ];
@@ -190,7 +198,7 @@ const PAGES: &[PageDecl] = &[
     page("Shelf.Project.Settings", "project.propVCSSupport.Mappings", 0, VCS, "shelf.tab"),
     page("file.status.colors", "project.propVCSSupport.Mappings", 0, APPLICATION, "title.file.status.colors"),
     page("vcs.log", "project.propVCSSupport.Mappings", 0, "messages.VcsLogBundle", "vcs.log.settings.group.title"),
-    page("vcs.Git", "project.propVCSSupport.Mappings", 0, "messages.GitBundle", "settings.git.option.group"),
+    page("vcs.Git", "project.propVCSSupport.Mappings", -500, "messages.GitBundle", "settings.git.option.group"),
     // Build, Execution, Deployment.
     page("build.tools", "build", 0, "messages.ExternalSystemBundle", "settings.build.tools.display.name"),
     page("project.propDebugger", "build", 0, "messages.XDebuggerBundle", "debugger.configurable.display.name"),
@@ -395,12 +403,14 @@ mod tests {
                 "Confirmation",
                 "Directory Mappings",
                 "File Status Colors",
-                "Git",
                 "Issue Navigation",
                 "Log",
-                "Shelf"
+                "Shelf",
+                "Git"
             ]
         );
+        // `FileStatusColorsConfigurable` isn't the project's.
+        assert!(vcs.children.iter().all(|page| page.project_level != (page.id == "file.status.colors")));
         let colors = editor.find("reference.settingsdialog.IDE.editor.colors").unwrap();
         let languages = ["HTML", "JSON", "Markdown", "Python", "Shell Script", "TOML", "XML", "YAML"];
         assert_eq!(names(&colors.children), [&["General", "Language Defaults", "VCS"][..], &languages].concat());

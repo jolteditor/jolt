@@ -88,13 +88,15 @@ impl Braces<'_> {
             let rope = self.document.rope();
             found.retain(|(at, _)| syntax.is_in_script(rope.char_to_byte(range.start + at) + 1));
         }
+        // `CustomFileTypeBraceMatcher`: angle brackets always are in plain text.
+        let is_plain = self.document.syntax().is_none();
         let literals: Vec<(Range<usize>, Literal)> = self.document.literals(range.clone());
         let mut literals = literals.iter().peekable();
         found.retain_mut(|(at, bracket)| {
             *at += range.start;
             while literals.next_if(|(literal, _)| literal.end <= *at).is_some() {}
             literals.peek().is_none_or(|(literal, _)| *at < literal.start)
-                && (!matches!(bracket, '<' | '>') || self.document.is_type_bracket(*at))
+                && (!matches!(bracket, '<' | '>') || is_plain || self.document.is_type_bracket(*at))
         });
         found
     }
@@ -283,13 +285,16 @@ pub(crate) fn block_edge(document: &Document, caret: usize, end: bool) -> Option
     if start >= document.len_chars() {
         return None;
     }
-    let (inner, outer) = if end { ('{', '}') } else { ('}', '{') };
-    let whole = braces.at(start) == Some(inner);
+    // `isLStructuralBrace`: braces in code, all brackets alike in plain text.
+    let is_plain = document.syntax().is_none();
+    let opens =
+        |bracket: char, opening: bool| if is_plain { is_opening(bracket) == opening } else { bracket == if opening { '{' } else { '}' } };
+    let whole = braces.at(start).is_some_and(|bracket| opens(bracket, end));
     let mut depth = if whole { -1 } else { 0 };
     for (at, bracket) in braces.from(if end { start } else { start + 1 }, end) {
-        if bracket == inner {
+        if opens(bracket, end) {
             depth += 1;
-        } else if bracket == outer && at != start {
+        } else if opens(bracket, !end) && at != start {
             if depth == 0 {
                 return Some(at + usize::from(whole == end));
             }

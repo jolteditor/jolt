@@ -129,11 +129,17 @@ impl Editor {
     /// For the debug port: each caret's row and column, by offset, and how many rows there are.
     pub fn shown_carets(&self, cx: &App) -> String {
         let view = self.projection(cx);
-        let own = [(self.caret, self.shown_caret(view.as_deref()))];
-        let mut carets: Vec<_> =
-            self.secondary.iter().map(|caret| (caret.1, self.shown_place(*caret, view.as_deref()))).chain(own).collect();
+        let document = view.as_ref().map_or(&self.document, |view| &view.doc);
+        let column = |shown: Position, in_tab: usize| crate::column::logical(document, shown) + in_tab;
+        let own = [(self.caret, self.shown_caret(view.as_deref()), self.in_tab())];
+        let mut carets: Vec<_> = self
+            .secondary
+            .iter()
+            .map(|caret| (caret.1, self.shown_place(*caret, view.as_deref()), self.columns_into_tab(*caret)))
+            .chain(own)
+            .collect();
         carets.sort();
-        let carets: Vec<_> = carets.iter().map(|(_, shown)| format!("{}:{}", shown.line, shown.column)).collect();
+        let carets: Vec<_> = carets.iter().map(|&(_, shown, in_tab)| format!("{}:{}", shown.line, column(shown, in_tab))).collect();
         format!("{} of {}", carets.join(" "), view.map_or(self.document.line_count(), |view| view.doc.line_count()))
     }
 
@@ -227,6 +233,7 @@ impl Editor {
             }
             "EditorBackSpace" => self.smart_edits(|code, selection, _| code.backspace(Some(selection).filter(Range::is_empty)?.start), cx),
             "EditorTab" => return self.tab_out(cx),
+            "EditorLineEnd" if SmartKeysSettings::get(cx).smart_end && self.end_at_indent(cx) => return true,
             "EditorLineEnd" if self.secondary.is_empty() && SmartKeysSettings::get(cx).smart_end => {
                 let caret = self.caret_offset();
                 self.smart_edits(|code, _, _| code.line_end(caret), cx)

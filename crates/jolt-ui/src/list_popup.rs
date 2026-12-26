@@ -173,6 +173,8 @@ pub struct ListItem {
     pub mnemonic: Option<char>,
     /// The text's color, where it isn't the list's; a selected one has the selection's.
     pub color: Option<gpui::Hsla>,
+    /// The icon's color, where it isn't its own (`ColorizeProxyIcon`).
+    pub icon_color: Option<gpui::Hsla>,
     /// What typing finds it by besides its text (`ListPopupStep.getIndexedString`).
     pub indexed: Option<SharedString>,
 }
@@ -312,6 +314,7 @@ impl ListItem {
             search: SearchShow::Always,
             mnemonic: None,
             color: None,
+            icon_color: None,
             indexed: None,
         }
     }
@@ -865,7 +868,7 @@ impl ListPopup {
             // as the pattern goes.
             let (before, after) = (std::mem::take(&mut search.shown), shown.iter().map(|(at, _)| *at).collect::<Vec<_>>());
             search.closest.refiltered(&before, &after, &search.pattern, |at| match &search.all[at] {
-                ListEntry::Item(item) => &item.text,
+                ListEntry::Item(item) => item.indexed.as_ref().unwrap_or(&item.text),
                 _ => "",
             });
             search.shown = after;
@@ -2351,6 +2354,10 @@ impl Render for ListPopup {
                                         let own = if item.badge.is_some() { ICON_SIZE } else { icon_size };
                                         let shown = icon(path).size(px(sized_icons.map_or(own, |(_, size)| size)));
                                         let shown = shown.disabled(!item.enabled).marked(item.mark);
+                                        let shown = match item.icon_color {
+                                            Some(color) => shown.stroke(color),
+                                            None => shown,
+                                        };
                                         if let Some(color) = item.badge { shown.badge(color) } else { shown }
                                     })
                                     .when_some(self.on_icon_click.clone(), |icon, on_icon_click| {

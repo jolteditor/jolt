@@ -21,6 +21,16 @@ pub struct ContextAction {
     pub fixes: Option<Severity>,
     pub run: Rc<dyn Fn(&mut Window, &mut App)>,
     pub changed: Option<ChangedText>,
+    /// Beside its text in a list (`ShortcutProvider`).
+    pub shortcut: Option<SharedString>,
+    /// `EmptyIntentionAction`: there is nothing to do, but the light bulb shows for it.
+    pub is_empty: bool,
+}
+
+impl ContextAction {
+    pub fn new(text: impl Into<SharedString>, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        Self { text: text.into(), fixes: None, run: Rc::new(run), changed: None, shortcut: None, is_empty: false }
+    }
 }
 
 /// Finds what an action would make of the file's text, if it changes it.

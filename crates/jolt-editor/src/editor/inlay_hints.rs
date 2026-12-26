@@ -190,6 +190,20 @@ pub(super) struct Gap {
     pub hint: usize,
 }
 
+/// What moves a shown line's text: its hints, by column, and in a wrapped row after which column the text starts and where.
+#[derive(Clone, Default)]
+pub(super) struct Gaps {
+    pub hints: Vec<Gap>,
+    pub text_start: Option<(usize, f32)>,
+}
+
+impl std::ops::Deref for Gaps {
+    type Target = [Gap];
+    fn deref(&self) -> &[Gap] {
+        &self.hints
+    }
+}
+
 /// The hints of a text and their widths.
 #[derive(Clone, Default)]
 pub(super) struct ShownHints {
@@ -199,10 +213,11 @@ pub(super) struct ShownHints {
 
 impl ShownHints {
     /// The hints in a line of `shown`, which is `source` or what `view` shows of it.
-    pub fn gaps(&self, line: usize, source: &Document, shown: &Document, view: Option<&projection::Projection>) -> Vec<Gap> {
+    pub fn gaps(&self, line: usize, source: &Document, shown: &Document, view: Option<&projection::Projection>) -> Gaps {
+        let text_start = view.filter(|_| line < shown.line_count()).and_then(|view| view.text_start(line));
         // Only a part of a long line is laid out.
         if self.hints.is_empty() || line >= shown.line_count() || shown.line_len(line) > LONG_LINE {
-            return Vec::new();
+            return Gaps { hints: Vec::new(), text_start };
         }
         let start = shown.char_index(line, 0);
         let range = start..start + shown.line_len(line);
@@ -218,7 +233,7 @@ impl ShownHints {
             let folded = view.is_some_and(|view| view.logical(shown) != place);
             (shown.line == line && !folded).then_some(Gap { column: shown.column, width: *width, hint: number })
         });
-        gaps.collect()
+        Gaps { hints: gaps.collect(), text_start }
     }
 }
 
@@ -522,11 +537,8 @@ impl Editor {
     }
 
     /// The hints in a line shown.
-    pub(super) fn gaps(&self, line: usize, cx: &App) -> Vec<Gap> {
+    pub(super) fn gaps(&self, line: usize, cx: &App) -> Gaps {
         let hints = self.shown_hints(cx);
-        if hints.hints.is_empty() {
-            return Vec::new();
-        }
         let view = self.projection(cx);
         hints.gaps(line, &self.document, view.as_ref().map_or(&self.document, |view| &view.doc), view.as_deref())
     }
@@ -545,7 +557,7 @@ impl Editor {
         self.inlay_hints.past = (past > 0).then_some((self.caret, past));
     }
 
-    fn hints_at_caret(&self) -> usize {
+    pub(super) fn hints_at_caret(&self) -> usize {
         if self.column_mode { 0 } else { at(&self.inlay_hints.hints, self.caret_offset()).len() }
     }
 
@@ -558,65 +570,16 @@ impl Editor {
     pub(super) fn cross_hint(&mut self, right: bool, cx: &mut Context<Self>) -> bool {
         let (past, count) = (self.past_hints(), self.hints_at_caret());
         let past = match right {
+            _ if self.in_tab() > 0 => return false,
             true if past < count => past + 1,
             false if past > 0 => past - 1,
             _ => return false,
         };
         self.anchor = None;
         self.move_caret(self.caret, cx);
-        self.preferred_column = None;
+        self.desired_x = None;
         self.set_past_hints(past);
         cx.notify();
-        true
-    }
-
-    /// `moveCaretRelatively` by rows in a text with hints, which keeps the caret at one x (`myDesiredX`) rather than in one
-    /// column. Whether it did.
-    pub(super) fn move_by_rows(&mut self, action: &str, page: usize, extend: bool, window: &Window, cx: &mut Context<Self>) -> bool {
-        if self.inlay_hints.hints.is_empty() || self.column_mode {
-            return false;
-        }
-        let view = self.projection(cx);
-        let shown = self.shown_caret(view.as_deref());
-        let (bounds, _) = self.painted.get();
-        let left = |this: &Self, cx: &App| this.text_left(bounds, &this.gutter(cx), cx) - this.scroll.x;
-        let known = self.preferred_x.filter(|_| self.preferred_column.is_some());
-        let x = known.unwrap_or_else(|| {
-            let gaps = self.gaps(shown.line, cx).into_iter().filter(|gap| gap.column == shown.column);
-            let hints: f32 = gaps.take(self.past_hints()).map(|gap| gap.width).sum();
-            self.x_of(shown, window, cx) - left(self, cx) + px(hints)
-        });
-        let (paged, up) = (action.contains("Page"), action.ends_with("Up"));
-        if paged {
-            self.scroll_page(!up, cx);
-        }
-        let distance = if paged { page } else { 1 };
-        let last = view.as_ref().map_or(&self.document, |view| &view.doc).line_count() - 1;
-        let target = match &view {
-            Some(view) => view.row_from(shown.line, up, paged.then_some(page)),
-            None if up => shown.line.checked_sub(distance),
-            None => Some(shown.line + distance).filter(|row| *row <= last),
-        };
-        let (to, past) = match target {
-            Some(row) => {
-                let document = view.as_ref().map_or(&self.document, |view| &view.doc);
-                let (font, size) = self.font(cx);
-                let (column, past) = column_for_x(document, row, x, &self.metrics(cx), font, size, self.gaps(row, cx), window);
-                (Position { line: row, column }, past)
-            }
-            None if up => (Position::default(), 0),
-            None => {
-                let document = view.as_ref().map_or(&self.document, |view| &view.doc);
-                (Position { line: last, column: document.line_len(last) }, usize::MAX)
-            }
-        };
-        match &view {
-            Some(view) => self.set_shown_caret(view, to, extend, cx),
-            None => self.set_caret(to, extend, cx),
-        }
-        self.set_past_hints(past.min(self.hints_at_caret()));
-        self.preferred_column = Some(to.column);
-        self.preferred_x = Some(x);
         true
     }
 
@@ -757,7 +720,7 @@ impl Editor {
         let top = (line as i32 * line_height + (line_height - style.height) / 2) as f32;
         let mut earlier: Option<Gap> = None;
         let mut left = 0.;
-        for gap in gaps {
+        for gap in gaps.hints {
             // Hints at one place follow each other.
             left = match earlier {
                 Some(before) if before.column == gap.column => left + before.width,
@@ -852,7 +815,8 @@ impl Editor {
             // `PresentationFactory.showTooltip`: at the mouse.
             let (bounds, _) = self.painted.get();
             let x = event.position.x - self.text_left(bounds, &self.gutter(cx), cx) + self.scroll.x;
-            self.show_hint_at(EditorHint::new(color_text(color), HintPosition::Above), offset, Some(f32::from(x)), cx);
+            let place = HintPlace::InLine { offset, x: f32::from(x) };
+            self.show_hint_at(EditorHint::new(color_text(color), HintPosition::Above), place, cx);
             return true;
         }
         let asked =

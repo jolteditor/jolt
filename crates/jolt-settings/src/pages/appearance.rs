@@ -908,10 +908,8 @@ impl Render for AppearancePage {
             .top_gap(SMALL_ROW_GAP),
             Row::group_rows_range(message(IDE, "group.ui.options", cx)),
             columns.next().expect("UI options"),
-            Row::new(vec![
-                Cell::field(Button::new("background-image", background.clone()).unported(), background_width).searchable(background),
-            ])
-            .indent(1),
+            Row::new(vec![Cell::button(Button::new("background-image", background.clone()).unported(), background, background_width)])
+                .indent(1),
             Row::group_rows_range("Tree Views"),
             columns.next().expect("tree views"),
             Row::group_rows_range(message(IDE, "group.window.options", cx)),

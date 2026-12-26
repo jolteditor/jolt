@@ -130,13 +130,24 @@ impl Editor {
 
     pub(super) fn many_edit(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {
         let ranges = self.ranges();
+        let mut asides = self.columns_past_ends();
         let parts = text.split('\n').collect::<Vec<_>>();
         let mut changes = Vec::new();
         for (i, (a, b)) in ranges.iter().copied().enumerate() {
             let (mut start, mut end) = (self.char_index(a), self.char_index(b));
             let mut insert = if parts.len() == ranges.len() { parts[i].trim_end_matches('\r').to_string() } else { text.to_string() };
             if a == b {
+                // Past its line's end a caret has nothing before it, and after it the next line, which comes to where it is.
+                let past = a.column.saturating_sub(self.document.line_len(a.line));
+                let next = a.line + 1;
                 match id {
+                    "EditorBackSpace" if past > 0 => {}
+                    "EditorDelete" | "$Delete" if past > 0 => {
+                        if next < self.document.line_count() {
+                            end = self.document.char_index(next, 0);
+                            insert = " ".repeat(if self.document.line_len(next) > 0 { past } else { 0 });
+                        }
+                    }
                     "EditorBackSpace" if a.column == 0 && a.line > 0 => {
                         start = self.document.char_index(a.line - 1, self.document.line_len(a.line - 1))
                     }
@@ -151,7 +162,12 @@ impl Editor {
                 }
             }
             if id == "EditorTab" {
-                insert = self.document.tab_text(crate::column::logical(&self.document, a))
+                let in_tab = match a == b {
+                    true if b == self.caret => self.in_tab(),
+                    true => self.columns_into_tab((a, b)),
+                    false => 0,
+                };
+                insert = self.document.tab_text(crate::column::logical(&self.document, a) + in_tab)
             }
             if matches!(id, "EditorEnter" | "EditorStartNewLine") {
                 let row = self.document.line(a.line);
@@ -162,10 +178,16 @@ impl Editor {
                 }
                 insert = format!("\n{indent}");
             }
-            let caret = Some(insert.chars().count());
+            // The spaces that go before the next line go after the caret.
+            let fills = end > start && a == b && matches!(id, "EditorDelete" | "$Delete");
+            let caret = Some(if fills { 0 } else { insert.chars().count() });
             changes.push(Change { range: start..end, text: insert, caret, selects: None });
         }
         self.replace_at_carets(changes, id == "type" && !text.contains('\n'), cx);
+        if id == "EditorBackSpace" {
+            asides.iter_mut().for_each(|columns| *columns = columns.saturating_sub(1));
+            self.put_past_ends(&asides, cx);
+        }
     }
 
     /// Applies simultaneous changes, in document order, as one undoable replacement. False if they
@@ -257,7 +279,7 @@ impl Editor {
             "EditorEscape" => {
                 let oldest = self.secondary[0].1;
                 self.secondary.clear();
-                self.preferred_column = None;
+                self.desired_x = None;
                 self.set_caret(oldest, false, cx);
             }
             "$Copy" | "CopyAsPlainText" | "CopyAsRichText" | "$Cut" => self.copy(id, cx),

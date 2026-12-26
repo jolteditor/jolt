@@ -173,6 +173,7 @@ impl Editor {
     }
 
     pub(super) fn put_own_caret(&mut self, caret: CaretState) {
+        let caret = self.select_text(caret);
         self.anchor = caret.selects().then_some(caret.lead);
         self.caret = caret.caret;
         self.apart.retain(|state| state.pair() != caret.pair());
@@ -180,7 +181,7 @@ impl Editor {
     }
 
     pub(super) fn put_other_carets<C: Into<CaretState>>(&mut self, carets: Vec<C>) {
-        let carets: Vec<CaretState> = carets.into_iter().map(Into::into).collect();
+        let carets: Vec<CaretState> = carets.into_iter().map(|caret| self.select_text(caret.into())).collect();
         self.secondary = carets.iter().map(|caret| caret.pair()).collect();
         self.apart.retain(|state| !self.secondary.contains(&state.pair()));
         self.apart.extend(carets.into_iter().filter(|caret| caret.is_apart()));
@@ -210,10 +211,12 @@ impl Editor {
     }
 
     /// `selectLineAtCaret` and `setUnknownDirection`: the caret stays where it was clicked.
-    pub(super) fn select_clicked_line(&mut self, place: Position, cx: &mut Context<Self>) {
+    pub(super) fn select_clicked_line(&mut self, spot: caret_moves::Spot, cx: &mut Context<Self>) {
+        let place = spot.place;
         let line = self.line_range(place.line);
         self.without_scrolling(|this| this.set_caret(place, false, cx));
         self.put_own_caret(CaretState { either_way: true, ..CaretState::selecting(line, self.caret) });
+        self.put_beside(spot);
         self.drag = Some(Granularity::Line(place.line));
         self.clicked_selection = Some((line, std::time::Instant::now()));
     }
@@ -235,11 +238,11 @@ impl Editor {
     pub(super) fn select_from(&mut self, from: CaretState, edge: Option<usize>) {
         let (start, end) = from.selection();
         if edge.is_some_and(|edge| edge > 0 && self.char_index(from.lead) == edge) {
-            return self.put_own_caret(from.with_caret(self.caret));
+            return self.put_own_caret(from.with_caret(self.in_text(self.caret)));
         }
         let lead = if edge.is_some() || !from.is_inside() && !from.either_way {
             from.lead
-        } else if self.caret > from.lead {
+        } else if self.in_text(self.caret) > from.lead {
             start
         } else {
             end

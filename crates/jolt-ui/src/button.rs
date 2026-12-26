@@ -24,7 +24,7 @@ pub const INSETS: f32 = 3.;
 /// `Button.minimumSize`'s width plus the insets.
 pub const MIN_WIDTH: f32 = 78.;
 /// A small button's insets at its sides, and at its top and bottom (`DarculaButtonPainter.getBorderInsets`).
-const SMALL_INSETS: (f32, f32) = (2., 1.);
+pub(crate) const SMALL_INSETS: (f32, f32) = (2., 1.);
 
 /// A button's height: `Button.minimumSize`'s with the focus room.
 pub fn height(cx: &App) -> f32 {
@@ -244,8 +244,11 @@ impl Button {
             Some((true, ..)) if self.custom.is_none() => cx.theme().color_or("Button.default.focusedBorderColor", 0x537699),
             _ => colors.border,
         };
-        let body =
-            if self.small { vec![small_body(colors, ring.is_some(), cx)] } else { body_layers(body_width, colors.fill, border, ring, cx) };
+        let body = if self.small {
+            vec![small_body(colors.fill, colors.border, ring.is_some(), cx)]
+        } else {
+            body_layers(body_width, colors.fill, border, ring, cx)
+        };
         let mut button = div()
             .id(self.id)
             .relative()
@@ -372,7 +375,7 @@ fn body_layers(
 
 /// A small button's body (`DarculaButtonUI.paint`), and its outline a pixel in from the bounds, for which a ring 2 pixels wide
 /// on the bounds stands in while it is focused (`DarculaButtonPainter.paintBorder`).
-fn small_body(colors: Colors, focused: bool, cx: &App) -> gpui::AnyElement {
+pub(crate) fn small_body(fill: Option<gpui::Hsla>, border: gpui::Hsla, focused: bool, cx: &App) -> gpui::AnyElement {
     let arc = cx.theme().int("Button.arc", 6) as f32;
     let focus = cx.theme().color_or("Component.focusColor", 0x3871E1);
     let paint = move |bounds: gpui::Bounds<gpui::Pixels>, _: (), window: &mut Window, cx: &mut App| {
@@ -386,10 +389,10 @@ fn small_body(colors: Colors, focused: bool, cx: &App) -> gpui::AnyElement {
             ring.extend(rectangle(inset + width, inset + width, arc - 1.));
             ring
         };
-        if let Some(fill) = colors.fill {
+        if let Some(fill) = fill {
             crate::java2d::fill_even_odd(&rectangle(SMALL_INSETS.0, SMALL_INSETS.1, arc), fill, bounds, window, cx);
         }
-        let (outline, color) = if focused { (ring(0., 2., arc + 1.), focus) } else { (ring(1., 1., arc), colors.border) };
+        let (outline, color) = if focused { (ring(0., 2., arc + 1.), focus) } else { (ring(1., 1., arc), border) };
         crate::java2d::fill_even_odd(&outline, color, bounds, window, cx);
     };
     gpui::canvas(|_, _, _| {}, paint).absolute().size_full().into_any_element()

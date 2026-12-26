@@ -33,6 +33,8 @@ mod asking;
 mod backdrops;
 mod braces;
 mod calls;
+mod caret_animation;
+mod caret_moves;
 pub(crate) mod caret_state;
 mod carets;
 pub(crate) mod code_lens;
@@ -51,11 +53,14 @@ mod expand_word;
 pub(crate) mod find_next;
 pub(crate) mod folding;
 mod following;
+pub(crate) mod font_sample;
 pub(crate) mod font_size;
 pub(crate) mod fragment;
 mod glide;
+mod go_to_line;
 pub(crate) mod gutter_icons;
 mod gutter_mouse;
+pub(crate) mod hard_wrap;
 pub(crate) mod highlighting;
 pub(crate) mod hover_popup;
 pub(crate) mod inlay_hints;
@@ -78,6 +83,7 @@ pub(crate) mod renaming;
 mod scrolling;
 mod selected_changes;
 pub(crate) mod semantic;
+mod separators;
 mod smart_typing;
 pub(crate) mod snippet;
 mod stripe_hover;
@@ -92,7 +98,7 @@ pub mod view_state;
 mod word_completion;
 pub(crate) mod writing;
 use caret_state::CaretState;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -113,10 +119,11 @@ use crate::gutter::Annotations;
 use crate::document::Document;
 use crate::error_stripe::{self, ErrorStripe};
 use crate::gutter::{GutterLayout, string_width};
-use crate::metrics::{DEFAULT_LINE_SPACING, EditorMetrics};
+use crate::letter_spacing::{self, Spacers};
+use crate::metrics::{EditorMetrics, Spacing};
 use crate::replacement::ReplacementPreview;
 use crate::search::{MATCHES_LIMIT, Search, SearchOptions, first_from};
-use inlay_hints::Gap;
+use inlay_hints::{Gap, Gaps};
 use jolt_ui::balloon::Position as HintPosition;
 use jolt_ui::editor_hint::EditorHint;
 use jolt_ui::label_balloon::LabelBalloons;
@@ -136,8 +143,6 @@ const CARET_WIDTH: f32 = 2.;
 fn mirrored_text_inset(cx: &App) -> Pixels {
     error_stripe::width(cx)
 }
-/// `EditorCaretPainter.CARET_DIRECTION_MARK_SIZE`: the most the caret's ends round.
-const CARET_DIRECTION_MARK_SIZE: f32 = 3.;
 /// `editor.gutter.linenumber.font.size.delta`'s default.
 const LINE_NUMBER_FONT_SIZE_DELTA: f32 = -1.;
 /// `editor.virtual.lines`: empty lines the editor can scroll past the end (`getAdditionalLinesCount`).
@@ -286,6 +291,7 @@ pub const ACTIONS: &[&str] = &[
     "GotoImplementation",
     "GotoRelated",
     "ReformatCode",
+    "ShowReformatFileDialog",
     "OptimizeImports",
     "RenameElement",
     "IntroduceVariable",
@@ -362,7 +368,7 @@ pub const ACTIONS: &[&str] = &[
     "EditorResetFontSizeGlobal",
 ];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Position {
     pub line: usize,
     /// A character index into the line.
@@ -517,12 +523,20 @@ impl EditorKind {
 }
 
 /// The hint showing.
+/// What a hint points at.
+#[derive(Clone, Copy)]
+enum HintPlace {
+    /// The character at an offset.
+    Character(usize),
+    /// `x` in the text's width, in the line with the character at `offset`.
+    InLine { offset: usize, x: f32 },
+    /// A place in the text, which is a line's top for a hint below that line.
+    Point(f32, f32),
+}
+
 struct ShownHint {
     hint: EditorHint,
-    /// The character that it is for.
-    offset: usize,
-    /// Where it points in the text's width, if not at the character.
-    x: Option<f32>,
+    place: HintPlace,
     /// Hides it on a key.
     _keys: gpui::Subscription,
 }
@@ -586,30 +600,38 @@ pub struct Editor {
     focus_handle: FocusHandle,
     scroll: Point<Pixels>,
     caret: Position,
-    caret_shown: bool,
+    /// Where the carets are on their way, and how much of them shows.
+    caret_animation: Rc<RefCell<caret_animation::CaretAnimation>>,
     blink_epoch: usize,
     blinker: usage_example::Blinker,
     /// The scheme that the text shows in, if not the editors'.
     own_scheme: Option<Arc<jolt_theme::EditorColorsScheme>>,
     sample: Option<color_sample::Sample>,
+    /// The font that the text shows in, if not the editors'.
+    own_font: Option<font_sample::EditorFont>,
+    preview_text: Option<font_sample::PreviewText>,
     /// The bounds of the last paint and the widest line painted so far, for scrolling.
     painted: Rc<Cell<(Bounds<Pixels>, Pixels)>>,
     /// Whether the view got too short to show the caret, which was in it.
     caret_covered: Rc<Cell<bool>>,
+    /// Whether the view got so large that it shows more than there is.
+    past_end: Rc<Cell<bool>>,
     stripe: Entity<ErrorStripe>,
     horizontal: Entity<Scrollbar>,
     /// Where the selection started; the caret is its other end. None without a selection.
     anchor: Option<Position>,
-    /// The column up and down moves keep through shorter lines.
-    preferred_column: Option<usize>,
+    /// What up and down moves keep to through shorter lines.
+    desired_x: Option<caret_moves::DesiredX>,
+    /// How many columns the caret is into the tab at its place.
+    in_tab: Option<(Position, usize)>,
+    /// The x of the caret furthest past its line's end, from the text's left.
+    far_caret: Cell<Pixels>,
     /// Where the caret is, and where in the rows shown, while it is in the space beside a wrap: a wrapped row's end, past it, or in
     /// the next one's indentation.
     beside_wrap: Option<(Position, Position)>,
     inlay_hints: inlay_hints::InlayHints,
     code_lenses: code_lens::CodeLenses,
     folding: folding::Folding,
-    /// Where the caret stays in moves up and down past hints, from the text's left; only while `preferred_column` is set.
-    preferred_x: Option<Pixels>,
     caret_memory: Vec<((Position, Position), each_caret::CaretMemory)>,
     /// An action runs for one of several carets.
     for_each_caret: bool,
@@ -722,6 +744,10 @@ pub struct Editor {
     excerpt: Option<excerpt::Excerpt>,
     /// The vertical scroll bar without an error stripe (`setErrorStripeVisible(false)`): a plain one that hides.
     plain_bar: Option<Entity<Scrollbar>>,
+    /// Whether an embedded editor has scroll bars.
+    field_bars: bool,
+    field_margin: Option<hard_wrap::FieldMargin>,
+    auto_wrap: Option<hard_wrap::AutoWrap>,
     /// Whether the text gets the full analysis (`FileHighlightingSetting.FORCE_HIGHLIGHTING`), as
     /// a project file's does; the status icon shows its finished analysis as `InspectionsOK`,
     /// or as `InspectionsOKEmpty` for text with less (a revision outside the project).
@@ -949,6 +975,7 @@ impl EditorThumbnail {
         frame.font_size *= ratio;
         frame.number_font_size *= ratio;
         frame.metrics.space_width *= ratio;
+        frame.metrics.stub_width *= ratio;
         frame.metrics.ascent = (frame.metrics.ascent as f32 * ratio).round() as i32;
         frame.metrics.line_height = f32::from(frame.line_height).ceil() as i32;
         frame.metrics.font = FontMetrics::new(&frame.font.family, frame.font_size, gpui::FontWeight::NORMAL, cx);
@@ -976,8 +1003,9 @@ struct Frame {
     lenses: Option<code_lens::ShownLenses>,
     /// How many of the hints at the caret's place are before it.
     caret_past_hints: usize,
-    /// Where the other carets are shown, and what they select.
-    secondary: Vec<Position>,
+    caret_in_tab: usize,
+    /// Where the other carets are shown, with how many columns they are into a tab there, and what they select.
+    secondary: Vec<(Position, usize)>,
     other_selections: Vec<Span>,
     /// The colors' scheme.
     scheme: Arc<jolt_theme::EditorColorsScheme>,
@@ -986,6 +1014,11 @@ struct Frame {
     scroll: Point<Pixels>,
     caret: Position,
     caret_visible: bool,
+    caret_animation: Rc<RefCell<caret_animation::CaretAnimation>>,
+    /// The carets' places in the text, and how far aside of them they are shown: the others' first.
+    caret_places: Vec<(Position, usize)>,
+    /// The x of the caret furthest past its line's end, from the text's left.
+    far_caret: Pixels,
     /// Whether the caret row is marked in the gutter alone (a renderer's).
     caret_row_in_gutter: bool,
     /// The gutter is as wide as centers the text (`calcAnnotationExtraSize`).
@@ -994,12 +1027,15 @@ struct Frame {
     colors: Colors,
     font: Font,
     font_size: Pixels,
+    bold_weight: gpui::FontWeight,
     metrics: EditorMetrics,
     number_font_size: Pixels,
     number_metrics: FontMetrics,
     painted: Rc<Cell<(Bounds<Pixels>, Pixels)>>,
     /// Whether the view got too short to show the caret, which was in it.
     caret_covered: Rc<Cell<bool>>,
+    /// Whether the view got so large that it shows more than there is.
+    past_end: Rc<Cell<bool>>,
     vertical_range: Rc<Cell<ScrollRange>>,
     horizontal_range: Rc<Cell<ScrollRange>>,
     entity: Entity<Editor>,
@@ -1021,6 +1057,8 @@ struct Frame {
     current_match: Option<(Position, Position)>,
     /// The places of a snippet, with their outlines' colors.
     templates: Vec<([Span; 1], Hsla)>,
+    /// Whether selection and highlighting end with the text (`EditorImpl.isHuggingHighlighting`).
+    hugs: bool,
     /// Rounded selection and highlighting (`EditorSettings.rounded_highlighting`).
     rounded: bool,
     annotation: Option<ShownAnnotation>,
@@ -1043,6 +1081,8 @@ struct Frame {
     /// The column of its right margin.
     right_margin: usize,
     right_margin_shown: bool,
+    /// Whether lines between methods are shown.
+    has_separators: bool,
     soft_margins: Vec<usize>,
     /// Where the syntax's attributes don't count (`TextAttributes.ERASE_MARKER`), in characters of the document.
     erased: Vec<std::ops::Range<usize>>,
@@ -1066,6 +1106,13 @@ impl Editor {
     /// error stripe or inspection widget, and `placeholder` while it is empty.
     pub fn set_embedded(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.embedded = Some(placeholder.into());
+        cx.notify();
+    }
+
+    /// The scroll bars of a field from `EditorTextFieldProvider`, with an error stripe
+    /// (`ErrorStripeEditorCustomization.ENABLED`). A plain `EditorTextField` has none.
+    pub fn show_field_bars(&mut self, cx: &mut Context<Self>) {
+        self.field_bars = true;
         cx.notify();
     }
 
@@ -1295,7 +1342,7 @@ impl Editor {
         self.column_mode = false;
         self.caret = self.position_of(offset.min(self.document.len_chars()));
         self.layout.reveal(offset);
-        self.preferred_column = None;
+        self.desired_x = None;
         if self.painted.get().0.size.height > px(0.) {
             self.scroll_caret_to_center(cx);
         } else {
@@ -1316,19 +1363,28 @@ impl Editor {
         cx.notify();
     }
 
-    /// The largest vertical scroll offset (`getVerticalScrollBar().getMaximum()` less the
-    /// visible height).
     /// The lines and columns to scroll past the text, a page of lines if the settings say so.
     fn additional(&self, cx: &App) -> (f32, f32) {
-        let (lines, columns) = self.kind.additional();
-        if self.kind != EditorKind::MainEditor || !cx.try_global::<crate::GeneralSettings>().is_some_and(|it| it.page_at_bottom) {
+        // `EditorTextField.setupTextFieldEditor`, `EditorTextFieldProviderImpl.applyDefaultSettings`.
+        let is_field = self.embedded.is_some() || self.one_line;
+        let field_columns = if self.field_bars { ADDITIONAL_COLUMNS } else { 1. };
+        let (lines, mut columns) = if is_field { (0., field_columns) } else { self.kind.additional() };
+        // `shouldRespectAdditionalColumns`.
+        let (bounds, widest) = self.painted.get();
+        if self.soft_wraps() && widest <= bounds.size.width - self.beside_text(&self.gutter(cx), cx) {
+            columns = 0.;
+        }
+        if is_field || self.kind != EditorKind::MainEditor || !cx.try_global::<crate::GeneralSettings>().is_some_and(|it| it.page_at_bottom)
+        {
             return (lines, columns);
         }
         // `EditorSizeManager.getPreferredHeight`.
-        let height = self.painted.get().0.size.height / self.metrics(cx).line_height_px();
+        let height = bounds.size.height / self.metrics(cx).line_height_px();
         ((height - 2.).max(1.), columns)
     }
 
+    /// The largest vertical scroll offset (`getVerticalScrollBar().getMaximum()` less the
+    /// visible height).
     pub fn max_scroll_y(&self, cx: &App) -> Pixels {
         let metrics = self.metrics(cx);
         let (bounds, widest) = self.painted.get();
@@ -1356,7 +1412,11 @@ impl Editor {
 
     pub fn new(document: Arc<Document>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
-        cx.on_focus(&focus_handle, window, |this, _, cx| this.restart_blink(cx)).detach();
+        cx.on_focus(&focus_handle, window, |this, _, cx| {
+            this.caret_animation.borrow_mut().motion.gained_focus = true;
+            this.restart_blink(cx);
+        })
+        .detach();
         cx.on_blur(&focus_handle, window, |this, _, cx| {
             this.hint = None;
             this.blink_epoch += 1;
@@ -1460,23 +1520,27 @@ impl Editor {
             focus_handle,
             scroll: Point::default(),
             caret: Position::default(),
-            caret_shown: true,
+            caret_animation: Rc::new(RefCell::new(caret_animation::CaretAnimation::new(cx.background_executor().now()))),
             blink_epoch: 0,
             blinker: usage_example::Blinker::default(),
             own_scheme: None,
             sample: None,
+            own_font: None,
+            preview_text: None,
             painted: Rc::new(Cell::new((Bounds::default(), px(0.)))),
             caret_covered: Default::default(),
+            past_end: Default::default(),
             stripe,
             horizontal,
             secondary: Vec::new(),
             anchor: None,
-            preferred_column: None,
+            desired_x: None,
             beside_wrap: None,
             inlay_hints: Default::default(),
             code_lenses: Default::default(),
             folding: Default::default(),
-            preferred_x: None,
+            in_tab: None,
+            far_caret: Cell::new(px(0.)),
             caret_memory: Vec::new(),
             for_each_caret: false,
             drag: None,
@@ -1537,6 +1601,9 @@ impl Editor {
             line_markers_hidden: false,
             excerpt: None,
             plain_bar: None,
+            field_bars: false,
+            field_margin: None,
+            auto_wrap: None,
             inspected: Inspected::Fully,
             programmatic: false,
             kind: EditorKind::MainEditor,
@@ -1643,37 +1710,6 @@ impl Editor {
         self.caret
     }
 
-    /// Shows the caret and starts it blinking again, as a caret move does.
-    fn restart_blink(&mut self, cx: &mut Context<Self>) {
-        self.caret_shown = true;
-        self.blink_epoch += 1;
-        let epoch = self.blink_epoch;
-        let settings = EditorSettings::get(cx);
-        if !settings.blink_caret {
-            cx.notify();
-            return;
-        }
-        let period = Duration::from_millis(settings.blink_period_ms);
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(period).await;
-                let blinking = this.update(cx, |this, cx| {
-                    if this.blink_epoch != epoch {
-                        return false;
-                    }
-                    this.caret_shown = !this.caret_shown;
-                    cx.notify();
-                    true
-                });
-                if !matches!(blinking, Ok(true)) {
-                    break;
-                }
-            }
-        })
-        .detach();
-        cx.notify();
-    }
-
     /// Gives the editor an `EditorTextField`'s font (`setFontInheritedFromLAF`), lines a font
     /// height apart.
     pub fn set_field_font(&mut self, font: gpui::Font, size: Pixels, cx: &mut Context<Self>) {
@@ -1695,6 +1731,14 @@ impl Editor {
         self.anchor = Some(Position::default());
         let end = Position { line: last_line, column: self.document.line_len(last_line) };
         self.move_caret(end, cx);
+    }
+
+    /// `EditorTextField.selectAll`: the caret stays.
+    pub fn select_all_around_caret(&mut self, cx: &mut Context<Self>) {
+        self.secondary.clear();
+        let last_line = self.document.line_count() - 1;
+        let end = Position { line: last_line, column: self.document.line_len(last_line) };
+        self.select_around_caret((Position::default(), end), cx);
     }
 
     /// `SelectInEditorManagerImpl.selectInEditor` without the normal selection: the caret at the
@@ -1799,31 +1843,39 @@ impl Editor {
     /// one-line mode; a field font stands for a text area's (no spacing) unless it is an editor
     /// text field's ([`Self::set_editor_field_font`]).
     fn metrics(&self, cx: &App) -> EditorMetrics {
+        if let Some(own) = &self.own_font {
+            return EditorMetrics::new(&own.font.family, own.size, own.spacing, cx);
+        }
         match &self.field_font {
             Some((font, size)) => {
-                let spacing = if self.field_font_spaced && !self.one_line { Self::line_spacing(cx) } else { 1. };
+                let mut spacing = if self.field_font_spaced { Spacing::of(cx.theme()) } else { Spacing::NONE };
+                if self.one_line {
+                    spacing.line = 1.;
+                }
                 EditorMetrics::new(&font.family, *size, spacing, cx)
             }
             None => {
                 let (_, size) = self.font(cx);
-                EditorMetrics::new(&cx.theme().editor_font_family, size, Self::line_spacing(cx), cx)
+                EditorMetrics::new(&cx.theme().editor_font_family, size, Spacing::of(cx.theme()), cx)
             }
         }
     }
 
-    /// The colors scheme's line spacing (`EditorColorsScheme.getLineSpacing`).
-    fn line_spacing(cx: &App) -> f32 {
-        let theme = cx.theme();
-        theme.editor_line_spacing.or_else(|| theme.editor_scheme().line_spacing()).unwrap_or(DEFAULT_LINE_SPACING)
+    fn font(&self, cx: &App) -> (gpui::Font, Pixels) {
+        if let Some(own) = &self.own_font {
+            return (own.font.clone(), own.size);
+        }
+        self.field_font.clone().unwrap_or_else(|| (cx.theme().editor_font(), self.font_size.unwrap_or(cx.theme().editor_font_size)))
     }
 
-    fn font(&self, cx: &App) -> (gpui::Font, Pixels) {
-        self.field_font.clone().unwrap_or_else(|| (cx.theme().editor_font(), self.font_size.unwrap_or(cx.theme().editor_font_size)))
+    /// The weight of bold text (`FontPreferences.getBoldSubFamily`).
+    fn bold_weight(&self, cx: &App) -> gpui::FontWeight {
+        self.own_font.as_ref().map_or(cx.theme().editor_bold_weight, |own| own.bold_weight)
     }
 
     fn editor_metrics(cx: &App) -> EditorMetrics {
         let theme = cx.theme();
-        EditorMetrics::new(&theme.editor_font_family, theme.editor_font_size, Self::line_spacing(cx), cx)
+        EditorMetrics::new(&theme.editor_font_family, theme.editor_font_size, Spacing::of(theme), cx)
     }
 
     fn move_caret(&mut self, position: Position, cx: &mut Context<Self>) {
@@ -1831,10 +1883,15 @@ impl Editor {
         self.kill = None;
         self.completion_disturbed(cx);
         let line = position.line.min(self.document.line_count().saturating_sub(1));
-        let column = if self.column_mode { position.column } else { position.column.min(self.document.line_len(line)) };
+        let end = self.document.line_len(line);
+        let column = if self.has_virtual_space(cx) { position.column } else { position.column.min(end) };
         self.caret = Position { line, column };
         self.forget_apart();
+        if column > end || self.anchor.is_some_and(|anchor| self.in_text(anchor) != anchor) {
+            self.put_own_caret(self.own_caret());
+        }
         self.beside_wrap = None;
+        self.in_tab = None;
         self.set_past_hints(0);
         self.forget_folded_caret();
         self.layout.reveal(self.caret_offset());
@@ -1851,7 +1908,7 @@ impl Editor {
             projection.as_ref().map_or(&self.document, |p| &p.doc),
             &metrics,
             bounds,
-            widest,
+            widest.max(self.far_caret.get()),
             self.beside_text(&gutter, cx),
             self.scroll,
             self.additional(cx),
@@ -2299,7 +2356,7 @@ impl Editor {
         self.secondary = others.to_vec();
         self.anchor = Some(start);
         self.caret = end;
-        self.preferred_column = None;
+        self.desired_x = None;
         if reveal && let Some(&(_, next)) = spans.iter().find(|span| span.1 >= before) {
             self.scroll_to_center(next, cx);
         }
@@ -2332,7 +2389,7 @@ impl Editor {
         self.anchor = Some(self.position_of(start));
         self.caret = self.position_of(end);
         self.layout.reveal(end);
-        self.preferred_column = None;
+        self.desired_x = None;
         self.search_selected = Some(self.own_caret());
         self.scroll_caret_to_center(cx);
         self.restart_blink(cx);
@@ -2507,7 +2564,7 @@ impl Editor {
         if let Some(block) = self.block() {
             return format!("{} carets", block.last - block.first + 1);
         }
-        let column = self.document.visual_column(self.caret.line, self.caret.column);
+        let column = crate::column::logical(&self.document, self.caret) + self.in_tab();
         let mut text = format!("{}:{}", self.caret.line + 1, column + 1);
         if let Some((start, end)) = self.selection() {
             let chars = self.char_index(end) - self.char_index(start);
@@ -2597,7 +2654,7 @@ impl Editor {
         let width = px(self.gutter(cx).width);
         let view = self.projection(cx);
         let caret = self.shown_caret(view.as_deref());
-        let visual = view.as_ref().map_or(&self.document, |p| &p.doc).visual_column(caret.line, caret.column);
+        let visual = crate::column::logical(view.as_ref().map_or(&self.document, |p| &p.doc), caret) + self.in_tab();
         // `visualPositionToXY`, in whole pixels.
         let hints = self.hints_width_before(caret, cx);
         let x = width + px((visual as f32 * metrics.space_width + hints).trunc()) - self.scroll.x;
@@ -2631,11 +2688,31 @@ impl Editor {
 
     /// `HintManagerImpl.showEditorHint` with `HIDE_BY_ANY_KEY`, at the character `offset`.
     pub(crate) fn show_hint(&mut self, hint: EditorHint, offset: usize, cx: &mut Context<Self>) {
-        self.show_hint_at(hint, offset, None, cx);
+        self.show_hint_at(hint, HintPlace::Character(offset), cx);
     }
 
-    /// The same, pointing at a place `x` in the text's width.
-    fn show_hint_at(&mut self, hint: EditorHint, offset: usize, x: Option<f32>, cx: &mut Context<Self>) {
+    /// `FileInEditorProcessor.showHint`: under the caret, or in the middle of the view's edge that it is beyond.
+    pub fn hint_under_caret(&mut self, mut hint: EditorHint, cx: &mut Context<Self>) {
+        let (bounds, _) = self.painted.get();
+        let (width, height) = (f32::from(bounds.size.width) - self.gutter(cx).width, f32::from(bounds.size.height));
+        let (left, top) = (f32::from(self.scroll.x), f32::from(self.scroll.y));
+        let (x, y) = self.hint_place(self.caret_offset(), cx);
+        // `EditorUtil.isPrimaryCaretVisible`.
+        if (left..left + width).contains(&x) && (top..top + height).contains(&y) {
+            return self.show_hint(hint, self.caret_offset(), cx);
+        }
+        let middle = left + (width / 2.).trunc();
+        let y = if y < top {
+            hint.position = HintPosition::Below;
+            top - self.metrics(cx).line_height as f32
+        } else {
+            hint.position = HintPosition::Above;
+            top + height
+        };
+        self.show_hint_at(hint, HintPlace::Point(middle, y), cx);
+    }
+
+    fn show_hint_at(&mut self, hint: EditorHint, place: HintPlace, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let keys = cx.intercept_keystrokes(move |_, _, cx| {
             this.update(cx, |this, cx| {
@@ -2647,7 +2724,7 @@ impl Editor {
             })
             .ok();
         });
-        self.hint = Some(ShownHint { hint, offset, x, _keys: keys });
+        self.hint = Some(ShownHint { hint, place, _keys: keys });
         cx.notify();
     }
 
@@ -2671,10 +2748,13 @@ impl Editor {
     }
 
     fn render_hint(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let ShownHint { hint, offset, x: pointed, .. } = self.hint.as_ref()?;
+        let ShownHint { hint, place, .. } = self.hint.as_ref()?;
         let hint = hint.clone();
-        let (x, y) = self.hint_place(*offset, cx);
-        let x = pointed.unwrap_or(x);
+        let (x, y) = match *place {
+            HintPlace::Character(offset) => self.hint_place(offset, cx),
+            HintPlace::InLine { offset, x } => (x, self.hint_place(offset, cx).1),
+            HintPlace::Point(x, y) => (x, y),
+        };
         let (gutter, scroll, line_height) = (px(self.gutter(cx).width), self.scroll, self.metrics(cx).line_height as f32);
         let this = cx.weak_entity();
         Some(jolt_ui::size_aware::with_allocation(move |bounds, window, cx| {
@@ -2708,11 +2788,12 @@ impl Editor {
 
     /// The text position under a window point.
     fn position_at(&self, point: Point<Pixels>, window: &Window, cx: &App) -> Position {
-        self.place_under(point, window, cx).0
+        let place = self.place_under(point, window, cx).place;
+        if self.column_mode { place } else { self.in_text(place) }
     }
 
-    /// The text position under a window point, and how many of the hints there are left of it.
-    fn place_under(&self, point: Point<Pixels>, window: &Window, cx: &App) -> (Position, usize) {
+    /// Where a click at a window point puts the caret (`EditorImpl.getTargetPosition`).
+    fn place_under(&self, point: Point<Pixels>, window: &Window, cx: &App) -> caret_moves::Spot {
         let metrics = self.metrics(cx);
         let (bounds, _) = self.painted.get();
         let gutter = self.gutter(cx);
@@ -2723,14 +2804,8 @@ impl Editor {
         // `yToVisualLine`: what is above a line belongs to it.
         let line = projection.as_ref().map_or(line, |view| view.text_row(line));
         let x = point.x - self.text_left(bounds, &gutter, cx) + self.scroll.x;
-        let (font, size) = self.font(cx);
-        let (mut column, past_hints) = column_for_x(doc, line, x, &metrics, font, size, self.gaps(line, cx), window);
-        if self.column_mode && column == self.document.line_len(line) {
-            let end = self.document.visual_column(line, usize::MAX);
-            column += ((f32::from(x) / metrics.space_width).round() as usize).saturating_sub(end);
-        }
-        let p = Position { line, column };
-        (projection.map_or(p, |view| view.logical(p)), past_hints)
+        let spot = self.spot_in_row(line, x, window, cx);
+        caret_moves::Spot { place: projection.map_or(spot.place, |view| view.logical(spot.place)), ..spot }
     }
 
     fn on_right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -2740,7 +2815,7 @@ impl Editor {
         }
         let (bounds, _) = self.painted.get();
         let position = event.position;
-        let target = self.position_at(position, window, cx);
+        let (target, spot) = (self.position_at(position, window, cx), self.place_under(position, window, cx));
         window.focus(&self.focus_handle, cx);
         if position.x - bounds.origin.x < px(self.gutter(cx).width) {
             self.hide_icon_tooltip(window, cx);
@@ -2757,8 +2832,9 @@ impl Editor {
                     |block| block.contains(&self.document, target),
                 )
             {
-                self.preferred_column = None;
-                self.without_scrolling(|this| this.set_caret(target, false, cx));
+                self.desired_x = None;
+                self.without_scrolling(|this| this.set_caret(spot.place, false, cx));
+                self.put_beside(spot);
             }
             cx.emit(EditorEvent::ContentPopup { position });
         }
@@ -2797,7 +2873,7 @@ impl Editor {
             self.press_placeholder(event.position, window, cx);
         }
         self.press_link(event, window, cx);
-        let (position, past_hints) = self.place_under(event.position, window, cx);
+        let (position, spot) = (self.position_at(event.position, window, cx), self.place_under(event.position, window, cx));
         self.whole_occurrence = false;
         self.wrap_occurrence = false;
         if self.press_carets(event, window, cx) {
@@ -2813,7 +2889,7 @@ impl Editor {
         }
         let position = if area.is_some() { self.line_start_at(event.position.y, cx) } else { position };
         self.secondary.clear();
-        self.preferred_column = None;
+        self.desired_x = None;
         if self.keep_selection(event, position, window, cx) {
             return;
         }
@@ -2832,7 +2908,7 @@ impl Editor {
                 self.clicked_selection = Some(((start, end), std::time::Instant::now()));
             }
             // More clicks leave the line selected.
-            3.. => self.select_clicked_line(position, cx),
+            3.. => self.select_clicked_line(spot, cx),
             _ => {
                 if extend {
                     let lead = self.lead_for_click(position);
@@ -2840,21 +2916,23 @@ impl Editor {
                 } else {
                     self.clicked_selection = None;
                 }
-                self.without_scrolling(|this| this.set_caret(position, extend, cx));
+                let place = if area.is_some() { position } else { spot.place };
+                self.without_scrolling(|this| this.set_caret(place, extend, cx));
                 self.beside_wrap = self.wrapped_end_at(event.position, cx).map(|end| (self.caret, end));
-                self.set_past_hints(past_hints);
+                self.put_beside(spot);
                 self.drag = Some(Granularity::Character);
             }
         }
     }
 
     /// Extends the selection being dragged to `position`.
-    fn select_to(&mut self, position: Position, cx: &mut Context<Self>) {
+    fn select_to(&mut self, place: Position, cx: &mut Context<Self>) {
         let Some(granularity) = self.drag else { return };
+        let position = self.in_text(place);
         match granularity {
             Granularity::Character => {
                 self.anchor.get_or_insert(self.caret);
-                self.move_caret(position, cx);
+                self.move_caret(place, cx);
                 self.merge_carets();
             }
             Granularity::Word(start, end) => {
@@ -2885,6 +2963,7 @@ impl Editor {
     /// The run of characters of one kind around `position`: identifier characters, white space,
     /// or a single other character (`SelectWordUtil` without language rules).
     fn word_at(&self, position: Position) -> (Position, Position) {
+        let position = self.in_text(position);
         let line = position.line;
         let len = self.document.line_len(line);
         let at = |column: usize| self.document.char_at(line, column).map(char_class);
@@ -3107,6 +3186,8 @@ impl Editor {
             transparent: self.joins_step.take().is_some_and(|step| step > 0 && step == self.undo.len()) && !typing,
         };
         let goes_on = typing && self.is_still_typing(edit.caret_before);
+        // A line break that came with typing.
+        let edit = Edit { transparent: edit.transparent || goes_on && self.undo.last().is_some_and(|step| step.transparent), ..edit };
         self.apply(start, end, &edit.inserted, after, cx);
         match self.undo.last_mut() {
             // Consecutive typing is one undo step, between a pair too.
@@ -3132,6 +3213,9 @@ impl Editor {
 
     /// Inserts typed text in place of the range or the selection, at every caret.
     fn replace_typed(&mut self, range: Option<std::ops::Range<usize>>, text: &str, cx: &mut Context<Self>) {
+        if range.is_none() && self.marked.is_none() {
+            self.fill_virtual_space(true, cx);
+        }
         let mut characters = text.chars();
         if range.is_none()
             && let (Some(character), None) = (characters.next(), characters.next())
@@ -3158,16 +3242,13 @@ impl Editor {
             None => self.marked.unwrap_or_else(|| self.selected_chars()),
         };
         self.marked = None;
-        if self.column_mode && start == end && self.caret.column > self.document.line_len(self.caret.line) {
-            let padding = " ".repeat(self.caret.column - self.document.line_len(self.caret.line));
-            return self.edit(start, end, &(padding + text), true, cx);
-        }
         self.edit(start, end, text, true, cx);
     }
 
     fn apply(&mut self, start: usize, end: usize, text: &str, after: Option<CaretState>, cx: &mut Context<Self>) {
         self.secondary.clear();
         self.apart.clear();
+        self.in_tab = None;
         let (edit_start, edit_end) = (self.position_of(start), self.position_of(end));
         let (first_line, last_line) = (edit_start.line, edit_end.line);
         self.whole_occurrence = false;
@@ -3215,6 +3296,7 @@ impl Editor {
         self.occurrences.follow(&change);
         self.expanded_from = None;
         self.close_link(cx);
+        self.preview_text_changed(start, end - start, change.inserted);
         self.templates_changed(start, end, change.inserted);
         self.renaming_changed(start, end, change.inserted);
         self.choice_changed(&change, cx);
@@ -3226,7 +3308,7 @@ impl Editor {
         // Scroll once to the final caret. A whole-document sort must not scroll to EOF
         // or make the find bar choose a match there before following the moved line.
         let after = after.unwrap_or_else(|| CaretState::at(self.position_of(start + text.chars().count())));
-        self.preferred_column = None;
+        self.desired_x = None;
         self.move_to(after, cx);
         if deletes && self.caret_offset() == start {
             self.side_after_deletion(hints_beside.0, hints_beside.1);
@@ -3369,6 +3451,9 @@ impl Editor {
         if self.embedded.is_none() && self.move_each_caret(base, action, window, cx) {
             return;
         }
+        if id == base && !self.for_each_caret && self.delete_past_end(base, cx) {
+            return;
+        }
         let formats = base == "EditorEnter" && !self.for_each_caret && self.can_format_typed();
         if id == base && !self.for_each_caret && self.smart_action(base, cx) {
             if formats {
@@ -3414,7 +3499,7 @@ impl Editor {
             let from = if base == "EditorUp" { start } else { end };
             if from != self.caret {
                 self.caret = from;
-                self.preferred_column = None;
+                self.desired_x = None;
             }
         }
         let Position { line, column } = self.caret;
@@ -3473,6 +3558,9 @@ impl Editor {
         if matches!(base, "CommentByLineComment" | "CommentByBlockComment") {
             if !self.one_line && !self.viewer && self.block().is_none() {
                 self.commented_lines = base == "CommentByLineComment";
+                if !self.commented_lines && self.fill_virtual_space(false, cx) {
+                    self.join_next_step();
+                }
                 self.toggle_comments(self.commented_lines, again, cx);
             }
             return;
@@ -3512,7 +3600,7 @@ impl Editor {
         let selection = self.selection();
         if matches!(base, "MoveLineUp" | "MoveLineDown") {
             if !self.one_line
-                && let Some(mut change) = crate::line_actions::transform(&self.document, self.caret, selection, base)
+                && let Some(mut change) = crate::line_actions::transform(&self.document, self.in_text(self.caret), selection, base)
             {
                 change.after = change.after.staying_as(self.own_caret());
                 self.replace_lines(change, cx);
@@ -3595,73 +3683,33 @@ impl Editor {
                 _ => {}
             }
         }
-        let vertical = |this: &mut Self, line: usize| {
-            if this.column_mode {
-                return crate::column::position(
-                    &this.document,
-                    if line == usize::MAX { 0 } else { line.min(last_line) },
-                    crate::column::logical(&this.document, this.caret),
-                );
-            }
-            let preferred = *this.preferred_column.get_or_insert(column);
-            // Past the first line to its start, and past the last to its end (`moveCaretRelatively`).
-            if line == usize::MAX {
-                return Position::default();
-            } else if line > last_line {
-                return Position { line: last_line, column: this.document.line_len(last_line) };
-            }
-            Position { line, column: preferred.min(this.document.line_len(line)) }
-        };
-        if matches!(base, "EditorUp" | "EditorDown" | "EditorPageUp" | "EditorPageDown")
-            && self.move_by_rows(base, page, extend, window, cx)
-        {
-            return;
+        if matches!(base, "EditorUp" | "EditorDown" | "EditorPageUp" | "EditorPageDown") {
+            return self.move_by_rows(base, page, extend, window, cx);
         }
-        if matches!(base, "EditorUp" | "EditorDown" | "EditorPageUp" | "EditorPageDown")
-            && let Some(view) = self.projection(cx)
-        {
-            let paged = base.contains("Page");
-            if paged {
-                self.scroll_page(base.ends_with("Down"), cx);
-            }
-            let mut p = self.shown_caret(Some(&view));
-            let distance = page;
-            p.column = self.preferred_column.unwrap_or(p.column);
-            let last = view.doc.line_count() - 1;
-            let up = base.ends_with("Up");
-            let to = match view.row_from(p.line, up, paged.then_some(distance)) {
-                Some(line) => Position { line, ..p },
-                None if up => Position::default(),
-                None => Position { line: last, column: view.doc.line_len(last) },
-            };
-            self.set_shown_caret(&view, to, extend, cx);
-            self.preferred_column = Some(p.column);
+        let sideways = matches!(base, "EditorLeft" | "EditorRight") && (extend || selection.is_none());
+        if sideways && self.move_aside(base == "EditorRight", extend, cx) {
             return;
         }
         if !self.column_mode
-            && (extend || selection.is_none())
-            && matches!(base, "EditorLeft" | "EditorRight")
+            && sideways
             && let Some(i) = self.layout.across(self.caret_offset(), base == "EditorRight")
         {
             return self.set_caret(self.position_of(i), extend, cx);
         }
-        if !self.column_mode
-            && (extend || selection.is_none())
-            && matches!(base, "EditorLeft" | "EditorRight")
-            && self.cross_wrap(base == "EditorRight", extend, cx)
-        {
+        if !self.column_mode && sideways && self.cross_wrap(base == "EditorRight", extend, cx) {
             return;
         }
-        if !extend && selection.is_none() && self.secondary.is_empty() && matches!(base, "EditorLeft" | "EditorRight") {
-            if self.cross_hint(base == "EditorRight", cx) {
-                return;
-            }
-            // Back over a character: to after the hints before it.
-            if base == "EditorLeft" && column > 0 {
-                self.preferred_column = None;
-                self.set_caret(Position { line, column: column - 1 }, false, cx);
-                return self.go_past_hints();
-            }
+        if sideways && !extend && self.secondary.is_empty() && self.cross_hint(base == "EditorRight", cx) {
+            return;
+        }
+        if sideways && self.step_aside(base == "EditorRight", extend, cx) {
+            return;
+        }
+        // Back over a character: to after the hints before it.
+        if sideways && !extend && self.secondary.is_empty() && base == "EditorLeft" && column > 0 {
+            self.desired_x = None;
+            self.set_caret(Position { line, column: column - 1 }, false, cx);
+            return self.go_past_hints();
         }
         let target = match base {
             "EditorToggleColumnMode" => {
@@ -3684,35 +3732,17 @@ impl Editor {
             },
             "EditorRight" => match selection {
                 Some((_, end)) if !extend => end,
-                _ if self.column_mode || column < self.document.line_len(line) => Position { line, column: column + 1 },
+                _ if column < self.document.line_len(line) => Position { line, column: column + 1 },
                 _ if line < last_line => Position { line: line + 1, column: 0 },
                 _ => self.caret,
             },
-            "EditorUp" => {
-                let target = vertical(self, line.wrapping_sub(1));
-                return self.set_caret_keeping_column(target, extend, cx);
-            }
-            "EditorDown" => {
-                let target = vertical(self, line + 1);
-                return self.set_caret_keeping_column(target, extend, cx);
-            }
-            "EditorPageUp" => {
-                self.scroll_page(false, cx);
-                let target = vertical(self, line.checked_sub(page).unwrap_or(usize::MAX));
-                return self.set_caret_keeping_column(target, extend, cx);
-            }
-            "EditorPageDown" => {
-                self.scroll_page(true, cx);
-                let target = vertical(self, line + page);
-                return self.set_caret_keeping_column(target, extend, cx);
-            }
             "EditorLineStart" => {
-                self.preferred_column = None;
+                self.desired_x = None;
                 return self.move_to_line_start(extend, cx);
             }
             "EditorLineEnd" => {
                 let (target, shown) = self.line_end(cx);
-                self.preferred_column = None;
+                self.desired_x = None;
                 self.set_caret(target, extend, cx);
                 if target.column == self.document.line_len(target.line) {
                     self.go_past_hints();
@@ -3771,13 +3801,14 @@ impl Editor {
             }
             "EditorDuplicate" => {
                 let lines = self.layout.folds.joined_lines(&self.document, (line, line));
-                return self.replace_lines(crate::line_actions::duplicate(&self.document, self.caret, selection, lines), cx);
+                return self.replace_lines(crate::line_actions::duplicate(&self.document, self.in_text(self.caret), selection, lines), cx);
             }
             "EditorDeleteLine" => {
                 let lines = crate::line_actions::lines(self.own_caret().selection());
                 let lines = self.layout.folds.joined_lines(&self.document, lines);
-                let column = self.shown_column(self.caret, cx);
-                return self.replace_lines(crate::line_actions::delete(&self.document, lines, column), cx);
+                let column = self.shown_column(self.caret, cx) + self.in_tab();
+                self.replace_lines(crate::line_actions::delete(&self.document, lines, column), cx);
+                return self.put_in_column(column, cx);
             }
             "EditorSortLines" | "EditorReverseLines" | "EditorUniqueLines" => {
                 if let Some(change) = crate::line_actions::permute(&self.document, self.caret, selection, base) {
@@ -3793,8 +3824,12 @@ impl Editor {
                 return;
             }
             "EditorTab" => {
+                if self.fill_virtual_space(false, cx) {
+                    self.join_next_step();
+                }
                 let (start, end) = self.selected_chars();
-                let text = self.document.tab_text(crate::column::logical(&self.document, self.position_of(start)));
+                let in_tab = if start == end { self.in_tab() } else { 0 };
+                let text = self.document.tab_text(crate::column::logical(&self.document, self.position_of(start)) + in_tab);
                 self.edit(start, end, &text, false, cx);
                 return;
             }
@@ -3854,7 +3889,7 @@ impl Editor {
             }
         };
         let _ = window;
-        self.preferred_column = None;
+        self.desired_x = None;
         self.set_caret(target, extend, cx);
     }
 
@@ -3868,15 +3903,27 @@ impl Editor {
         match self.projection(cx) {
             Some(view) => {
                 let shown = view.visual(place);
-                view.doc.visual_column(shown.line, shown.column)
+                crate::column::logical(&view.doc, shown)
             }
-            None => self.document.visual_column(place.line, place.column),
+            None => crate::column::logical(&self.document, place),
         }
     }
 
     /// Where another caret is shown.
     fn shown_place(&self, caret: Span, view: Option<&projection::Projection>) -> Position {
         self.shown_at(caret.1, self.shown_beside_wrap(caret), view)
+    }
+
+    /// The carets' places in the text, with how far aside of them they are shown (`visualColumnAdjustment`, `isAtBoundary`): the
+    /// others', then the caret's.
+    fn caret_places(&self, view: Option<&projection::Projection>) -> Vec<(Position, usize)> {
+        let beside = |caret: Span| self.shown_beside_wrap(caret).filter(|_| view.is_some()).map_or(0, |shown| shown.column + 1);
+        let others = self.secondary.iter().map(|caret| (caret.1, beside(*caret) + self.columns_into_tab(*caret)));
+        let own = match self.drop_caret {
+            Some(at) => (at, 0),
+            None => (self.caret, beside((self.caret, self.caret)) + self.past_hints() + self.in_tab()),
+        };
+        others.chain([own]).collect()
     }
 
     /// The vertical scroll bar's, with the stripe on it.
@@ -3904,12 +3951,6 @@ impl Editor {
         }
     }
 
-    fn set_caret_keeping_column(&mut self, target: Position, extend: bool, cx: &mut Context<Self>) {
-        let preferred = self.preferred_column;
-        self.set_caret(target, extend, cx);
-        self.preferred_column = preferred;
-    }
-
     /// JBTabsImpl.getComponentImage uses the component's last laid-out size.
     pub fn thumbnail(&self, window: &Window, cx: &Context<Self>) -> EditorThumbnail {
         let mut size = self.painted.get().0.size;
@@ -3928,7 +3969,7 @@ impl Editor {
         let number_font_size = (self.font_size.unwrap_or(theme.editor_font_size) + px(LINE_NUMBER_FONT_SIZE_DELTA)).max(px(1.));
         let projection = self.projection(cx);
         let pos = |q| projection.as_ref().map_or(q, |p| p.visual(q));
-        let span = |(a, b)| (pos(a), pos(b));
+        let span = |(a, b)| (pos(a), projection.as_ref().filter(|_| a < b).map_or_else(|| pos(b), |view| view.visual_end(b)));
         let place = |range: &std::ops::Range<usize>, folded| match projection.as_ref().and_then(|p| p.placeholder_around(range)) {
             Some(placeholder) => (folded == diagnostics::Folded::Shown).then_some((placeholder, true)),
             None => Some((span((self.position_of(range.start), self.position_of(range.end))), false)),
@@ -3982,6 +4023,8 @@ impl Editor {
             hints: self.shown_hints(cx),
             lenses: self.shown_lenses(cx),
             caret_past_hints: if self.drop_caret.is_some() { 0 } else { self.past_hints() },
+            caret_in_tab: if self.drop_caret.is_some() { 0 } else { self.in_tab() },
+            far_caret: self.far_caret.get(),
             embedded: self.embedded.clone(),
             scheme,
             document: projection.as_ref().map_or_else(|| self.document.clone(), |p| p.doc.clone()),
@@ -3990,7 +4033,9 @@ impl Editor {
                 Some(at) => projection.as_ref().map_or(at, |view| view.visual(at)),
                 None => self.shown_caret(projection.as_deref()),
             },
-            caret_visible: self.caret_shown && !self.renderer_mode && jolt_ui::popup_window::has_focus(&self.focus_handle, window),
+            caret_visible: !self.renderer_mode && jolt_ui::popup_window::has_focus(&self.focus_handle, window),
+            caret_animation: self.caret_animation.clone(),
+            caret_places: self.caret_places(projection.as_deref()),
             caret_width: self.caret_width,
             caret_row_in_gutter: self.renderer_mode,
             centered: self.is_distraction_free(cx),
@@ -4001,16 +4046,22 @@ impl Editor {
             colors,
             font: self.font(cx).0,
             font_size: self.font(cx).1,
+            bold_weight: self.bold_weight(cx),
             metrics,
             number_font_size,
             number_metrics: FontMetrics::new(&theme.editor_font_family, number_font_size, gpui::FontWeight::NORMAL, cx),
             painted: self.painted.clone(),
             caret_covered: self.caret_covered.clone(),
+            past_end: self.past_end.clone(),
             vertical_range: self.plain_bar.as_ref().map_or_else(|| self.stripe.read(cx).range(), |bar| bar.read(cx).range()),
             horizontal_range: self.horizontal.read(cx).range(),
             entity: cx.entity(),
             focus_handle: self.focus_handle.clone(),
-            secondary: self.secondary.iter().map(|caret| self.shown_place(*caret, projection.as_deref())).collect(),
+            secondary: self
+                .secondary
+                .iter()
+                .map(|caret| (self.shown_place(*caret, projection.as_deref()), self.columns_into_tab(*caret)))
+                .collect(),
             other_selections: self
                 .other_carets()
                 .into_iter()
@@ -4029,7 +4080,8 @@ impl Editor {
             excluded_matches: search.excluded.into_iter().map(span).collect(),
             current_match: search.current.map(span),
             templates,
-            rounded: EditorSettings::get(cx).rounded_highlighting,
+            hugs: !self.column_mode && EditorSettings::get(cx).hugs_highlighting(cx),
+            rounded: EditorSettings::get(cx).rounds_highlighting(cx),
             annotation: self.annotation.clone(),
             line_status: self.line_status.clone(),
             // `VcsPreviewPanel` paints each range on its own (`paintRange`), none of them as hovered.
@@ -4041,9 +4093,14 @@ impl Editor {
             right_margin: match self.kind {
                 EditorKind::Example => usage_example::RIGHT_MARGIN,
                 EditorKind::Sample => color_sample::RIGHT_MARGIN,
-                _ => self.document.right_margin(),
+                _ => self.field_margin.map_or_else(|| self.document.right_margin(), |margin| margin.column),
             },
-            right_margin_shown: self.kind == EditorKind::Sample || EditorSettings::get(cx).right_margin,
+            right_margin_shown: match self.field_margin {
+                Some(margin) => margin.shown,
+                None => self.embedded.is_none() && (self.kind == EditorKind::Sample || EditorSettings::get(cx).right_margin),
+            },
+            has_separators: EditorSettings::get(cx).method_separators
+                && matches!(self.kind, EditorKind::MainEditor | EditorKind::Diff | EditorKind::Preview | EditorKind::Definition),
             soft_margins: self.sample.as_ref().map(|sample| sample.soft_margins.clone()).unwrap_or_default(),
             erased: self.erased(cx),
             highlights: self.highlights.clone(),
@@ -4262,10 +4319,15 @@ impl Render for Editor {
                 });
             }
         }
+        if self.past_end.take() {
+            self.scroll_at_once();
+            self.clamp_scroll(cx);
+        }
         if self.caret_covered.take() {
             self.scroll_at_once();
             self.scroll_to_center(self.caret, cx);
         }
+        self.note_far_carets(window, cx);
         self.reveal_caret_column(window, cx);
         self.glide(window, cx);
         self.note_top_row(cx);
@@ -4294,7 +4356,12 @@ impl Render for Editor {
         let status_shown = self.kind.error_stripe_visible();
         // A sample's `DumbTrafficLightRenderer` has nothing to show, but keeps the room (`RedesignedInspectionsManager`).
         let has_status = status_shown && self.kind != EditorKind::Sample && self.inspected != Inspected::Not;
-        let status_panel = (has_status && embedded.is_none()).then(|| self.status_panel(status_colors, gutter.width, window, cx));
+        // `setTrafficLightIconVisible`: a field without its widget keeps no room for it.
+        let status_has_room = status_shown && (embedded.is_none() || self.field_has_status());
+        // In a modal dialog a field's widget has its room but stays empty: `trafficLightIconUpdateQueue` sets a new status
+        // without a modality, so not before the dialog has closed.
+        let has_status = has_status && status_has_room && (embedded.is_none() || !jolt_ui::dialog::is_modal(window, cx));
+        let status_panel = has_status.then(|| self.status_panel(status_colors, gutter.width, window, cx));
         let hint = self.render_hint(cx);
         let balloons = self.balloons.render(&cx.entity(), window, cx);
         let parameters = self.render_parameters(cx);
@@ -4410,7 +4477,7 @@ impl Render for Editor {
             .children(light_bulb)
             // An embedded editor has none of the file editor's decorations.
             .children(self.plain_bar.as_ref().filter(|_| self.excerpt.is_some()).map(|bar| scrollbar::overlay(bar, Axis::Vertical, false)))
-            .when(embedded.is_none() && self.excerpt.is_none(), |main| {
+            .when((embedded.is_none() || self.field_bars) && self.excerpt.is_none(), |main| {
                 main
                     // The scroll pane's bars (`JBScrollPane.Layout`): the error stripe over the right of the
                     // text below the status panel; the horizontal bar from the gutter to the stripe over
@@ -4428,7 +4495,7 @@ impl Render for Editor {
                             .absolute()
                             .when(mirrored, |d| d.left_0())
                             .when(!mirrored, |d| d.right_0())
-                            .top(if !status_shown {
+                            .top(if !status_has_room {
                                 px(0.)
                             } else if small_status || !has_status {
                                 STATUS_ICON_SIZE
@@ -4590,8 +4657,7 @@ impl Frame {
             // EditorImpl.getDefaultCursor: the I-beam becomes an arrow over selected text,
             // except during a drag. Clip the hits like the selection, clear of the gutter.
             if !dragging {
-                for row in &layout.selection {
-                    let rect = Bounds::from_corners(point(px(row.left), px(row.top)), point(px(row.right), px(row.bottom)));
+                for rect in self.selected_places(first..last, bounds, text_area, window) {
                     let hit = rect.intersect(&text_area);
                     if hit.size.width > px(0.) && hit.size.height > px(0.) {
                         layout.selected_text.push(window.insert_hitbox(hit, gpui::HitboxBehavior::Normal));
@@ -4733,7 +4799,7 @@ impl Frame {
         }
 
         // The right margin (`paintRightMargin`): `(int)(left inset + margin * space width)`.
-        if self.right_margin_shown && !embedded {
+        if self.right_margin_shown {
             let soft = self.scheme.color("VISUAL_INDENT_GUIDE").map(hsla);
             let soft = soft.into_iter().flat_map(|color| self.soft_margins.iter().map(move |margin| (*margin, color)));
             for (margin, color) in soft.chain(self.colors.right_margin.map(|color| (self.right_margin, color))) {
@@ -4885,7 +4951,7 @@ impl Frame {
         let mut widest = px(0.);
         let text_metrics = self.metrics.font;
         let carets = window.with_content_mask(Some(ContentMask { bounds: self.text_clip(text_area) }), |window| {
-            let mut caret_x = Vec::new();
+            let mut carets = Vec::new();
             if !embedded
                 && decorations.indent_guides
                 && let Some(plain) = self.scheme.color("INDENT_GUIDE").map(hsla)
@@ -4916,6 +4982,9 @@ impl Frame {
                     window
                         .paint_quad(fill(Bounds::new(point(left, line_top(start)), size(px(1.), line_top(end) - line_top(start))), color));
                 }
+            }
+            if self.has_separators && !embedded {
+                self.paint_separators((first, last), bounds, text_area, window);
             }
             let styles = self.with_diagnostic_colors(syntax_styles.clone(), first..last, false);
             let styles = self.with_diagnostic_colors(self.with_placeholders(styles, first..last), first..last, true);
@@ -5014,15 +5083,19 @@ impl Frame {
                     symbol.paint(origin, text_metrics.line_height(), TextAlign::Left, None, window, cx).ok();
                 }
                 if self.caret_visible {
-                    for p in self.secondary.iter().filter(|place| place.line == line) {
-                        caret_x.push((line, x + display.x_for_column(p.column, &shaped, &self.metrics)));
+                    for (p, in_tab) in self.secondary.iter().filter(|(place, _)| place.line == line) {
+                        let in_tab = px(*in_tab as f32 * self.metrics.space_width);
+                        let left = x + display.x_for_column(p.column, &shaped, &self.metrics) + in_tab;
+                        carets.push(self.drawn_caret(*p, left, (&display, &shaped, &styles), cx));
                     }
                 }
                 if self.caret_visible && (line == self.caret.line || self.block.is_some_and(|b| (b.first..=b.last).contains(&line))) {
                     let col = self.block.map_or(self.caret.column, |b| crate::column::position(&self.document, line, b.lead).column);
                     let gaps = display.gaps.iter().filter(|gap| gap.column == col).take(self.caret_past_hints);
                     let hints = px(gaps.map(|gap| gap.width).sum());
-                    caret_x.push((line, x + display.x_for_column(col, &shaped, &self.metrics) + hints));
+                    let in_tab = px(self.caret_in_tab as f32 * self.metrics.space_width);
+                    let left = x + display.x_for_column(col, &shaped, &self.metrics) + hints + in_tab;
+                    carets.push(self.drawn_caret(Position { line, column: col }, left, (&display, &shaped, &styles), cx));
                 }
             }
             // An embedded editor's placeholder while it is empty (`EditorImpl.setPlaceholder`),
@@ -5036,7 +5109,7 @@ impl Frame {
                 let origin = point(text_x, text_metrics.top_for_baseline(baseline));
                 shaped.paint(origin, text_metrics.line_height(), TextAlign::Left, None, window, cx).ok();
             }
-            caret_x
+            carets
         });
 
         // The excluded matches struck through (`EditorLivePreviewPresentation.excludedAttributes`, `EditorPainter`'s
@@ -5106,39 +5179,7 @@ impl Frame {
             }
         });
 
-        // The caret bar (`EditorCaretPainter.paintCaretBar`): the line cursor's width, the font's
-        // height tall, a wider bar moved a device pixel left when not at the line start so it
-        // covers antialiased pixels; in Islands its ends rounded (`CARET_DIRECTION_MARK_SIZE` at
-        // most, half its width), quadratic curves filled with antialiasing.
-        for (line, mut x) in carets {
-            let width = if settings.block_caret && !embedded { self.metrics.space_width } else { self.caret_width };
-            if x > text_x && width > 1. {
-                x -= px(1. / window.scale_factor());
-            }
-            let top_overhang = text_metrics.height - self.metrics.line_height + self.metrics.descent - text_metrics.descent;
-            let full = settings.full_height && !embedded;
-            let y = if full { line_top(line) } else { line_top(line) - px(top_overhang as f32) };
-            let height = if full { f32::from(line_height) } else { text_metrics.height as f32 };
-            let radius = if cx.theme().is_islands() { (width / 2.).min(CARET_DIRECTION_MARK_SIZE) } else { 0. };
-            let (x, y) = (f32::from(x), f32::from(y));
-            let path = [
-                jolt_ui::java2d::Segment::Move(x, y + radius),
-                jolt_ui::java2d::quad((x, y + radius), (x, y), (x + radius, y)),
-                jolt_ui::java2d::Segment::Line(x + width - radius, y),
-                jolt_ui::java2d::quad((x + width - radius, y), (x + width, y), (x + width, y + radius)),
-                jolt_ui::java2d::Segment::Line(x + width, y + height - radius),
-                jolt_ui::java2d::quad((x + width, y + height - radius), (x + width, y + height), (x + width - radius, y + height)),
-                jolt_ui::java2d::Segment::Line(x + radius, y + height),
-                jolt_ui::java2d::quad((x + radius, y + height), (x, y + height), (x, y + height - radius)),
-                jolt_ui::java2d::Segment::Close,
-            ];
-            let paint =
-                jolt_ui::java2d::Paint { fill: Some(self.colors.caret), stroke: None, normalize: jolt_ui::java2d::StrokeControl::Pure };
-            let caret_bounds = Bounds::new(point(px(x.floor() - 1.), px(y.floor() - 1.)), size(px(width.ceil() + 2.), px(height + 2.)));
-            window.with_content_mask(Some(ContentMask { bounds: self.text_clip(text_area) }), |window| {
-                jolt_ui::java2d::paint_path(&path, paint, caret_bounds, window, cx);
-            });
-        }
+        self.paint_carets(carets, point(text_x, line_top(0)), self.text_clip(text_area), window, cx);
 
         if !embedded {
             if settings.sticky_lines && first > 0 && first < self.document.line_count() {
@@ -5195,9 +5236,22 @@ impl Frame {
             self.caret_covered.set(true);
             window.refresh();
         }
-        self.painted.set((bounds, widest));
-        let (vertical, horizontal) =
-            scroll_ranges(&self.document, &self.metrics, bounds, widest, px(gutter.width), self.scroll, self.additional);
+        let (before, _) = self.painted.replace((bounds, widest));
+        let (vertical, horizontal) = scroll_ranges(
+            &self.document,
+            &self.metrics,
+            bounds,
+            widest.max(self.far_caret),
+            px(gutter.width),
+            self.scroll,
+            self.additional,
+        );
+        // `JBViewport.doLayout`: a view that grew past its content's end moves back.
+        let grew = bounds.size.height > before.size.height || bounds.size.width > before.size.width;
+        if grew && (self.scroll.y > vertical.max_offset() || self.scroll.x > horizontal.max_offset()) {
+            self.past_end.set(true);
+            window.refresh();
+        }
         self.vertical_range.set(vertical);
         self.horizontal_range.set(horizontal);
     }
@@ -5368,6 +5422,8 @@ impl Frame {
         }
     }
 
+    /// A range's part of each line. Those to be filled are at whole pixels, and end at the side of the editor where the range goes
+    /// on past the line's end, unless they hug the text (`paintAfterLineEnd`).
     fn rows(
         &self,
         start: Position,
@@ -5376,11 +5432,11 @@ impl Frame {
         last: usize,
         bounds: Bounds<Pixels>,
         text_area: Bounds<Pixels>,
-        to_pixels: bool,
+        filled: bool,
         window: &Window,
     ) -> Vec<Row> {
         let scale = window.scale_factor();
-        let snap = |value: f32| if to_pixels { snap(value, scale) } else { value };
+        let snap = |value: f32| if filled { snap(value, scale) } else { value };
         let line_height = self.line_height;
         let text_x = text_area.origin.x - self.scroll.x;
         let mut rows = Vec::new();
@@ -5393,8 +5449,10 @@ impl Frame {
             }
             let (display, shaped) = self.measured_line(line, text_area.size.width, window);
             let from = if line == start.line { start.column } else { 0 };
-            let to = if line == end.line { end.column } else { self.document.line_len(line) };
-            let stub = if line < end.line { self.metrics.space_width } else { 0. };
+            // The sign of a wrap isn't the text's.
+            let text_end = || self.projection.as_ref().map_or_else(|| self.document.line_len(line), |view| view.row_end(line).0.column);
+            let to = if line == end.line { end.column } else { text_end() };
+            let stub = if line < end.line { self.metrics.stub_width } else { 0. };
             // From after the hints at the range's start to before those at its end.
             let left = if line == start.line && start < end {
                 display.x_past_hints(from, &shaped, &self.metrics)
@@ -5406,7 +5464,10 @@ impl Frame {
             } else {
                 display.x_for_column(to, &shaped, &self.metrics)
             };
-            let (left, right) = (f32::from(text_x + left), f32::from(text_x + right) + stub);
+            let (left, mut right) = (f32::from(text_x + left), f32::from(text_x + right) + stub);
+            if filled && !self.hugs && line < end.line {
+                right = right.max(f32::from(text_area.right()));
+            }
             let top = f32::from(bounds.origin.y + line_height * line as f32 - self.scroll.y);
             rows.push(Row { top: snap(top), bottom: snap(top + f32::from(self.line_height)), left: snap(left), right: snap(right) });
         }
@@ -5446,6 +5507,45 @@ impl Frame {
         spans
     }
 
+    /// Where the pointer is at a character that the caret has selected (`EditorImpl.getDefaultCursor`): what is right of a line
+    /// belongs to its end.
+    fn selected_places(
+        &self,
+        lines: std::ops::Range<usize>,
+        bounds: Bounds<Pixels>,
+        text_area: Bounds<Pixels>,
+        window: &Window,
+    ) -> Vec<Bounds<Pixels>> {
+        let Some((start, end)) = self.selection.map(|selection| match self.block {
+            Some(block) => {
+                let place = |column| crate::column::position(&self.document, self.caret.line, column);
+                (place(block.left), place(block.right))
+            }
+            None => selection,
+        }) else {
+            return Vec::new();
+        };
+        let text_x = text_area.origin.x - self.scroll.x;
+        let mut places = Vec::new();
+        for line in start.line.max(lines.start)..(end.line + 1).min(lines.end).min(self.document.line_count()) {
+            let (display, shaped) = self.measured_line(line, text_area.size.width, window);
+            // Half of a character belongs to the place after it.
+            let middle = |column: usize| {
+                let x = |column| display.x_for_column(column, &shaped, &self.metrics);
+                text_x + (x(column - 1) + x(column)) / 2.
+            };
+            let left = if line == start.line && start.column > 0 { middle(start.column) } else { text_area.origin.x };
+            let right = match end.column {
+                _ if line < end.line => text_area.right(),
+                0 => continue,
+                column => middle(column),
+            };
+            let top = bounds.origin.y + self.line_height * line as f32 - self.scroll.y;
+            places.push(Bounds::from_corners(point(left, top), point(right, top + self.line_height)));
+        }
+        places
+    }
+
     /// `isBlockInlayInSelection`: whether a row above a line is between the first and the last line selected.
     fn is_row_selected(&self, row: usize) -> bool {
         let selected = self.selection.into_iter().chain(self.other_selections.iter().copied());
@@ -5458,7 +5558,7 @@ impl Frame {
         })
     }
 
-    /// `paintBetweenLines`: the selection in the rows above lines, from the text's left to past the lenses.
+    /// `paintBetweenLines`: the selection in the rows above lines, from the text's left to past the lenses, or to the side.
     fn select_lens_rows(
         &self,
         selection: &mut Vec<Row>,
@@ -5472,7 +5572,8 @@ impl Frame {
         for shown in self.lenses.iter().flat_map(|lenses| &lenses.rows) {
             if rows.contains(&shown.row) && self.block.is_none() && self.is_row_selected(shown.row) {
                 let top = f32::from(bounds.origin.y + self.line_height * shown.row as f32 - self.scroll.y);
-                let (right, bottom) = (left + shown.right() + self.metrics.space_width, top + f32::from(self.line_height));
+                let right = if self.hugs { left + shown.right() + self.metrics.stub_width } else { f32::from(text_area.right()) };
+                let bottom = top + f32::from(self.line_height);
                 selection.push(Row { top: snap(top), bottom: snap(bottom), left: snap(left), right: snap(right) });
             }
         }
@@ -5498,17 +5599,26 @@ impl Frame {
         // `adjustedLogicalRangeToVisualRanges`: the lines are drawn inside the range, unless it is empty.
         let inside = |left: f32, right: f32| if left == right { (left - 1., right) } else { (left, right - 1.) };
         // `rows` ends a line that goes on with its line break.
-        let stub = self.metrics.space_width;
+        let stub = self.metrics.stub_width;
         let min_x = f32::from(text_area.origin.x - self.scroll.x);
         let leading_range = inside(leading.left, leading.right - stub);
-        let mut trailing_range = inside(trailing.left, trailing.right);
+        // The last row's part starts at its text, after a soft wrap's sign (`visualLineToOffset`).
+        let x_of = |line: usize, column: usize| {
+            let (display, shaped) = self.measured_line(line, text_area.size.width, window);
+            min_x + f32::from(display.x_for_column(column, &shaped, &self.metrics))
+        };
+        let indent = self.wrap_columns(end.line).first().filter(|columns| columns.start == 0).map(|columns| columns.end);
+        let trailing_left = indent.map_or(trailing.left, |column| x_of(end.line, column).min(trailing.right));
+        let mut trailing_range = inside(trailing_left, trailing.right);
         // An empty range at the text's start goes the other way.
         if trailing.left == trailing.right && trailing.left <= min_x {
             trailing_range = (trailing.left, trailing.right + 1.);
         }
-        // `XCorrector.maxX`: the widest line but the last, of those in view.
-        let lines = self.rows(start, end, first, last.min(end.line - 1), bounds, text_area, false, window);
-        let widest = lines.iter().map(|row| row.right - stub - 1.).fold(leading_range.1, f32::max);
+        // `XCorrector.maxX`: the widest line but the last, of those in view, with the sign of a soft wrap at its end
+        // (`EditorSizeManager.calculateLineWidth`).
+        let lines = start.line.max(first)..(end.line - 1).min(last) + 1;
+        let widths = lines.map(|line| (x_of(line, self.document.line_len(line)) - min_x).trunc());
+        let widest = widths.map(|width| min_x + width - 1.).fold(leading_range.1, f32::max);
         Some(Outline {
             leading: (leading_range.0, leading.top),
             trailing: (trailing_range.0, trailing_range.1, trailing.top),
@@ -5747,20 +5857,25 @@ struct DisplayLine {
     /// The byte offset in `text` of each source character from `first_column`, and the end.
     starts: Vec<usize>,
     long: bool,
-    /// The hints in the line, by column.
-    gaps: Vec<Gap>,
+    gaps: Gaps,
+    letter_spacing: f32,
 }
 
 /// A line's text laid out: the pieces between its hints, each with where it starts in the text and in the line.
 struct LaidOut {
     pieces: Vec<(usize, Pixels, ShapedLine)>,
+    /// The pieces to paint, where the letters are spaced and so not at the left of their cells.
+    drawn: Vec<ShapedLine>,
     width: Pixels,
+    /// From which byte on, and how much, a wrapped row's text is moved to start at a whole pixel. What is before isn't drawn.
+    moved: (usize, Pixels),
 }
 
 impl LaidOut {
     fn paint(&self, origin: Point<Pixels>, line_height: Pixels, window: &mut Window, cx: &mut App) {
-        for (_, x, piece) in &self.pieces {
-            piece.paint(point(origin.x + *x, origin.y), line_height, TextAlign::Left, None, window, cx).ok();
+        for (i, (_, x, piece)) in self.pieces.iter().enumerate() {
+            let piece = self.drawn.get(i).unwrap_or(piece);
+            piece.paint(point(origin.x + *x + self.moved.1, origin.y), line_height, TextAlign::Left, None, window, cx).ok();
         }
     }
 
@@ -5768,7 +5883,8 @@ impl LaidOut {
     fn x_for_index(&self, index: usize, past_hints: bool) -> Pixels {
         let after = self.pieces.partition_point(|(start, ..)| if past_hints { *start <= index } else { *start < index });
         let (start, x, piece) = &self.pieces[after.saturating_sub(1)];
-        *x + piece.x_for_index(index - start)
+        let moved = if index >= self.moved.0 { self.moved.1 } else { px(0.) };
+        *x + piece.x_for_index(index - start) + moved
     }
 }
 
@@ -5785,7 +5901,7 @@ fn runs_within(runs: &[TextRun], from: usize, to: usize) -> Vec<TextRun> {
 }
 
 impl DisplayLine {
-    fn new(document: &Document, line: usize, scroll_x: Pixels, width: Pixels, metrics: &EditorMetrics, gaps: Vec<Gap>) -> Self {
+    fn new(document: &Document, line: usize, scroll_x: Pixels, width: Pixels, metrics: &EditorMetrics, gaps: Gaps) -> Self {
         let len = document.line_len(line);
         let long = len > LONG_LINE;
         let (first_column, end) = shown_columns(len, scroll_x, width, metrics);
@@ -5806,18 +5922,45 @@ impl DisplayLine {
         }
         starts.push(text.len());
         let x = px(first_column as f32 * metrics.space_width);
-        Self { text, x, first_column, starts, long, gaps }
+        Self { text, x, first_column, starts, long, gaps, letter_spacing: metrics.letter_spacing }
+    }
+
+    /// Lays the text out, a wrapped row's from its place on.
+    fn shape(&self, size: Pixels, runs: &[TextRun], window: &Window) -> LaidOut {
+        let mut shaped = self.shape_pieces(size, runs, window);
+        if let Some((column, x)) = self.gaps.text_start.filter(|(column, _)| self.first_column == 0 && *column < self.starts.len()) {
+            let from = self.starts[column];
+            let by = px(x) - shaped.x_for_index(from, false);
+            shaped.moved = (from, by);
+            shaped.width += by;
+        }
+        shaped
     }
 
     /// Lays the text out, apart where hints are.
-    fn shape(&self, size: Pixels, runs: &[TextRun], window: &Window) -> LaidOut {
-        let shape = |from: usize, to: usize| {
-            window.text_system().shape_line(self.text[from..to].to_owned().into(), size, &runs_within(runs, from, to), None)
+    fn shape_pieces(&self, size: Pixels, runs: &[TextRun], window: &Window) -> LaidOut {
+        let spacers = (self.letter_spacing != 0.).then(|| Spacers::of(runs.iter().map(|run| &run.font), size, window));
+        let mut drawn = Vec::new();
+        let mut spaced = |line: ShapedLine| {
+            let Some(spacers) = &spacers else { return line };
+            match letter_spacing::space_out(&line, self.letter_spacing, spacers) {
+                Some(spaced) => {
+                    drawn.push(spaced.drawn);
+                    spaced.cells
+                }
+                None => {
+                    drawn.push(line.clone());
+                    line
+                }
+            }
         };
         if self.gaps.is_empty() {
-            let piece = window.text_system().shape_line(self.text.clone().into(), size, runs, None);
-            return LaidOut { width: piece.width, pieces: vec![(0, px(0.), piece)] };
+            let piece = spaced(window.text_system().shape_line(self.text.clone().into(), size, runs, None));
+            return LaidOut { width: piece.width, pieces: vec![(0, px(0.), piece)], drawn, moved: Default::default() };
         }
+        let mut shape = |from: usize, to: usize| {
+            spaced(window.text_system().shape_line(self.text[from..to].to_owned().into(), size, &runs_within(runs, from, to), None))
+        };
         let mut pieces = Vec::new();
         let (mut from, mut x) = (0, px(0.));
         for gaps in self.gaps.chunk_by(|a, b| a.column == b.column) {
@@ -5830,7 +5973,7 @@ impl DisplayLine {
         let last = shape(from, self.text.len());
         let width = x + last.width;
         pieces.push((from, x, last));
-        LaidOut { pieces, width }
+        LaidOut { pieces, width, drawn, moved: Default::default() }
     }
 
     /// The hints and where each starts, from the line start.
@@ -5866,7 +6009,7 @@ impl DisplayLine {
 
     /// The column nearest to `x`, from the line start, and how many of the hints there are left of it.
     fn column_for_x(&self, x: Pixels, shaped: &LaidOut) -> (usize, usize) {
-        let x = x - self.x;
+        let x = x - self.x - shaped.moved.1;
         for (index, (start, left, piece)) in shaped.pieces.iter().enumerate() {
             let next = shaped.pieces.get(index + 1);
             let at = self.column_of(start + jolt_ui::text_metrics::closest_index(piece, x - *left));
@@ -5919,17 +6062,18 @@ impl DisplayLine {
     }
 }
 
-fn column_for_x(
+/// A line laid out as plain text around `x`.
+fn plain_line(
     document: &Document,
     line: usize,
     x: Pixels,
     metrics: &EditorMetrics,
     font: gpui::Font,
     size: Pixels,
-    gaps: Vec<Gap>,
+    gaps: Gaps,
     window: &Window,
-) -> (usize, usize) {
-    let display = DisplayLine::new(document, line, x.max(px(0.)), px(0.), metrics, gaps);
+) -> (DisplayLine, LaidOut) {
+    let display = DisplayLine::new(document, line, x, px(0.), metrics, gaps);
     let run = TextRun {
         len: display.text.len(),
         font,
@@ -5939,8 +6083,7 @@ fn column_for_x(
         strikethrough: None,
     };
     let shaped = display.shape(size, &[run], window);
-    let (column, past_hints) = display.column_for_x(x.max(px(0.)), &shaped);
-    (column.min(document.line_len(line)), past_hints)
+    (display, shaped)
 }
 
 /// Where a column of a line starts, from the text's left.
@@ -5951,19 +6094,10 @@ fn x_for_column(
     metrics: &EditorMetrics,
     font: gpui::Font,
     size: Pixels,
-    gaps: Vec<Gap>,
+    gaps: Gaps,
     window: &Window,
 ) -> Pixels {
-    let display = DisplayLine::new(document, line, px(column as f32 * metrics.space_width), px(0.), metrics, gaps);
-    let run = TextRun {
-        len: display.text.len(),
-        font,
-        color: hsla(jolt_theme::Color::from_rgb(0)),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let shaped = display.shape(size, &[run], window);
+    let (display, shaped) = plain_line(document, line, px(column as f32 * metrics.space_width), metrics, font, size, gaps, window);
     display.x_for_column(column, &shaped, metrics)
 }
 
@@ -6021,6 +6155,9 @@ impl EntityInputHandler for Editor {
         }
         if self.is_write_protected() {
             return self.ask_for_access(true, cx);
+        }
+        if range.is_none() && self.marked.is_none() {
+            self.fill_virtual_space(true, cx);
         }
         let (start, end) = match range {
             Some(range) => (self.document.utf16_to_char(range.start), self.document.utf16_to_char(range.end)),

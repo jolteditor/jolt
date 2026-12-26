@@ -20,6 +20,10 @@ menu bar's unported items end with "(unported)".
 Notes are short bullets: **Works** (what is done), **Missing** (gaps), **Checked** (compared with
 the reference build) and **Differs** (known differences that aren't gaps to fill).
 
+Comparisons made before 2026-12-26 let parts be a point apart without saying so. Since then they don't. Compared again that way
+in Islands Light: all settings pages, the main window with the Commit and Git tool windows, the Git dialogs but for Unstash and
+Remotes, Search Everywhere, Find in Files, Recent Files, the Branches and File Structure popups, Go to Line and Rollback.
+
 ## Languages
 
 What Jolt does for each language. The colors come from tree-sitter, the rest from the language's server,
@@ -27,8 +31,8 @@ which a plugin in `plugins/` names.
 
 | Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion and parameter info | Navigation, rename, formatting | Inlay hints | Code lenses | Folding |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; the file's structure; renaming, extracting and inlining; reformatting whole files; what calls a function and what it calls. rust-analyzer can't reformat a selection, organize imports or tell the hierarchy of types | Types and parameter names | Implementations | Yes |
-| Go | Yes | gopls | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports; reformatting a selection isn't offered | Parameter names, type arguments and values of constants | gopls's commands in `go.mod` | Yes |
+| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; the file's structure; renaming, extracting and inlining; reformatting files, selections and changed lines; what calls a function and what it calls. rust-analyzer can't organize imports or tell the hierarchy of types | Types and parameter names | Implementations | Yes |
+| Go | Yes | gopls | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports | Parameter names, type arguments and values of constants | gopls's commands in `go.mod` | Yes |
 | Python | Yes | ty and Ruff | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports and reformatting a selection | Types and argument names | Its servers have none | Yes |
 | JavaScript, TypeScript, JSX, TSX | Yes | TypeScript itself, version 7 or newer | Yes, while typing | Partial: missing imports and the members of an interface, all its server has | Yes | Yes, importing what it inserts | Yes, with organizing imports and reformatting a selection. Its server can't extract, inline or tell the hierarchy of types | Types, enum values and the names of parameters that get a literal | References and implementations | Yes |
 | C, C++ | Yes | clangd | Yes, while typing | Yes | Yes | Yes, adding the `#include` of what it inserts | Yes, with the hierarchy of types, switching between header and source, and reformatting a selection; clangd can't organize includes | Types, parameter names and positions in lists | clangd has none | Yes |
@@ -212,8 +216,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Shortcuts with Shift and a digit or sign work on a US keyboard layout only.
 - **Differs:**
   - Jolt knows languages the reference treats as plain text (`.rs`), so Refactor This, Rename,
-    Reformat Code, Optimize Imports, Safe Delete on folders and the breadcrumbs' place differ
-    until language support decides them.
+    Safe Delete on folders and the breadcrumbs' place differ until language support decides them.
   - Override File Type shows where the reference offers Associate with File Type.
   - The Build menu stays hidden, as the platform's does (its actions are the Java plugin's).
 
@@ -294,6 +297,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - A press, F2 or typing edits a cell; Enter, Tab, the arrows and a press elsewhere keep the text, Escape gives the old one back.
   - Enter in the table itself presses the dialog's button. Where the table or tree has an Edit button (Git Remotes, Postfix
     Completion), it edits the selected row.
+  - Page Up, Page Down, ⌃Home and ⌃End in every table; with ⇧ they and the arrows select several rows where that is allowed.
   - Cells with a list of values and with check boxes; the grid, the border of the cell with the focus, the hint of a cut-off
     cell; a table that is turned off.
 - **Checked** against the reference: both dialogs in every state above, dark; File Nesting also light and compact; its error message
@@ -303,6 +307,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - After Reset to Default with no rows left, IntelliJ's Remove button stays enabled.
   - The focused check box cell has the border of the other cells; IntelliJ on macOS shows one from Java's own look.
   - Space ticks the focused check box; in the reference it did nothing.
+- **Not checked:** the page keys in each table; a unit test has the reference's rows and scroll places.
 - **Missing:** dragging rows in tables with Up and Down buttons; scrolling while dragging past a table's edge; File Nesting's
   default rules, which IntelliJ's plugins supply.
 
@@ -344,7 +349,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Differs:** typed letters look for the text shown; IntelliJ for the value's own name (`toString`), which may be another.
 - **Not checked:** Tag's, Unstash's and Push's lists; boxes in table cells; path fields with a history; the edges on screen; a long
   list scrolled by dragging; Linux and Windows.
-- **Missing:** speed search in the closed box (`ComboboxSpeedSearch`: Git's repository field).
+- **Missing:**
+  - Speed search in the closed box (`ComboboxSpeedSearch`: Git's repository field).
+  - A box whose field is an editor (`EditorTextField`): the branch fields of Merge, Pull and Rebase, and Rename's name. Jolt has
+    a text field there, so the selection's color and the editor's own keys differ.
 
 #### Completion in branch fields
 
@@ -388,10 +396,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Darcula focus rings; Space presses buttons and toggles check boxes; Enter is the default
     button's.
   - Dialogs focus their preferred component, else the default button.
+  - Tab reaches the chosen one of several radio buttons; the arrow keys choose the next or previous enabled one, going round.
 - **Checked:** the Checkout alert and the New Branch dialog.
 - **Missing:**
   - Buttons IntelliJ makes unfocusable still take focus.
-  - Radio groups' arrow keys.
   - An editor field's text shifts by a fraction of a pixel.
 
 #### Help tooltips
@@ -482,6 +490,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     moves extend the selection. The keys are the keymap's.
   - Clicks select without scrolling the row into view; keys scroll to it, at the first and last row with the space around them.
   - A right click below the rows opens the menu for what is selected.
+  - The changes trees with check boxes: a click anywhere left of the icon ticks a row and selects it.
   - The hint with a cut-off row's text goes with its tree.
   - Hover follows the mouse only (a key press leaves it).
 - **Checked:** the Select Paths to Filter by dialog; the keys in the Project, Bookmarks and Keymap trees.
@@ -525,7 +534,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Works:** overlay and legacy styles as the system prefers. The overlay thumb shows on layout and
   on scroll and hides 700 ms later; in a modal dialog the frame's thumbs wait for it to close (see
   fork-candidates).
-- **Checked:** the Select Paths to Filter by dialog.
+- **Checked:** the Select Paths to Filter by dialog; a tree with both bars (the vertical one goes down to the corner, except
+  where bars take room from the content).
 - **Missing:** unchecked on Linux and Windows.
 
 #### Main toolbar
@@ -612,7 +622,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Too long a path scrolls to its end, by the wheel or a thin bar too.
 - **Missing:**
   - Selecting several rows of a list.
-  - In the context menu: Find Usages, Safe Delete, Reformat Code, Optimize Imports, Override File Type, Local History.
+  - In the context menu: Find Usages, Safe Delete, Override File Type, Local History.
   - The bar in detached editor windows.
   - Java's class names and package icons.
 - **Differs:**
@@ -1160,6 +1170,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Deletions one after another are undone together, by characters or words. Deleting a line break is a step of its own.
   - The indentation's width, and tabs or spaces, come from the file.
   - All of it can be turned off on the Smart Keys settings page.
+  - In plain text brackets, `<>` too, and quotes at a word's start come in pairs, are typed over and are deleted together. Enter
+    puts the caret after the blanks before what goes to the next line. Match Brace and Code Block moves count all brackets.
+- **Checked:** plain text against the reference: 288 cases of typing, Backspace and block moves, 64 of Enter; all equal.
 - **Differs:**
   - No formatter: IntelliJ's lexer rules for C-like languages first, then rules of our own for what isn't finished, for all
     languages. A project's own habits, such as chains at the same depth, aren't known.
@@ -1379,6 +1392,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   lines, a long line and in the replace mode. The match limit's link (hovered, clicked), the counts, bad and
   vague patterns, empty matches and the replace buttons' focus ring; the Tab order, the keys in the
   fields and dragging their bars in Jolt only.
+  A match that ends where a line wraps, against the reference, light.
 - **Missing:**
   - Non-Project Files Protection before editing a file outside the project; the Replace buttons' mnemonics.
   - Undoing a Replace All forgets the exclusions between its matches.
@@ -1445,8 +1459,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     The caret can stand at a row's end, or in the space around a wrap, as when moving up and down.
 - **Checked:** where rows break and start against the reference, in a `.txt` file; indented lists; 754 moves in wrapped lines (3 differed,
     by Extend Selection's caret, which stays now), clicks and drags; the signs' places.
-- **Differs:** the sign before a row is painted a column wide, up to a pixel off IntelliJ's; files over 2.5 MB don't wrap by
-  themselves.
+- **Differs:** files over 2.5 MB don't wrap by themselves.
 - **Missing:** showing whitespace in wrapped rows marks their indentation too; an edit in wrapped lines in a split
   editor wraps the whole text again.
 
@@ -1732,17 +1745,52 @@ What the language servers tell about a declaration, in a row of its own above it
 
 #### Editor settings
 
+- **Works:**
+  - The caret (`editor/caret_animation.rs`): it glides to its place, snappy or gliding, and fades in and out as it blinks; or both
+    at once. A bar, or a block with the text under it in black or white; as high as the text or the line.
+  - Method separators (`editor/separators.rs`, `jolt-syntax/src/separators.rs`): a line above each method, class or function
+    longer than a line, above its comment; not over folded text, and up to the right margin.
+  - End selection and highlighting at the end of the text: on, a selected line break is as wide as an M; off, it reaches the
+    editor's side. Until chosen, on in the Islands themes only.
+  - The mouse is an arrow over the selection, also right of a selected line's end.
+  - Letter spacing (`letter_spacing.rs`), more or less: each letter is in the middle of its cell, a ligature in the middle of
+    all of its cells. Color schemes have one of their own (`LETTER_SPACING`).
+  - The bold weight chosen on the Font page.
+  - The caret past a line's end and inside tabs (`editor/caret_moves.rs`), each if its option on Editor > General is on: by keys,
+    clicks, drags and Clone Caret. What is typed, pasted or completed there gets the missing spaces before it.
+  - Up and Down keep the caret's place in pixels, so they stay in line in tabs and wide characters.
 - **Missing:**
-  - Saved but not applied: smooth and animated caret, method separators, end highlighting at text end, letter spacing.
-  - Editor > General: placing the caret past a line's end or in tabs (marked on the page).
-  - Editor > Code Editing: the refactoring options (Jolt has no renaming yet) and the autoreparse delay (language
+  - The caret beside a wrap, past the row's end: it stays at the row's end. Inside tabs in column mode, where IntelliJ always
+    allows it.
+  - Undo puts a caret that was inside a tab before the tab.
+  - Editor > Code Editing: the refactoring options, which renaming doesn't follow, and the autoreparse delay (language
     servers hear of each change at once); marked on the page.
   - View > Active Editor: Show Whitespaces, Line Numbers, Gutter Icons and Indent Guides work, for the one editor;
     Breadcrumbs and Bidi Text Direction are disabled.
   - Smooth scrolling (`glide.rs`): comparisons jump instead of gliding; the wheel moves as the system sends it.
   - Font size: not in comparisons or terminals; no balloon for a comparison's editor.
+- **Differs:** IntelliJ has method separators for Java, Kotlin and Python; Jolt has them for Java, Python, Rust, Go, TypeScript,
+  JavaScript and C++, all but Python by Java's rule.
+- **Differs:** IntelliJ rounds how many cells a ligature covers, so that with letter spacing `|||>` is up to half a spacing right of
+  their middle. The Java runtime draws an emoji smaller than the system does, in as wide a cell.
+- **Differs:** with a caret inside a tab at a line's start, cloned there or shown there with the option off, IntelliJ's place
+  depends on which way the caret moved last. Its width of a tab narrower than 4 columns can be one too many: Right takes one
+  press more there.
+- **Checked:** carets past ends and in tabs against the reference: 123 sequences of moves, typing, deleting and cloning, with
+  both options, either and none; 40 clicks and drags; 6 with Undo and Redo; saving; the look in light. Only the differences above.
+- **Not checked:** the same in dark, in comparisons and split editors; completion, block comments and live templates past an end.
+- **Checked:** letter spacing of 0.1, -0.1, 0.15 (dark) and 0.2 with ligatures against the reference: text, tabs, wide characters,
+  accents, wrapped rows, selections, several carets and the block caret. Only the two differences above.
+- **Not checked:** letter spacing beside inlay hints, in comparisons, with scripts that join their letters or run from right to
+  left; a selected line break in a font that isn't monospaced; a color scheme's own letter spacing.
+- **Not checked:** separators for other languages than Java, below code lens rows, in comparisons and previews.
 - **Checked:** the Code Editing page against the reference, light: only text smoothing differs. Higher stripe marks
   (4 pixels at most, as in IntelliJ) have the same height and left edge.
+- **Differs:** the block caret covers a whole emoji or letter with its accent, IntelliJ's the first half. A fade has fewer steps where
+  drawing a frame takes long: IntelliJ repaints the caret alone.
+- **Checked:** the caret's way and opacity over time against the numbers of IntelliJ's classes, for 8 series of moves; the
+  bar and the block at 17 places each, in tabs, wide characters, columns and selections, light, the block with full
+  height in dark. Only text smoothing differs. Not checked: fades and glides on screen, beside hints, right-to-left text.
 - **Checked:** which of 14 moves glide and which jump, against the reference, for up to a tenth of a second. Not checked: sideways glides, wrapped text.
 - **Checked:** the font size's gutter and line height at every size from 8 to 41, scroll positions after 132 wheel turns in each mode, the
     balloon in light and dark, hovered and with the link off. Not checked: wrapped or folded text, a view scrolled
@@ -1754,7 +1802,7 @@ What the language servers tell about a declaration, in a row of its own above it
 | Feature | What it is | Status |
 |---|---|---|
 | [Search Everywhere](#search-everywhere) | Go to File, actions and other contributors | Partial |
-| [Go to Line](#go-to-line) | Jump to a line and column | Partial |
+| [Go to Line](#go-to-line) | Jump to a line and column | Partial: not in comparisons and dialogs |
 | [Find in Files](#find-in-files) | Project-wide text search and replace | Partial |
 | [Find tool window](#find-tool-window) | A search's results in a tree, by tab | Partial |
 | [Recent files and locations](#recent-files-and-locations) | Navigation history, Back and Forward | Partial |
@@ -1769,7 +1817,8 @@ What the language servers tell about a declaration, in a row of its own above it
 
 #### File structure
 
-- **Works** (`file_structure_popup.rs`), in files whose language server knows what they declare:
+- **Works** (`file_structure_popup.rs`), in files whose language server knows what they declare; for others the popup says
+  "No structure":
   - The File Structure popup (⌘F12, Navigate menu): the file's symbols as a tree with their details, the one the
     caret is in selected. It keeps its size and place for each project.
   - Typing, or pasting with ⌘V, searches the names and narrows the tree down to the matches and what they are in;
@@ -1791,7 +1840,7 @@ What the language servers tell about a declaration, in a row of its own above it
   - Files without a language server, and structure from tree-sitter for them.
   - The popup following edits while it is open; the icon that shows it is updating.
 - **Checked:** against the reference's popup for a Java file, light and dark: size, place, title, toolbar, first rows,
-  search field, "not found", the gear's menu. Only text and icon edges differ. In Jolt with ty: each key and
+  search field, "not found", the gear's menu. Only text and icon edges differ. Without a structure, also while searching. In Jolt with ty: each key and
   click above, resizing. The tool window, light: header, gear menu, context menu, "No structure"; in Jolt also edits,
   undo, switching files, both gear options, and Go.
 - **Not checked:** the popup's edges on screen, Rust, deprecated symbols, the tool window in dark or docked
@@ -1883,8 +1932,13 @@ What the language servers tell about a declaration, in a row of its own above it
 
 #### Go to Line
 
-- **Works:** opens from the status bar's caret position.
-- **Missing:** IntelliJ's dialog (it is an input popup), relative `+N`/`-N`.
+- **Works** (`goto_line_dialog.rs`, `editor/go_to_line.rs`):
+  - ⌘L, the Navigate menu and the status bar's caret position open the dialog, with the caret's place in it, selected.
+  - `line:column`, a line or a column alone, `+N` and `-N` from the caret's line; spaces, commas and other signs between them too.
+    A number past the end goes to the last line or the line's end. What can't be read leaves the dialog open.
+- **Checked** against the reference, light: the dialog as it opens and resized; 16 texts typed, with the caret after each.
+- **Not checked:** relative lines with folded text (unit test only).
+- **Missing:** the editors in comparisons and dialogs.
 
 #### Go to Declaration
 
@@ -2306,7 +2360,7 @@ What the language servers tell about a declaration, in a row of its own above it
   - Compare takes only the clicked file.
   - No menu for "Scratches and Consoles", nor with nothing selected.
   - The "Add File to Git" question after a file is made, copied or moved.
-  - Find Usages, Reformat, Local History, Apply Patch and most of the Git submenu are disabled.
+  - Find Usages, Local History, Apply Patch and most of the Git submenu are disabled.
   - Safe delete looks for no usages. Deleting read-only files asks nothing.
   - The Rename dialog: searching comments and strings, the scope and Preview (marked). "Search for references" works and is
     remembered, for files and folders apart.
@@ -2583,8 +2637,10 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 #### Rename, Reformat Code and Optimize Imports
 
 `refactoring.rs` in `jolt-lsp` and `jolt-workbench`, `editor/renaming.rs` in `jolt-editor`, ported from
-`LspRenameHandler`, `InplaceRefactoring`, `TemplateState`, `LspFormattingService`, `LspOnTypeFormatting` and
-`LspRefactoringCodeActions`; `refactor_this.rs` in `jolt-workbench` from `RefactoringQuickListPopupAction`.
+`LspRenameHandler`, `InplaceRefactoring`, `TemplateState`, `LspOnTypeFormatting` and `LspRefactoringCodeActions`;
+`refactor_this.rs` in `jolt-workbench` from `RefactoringQuickListPopupAction`; `layout_code.rs` and `layout_code/` there from
+`ReformatCodeAction`, `FileInEditorProcessor`, `AbstractLayoutCodeProcessor`, `LayoutCodeDialog`, `LayoutProjectCodeDialog` and
+`LspFormattingService`; `progress_dialog.rs` in `jolt-ui` from `ProgressDialogUI` and `GlassPaneDialogWrapperPeer`.
 
 - **Works:**
   - Rename (⇧F6, the Refactor menu and the editor's menu): the new name is typed over the old one, in a box.
@@ -2593,11 +2649,22 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     selection, then puts the old name back; Undo does that at once.
   - An edit elsewhere ends it and leaves what was typed, as one step to undo.
   - What the server says against a name or place shows in a hint above the caret.
-  - Reformat Code (⌥⌘L, the Code menu): the whole file, with the file's own indent size, as one step to undo.
+  - Reformat Code (⌥⌘L, the Code menu): the selected text, else the whole file, with the file's own indent size, as one step to
+    undo.
+  - Reformat File… (⌥⇧⌘L, the Code menu): a dialog asks what to reformat (changes that aren't committed, the selected text, the
+    whole file) and whether to optimize imports and clean up the code, too. Tooltips say why a choice is disabled.
+  - Reformat Code then does to other files what the dialog was last told, except for the cleanup.
+  - A hint under the caret says how many lines changed, and has a link to the dialog. With the caret out of view, it is at the
+    view's top or bottom.
   - Formatting while typing (`LspOnTypeFormatting.kt`), where a language's plugin asks for it. For Rust: `=` in
     `let a = 1` adds the missing `;`, and a line that starts with `.` is indented. Undo takes back only that.
   - Optimize Imports (⌃⌥O, the Code menu), where the server organizes imports (gopls does): unused ones go,
     missing ones come, the rest is sorted. A hint says whether anything changed.
+  - Reformat Code and Optimize Imports for files, a folder or the whole project, from the Project view, the navigation bar, the
+    Commit window and other views with files. A dialog asks what to do for folders: subfolders, only changes, a scope, file masks,
+    imports and cleanup.
+  - A panel in the middle of the window then shows how far it is, and nothing else can be used. It can be cancelled; what is done
+    by then stays. All of it is one step to undo. A notification names files that couldn't be done.
   - Introduce Variable (⌥⌘V), Constant (⌥⌘C) and Field (⌥⌘F), Extract Method (⌥⌘M) and Inline (⌥⌘N), for the selection or
     what is at the caret. If the server offers several, a list asks which; if none, a hint says so.
   - What was extracted can be given its name at once, as in Rename, also when chosen with ⌥⏎ (rust-analyzer).
@@ -2613,8 +2680,11 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - The Rename dialog (⇧F6 twice), suggested names, and the options next to the name (comments, texts).
   - Renaming a file from the name of what is in it.
   - Servers that ask to be told of renames only after they have started (dynamic registration).
-  - Reformatting a selection in Rust: rust-analyzer can't. Reformat File, on paste, and folders.
-  - Optimize Imports in Rust: rust-analyzer doesn't offer it. On paste, and on folders for any language.
+  - Reformatting on paste.
+  - The dialog's "Rearrange code" and "Do not keep line breaks": servers have neither. Its help button.
+  - "Formatting is disabled for …", for files that the settings leave out.
+  - Optimize Imports in Rust: rust-analyzer doesn't offer it. On paste for any language.
+  - The folder dialog's "..." beside the scope, and its help button.
   - Introduce Parameter, Change Signature, Move for symbols, Safe Delete: servers have no common way for them.
   - A name for what gopls extracts: it stays `newVar` or `newMethod` until renamed.
   - "{server} is starting" when Extract or Inline is used too early: they are disabled until then.
@@ -2624,7 +2694,12 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     only the one typed in. If the server is slow to tell them (over .5 s), Jolt does that too.
   - Asking the server doesn't block the window as IntelliJ's modal progress does: typing before the box
     shows goes into the text, and no name is asked for.
-  - With a selection that the server can't reformat, a hint says so. In IntelliJ nothing happens.
+  - Where a server can't format a part of a file (rust-analyzer, gopls), the whole text is formatted, and only the changes in the
+    lines wanted are made. IntelliJ does nothing then.
+  - The hint shows after a language server's formatting, too; IntelliJ has it only for its own formatters.
+  - The folder dialog's boxes always count. IntelliJ takes subfolders even when told not to, and leaves out the cleanup, or "only
+    changes" for imports, on a whole project.
+  - "Code cleanup" is disabled where no server can do it. It and the imports come before the format.
   - For Go, Extract Method offers methods too, and Introduce Variable all places of the expression. IntelliJ asks only for
     functions and for the one place.
 - **Checked:**
@@ -2634,7 +2709,14 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     name, a keyword; 2,000 uses of a name; with gopls: each of the three, and undo; the file open in two editors side by side.
   - Extract and Inline: with rust-analyzer each but Field, with the name typed, and undo; with gopls Extract Method on a method.
     The list that asks which, and Refactor This, pixel by pixel against IntelliJ's (light).
-- **Not checked:** dark themes, a name on a wrapped or folded line, Extract and Inline with Python.
+  - The Reformat File dialog against IntelliJ's for a Java file (light): the same but for the boxes that Jolt doesn't have. The
+    radio buttons' keys. The hint, also with the caret out of view. Each scope with rust-analyzer; selections with gopls; imports
+    and cleanup with Ruff; undo.
+  - Folders: the dialogs and the progress panel against IntelliJ's (light), and the Project view's menu. Runs with
+    rust-analyzer, gopls and Ruff: each option, masks, scopes, broken files, read-only files, servers that aren't installed, safe
+    mode, cancelling, undo and redo, 600 files (1.5 s).
+- **Not checked:** renaming in dark themes, a name on a wrapped or folded line, Extract and Inline with Python; the Reformat
+  dialogs' window edges on screen; the panel while a server still starts.
 
 #### Actions on save
 
@@ -2646,8 +2728,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     at first.
   - Reformat code and Optimize imports for all file types or chosen ones. The list has those that a server can do it for.
   - Reformat code for the whole file or, with Git, only the lines that differ from the last commit.
-  - They run after Save All, when another application is used and when saving idle files. The file is saved as it is, then
-    changed and saved again.
+  - They run after Save All, when another application is used and when saving idle files, for all files that weren't saved, in a
+    tab or not. The file is saved as it is, then changed and saved again.
   - All of it is one step to undo, and the caret stays at its text.
   - Typing before the server has answered stops the rest for that file; nothing typed is lost.
   - A slow server shows as a process that can be cancelled.
@@ -2932,8 +3014,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     changes goes to the first.
   - The popup on click: previous/next change, Rollback Lines, Show Diff, Copy, the old lines, and
     without the staging area the changelists group and "Commit this change".
-  - "Commit this change" commits the range alone, with Amend and ⌘⏎; keeps its message between
-    popups; the result shows in IntelliJ's balloon.
+  - "Commit this change" commits the range alone, with Amend, ⌘⏎ and the message history (⌃M); keeps its message between
+    popups and restarts, and grows with its wrapped lines; the result shows in IntelliJ's balloon.
   - The popup is a lightweight hint in the frame and closes as IntelliJ's does.
   - Thin marks in the error stripe.
   - Lines that differ only in white space have a color of their own, also as parts of a larger change.
@@ -2950,8 +3032,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   taller than the window; markers in wrapped lines against the reference; Rollback Lines with several carets.
 - **Missing:**
   - Rollback Lines and Show Diff for Lines in the sides of a comparison that can be edited.
-  - The changelists group does nothing (no changelists); the message isn't kept across restarts;
-    the balloon's Edit Commit Message link.
+  - The changelists group does nothing (no changelists); the balloon's Edit Commit Message link.
   - Settings | Version Control with its Gutter options (markers in the gutter, in the error stripe, white space), all on here.
   - The outline of changes left out of the commit.
   - Separate staged and unstaged markers.
@@ -3001,21 +3082,31 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 #### Settings dialog
 
-- **Works:** 31 of 64 pages (the Color Scheme pages, Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code Completion and its
-  Popup, Smart Keys and its HTML/CSS, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git, Default Exclusions, Actions on
-  Save); the rest are empty.
+- **Works:** 32 of 64 pages (the Color Scheme pages, Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code
+  Completion and its Popup, Smart Keys and its HTML/CSS, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
+  [Commit](#commit), Default Exclusions, Actions on Save); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.
   - Appearance: smooth scrolling and the two mnemonics options are saved but not applied; antialiasing not saved; Background
     Image does nothing.
-  - Font: the banner that says the color scheme sets the font; `<Font missing: …>` for a font that isn't installed; letter
-    spacing.
-  - Git: the button that widens the protected branches field (`ExpandableTextField`).
+  - Font: the banner that says the color scheme sets the font; `<Font missing: …>` for a font that isn't installed; a
+    variant's comparison when its box gets the focus by Tab.
+  - Embedded editors have no context menu, except the Font page's preview: the color schemes' previews, the bodies of
+    live and postfix templates.
+  - Git: the button that widens the protected branches field, with one branch per line in its popup (`ExpandableTextField`).
+  - Editor Tabs: tabs in one row that shrink, or in several; pinned tabs in their own row; Mark modified; Show full path on mouse
+    hover; the tab order; the opening policy but for the preview tab, and the closing policy.
+  - Code Folding: the JSON group. HTML colors: the levels of the tag tree. Keymap: the groups Tool Windows, External Tools,
+    External Build Systems and Debugger Actions. Actions on Save: Rearrange code, Update copyright, Build project and
+    the choice of an inspection profile.
+  - Pages that the tree lacks: Gutter Icons, Advanced Settings, Auto Import, Console, Copyright, Emmet, Language Injections, Natural
+    Languages, TextMate Bundles, Passwords.
+  - Empty under Version Control: Changelists, Confirmation, Directory Mappings, File Status Colors, Issue Navigation, Log, Shelf.
   - Inlay Hints: only Code vision.
   - Editor Appearance: rendered documentation and focus on the current declaration are left out.
   - System Settings: only the idle time, saving when switching applications, syncing in the background and when switching
     back work. "How it works" does nothing.
-  - A page doesn't scroll to a control that Tab reaches out of sight. The Font page's sizes show no error.
+  - A page doesn't scroll to a control that Tab reaches out of sight.
 - **Appearance options:**
   - Keep popups open for toggles (`keep_popup.rs`): in menus and toolbar popups by click, Enter, Space, and Left and Right in lists;
     ⌘ click (Ctrl elsewhere) also with the option off. Entries that always close their menu in IntelliJ do so here.
@@ -3023,6 +3114,16 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     background for tool windows.
   - Checked against the reference: a menu, Search Everywhere's actions and the Keymap page without icons; the backgrounds, dark
     and light. The toggles and drags only in Jolt.
+- **Font page** (`pages/font.rs`, `font_sample.rs` in jolt-editor):
+  - Works: the numbers step with ↑ and ↓; an invalid letter spacing has an outline and a tooltip; Restore defaults; each family
+    keeps the variants chosen for it; the two links go to their pages.
+  - The preview is an editor: its text can be changed and is kept, ⌃B or its menu makes a selection bold, Restore Preview
+    Text; what a variant changes blinks.
+  - Hovering a variant shows its characters without and with it.
+  - Differs: that comparison has the font size on the page, IntelliJ's the one the page opened with. The preview's menu leaves
+    out the entries that need a file.
+  - Checked against the reference, light: the page at rest, after steps, with an error, with spacing and ligatures and after Restore
+    defaults; a variant's popup; both phases of the blinking. Not checked: the popup's edges on screen, the page in dark.
 - **Font lists** (`font_families.rs`):
   - Works: monospaced fonts first, then the others, each drawn in its own font; the two lists' own rules for what is monospaced.
   - Checked against the reference: the Font page, dark and light, normal and compact; the list's rows.
@@ -3204,13 +3305,57 @@ Apache 2.0.
 
 #### Commit
 
-- **Works:** Commit, Commit and Push, Stage, Unstage, Rollback, Show Diff, Jump to Source.
+- **Works:**
+  - Commit (also ⌘⏎ and ⌃⏎ anywhere in the window), Commit and Push, Stage, Unstage, Rollback, Show Diff, Jump to Source.
+  - Commit is the blue button while the focus is in the window, and the message has a focus ring.
+  - What a commit lacks (files, a message, conflicts to resolve) shows in red over the buttons until it changes.
+  - Open files are saved first. Git runs in the background with the buttons disabled; a balloon says what was committed, or
+    shows git's or a hook's error, after which the message and the chosen files are still there.
+  - Amend puts the last commit's message in the field, selected, and unticking it brings back the one written before. Amending
+    without files changes only the message.
+  - Commit All in the staging area with nothing staged: all changes of files under version control.
+  - Renamed files (the old name goes too) and finishing a merge, which takes all that is staged.
+  - Message history (the clock, or ⌃M in the window): the last 25 messages of commits, amended ones and stashes. Moving
+    through the list shows each in the field, typing searches the whole messages, Escape brings back what was there.
+  - The message stays after a commit and when the project is opened again. The message that git prepares for a merge or a squash,
+    and the text of `commit.template`, come into the field; a template's comment lines are left out of the commit.
+  - Long lines wrap in the field, which scrolls with a bar of its own.
+  - The message is checked for a blank line after the subject and for too long lines, as the settings say: underlines, the
+    error under the mouse, a bulb, and ⌥⏎ with what adds the line, wraps one line or reformats the whole message (⌥⌘L). F2 goes
+    to the next problem.
+  - The margin line, and wrapping while typing (with one caret).
+  - Settings | Version Control | Commit: the three checks with their severity and lengths, the margin, wrapping while typing,
+    clearing the initial message. Enabling and severities also by keys and in the table's popup.
+  - The Rollback dialog opens with everything unfolded, or down to the chosen files. A double click or Enter shows the diff; "Delete
+    local copies" is remembered.
+  - Renamed and moved files say where they were, also in the staging area, the log and Push.
+- **Checked:**
+  - The settings page in light: at rest, with each check chosen, off, with another severity and with unsaved changes; its
+    keys and Reset. The message's underlines, popup and list; 24 wrapped texts, and ones wrapped while typing.
+  - The Rollback dialog in light: nothing, all and one file chosen, the box ticked and disabled, both scroll bars.
+  - The message, its border, the buttons and the red text against IntelliJ with the focus in the message, the tree and an editor
+    (light). The amended message's selection by eye.
+  - The history's list with eight messages, its place, hovered rows and what the field shows meanwhile; cancelling; wrapped and
+    many lines with the scroll bar at both ends (light). Dark by eye, and by use only: searching, choosing by key and mouse,
+    undo, copying, and merge, squash and template texts with and without the staging area.
+  - Real commits: a failing hook, an unsaved file, amending, a rename, a merge, staged files only, push after the commit.
+- **Not checked:** the staging area's texts and balloons against IntelliJ; a red text that is taller than one line; the
+  history's list while searching against IntelliJ, and its edges on screen.
 - **Missing:**
+  - ⌥⇧⏎, which lists the other ways to commit.
   - Shelve and View Options in the Changes toolbar do nothing.
-  - The commit options gear, the amend link and message history.
+  - The commit options gear and the amend link.
+  - Spell checking in the message.
+  - On the settings page: Edit Severities…, and the severities Grammar Error, Typo and Style Suggestion; ⌘C for a row's text. The
+    checks before a commit show but do nothing (Reformat code, Optimize imports, Cleanup, Analyze code, Check TODO, running
+    them after the commit); Rearrange code, Update copyright and Run Configuration aren't there.
+  - A changed template file is only noticed when the window refreshes.
   - Stash tab, partial staging, before-commit checks.
-  - Copy (the selected files' names) and Delete (rolls back a change, deletes an unversioned file) in the changes tree.
-  - An empty commit gives no feedback.
+  - In the changes tree and the Rollback dialog's: selecting several rows, Space to tick them, Copy (the selected files'
+    names). In the changes tree Delete (rolls back a change, deletes an unversioned file). The Rollback dialog's context menu and View
+    Options.
+  - Rolling back shows no progress, and an error only goes to the log file.
+- **Differs:** after a fix in the message IntelliJ leaves the bulb there, though nothing is left to do.
 - **To look into:**
   - At 1280×1000 in the default layout, the Commit tool window sits 5 px higher than the
     reference's.
@@ -3421,6 +3566,8 @@ Apache 2.0.
   - The dialog: content border, help button, resizing down to its content's minimum (588×329 with
     one stash), the list sized as `JBViewport` sizes it, rows as wide as their HTML label.
   - A cut-off stash row shows whole in a hint (see Expanded item hints).
+  - The Stash dialog's message has the message history (the clock, or ⌃M), and goes into it however the dialog closes. It is
+    checked like a commit's message.
 - **Checked:** with the Stashes tab turned off in the reference: the dialog's size and layout, and
   the row's hint at 650 wide (focused, after focus moved away, hovered unfocused).
 - **Differs:** the stash row's text is drawn up to a device pixel apart (an HTML label's float

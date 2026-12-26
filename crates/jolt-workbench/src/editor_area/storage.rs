@@ -10,6 +10,7 @@ use jolt_editor::{
     document::{CONTENT_LOAD_LIMIT, FileFormat, decode},
 };
 use std::{
+    collections::BTreeSet,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -60,9 +61,17 @@ pub(super) fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
+/// Replaces a file's content, which lasts when this returns.
+pub(super) fn write(path: &Path, expected: Option<&[u8]>, data: &[u8]) -> Result<(), Failure> {
+    replace(path, expected, data)?;
+    settle(&[path]);
+    Ok(())
+}
+
 /// Stage beside the target, flush, then replace. Resolve symlinks rather than
 /// replacing the link. Never silently split hard links or elevate permissions.
-pub(super) fn write(path: &Path, expected: Option<&[u8]>, data: &[u8]) -> Result<(), Failure> {
+/// [`settle`] makes it last.
+pub(super) fn replace(path: &Path, expected: Option<&[u8]>, data: &[u8]) -> Result<(), Failure> {
     if data.len() as u64 > CONTENT_LOAD_LIMIT {
         return Err(io::Error::other("File exceeds the editor size limit").into());
     }
@@ -89,7 +98,7 @@ pub(super) fn write(path: &Path, expected: Option<&[u8]>, data: &[u8]) -> Result
         fs::OpenOptions::new().write(true).open(&target)?;
         staged.as_file().set_permissions(meta.permissions())?;
     }
-    staged.as_file().sync_all()?;
+    hand_over(staged.as_file())?;
     if expected.is_some() {
         let current = read(&target)?;
         if current.as_deref() != expected || path.canonicalize()? != target {
@@ -99,11 +108,31 @@ pub(super) fn write(path: &Path, expected: Option<&[u8]>, data: &[u8]) -> Result
     } else {
         staged.persist_noclobber(&target).map_err(|e| e.error)?;
     }
-    #[cfg(unix)]
-    if let Ok(dir) = fs::File::open(parent) {
-        let _ = dir.sync_all();
-    }
     Ok(())
+}
+
+/// Gives what was written to the drive. On macOS it may stay in the drive's own memory, as emptying that takes some
+/// milliseconds.
+fn hand_over(file: &fs::File) -> io::Result<()> {
+    #[cfg(unix)]
+    return Ok(rustix::fs::fsync(file)?);
+    #[cfg(not(unix))]
+    file.sync_all()
+}
+
+/// Makes what [`replace`] did to files last through a loss of power.
+pub(super) fn settle(paths: &[impl AsRef<Path>]) {
+    // Windows can't open folders so.
+    if cfg!(unix) {
+        let targets = paths.iter().filter_map(|path| path.as_ref().canonicalize().ok());
+        let folders: BTreeSet<_> = targets.filter_map(|target| target.parent().map(Path::to_owned)).collect();
+        let folders: Vec<_> = folders.iter().filter_map(|folder| fs::File::open(folder).ok()).collect();
+        if let Some((last, others)) = folders.split_last() {
+            others.iter().for_each(|folder| _ = hand_over(folder));
+            // Empties the drive's memory, whatever it is of.
+            _ = last.sync_all();
+        }
+    }
 }
 
 pub(super) struct FileState {

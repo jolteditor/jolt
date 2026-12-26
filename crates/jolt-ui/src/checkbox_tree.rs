@@ -23,15 +23,20 @@ use crate::{ActiveTheme, icon};
 pub const CHECKBOX_WIDTH: f32 = 24.;
 
 /// A row's cell with its check box before it: checked, clear, or the third state for none. `listen` adds what the
-/// box listens to.
+/// box listens to, in all the room that it has in the row.
 pub fn checkbox_cell(checked: Option<bool>, cell: ColoredCell, row_height: f32, listen: impl FnOnce(Div) -> AnyElement) -> AnyElement {
     let checkbox_icon = match checked {
         Some(true) => "dark/checkBoxSelected.svg",
         Some(false) => "dark/checkBox.svg",
         None => "dark/checkBoxIndeterminateSelected.svg",
     };
-    let checkbox =
-        div().absolute().left_0().top(px((row_height - ICON_SIZE) / 2.)).size(px(ICON_SIZE)).child(icon(checkbox_icon).size(px(ICON_SIZE)));
+    let checkbox = div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left_0()
+        .w(px(CHECKBOX_WIDTH))
+        .child(div().absolute().left_0().top(px((row_height - ICON_SIZE) / 2.)).child(icon(checkbox_icon).size(px(ICON_SIZE))));
     div()
         .relative()
         .size_full()

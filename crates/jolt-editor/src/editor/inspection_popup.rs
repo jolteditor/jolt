@@ -162,16 +162,6 @@ struct Status {
     menu: bool,
 }
 
-/// `HighlightSeverity.getCountMessage`.
-fn count_message(severity: Severity, count: usize) -> String {
-    let name = match severity {
-        Severity::Error => "error",
-        Severity::Warning => "warning",
-        Severity::WeakWarning => "weak warning",
-    };
-    format!("{count} {name}{}", if count == 1 { "" } else { "s" })
-}
-
 impl Editor {
     pub fn highlight_level(&self) -> HighlightLevel {
         self.level
@@ -193,7 +183,7 @@ impl Editor {
         if self.level == HighlightLevel::None {
             return status("No analysis has been performed".into(), Some("Highlighting disabled".into()));
         }
-        let counts: Vec<_> = self.severity_counts().into_iter().map(|(severity, count)| count_message(severity, count)).collect();
+        let counts: Vec<_> = self.severity_counts().into_iter().map(|(severity, count)| severity.count_message(count)).collect();
         status(if counts.is_empty() { "No problems found".into() } else { counts.join(", ").into() }, None)
     }
 
@@ -556,8 +546,9 @@ mod tests {
 
     #[test]
     fn counts_have_their_plural() {
-        assert_eq!(count_message(Severity::Error, 1), "1 error");
-        assert_eq!(count_message(Severity::WeakWarning, 2), "2 weak warnings");
+        assert_eq!(Severity::Error.count_message(1), "1 error");
+        assert_eq!(Severity::WeakWarning.count_message(2), "2 weak warnings");
+        assert_eq!(Severity::Consideration.count_message(2), "2 consideration");
     }
 
     #[test]

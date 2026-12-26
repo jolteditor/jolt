@@ -6,6 +6,7 @@
 //! The editor options of Editor | General | Appearance and Code Completion that the editor follows.
 
 use gpui::{App, Global};
+use jolt_ui::ActiveTheme as _;
 use jolt_ui::name_matcher::MatchingMode;
 use jolt_ui::words::CaretStopBoundary;
 
@@ -17,6 +18,11 @@ pub struct EditorSettings {
     /// `IS_CARET_BLINKING` and `CARET_BLINKING_PERIOD`.
     pub blink_caret: bool,
     pub blink_period_ms: u64,
+    /// `IS_SMOOTH_CARET_BLINKING`, which `SmoothCaretAutoEnableActivity` turns on for new users, as the next one.
+    pub smooth_blink: bool,
+    /// `IS_SMOOTH_CARET_MOVEMENT` and `CARET_EASING`.
+    pub smooth_caret: bool,
+    pub caret_easing: CaretEasing,
     /// `ARE_LINE_NUMBERS_SHOWN`.
     pub line_numbers: bool,
     /// `ARE_GUTTER_ICONS_SHOWN`.
@@ -30,9 +36,12 @@ pub struct EditorSettings {
     pub full_height: bool,
     /// `IS_RIGHT_MARGIN_SHOWN` (Show hard wrap and visual guides).
     pub right_margin: bool,
-    /// Rounded corners for selection and highlighting (`roundedHighlightingOption`, on with
-    /// Islands).
-    pub rounded_highlighting: bool,
+    /// `DaemonCodeAnalyzerSettings.SHOW_METHOD_SEPARATORS`.
+    pub method_separators: bool,
+    /// Rounded corners for selection and highlighting (`ROUNDED_HIGHLIGHTING`). None follows the theme, as for the next one.
+    pub rounded_highlighting: Option<bool>,
+    /// Whether they end at the end of the text (`HUGGING_HIGHLIGHTING`), not at the editor's side.
+    pub hugging_highlighting: Option<bool>,
     /// Show code lens on scrollbar hover (`UISettings.showEditorToolTip`).
     pub code_lens: bool,
     /// `isShowIntentionBulb`.
@@ -42,6 +51,14 @@ pub struct EditorSettings {
     pub tag_tree: TagTree,
     /// `isUseEditorFontInInlays`.
     pub editor_font_in_hints: bool,
+}
+
+/// `EditorSettings.CaretEasing`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaretEasing {
+    #[default]
+    Snappy,
+    Gliding,
 }
 
 /// Highlighting the tags around the caret (`WebEditorOptions`).
@@ -66,6 +83,9 @@ impl Default for EditorSettings {
         Self {
             blink_caret: true,
             blink_period_ms: 500,
+            smooth_blink: true,
+            smooth_caret: true,
+            caret_easing: CaretEasing::Snappy,
             line_numbers: true,
             gutter_icons: true,
             numeration: 0,
@@ -76,7 +96,9 @@ impl Default for EditorSettings {
             block_caret: false,
             full_height: false,
             right_margin: true,
-            rounded_highlighting: true,
+            method_separators: false,
+            rounded_highlighting: None,
+            hugging_highlighting: None,
             code_lens: true,
             intention_bulb: true,
             highlight_occurrences: true,
@@ -87,6 +109,18 @@ impl Default for EditorSettings {
 }
 
 impl Global for EditorSettings {}
+
+impl EditorSettings {
+    /// `EditorImpl.isRoundedHighlighting`.
+    pub fn rounds_highlighting(&self, cx: &App) -> bool {
+        self.rounded_highlighting.unwrap_or_else(|| cx.theme().is_islands())
+    }
+
+    /// `EditorImpl.isHuggingHighlighting`, outside of column mode.
+    pub fn hugs_highlighting(&self, cx: &App) -> bool {
+        self.hugging_highlighting.unwrap_or_else(|| cx.theme().is_islands())
+    }
+}
 
 /// Distraction free mode, as it changes how editors show their text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -374,6 +408,9 @@ pub struct GeneralSettings {
     pub rich_copy_scheme: Option<String>,
     /// `ADDITIONAL_PAGE_AT_BOTTOM`.
     pub page_at_bottom: bool,
+    /// The caret may be past a line's end (`IS_VIRTUAL_SPACE`), and inside tabs (`IS_CARET_INSIDE_TABS`).
+    pub virtual_space: bool,
+    pub caret_inside_tabs: bool,
 }
 
 impl Default for GeneralSettings {
@@ -400,6 +437,8 @@ impl Default for GeneralSettings {
             rich_copy: true,
             rich_copy_scheme: None,
             page_at_bottom: false,
+            virtual_space: false,
+            caret_inside_tabs: false,
         }
     }
 }

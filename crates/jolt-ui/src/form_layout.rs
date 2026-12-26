@@ -38,12 +38,11 @@ pub fn box_layout_top(parts: &[i32], part: i32, height: i32) -> i32 {
     (line as i32 - part / 2).max(0)
 }
 
-/// A text field's, an editable combo box's or a button's baseline.
+/// A text field's or an editable combo box's baseline.
 pub fn field_baseline(cx: &App) -> i32 {
     let theme = cx.theme();
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-    let height = crate::form::field_height(cx) as i32;
-    (height - metrics.height) / 2 + metrics.ascent
+    metrics.field_baseline(crate::form::field_height(cx) as i32)
 }
 /// `buttonGroupHeaderBottomGap`.
 pub const BUTTON_GROUP_HEADER_BOTTOM_GAP: f32 = 2.;
@@ -86,14 +85,18 @@ pub struct Cell {
     /// The texts the settings search's spotlight looks for in it: a label's or a check box's
     /// text, a button's, or a combo box's items.
     pub search: Vec<SharedString>,
+    /// Its own preferred width, when it fills its row (`AlignX.FILL`): what the panel's preferred width counts.
+    pub preferred_width: Option<f32>,
     /// A control whose height and baseline are the theme's, set as the rows are laid out.
     control: Option<Control>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Control {
-    Field,
+    /// A text field, in a font family other than the UI font's if given.
+    Field(Option<SharedString>),
     Combo,
+    Button,
 }
 
 impl Cell {
@@ -112,6 +115,7 @@ impl Cell {
             resizable: false,
             no_bottom_gap: false,
             search: Vec::new(),
+            preferred_width: None,
             control: None,
         }
     }
@@ -188,18 +192,41 @@ impl Cell {
 
     /// A combo box, text field or button, with 3 pixels of focus room.
     pub fn field(element: impl IntoElement, width: f32) -> Self {
-        Self { control: Some(Control::Field), ..Self::new(element, width, 0., Padding::all(3.), None) }
+        Self { control: Some(Control::Field(None)), ..Self::new(element, width, 0., Padding::all(3.), None) }
+    }
+
+    /// A push button, whose text is a pixel lower than a field's (`BasicButtonUI.getBaseline`).
+    pub fn button(button: crate::button::Button, text: impl Into<SharedString>, width: f32) -> Self {
+        Self { control: Some(Control::Button), ..Self::new(button, width, 0., Padding::all(3.), None) }.searchable(text)
+    }
+
+    /// The font family of a text field that isn't in the UI font, which its baseline comes from.
+    pub fn font_family(mut self, family: impl Into<SharedString>) -> Self {
+        self.control = Some(Control::Field(Some(family.into())));
+        self
+    }
+
+    /// Fills its row (`AlignX.FILL`), `preferred` wide by itself.
+    pub fn filling(mut self, preferred: f32) -> Self {
+        self.preferred_width = Some(preferred);
+        self
     }
 
     /// Gives a combo box, text field or button its height and baseline.
     fn sized(mut self, cx: &App) -> Self {
-        let Some(control) = self.control else { return self };
+        let Some(control) = self.control.clone() else { return self };
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         self.height = crate::form::field_height(cx);
         let baseline = match control {
-            Control::Field => field_baseline(cx),
+            Control::Field(None) => field_baseline(cx),
+            Control::Field(Some(family)) => {
+                let metrics = FontMetrics::new(&family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+                metrics.field_baseline(self.height as i32)
+            }
             Control::Combo => metrics.label_baseline(4, self.height as i32 - 8),
+            // Its insets of 3 are around its text's room.
+            Control::Button => metrics.label_baseline(3, self.height as i32 - 6),
         };
         self.baseline = Some(baseline);
         self
@@ -247,6 +274,22 @@ impl Cell {
         let (width, height) = crate::link_label::LinkLabel::size(&text, false, window, cx);
         let link = crate::link_label::LinkLabel::new(id, text.clone()).action().on_click(on_click);
         Self::new(div().px(px(1.)).child(link), width + 2., height, Padding::default(), Some(metrics.ascent)).searchable(text)
+    }
+
+    /// A plain `LinkLabel`, which has no room at its sides and which the settings search doesn't look for.
+    pub fn link_label(
+        id: impl Into<gpui::ElementId>,
+        text: impl Into<SharedString>,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+        window: &Window,
+        cx: &App,
+    ) -> Self {
+        let text = text.into();
+        let theme = cx.theme();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let (width, height) = crate::link_label::LinkLabel::size(&text, false, window, cx);
+        let link = crate::link_label::LinkLabel::new(id, text).on_click(on_click);
+        Self::new(link, width, height, Padding::default(), Some(metrics.ascent))
     }
 
     /// A [`DropDownLink`](crate::drop_down_link::DropDownLink); `on_open` gets its bounds in the window.
@@ -321,6 +364,14 @@ impl Cell {
 /// a baseline the font's ascent below its top; `<br>` or a newline breaks a line and `<a>…</a>`
 /// is a link.
 pub fn comment(text: &str, cx: &App) -> (AnyElement, f32) {
+    linked_comment(text, None, cx)
+}
+
+/// What a click on a comment's link runs.
+pub type LinkHandler = std::rc::Rc<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
+
+/// A [`comment`] whose links run `on_link`.
+pub fn linked_comment(text: &str, on_link: Option<LinkHandler>, cx: &App) -> (AnyElement, f32) {
     let theme = cx.theme();
     let size = theme.ui_font_size - px(1.);
     let color = theme.color_or("Label.infoForeground", 0x73767C);
@@ -341,7 +392,11 @@ pub fn comment(text: &str, cx: &App) -> (AnyElement, f32) {
                 parts = parts.child(crate::form::text_at(plain.to_owned(), 0., baseline, size, color, cx).relative());
             }
             let (linked, after) = after.split_once("</a>").unwrap_or((after, ""));
-            if !linked.is_empty() {
+            if let Some(on_link) = on_link.clone().filter(|_| !linked.is_empty()) {
+                let label = crate::link_label::LinkLabel::new(SharedString::from(linked.to_owned()), linked.to_owned());
+                let label = label.html().font_size(size).color(link).on_click(move |event, window, cx| on_link(event, window, cx));
+                parts = parts.child(div().relative().top(px((baseline - metrics.ascent) as f32)).child(label));
+            } else if !linked.is_empty() {
                 parts = parts.child(crate::form::text_at(linked.to_owned(), 0., baseline, size, link, cx).relative());
             }
             rest = after;
@@ -388,12 +443,16 @@ pub struct Row {
     pub bottom_gap: f32,
     /// A group's title (`TitledSeparator`): the text, then a line to the panel's right edge.
     pub separator: Option<SharedString>,
+    /// A line across the panel (`Panel.separator`).
+    line: bool,
     /// The rows from this one on are laid out in a grid of their own (`Panel.group`), with a labels' column of their own.
     own_grid: bool,
     /// A comment under the row above, `offset` pixels further in (to a check box's text).
     pub comment: Option<(SharedString, f32)>,
     /// An icon before the comment's text (`<icon src='…'>&nbsp;`).
     pub comment_icon: Option<SharedString>,
+    /// What a click on the comment's link runs.
+    pub comment_link: Option<LinkHandler>,
     /// `RowLayout.INDEPENDENT`: the label is not in the labels' column; the cells follow it.
     pub independent: bool,
     /// `Row.enabled`: whether its label is drawn as enabled.
@@ -409,9 +468,11 @@ impl Row {
             top_gap: 0.,
             bottom_gap: 0.,
             separator: None,
+            line: false,
             own_grid: false,
             comment: None,
             comment_icon: None,
+            comment_link: None,
             independent: false,
             label_enabled: true,
         }
@@ -420,6 +481,11 @@ impl Row {
     /// `group(title)`: the title row, 20 pixels below what precedes it. The rows after it line up among themselves only.
     pub fn group(title: impl Into<SharedString>) -> Self {
         Self { own_grid: true, ..Self::group_rows_range(title) }
+    }
+
+    /// `separator()`: a line to the panel's right edge.
+    pub fn line() -> Self {
+        Self { line: true, ..Self::new(Vec::new()) }
     }
 
     /// `groupRowsRange(title)`: as [`Row::group`], but the rows after it line up with the others outside groups too.
@@ -455,6 +521,11 @@ impl Row {
     /// A comment `offset` pixels in, such as under a labeled row's component.
     pub fn comment_at(text: impl Into<SharedString>, offset: f32) -> Self {
         Self { comment: Some((text.into(), offset)), ..Self::new(Vec::new()) }
+    }
+
+    pub fn on_link(mut self, on_link: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.comment_link = Some(std::rc::Rc::new(on_link));
+        self
     }
 
     pub fn comment_icon(mut self, icon: impl Into<SharedString>) -> Self {
@@ -542,7 +613,7 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
     }
 
     let mut placed: Vec<(AnyElement, f32, f32, f32, f32)> = Vec::new();
-    let mut lines = Vec::new();
+    let (mut lines, mut separators) = (Vec::new(), Vec::new());
 
     // The cells' leftmost and rightmost edges, their focus room included.
     let mut extents: (f32, f32) = (0., 0.);
@@ -561,7 +632,7 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
         // replaces its gap with the row's.
         if let Some((text, offset)) = row.comment {
             let x = row.indent as f32 * INDENT + offset;
-            let (element, mut height) = comment(&text, cx);
+            let (element, mut height) = linked_comment(&text, row.comment_link, cx);
             let mut shift = (0., 0.);
             if let Some(icon) = row.comment_icon {
                 // `JBIconView.getAlignment`: the font's size of the icon is above the baseline.
@@ -587,6 +658,12 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
         let bottom_gap = if index + 1 == count { 0. } else { row.bottom_gap };
         y += top_gap;
         previous_bottom = bottom_gap;
+
+        if row.line {
+            separators.push((row.indent as f32 * INDENT, y + COMPONENT_GAP));
+            y += 1. + 2. * COMPONENT_GAP;
+            continue;
+        }
 
         // A group's title (`TitledSeparator`): the label, and its line from 6 pixels after the
         // text to the edge.
@@ -661,7 +738,7 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
             let gap = gap_after(cell_index, &cell) + if cell.resizable { spare } else { 0. };
             let visible_width = visible_width(&cell);
             // The panel ends at the cells' visual edges, without their focus room.
-            width = width.max(cell_x + cell.width - cell.padding.right);
+            width = width.max(cell_x + cell.preferred_width.unwrap_or(cell.width) - cell.padding.right);
             let bounds = gpui::Bounds::new(gpui::point(cell_x, cell_y), gpui::size(cell.width, cell.height));
             if let Some((hole, area)) = highlight.and_then(|highlight| highlight(&cell.search, bounds, cell.padding, cx)) {
                 holes.push((hole, area.origin.x, area.origin.y, area.size.width, area.size.height));
@@ -680,7 +757,10 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
     }
     // The titles' lines go to the panel's edge, which the widest row gives where it isn't given.
     let color = cx.theme().color_or("Group.separatorColor", 0x33353B);
-    for (x, y) in lines {
+    // `CustomFrameDecorations.separatorForeground`.
+    let separator = cx.theme().color_or("Separator.separatorColor", 0x515151);
+    let lines = lines.into_iter().map(|place| (place, color)).chain(separators.into_iter().map(|place| (place, separator)));
+    for ((x, y), color) in lines {
         let line_width = (fill.unwrap_or(width) - x).max(0.);
         placed.push((div().size_full().bg(color).into_any_element(), x, y, line_width, 1.));
     }

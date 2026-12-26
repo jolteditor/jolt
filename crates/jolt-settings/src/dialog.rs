@@ -248,7 +248,7 @@ impl SettingsDialog {
         let hits = Hits { filter: &filter, content: &self.content_hits.1, path };
         let mut rows = Vec::new();
         for node in &self.tree {
-            self.push_rows(node, 1, &hits, false, false, &mut rows, cx);
+            self.push_rows(node, 1, &hits, false, &mut rows, cx);
         }
         rows
     }
@@ -256,19 +256,17 @@ impl SettingsDialog {
     /// `SettingsFilter`: with a filter, the nodes whose names contain it (`nameHits`) and
     /// everything under them, the nodes whose options match it (`contentHits`), and their
     /// ancestors, all expanded; otherwise the expanded nodes' children.
-    #[allow(clippy::too_many_arguments)]
-    fn push_rows(&self, node: &SettingsNode, depth: usize, hits: &Hits, under_hit: bool, project: bool, rows: &mut Vec<Row>, cx: &App) {
+    fn push_rows(&self, node: &SettingsNode, depth: usize, hits: &Hits, under_hit: bool, rows: &mut Vec<Row>, cx: &App) {
         let filtering = !hits.filter.is_empty();
         let name_hit = under_hit || hits.name_hit(node);
         if filtering && !name_hit && !hits.content.contains(node.id) && !hits.below(node) {
             return;
         }
-        let project_level = project || node.project_level;
         let expanded = !node.children.is_empty() && (filtering || self.tree_view.read(cx).is_expanded(&node.id));
-        rows.push(Row { id: node.id, name: node.name.clone().into(), depth, project_level });
+        rows.push(Row { id: node.id, name: node.name.clone().into(), depth, project_level: node.project_level });
         if expanded {
             for child in &node.children {
-                self.push_rows(child, depth + 1, hits, filtering && name_hit, project_level, rows, cx);
+                self.push_rows(child, depth + 1, hits, filtering && name_hit, rows, cx);
             }
         }
     }
@@ -673,7 +671,7 @@ fn render_row(
     let Some(dialog) = dialog.upgrade() else { return div().into_any_element() };
     let this = dialog.read(cx);
     let Some(node) = this.node(row.id) else { return div().into_any_element() };
-    let project_level = this.path(row.id).iter().any(|node| node.project_level);
+    let project_level = node.project_level;
     let theme = cx.theme();
     let text = theme.color_or("Tree.foreground", 0xD1D3D9);
     let family = theme.ui_font_family.clone();
@@ -1042,10 +1040,12 @@ impl SettingsDialog {
         // pixels from a text's end to the separator's tip and 10 from there to the next text.
         let baseline = 5 + 3 + metrics.ascent;
         let mut banner = div().relative().h(px(BANNER_HEIGHT)).flex_none().w_full();
+        // `SimpleBanner.centerComponentsVertically` (`ide.settings.header.centered`), beside the breadcrumbs' 23 pixels.
+        let centered = |height: f32| ((23. - height) / 2.).trunc();
         let mut x = 16.;
         let mut separators = Vec::new();
         let path = self.path(self.selected);
-        let project_level = path.iter().any(|node| node.project_level);
+        let project_level = path.last().is_some_and(|node| node.project_level);
         for (index, node) in path.into_iter().enumerate() {
             if index > 0 {
                 separators.push(x + 14.);
@@ -1058,14 +1058,13 @@ impl SettingsDialog {
         // Each crumb ends 14 pixels after its text.
         x += 14.;
         if project_level {
-            // `myProjectIcon`, in an empty border (0, 4, 0, 8), centered beside the breadcrumbs
-            // (`SimpleBanner.baselineLayout`).
+            // `myProjectIcon`, in an empty border (0, 4, 0, 8).
             const ICON: f32 = 9.;
             let label = div()
                 .id("project-level")
                 .absolute()
                 .left(px(x))
-                .top(px(5. + (1.5 + (23. - ICON) / 2.).floor()))
+                .top(px(5. + centered(ICON)))
                 .w(px(4. + ICON + 8.))
                 .h(px(ICON))
                 .pl(px(4.))
@@ -1082,15 +1081,23 @@ impl SettingsDialog {
             let regular = FontMetrics::new(&family, size, FontWeight::NORMAL, cx);
             let id = self.selected;
             banner = banner.child(
-                text_at(x + 1., 5 + 3 + regular.ascent, "Revert changes", FontWeight::NORMAL, link, &regular, cx)
-                    .id("revert")
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(page) = this.pages.get(id) {
-                            page.reset(cx);
-                            this.error = None;
-                        }
-                    })),
+                text_at(
+                    x + 1.,
+                    5 + centered(regular.height as f32) as i32 + regular.ascent,
+                    "Revert changes",
+                    FontWeight::NORMAL,
+                    link,
+                    &regular,
+                    cx,
+                )
+                .id("revert")
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(page) = this.pages.get(id) {
+                        page.reset(cx);
+                        this.error = None;
+                    }
+                })),
             );
         }
         // The separator (`Breadcrumbs.CrumbView.paint`): the polyline of `createPath` from

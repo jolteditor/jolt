@@ -4,9 +4,7 @@
 //! A small mockup of the main window on the Appearance page, showing how the tool window layout
 //! options place the tool windows, their bars and the editor.
 
-use gpui::{
-    App, Bounds, Corners, Hsla, IntoElement, Pixels, Styled, Window, canvas, fill, linear_color_stop, linear_gradient, point, px, size,
-};
+use gpui::{App, Bounds, Corners, Hsla, IntoElement, Pixels, Styled, Window, canvas, fill, point, px, size};
 use jolt_ui::ActiveTheme as _;
 
 /// The preview's size.
@@ -86,8 +84,8 @@ fn paint(bounds: Bounds<Pixels>, layout: Layout, colors: &Colors, window: &mut W
     // top, and the window buttons.
     let title_h = 11;
     let title = rect(bounds, 0, 0, w, title_h);
-    let angle = 90. + (title_h as f32 / w as f32).atan().to_degrees();
-    let gradient = linear_gradient(angle, linear_color_stop(colors.title_top, 0.), linear_color_stop(colors.title_bottom, 1.));
+    let size = (w as f32, title_h as f32);
+    let gradient = jolt_ui::java2d::gradient_paint(size, (0., 0.), colors.title_top, size, colors.title_bottom);
     window.paint_quad(fill(title, gradient).corner_radii(Corners {
         top_left: px(arc / 2.),
         top_right: px(arc / 2.),

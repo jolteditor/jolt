@@ -577,6 +577,9 @@ impl Editor {
         self.close_completion(cx);
         if explicit {
             CompletionStatistics::settle(cx);
+            if !self.viewer && !self.is_write_protected() {
+                self.fill_virtual_space(false, cx);
+            }
         }
         // A template's editor has no project, which completion needs.
         if self.viewer || self.is_composing() || self.document.is_template() {
@@ -1375,7 +1378,13 @@ impl Editor {
         // Typing over a bracket is a part of the step too.
         let goes_on = !self.typing_ended && self.undo.last().is_some_and(|step| step.typing);
         let name = undoing::name_of_typing(cx);
-        self.in_named_command(name, |this| this.type_text_now(text, window, cx));
+        let before = self.before_hard_wrap();
+        self.in_named_command(name, |this| {
+            this.type_text_now(text, window, cx);
+            if let Some(before) = before {
+                this.wrap_typed_line(&before, cx);
+            }
+        });
         if goes_on && !self.typing_ended && self.undo.last().is_some_and(|step| step.typing) {
             self.text_changed_by_command(cx);
         }

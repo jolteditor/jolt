@@ -116,7 +116,7 @@ impl Editor {
         let in_gutter = event.position.x < self.text_left(self.painted.get().0, &self.gutter(cx), cx);
         let Some((start, end)) = self.selection().filter(|_| !in_gutter) else { return false };
         // `isPointAfterSelectionEnd`.
-        let after = event.position.x > self.x_of(self.visual(end, cx), window, cx)
+        let after = event.position.x > self.x_of(self.visual_end(end, cx), window, cx)
             && self.place_at(event.position, window, cx) > (end.line, crate::column::logical(&self.document, end));
         if at < start || at > end || at == end && after {
             return false;
@@ -128,6 +128,10 @@ impl Editor {
 
     fn visual(&self, position: Position, cx: &App) -> Position {
         self.projection(cx).map_or(position, |view| view.visual(position))
+    }
+
+    fn visual_end(&self, position: Position, cx: &App) -> Position {
+        self.projection(cx).map_or(position, |view| view.visual_end(position))
     }
 
     fn show_drop_caret(&mut self, at: Position, cx: &mut Context<Self>) {
@@ -146,6 +150,8 @@ impl Editor {
         }
         if !kept.dragged && event.position != kept.point {
             self.kept = Some(Kept { dragged: true, ..kept });
+            // The caret of the editor that the text goes to, if another one, glides.
+            self.caret_animation.borrow_mut().motion.is_dragged = true;
             self.start_text_drag(kept, window, cx);
         }
         let image = cx.default_global::<Dragging>().0.as_ref().and_then(|drag| drag.image.clone());
@@ -190,7 +196,7 @@ impl Editor {
         let height = self.metrics(cx).line_height_px();
         let projection = self.projection(cx);
         let document = projection.as_ref().map_or(&self.document, |view| &view.doc);
-        let (start, end) = (self.visual(start, cx), self.visual(end, cx));
+        let (start, end) = (self.visual(start, cx), self.visual_end(end, cx));
         // Of a line break at the end, only its own line.
         let last_line = if end.column == 0 && end.line > start.line { end.line - 1 } else { end.line };
         let first = start.line.max((self.scroll.y / height).floor() as usize);
@@ -216,7 +222,7 @@ impl Editor {
         if !drag.over.contains(&this) {
             cx.global_mut::<Dragging>().0.as_mut().unwrap().over.push(this);
         }
-        let at = self.position_at(event.position, window, cx);
+        let at = self.place_under(event.position, window, cx).place;
         self.show_drop_caret(at, cx);
         // `ScrollType.RELATIVE`.
         let caret = std::mem::replace(&mut self.caret, at);
@@ -233,7 +239,7 @@ impl Editor {
         if self.viewer || event.button != MouseButton::Left || cx.try_global::<Dragging>().is_none_or(|dragging| dragging.0.is_none()) {
             return;
         }
-        let at = self.position_at(event.position, window, cx);
+        let at = self.place_under(event.position, window, cx).place;
         let to = self.char_index(at);
         let drag = Self::take_text_drag(cx).unwrap();
         self.drop_caret = None;
@@ -249,10 +255,15 @@ impl Editor {
         let (range, text) = (drag.range, drag.text);
         let put = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.secondary.clear();
-            this.preferred_column = None;
+            this.desired_x = None;
+            // What comes from elsewhere goes past the line's end where it is dropped there, the editor's own to the end.
+            let filler = if own { String::new() } else { this.filler(at, cx) };
             let pasted = this.pasted(to..to, &text, None, cx);
             let name = ActionTexts::message("messages.EditorBundle", "paste.command.name", &[], cx);
-            let changes = moved(pasted, to, &text, (own && removes).then_some(range));
+            let mut changes = moved(pasted, to, &text, (own && removes).then_some(range));
+            if !filler.is_empty() {
+                changes.insert(0, Change { range: to..to, text: filler, caret: None, selects: None });
+            }
             this.in_named_command(name, |this| this.replace_at_carets(changes, false, cx));
             this.scroll_to_caret(cx);
             if !own && removes {
@@ -277,6 +288,7 @@ impl Editor {
     pub(super) fn release_kept(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(kept) = self.kept.take() else { return false };
         self.drop_caret = None;
+        self.caret_animation.borrow_mut().motion.is_dragged = false;
         if !kept.dragged {
             // A click takes the selection away.
             self.without_scrolling(|this| this.set_caret(kept.at, false, cx));

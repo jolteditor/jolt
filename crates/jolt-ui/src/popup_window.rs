@@ -174,6 +174,18 @@ pub fn default_border(cx: &App) -> Hsla {
     cx.theme().color_or("Popup.borderColor", 0x43454A)
 }
 
+/// How far in from its window's left a popup has its items' texts or icons: what a selected item leaves out at the side,
+/// and its insets (`JBUI.CurrentTheme.Popup.Selection`).
+pub fn content_left(theme: &crate::Theme) -> Pixels {
+    theme.px("Popup.Selection.leftRightInset", 8) + theme.insets("Popup.Selection.innerInsets", crate::Insets::new(0, 8, 0, 8)).left
+}
+
+/// Where a popup under `component` has its top left (`pointUnderneathOfAlignedHorizontally`): its content starts where the
+/// component's does, `inset` in from its left.
+pub fn underneath(component: Bounds<Pixels>, inset: f32, cx: &App) -> Point<Pixels> {
+    point(component.left() + px(inset) - content_left(cx.theme()), component.bottom())
+}
+
 thread_local! {
     /// The owners of the popups that have the focus, one for each popup.
     static OWNERS: RefCell<Vec<WindowId>> = const { RefCell::new(Vec::new()) };

@@ -279,6 +279,24 @@ fn base_of(path: &Path) -> Option<Option<Arc<String>>> {
     })
 }
 
+/// Whether a file's text is the same in `HEAD` (`VcsFacadeImpl.hasChanges`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileChanges {
+    NoRepository,
+    Untracked,
+    None,
+    Some,
+}
+
+pub(crate) fn changes_of(path: &Path, text: &str) -> FileChanges {
+    match base_of(path) {
+        Some(Some(base)) if jolt_editor::line_status::compute(&base, text).is_empty() => FileChanges::None,
+        Some(_) => FileChanges::Some,
+        None if jolt_git::Repository::discover(path).is_none() => FileChanges::NoRepository,
+        None => FileChanges::Untracked,
+    }
+}
+
 /// The lines of a file's text that aren't the same in `HEAD`: all of a new file, none of one that isn't tracked
 /// (`VcsFacadeImpl.getChangedRangesInfo`).
 pub(crate) fn changed_lines(path: &Path, text: &str) -> Vec<std::ops::Range<usize>> {

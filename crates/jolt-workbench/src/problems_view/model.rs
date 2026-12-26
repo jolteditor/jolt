@@ -83,6 +83,8 @@ fn value(severity: Severity) -> i32 {
         Severity::Error => 400,
         Severity::Warning => WARNING,
         Severity::WeakWarning => WEAK_WARNING,
+        Severity::ServerProblem => SERVER_PROBLEM,
+        Severity::Consideration => TEXT_ATTRIBUTES,
     }
 }
 

@@ -8,9 +8,15 @@
 //! 4 pixels after it, so 28 pixels in, on a baseline 17 pixels down; 25 pixels tall with insets
 //! (4, 4, 4, 0) around the visible box and text. A radio button (`DarculaRadioButtonUI`) is laid
 //! out the same way with the theme's radio icons.
+//!
+//! Of the radio buttons of a [`RadioGroup`], Tab reaches the selected one, and the arrow keys select and focus the one before
+//! or after it that is enabled, going round.
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString,
+    App, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 
@@ -40,7 +46,44 @@ pub fn icon_path(radio: bool, checked: bool, enabled: bool, focused: bool) -> St
     format!("dark/{base}{state}.svg")
 }
 
-type ToggleHandler = Box<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+
+/// A radio button of a group that can be selected.
+struct Member {
+    focus: FocusHandle,
+    on_toggle: ToggleHandler,
+}
+
+/// The radio buttons of which one is selected (`ButtonGroup`), as they are drawn: made anew each time.
+#[derive(Clone, Default)]
+pub struct RadioGroup(Rc<RefCell<Vec<Member>>>);
+
+impl RadioGroup {
+    /// Selects the button `by` places from the focused one.
+    fn step(&self, by: isize, window: &mut Window, cx: &mut App) {
+        let next = {
+            let members = self.0.borrow();
+            let Some(focused) = members.iter().position(|member| member.focus.is_focused(window)) else { return };
+            let next = &members[(focused as isize + by).rem_euclid(members.len() as isize) as usize];
+            (members.len() > 1).then(|| (next.focus.clone(), next.on_toggle.clone()))
+        };
+        if let Some((focus, on_toggle)) = next {
+            window.focus(&focus, cx);
+            on_toggle(true, window, cx);
+        }
+    }
+
+    fn on_key(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+        let by = match event.keystroke.key.as_str() {
+            _ if event.keystroke.modifiers.modified() => return,
+            "up" | "left" => -1,
+            "down" | "right" => 1,
+            _ => return,
+        };
+        cx.stop_propagation();
+        self.step(by, window, cx);
+    }
+}
 
 #[derive(IntoElement)]
 pub struct CheckBox {
@@ -56,6 +99,7 @@ pub struct CheckBox {
     /// The focus handle its owner focuses, if it has one; else the box keeps one of its own.
     focus: Option<FocusHandle>,
     radio: bool,
+    group: Option<RadioGroup>,
     /// The text's lines after the first, when it wraps (multi-line `<html>` text).
     more_lines: Vec<SharedString>,
     /// The part of the text in bold (`<b>` in `<html>` text).
@@ -91,6 +135,7 @@ impl CheckBox {
             focusable: true,
             focus: None,
             radio: false,
+            group: None,
             more_lines: Vec::new(),
             bold: None,
             color: None,
@@ -102,6 +147,12 @@ impl CheckBox {
     /// A radio button: selecting it reports `true`; a selected one does not report.
     pub fn radio(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Self {
         Self { radio: true, ..Self::new(id, label, selected) }
+    }
+
+    /// Makes a radio button one of `group`, after those drawn before it.
+    pub fn in_group(mut self, group: &RadioGroup) -> Self {
+        self.group = Some(group.clone());
+        self
     }
 
     /// Text wrapped to lines (`<html>` text): the lines after the first, under it.
@@ -198,7 +249,7 @@ impl CheckBox {
     }
 
     pub fn on_toggle(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
-        self.on_toggle = Some(Box::new(handler));
+        self.on_toggle = Some(Rc::new(handler));
         self
     }
 
@@ -211,10 +262,13 @@ impl CheckBox {
 }
 
 impl CheckBox {
-    fn render_inner(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render_inner(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // A `JCheckBox` takes the focus as a button does (`crate::button`): Tab reaches it, a press
         // focuses it, Space toggles it; Swing has no focus owner in an inactive window.
         let focus = crate::button::take_focus(&self.id, self.focus.clone(), self.enabled && self.focusable, window, cx);
+        let group = self.group.take();
+        let is_tab_stop = group.is_none() || self.checked;
+        let focus = focus.map(|focus| focus.tab_stop(is_tab_stop));
         let focused = self.focused || (focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active());
         let mut pieces: Vec<_> = Self::pieces(&self.label, self.bold.clone(), window, cx).into_iter().map(|piece| (piece, None)).collect();
         if let Some((text, color)) = &self.note {
@@ -273,7 +327,13 @@ impl CheckBox {
                     .child(text)
             }));
         check = match focus {
-            Some(focus) => crate::button::with_focus(check, focus, None),
+            Some(focus) => {
+                if let Some((group, on_toggle)) = group.zip(self.on_toggle.clone()) {
+                    group.0.borrow_mut().push(Member { focus: focus.clone(), on_toggle });
+                    check = check.on_key_down(move |event, window, cx| group.on_key(event, window, cx));
+                }
+                crate::button::with_focus(check, focus, None)
+            }
             None => check.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()),
         };
         if self.enabled

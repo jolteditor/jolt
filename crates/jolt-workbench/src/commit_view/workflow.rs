@@ -1,0 +1,245 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/vcs-impl/src/com/intellij/vcs/commit/AbstractCommitWorkflowHandler.kt
+// - platform/vcs-impl/src/com/intellij/vcs/commit/NonModalCommitWorkflowHandler.kt
+// - plugins/git4idea/backend/src/index/GitStageCommitWorkflow.kt
+// - plugins/git4idea/backend/src/index/GitStageCommitWorkflowHandler.kt
+// - plugins/git4idea/backend/src/index/GitStageShowNotificationCommitResultHandler.kt
+
+//! Commits what the Commit window includes, or what is staged.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use gpui::{App, AppContext as _, Context, Entity, Window};
+use jolt_editor::{Editor, EditorEvent};
+use jolt_git::{FileStatus, StatusRecord};
+use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html};
+
+use super::progress_panel::Missing;
+use super::{CommitView, PushAfterCommit};
+use crate::amend_commit::AmendData;
+use crate::background_processes::Status;
+use crate::commit_message::{self, CommitMessage, message_text, set_message};
+use crate::editor_area::SaveReason;
+use crate::git_operations::VCS_NOTIFICATIONS;
+use crate::main_menu::message;
+use crate::message_history;
+use crate::workbench::{notify, notify_commit_result, notify_error};
+
+const GIT: &str = "messages.GitBundle";
+
+/// What to hand to git.
+enum What {
+    /// The files included, those not in version control yet and those that a rename left.
+    Files { paths: Vec<PathBuf>, unversioned: Vec<PathBuf> },
+    /// What is staged, with these files added first.
+    Staged { add: Vec<PathBuf> },
+}
+
+/// With nothing staged, a commit takes all that changed in version control.
+fn takes_all(records: &[StatusRecord]) -> bool {
+    !records.iter().any(|record| record.staged_status().is_some()) && records.iter().any(StatusRecord::is_tracked)
+}
+
+/// `GitStageCommitWorkflow.getPathsToStage`: all that changed, or what is staged as a whole, as it is on disk now.
+fn paths_to_stage(records: &[StatusRecord], all: bool) -> Vec<PathBuf> {
+    let is_whole = |record: &StatusRecord| {
+        record.staged_status().is_some_and(|status| status != FileStatus::Deleted) && record.unstaged_status().is_none()
+    };
+    let takes = |record: &&StatusRecord| if all { record.is_tracked() } else { is_whole(record) };
+    records.iter().filter(takes).map(|record| record.path.clone()).collect()
+}
+
+impl CommitView {
+    /// The message's editor (`CommitMessage`'s `EditorTextField`).
+    pub(super) fn message_field(root: &Path, window: &mut Window, cx: &mut Context<Self>) -> Entity<CommitMessage> {
+        let field = commit_message::field(root, "", "Commit Message", window, cx);
+        // `CommitProgressPanel`'s document listener.
+        cx.subscribe(&field.read(cx).editor().clone(), |this, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::DocumentChanged(_)) {
+                this.message_policy.changed(&message_text(&this.message, cx));
+                this.nothing_missing(cx);
+            }
+        })
+        .detach();
+        field
+    }
+
+    pub(crate) fn message(&self) -> &Entity<Editor> {
+        &self.message
+    }
+
+    /// `clearError`.
+    pub(super) fn nothing_missing(&mut self, cx: &mut Context<Self>) {
+        if self.progress.error.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// `isReady`.
+    pub(super) fn can_commit(&self) -> bool {
+        self.repository.is_some() && !self.is_committing
+    }
+
+    /// Whether a commit takes what isn't staged (`isCommitAll`).
+    pub(super) fn commits_all(&self) -> bool {
+        self.staging && !self.amend && takes_all(&self.stage.records)
+    }
+
+    /// The buttons' texts (`getDefaultCommitActionName`, `getCommitAndPushActionName`).
+    pub(super) fn button_texts(&self, cx: &App) -> (String, String) {
+        const VCS: &str = "messages.VcsBundle";
+        let commit = match (self.amend, self.commits_all()) {
+            (true, _) => message(VCS, "amend.action.name", &[&message(VCS, "commit.dialog.default.commit.operation.name", &[], cx)], cx),
+            (_, true) => message(GIT, "stage.commit.all.text", &[], cx),
+            _ => message(VCS, "commit.dialog.default.commit.operation.name", &[], cx),
+        };
+        let push = if self.amend { "action.amend.commit.and.push.text" } else { "action.commit.and.push.text" };
+        (commit, message("messages.DvcsBundle", push, &[], cx))
+    }
+
+    /// `checkCommit`: what the commit lacks. One that amends needs no changes.
+    fn missing(&self, message: &str) -> Missing {
+        let records = &self.stage.records;
+        let is_empty = if self.staging { !records.iter().any(StatusRecord::is_tracked) } else { self.included.is_empty() };
+        Missing {
+            message: message.trim().is_empty(),
+            changes: is_empty && !self.amend,
+            resolution: self.staging && records.iter().any(StatusRecord::is_conflicted),
+        }
+    }
+
+    fn what(&self) -> What {
+        if self.staging {
+            return What::Staged { add: paths_to_stage(&self.stage.records, self.commits_all()) };
+        }
+        let unversioned = self.status.unversioned.iter().filter(|path| self.included.contains(*path)).cloned().collect();
+        let renamed = self.status.changes.iter().filter(|change| self.included.contains(&change.path));
+        let paths = self.included.iter().cloned().chain(renamed.filter_map(|change| change.old_path.clone())).collect();
+        What::Files { paths, unversioned }
+    }
+
+    /// `executorCalled`: commits, or says what is missing. With `push` the push dialog opens after it
+    /// (`GitCommitAndPushExecutor`).
+    pub(super) fn commit(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.repository.clone().filter(|_| self.can_commit()) else { return };
+        let text = message_text(&self.message, cx);
+        self.progress.error = self.missing(&text).text(self.staging, self.commits_all(), cx);
+        cx.notify();
+        if self.progress.error.is_some() {
+            return;
+        }
+        let (what, amend, staging) = (self.what(), self.amend, self.staging);
+        let included = self.included.clone();
+        // `FileDocumentManager.saveAllDocuments`. A file that can't be saved doesn't stop the commit.
+        self.editors.update(cx, |editors, cx| editors.save_all(SaveReason::Asked, window, cx)).ok();
+        // `saveCommitMessageBeforeCommit`.
+        self.message_policy.before_commit(&text);
+        self.is_committing = true;
+        let title = if staging {
+            message(GIT, "stage.commit.process", &[], cx)
+        } else {
+            message("messages.VcsBundle", "message.text.commit.progress", &[], cx)
+        };
+        let process = self.processes.update(cx, |processes, cx| processes.start(title, None, Status::default(), cx));
+        let task = cx.background_spawn({
+            let text = text.clone();
+            async move {
+                match what {
+                    What::Staged { add } => repository.add(&add).and_then(|()| repository.commit_staged(&text, amend)),
+                    What::Files { paths, unversioned } => {
+                        repository.add(&unversioned).and_then(|()| repository.commit(&text, &paths, amend))
+                    }
+                }
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await.map_err(|error| error.to_string());
+            this.update_in(cx, |this, window, cx| {
+                this.is_committing = false;
+                this.processes.update(cx, |processes, cx| processes.finish(process, cx));
+                if result.is_ok() {
+                    this.committed(&included, cx);
+                    if push {
+                        cx.emit(PushAfterCommit);
+                    }
+                }
+                if staging {
+                    this.notify_staged_result(&text, result, window, cx);
+                } else {
+                    notify_commit_result(window, included.len(), &text, result, cx);
+                }
+                this.refresh(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// `CommitStateCleaner.onSuccess`, with the message policy's `onAfterCommit`. What was included in the meantime stays.
+    fn committed(&mut self, included: &HashSet<PathBuf>, cx: &mut Context<Self>) {
+        self.included.retain(|path| !included.contains(path));
+        self.amend = false;
+        self.amend_data = AmendData::default();
+        let text = self.message_policy.after_commit();
+        set_message(&self.message, &text, cx);
+    }
+
+    /// `ShowMessageHistoryAction`.
+    pub(super) fn show_message_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (root, message, field) = (self.root.clone(), self.message.clone(), self.message_field.clone());
+        message_history::show(self, |this| &mut this.menu, &root, (&message, &field), window, cx);
+    }
+
+    /// Writes down what the message is to say when the project is opened again.
+    pub(crate) fn store_message(&mut self, cx: &App) {
+        self.message_policy.store(&message_text(&self.message, cx));
+    }
+
+    fn notify_staged_result(&self, text: &str, result: Result<(), String>, window: &Window, cx: &mut App) {
+        let root = self.repository.as_ref().and_then(|repository| repository.root().file_name());
+        let root = format!("'{}'", root.map(|name| name.to_string_lossy()).unwrap_or_default());
+        match result {
+            Ok(()) => {
+                let content = message(GIT, "stage.commit.successful", &[&root, &escape_html(text)], cx);
+                // `VcsNotifier.notifyMinorInfo`.
+                let mut notification = Notification::new(VCS_NOTIFICATIONS, "", content, NotificationType::Information);
+                notification.display_id = Some("git.stage.commit.successful".into());
+                notify(window, notification, cx);
+            }
+            Err(error) => {
+                notify_error(window, "git.stage.commit.error", &message(GIT, "stage.commit.failed", &[&root], cx), &error, cx);
+            }
+        }
+    }
+
+    pub(super) fn set_amend(&mut self, amend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.amend = amend;
+        self.amend_data.toggled(amend, &self.root, self.repository.as_ref(), &self.message, window, cx);
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(index: char, work_tree: char, path: &str) -> StatusRecord {
+        StatusRecord { index, work_tree, path: path.into(), orig_path: None }
+    }
+
+    #[test]
+    fn stages_what_is_committed() {
+        let paths = |records: &[StatusRecord]| {
+            let paths = paths_to_stage(records, takes_all(records));
+            paths.iter().map(|path| path.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
+        };
+        // Nothing staged: all but what isn't in version control.
+        assert_eq!(paths(&[record(' ', 'M', "a"), record(' ', 'D', "b"), record('?', '?', "c")]), "a b");
+        // Something staged: what is staged only, but not a file that isn't there any more, nor one changed again.
+        assert_eq!(paths(&[record('M', ' ', "a"), record('D', ' ', "b"), record('M', 'M', "c"), record(' ', 'M', "d")]), "a");
+        assert!(!takes_all(&[record('?', '?', "c")]));
+    }
+}

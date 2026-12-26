@@ -47,7 +47,10 @@ pub(super) struct LightBulb {
     list: Option<Option<Point<Pixels>>>,
     /// The caret hasn't moved since Escape (`isEscapeJustPressed`).
     escaped: bool,
+    /// Looks for actions.
     task: Option<gpui::Task<()>>,
+    /// Shows the bulb after its delay, also if the same actions are found again meanwhile.
+    showing: Option<gpui::Task<()>>,
     keys: Option<gpui::Subscription>,
 }
 
@@ -88,20 +91,12 @@ impl Editor {
                 Some(asked) => asked.await,
                 None => Vec::new(),
             };
-            if !this.update(cx, |this, cx| this.found_actions(actions, owner, cx)).unwrap_or(false) {
-                return;
-            }
-            cx.background_executor().timer(DELAY).await;
-            this.update(cx, |this, cx| {
-                this.light_bulb.shown = this.light_bulb_place(cx);
-                cx.notify();
-            })
-            .ok();
+            this.update(cx, |this, cx| this.found_actions(actions, owner, cx)).ok();
         }));
     }
 
-    /// `IntentionsUIImpl.update`: whether to show the bulb for `actions`, which stays if they are the same.
-    fn found_actions(&mut self, actions: Vec<ContextAction>, owner: gpui::AnyWindowHandle, cx: &mut Context<Self>) -> bool {
+    /// `IntentionsUIImpl.update`: shows the bulb for `actions`, or leaves it if they are the same.
+    fn found_actions(&mut self, actions: Vec<ContextAction>, owner: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
         let same = |known: &Vec<ContextAction>| {
             known.len() == actions.len() && known.iter().zip(&actions).all(|(a, b)| (&a.text, a.fixes) == (&b.text, b.fixes))
         };
@@ -109,8 +104,9 @@ impl Editor {
         let empty = actions.is_empty();
         self.light_bulb.actions = Some(actions);
         if !changed || self.light_bulb.list.is_some() {
-            return false;
+            return;
         }
+        self.light_bulb.showing = None;
         if self.light_bulb.shown.take().is_some() {
             cx.notify();
         }
@@ -122,8 +118,15 @@ impl Editor {
             && !self.light_bulb.escaped;
         if shows {
             self.hide_light_bulb_by_keys(owner, cx);
+            self.light_bulb.showing = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(DELAY).await;
+                this.update(cx, |this, cx| {
+                    this.light_bulb.shown = this.light_bulb_place(cx);
+                    cx.notify();
+                })
+                .ok();
+            }));
         }
-        shows
     }
 
     /// `HIDE_BY_ANY_KEY`.
@@ -137,7 +140,7 @@ impl Editor {
             this.update(cx, |this, cx| {
                 let bulb = &mut this.light_bulb;
                 if bulb.list.is_none() {
-                    (bulb.shown, bulb.task, bulb.hovered) = (None, None, false);
+                    (bulb.shown, bulb.task, bulb.showing, bulb.hovered) = (None, None, None, false);
                     bulb.escaped |= escaped;
                     cx.notify();
                 }
@@ -177,7 +180,7 @@ impl Editor {
         let place = self.light_bulb.list.take().flatten();
         self.light_bulb.actions = Some(actions.to_vec());
         self.light_bulb.list = Some(place);
-        self.light_bulb.task = None;
+        (self.light_bulb.task, self.light_bulb.showing) = (None, None);
         if self.light_bulb.shown.is_none() && EditorSettings::get(cx).intention_bulb && !self.viewer {
             self.light_bulb.shown = self.light_bulb_place(cx);
         }

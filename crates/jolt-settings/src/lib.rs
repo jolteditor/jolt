@@ -5,6 +5,7 @@
 
 pub mod actions_on_save;
 mod change_theme;
+pub mod commit_message_inspections;
 pub mod default_exclusions;
 mod dialog;
 mod font_families;
@@ -31,6 +32,7 @@ pub mod system_shortcuts;
 mod text;
 mod theme_sync;
 pub mod trusted_projects;
+pub mod vcs_configuration;
 pub mod view_modes;
 pub mod window_layouts;
 pub mod window_state;

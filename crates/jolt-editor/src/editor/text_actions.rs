@@ -370,6 +370,7 @@ impl Editor {
         self.document.parse(Some(highlighting::PARSE_BUDGET));
         self.block_to_carets();
         let settings = SmartKeysSettings::get(cx);
+        let (asides, in_tab) = (self.columns_past_ends(), self.in_tab());
         let mut ranges: Vec<_> = self
             .carets()
             .into_iter()
@@ -417,6 +418,8 @@ impl Editor {
             self.put_carets(carets, primary);
             self.move_caret(self.caret, cx);
         }
+        self.put_past_ends(&asides, cx);
+        self.set_in_tab(in_tab);
     }
 
     fn convert_indents(&mut self, range: Range<usize>, tabs: bool, cx: &mut Context<Self>) {

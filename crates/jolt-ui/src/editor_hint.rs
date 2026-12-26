@@ -150,6 +150,8 @@ pub struct HintLink {
     /// Plain text after it, as its shortcut.
     pub suffix: SharedString,
     pub run: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// Whether both are in `JBColor.GRAY`.
+    pub is_gray: bool,
 }
 
 /// The lines of a hint, one part under the other, and how large they are.
@@ -272,8 +274,11 @@ impl EditorHint {
             }
         }
         if let Some(link) = &self.link {
-            let color = cx.theme().color_or("Link.activeForeground", 0x548AF7);
-            let runs = vec![Run::new(link.text.clone(), font.clone(), color), Run::new(link.suffix.clone(), font, foreground)];
+            let (color, after) = match link.is_gray {
+                true => (crate::color_util::gray(), crate::color_util::gray()),
+                false => (cx.theme().color_or("Link.activeForeground", 0x548AF7), foreground),
+            };
+            let runs = vec![Run::new(link.text.clone(), font.clone(), color), Run::new(link.suffix.clone(), font, after)];
             let (run, hide) = (link.run.clone(), on_hide.clone());
             let open = move |window: &mut Window, cx: &mut App| {
                 hide(window, cx);

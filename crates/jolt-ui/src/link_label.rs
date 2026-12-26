@@ -20,6 +20,15 @@ type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'st
 
 /// The gap between the text and an icon after it (`DropDownLink`'s `iconTextGap`).
 const ICON_GAP: f32 = 1.;
+const ICON_SIZE: f32 = 16.;
+
+/// The top of an icon beside a text `text` high, in a label `height` high (`SwingUtilities.layoutCompoundLabel`): the text's
+/// middle is at the icon's and the middle of both at the label's, each height halved to whole pixels.
+fn icon_top(icon: i32, text: i32, height: i32) -> i32 {
+    let text_top = icon / 2 - text / 2;
+    let (top, bottom) = (text_top.min(0), icon.max(text_top + text));
+    height / 2 - (bottom - top) / 2 - top
+}
 
 /// The room at an `ActionLink`'s left and right for its focus ring (`DefaultLinkButtonUI.focusInsets`).
 pub const ACTION_FOCUS_INSET: f32 = 1.;
@@ -114,7 +123,7 @@ impl LinkLabel {
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let width = f32::from(java_string_width(text, &font, theme.ui_font_size, window));
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-        if icon_after { (width + ICON_GAP + 16., (metrics.height as f32).max(16.)) } else { (width, metrics.height as f32) }
+        if icon_after { (width + ICON_GAP + ICON_SIZE, (metrics.height as f32).max(ICON_SIZE)) } else { (width, metrics.height as f32) }
     }
 }
 
@@ -177,7 +186,8 @@ impl RenderOnce for LinkLabel {
             )
             .children((!disabled).then_some(underline))
             .children(self.icon_after.map(|icon| {
-                div().absolute().left(px(text_width + ICON_GAP)).top(px(((height - 16.) / 2.).floor() + 1.)).child(crate::icon(icon))
+                let top = icon_top(ICON_SIZE as i32, metrics.height, height as i32);
+                div().absolute().left(px(text_width + ICON_GAP)).top(px(top as f32)).child(crate::icon(icon))
             }));
         link = link.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
         let handler = self.on_click.filter(|_| !disabled);

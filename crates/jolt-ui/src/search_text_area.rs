@@ -330,7 +330,11 @@ impl RenderOnce for SearchTextArea {
             }
             pane = pane
                 .child(viewport.child(self.editor.clone()))
-                .when(self.rows.vertical_bar, |pane| pane.child(scrollbar::overlay(&vertical, scrollbar::Axis::Vertical, false)))
+                .when(self.rows.vertical_bar, |pane| {
+                    // Above a horizontal bar that takes its room from the text (`JBScrollPane.Layout`).
+                    let corner = if legacy && self.rows.horizontal_bar { scrollbar::THICKNESS } else { px(0.) };
+                    pane.child(scrollbar::overlay(&vertical, scrollbar::Axis::Vertical, false).bottom(corner))
+                })
                 .when(self.rows.horizontal_bar, |pane| {
                     pane.child(scrollbar::overlay(&horizontal, scrollbar::Axis::Horizontal, self.rows.vertical_bar))
                 });

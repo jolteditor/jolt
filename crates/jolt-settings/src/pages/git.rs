@@ -16,7 +16,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, Global, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use jolt_ui::button::Button;
-use jolt_ui::checkbox::CheckBox;
+use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::form::BorderedField;
 use jolt_ui::spinner::Spinner;
@@ -194,6 +194,7 @@ pub struct GitPage {
     fetch_tags: Entity<ComboBox>,
     gpg_status: SharedString,
     width: f32,
+    preferred_width: f32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -233,7 +234,17 @@ impl GitPage {
             cx.notify();
         }));
         let gpg_status = gpg_status(cx);
-        Self { options, executable, large_files, protected_branches, fetch_tags, gpg_status, width: 0., _subscriptions: subscriptions }
+        Self {
+            options,
+            executable,
+            large_files,
+            protected_branches,
+            fetch_tags,
+            gpg_status,
+            width: 0.,
+            preferred_width: 0.,
+            _subscriptions: subscriptions,
+        }
     }
 
     /// The page's options with the fields' text; a size that does not parse keeps the applied one.
@@ -249,6 +260,15 @@ impl GitPage {
 
     pub fn set_width(&mut self, width: f32) {
         self.width = width;
+    }
+
+    pub fn preferred_width(&self) -> f32 {
+        self.preferred_width
+    }
+
+    /// The panel's width: the scroll pane shows all of its preferred width.
+    fn panel_width(&self) -> f32 {
+        self.width.max(self.preferred_width)
     }
 
     pub fn is_modified(&self, cx: &App) -> bool {
@@ -301,6 +321,7 @@ impl GitPage {
         &self,
         id: &'static str,
         text: SharedString,
+        group: &RadioGroup,
         option: fn(&mut GitOptions) -> &mut bool,
         value: bool,
         window: &Window,
@@ -309,7 +330,7 @@ impl GitPage {
         let width = CheckBox::width(&text, window, cx);
         let selected = *option(&mut self.options.clone()) == value;
         let page = cx.weak_entity();
-        let radio = CheckBox::radio(id, text.clone(), selected).on_toggle(move |_, _, cx| {
+        let radio = CheckBox::radio(id, text.clone(), selected).in_group(group).on_toggle(move |_, _, cx| {
             page.update(cx, |page, cx| {
                 *option(&mut page.options) = value;
                 cx.notify();
@@ -374,7 +395,8 @@ impl GitPage {
             )
             .child(div().absolute().left(px(width - test_width)).top_0().child(Button::new("git-test", test.clone()).unported()))
             .child(div().absolute().left(px(field_x)).top(px(field_height)).child(check.element));
-        let mut cell = Cell::new(element, width, height, Padding::default(), None);
+        // The field takes what is left, so the check box's column is what the panel needs.
+        let mut cell = Cell::new(element, width, height, Padding::default(), None).filling(field_x + check.width);
         cell.is_panel = true;
         cell.align_top = true;
         cell.search = vec![label.into(), test, check_text];
@@ -400,8 +422,9 @@ impl Render for GitPage {
             Cell::new(label.element, label.width, label.height, Padding::default(), label.baseline)
         };
         let filter_label = message(GIT, "settings.filter.update.info", cx);
+        let (update, save, stash) = (RadioGroup::default(), RadioGroup::default(), RadioGroup::default());
         let rows = vec![
-            Row::new(vec![self.executable_panel(self.width, window, cx)]),
+            Row::new(vec![self.executable_panel(self.panel_width(), window, cx)]),
             Row::new(vec![self.checkbox(
                 "git-exclude-ignored",
                 message(VCS, "ignored.file.ignored.to.excluded.label", cx),
@@ -465,11 +488,8 @@ impl Render for GitPage {
                 cx,
             )])
             .indent(1),
-            Row::new(vec![
-                Cell::field(Button::new("git-gpg", gpg_button.clone()).unported(), gpg_button_width).searchable(gpg_button),
-                status_label,
-            ])
-            .indent(1),
+            Row::new(vec![Cell::button(Button::new("git-gpg", gpg_button.clone()).unported(), gpg_button, gpg_button_width), status_label])
+                .indent(1),
             Row::group(message(GIT, "settings.push.group.title", cx)),
             Row::new(vec![self.checkbox(
                 "git-auto-update",
@@ -510,7 +530,9 @@ impl Render for GitPage {
                 message(GIT, "settings.protected.branched", cx),
                 vec![{
                     let width = self.protected_branches_width(window, cx);
-                    Cell::field(BorderedField::new(self.protected_branches.clone(), width).font(editor_font), width)
+                    let family = editor_font.family.clone();
+                    let field = BorderedField::new(self.protected_branches.clone(), width).font(editor_font);
+                    Cell::field(field, width).font_family(family).filling(0.)
                 }],
             )
             .indent(1),
@@ -531,6 +553,7 @@ impl Render for GitPage {
                     self.radio(
                         "git-update-merge",
                         message(GIT, "settings.git.update.method.merge", cx),
+                        &update,
                         |o| &mut o.update_rebase,
                         false,
                         window,
@@ -539,6 +562,7 @@ impl Render for GitPage {
                     self.radio(
                         "git-update-rebase",
                         message(GIT, "settings.git.update.method.rebase", cx),
+                        &update,
                         |o| &mut o.update_rebase,
                         true,
                         window,
@@ -554,6 +578,7 @@ impl Render for GitPage {
                     self.radio(
                         "git-save-stash",
                         message(GIT, "local.changes.save.policy.stash", cx),
+                        &save,
                         |o| &mut o.save_with_stash,
                         true,
                         window,
@@ -562,6 +587,7 @@ impl Render for GitPage {
                     self.radio(
                         "git-save-shelve",
                         message(GIT, "local.changes.save.policy.shelve", cx),
+                        &save,
                         |o| &mut o.save_with_stash,
                         false,
                         window,
@@ -626,6 +652,7 @@ impl Render for GitPage {
             Row::new(vec![self.radio(
                 "git-stash-local",
                 message(GIT, "settings.stash.show.diff.with.local", cx),
+                &stash,
                 |o| &mut o.stash_diff_with_local,
                 true,
                 window,
@@ -635,6 +662,7 @@ impl Render for GitPage {
             Row::new(vec![self.radio(
                 "git-stash-head",
                 message(GIT, "settings.stash.show.diff.with.head", cx),
+                &stash,
                 |o| &mut o.stash_diff_with_local,
                 false,
                 window,
@@ -642,8 +670,12 @@ impl Render for GitPage {
             )])
             .indent(2),
         ];
-        let (form, _, height) = layout(rows, Some(self.width), window, cx);
-        div().w(px(self.width)).h(px(height)).child(form)
+        let (form, width, height) = layout(rows, Some(self.panel_width()), window, cx);
+        if width != self.preferred_width {
+            self.preferred_width = width;
+            cx.notify();
+        }
+        div().w(px(self.panel_width())).h(px(height)).child(form)
     }
 }
 
@@ -655,7 +687,7 @@ impl GitPage {
         let theme = cx.theme();
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
         let label_width = f32::from(java_string_width(&label, &font, theme.ui_font_size, window));
-        (self.width - crate::form::INDENT - label_width - SMALL_GAP + 3. + 3.).max(60.)
+        (self.panel_width() - crate::form::INDENT - label_width - SMALL_GAP + 3. + 3.).max(60.)
     }
 
     /// The update information's filter (`StructureFilterPopupComponent` without its label drawn):

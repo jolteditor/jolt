@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use gpui::{FontStyle, FontWeight};
+use gpui::FontStyle;
 use jolt_syntax::Backdrop;
 use jolt_theme::{Color, EditorColorsScheme, EffectType, FontStyle as SchemeFontStyle, TextAttributes};
 use jolt_ui::documentation_pane::CodeSpan;
@@ -21,6 +21,7 @@ pub(super) struct Cached {
     version: Option<(u64, bool)>,
     names: Rc<Vec<jolt_syntax::Span>>,
     ranges: Vec<Range<usize>>,
+    has_separators: bool,
     shown: Highlighted,
 }
 
@@ -29,6 +30,8 @@ pub(super) struct Cached {
 struct Highlighted {
     spans: Rc<Vec<jolt_syntax::Span>>,
     backdrops: Rc<Vec<(Backdrop, Range<usize>)>>,
+    /// Where declarations start that have a line above them; none unless such lines are shown.
+    separators: Rc<Vec<usize>>,
 }
 
 /// Characters of the shown document and their attributes.
@@ -44,6 +47,10 @@ pub(super) struct Styled {
 impl Styled {
     fn plain(range: Range<usize>, color: Option<Hsla>, font_style: SchemeFontStyle) -> Self {
         Self { range, color, background: None, font_style, effects: Effects::default() }
+    }
+
+    pub(super) fn contains(&self, offset: usize) -> bool {
+        self.range.contains(&offset)
     }
 
     /// The characters with a background, and its color.
@@ -298,19 +305,27 @@ impl Frame {
             && !source.is_template()
             && Rc::ptr_eq(&cached.names, &self.names)
             && cached.ranges == ranges
+            && cached.has_separators == self.has_separators
         {
             return cached.shown.clone();
         }
         let spans = ranges.iter().flat_map(|range| semantic::merged(source.highlights(range.clone()), &self.names, range.clone()));
         let all = ranges.first().zip(ranges.last()).map_or(0..0, |(first, last)| first.start..last.end);
-        let shown = Highlighted { spans: Rc::new(spans.collect()), backdrops: Rc::new(source.backdrops(all)) };
-        *cache = Some(Cached { version, names: self.names.clone(), ranges, shown: shown.clone() });
+        let separators = if self.has_separators { source.separators(all.clone()) } else { Vec::new() };
+        let shown =
+            Highlighted { spans: Rc::new(spans.collect()), backdrops: Rc::new(source.backdrops(all)), separators: Rc::new(separators) };
+        *cache = Some(Cached { version, names: self.names.clone(), ranges, has_separators: self.has_separators, shown: shown.clone() });
         shown
     }
 
     /// The parts of the source text with a background of their own in the lines `lines`.
     pub(super) fn backdrops(&self, lines: Range<usize>, width: Pixels) -> Rc<Vec<(Backdrop, Range<usize>)>> {
         self.highlighted(lines, width).backdrops
+    }
+
+    /// Where the declarations with a line above them start, for the lines `lines` and the next one.
+    pub(super) fn separators(&self, lines: Range<usize>, width: Pixels) -> Rc<Vec<usize>> {
+        self.highlighted(lines, width).separators
     }
 
     /// The attributes of the lines `lines`, in the text's order.
@@ -349,6 +364,14 @@ impl Frame {
         (recolored(styles, signs.into_iter(), gpui::transparent_black()), places, color)
     }
 
+    /// The columns of the row `line` that a soft wrap's signs and indent take.
+    pub(super) fn wrap_columns(&self, line: usize) -> Vec<Range<usize>> {
+        let Some(projection) = &self.projection else { return Vec::new() };
+        let first = self.document.char_index(line, 0);
+        let end = first + self.document.line_len(line);
+        projection.wrap_signs(first..end).map(|at| at.start.max(first) - first..at.end.min(end) - first).collect()
+    }
+
     /// Where the placeholders of what is folded show in the lines `lines`.
     pub(super) fn placeholders(&self, lines: Range<usize>) -> Vec<Range<usize>> {
         let Some(projection) = self.projection.as_ref().filter(|_| !lines.is_empty()) else { return Vec::new() };
@@ -368,17 +391,22 @@ impl Frame {
         Position { line, column }
     }
 
+    pub(super) fn styled_font(&self, style: Option<&Styled>) -> Font {
+        let mut font = self.font.clone();
+        match style.map(|style| style.font_style).unwrap_or_default() {
+            SchemeFontStyle::Plain => {}
+            SchemeFontStyle::Bold => font.weight = self.bold_weight,
+            SchemeFontStyle::Italic => font.style = FontStyle::Italic,
+            SchemeFontStyle::BoldItalic => (font.weight, font.style) = (self.bold_weight, FontStyle::Italic),
+        }
+        font
+    }
+
     pub(super) fn shape_line(&self, line: usize, display: &DisplayLine, styles: &[Styled], window: &Window) -> LaidOut {
         // `ColorUtil.editorFaded`.
         let faded = if jolt_ui::color_util::is_dark(hsla(self.scheme.default_background())) { 0.6 } else { 0.5 };
         let run = |len, style: Option<&Styled>| {
-            let mut font = self.font.clone();
-            match style.map(|style| style.font_style).unwrap_or_default() {
-                SchemeFontStyle::Plain => {}
-                SchemeFontStyle::Bold => font.weight = FontWeight::BOLD,
-                SchemeFontStyle::Italic => font.style = FontStyle::Italic,
-                SchemeFontStyle::BoldItalic => (font.weight, font.style) = (FontWeight::BOLD, FontStyle::Italic),
-            }
+            let font = self.styled_font(style);
             let color = style.and_then(|style| style.color).unwrap_or(self.colors.text);
             TextRun {
                 len,

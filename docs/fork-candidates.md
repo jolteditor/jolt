@@ -27,6 +27,14 @@ be rediscovered.
 - **Fork:** use one layout everywhere, fractional (as gpui does natively), and drop the text-system
   wrapper and the painter font.
 
+### Widths added up character by character
+
+- **IntelliJ:** the editor adds the widths of a text's characters up as single precision numbers, one by one and per fragment. A
+  place that should be a whole number comes out just below it, and is cut off to the point before: the last side of a match that
+  goes on in the next wrapped row, or a list's place at some columns. A tab's columns are rounded up from such a sum
+  (`EditorUtil.columnsNumber`), so that one can count too many, which is one more step for Right with the caret inside tabs.
+- **Jolt only:** its places are exact, so that these are a point or a step apart.
+
 ### UI text without kerning
 
 - **IntelliJ:** Java2D lays UI text out from the glyphs' advances alone, so with no kerning, since
@@ -612,6 +620,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 ## Editing
 
+### Go to a column inside a tab
+
+- **IntelliJ:** Go to Line with a column in the middle of a tab puts the caret there, though it otherwise can't stand inside tabs. In
+  a tab that starts its line it goes to the line's start (`EditorCoordinateMapper.logicalToVisualPosition`).
+- **Jolt:** `go_to_line` in `crates/jolt-editor/src/editor/go_to_line.rs`.
+- **Fork:** the nearer end of the tab, for all of them.
+
+### An editor in a dialog keeps room for a widget that never shows
+
+- **IntelliJ:** the inspection widget over the scroll bar stays empty in a modal dialog, as its updates wait for the dialog to close
+  (`EditorMarkupModelImpl.trafficLightIconUpdateQueue`). Its room stays free, as over the Stash dialog's message.
+- **Jolt:** `crates/jolt-editor/src/editor.rs`.
+- **Fork:** show the widget there too.
+
 ### A fast drag from the gutter's icons selects from the old caret
 
 - **IntelliJ:** a drag from the icon area selects from the start of the pressed line, but notes that only while the pointer is
@@ -619,6 +641,21 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   the text, it selects from where the caret was.
 - **Jolt:** `drag_from_gutter` in `crates/jolt-editor/src/editor/gutter_mouse.rs`.
 - **Fork:** always from the pressed line.
+
+### The caret glides also when another editor's text is dragged over it
+
+- **IntelliJ:** a caret moved by dragging is where the mouse is at once (`EditorCaretMutator.setMouseIsInDrag`), but only in the
+  editor that the drag started in. In another one the caret that shows where the text would go glides after the mouse.
+- **Jolt:** `drag_kept` in `crates/jolt-editor/src/editor/drag_text.rs`.
+- **Fork:** at once in every editor.
+
+### Text dropped past a line's end goes to the end
+
+- **IntelliJ:** with the caret allowed after a line's end, text dragged within an editor and dropped there goes to the line's end,
+  though the caret showed another place. Text from another editor goes where it is dropped, after added spaces
+  (`EditorImpl.handleDrop` keeps only the caret's offset for its own text).
+- **Jolt:** `drop_text` in `crates/jolt-editor/src/editor/drag_text.rs`.
+- **Fork:** where it is dropped, for both.
 
 ### Undo moves the caret before it undoes
 
@@ -1018,6 +1055,52 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   (`EditorWindow.kt`).
 - **Jolt:** the same (`crates/jolt-workbench/src/editor_area/closed_tabs.rs`).
 - **Fork:** keep them with the project, for all splits.
+
+### The hint after reformatting leaves the cleanup out
+
+- **IntelliJ:** if Reformat File only had something to clean up, its hint says "No lines changed: content is already properly
+  formatted" (`FileInEditorProcessor.FormattedMessageBuilder`, which `LayoutCodeInfoCollector` tells nothing of the cleanup).
+- **Jolt:** the same, in `notice` (`crates/jolt-workbench/src/layout_code.rs`).
+- **Fork:** say that the code was cleaned up.
+
+### Reformatting a folder ignores some of its dialog's boxes
+
+- **IntelliJ:** "Include subdirectories" does nothing: subfolders are always taken (`AbstractLayoutCodeProcessor`'s
+  `DirectoryTarget` holds the answer, which nothing reads). For a module or the project, "Cleanup code" does nothing (`ReformatCodeAction.reformatModule`),
+  nor does Optimize Imports' "Only changes uncommitted to VCS" (`OptimizeImportsAction`).
+- **Jolt:** not reproduced: each box does what it says (`crates/jolt-workbench/src/layout_code/{bulk,files_dialogs}.rs`).
+- **Fork:** nothing to do.
+
+## Commit messages
+
+### A light bulb with nothing behind it
+
+- **IntelliJ:** the caret on a too long subject brings the bulb, though that problem has no fix; ⌥⏎ and a click on the bulb do nothing.
+- **Jolt:** the same (`crates/jolt-workbench/src/commit_message.rs`).
+- **Fork:** no bulb without something to choose.
+
+### A merge loses the message written before it
+
+- **IntelliJ:** without the staging area, git's message for a merge replaces the one in the field for good. The message before it
+  is meant to come back once the merge is over, but the field's listener (`ChangeListCommitMessagePolicy`) has saved git's over it
+  by then. With the staging area it does come back (`GitStageCommitMessagePolicy`).
+- **Jolt:** the same (`crates/jolt-workbench/src/commit_view/message_policy.rs`).
+- **Fork:** bring the message back in both cases, unless git's was edited.
+
+### Cancelling the message history can undo an earlier edit
+
+- **IntelliJ:** closing the list without choosing undoes one step in the field (`ShowMessageHistoryAction.cancelPreview`), whether
+  the list changed the message or not. If the first message is the one in the field, as after unticking Amend, that step is the
+  edit before.
+- **Jolt:** the same (`crates/jolt-workbench/src/message_history.rs`).
+- **Fork:** undo only if a preview changed the message.
+
+### A commit leaves its message in the field
+
+- **IntelliJ:** the committed message stays, unless "Clear initial commit message" is on (`AbstractCommitMessagePolicy`), so the
+  next commit starts with the last one's text.
+- **Jolt:** the same (`MessagePolicy::after_commit`).
+- **Fork:** empty the field after a commit; the message is in the history.
 
 ## Text fields
 
@@ -1993,6 +2076,21 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   (`DefaultVisibleAreaWidthProvider`, `EditorUtil.getPlainSpaceWidth`): 123 columns of 7.8 px for a margin at 120.
 - **Jolt:** the same (`Editor::centered_width`).
 - **Fork:** count columns.
+
+### Undoing "Restore Preview Text" loses the bold parts
+
+- **IntelliJ:** the Font page's preview forgets which parts are bold when its whole text is replaced
+  (`FontEditorPreview.PreviewTextModel.documentChanged`), so undoing Restore Preview Text brings back the text without them.
+  Toggling bold can't be undone at all.
+- **Jolt:** the same (`PreviewText::changed` in `editor/font_sample.rs`).
+- **Fork:** keep the bold parts with each undo step.
+
+### A selected line break ignores the letter spacing
+
+- **IntelliJ:** the selection reaches past a line's end by the width of an M without the letter spacing
+  (`EditorPainter.stubWidth`), so with spacing it is narrower than any character.
+- **Jolt:** the same (`EditorMetrics::stub_width`).
+- **Fork:** use a space's width with its spacing.
 
 ### The task panels over the editors don't scale with the UI
 

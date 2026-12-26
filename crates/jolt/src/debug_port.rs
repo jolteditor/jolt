@@ -26,6 +26,7 @@
 //!   the screen is locked or the window is hidden. Optional bounds crop in image pixels before
 //!   encoding, for animation sampling. Every command draws a frame first, since none
 //!   are drawn while the screen is locked.
+//! - `drawtime [N]`: draws the window N times (50 without it) and gives the milliseconds each took, without showing them.
 //! - `capture-once PATH [X Y WIDTH HEIGHT]`: draw once to expose layouts lagging a resize.
 //! - `trace-start [offscreen]`, `trace-stop`: collect draw, platform submission and skipped frame timings
 //!   for the selected window. Times in the JSON reply are microseconds from trace start.
@@ -59,6 +60,25 @@ use gpui::{
 
 type Request = (String, mpsc::Sender<String>);
 
+/// Has macOS show and close windows at once, for test instances. Each animation takes a thread until it ends, and none ends while
+/// the display is asleep: after 64 windows no background work would run any more.
+#[cfg(target_os = "macos")]
+fn stop_window_animations() {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+
+    let key = objc2_foundation::NSString::from_str("NSAutomaticWindowAnimationsEnabled");
+    // SAFETY: the types are those of the called methods, `+standardUserDefaults`, `+numberWithBool:`,
+    // `+dictionaryWithObject:forKey:` and `-registerDefaults:`, whose dictionary keeps what is in it.
+    unsafe {
+        let defaults: Retained<AnyObject> = msg_send![class!(NSUserDefaults), standardUserDefaults];
+        let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
+        let values: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionaryWithObject: &*no, forKey: &*key];
+        let _: () = msg_send![&*defaults, registerDefaults: &*values];
+    }
+}
+
 pub fn start(cx: &mut App) {
     let Ok(path) = std::env::var("JOLT_DEBUG_SOCKET") else { return };
     let _ = std::fs::remove_file(&path);
@@ -70,6 +90,10 @@ pub fn start(cx: &mut App) {
         }
     };
     log::info!("debug port listening on {path}");
+    #[cfg(target_os = "macos")]
+    if std::env::var("JOLT_WINDOW_ANIMATIONS").is_ok_and(|value| value == "0") {
+        stop_window_animations();
+    }
     let (requests, incoming) = mpsc::channel::<Request>();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -458,6 +482,9 @@ impl State {
                 // progress [ID[|CANCELLABLE|TITLE|TEXT|DETAILS|FRACTION]]: starts or changes a made-up
                 // background task, ends it, or lists the tasks, as the reference's `progress` does.
                 "progress" => return jolt_workbench::debug_progress(window, &args.join(" "), cx),
+                // modalprogress [TITLE|TEXT|DETAILS|FRACTION]: has the window wait for something, or changes how far that is;
+                // ends it without arguments. `modalprogress ?` only says whether the window waits.
+                "modalprogress" => return jolt_workbench::debug_modal_progress(window, &args.join(" "), cx),
                 // problems: what the language servers have found, by file.
                 "problems" => return jolt_workbench::debug_problems(window, cx),
                 // diagnose [START|END|SEVERITY|TAG|TOOLTIP|MESSAGE ;; ...]: shows made-up problems in the
@@ -554,6 +581,8 @@ impl State {
                 }
                 // carets: the selected editor's text and carets, as `typing` with actions gives them.
                 "carets" => return jolt_workbench::debug_carets(window, cx),
+                // commitmessage: the Commit window's message and its carets, as `carets` gives an editor's.
+                "commitmessage" => return jolt_workbench::debug_commit_message(window, cx),
                 // caret TEXT: puts the selected editor's caret after the first TEXT, where a bar in it says otherwise there.
                 "caret" => {
                     return jolt_workbench::debug_put_caret(window, line.split_once(' ').map_or("", |(_, rest)| rest), cx);
@@ -652,6 +681,15 @@ impl State {
                     };
                     image.save(path).map_err(|error| error.to_string())?;
                     return Ok(format!("{}x{}", image.width(), image.height()));
+                }
+                "drawtime" => {
+                    let frames = number(0).unwrap_or(50.).max(1.) as u32;
+                    let start = std::time::Instant::now();
+                    for _ in 0..frames {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    }
+                    return Ok(format!("{:.2} ms", start.elapsed().as_secs_f64() * 1000. / f64::from(frames)));
                 }
                 "resize" => {
                     let (Some(width), Some(height)) = (number(0), number(1)) else {

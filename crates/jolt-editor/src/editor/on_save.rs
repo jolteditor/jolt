@@ -74,12 +74,14 @@ fn trailing_spaces(
             continue;
         }
         let range = document.char_index(line, start)..document.char_index(line, end);
-        let in_string = !in_strings
-            && document
-                .literals(range.end..(range.end + 1).min(document.len_chars()))
-                .iter()
-                .any(|(literal, kind)| *kind == jolt_syntax::Literal::String && literal.start < range.end && range.end < literal.end);
-        if !in_string {
+        let in_string = || {
+            // Only for this, as many files may be saved at once.
+            document.parse(None);
+            let literals = document.literals(range.end..(range.end + 1).min(document.len_chars()));
+            let is_around = |literal: &Range<usize>| literal.start < range.end && range.end < literal.end;
+            literals.iter().any(|(literal, kind)| *kind == jolt_syntax::Literal::String && is_around(literal))
+        };
+        if in_strings || !in_string() {
             found.push((range, String::new()));
         }
     }
@@ -129,7 +131,6 @@ impl Editor {
         let markdown = self.document.syntax().is_some_and(|syntax| syntax.language().name == "markdown");
         let strips = settings.strip != StripSpaces::None && (enforced || !markdown);
         if strips {
-            self.document.parse(None);
             let all = settings.strip == StripSpaces::Whole;
             let spaces = trailing_spaces(&self.document, |line| all || self.changed_lines.contains(line), enforced, &carets);
             self.edit_transparently(spaces, cx);
@@ -151,7 +152,7 @@ impl Editor {
     /// The text is what the file has now.
     pub fn saved(&mut self, active: bool, cx: &App) {
         // The lines whose spaces a caret kept are stripped the next time.
-        let kept = active && self.on_save(cx).strip == StripSpaces::Changed;
+        let kept = active && self.on_save(cx).strip == StripSpaces::Changed && !self.has_virtual_space(cx);
         let lines: Vec<_> = if kept { self.all_carets().map(|caret| caret.line).collect() } else { Vec::new() };
         let trailing = |line: &usize| self.document.line(*line).ends_with([' ', '\t']);
         let lines: Vec<_> = lines.into_iter().filter(trailing).collect();
@@ -191,6 +192,13 @@ impl Editor {
         cx.notify();
     }
 
+    /// `Document.setText`: the whole text as one change. The carets stay on their lines, wherever these went, and the view
+    /// where it is.
+    pub(super) fn replace_whole_text(&mut self, new: &str, cx: &mut Context<Self>) {
+        let hunks = crate::line_status::compute(&self.document.contents(), new);
+        self.edit_beneath(0..self.document.len_chars(), new.to_owned(), |line| line_after(line, &hunks), false, cx);
+    }
+
     /// Changes the text without moving the view; `line_after` says where the carets' lines are afterwards.
     fn edit_beneath(
         &mut self,
@@ -202,14 +210,20 @@ impl Editor {
     ) {
         let mut after = (*self.document).clone();
         after.replace(range.start, range.end, &text);
+        let past_end = self.has_virtual_space(cx);
         let stay = |at: Position| {
+            let was = at;
             let at = Position { line: line_after(at.line), ..at };
             let line = at.line.min(after.line_count() - 1);
-            Position { line, column: if line < at.line { after.line_len(line) } else { at.column.min(after.line_len(line)) } }
+            let end = after.line_len(line);
+            // Spaces that are stripped leave the caret in its column where it may be past the line's end.
+            let column =
+                if past_end { crate::column::position(&after, line, crate::column::logical(&self.document, was)).column } else { end };
+            Position { line, column: if line < at.line { end } else { at.column.min(end.max(column)) } }
         };
         let others: Vec<_> = self.other_carets().into_iter().map(|own| own.moved(stay)).collect();
         let own = self.own_caret().moved(stay);
-        let (scroll, preferred, reveal) = (self.scroll, self.preferred_column, self.reveal_column);
+        let (scroll, preferred, reveal) = (self.scroll, self.desired_x, self.reveal_column);
         let (steps, programmatic) = (self.undo.len(), std::mem::replace(&mut self.programmatic, true));
         let before = self.undo.last().and_then(|edit| edit.command);
         self.edit_with_caret(range.start, range.end, text, false, Some(own), cx);
@@ -221,7 +235,7 @@ impl Editor {
                 edit.command = before;
             }
         }
-        (self.scroll, self.preferred_column, self.reveal_column) = (scroll, preferred, reveal);
+        (self.scroll, self.desired_x, self.reveal_column) = (scroll, preferred, reveal);
         self.clamp_scroll(cx);
     }
 }

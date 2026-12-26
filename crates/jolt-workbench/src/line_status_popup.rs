@@ -8,7 +8,6 @@
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/RollbackLineStatusAction.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/PartialLocalLineStatusTracker.kt (MyLineStatusMarkerRenderer)
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/commit/CommitChunkComponent.kt
-// - platform/vcs-impl/src/com/intellij/vcs/commit/CommitInputBorder.kt
 // - platform/vcs-impl/src/com/intellij/vcs/commit/AmendCommitHandlerImpl.kt
 
 //! A VCS marker's popup (`LineStatusMarkerPopupPanel`): a toolbar with the previous and next
@@ -29,10 +28,16 @@ use jolt_diff::{ComparisonPolicy, Utf16Text};
 use jolt_editor::line_status::LineStatusRange;
 use jolt_editor::markup::RangeHighlighter;
 use jolt_editor::{Document, Editor, Excerpt};
+use jolt_settings::vcs_configuration;
 use jolt_ui::action_toolbar::ActionToolbar;
+use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::{ActionButton, ActiveTheme as _};
 
+use crate::amend_commit::AmendData;
+use crate::commit_input_border;
+use crate::commit_message::{self, CommitMessage};
 use crate::diff_viewer::DiffType;
+use crate::message_history::{self, FieldBounds};
 
 /// `LineStatusMarkerPopupPanel`'s toolbar border: `JBUI.Borders.empty(3, 0)` around the toolbar,
 /// then `VersionControl.MarkerPopup.borderInsets`, `JBUI.insets(3, 8, 3, 10)` in the New UI.
@@ -58,9 +63,6 @@ const COMMIT_MAX_HEIGHT: f32 = 100.;
 const INLINED_ACTIONS_TEXT_LIMIT: usize = 50;
 /// `Spec.Animation`: 20 frames over 150 ms.
 const COMMIT_ANIMATION: jolt_ui::animator::Animator = jolt_ui::animator::Animator::new(20, 150);
-/// `CommitInputBorder.COMMIT_BORDER_INSET`, and `DarculaUIUtil.paddings()` inside it.
-const COMMIT_BORDER_INSET: f32 = 3.;
-const COMMIT_BORDER_PADDING: f32 = 1.;
 /// The message editor's text inset (`EditorImpl`'s scroll pane).
 const MESSAGE_TEXT_INSET: f32 = 6.;
 
@@ -88,8 +90,9 @@ pub(crate) struct PopupHost {
 
 /// The commit field's state the popups share (`CommitChunkService`): the message, kept when a
 /// popup closes (`saveTempChunkCommitMessage`), and each file's field (one per tracker).
-#[derive(Default)]
 pub(crate) struct ChunkCommitState {
+    /// The project's folder.
+    root: PathBuf,
     message: String,
     files: HashMap<PathBuf, ChunkFile>,
 }
@@ -99,24 +102,36 @@ pub(crate) struct ChunkCommitState {
 #[derive(Clone)]
 struct ChunkFile {
     amend: bool,
-    amend_data: Option<(String, String)>,
+    amend_data: AmendData,
     width: i32,
 }
 
 impl Default for ChunkFile {
     fn default() -> Self {
-        Self { amend: false, amend_data: None, width: COMMIT_DEFAULT_WIDTH }
+        Self { amend: false, amend_data: AmendData::default(), width: COMMIT_DEFAULT_WIDTH }
     }
 }
 
 struct CommitField {
     message: Entity<Editor>,
+    view: Entity<CommitMessage>,
+    bounds: FieldBounds,
     file: ChunkFile,
     /// The width animation while it runs.
     animation: Option<Task<()>>,
 }
 
 impl ChunkCommitState {
+    pub fn new(root: PathBuf) -> Self {
+        let message = vcs_configuration::chunk_commit_message(&root);
+        Self { root, message, files: HashMap::new() }
+    }
+
+    /// Keeps the message for the next time the project is open.
+    pub fn store(&self) {
+        vcs_configuration::set_chunk_commit_message(&self.root, &self.message);
+    }
+
     /// The field for `path` as a popup opens (`setPopup`): the kept message, and the file's field
     /// back to its default width when the message is blank (`resetSize`).
     fn open(&mut self, path: &std::path::Path) -> (String, ChunkFile) {
@@ -145,6 +160,11 @@ pub(crate) struct LineStatusPopup {
     /// The commit field's message and file before its editor exists, with changelists.
     commit_init: Option<(String, ChunkFile)>,
     commit: Option<CommitField>,
+    /// The project's folder, for its messages.
+    project: PathBuf,
+    /// The last messages, which show over the message.
+    menu: ContextMenu,
+    _history: Option<gpui::Subscription>,
 }
 
 impl LineStatusPopup {
@@ -169,8 +189,24 @@ impl LineStatusPopup {
         });
         let frame = window.viewport_size();
         let room = (f32::from(frame.width) - WINDOW_GAP, f32::from(frame.height - origin.y) - WINDOW_GAP);
+        let project = commit.as_ref().map(|state| state.root.clone()).unwrap_or_default();
         let commit_init = commit.map(|state| state.open(&path));
-        Self { editor, owner, path, range, ranges, old, base, fragment, room, commit_init, commit: None }
+        Self {
+            editor,
+            owner,
+            path,
+            range,
+            ranges,
+            old,
+            base,
+            fragment,
+            room,
+            commit_init,
+            commit: None,
+            project,
+            menu: ContextMenu::default(),
+            _history: None,
+        }
     }
 
     pub fn fragment(&self) -> Option<&Entity<Editor>> {
@@ -232,11 +268,12 @@ impl LineStatusPopup {
     /// insets), at most `MAX_HEIGHT`.
     fn commit_size(&self, cx: &App) -> Option<(f32, f32)> {
         let (text, width) = self.commit_message(cx)?;
-        let lines = text.split('\n').count().max(1);
-        let message = lines as f32 * f32::from(Self::line_height(cx));
+        // The lines as the field wraps them.
+        let lines = self.commit.as_ref().map_or_else(|| text.split('\n').count(), |field| field.message.read(cx).visual_lines(cx));
+        let message = lines.max(1) as f32 * f32::from(Self::line_height(cx));
         let button = jolt_ui::action_toolbar::BUTTON_HEIGHT;
         let inner = if Self::actions_below(&text) { message + button } else { message.max(button) };
-        Some((width as f32, (inner + 2. * COMMIT_BORDER_INSET).min(COMMIT_MAX_HEIGHT)))
+        Some((width as f32, (inner + 2. * commit_input_border::INSET).min(COMMIT_MAX_HEIGHT)))
     }
 
     /// The toolbar row's height: the toolbar in its padding, or the commit field when taller.
@@ -270,13 +307,8 @@ impl LineStatusPopup {
         let Some((text, file)) = self.commit_init.take() else { return };
         let placeholder = jolt_ui::popup_menu::ActionTexts::message("messages.VcsBundle", "commit.from.gutter.placeholder", &[], cx)
             .unwrap_or_else(|| "Commit this change".into());
-        let message = cx.new(|cx| {
-            let mut editor = Editor::new(Arc::new(Document::from_text(&text)), window, cx);
-            editor.set_embedded(placeholder, cx);
-            // `CommitMessage`'s `EditorTextField`: a one-pixel caret (`setupTextFieldEditor`).
-            editor.set_line_cursor_width(1., cx);
-            editor
-        });
+        let view = commit_message::field(&self.project, &text, placeholder, window, cx);
+        let message = view.read(cx).editor().clone();
         // The message is kept for the next popup, and the field and the window follow its size.
         cx.observe_in(&message, window, |this, message, _, cx| {
             let text = message.read(cx).text();
@@ -287,7 +319,15 @@ impl LineStatusPopup {
         // `setupResizing`: the field widens as it takes the focus.
         let focus = gpui::Focusable::focus_handle(message.read(cx), cx);
         cx.on_focus_in(&focus, window, |this, window, cx| this.widen(window, cx)).detach();
-        self.commit = Some(CommitField { message, file, animation: None });
+        self.commit = Some(CommitField { message, view, file, animation: None, bounds: FieldBounds::default() });
+        self._history = Some(message_history::on_shortcut(cx, |this: &mut Self, window, cx| {
+            let is_here = this.commit_focused(window, cx);
+            if let Some(field) = this.commit.as_ref().filter(|_| is_here) {
+                let (project, message, bounds) = (this.project.clone(), field.message.clone(), field.bounds.clone());
+                message_history::show(this, |this| &mut this.menu, &project, (&message, &bounds), window, cx);
+            }
+            is_here
+        }));
     }
 
     /// `CommitChunkPanel`'s animator: the width goes from the default towards the maximum over the
@@ -325,34 +365,12 @@ impl LineStatusPopup {
         }));
     }
 
-    /// The amend toggle (`amendCommitToggle`, `NonModalAmendCommitHandler.amendCommitModeToggled`):
-    /// amending puts the last commit's message in the field unless it says the same already
-    /// (`AmendCommitHandlerImpl.setAmendMessage`); leaving it puts the earlier message back if
-    /// the amended one wasn't changed (`restoreBeforeAmendMessage`).
+    /// The amend toggle (`amendCommitToggle`).
     fn toggle_amend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(field) = self.commit.as_mut() else { return };
         field.file.amend = !field.file.amend;
-        let current = field.message.read(cx).text();
-        let same = |a: &str, b: &str| a.split_whitespace().eq(b.split_whitespace());
-        let replacement = if field.file.amend {
-            jolt_git::Repository::discover(&self.path)
-                .and_then(|repository| repository.last_commit_message().ok())
-                .filter(|amend| !amend.trim().is_empty() && !same(&current, amend))
-                .inspect(|amend| field.file.amend_data = Some((current.clone(), amend.clone())))
-        } else {
-            field.file.amend_data.take().filter(|(_, amend)| *amend == current).map(|(before, _)| before)
-        };
-        if let Some(text) = replacement {
-            // `setCommitMessageAndFocus`: the message, then the focus with all of it selected
-            // (`CommitMessage.requestFocusInMessage`).
-            let message = field.message.clone();
-            message.update(cx, |editor, cx| {
-                editor.set_text(&text, text.chars().count(), cx);
-                editor.select_all(cx);
-            });
-            let focus = gpui::Focusable::focus_handle(message.read(cx), cx);
-            window.focus(&focus, cx);
-        }
+        let repository = jolt_git::Repository::discover(&self.path);
+        field.file.amend_data.toggled(field.file.amend, &self.project, repository.as_ref(), &field.message, window, cx);
         let (path, file) = (self.path.clone(), field.file.clone());
         self.owner.update(cx, |area, _| area.chunk_commit.files.insert(path, file)).ok();
         cx.notify();
@@ -389,6 +407,8 @@ impl LineStatusPopup {
         let Some(content) = self.committed_content(cx) else { return };
         let Some(repository) = jolt_git::Repository::discover(&self.path) else { return };
         let (amend, path, owner, main) = (field.file.amend, self.path.clone(), self.owner.clone(), window.window_handle());
+        // `saveCommitMessageBeforeCommit`.
+        vcs_configuration::save_commit_message(&self.project, message.trim_end());
         self.close(cx);
         let task = cx.background_spawn({
             let (message, path) = (message.clone(), path.clone());
@@ -417,7 +437,7 @@ impl LineStatusPopup {
         jolt_editor::metrics::EditorMetrics::new(
             &theme.editor_font_family,
             theme.editor_font_size,
-            theme.editor_line_spacing.unwrap_or(jolt_editor::metrics::DEFAULT_LINE_SPACING),
+            jolt_editor::metrics::Spacing::of(theme),
             cx,
         )
         .line_height_px()
@@ -476,22 +496,7 @@ impl LineStatusPopup {
         let focused = jolt_ui::popup_window::contains_focus(&gpui::Focusable::focus_handle(field.message.read(cx), cx), window, cx);
         // `Spec.INPUT_BACKGROUND`: the scheme's background, inside the border too.
         let background = jolt_ui::current_theme::editor::background(theme);
-        let arc = theme.int("Component.arc", 8) as f32;
-        let ring =
-            if focused { theme.color_or("Component.focusColor", 0x3871E1) } else { theme.color_or("Component.borderColor", 0x40434A) };
-        let border = gpui::canvas(
-            |_, _, _| {},
-            move |bounds, _, window, cx| {
-                use jolt_ui::{darcula, java2d::fill_even_odd};
-                let pad = COMMIT_BORDER_PADDING;
-                let (x, y) = (f32::from(bounds.origin.x) + pad, f32::from(bounds.origin.y) + pad);
-                let (w, h) = (f32::from(bounds.size.width) - 2. * pad, f32::from(bounds.size.height) - 2. * pad);
-                fill_even_odd(&darcula::inside_component_border(x, y, w, h, arc), background, bounds, window, cx);
-                fill_even_odd(&darcula::component_border(x, y, w, h, focused, darcula::BW, arc), ring, bounds, window, cx);
-            },
-        )
-        .absolute()
-        .size_full();
+        let border = commit_input_border::commit_input_border(focused, background, cx);
         let vcs = |key: &str| jolt_ui::popup_menu::ActionTexts::message("messages.VcsBundle", key, &[], cx).unwrap_or_default();
         let amend_text = vcs("checkbox.amend").replacen(['_', '&'], "", 1);
         // `CommonShortcuts.getCtrlEnter`: Command with Enter on macOS, Control elsewhere.
@@ -522,7 +527,7 @@ impl LineStatusPopup {
             );
         let actions_width = actions.preferred_width(cx.theme());
         let button = jolt_ui::action_toolbar::BUTTON_HEIGHT;
-        let inset = COMMIT_BORDER_INSET;
+        let inset = commit_input_border::INSET;
         let message = div()
             .absolute()
             .left(px(inset))
@@ -531,7 +536,8 @@ impl LineStatusPopup {
             .bottom(px(inset + if below { button } else { 0. }))
             .pl(px(MESSAGE_TEXT_INSET))
             .overflow_hidden()
-            .child(field.message.clone());
+            .child(field.bounds.track())
+            .child(field.view.clone());
         let actions = div().absolute().right(px(inset)).w(px(actions_width)).h(px(button)).child(actions);
         let actions = if below { actions.bottom(px(inset)) } else { actions.top(px(inset)) };
         Some(
@@ -716,6 +722,7 @@ impl Render for LineStatusPopup {
                     .p(px(FRAGMENT_INSET))
                     .child(fragment)
             }))
+            .children(self.menu.render(window))
     }
 }
 

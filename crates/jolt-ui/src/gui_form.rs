@@ -23,6 +23,13 @@ pub fn label_item(row: usize, anchor: i32, text: &str, window: &Window, cx: &App
     Item::new(C::new(row, 0, 1, 1, anchor, C::FILL_NONE, C::SIZEPOLICY_FIXED, C::SIZEPOLICY_FIXED), size, size)
 }
 
+/// A check box or radio button of a form, at the left of its cell.
+pub fn check_box_item(row: usize, text: &str, window: &Window, cx: &App) -> Item {
+    let size = Size::new(crate::checkbox::CheckBox::width(text, window, cx) as i32, crate::checkbox::HEIGHT as i32);
+    let shrinks_and_grows = C::SIZEPOLICY_CAN_SHRINK | C::SIZEPOLICY_CAN_GROW;
+    Item::new(C::new(row, 0, 1, 1, C::ANCHOR_WEST, C::FILL_NONE, shrinks_and_grows, C::SIZEPOLICY_FIXED), size, size)
+}
+
 /// The form's root panel: its grid, without a margin, and the components in it.
 pub struct GridForm {
     grid: GridLayoutManager,
@@ -32,6 +39,12 @@ pub struct GridForm {
 impl GridForm {
     pub fn new(rows: usize, columns: usize, items: Vec<Item>) -> Self {
         Self { grid: GridLayoutManager::with_margin_and_gaps(rows, columns, Insets::all(0), -1, -1), items }
+    }
+
+    /// With a margin around the grid.
+    pub fn with_margin(mut self, margin: Insets) -> Self {
+        self.grid.margin = margin;
+        self
     }
 
     pub fn preferred_size(&self) -> gpui::Size<f32> {

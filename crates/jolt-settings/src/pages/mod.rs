@@ -4,6 +4,7 @@ mod actions_on_save;
 mod appearance;
 mod code_editing;
 pub mod color_scheme;
+pub mod commit;
 mod completion;
 mod default_exclusions;
 mod editor_appearance;
@@ -29,6 +30,7 @@ use crate::SettingsDialog;
 pub use actions_on_save::ActionsOnSavePage;
 pub use appearance::{AppearanceOptions, AppearancePage, NavBarLocation};
 pub use code_editing::CodeEditingPage;
+pub use commit::CommitPage;
 pub use completion::{CompletionPage, CompletionPopupPage, GoToPage};
 pub use default_exclusions::{DefaultExclusionsPage, ID as DEFAULT_EXCLUSIONS};
 pub use editor_appearance::{EditorAppearanceOptions, EditorAppearancePage, set_shows_intention_preview, shows_intention_preview};
@@ -155,6 +157,17 @@ fn follow_links<P: EventEmitter<GoToPage>>(page: &Entity<P>, cx: &mut Context<Se
     cx.subscribe(page, |dialog, _, event: &GoToPage, cx| dialog.select(event.0, cx)).detach();
 }
 
+/// Goes to the color scheme options that a page asks for.
+fn follow_options<P: EventEmitter<color_scheme::GoToOption>>(page: &Entity<P>, cx: &mut Context<SettingsDialog>) {
+    cx.subscribe(page, |dialog, _, event: &color_scheme::GoToOption, cx| {
+        dialog.select(event.page, cx);
+        if let Some(page) = dialog.page::<color_scheme::ColorSchemePage>(event.page) {
+            page.update(cx, |page, cx| page.select_option(event.path, cx));
+        }
+    })
+    .detach();
+}
+
 pub type Page = Box<dyn AnyPage>;
 
 /// Makes a page of a type with the methods named in the braces; the others stay the trait's.
@@ -194,6 +207,13 @@ macro_rules! settings_page {
             follow_links(page, cx);
         }
     };
+    (@with_option_links) => {
+        fn observe(page: &Entity<Self>, cx: &mut Context<SettingsDialog>) {
+            cx.observe(page, |_, _, cx| cx.notify()).detach();
+            follow_links(page, cx);
+            follow_options(page, cx);
+        }
+    };
     (@preferred_width) => {
         fn preferred_width(&self) -> f32 {
             self.preferred_width()
@@ -216,12 +236,13 @@ settings_page!(CodeFoldingPage, Dsl { set_width preferred_width });
 settings_page!(EditorGeneralPage, Dsl { set_width preferred_width });
 settings_page!(CodeEditingPage, Dsl { set_width preferred_width });
 settings_page!(GeneralPage, Dsl { set_width preferred_width });
-settings_page!(GitPage, Dsl { set_width });
+settings_page!(GitPage, Dsl { set_width preferred_width });
+settings_page!(CommitPage, Dsl { set_width preferred_width });
 settings_page!(DefaultExclusionsPage, Dsl, scrolls_itself: true {});
 settings_page!(InlayHintsPage, Panel, scrolls_itself: true { set_width });
 settings_page!(PostfixTemplatesPage, Panel, scrolls_itself: true { set_width });
 // `Configurable.NoMargin` and `NoScroll`.
-settings_page!(FontPage, None, scrolls_itself: true {});
+settings_page!(FontPage, None, scrolls_itself: true {} with_option_links);
 settings_page!(keymap::KeymapPage, None, scrolls_itself: true { set_width minimum_width });
 settings_page!(color_scheme::ColorSchemesPage, None, scrolls_itself: true { set_width } with_links);
 settings_page!(ActionsOnSavePage, Panel, scrolls_itself: true {} with_links);
@@ -254,13 +275,7 @@ impl SettingsPage for color_scheme::ColorSchemePage {
     fn observe(page: &Entity<Self>, cx: &mut Context<SettingsDialog>) {
         cx.observe(page, |_, _, cx| cx.notify()).detach();
         follow_links(page, cx);
-        cx.subscribe(page, |dialog, _, event: &color_scheme::GoToOption, cx| {
-            dialog.select(event.page, cx);
-            if let Some(page) = dialog.page::<Self>(event.page) {
-                page.update(cx, |page, cx| page.select_option(event.path, cx));
-            }
-        })
-        .detach();
+        follow_options(page, cx);
     }
 }
 
@@ -324,7 +339,7 @@ fn create<P: SettingsPage>(new: impl FnOnce(&mut Context<P>) -> P, cx: &mut App)
 }
 
 /// The pages Jolt has ported, but for those of the color scheme ([`color_scheme::PAGES`]).
-const PORTED: [PortedPage; 20] = {
+const PORTED: [PortedPage; 21] = {
     macro_rules! page {
         ($id:expr, $new:expr $(, $hits:expr)?) => {
             PortedPage { id: $id, create: |cx| create($new, cx), search_hits: page!(@ $($hits)?) }
@@ -344,6 +359,7 @@ const PORTED: [PortedPage; 20] = {
         page!(color_scheme::ID, color_scheme::ColorSchemesPage::new, color_scheme::root_search_hits),
         page!("editor.preferences.fonts.default", FontPage::new, font::search_hits),
         page!("vcs.Git", GitPage::new, git::search_hits),
+        page!(commit::ID, CommitPage::new, commit::search_hits),
         page!(completion::ID, |_| CompletionPage, completion::search_hits),
         page!(completion::POPUP_ID, CompletionPopupPage::new, completion::popup_search_hits),
         page!(general::ID, GeneralPage::new, general::search_hits),

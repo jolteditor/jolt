@@ -13,7 +13,7 @@
 //! to date.
 
 use gpui::{Context, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, px, size};
-use jolt_ui::checkbox::CheckBox;
+use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::form_layout::{Cell, Row, layout};
 use jolt_ui::notification_balloon::{Notification, NotificationType};
 
@@ -58,12 +58,13 @@ impl UpdateProjectDialog {
     }
 
     fn rows(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Row> {
+        let group = RadioGroup::default();
         [(UpdateMethod::Merge, MERGE_TEXT, "update-merge"), (UpdateMethod::Rebase, REBASE_TEXT, "update-rebase")]
             .into_iter()
             .map(|(method, text, id)| {
                 let width = CheckBox::width(text, window, cx);
                 let dialog = cx.weak_entity();
-                let radio = CheckBox::radio(id, text, self.method == method).on_toggle(move |_, _, cx| {
+                let radio = CheckBox::radio(id, text, self.method == method).in_group(&group).on_toggle(move |_, _, cx| {
                     dialog
                         .update(cx, |dialog, cx| {
                             dialog.method = method;

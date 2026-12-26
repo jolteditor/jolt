@@ -21,6 +21,8 @@ const INITIAL_RESHOW_DELAY: Duration = Duration::from_millis(500);
 const RESHOW_DELAY: Duration = Duration::from_millis(500);
 // ide.tooltip.initialDelay.highlighter: the delay before it hides when its owner set none.
 const HIDE_DELAY: Duration = Duration::from_millis(150);
+/// `ide.tooltip.initialDelay.highlighter`, after which `FontDiffPopup` hides.
+const PANEL_HIDE_DELAY: Duration = Duration::from_millis(500);
 // ide.helptooltip.regular.dismissDelay
 const DISMISS_DELAY: Duration = Duration::from_millis(10000);
 
@@ -69,10 +71,21 @@ pub struct HelpTooltip {
     remark: bool,
     description: Option<SharedString>,
     link: Option<TooltipLink>,
+    panel: Option<PanelOf>,
     alignment: Alignment,
     initial_delay: Duration,
     hide_delay: Duration,
 }
+
+/// A popup's content that shows in place of a tooltip's.
+#[derive(Clone)]
+pub struct PopupPanel {
+    pub size: gpui::Size<Pixels>,
+    pub render: std::rc::Rc<dyn Fn(&mut Window, &mut App) -> gpui::AnyElement>,
+}
+
+/// Makes the panel as the popup opens, or none for no popup.
+type PanelOf = std::rc::Rc<dyn Fn(&mut Window, &mut App) -> Option<PopupPanel>>;
 
 /// The title for a point in the owner, or none where it has no tooltip (`JComponent.getToolTipText(MouseEvent)`).
 pub type TitleAt = std::rc::Rc<dyn Fn(Point<Pixels>) -> Option<SharedString>>;
@@ -100,6 +113,7 @@ impl HelpTooltip {
             remark: false,
             description: None,
             link: None,
+            panel: None,
             alignment: Alignment::Cursor,
             initial_delay: INITIAL_RESHOW_DELAY,
             hide_delay: HIDE_DELAY,
@@ -111,6 +125,12 @@ impl HelpTooltip {
     pub fn for_action(id: &str, place: Option<&str>, cx: &App) -> Self {
         let title = crate::popup_menu::ActionTexts::text(id, place, cx).unwrap_or_default();
         Self::new(title).shortcut(crate::popup_menu::ActionShortcuts::text(id, cx))
+    }
+
+    /// A popup with a panel of its owner's, which shows and hides as a tooltip does (`FontDiffPopup`). It stays while the
+    /// pointer is over it.
+    pub fn panel(panel: impl Fn(&mut Window, &mut App) -> Option<PopupPanel> + 'static) -> Self {
+        Self { panel: Some(std::rc::Rc::new(panel)), hide_delay: PANEL_HIDE_DELAY, ..Self::new("") }
     }
 
     /// The shortcut after the title (`setShortcut`).
@@ -382,7 +402,7 @@ impl State {
     fn mouse_exited(&mut self, tooltip: &HelpTooltip, cx: &mut Context<Self>) {
         self.hovered = false;
         // `shouldForceHiding`: a tooltip with a link stays while the pointer is over it.
-        self.schedule_hide(tooltip.link.is_none(), tooltip.hide_delay, cx);
+        self.schedule_hide(tooltip.link.is_none() && tooltip.panel.is_none(), tooltip.hide_delay, cx);
     }
 
     /// `mouseMoved`: once the first show has run, a move asks again; a tooltip already showing
@@ -414,7 +434,9 @@ impl State {
                 state.popup = Some(Popup { owner: state.owner, mouse: mouse - state.owner.origin });
                 state.shown += 1;
                 state.open_window(cx);
-                state.schedule_hide(true, DISMISS_DELAY, cx);
+                if state.tooltip.as_ref().is_none_or(|tooltip| tooltip.panel.is_none()) {
+                    state.schedule_hide(true, DISMISS_DELAY, cx);
+                }
                 cx.notify();
             });
         })
@@ -462,6 +484,10 @@ impl State {
         let state = cx.weak_entity();
         cx.defer(move |cx| {
             let opened = cx.update_window(owner_window, |_, window, cx| {
+                let panel = match &tooltip.panel {
+                    Some(panel) => Some(panel(window, cx)?),
+                    None => None,
+                };
                 let layout = TipLayout::new(
                     &tooltip.title,
                     tooltip.shortcut.as_ref(),
@@ -470,7 +496,7 @@ impl State {
                     window,
                     cx,
                 );
-                let size = layout.size();
+                let size = panel.as_ref().map_or_else(|| layout.size(), |panel| panel.size);
                 let offset = tooltip.alignment.point_for(owner.size, size, mouse, cx);
                 // In screen points: the owner's window's origin and the point in it.
                 let window_origin = window.bounds().origin;
@@ -481,7 +507,7 @@ impl State {
                     move_to_fit(&mut rect, display.visible_bounds());
                 }
                 let pointer = window_origin + owner.origin + mouse;
-                if tooltip.alignment == Alignment::Cursor && rect.contains(&pointer) {
+                if tooltip.alignment == Alignment::Cursor && panel.is_none() && rect.contains(&pointer) {
                     rect.origin.y = pointer.y - size.height - px(5.);
                 }
                 let local = rect.origin - window_origin;
@@ -508,9 +534,9 @@ impl State {
                     display_id: window.display(cx).map(|display| display.id()),
                     ..Default::default()
                 };
-                (shown_as, options)
+                Some((shown_as, options, panel))
             });
-            let Ok((shown_as, options)) = opened else { return };
+            let Ok(Some((shown_as, options, panel))) = opened else { return };
             if let Some(state) = state.upgrade() {
                 state.update(cx, |state, _| state.shown_as = shown_as);
             }
@@ -519,8 +545,11 @@ impl State {
                 // `initPopupBuilder`: a heavyweight popup with the system's shadow and rim, and no
                 // border of its own (no theme sets `ToolTip.paintBorder`).
                 let layout = TipLayout::of(&tooltip, window, cx);
-                crate::popup_window::configure_mouse(window, layout.corner(), None, tooltip.link.is_none(), cx);
-                cx.new(|_| TooltipWindow { tooltip, state: view_state })
+                let corner = if panel.is_some() { crate::popup_window::PopupCornerType::RoundedWindow } else { layout.corner() };
+                let click_through = tooltip.link.is_none() && panel.is_none();
+                let border = panel.is_some().then(|| crate::popup_window::default_border(cx));
+                crate::popup_window::configure_mouse(window, corner, border, click_through, cx);
+                cx.new(|_| TooltipWindow { tooltip, panel, state: view_state })
             });
             cx.spawn(async move |cx| {
                 let Ok(handle) = task.await else { return };
@@ -555,6 +584,7 @@ impl State {
 /// A tooltip's window: its panel, as large as the window.
 struct TooltipWindow {
     tooltip: std::rc::Rc<HelpTooltip>,
+    panel: Option<PopupPanel>,
     state: gpui::WeakEntity<State>,
 }
 
@@ -573,7 +603,11 @@ impl gpui::Render for TooltipWindow {
             }) as LinkAction
         });
         let unported_link = tooltip.link.as_ref().is_some_and(|link| link.action.is_none());
-        let panel = layout.render_with_link(on_link, unported_link, cx);
+        let (is_panel, hide_delay) = (self.panel.is_some(), tooltip.hide_delay);
+        let panel = match &self.panel {
+            Some(panel) => (panel.render)(window, cx),
+            None => layout.render_with_link(on_link, unported_link, cx).into_any_element(),
+        };
         // `OverTipMouseListener`: the pointer over the tooltip keeps it; leaving it hides it.
         let state = self.state.clone();
         div()
@@ -584,7 +618,9 @@ impl gpui::Render for TooltipWindow {
                 state
                     .update(cx, |state, cx| {
                         state.over_popup = *over;
-                        if !*over {
+                        if !*over && is_panel {
+                            state.schedule_hide(true, hide_delay, cx);
+                        } else if !*over {
                             state.hide_popup(false, cx);
                         }
                     })

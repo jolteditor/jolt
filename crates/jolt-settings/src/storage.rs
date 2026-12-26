@@ -8,8 +8,10 @@
 //! written when settings are applied and read at startup.
 
 use jolt_ui::words::CaretStopBoundary;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use gpui::{App, BorrowAppContext as _, SharedString, px};
 use jolt_ui::ide_scale::IdeScale;
@@ -165,6 +167,9 @@ pub fn load(cx: &mut App) {
             if let Some(spacing) = editor.get("lineSpacing").and_then(Value::as_f64) {
                 theme.editor_line_spacing = Some(spacing as f32);
             }
+            if let Some(spacing) = editor.get("letterSpacing").and_then(Value::as_f64) {
+                theme.editor_letter_spacing = Some(spacing as f32);
+            }
             if let Some(ligatures) = editor.get("ligatures").and_then(Value::as_bool) {
                 theme.editor_ligatures = ligatures;
             }
@@ -247,7 +252,7 @@ pub fn load(cx: &mut App) {
             settings.right_margin = value;
         }
         if let Some(value) = editor.get("roundedHighlighting").and_then(Value::as_bool) {
-            settings.rounded_highlighting = value;
+            settings.rounded_highlighting = Some(value);
         }
         if let Some(value) = editor.get("codeLens").and_then(Value::as_bool) {
             settings.code_lens = value;
@@ -430,7 +435,7 @@ fn editor_general_json(mut settings: GeneralSettings) -> serde_json::Map<String,
     saved
 }
 
-fn general_flags(settings: &mut GeneralSettings) -> [(&'static str, &mut bool); 16] {
+fn general_flags(settings: &mut GeneralSettings) -> [(&'static str, &mut bool); 18] {
     [
         ("softWraps", &mut settings.soft_wraps),
         ("wrapAtIndent", &mut settings.wrap_at_indent),
@@ -444,6 +449,8 @@ fn general_flags(settings: &mut GeneralSettings) -> [(&'static str, &mut bool); 
         ("smoothScrolling", &mut settings.smooth_scrolling),
         ("richCopy", &mut settings.rich_copy),
         ("pageAtBottom", &mut settings.page_at_bottom),
+        ("virtualSpace", &mut settings.virtual_space),
+        ("caretInsideTabs", &mut settings.caret_inside_tabs),
         ("refrainFromScrolling", &mut settings.scrolling.refrain),
         ("keepSpacesOnCaretLine", &mut settings.on_save.keep_spaces_on_caret_line),
         ("removeBlankLines", &mut settings.on_save.remove_blank_lines),
@@ -584,7 +591,16 @@ impl ProjectProperties {
     }
 
     pub fn get(root: &std::path::Path, key: &str) -> Option<Value> {
-        read_properties(&Self::path(root)?).remove(key)
+        property(&Self::path(root)?, key)
+    }
+
+    /// What is set for the project isn't written to a file, for tests.
+    #[doc(hidden)]
+    pub fn keep_in_memory(root: &Path) {
+        if let Some(path) = Self::path(root) {
+            IN_MEMORY.lock().unwrap_or_else(PoisonError::into_inner).insert(path.clone());
+            PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner).insert(path, Map::new());
+        }
     }
 
     /// `getInt`.
@@ -723,7 +739,7 @@ impl AppProperties {
     }
 
     pub fn get(key: &str) -> Option<Value> {
-        read_properties(&Self::path()?).remove(key)
+        property(&Self::path()?, key)
     }
 
     pub fn set(key: &str, value: Value) {
@@ -733,17 +749,39 @@ impl AppProperties {
     }
 }
 
-fn read_properties(path: &std::path::Path) -> Map<String, Value> {
+/// The properties read so far, by file. As `PropertiesComponent`'s they stay in memory: some are asked for in every frame.
+static PROPERTIES: LazyLock<Mutex<HashMap<PathBuf, Map<String, Value>>>> = LazyLock::new(Default::default);
+
+/// The files that aren't written.
+static IN_MEMORY: LazyLock<Mutex<std::collections::HashSet<PathBuf>>> = LazyLock::new(Default::default);
+
+fn property(path: &Path, key: &str) -> Option<Value> {
+    let mut files = PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = files.get(path) {
+        return known.get(key).cloned();
+    }
+    files.entry(path.to_owned()).or_insert_with(|| read_properties(path)).get(key).cloned()
+}
+
+fn read_properties(path: &Path) -> Map<String, Value> {
     match std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()) {
         Some(Value::Object(map)) => map,
         _ => Map::new(),
     }
 }
 
-fn set_property(path: &std::path::Path, key: &str, value: Value) {
+/// Changes the file as it is now, which another Jolt may have written to.
+fn set_property(path: &Path, key: &str, value: Value) {
+    let is_in_memory = IN_MEMORY.lock().unwrap_or_else(PoisonError::into_inner).contains(path);
+    let mut files = PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner);
+    if is_in_memory {
+        files.entry(path.to_owned()).or_default().insert(key.to_owned(), value);
+        return;
+    }
     let mut map = read_properties(path);
     map.insert(key.to_owned(), value);
-    let text = serde_json::to_string_pretty(&Value::Object(map)).unwrap_or_default();
+    let text = serde_json::to_string_pretty(&map).unwrap_or_default();
+    files.insert(path.to_owned(), map);
     let result = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, text));
     if let Err(error) = result {
         log::error!("cannot save the properties to {}: {error}", path.display());
@@ -786,6 +824,7 @@ pub fn save(cx: &App) {
             "size": f32::from(theme.editor_font_size),
             // Rounded to the field's precision, without the float's noise.
             "lineSpacing": theme.editor_line_spacing.map(|spacing| (f64::from(spacing) * 100.).round() / 100.),
+            "letterSpacing": theme.editor_letter_spacing.map(|spacing| (f64::from(spacing) * 1000.).round() / 1000.),
             "ligatures": theme.editor_ligatures,
             "weight": theme.editor_weight.0,
             "boldWeight": theme.editor_bold_weight.0,
@@ -818,7 +857,9 @@ pub fn save(cx: &App) {
     editor.insert("lineNumbers".into(), json!(settings.line_numbers));
     editor.insert("gutterIcons".into(), json!(settings.gutter_icons));
     editor.insert("rightMargin".into(), json!(settings.right_margin));
-    editor.insert("roundedHighlighting".into(), json!(settings.rounded_highlighting));
+    if let Some(rounded) = settings.rounded_highlighting {
+        editor.insert("roundedHighlighting".into(), json!(rounded));
+    }
     editor.insert("codeLens".into(), json!(settings.code_lens));
     editor.insert("intentionBulb".into(), json!(settings.intention_bulb));
     options.insert("editor".into(), Value::Object(editor));
@@ -900,5 +941,26 @@ pub fn save(cx: &App) {
     let result = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, text));
     if let Err(error) = result {
         log::error!("cannot save the settings to {}: {error}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn properties_stay_in_memory() {
+        let folder = std::env::temp_dir().join(format!("jolt-properties-{}", std::process::id()));
+        let file = folder.join("properties.json");
+        assert_eq!(property(&file, "one"), None);
+        set_property(&file, "one", json!(1));
+        assert_eq!(property(&file, "one"), Some(json!(1)));
+        // What another Jolt wrote is kept, and known from the next change on.
+        std::fs::write(&file, r#"{ "one": 1, "two": 2 }"#).unwrap();
+        assert_eq!(property(&file, "two"), None);
+        set_property(&file, "three", json!([3]));
+        assert_eq!((property(&file, "two"), property(&file, "three")), (Some(json!(2)), Some(json!([3]))));
+        assert_eq!(Value::Object(read_properties(&file)), json!({ "one": 1, "two": 2, "three": [3] }));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

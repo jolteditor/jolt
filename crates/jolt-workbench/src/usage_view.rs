@@ -125,7 +125,6 @@ pub(crate) struct UsageView {
     model: UsageModel,
     tree: Entity<Tree<NodeId>>,
     preview: Entity<UsagePreview>,
-    focus_handle: FocusHandle,
     settings: ViewSettings,
     cancel: Arc<AtomicBool>,
     job: Option<gpui::Task<()>>,
@@ -194,7 +193,6 @@ impl UsageView {
             preview: cx.new(|_| UsagePreview::before_selection(area.clone())),
             area,
             tree,
-            focus_handle: cx.focus_handle(),
             settings: ViewSettings::get(cx),
             cancel: Arc::default(),
             job: None,
@@ -1113,7 +1111,6 @@ impl Render for UsageView {
             self.tree.clone().into_any_element()
         };
         div()
-            .track_focus(&self.focus_handle)
             .size_full()
             .flex()
             .on_action(cx.listener(|this, action: &PerformAction, window, cx| {

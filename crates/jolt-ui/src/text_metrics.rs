@@ -94,6 +94,12 @@ impl FontMetrics {
         y + height / 2 - self.height / 2 + self.ascent
     }
 
+    /// The baseline of a text field `height` tall (`BasicTextUI.getBaseline`, `FieldView.adjustAllocation`): the line's height is
+    /// taken from the field's, and half of what is left goes above it.
+    pub fn field_baseline(&self, height: i32) -> i32 {
+        (height - self.height) / 2 + self.ascent
+    }
+
     /// `SimpleColoredComponent.getTextBaseLine` on the JetBrains Runtime: the baseline of text in a
     /// component `height` tall (trees, lists, tabs, breadcrumbs).
     pub fn colored_component_baseline(&self, height: i32) -> i32 {
@@ -132,6 +138,12 @@ impl FontMetrics {
     }
 }
 
+/// Where something `size` long starts in the middle of `room` (`SwingUtilities.layoutCompoundLabel`): each is halved to whole
+/// pixels. A label's text and a button's are placed by it, across and down ([`FontMetrics::label_baseline`]).
+pub fn centered(room: f32, size: f32) -> f32 {
+    (room / 2.).trunc() - (size / 2.).trunc()
+}
+
 /// What UI text is measured with: a window, or the app before there is one (a dialog's size, when
 /// it is the first window).
 pub trait TextSource {
@@ -168,6 +180,13 @@ pub fn java_string_width(text: &str, font: &gpui::Font, size: Pixels, window: &i
     let id = window.fonts().resolve_font(font);
     let width: f32 = text.chars().map(|ch| java_char_advance(ch, id, font, size, window)).sum();
     px(if crate::fonts::ui_fractional_metrics() { (width + 0.5).floor() } else { width })
+}
+
+/// The glyphs that `text`, one line, shows in `font` (`Font.layoutGlyphVector`).
+pub fn glyphs(text: &str, font: &gpui::Font, window: &gpui::Window) -> Vec<gpui::GlyphId> {
+    let run = gpui::TextRun { len: text.len(), font: font.clone(), ..gpui::TextRun::default() };
+    let line = window.text_system().shape_line(text.to_owned().into(), px(13.), &[run], None);
+    line.runs.iter().flat_map(|run| run.glyphs.iter().map(|glyph| glyph.id)).collect()
 }
 
 /// `FontMetrics.stringWidth` for a component whose font render context has no fractional metrics

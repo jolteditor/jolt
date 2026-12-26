@@ -672,6 +672,12 @@ impl Workbench {
             "CopyElement" => self.copy_files(paths.to_vec(), None, window, cx),
             "Move" => self.move_files(paths.to_vec(), None, false, window, cx),
             "CompareTwoFiles" => self.compare_with(path.clone(), window, cx),
+            _ if let Some(step) = crate::layout_code::Step::of(id) => {
+                let folders = paths.iter().filter(|path| path.is_dir()).count();
+                if self.layout_actions(paths, folders, cx).contains(&step) {
+                    crate::layout_code::start(step, paths, self, window, cx);
+                }
+            }
             _ => return false,
         }
         true
