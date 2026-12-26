@@ -832,6 +832,8 @@ mod tests {
         let nodes = build(&records, &place("", "gitdemo"), Grouping::default());
         let texts: Vec<(usize, String, usize)> =
             rows(&nodes, &|_| true).into_iter().map(|(node, depth)| (depth, node.text.clone(), node.files)).collect();
+        // Folders show with the system's own separator (`FileUtil.toSystemDependentName`).
+        let deep = ["a", "b", "c"].join(std::path::MAIN_SEPARATOR_STR);
         let expected = [
             (1, "Staged", 2),
             (2, "gitdemo", 2),
@@ -843,7 +845,7 @@ mod tests {
             (3, ".idea", 2),
             (4, "a.xml", 1),
             (4, "b.xml", 1),
-            (3, "a/b/c", 1),
+            (3, &deep, 1),
             (4, "deep.rs", 1),
             (3, "NOTES.txt", 1),
             (3, "README.md", 1),
@@ -878,7 +880,7 @@ mod tests {
         };
         // The repository's own folder has no text.
         assert_eq!(shown(&["app/a.txt", "b.txt"]), "- app a.txt b.txt");
-        assert_eq!(shown(&["app/x/a.txt", "app/x/b.txt"]), "app/x a.txt b.txt");
+        assert_eq!(shown(&["app/x/a.txt", "app/x/b.txt"]), format!("app{}x a.txt b.txt", std::path::MAIN_SEPARATOR));
         // With the module the files outside it are in such a folder too.
         let files = ["app/a.txt", "lib/b.txt", "c.txt"].map(PathBuf::from);
         assert_eq!(texts(&file_paths(&files, &place("app", "app"), Grouping::default())), "app a.txt - lib b.txt c.txt");
