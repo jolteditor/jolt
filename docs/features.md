@@ -195,6 +195,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Repair IDE on File in the Project view menu.
   - Titled separators (Configure Local Changes' "Display as") show as plain lines.
   - Add to .gitignore, Mark Directory As's source roots and Checkout Revision are listed but marked.
+  - Main menu: not there on Windows and Linux, and neither are the title bar's minimize, maximize and close buttons.
   - Main menu: File > New has no Project…, Get from Version Control… or file templates.
   - Main menu: 190 of 381 items are enabled with a text file open (none in Help, Run, Tools).
   - Main menu: actions on files use those of the Project view, the navigation bar, the Commit and Structure tool windows
@@ -2970,8 +2971,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - The keys that sign the feeds, so no build looks for updates yet, and a release to install. The packages are made
     ([distribution.md](distribution.md#making-them)).
   - Another Jolt of the same install has to be closed by hand first.
-- **Checked:** whole updates with a stand-in for Jolt on each system (`tests/installing.rs`). With Jolt itself only on macOS: an
-  update, and one that doesn't start.
+- **Checked:** whole updates with a stand-in for Jolt on each system (`tests/installing.rs`). With Jolt itself, installed from its
+  packages on each system in CI (`packaging/test_update.py`): an update, and one that doesn't start.
 
 #### Settings dialog
 
