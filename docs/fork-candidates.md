@@ -1160,6 +1160,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 ## Tables and lists
 
+### Ignored folders come below the others by their class's name
+
+- **IntelliJ:** a changes tree sorts rows of different classes by the classes' names (`ChangesBrowserNode.BROWSER_NODE_COMPARATOR`).
+  In the staging area an ignored folder is a `git4idea…` node and a grouping folder a `com.intellij…` one, so ignored folders come
+  after all folders and mixed with the ignored files.
+- **Jolt:** the same (`compare_nodes` in `crates/jolt-workbench/src/stage_tree.rs`).
+- **Fork:** sort the folders together by name.
+
 ### A row's button leaves room for a scroll bar that is wider than the bar
 
 - **IntelliJ:** `HoverChangesTree` keeps the button at the end of a row clear of the overlay scroll bar by `UIManager`'s

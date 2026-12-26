@@ -2961,7 +2961,12 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - A side can show a part of a document (a change's range, the selection compared with the clipboard): edits go both ways,
     its lines have the file's numbers, Undo is the file's. Once its text is deleted it says "Invalid selection range".
   - Previous and Next Difference by the current side's caret, going on to the next file on a second
-    press; the viewer opens at its first change.
+    press, from its first or last change; the viewer opens at its first change.
+  - A file opens again where it was left, with the side that had the focus.
+  - An added or deleted file shows alone, over the whole width (`SimpleOnesideDiffViewer`).
+  - A changed file in the Commit window is compared within the ranges the gutter marks: a check box per range, and a bar along
+    one that has unchanged lines in it.
+  - Comparisons have their own settings for white space, line numbers, gutter icons, indent guides and soft wraps, not the editor's.
   - The header (`DiffHeaderToolbarPanel`) with its tooltips: Previous/Next Difference, Jump to
     Source, Compare Previous/Next File, the commit inclusion count; narrow, it hides actions behind
     the expand icon.
@@ -2981,17 +2986,21 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   the previews (tab row, title, status bar, selection moves, both open, Escape). The Git submenu's
   Show Diff, light and dark: a changed, unchanged, renamed, wide and too big file; both banners, Hide
   and its tooltip; the banner going and coming back with an edit and its undoing. Parts: edited there and in the file,
-  undone, deleted. In Jolt only: the comparison with the clipboard.
-- **Differs:** the divider's curves (antialiasing).
+  undone, deleted. In Jolt only: the comparison with the clipboard. A chain of 16 files in light, one after the other: added,
+  deleted, renamed, moved, too big and with ranges in parts; stepping on and back by file and by difference.
+- **Not checked:** an added or deleted file that is empty, wide or scrolled, in the window over a dialog, in the staging area and
+  in dark; its Jump to Source.
+- **Differs:** the divider's curves (antialiasing). A renamed file's first scroll was 11 points off once, later ones weren't; the
+  cause isn't known.
 - **Missing:**
   - Gutter arrows' tooltips and their Ctrl variant (append).
   - The Commit view's inclusion check boxes (shown, marked).
   - Collapsing unchanged fragments.
-  - Banners for texts that differ only in charset or line separators, and for added or removed files.
+  - Banners for texts that differ only in charset or line separators.
+  - Binary files and images.
   - Go to Changed File popup, unified viewer, whitespace and highlighting options, settings.
-  - The "Press again" hint; a previous file opens at its first change, not its last.
+  - The "Press again" hint.
   - Jump to Source from a revision (IntelliJ maps the line and keeps the column).
-  - The one-sided viewer for added and deleted files (`SimpleOnesideDiffViewer`).
   - Splitting a comparison tab into another group; emptying a preview with no changes left; the
     tree following the preview's Compare Previous/Next File.
   - The folder comparison is a list, not a diff panel.
@@ -3360,6 +3369,7 @@ Apache 2.0.
     trees and the log's changes against the build before they shared a tree.
   - View Options in light: the popups with every row hovered and ticked; the Commit and Rollback trees and the dialog through each
     grouping with and without a selection; ignored files and folders; the "browse" row; the dialog's toolbar, folding and menus.
+    The same for the staging area's tree and the Push dialog's.
     In Jolt only: what the dialog's actions do, and the shortcuts in the message.
   - The question about a new .gitignore. In Jolt only: what the ignore actions and Remove from Repository write.
   - The settings page in light: at rest, with each check chosen, off, with another severity and with unsaved changes; its

@@ -132,10 +132,41 @@ pub enum InnerFragmentsPolicy {
 /// `compareLines`: the changed lines.
 pub fn compare_lines(text1: &[u16], text2: &[u16], policy: ComparisonPolicy) -> Result<Vec<LineFragment>, DiffTooBig> {
     let (offsets1, offsets2) = (LineOffsets::new(text1), LineOffsets::new(text2));
-    let lines1 = line_contents(text1, &offsets1);
-    let lines2 = line_contents(text2, &offsets2);
+    let all = Range::new(0, offsets1.line_count(), 0, offsets2.line_count());
+    compare_lines_in(all, text1, text2, &offsets1, &offsets2, policy)
+}
+
+fn compare_lines_in(
+    range: Range,
+    text1: &[u16],
+    text2: &[u16],
+    offsets1: &LineOffsets,
+    offsets2: &LineOffsets,
+    policy: ComparisonPolicy,
+) -> Result<Vec<LineFragment>, DiffTooBig> {
+    let lines1 = line_contents(text1, offsets1, range.start1..range.end1);
+    let lines2 = line_contents(text2, offsets2, range.start2..range.end2);
     let iterable = by_line::compare(&lines1, &lines2, policy)?;
-    Ok(convert_into_line_fragments(&offsets1, &offsets2, &iterable))
+    Ok(convert_into_line_fragments(range, offsets1, offsets2, &iterable))
+}
+
+/// `SimpleTextDiffProvider.compareRange` with ranges: `compareLinesInner` for the lines of each of the `ranges`.
+pub fn compare_ranges_inner(
+    ranges: &[Range],
+    text1: &[u16],
+    text2: &[u16],
+    policy: ComparisonPolicy,
+    fragments_policy: InnerFragmentsPolicy,
+) -> Result<Vec<Vec<LineFragment>>, DiffTooBig> {
+    let (offsets1, offsets2) = (LineOffsets::new(text1), LineOffsets::new(text2));
+    let compare = |range: &Range| {
+        let fragments = compare_lines_in(*range, text1, text2, &offsets1, &offsets2, policy)?;
+        Ok(match fragments_policy {
+            InnerFragmentsPolicy::None => fragments,
+            _ => create_inner_fragments(&fragments, text1, text2, policy, fragments_policy),
+        })
+    };
+    ranges.iter().map(compare).collect()
 }
 
 /// `compareLinesInner`: the changed lines, each block split by its changed words.
@@ -385,17 +416,19 @@ fn do_squash(old: &[LineFragment]) -> LineFragment {
     )
 }
 
-fn line_contents<'a>(text: &'a [u16], offsets: &LineOffsets) -> Vec<&'a [u16]> {
-    (0..offsets.line_count()).map(|line| &text[offsets.line_start(line)..offsets.line_end(line)]).collect()
+fn line_contents<'a>(text: &'a [u16], offsets: &LineOffsets, lines: std::ops::Range<usize>) -> Vec<&'a [u16]> {
+    lines.map(|line| &text[offsets.line_start(line)..offsets.line_end(line)]).collect()
 }
 
-/// `convertIntoLineFragments`: the line ranges with their offsets, the newline included but
-/// after the last line.
-fn convert_into_line_fragments(offsets1: &LineOffsets, offsets2: &LineOffsets, changes: &DiffIterable) -> Vec<LineFragment> {
+/// `convertIntoLineFragments`: the line ranges, counted from the start of `within`, with their offsets, the newline included
+/// but after the last line.
+fn convert_into_line_fragments(within: Range, offsets1: &LineOffsets, offsets2: &LineOffsets, changes: &DiffIterable) -> Vec<LineFragment> {
+    let (first1, first2) = (within.start1, within.start2);
     changes
         .changes()
         .iter()
         .map(|range| {
+            let range = Range::new(range.start1 + first1, range.end1 + first1, range.start2 + first2, range.end2 + first2);
             let (start1, end1) = fragment_offsets(offsets1, range.start1, range.end1);
             let (start2, end2) = fragment_offsets(offsets2, range.start2, range.end2);
             LineFragment::new(range.start1, range.end1, range.start2, range.end2, start1, end1, start2, end2, None)

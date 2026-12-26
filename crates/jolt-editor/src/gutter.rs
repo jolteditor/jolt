@@ -170,13 +170,13 @@ impl GutterLayout {
         Self::with_icons_area(max_line_number_width, annotations, ICONS_AREA_WIDTH, true, GutterScale::ONE)
     }
 
-    /// The layout with an icons area `icons_width` wide (`getIconsAreaWidth`), for a file's editor
-    /// or another (`EditorUtil.isRealFileEditor`).
+    /// The layout with an icons area `icons_width` wide (`getIconsAreaWidth`), and with a gap after it or not
+    /// (`getGapAfterIconsArea`).
     pub fn with_icons_area(
         max_line_number_width: f32,
         annotations: Annotations,
         icons_width: f32,
-        file_editor: bool,
+        gap_after_icons: bool,
         scale: GutterScale,
     ) -> Self {
         let (folding_width, extra_right_width) = right_areas(scale);
@@ -184,7 +184,7 @@ impl GutterLayout {
         let line_numbers_x = annotations_end + scale.gaps.before_line_numbers;
         let line_numbers_width = scale.icon_width(BREAKPOINT_ICON_WIDTH).max(max_line_number_width);
         let icons_x = line_numbers_x + line_numbers_width + scale.gaps.after_line_numbers;
-        let gap = if file_editor { scale.width(scale.gaps.after_icons) } else { 0. };
+        let gap = if gap_after_icons { scale.width(scale.gaps.after_icons) } else { 0. };
         let width = icons_x + icons_width + gap + folding_width + extra_right_width + LAST_GAP;
         Self {
             annotations_width: annotations.width,
@@ -244,12 +244,6 @@ impl GutterLayout {
             folding_width: self.folding_width - FOLDING_OUTLINE_WIDTH,
             ..self
         }
-    }
-
-    /// The layout with the gutter icons off (`areGutterIconsShown`), whose area then has no least width.
-    pub fn without_icons(self, file_editor: bool, scale: GutterScale) -> Self {
-        let hidden = self.icons_width + if file_editor { scale.width(scale.gaps.after_icons) } else { 0. };
-        Self { width: self.width - hidden, separator_x: self.separator_x - hidden, icons_width: 0., ..self }
     }
 
     /// The layout without the folding area (`getFoldingAreaWidth` of an editor not a file's,
@@ -332,10 +326,10 @@ impl GutterLayout {
 
     /// The layout without line numbers (`isLineNumbersShown` off): the gap before them, their
     /// area and the gap after them are left out.
-    pub fn without_line_numbers(annotations: Annotations, icons_width: f32, file_editor: bool, scale: GutterScale) -> Self {
+    pub fn without_line_numbers(annotations: Annotations, icons_width: f32, gap_after_icons: bool, scale: GutterScale) -> Self {
         let (folding_width, extra_right_width) = right_areas(scale);
         let area = annotations.area_width(scale.gaps);
-        let gap = if file_editor { scale.width(scale.gaps.after_icons) } else { 0. };
+        let gap = if gap_after_icons { scale.width(scale.gaps.after_icons) } else { 0. };
         let width = area + icons_width + gap + folding_width + extra_right_width + LAST_GAP;
         Self {
             annotations_width: annotations.width,
@@ -394,9 +388,7 @@ mod tests {
     #[test]
     fn distraction_free_mode_centers_the_text_as_intellij() {
         // An editor 1196 pixels wide with its right margin at 120 columns of 8 pixels: IntelliJ's text starts at 107.
-        let layout = GutterLayout::without_line_numbers(Annotations::default(), 0., true, GutterScale::ONE)
-            .without_icons(true, GutterScale::ONE)
-            .without_folding_outline();
+        let layout = GutterLayout::without_line_numbers(Annotations::default(), 0., false, GutterScale::ONE).without_folding_outline();
         let extra = layout.extra_width_to_center(1196., 960., GutterScale::ONE);
         assert_eq!(extra, 85.);
         assert_eq!(layout.with_extra_width(extra, true).width, 107.);

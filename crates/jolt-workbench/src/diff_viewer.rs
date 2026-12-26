@@ -2,6 +2,8 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/diff-impl/src/com/intellij/diff/tools/simple/SimpleDiffViewer.java
 // - platform/diff-impl/src/com/intellij/diff/tools/simple/SimpleDiffChangeUi.java
+// - platform/diff-impl/src/com/intellij/diff/tools/simple/SimpleOnesideDiffViewer.java
+// - platform/diff-impl/src/com/intellij/diff/tools/util/side/OnesideTextDiffViewer.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/side/TwosideTextDiffViewer.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/side/DiffContentPanel.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/DiffSplitter.java
@@ -17,11 +19,12 @@
 // - platform/diff-impl/src/com/intellij/diff/util/DiffUtil.java (createTitle, getLineDiffType)
 // - platform/diff-impl/src/com/intellij/diff/impl/ui/FilePathDiffTitleCustomizer.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/diff/lst/SimpleLocalChangeListDiffViewer.kt
-// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/diff/lst/LocalTrackerDiffUtil.kt (ExcludeAllCheckboxPanel)
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/diff/lst/LocalTrackerDiffUtil.kt
 
 //! The side-by-side comparison of two texts (`SimpleDiffViewer`): an editor for each side, the
 //! left one mirrored, with each change's lines highlighted and joined across the divider
-//! between them, the two kept scrolled to the same place, and each side's title above it.
+//! between them, the two kept scrolled to the same place, and each side's title above it. A file that
+//! was added or deleted has one side, which shows alone (`SimpleOnesideDiffViewer`).
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -33,7 +36,7 @@ use gpui::{
 };
 use jolt_diff::{ComparisonPolicy, InnerFragmentsPolicy, Utf16Text};
 use jolt_editor::markup::{DiffGutterMarker, GutterIcon, LineSeparator, PaintMode, RangeHighlighter, SeparatorPlacement, TargetArea};
-use jolt_editor::{Document, Editor, EditorEvent, EditorKind, Inspected, LineNumbers, RangeMarker};
+use jolt_editor::{Document, Editor, EditorEvent, EditorKind, Inspected, LineNumbers, Position, RangeMarker};
 use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
 use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::{ActiveTheme as _, Theme};
@@ -151,6 +154,25 @@ impl ChangeList {
     }
 }
 
+/// Where a comparison starts, rather than at its first change (`InitialScrollPositionSupport`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Start {
+    /// `ScrollToPolicy.FIRST_CHANGE` and `LAST_CHANGE`.
+    FirstChange,
+    LastChange,
+    /// A line of a side, in the middle of the view (`DiffUserDataKeys.SCROLL_TO_LINE`).
+    Line(usize, usize),
+    /// Where it was left.
+    Positions(VisiblePositions),
+}
+
+/// Each side's caret and scroll position (`EditorsVisiblePositions`).
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct VisiblePositions {
+    carets: [Position; 2],
+    points: [Point<Pixels>; 2],
+}
+
 /// A changed block of lines (`SimpleDiffChange` over its `LineFragment`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
@@ -174,33 +196,81 @@ impl Change {
 /// blocks squashed. None when the texts are too big to compare (`DiffTooBigException`).
 pub fn compare(left: &str, right: &str) -> Option<Vec<Change>> {
     let texts = [Utf16Text::new(left), Utf16Text::new(right)];
-    let policy = ComparisonPolicy::Default;
-    let fragments = jolt_diff::compare_lines_inner(&texts[0].units, &texts[1].units, policy, InnerFragmentsPolicy::Words).ok()?;
-    // `TwosideTextDiffProviderBase.compare`: adjoining blocks squashed (`isShouldSquash` for
-    // `BY_WORD` and `IgnorePolicy.DEFAULT`), none trimmed (`isShouldTrimChunks`).
-    let fragments = jolt_diff::process_blocks(&fragments, &texts[0].units, &texts[1].units, policy, true, false);
+    let [text1, text2] = [&texts[0].units, &texts[1].units];
+    let fragments = jolt_diff::compare_lines_inner(text1, text2, ComparisonPolicy::Default, InnerFragmentsPolicy::Words).ok()?;
+    Some(changes_of(&fragments, &texts))
+}
+
+/// `TwosideTextDiffProviderBase.compare`: adjoining blocks squashed (`isShouldSquash` for `BY_WORD` and
+/// `IgnorePolicy.DEFAULT`), none trimmed (`isShouldTrimChunks`).
+fn changes_of(fragments: &[jolt_diff::LineFragment], texts: &[Utf16Text; 2]) -> Vec<Change> {
+    let fragments = jolt_diff::process_blocks(fragments, &texts[0].units, &texts[1].units, ComparisonPolicy::Default, true, false);
     let chars = |side: usize, start: usize, end: usize| texts[side].char_offset(start)..texts[side].char_offset(end);
-    Some(
-        fragments
-            .into_iter()
-            .map(|f| Change {
-                lines: [f.start_line1..f.end_line1, f.start_line2..f.end_line2],
-                offsets: [chars(0, f.start_offset1, f.end_offset1), chars(1, f.start_offset2, f.end_offset2)],
-                // Inner fragments are relative to the block's start.
-                inner: f.inner_fragments.map(|inner| {
-                    inner
-                        .into_iter()
-                        .map(|i| {
-                            [
-                                chars(0, f.start_offset1 + i.start_offset1, f.start_offset1 + i.end_offset1),
-                                chars(1, f.start_offset2 + i.start_offset2, f.start_offset2 + i.end_offset2),
-                            ]
-                        })
-                        .collect()
-                }),
-            })
-            .collect(),
-    )
+    fragments
+        .into_iter()
+        .map(|f| Change {
+            lines: [f.start_line1..f.end_line1, f.start_line2..f.end_line2],
+            offsets: [chars(0, f.start_offset1, f.end_offset1), chars(1, f.start_offset2, f.end_offset2)],
+            // Inner fragments are relative to the block's start.
+            inner: f.inner_fragments.map(|inner| {
+                inner
+                    .into_iter()
+                    .map(|i| {
+                        [
+                            chars(0, f.start_offset1 + i.start_offset1, f.start_offset1 + i.end_offset1),
+                            chars(1, f.start_offset2 + i.start_offset2, f.start_offset2 + i.end_offset2),
+                        ]
+                    })
+                    .collect()
+            }),
+        })
+        .collect()
+}
+
+/// Lines the commit includes or leaves out as one (`LocalTrackerDiffUtil.ToggleableLineRange`), with the changes in them.
+#[derive(Debug, Clone, PartialEq)]
+struct ToggleableRange {
+    lines: [Range<usize>; 2],
+    /// The right side's line with its check box (`getSingleCheckBoxLine`).
+    check_box: usize,
+    /// Whether a bar shows how far it goes, as its changes don't (`shouldShowToggleAreaThumb`).
+    bar: bool,
+}
+
+impl ToggleableRange {
+    fn new(range: jolt_diff::Range, changes: &[Change]) -> Self {
+        let lines = [range.start1..range.end1, range.start2..range.end2];
+        // The changes come in order, so they cover it if each starts where the one before ends.
+        let covered = |side: usize| {
+            let mut line = lines[side].start;
+            for change in changes.iter().map(|change| &change.lines[side]).filter(|lines| !lines.is_empty()) {
+                if change.start > line {
+                    break;
+                }
+                line = change.end;
+            }
+            line == lines[side].end
+        };
+        let bar = !covered(0) || !covered(1);
+        let check_box = changes.first().map_or(lines[1].start, |first| first.lines[1].start);
+        Self { lines, check_box, bar }
+    }
+}
+
+/// `LocalTrackerDiffUtil.handleValidData`: the changes within each of the line status tracker's ranges, and those.
+fn compare_tracked(left: &str, right: &str) -> Option<(Vec<Change>, Vec<ToggleableRange>)> {
+    let texts = [Utf16Text::new(left), Utf16Text::new(right)];
+    let [text1, text2] = [&texts[0].units, &texts[1].units];
+    let ranges = jolt_diff::line_status_ranges(text2, text1);
+    let fragments = jolt_diff::compare_ranges_inner(&ranges, text1, text2, ComparisonPolicy::Default, InnerFragmentsPolicy::Words).ok()?;
+    let mut changes = Vec::new();
+    let mut toggleable = Vec::with_capacity(ranges.len());
+    for (range, fragments) in ranges.iter().zip(&fragments) {
+        let within = changes_of(fragments, &texts);
+        toggleable.push(ToggleableRange::new(*range, &within));
+        changes.extend(within);
+    }
+    Some((changes, toggleable))
 }
 
 /// A side's title (`DiffUtil.createTitle`, with `FilePathDiffTitleCustomizer` for a revision of a
@@ -220,6 +290,8 @@ pub struct DiffSide {
     pub part: Option<Range<usize>>,
     /// The index the text's first line has in the whole text that it is a part of.
     pub first_line: usize,
+    /// Whether there is no such side (`EmptyContent`).
+    pub missing: bool,
     /// Whether the user can change the side's text: one following an editor always can.
     pub editable: bool,
     pub inspected: Inspected,
@@ -229,7 +301,12 @@ pub struct DiffSide {
 impl DiffSide {
     /// A text of its own.
     pub fn text(text: String, editable: bool, title: DiffTitle) -> Self {
-        Self { text, source: None, part: None, first_line: 0, editable, inspected: Inspected::Partly, title }
+        Self { text, source: None, part: None, first_line: 0, missing: false, editable, inspected: Inspected::Partly, title }
+    }
+
+    /// The side that an added or deleted file hasn't: the other one shows alone (`SimpleOnesideDiffViewer`).
+    pub fn missing(title: DiffTitle) -> Self {
+        Self { missing: true, ..Self::text(String::new(), false, title) }
     }
 
     /// The document that `editor` shows.
@@ -280,6 +357,8 @@ impl DiffNotification {
 
 pub struct SimpleDiffViewer {
     editors: [Entity<Editor>; 2],
+    /// The side that shows alone, as one change, when there is no other (`SimpleOnesideDiffViewer`).
+    only: Option<usize>,
     /// The editors each side follows, whose document it shows and changes.
     sources: [Option<WeakEntity<Editor>>; 2],
     /// The parts of their documents that the sides show, rather than all.
@@ -297,8 +376,10 @@ pub struct SimpleDiffViewer {
     rediff: Option<Task<()>>,
     /// The first comparison still has to scroll to its first change (`InitialScrollHelper`).
     initial_scroll: bool,
-    /// The side and line it scrolls to instead (`SCROLL_TO_LINE`).
-    scroll_to_line: Option<(usize, usize)>,
+    /// The ranges the commit can include or leave out, for a file of a change list.
+    toggleable: Vec<ToggleableRange>,
+    /// Where it scrolls to instead.
+    start: Option<Start>,
     /// The banner over the sides (`DiffPanelBase.addNotification`).
     notification: Option<DiffNotification>,
     /// The editors' scroll positions when last seen (`VisibleAreaEvent`'s old rectangle).
@@ -325,6 +406,9 @@ impl SimpleDiffViewer {
         let mut subscriptions = Vec::new();
         let [left, right] = sides;
         let titles = [left.title.clone(), right.title.clone()];
+        let only = if left.missing { Some(1) } else { right.missing.then_some(0) };
+        // Only the viewer of two sides is replaced by the change list's (`LocalChangeListDiffTool`).
+        let change_list = if only.is_some() { ChangeList::None } else { change_list };
         let sources = [left.source.as_ref().map(Entity::downgrade), right.source.as_ref().map(Entity::downgrade)];
         let editable = [left.editable || left.source.is_some(), right.editable || right.source.is_some()];
         // `DiffContentFactoryEx`: a text is of its path's file type, or of the other side's (the
@@ -364,7 +448,9 @@ impl SimpleDiffViewer {
             })
         });
         // `TwosideTextDiffViewer`: the left editor's scroll bar on its left.
-        editors[0].update(cx, |editor, cx| editor.set_vertical_scrollbar_left(true, cx));
+        if only.is_none() {
+            editors[0].update(cx, |editor, cx| editor.set_vertical_scrollbar_left(true, cx));
+        }
         for side in 0..2 {
             let editor = editors[side].clone();
             subscriptions.push(cx.subscribe(&editor, move |this, editor, event, cx| {
@@ -396,6 +482,7 @@ impl SimpleDiffViewer {
         }
         let mut this = Self {
             editors,
+            only,
             sources,
             parts,
             titles,
@@ -407,12 +494,13 @@ impl SimpleDiffViewer {
             ready: false,
             rediff: None,
             initial_scroll: true,
-            scroll_to_line: None,
+            start: None,
+            toggleable: Vec::new(),
             notification: None,
             scroll: [Point::default(); 2],
             syncing: false,
             anchor: None,
-            current: 1,
+            current: only.unwrap_or(1),
             _subscriptions: subscriptions,
         };
         for side in 0..2 {
@@ -420,6 +508,11 @@ impl SimpleDiffViewer {
         }
         this.schedule_rediff(cx);
         this
+    }
+
+    /// Whether the file has one side only.
+    pub fn is_one_sided(&self) -> bool {
+        self.only.is_some()
     }
 
     /// The changes, once compared.
@@ -492,10 +585,28 @@ impl SimpleDiffViewer {
     /// `scheduleRediff`: compares the sides' texts away from the UI thread, then installs the
     /// changes' highlighters (`SimpleDiffViewer.apply`).
     fn schedule_rediff(&mut self, cx: &mut Context<Self>) {
+        if let Some(side) = self.only {
+            // `SimpleOnesideDiffViewer.performRediff`: every line there is.
+            let document = self.editors[side].read(cx).document();
+            let (count, length) = (document.line_count().max(1), document.len_chars());
+            let on_side = |end: usize| [0, 1].map(|other| if other == side { 0..end } else { 0..0 });
+            self.changes = Rc::new(vec![Change { lines: on_side(count), offsets: on_side(length), inner: None }]);
+            self.ready = true;
+            self.install_highlighters(cx);
+            cx.emit(());
+            return;
+        }
         let texts = self.editors.each_ref().map(|editor| editor.read(cx).text());
-        let task = cx.background_spawn(async move { (compare(&texts[0], &texts[1]), texts[0] == texts[1]) });
+        let tracked = self.change_list != ChangeList::None;
+        let task = cx.background_spawn(async move {
+            let found = match tracked {
+                true => compare_tracked(&texts[0], &texts[1]),
+                false => compare(&texts[0], &texts[1]).map(|changes| (changes, Vec::new())),
+            };
+            (found.unzip(), texts[0] == texts[1])
+        });
         self.rediff = Some(cx.spawn(async move |this, cx| {
-            let (changes, equal) = task.await;
+            let ((changes, toggleable), equal) = task.await;
             this.update(cx, |this, cx| {
                 this.too_big = changes.is_none();
                 this.notification = match &changes {
@@ -503,6 +614,7 @@ impl SimpleDiffViewer {
                     Some(changes) => (changes.is_empty() && equal).then_some(DiffNotification::EqualContents),
                 };
                 this.changes = Rc::new(changes.unwrap_or_default());
+                this.toggleable = toggleable.unwrap_or_default();
                 this.ready = true;
                 this.install_highlighters(cx);
                 this.try_initial_scroll(cx);
@@ -528,6 +640,31 @@ impl SimpleDiffViewer {
         let document = self.editors[side].read(cx).document().clone();
         let weak = cx.entity().downgrade();
         let mut highlighters = Vec::new();
+        if let Some(included) = self.change_list.included() {
+            for range in &self.toggleable {
+                if side == 1 {
+                    // `createCheckboxToggle`.
+                    let line = range.check_box.min(document.line_count().saturating_sub(1));
+                    let mut check_box = RangeHighlighter::new(TargetArea::Lines { start_line: line, end_line: line }, STRIPE_LAYER);
+                    check_box.gutter_icon = Some(GutterIcon {
+                        path: if included { GUTTER_CHECK_BOX_SELECTED } else { GUTTER_CHECK_BOX }.into(),
+                        size: GUTTER_ICON_SIZE,
+                        tooltip: None,
+                        on_click: Rc::new(|_, _| {}),
+                        unported: true,
+                    });
+                    highlighters.push(check_box);
+                }
+                if range.bar {
+                    let Range { start, end } = range.lines[side];
+                    let mut bar = RangeHighlighter::new(TargetArea::Lines { start_line: start, end_line: end }, LINE_MARKER_LAYER);
+                    // `EditorColors.DIFF_BLOCK_AREA_HIGHLIGHT_MARKER`, which falls back to `DELETED_LINES_COLOR`.
+                    let color = theme.scheme_color("DIFF_BLOCK_AREA_HIGHLIGHT_MARKER");
+                    bar.area_bar = color.or_else(|| theme.scheme_color("DELETED_LINES_COLOR"));
+                    highlighters.push(bar);
+                }
+            }
+        }
         let mut previous: Option<&Change> = None;
         for (index, change) in self.changes.iter().enumerate() {
             let kind = change.diff_type();
@@ -566,17 +703,6 @@ impl SimpleDiffViewer {
                         });
                     }),
                     unported: false,
-                });
-            } else if side == 1
-                && let Some(included) = self.change_list.included()
-            {
-                // `LocalTrackerDiffUtil`'s inclusion check box for the change.
-                line.gutter_icon = Some(GutterIcon {
-                    path: if included { GUTTER_CHECK_BOX_SELECTED } else { GUTTER_CHECK_BOX }.into(),
-                    size: GUTTER_ICON_SIZE,
-                    tooltip: None,
-                    on_click: Rc::new(|_, _| {}),
-                    unported: true,
                 });
             }
             highlighters.push(line);
@@ -645,20 +771,62 @@ impl SimpleDiffViewer {
         if !self.initial_scroll || !self.ready {
             return false;
         }
-        if self.editors.iter().any(|editor| editor.read(cx).painted_bounds().size.height <= px(0.)) {
+        let shown = |side: &usize| self.only.is_none_or(|only| only == *side);
+        if [0, 1].iter().filter(|side| shown(side)).any(|side| self.editors[*side].read(cx).painted_bounds().size.height <= px(0.)) {
             return true;
         }
         self.initial_scroll = false;
-        match self.scroll_to_line.take() {
-            Some((side, line)) => self.go_to_line(side, line, cx),
-            None => self.scroll_to_first_change(cx),
+        let change = match (self.start.take(), self.only) {
+            (Some(Start::Positions(positions)), _) => {
+                self.scroll_to_positions(positions, cx);
+                None
+            }
+            (Some(Start::Line(side, line)), None) => {
+                self.go_to_line(side, line, cx);
+                None
+            }
+            // `OnesideTextDiffViewer.scrollToLine`: `DiffUtil.scrollEditor`.
+            (Some(Start::Line(side, line)), Some(only)) if side == only => {
+                self.editors[only].update(cx, |editor, cx| {
+                    let document = editor.document();
+                    let offset = document.char_index(line.min(document.line_count().saturating_sub(1)), 0);
+                    editor.move_caret_and_center(offset, cx);
+                });
+                None
+            }
+            // `SimpleOnesideDiffViewer.doScrollToChange`: the top.
+            (_, Some(_)) => None,
+            (Some(Start::LastChange), None) => self.changes.last().cloned(),
+            (Some(Start::FirstChange) | None, None) => self.changes.first().cloned(),
+        };
+        if let Some(change) = change {
+            self.scroll_to_change(&change, false, cx);
         }
         false
     }
 
-    /// Starts with `line` of a side in view (`SCROLL_TO_LINE`).
-    pub fn start_at_line(&mut self, side: usize, line: usize) {
-        self.scroll_to_line = Some((side, line));
+    /// Has it start elsewhere than at its first change.
+    pub fn start_at(&mut self, start: Start) {
+        self.start = Some(start);
+    }
+
+    /// `getVisiblePositions`.
+    pub fn visible_positions(&self, cx: &App) -> VisiblePositions {
+        let editors = self.editors.each_ref().map(|editor| editor.read(cx));
+        VisiblePositions { carets: editors.map(Editor::caret), points: editors.map(Editor::scroll_position) }
+    }
+
+    /// `doScrollToPosition`, neither side following the other.
+    fn scroll_to_positions(&mut self, positions: VisiblePositions, cx: &mut Context<Self>) {
+        self.syncing = true;
+        for side in 0..2 {
+            self.scroll[side] = self.editors[side].update(cx, |editor, cx| {
+                editor.move_caret_to(positions.carets[side], cx);
+                editor.set_scroll_position(positions.points[side], cx);
+                editor.scroll_position()
+            });
+        }
+        self.syncing = false;
     }
 
     /// `TwosideTextDiffViewer.scrollToLine`: the side's caret on the line in the middle of the view, and the other's on the
@@ -672,13 +840,6 @@ impl SimpleDiffViewer {
             let offset = document.char_index(line.min(document.line_count().saturating_sub(1)), 0);
             editor.move_caret_and_center(offset, cx);
         });
-    }
-
-    /// `doScrollToChange` for the first change (`ScrollToPolicy.FIRST_CHANGE`).
-    fn scroll_to_first_change(&mut self, cx: &mut Context<Self>) {
-        if let Some(change) = self.changes.first().cloned() {
-            self.scroll_to_change(&change, false, cx);
-        }
     }
 
     /// `SimpleDiffViewer.doScrollToChange`: both carets to the change's first lines and the
@@ -769,7 +930,7 @@ impl SimpleDiffViewer {
     fn visible_area_changed(&mut self, side: usize, cx: &mut Context<Self>) {
         let position = self.editors[side].read(cx).scroll_position();
         let old = std::mem::replace(&mut self.scroll[side], position);
-        if self.syncing || old == position || !self.ready {
+        if self.syncing || old == position || !self.ready || self.only.is_some() {
             return;
         }
         self.syncing = true;
@@ -920,6 +1081,11 @@ impl SimpleDiffViewer {
         self.current
     }
 
+    /// The side to focus (`processContextHints`), if both show.
+    pub fn set_current_side(&mut self, side: usize) {
+        self.current = self.only.unwrap_or(side);
+    }
+
     /// The editor last focused.
     pub fn current_editor(&self) -> &Entity<Editor> {
         &self.editors[self.current]
@@ -1012,10 +1178,14 @@ impl SimpleDiffViewer {
             let width = (gutter.1 + 2.).max(GUTTER_ICON_SIZE);
             let x = (gutter.0 + 2. - insets.left).min(width - GUTTER_ICON_SIZE).max(0.);
             let icon = if included { GUTTER_CHECK_BOX_SELECTED } else { GUTTER_CHECK_BOX };
+            // `doLayout`: centered by whole pixels.
+            let y = ((TITLE_LABEL_HEIGHT - GUTTER_ICON_SIZE) / 2.).floor();
             row = row.child(jolt_ui::unported::Unported::unported(
                 div()
                     .relative()
                     .flex_none()
+                    .self_start()
+                    .mt(px(y))
                     .w(px(width))
                     .h(px(GUTTER_ICON_SIZE))
                     .child(div().absolute().left(px(x)).child(jolt_ui::icon(icon).size(px(GUTTER_ICON_SIZE)))),
@@ -1274,11 +1444,13 @@ impl Render for SimpleDiffViewer {
         let insets = title_insets(theme);
         let islands = theme.is_islands();
         let title_height = insets.top + TITLE_LABEL_HEIGHT + insets.bottom + if islands { 1. } else { 0. };
-        let titles = [self.title(0, window, cx), self.title(1, window, cx)];
-        let [left_title, right_title] = titles;
         let panel = |title: gpui::AnyElement, editor: Entity<Editor>| {
             div().size_full().flex().flex_col().bg(background).child(title).child(div().flex_1().min_h_0().flex().child(editor))
         };
+        if let Some(side) = self.only {
+            return div().size_full().child(panel(self.title(side, window, cx), self.editors[side].clone()));
+        }
+        let [left_title, right_title] = [self.title(0, window, cx), self.title(1, window, cx)];
         let divider = self.divider(title_height, cx).into_any_element();
         let right = self.editors[1].clone();
         let banner = self.notification.map(|notification| {
@@ -1315,5 +1487,24 @@ impl Render for SimpleDiffViewer {
                 .child(divider),
         );
         div().size_full().flex().flex_col().children(banner).child(div().flex_1().min_h_0().child(splitter))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compares_within_the_trackers_ranges() {
+        let before = "fn main() {\n    helper();\n}\n\nfn helper() -> u32 {\n    42\n}\n";
+        let after = "alpha one {\n  beta two {\n  }\n  epsilon {\n    zeta\n  }\n}\nplain line\nend\n";
+        let (changes, ranges) = compare_tracked(before, after).unwrap();
+        // The closing brace is in both, so that it splits the one range in two changes.
+        assert_eq!(changes.iter().map(|change| change.lines.clone()).collect::<Vec<_>>(), [[0..6, 0..6], [7..7, 7..9]]);
+        assert_eq!(ranges, [ToggleableRange { lines: [0..7, 0..9], check_box: 0, bar: true }]);
+
+        let (changes, ranges) = compare_tracked("a\nb\nc\nd\ne\n", "a\nB\nc\nd\ne\nf\n").unwrap();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(ranges.iter().map(|range| (range.check_box, range.bar)).collect::<Vec<_>>(), [(1, false), (5, false)]);
     }
 }

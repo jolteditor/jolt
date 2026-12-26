@@ -15,10 +15,11 @@ use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*,
 use jolt_ui::action_toolbar::{ActionToolbar, BUTTON_HEIGHT};
 use jolt_ui::{ActionButton, ActiveTheme, popup_menu::ActionTexts};
 
-use crate::diff_viewer::{ChangeList, DiffSide, DiffTitle, SimpleDiffViewer};
+use crate::diff_viewer::{ChangeList, DiffSide, DiffTitle, SimpleDiffViewer, Start};
 
-/// Emitted to show another change of the comparison's chain (`Diff.PrevChange`, `Diff.NextChange`).
-pub(super) struct GoToChange(pub usize);
+/// Emitted to show another change of the comparison's chain (`Diff.PrevChange`, `Diff.NextChange`), from its first or last
+/// difference when Next or Previous Difference goes there (`DiffRequestProcessor.runWithScrollPolicy`).
+pub(super) struct GoToChange(pub usize, pub Option<Start>);
 
 impl gpui::EventEmitter<GoToChange> for ClipboardDiff {}
 
@@ -93,7 +94,8 @@ impl ClipboardDiff {
         let mut diff = Self::with_viewer(format!("Clipboard vs {name}").into(), [left, right], ChangeList::None, window, cx);
         diff.source_path = Some(path.to_path_buf());
         diff.viewer.update(cx, |viewer, cx| viewer.set_language(path, cx));
-        diff.start_at_line(editor.read(cx).caret().line, cx);
+        let line = editor.read(cx).caret().line;
+        diff.viewer.update(cx, |viewer, _| viewer.start_at(Start::Line(1, line)));
         diff
     }
 
@@ -157,23 +159,27 @@ impl ClipboardDiff {
     }
 
     /// A change's revisions (`ChangeDiffRequestProducer.createRequest`): `title` and each side's
-    /// title, and their text. When `editor` shows the right side's file, that side follows its
+    /// title, and their text, none for a side there isn't. When `editor` shows the right side's file, that side follows its
     /// document and can be changed; a revision can't be.
     pub fn change(
         title: String,
         [left_title, right_title]: [String; 2],
-        [left, right]: [String; 2],
+        [left, right]: [Option<String>; 2],
         editor: Option<&Entity<jolt_editor::Editor>>,
         place: ChainPlace,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let ChainPlace { chain, counter, source_path, change_list, paths: [left_path, right_path] } = place;
-        let left = DiffSide::text(left, false, DiffTitle { revision: left_title, path: left_path });
+        let side = |text: Option<String>, title: DiffTitle| match text {
+            Some(text) => DiffSide::text(text, false, title),
+            None => DiffSide::missing(title),
+        };
+        let left = side(left, DiffTitle { revision: left_title, path: left_path });
         let right_title = DiffTitle { revision: right_title, path: right_path };
         let right = match editor {
             Some(editor) => DiffSide::document(editor, right_title),
-            None => DiffSide::text(right, false, right_title),
+            None => side(right, right_title),
         };
         let mut diff = Self::with_viewer(crate::change_diff::tab_title(&title).into(), [left, right], change_list, window, cx);
         diff.chain = chain;
@@ -185,9 +191,8 @@ impl ClipboardDiff {
         diff
     }
 
-    /// `DiffUserDataKeys.SCROLL_TO_LINE` on the right side: where the comparison starts, rather than at its first change.
-    pub fn start_at_line(&mut self, line: usize, cx: &mut Context<Self>) {
-        self.viewer.update(cx, |viewer, _| viewer.start_at_line(1, line));
+    pub(crate) fn viewer(&self) -> &Entity<SimpleDiffViewer> {
+        &self.viewer
     }
 
     /// Gives the current side's editor the focus (`DiffRequestProcessor.getPreferredFocusedComponent`).
@@ -231,7 +236,8 @@ impl ClipboardDiff {
         let Some((index, _)) = self.chain.filter(|_| self.can_step_file(next)) else { return };
         if self.crossing == Some(next) {
             self.crossing = None;
-            cx.emit(GoToChange(if next { index + 1 } else { index - 1 }));
+            let (index, start) = if next { (index + 1, Start::FirstChange) } else { (index - 1, Start::LastChange) };
+            cx.emit(GoToChange(index, Some(start)));
         } else {
             self.crossing = Some(next);
         }
@@ -257,8 +263,11 @@ impl ClipboardDiff {
 
     /// `SimpleDiffViewer.getStatusTextMessage`: `DiffUtil.getStatusText`, or for a local change
     /// with commit inclusion `LocalTrackerDiffUtil.getStatusText`, which adds how many are
-    /// included when not all are.
+    /// included when not all are. A file with one side has none (`SimpleOnesideDiffViewer`).
     fn status_text(&self, cx: &gpui::App) -> Option<String> {
+        if self.viewer.read(cx).is_one_sided() {
+            return None;
+        }
         let total = self.viewer.read(cx).changes()?.len();
         let count = total.to_string();
         let message = |key: &str, arg: &str| {
@@ -352,7 +361,7 @@ impl ClipboardDiff {
                     ActionButton::new("previous-file", back)
                         .action("Diff.PrevChange", None)
                         .disabled(index == 0)
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(GoToChange(index - 1)))),
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(GoToChange(index - 1, None)))),
                 )
                 .custom(width, move |_, _| {
                     let text = div().absolute().top(text_top).left(px(1.)).line_height(line_height).whitespace_nowrap();
@@ -363,7 +372,7 @@ impl ClipboardDiff {
                     ActionButton::new("next-file", forward)
                         .action("Diff.NextChange", None)
                         .disabled(index + 1 >= count)
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(GoToChange(index + 1)))),
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(GoToChange(index + 1, None)))),
                 )
                 .separator();
         }

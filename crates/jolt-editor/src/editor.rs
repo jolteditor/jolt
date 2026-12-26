@@ -143,6 +143,8 @@ const CARET_WIDTH: f32 = 2.;
 fn mirrored_text_inset(cx: &App) -> Pixels {
     error_stripe::width(cx)
 }
+/// `ToggleAreaThumbRenderer.getDrawArea`.
+const AREA_BAR_WIDTH: f32 = 3.;
 /// `editor.gutter.linenumber.font.size.delta`'s default.
 const LINE_NUMBER_FONT_SIZE_DELTA: f32 = -1.;
 /// `editor.virtual.lines`: empty lines the editor can scroll past the end (`getAdditionalLinesCount`).
@@ -726,8 +728,8 @@ pub struct Editor {
     original: Option<gpui::WeakEntity<Editor>>,
     /// The line numbers of a comparison's side, which don't follow the settings' numeration.
     line_numbers: Option<fragment::LineNumbers>,
-    /// How wide the gutter's icons have made their area (`myIconsAreaWidth`), and at which scale.
-    icons_area: std::cell::Cell<(f32, f32)>,
+    /// How wide the gutter's icons have made their area (`myIconsAreaWidth`), and at which scale, with the icons shown or not.
+    icons_area: std::cell::Cell<((f32, bool), f32)>,
     /// `SelectInEditorManagerImpl`'s highlight, while there is one: the caret it was made at, and
     /// its listeners.
     segment: Option<(Position, [gpui::Subscription; 2])>,
@@ -1212,30 +1214,28 @@ impl Editor {
             return GutterLayout::none();
         }
         let file_editor = self.kind == EditorKind::MainEditor;
-        let start = if file_editor { crate::gutter::ICONS_AREA_WIDTH } else { 0. };
+        let decorations = self.decorations(cx);
+        let start = if file_editor && decorations.gutter_icons { crate::gutter::ICONS_AREA_WIDTH } else { 0. };
         let scale = self.gutter_scale(cx);
         let rows = self.icon_widths(cx);
         // `calcLineMarkerAreaWidth`: the area grows for its icons and stays that wide without them, until the
         // settings change.
-        let widest = Some(self.icons_area.get()).filter(|(at, _)| *at == scale.editor).map_or(0., |(_, width)| width);
+        let settings = (scale.editor, decorations.gutter_icons);
+        let widest = Some(self.icons_area.get()).filter(|(at, _)| *at == settings).map_or(0., |(_, width)| width);
         let icons = crate::markup::icons_area_width(
             scale.width(start).max(widest),
             rows.iter().map(Vec::as_slice),
             crate::gutter::GAP_BETWEEN_ICONS,
         );
-        self.icons_area.set((scale.editor, icons));
+        self.icons_area.set((settings, icons));
         let font_size = self.font_size.unwrap_or(cx.theme().editor_font_size);
-        let decorations = self.decorations(cx);
         let numbers = decorations.line_numbers;
         let embedded = self.embedded.is_some();
         // `DiffLineNumberConverter.getMaxLineNumber`.
         let lines = self.document.line_count();
         let largest = self.line_numbers.map_or(lines, |numbers| numbers.number(lines - 1).unwrap_or(0));
-        let mut layout = gutter_layout(largest, embedded, numbers, annotations, icons, file_editor, (font_size, scale), cx);
-        if !decorations.gutter_icons && !embedded {
-            self.icons_area.take();
-            layout = layout.without_icons(file_editor, scale);
-        }
+        let gap_after_icons = file_editor && decorations.gutter_icons;
+        let layout = gutter_layout(largest, embedded, numbers, annotations, icons, gap_after_icons, (font_size, scale), cx);
         // `getFoldingAreaWidth`: none without the folding outline in an editor not a file's.
         if self.line_markers_hidden {
             return layout.without_line_markers(scale.gaps);
@@ -1355,10 +1355,16 @@ impl Editor {
     /// `DiffUtil.moveCaret`: the caret to a line's start, one caret, nothing selected; it
     /// doesn't scroll.
     pub fn move_caret_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.move_caret_to(Position { line, column: 0 }, cx);
+    }
+
+    /// `CaretModel.moveToLogicalPosition`, in the text there is: one caret, nothing selected; it doesn't scroll.
+    pub fn move_caret_to(&mut self, position: Position, cx: &mut Context<Self>) {
         self.secondary.clear();
         self.anchor = None;
         self.column_mode = false;
-        self.caret = Position { line: line.min(self.document.line_count().saturating_sub(1)), column: 0 };
+        let line = position.line.min(self.document.line_count().saturating_sub(1));
+        self.caret = Position { line, column: position.column.min(self.document.line_len(line)) };
         self.restart_blink(cx);
         cx.notify();
     }
@@ -5374,6 +5380,16 @@ impl Frame {
                     window.paint_quad(fill(line, separator.color));
                 }
             }
+            if let (Some(color), TargetArea::Lines { start_line, end_line }) = (highlighter.area_bar, highlighter.target)
+                && start_line < end_line
+                && gutter.width > 0.
+            {
+                let (top, bottom) = (line_y(start_line, true), line_y(end_line - 1, false));
+                if visible(top, bottom) {
+                    let end = gutter.separator_x;
+                    window.paint_quad(fill(gutter_rect(end - AREA_BAR_WIDTH, end, top, bottom - top), color));
+                }
+            }
             // The diff marker across the gutter.
             if let Some(marker) = highlighter.gutter.filter(|_| gutter.width > 0.) {
                 let (y1, y2) = if marker.start_line == marker.end_line {
@@ -5812,7 +5828,7 @@ fn gutter_layout(
     line_numbers: bool,
     annotations: Annotations,
     icons: f32,
-    file_editor: bool,
+    gap_after_icons: bool,
     (font_size, scale): (Pixels, crate::gutter::GutterScale),
     cx: &App,
 ) -> GutterLayout {
@@ -5820,9 +5836,9 @@ fn gutter_layout(
         return GutterLayout::none();
     }
     if line_numbers {
-        GutterLayout::with_icons_area(line_number_width(largest_number, font_size, cx), annotations, icons, file_editor, scale)
+        GutterLayout::with_icons_area(line_number_width(largest_number, font_size, cx), annotations, icons, gap_after_icons, scale)
     } else {
-        GutterLayout::without_line_numbers(annotations, icons, file_editor, scale)
+        GutterLayout::without_line_numbers(annotations, icons, gap_after_icons, scale)
     }
 }
 

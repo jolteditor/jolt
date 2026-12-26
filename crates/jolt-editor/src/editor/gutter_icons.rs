@@ -1,7 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorGutterComponentImpl.java (processIconsRowForY,
-//   getPointInfo, calcLineMarkerAreaWidth, invokeGutterAction, invokePopup, computeTooltipInBackground, showToolTip)
+//   getPointInfo, shouldBeShown, calcLineMarkerAreaWidth, invokeGutterAction, invokePopup, computeTooltipInBackground, showToolTip)
 // - platform/bookmarks/src/com/intellij/ide/bookmark/GutterLineBookmarkRenderer.kt
 // - platform/bookmarks/frontend/src/LineBookmarkListener.kt
 
@@ -99,15 +99,17 @@ impl Editor {
     }
 
     /// The icons of the lines, by the row that `row_of` gives a line and then as they were added, no more than a row shows. Those
-    /// whose lines are wholly folded don't show (`FoldingUtil.isHighlighterFolded`).
-    fn icon_rows(&self, row_of: impl Fn(usize) -> usize) -> Vec<(usize, Vec<(usize, usize, Icon)>)> {
+    /// whose lines are wholly folded don't show (`FoldingUtil.isHighlighterFolded`), nor do bookmarks with the gutter icons off
+    /// (`shouldBeShown`).
+    fn icon_rows(&self, row_of: impl Fn(usize) -> usize, cx: &App) -> Vec<(usize, Vec<(usize, usize, Icon)>)> {
         let folds: Vec<_> = self.layout.folds.outermost().map(|region| region.range.clone()).collect();
         let folded = |area: Range<usize>| folds.iter().any(|fold| fold.contains(&area.start) && area.end <= fold.end);
         let markers = self.highlighters.iter().filter_map(|highlighter| {
             let icon = highlighter.gutter_icon.clone().filter(|_| !folded(highlighter.affected_area(&self.document)))?;
             Some((highlighter.first_line(&self.document), Icon::Marker(icon)))
         });
-        let shown = |bookmark: &&GutterBookmark| !folded(lines_area(&self.document, bookmark.line, bookmark.line + 1));
+        let shows_all = self.decorations(cx).gutter_icons;
+        let shown = |bookmark: &&GutterBookmark| shows_all && !folded(lines_area(&self.document, bookmark.line, bookmark.line + 1));
         let bookmarks = self.bookmarks.iter().filter(shown).map(|bookmark| (bookmark.line, Icon::Bookmark(bookmark.clone())));
         let mut icons: Vec<_> = markers.chain(bookmarks).collect();
         icons.sort_by_key(|(line, _)| *line);
@@ -140,14 +142,14 @@ impl Editor {
         };
         let scale = self.gutter_scale(cx);
         let width = |(_, _, icon): &(usize, usize, Icon)| icon.measures(scale).1;
-        self.icon_rows(first_line).iter().map(|(_, icons)| icons.iter().map(width).collect()).collect()
+        self.icon_rows(first_line, cx).iter().map(|(_, icons)| icons.iter().map(width).collect()).collect()
     }
 
     /// `processIconsRowForY`, for the rows in view: icons from the area's left plus 2, each a gap after the last, and
     /// bookmarks (`Alignment.RIGHT`) from its right in the same way, at the height of the line's text
     /// (`getTextAlignmentShift`).
     fn placed_icons(&self, gutter: &GutterLayout, cx: &App) -> Vec<PlacedIcon> {
-        if self.embedded.is_some() || gutter.width == 0. || !self.decorations(cx).gutter_icons {
+        if self.embedded.is_some() || gutter.width == 0. {
             return Vec::new();
         }
         let metrics = self.metrics(cx);
@@ -159,7 +161,7 @@ impl Editor {
             return placed;
         }
         let projection = self.projection(cx);
-        for (row, icons) in self.icon_rows(|line| line_row(&self.document, projection.as_deref(), line, true)) {
+        for (row, icons) in self.icon_rows(|line| line_row(&self.document, projection.as_deref(), line, true), cx) {
             let top = metrics.line_height_px() * row as f32 - self.scroll.y;
             if top + px(line_height as f32) < px(0.) || (view > px(0.) && top > view) {
                 continue;

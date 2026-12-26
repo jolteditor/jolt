@@ -662,10 +662,17 @@ fn file_node(kind: Kind, entry: FileEntry) -> Node {
     }
 }
 
-/// `ChangesBrowserNode.compareTo` of folders and files: folders first (`getSortWeight`), then `compareFilePaths`.
+/// `TreeModelBuilder.BROWSER_NODE_COMPARATOR` of folders and files: folders first (`getSortWeight`), then by the class of node, then
+/// `compareFilePaths`. The staging area's ignored folders are of another class than the ones that files are grouped by
+/// (`ChangesBrowserGitFileStatusNode`), whose name comes later.
 fn compare_nodes(a: &Node, b: &Node) -> std::cmp::Ordering {
     let is_directory = |node: &Node| node.file.as_ref().is_none_or(|file| file.is_directory);
-    is_directory(b).cmp(&is_directory(a)).then_with(|| compare_paths(node_path(a), is_directory(a), node_path(b), is_directory(b), true))
+    let is_status = |node: &Node| node.file.is_some() && node.kind() == Kind::Ignored;
+    let by_class = || is_status(a).cmp(&is_status(b));
+    is_directory(b)
+        .cmp(&is_directory(a))
+        .then_with(by_class)
+        .then_with(|| compare_paths(node_path(a), is_directory(a), node_path(b), is_directory(b), true))
 }
 
 fn components(path: &Path) -> Vec<String> {
@@ -884,6 +891,17 @@ mod tests {
         // With the module the files outside it are in such a folder too.
         let files = ["app/a.txt", "lib/b.txt", "c.txt"].map(PathBuf::from);
         assert_eq!(texts(&file_paths(&files, &place("app", "app"), Grouping::default())), "app a.txt - lib b.txt c.txt");
+    }
+
+    #[test]
+    fn puts_the_staging_areas_ignored_folders_below_the_others() {
+        let folders = Grouping { directory: true, module: false };
+        let texts_of = |kind| {
+            let files = path_entries(kind, &["a/", "b/x.log", "c.log"].map(PathBuf::from), &place("", "app"));
+            texts(&group(kind, files, &place("", "app"), folders))
+        };
+        assert_eq!(texts_of(Kind::IgnoredFiles), "- a b x.log c.log");
+        assert_eq!(texts_of(Kind::Ignored), "- b x.log a c.log");
     }
 
     #[test]

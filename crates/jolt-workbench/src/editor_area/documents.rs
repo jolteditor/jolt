@@ -10,7 +10,7 @@ use jolt_editor::{Document, DocumentChange};
 use std::sync::Arc;
 
 /// Each side's text of a comparison, and the editor of the file in the work tree.
-pub(crate) type LoadedChange = ([String; 2], Option<Entity<Editor>>);
+pub(crate) type LoadedChange = ([Option<String>; 2], Option<Entity<Editor>>);
 
 impl EditorArea {
     /// The file's document and its state on disk, of its tab or its own.
@@ -168,7 +168,7 @@ impl EditorArea {
         Some(editor)
     }
 
-    /// What a comparison of `request` shows: each side's text and, for the file in the work tree, the editor with its document
+    /// What a comparison of `request` shows: the text of each side there is and, for the file in the work tree, the editor with its document
     /// (`DiffContentFactory.create(project, file)`), which can be changed there.
     pub(crate) fn load_change(
         &mut self,

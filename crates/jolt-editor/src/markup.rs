@@ -85,7 +85,7 @@ pub type GutterIconAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// An icon in the gutter's icons area on the highlighter's first line, at the area's left
 /// (`GutterIconRenderer` with `Alignment.LEFT`, as `DiffGutterRenderer` is): a navigation action,
-/// which a click with the first button performs.
+/// which a click with the first button performs. It shows with the gutter icons off as well (`NonHideableIconGutterMark`).
 #[derive(Clone)]
 pub struct GutterIcon {
     /// The icon's path and its width and height.
@@ -112,13 +112,16 @@ pub struct RangeHighlighter {
     /// The color it marks the error stripe with (`getErrorStripeColor`).
     pub stripe_color: Option<Hsla>,
     pub gutter: Option<DiffGutterMarker>,
+    /// The color of a bar along its lines, at the end of the gutter's part before the whitespace separator
+    /// (`LocalTrackerDiffUtil.ToggleAreaThumbRenderer`).
+    pub area_bar: Option<Hsla>,
     pub separator: Option<LineSeparator>,
     pub gutter_icon: Option<GutterIcon>,
 }
 
 impl RangeHighlighter {
     pub fn new(target: TargetArea, layer: i32) -> Self {
-        Self { target, layer, background: None, stripe_color: None, gutter: None, separator: None, gutter_icon: None }
+        Self { target, layer, background: None, stripe_color: None, gutter: None, area_bar: None, separator: None, gutter_icon: None }
     }
 
     /// `EditorColors.SEARCH_RESULT_ATTRIBUTES` over a range.

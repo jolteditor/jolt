@@ -29,6 +29,7 @@ mod context_menus;
 mod date_filter_dialog;
 mod diagnostics;
 mod dialogs;
+mod diff_places;
 mod diff_viewer;
 mod diff_window;
 mod document_links;

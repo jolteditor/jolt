@@ -5,6 +5,7 @@
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/ToggleShowLineNumbersAction.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/ToggleShowGutterIconsAction.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/ToggleShowIndentLinesAction.java
+// - platform/diff-impl/src/com/intellij/diff/tools/util/base/TextDiffSettingsHolder.kt (PlaceSettings)
 
 //! What View > Active Editor shows and hides, in one editor only.
 
@@ -31,6 +32,15 @@ pub(super) struct OwnDecorations {
 impl Editor {
     pub fn decorations(&self, cx: &App) -> Decorations {
         let (own, settings) = (&self.own_decorations, EditorSettings::get(cx));
+        if self.kind == EditorKind::Diff {
+            // A comparison has settings of its own.
+            return Decorations {
+                whitespaces: own.whitespaces.unwrap_or(false),
+                line_numbers: own.line_numbers.unwrap_or(true),
+                gutter_icons: own.gutter_icons.unwrap_or(false),
+                indent_guides: own.indent_guides.unwrap_or(false),
+            };
+        }
         let is_template = matches!(self.kind, EditorKind::Template | EditorKind::Viewer);
         let is_sample = self.kind == EditorKind::Sample;
         let is_example = self.kind == EditorKind::Example || is_sample;

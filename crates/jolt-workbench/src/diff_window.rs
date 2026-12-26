@@ -16,6 +16,8 @@ use jolt_ui::dialog::{DialogOptions, DialogWrapper};
 
 use crate::change_diff::ChangeRequest;
 use crate::clipboard_diff::{ClipboardDiff, GoToChange, JumpToSource};
+use crate::diff_places::DiffPlaces;
+use crate::diff_viewer::Start;
 use crate::editor_area::EditorArea;
 
 /// `DiffWindowBase.DEFAULT_DIALOG_GROUP_KEY`.
@@ -30,6 +32,7 @@ struct DiffWindow {
     /// The change to show once the window is there (`setOnShowCallback`).
     first: Option<usize>,
     diff: Option<Entity<ClipboardDiff>>,
+    places: DiffPlaces,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -41,8 +44,8 @@ fn editors(root: &Path, cx: &App) -> Option<(gpui::AnyWindowHandle, Entity<Edito
 }
 
 impl DiffWindow {
-    /// Shows the chain's change at `index`; the window takes its title (`DiffWindowBase.setTitle`).
-    fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the chain's change at `index`, from `start`; the window takes its title (`DiffWindowBase.setTitle`).
+    fn show(&mut self, index: usize, start: Option<Start>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(request) = self.chain.get(index).cloned() else { return };
         let count = self.chain.len();
         let counter = crate::change_diff::counter(&self.chain, index);
@@ -68,9 +71,13 @@ impl DiffWindow {
                     let titles = request.side_titles();
                     let diff = cx.new(|cx| ClipboardDiff::change(title, titles, texts, editor.as_ref(), place, window, cx));
                     this._subscriptions = vec![
-                        cx.subscribe_in(&diff, window, |this, _, event: &GoToChange, window, cx| this.show(event.0, window, cx)),
+                        cx.subscribe_in(&diff, window, |this, _, event: &GoToChange, window, cx| this.show(event.0, event.1, window, cx)),
                         cx.subscribe(&diff, |this, _, event: &JumpToSource, cx| this.jump_to_source(event.0.clone(), event.1, cx)),
                     ];
+                    if let Some(left) = &this.diff {
+                        this.places.leave(left, cx);
+                    }
+                    this.places.enter(request, start, &diff, cx);
                     diff.update(cx, |diff, cx| diff.focus(window, cx));
                     this.diff = Some(diff);
                     cx.notify();
@@ -99,7 +106,7 @@ impl DiffWindow {
 impl Render for DiffWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(index) = self.first.take() {
-            cx.defer_in(window, move |this, window, cx| this.show(index, window, cx));
+            cx.defer_in(window, move |this, window, cx| this.show(index, None, window, cx));
         }
         let theme = cx.theme();
         div()
@@ -123,7 +130,14 @@ pub(crate) fn open(chain: Vec<ChangeRequest>, index: usize, root: &Path, over: g
         let opened = parent.update(cx, |_, parent, cx| {
             let place = jolt_settings::window_state::dialog_place(&root, PLACE_KEY, parent, cx);
             let project = root.clone();
-            let content = cx.new(|_| DiffWindow { chain, root, first: Some(index), diff: None, _subscriptions: Vec::new() });
+            let content = cx.new(|_| DiffWindow {
+                chain,
+                root,
+                first: Some(index),
+                diff: None,
+                places: DiffPlaces::default(),
+                _subscriptions: Vec::new(),
+            });
             let options = DialogOptions {
                 content_border: false,
                 initial_size: Some(INITIAL_SIZE),

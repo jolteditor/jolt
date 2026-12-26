@@ -25,7 +25,7 @@ pub(crate) enum Revision {
 
 /// A change to compare (`Change`): each side's revision and absolute path, `None` where the file
 /// doesn't exist.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ChangeRequest {
     pub root: PathBuf,
     pub before: Option<(Revision, PathBuf)>,
@@ -53,6 +53,11 @@ pub(crate) fn counter(chain: &[ChangeRequest], index: usize) -> (usize, usize) {
 }
 
 impl ChangeRequest {
+    /// Whether both compare the same revisions, whatever else they say (`ChangeDiffRequestProducer.equals`).
+    pub(crate) fn is_same_change(&self, other: &Self) -> bool {
+        (&self.before, &self.after, self.staging) == (&other.before, &other.after, other.staging)
+    }
+
     /// The changed file's name (`ChangesUtil.getFilePath`'s name: the file after the change, or
     /// before it when it is gone).
     pub(crate) fn file_name(&self) -> String {
@@ -200,21 +205,21 @@ impl ChangeRequest {
         [title(&self.before, "Base version"), title(&self.after, "Your version")]
     }
 
-    /// Reads each side's text, an empty one for a missing side (`createContent`'s `createEmpty`).
+    /// Reads each side's text, none for a missing side (`createContent`'s `createEmpty`).
     /// The local side is read only when `local` doesn't have it already.
-    pub(crate) fn load(&self, local: Option<String>) -> Result<[String; 2], String> {
+    pub(crate) fn load(&self, local: Option<String>) -> Result<[Option<String>; 2], String> {
         let repository = jolt_git::Repository::discover(&self.root).ok_or_else(|| "Not a Git repository".to_owned())?;
-        let read = |side: &Option<(Revision, PathBuf)>, local: Option<String>| -> Result<String, String> {
-            let Some((revision, path)) = side else { return Ok(String::new()) };
+        let read = |side: &Option<(Revision, PathBuf)>, local: Option<String>| -> Result<Option<String>, String> {
+            let Some((revision, path)) = side else { return Ok(None) };
             let bytes = match revision {
                 Revision::Commit(hash) => repository.file_content(hash, path).map_err(|e| e.0)?,
                 Revision::Staged => repository.file_content("", path).map_err(|e| e.0)?,
                 Revision::Local => match local {
-                    Some(text) => return Ok(text),
+                    Some(text) => return Ok(Some(text)),
                     None => std::fs::read(path).map_err(|e| e.to_string())?,
                 },
             };
-            Ok(String::from_utf8_lossy(&bytes).into_owned())
+            Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
         };
         Ok([read(&self.before, None)?, read(&self.after, local)?])
     }

@@ -263,8 +263,8 @@ impl ChangesTree {
         stage_tree::tree_nodes(&self.nodes)
     }
 
-    /// Builds the nodes again with the expansion and the selection there were (`TreeState`). A kind that had no files opens with all
-    /// below it (`GitStageTreeStateStrategy`), in the Commit window the changes, which are selected if nothing is
+    /// Builds the nodes again with the expansion and the selection there were (`TreeState`). A kind that had no files opens
+    /// (`GitStageTreeStateStrategy`), in the Commit window the changes with all below them, which are selected if nothing is
     /// (`ChangesViewTreeStateStrategy`). The dialog's keeps nothing else, and starts with its only node open (`KEEP_NON_EMPTY`,
     /// `SpecificFilesViewDialog.resetTreeState`).
     fn rebuild_keeping_state(&mut self, cx: &mut Context<Self>) {
@@ -289,9 +289,14 @@ impl ChangesTree {
         }
         for node in &self.nodes {
             let is_new = !had_files.contains(&node.kind()) || is_commit && !self.is_showing;
-            let opens = kind == TreeKind::Staging || is_commit && node.kind() == Kind::Changes;
-            if is_new && opens && stage_tree::count_nodes(&node.children) <= stage_tree::EXPAND_NODES_THRESHOLD {
-                open_all(node, &mut expanded);
+            if !is_new || stage_tree::count_nodes(&node.children) > stage_tree::EXPAND_NODES_THRESHOLD {
+                continue;
+            }
+            match kind {
+                // Its visitor goes on from nodes with a kind only, which leaves the rest to `SmartExpander`.
+                TreeKind::Staging => jolt_ui::tree_state::open(node, true, &mut expanded),
+                TreeKind::Commit if node.kind() == Kind::Changes => open_all(node, &mut expanded),
+                _ => {}
             }
         }
         if is_commit && selected.is_empty() {

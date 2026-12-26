@@ -92,6 +92,7 @@ struct DiffTab {
     /// Each side's file, which the navigation bar shows for the current side (the viewer's
     /// `VIRTUAL_FILE`).
     files: [Option<DiffFile>; 2],
+    places: crate::diff_places::DiffPlaces,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -447,7 +448,7 @@ impl EditorArea {
         cx: &mut Context<Self>,
     ) {
         let key = self.diff_key(source);
-        self.load_change_diff(key, source, chain, index, true, window, cx);
+        self.load_change_diff(key, source, chain, index, None, true, window, cx);
     }
 
     /// A changes tree's diff preview follows the tree (`TreeHandlerDiffRequestProcessor`'s
@@ -469,7 +470,7 @@ impl EditorArea {
         if chain.is_empty() || self.diffs_requested.get(&key).is_some_and(|(old, at)| *old == chain && *at == index) {
             return;
         }
-        self.load_change_diff(key, source, chain, index, false, window, cx);
+        self.load_change_diff(key, source, chain, index, None, false, window, cx);
     }
 
     /// A new comparison tab's path, or its preview's.
@@ -490,6 +491,7 @@ impl EditorArea {
         source: DiffSource,
         chain: Vec<crate::change_diff::ChangeRequest>,
         index: usize,
+        start: Option<crate::diff_viewer::Start>,
         focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -519,10 +521,15 @@ impl EditorArea {
                     let view =
                         cx.new(|cx| crate::clipboard_diff::ClipboardDiff::change(title, titles, texts, local.as_ref(), place, window, cx));
                     // `DiffActionExecutor.getSelectedLine`: from the caret's line in the file's editor.
-                    if let Some(editor) = local.as_ref().filter(|_| !in_chain) {
-                        let line = editor.read(cx).caret().line;
-                        view.update(cx, |view, cx| view.start_at_line(line, cx));
-                    }
+                    let line = local.as_ref().filter(|_| !in_chain).map(|editor| editor.read(cx).caret().line);
+                    let start = start.or_else(|| Some(crate::diff_viewer::Start::Line(1, line?)));
+                    let mut places = match this.tabs.iter_mut().find(|tab| tab.path == key).map(|tab| &mut tab.content) {
+                        Some(TabContent::Diff(diff)) => {
+                            diff.places.leave(&diff.view, cx);
+                            std::mem::take(&mut diff.places)
+                        }
+                        _ => Default::default(),
+                    };
                     let go_to = {
                         let key = key.clone();
                         cx.subscribe_in(&view, window, move |this, _, event: &crate::clipboard_diff::GoToChange, window, cx| {
@@ -531,7 +538,7 @@ impl EditorArea {
                                 _ => None,
                             });
                             if let Some(chain) = chain {
-                                this.load_change_diff(key.clone(), source, chain, event.0, true, window, cx);
+                                this.load_change_diff(key.clone(), source, chain, event.0, event.1, true, window, cx);
                             }
                         })
                     };
@@ -539,7 +546,9 @@ impl EditorArea {
                     let files = [&request.before, &request.after].map(|side| {
                         side.as_ref().map(|(revision, path)| DiffFile::new(path, *revision == crate::change_diff::Revision::Local))
                     });
-                    this.put_diff(key, DiffTab { view, source, chain, files, _subscriptions: vec![go_to, jump] }, focus, window, cx);
+                    places.enter(request, start, &view, cx);
+                    let diff = DiffTab { view, source, chain, files, places, _subscriptions: vec![go_to, jump] };
+                    this.put_diff(key, diff, focus, window, cx);
                     this.release_compared(None, cx);
                 }
                 // DiffBundle `error.cant.show.diff.cant.load.revision.content`.
@@ -591,7 +600,7 @@ impl EditorArea {
         let files = files.map(|path| path.map(|path| DiffFile::new(path, true)));
         self.put_diff(
             key,
-            DiffTab { view, source: DiffSource::Chain, chain: Vec::new(), files, _subscriptions: vec![jump] },
+            DiffTab { view, source: DiffSource::Chain, chain: Vec::new(), files, places: Default::default(), _subscriptions: vec![jump] },
             true,
             window,
             cx,
