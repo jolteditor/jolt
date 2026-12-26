@@ -338,7 +338,8 @@ Remotes, Actions on Save. The Git log has no header and drags its columns over i
   - A click on a check box marks its element.
   - Space marks the selected elements, or unmarks them if they all are marked.
   - The arrows, the page keys, Home and End; with ⇧ they select several, as ⌘A selects all (Ctrl+A on Windows and Linux).
-- **Missing:** typing filters the elements (`TableSpeedSearch.setFilteringMode`).
+- **Missing:** typing filters the elements (`TableSpeedSearch.setFilteringMode`); the list disabled, with its boxes and texts grey
+  (`setEnabled`), which nothing in Jolt needs yet.
 - **Unchecked:** the keys, ported from the source, beside the reference.
 
 #### Text fields

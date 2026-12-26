@@ -1268,6 +1268,15 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt** draws it the same (`Tree::set_enabled`), but a disabled tree takes no clicks and no keys.
 - **Fork** could draw the texts and boxes of a disabled tree in the disabled colors, as a disabled table's.
 
+### A disabled table's check boxes stay blue
+
+- **IntelliJ:** a disabled `JBTable` turns its texts and its header grey (`getForeground`), but not its check boxes:
+  `BooleanTableCellRenderer` asks whether the cell can be edited, which the model answers without looking at the table. Tables
+  that are meant to be disabled see to it themselves: `MultiStateElementsChooser`, `EnvironmentVariablesDialog`,
+  `OptionTableWithPreviewPanel`.
+- **Jolt** does the same in `EditableTable`. None of its tables with check boxes is ever disabled yet, except in the gallery.
+- **Fork** could draw the boxes of every disabled table as disabled ones.
+
 ### Columns come back as they were
 
 - **IntelliJ:** most tables forget the order and widths that their columns were given once the dialog closes.
