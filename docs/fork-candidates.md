@@ -1687,6 +1687,16 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `CompletionSettings::case` in `crates/jolt-editor/src/settings.rs`.
 - **Fork:** match in any case, and put the names in the typed case first.
 
+### Completion's rows don't show the pointer
+
+- **IntelliJ:** a row of the completion popup looks the same under the pointer, though a click selects it and a double click inserts
+  it: `LookupImpl`'s list has no `ListHoverListener`, and `LookupCellRenderer` colors only the selected row. In a list popup the
+  row under the pointer is selected (`ListPopupImpl.MyMouseMotionListener`), and other lists have a color for it
+  (`List.hoverBackground`).
+- **Jolt** does the same (`LookupView::render_row`).
+- **Fork** could draw the row under the pointer in `List.hoverBackground`. Selecting it would be wrong: the pointer often rests where
+  the popup opens, and Enter would then insert something else.
+
 ### Completion hides an item's documentation
 
 - **IntelliJ:** documentation beside the list is off by default (`AUTO_POPUP_JAVADOC_INFO`); F1 shows it.
