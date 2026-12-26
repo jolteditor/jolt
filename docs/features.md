@@ -252,10 +252,13 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Menus, tooltips and a toolbar's overflow never take the focus.
   - The owner stays active under its popup (window buttons, rows, stripe button), its fields and
     trees lose the focus.
+  - They open at whole positions. At a fraction macOS made the window a pixel larger than its content.
+  - A list popup without rows has room for ten and a half, 256 wide, and says Nothing to show.
 - **Checked on screen against the reference:**
   - Name popup with its error, branches popup: bounds, in Islands Dark and Light.
   - Stripe drag image, its tip, a toolbar's overflow, a button's tooltip (Islands Dark).
   - Find in Files' menu and Copy popup.
+  - A list popup without rows (Islands Light): its size with and without a title, and where its text is.
 - **Missing:**
   - Focusless menus and overflow popups off macOS: a click can activate them.
   - A toolbar's overflow aligned right in a tool window on the right.

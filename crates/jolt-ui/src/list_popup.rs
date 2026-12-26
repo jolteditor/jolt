@@ -1183,7 +1183,7 @@ impl ListPopup {
         if let Some(height) = self.style.empty_height.filter(|_| cells.is_empty()) {
             return self.top_inset() + height + self.bottom_inset();
         }
-        if cells.is_empty() && (self.style.width.is_some() || self.style.chooser) {
+        if cells.is_empty() {
             let row_height = row_height(cx);
             return self.top_inset() + row_height * NO_ROWS_COUNT + (row_height / 2.).floor() + self.bottom_inset();
         }
@@ -2010,8 +2010,7 @@ impl ListPopup {
         let width = rows.max(title).max(filter).max(empty_text);
         let width = match self.style.width {
             // `JBViewport.getPreferredScrollableViewportSize` without a row.
-            Some(_) if self.entries.is_empty() => NO_ROWS_WIDTH,
-            None if self.style.chooser && self.entries.is_empty() => NO_ROWS_WIDTH,
+            _ if self.entries.is_empty() && self.style.empty_height.is_none() => NO_ROWS_WIDTH.max(title).max(filter),
             // `JBList.getPreferredSize`: at least as wide as its empty text even so.
             Some(width) if self.scrolls() => width.max(empty_text) + f32::from(crate::scrollbar::THICKNESS),
             Some(width) => width.max(empty_text),
@@ -3342,6 +3341,18 @@ impl PopupChain {
 #[cfg(test)]
 mod step_tests {
     use super::*;
+
+    /// As large as IntelliJ's `ListPopupImpl` of a step without values.
+    #[gpui::test]
+    fn a_list_without_rows_has_room_for_ten(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (popup, cx) = cx.add_window_view(|_, cx| ListPopup::new(None, Vec::new(), cx));
+        let titled = cx.update(|_, cx| cx.new(|cx| ListPopup::new(Some("Choose Language".into()), Vec::new(), cx)));
+        let sizes = cx.update(|window, cx| [&popup, &titled].map(|popup| popup.read(cx).size(window, cx)));
+        // A title takes the place of the inset at the top.
+        let title = cx.update(|_, cx| TitlePanel::height(cx));
+        assert_eq!(sizes, [gpui::size(256., 268.), gpui::size(256., 260. + title)]);
+    }
 
     #[test]
     fn a_step_stays_on_the_screen_beside_its_parent() {
