@@ -780,6 +780,7 @@ impl State {
                     fake_key::place_window(native, x as f64, y as f64);
                     return Ok(format!("placed at {x},{y}"));
                 }
+                #[cfg(target_os = "macos")]
                 "nswindow" => {
                     let native = fake_key::native_window(window).ok_or("no native window")?;
                     return Ok(fake_key::describe_window(native));

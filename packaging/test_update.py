@@ -82,7 +82,9 @@ def picture(path):
         command = ["powershell", "-NoProfile", "-Command", code]
     else:
         command = ["import", "-window", "root", path]
-    subprocess.run(command)
+    subprocess.run(command, check=True)
+    # One color makes a file of some hundred bytes. On macOS and Windows there is also the desktop: look at the pictures.
+    assert path.stat().st_size > 20_000, f"nothing to see in {path.name}"
 
 
 def install(package):

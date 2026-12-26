@@ -58,7 +58,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
-            dpkg-dev desktop-file-utils rpm xvfb imagemagick mesa-vulkan-drivers libvulkan1
+            dpkg-dev desktop-file-utils rpm
       - name: Install NSIS
         if: runner.os == 'Windows'
         run: test -e "/c/Program Files (x86)/NSIS/makensis.exe" || choco install nsis --yes --no-progress
@@ -109,11 +109,24 @@ jobs:
         run: |
           case $RUNNER_OS in
           macOS) platform=macos-aarch64.tar.gz python=python3 ;;
-          Linux) platform=linux-x86_64.tar.gz python="xvfb-run -a -s '-screen 0 1440x900x24' python3" ;;
+          Linux) platform=linux-x86_64.tar.gz python="docker run --rm --init --volume $PWD:$PWD --workdir $PWD try" ;;
           Windows) platform=windows-x86_64.exe python=python ;;
           esac
+          # Not on the system that builds Jolt: with the software renderer of Ubuntu 22.04 (Mesa 23.2) its window stays empty.
+          if [ $RUNNER_OS = Linux ]; then
+            mkdir target/try
+            cp target/packages/*.deb target/try/jolt.deb
+            docker build --tag try --file - target/try <<'END'
+          FROM ubuntu:24.04
+          COPY jolt.deb /
+          RUN apt-get update && apt-get install --yes --no-install-recommends /jolt.deb ca-certificates curl imagemagick \
+              mesa-vulkan-drivers procps python3 xauth xvfb
+          ENV CI=true
+          ENTRYPOINT ["xvfb-run", "-a", "-s", "-screen 0 1440x900x24", "python3"]
+          END
+          fi
           serve=target/debug/examples/serve${{ runner.os == 'Windows' && '.exe' || '' }}
-          eval "$python" packaging/test_update.py $serve target/pictures target/test/jolt-0.0.{1,2,3}-$platform
+          $python packaging/test_update.py $serve target/pictures target/test/jolt-0.0.{1,2,3}-$platform
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

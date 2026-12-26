@@ -304,6 +304,10 @@ It is made with `openssl req -x509 -newkey rsa:3072 -nodes -days 10950`, with th
   none.
 - **Opening folders from the Finder**, and with Jolt's icon in the Dock (`on_open_urls`).
 - **The `jolt` command** on macOS and Windows, where nothing puts it in the `PATH`.
+- **The empty editor's hints** on Linux and Windows: they show the shortcuts of macOS, as they are written in the code
+  (`editor_area.rs`) and not taken from the keymap.
+- **Ubuntu 22.04.** The window stays empty with its software renderer (Mesa 23.2). It isn't known whether a graphics card
+  helps. Debian 13, Ubuntu 24.04 and Fedora are fine.
 - **A log file.** What Jolt logs is lost when it isn't started from a terminal.
 - **updates.jolteditor.com**, and a workflow that signs the feeds and writes the lists for the install scripts.
 - **The keys:** the macOS certificate, and those of the update feed with their spare.
