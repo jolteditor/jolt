@@ -172,8 +172,8 @@ package manager can turn the check off in Settings, and `brew upgrade` and `wing
   then compares the version of the installed app: it skips an app that is as new as the cask, and
   upgrades one that is older ([FAQ](https://docs.brew.sh/FAQ)). The version in `Info.plist` therefore
   has to be right.
-- **The tap updates itself** with a workflow of its own, which looks at the releases every 20 minutes. This repository then
-  needs no access to it, and a cask that is late does no harm.
+- **The tap updates itself** with a workflow of its own, which this repository starts after each release
+  ([below](#the-other-repositories)).
 - **Both apps are in the one tap**, as the casks `jolt` and `jolt-canary`. The one for `jolt` comes with the first stable
   version, as a cask needs a file to install.
 - **The full name is enough:** `brew install --cask jolteditor/tap/jolt-canary` adds the tap and
@@ -210,8 +210,8 @@ package manager can turn the check off in Settings, and `brew upgrade` and `wing
   Jolt's releases.
 - **Two lists, stable and canary**, both in the one file that people add. A canary never changes the list that stable users
   depend on.
-- **It takes the packages from the releases on GitHub**, every 20 minutes. So Jolt may tell of a version that apt and dnf
-  don't have yet.
+- **It takes the packages from the releases on GitHub**, when this repository starts its workflow
+  ([below](#the-other-repositories)). For some minutes Jolt may tell of a version that apt and dnf don't have yet.
 - **Fedora refuses packages without a signature** of their own
   ([change](https://fedoraproject.org/wiki/Changes/Enforcing_signature_checking_by_default)), so dnf gets copies that the
   repository has signed. For apt the list is signed.
@@ -363,6 +363,18 @@ there. Someone who installs one by hand gets no updates.
 - **One release on GitHub, `canary`, has them all**, with the files of the newest 30 (`packaging/old_canaries.sh`). With one
   for each, nobody would find the stable ones. Its tag stays at the first canary's commit.
 
+### The other repositories
+
+After a release, `canary.yml` and `published.yml` start the workflows of
+[jolteditor/packages](https://github.com/jolteditor/packages) and
+[jolteditor/homebrew-tap](https://github.com/jolteditor/homebrew-tap), which look for the new version themselves
+(`packaging/tell.sh`). `published.yml` also does that when a stable release is taken back.
+
+- **The token can only start and stop workflows** in those two repositories, not change anything in them.
+- **It expires after a year at most.** Then that job fails, and GitHub sends a mail. Everything else is out by then: put a new
+  token in both environments and run the job again.
+- **Not a schedule**, as GitHub turns those off after 60 days without a commit.
+
 ### To set up once
 
 1. **The certificate:** `packaging/certificate.sh new FILE`. Commit `packaging/certificate.crt`, which is public. Done.
@@ -373,6 +385,8 @@ there. Someone who installs one by hand gets no updates.
    - `release`, only for tags `v*`: `MACOS_CERTIFICATE` and `STABLE_FEED_KEY`.
    - `canary`, only for the branch `master`: `MACOS_CERTIFICATE` and `CANARY_FEED_KEY`.
    Done.
+   Both also need `PACKAGES_TOKEN`, a fine-grained token for the repositories `packages` and `homebrew-tap` of the
+   organization, with the permission "Actions: read and write" and no other.
 4. **Backups** of all four files outside GitHub, which doesn't show secrets again. The spare key is nowhere else.
 5. **The variable `CANARY`** with the value `on`, also in the settings. Without it there are no canaries.
 6. **updates.jolteditor.com** at Cloudflare, as the README of jolteditor/updates tells.

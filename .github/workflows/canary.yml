@@ -111,3 +111,18 @@ jobs:
         run: |
           gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].id' |
             while read -r id; do gh api --method DELETE "repos/$GH_REPO/actions/artifacts/$id"; done
+
+  # A job of its own, so that it can be run again when the token has expired.
+  tell:
+    name: Tell apt, dnf and Homebrew
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: canary
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: packaging/tell.sh
+        env:
+          GH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
