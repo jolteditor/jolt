@@ -3434,10 +3434,8 @@ dependencies = [
 name = "jolt"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "dunce",
  "env_logger",
- "futures",
  "gpui",
  "gpui_platform",
  "image",
@@ -3446,6 +3444,7 @@ dependencies = [
  "jolt-env",
  "jolt-git",
  "jolt-icons",
+ "jolt-platform",
  "jolt-settings",
  "jolt-theme",
  "jolt-ui",
@@ -3455,11 +3454,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
- "raw-window-handle",
  "serde_json",
- "smallvec",
- "uuid",
- "windows 0.62.2",
  "winresource",
 ]
 
@@ -3505,6 +3500,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "jolt-gallery"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "env_logger",
+ "gpui",
+ "gpui_platform",
+ "image",
+ "jolt-actions",
+ "jolt-platform",
+ "jolt-theme",
+ "jolt-ui",
+ "log",
+]
+
+[[package]]
 name = "jolt-git"
 version = "0.1.0"
 dependencies = [
@@ -3537,6 +3549,26 @@ dependencies = [
  "ropey",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "jolt-platform"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "gpui",
+ "image",
+ "jolt-ui",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
+ "serde_json",
+ "smallvec",
+ "uuid",
+ "windows 0.62.2",
 ]
 
 [[package]]

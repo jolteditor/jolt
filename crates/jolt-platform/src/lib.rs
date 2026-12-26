@@ -1,5 +1,5 @@
-//! The platform Jolt runs on: gpui's own, with the text system that lays UI text out as IntelliJ's
-//! UI does (see `jolt_ui::integer_metrics`) and native resize handling on macOS.
+//! The platform that Jolt and its component gallery run on: gpui's own, with the text system that lays UI text out as
+//! IntelliJ's UI does (see `jolt_ui::integer_metrics`) and native resize handling on macOS.
 
 mod scaled_window;
 #[cfg(target_os = "macos")]
@@ -32,17 +32,29 @@ thread_local! {
     static CLIPBOARD: std::cell::RefCell<Option<ClipboardItem>> = const { std::cell::RefCell::new(None) };
 }
 
+/// What differs between the programs that run on it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlatformOptions {
+    /// The windows' application id: by it a Linux desktop finds the `.desktop` file, and with it the icon and the name.
+    pub app_id: &'static str,
+    /// From one of macOS's window buttons to the next, in title bars of the app's own; the system's distance without it.
+    pub window_button_spacing: Option<f32>,
+    /// Windows draw as active whether they are or not, for captures made in the background.
+    pub always_active: bool,
+}
+
 pub struct JoltPlatform {
     inner: Rc<dyn Platform>,
     text_system: Arc<dyn PlatformTextSystem>,
+    options: PlatformOptions,
 }
 
 impl JoltPlatform {
-    pub fn new(inner: Rc<dyn Platform>) -> Self {
+    pub fn new(inner: Rc<dyn Platform>, options: PlatformOptions) -> Self {
         // The UI's text metrics depend on the default screen, as IntelliJ sets them up at start.
         jolt_ui::fonts::detect_ui_fractional_metrics();
         let text_system = Arc::new(jolt_ui::integer_metrics::IntegerMetricsTextSystem::new(inner.text_system()));
-        Self { inner, text_system }
+        Self { inner, text_system, options }
     }
 }
 
@@ -147,7 +159,7 @@ impl Platform for JoltPlatform {
 
     fn open_window(&self, handle: AnyWindowHandle, options: WindowParams) -> anyhow::Result<Box<dyn PlatformWindow>> {
         let places_buttons = options.titlebar.as_ref().is_some_and(|titlebar| titlebar.traffic_light_position.is_some());
-        let window = self.inner.open_window(handle, scaled_window::window_params(options))?;
+        let window = self.inner.open_window(handle, scaled_window::window_params(options, self.options.app_id))?;
         #[cfg(target_os = "macos")]
         if let Some(view) = native_view(window.as_ref()) {
             // gpui_platform_macos uses NSViewLayerContentsRedrawDuringViewResize.
@@ -157,7 +169,7 @@ impl Platform for JoltPlatform {
             // (especially the project widget) don't move between submissions.
             view.setLayerContentsPlacement(objc2_app_kit::NSViewLayerContentsPlacement::TopLeft);
         }
-        Ok(Box::new(scaled_window::ScaledWindow::new(window, places_buttons, self.foreground_executor())))
+        Ok(Box::new(scaled_window::ScaledWindow::new(window, places_buttons, self.options, self.foreground_executor())))
     }
 
     fn window_appearance(&self) -> WindowAppearance {
@@ -439,7 +451,7 @@ impl Platform for JoltPlatform {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn native_view(window: &(impl raw_window_handle::HasWindowHandle + ?Sized)) -> Option<&objc2_app_kit::NSView> {
+pub fn native_view(window: &(impl raw_window_handle::HasWindowHandle + ?Sized)) -> Option<&objc2_app_kit::NSView> {
     let raw_window_handle::RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else { return None };
     // SAFETY: gpui's MacWindow::window_handle provides the live NSView owned by the
     // window. Called on the AppKit main thread with the window borrowed.
@@ -475,7 +487,7 @@ fn native_submenu(path: &[&str]) -> Option<objc2::rc::Retained<objc2::runtime::A
 }
 
 /// Checks the submenu at `path` in the menu bar. gpui's menus have check marks on actions only.
-pub(crate) fn check_submenu(path: &[&str]) {
+pub fn check_submenu(path: &[&str]) {
     #[cfg(target_os = "macos")]
     if let Some(item) = native_submenu(path) {
         // SAFETY: `NSMenuItem.state` takes an `NSControlStateValue`, a word, here `NSControlStateValueOn`.
@@ -487,7 +499,7 @@ pub(crate) fn check_submenu(path: &[&str]) {
 
 /// Whether the submenu at `path` in the menu bar is checked.
 #[cfg(feature = "debug-port")]
-pub(crate) fn is_submenu_checked(path: &[&str]) -> bool {
+pub fn is_submenu_checked(path: &[&str]) -> bool {
     #[cfg(target_os = "macos")]
     {
         // SAFETY: as in `check_submenu`.

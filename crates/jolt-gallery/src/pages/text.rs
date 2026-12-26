@@ -1,0 +1,158 @@
+//! Text and icons.
+
+use gpui::{App, FontWeight, ParentElement as _, SharedString, Styled as _, Window, canvas, div, px};
+use jolt_ui::badge::Badge;
+use jolt_ui::bookmark_icon::{BookmarkIcon, BookmarkIconSize};
+use jolt_ui::colored_text::{ColoredCell, Fragment};
+use jolt_ui::shortcut_text::ShortcutsCell;
+use jolt_ui::text_effect::{self, Effect, Metrics};
+use jolt_ui::text_icon::TextIcon;
+use jolt_ui::wrapped_text::{Run, WrappedText};
+use jolt_ui::{ActiveTheme as _, FontMetrics, current_theme, fonts, icon, icon_row};
+
+use crate::gallery::Content;
+use crate::specimen::{section, still};
+
+const LONG: &str = "Text goes on the next line where it doesn't fit. A word longer than a line, such as \
+                    aVeryLongNameOfSomethingInAProgramThatNobodyWouldWrite, breaks only if asked to.";
+
+pub fn text(_: &mut Window, _: &mut App) -> Content {
+    Content::new(|window, cx| {
+        let theme = cx.theme();
+        let (color, gray) = (current_theme::window::foreground(theme), current_theme::window::info_foreground(theme));
+        let link = theme.color_or("Link.activeForeground", 0x548AF7);
+        let red = theme.color_or("Label.errorForeground", 0xDB5C5C);
+        let height = 22.;
+        let cell = |fragments: Vec<Fragment>| ColoredCell::new(height).append_all(fragments);
+        // As large as it wants to be.
+        let sized = |cell: ColoredCell| div().w(px(cell.preferred_width(window, cx))).h(px(height)).child(cell);
+        let (family, size) = (theme.ui_font_family.clone(), theme.ui_font_size);
+        let metrics = FontMetrics::new(&family, size, FontWeight::NORMAL, cx);
+        let effect = |effect: Effect| {
+            let family = family.clone();
+            let paint = move |bounds: gpui::Bounds<gpui::Pixels>, _: (), window: &mut Window, cx: &mut App| {
+                let (left, right) = (f32::from(bounds.left()), f32::from(bounds.right()));
+                let baseline = f32::from(bounds.top()) + metrics.ascent as f32;
+                let metrics = Metrics { family: &family, font_size: size, font: metrics, descent: 4. };
+                text_effect::paint(effect, left, 0., right - left, baseline, red, metrics, window, cx);
+            };
+            div().relative().child("effect").child(canvas(|_, _, _| {}, paint).absolute().top_0().left_0().size_full())
+        };
+        let regular = fonts::ui_font(&theme.ui_font_family);
+        let bold = gpui::Font { weight: FontWeight::BOLD, ..regular.clone() };
+        let wrapped = vec![Run::new("Wrapped. ", bold, color), Run::new(LONG, regular, color)];
+        let keys = |keys: &[&'static str]| keys.iter().map(|key| SharedString::from(*key)).collect::<Vec<_>>();
+        let action = || cell(vec![Fragment::new("Commit", color)]);
+        vec![
+            section(
+                "Fragments",
+                vec![
+                    still("Bold and gray", sized(cell(vec![Fragment::bold("main", color), Fragment::new("  origin/main", gray)]))),
+                    still("Icon", sized(cell(vec![Fragment::new("main.rs", color)]).icon("expui/fileTypes/text.svg"))),
+                    still("Found by a search", sized(cell(vec![Fragment::new("completion", color)]).highlight_matches(1, &[0..4]))),
+                    still("Struck out", sized(cell(vec![Fragment::new("old name", color).strikeout(true)]))),
+                    still("Underlined", sized(cell(vec![Fragment::new("a link", link).underline(true)]))),
+                    still("Problem", sized(cell(vec![Fragment::new("broken.rs", color).wave(red)]))),
+                    still("Italic", sized(cell(vec![Fragment::new("a preview", color).italic(true)]))),
+                    still("Smaller", sized(cell(vec![Fragment::new("details", gray).smaller()]))),
+                ],
+            ),
+            section(
+                "Wrapped",
+                vec![
+                    still("At words", div().overflow_hidden().child(WrappedText::new(wrapped.clone(), 320., size))),
+                    still("In words too", WrappedText::new(wrapped, 320., size).break_words()),
+                ],
+            ),
+            section(
+                "Effects",
+                vec![
+                    still("Underscore", effect(Effect::LineUnderscore)),
+                    still("Bold underscore", effect(Effect::BoldLineUnderscore)),
+                    still("Wave", effect(Effect::WaveUnderscore)),
+                    still("Dotted", effect(Effect::BoldDottedUnderscore)),
+                    still("Strike-through", effect(Effect::StrikeThrough)),
+                ],
+            ),
+            section(
+                "Shortcuts",
+                vec![
+                    still("One", div().w(px(240.)).h(px(height)).child(ShortcutsCell::new(action(), vec![keys(&["⌘", "K"])], height))),
+                    still(
+                        "Several",
+                        div().w(px(320.)).h(px(height)).child(ShortcutsCell::new(
+                            action(),
+                            vec![keys(&["⌘", "K"]), keys(&["⇧", "F6"])],
+                            height,
+                        )),
+                    ),
+                ],
+            ),
+        ]
+    })
+}
+
+pub fn icons(_: &mut Window, _: &mut App) -> Content {
+    Content::new(|_, cx| {
+        let theme = cx.theme();
+        let accent = theme.color_or("Component.focusColor", 0x3574F0);
+        let settings = || icon("expui/general/settings.svg");
+        let names = [
+            "general/add",
+            "general/remove",
+            "general/edit",
+            "general/search",
+            "general/refresh",
+            "general/copy",
+            "general/show",
+            "general/filter",
+            "general/close",
+            "general/moreVertical",
+            "nodes/folder",
+            "nodes/class",
+            "nodes/method",
+            "nodes/field",
+            "fileTypes/json",
+            "fileTypes/markdown",
+            "fileTypes/toml",
+            "vcs/commit",
+            "vcs/push",
+            "vcs/update",
+            "status/info",
+            "status/warning",
+            "status/error",
+            "status/success",
+            "run/run",
+            "run/stop",
+            "run/debug",
+        ];
+        let shown = names.iter().map(|name| still(*name, icon(format!("expui/{name}.svg")))).collect();
+        let text = |text: &'static str| TextIcon::new(text, px(11.), gpui::white(), accent).insets(2.).round(6.);
+        vec![
+            section(
+                "Looks",
+                vec![
+                    still("Regular", settings()),
+                    still("Disabled", settings().disabled(true)),
+                    still("Badge", settings().badge(jolt_ui::warning_badge(theme))),
+                    still("Tint", settings().tint(accent)),
+                    still("Stroke", settings().stroke(accent)),
+                    still("Larger", settings().size(px(32.))),
+                    still("Row", icon_row(vec![icon("expui/status/warning.svg"), settings()], px(4.))),
+                ],
+            ),
+            section(
+                "Made of text",
+                vec![
+                    still("Text icon", text("42")),
+                    still("Badge", Badge::beta("Beta")),
+                    still("Bookmark", BookmarkIcon::new(None, BookmarkIconSize::Regular)),
+                    still("Bookmark with a digit", BookmarkIcon::new(Some('1'), BookmarkIconSize::Regular)),
+                    still("Bookmark with a letter", BookmarkIcon::new(Some('A'), BookmarkIconSize::Regular)),
+                    still("Bookmark in the gutter", BookmarkIcon::new(Some('1'), BookmarkIconSize::Gutter)),
+                ],
+            ),
+            section("Common icons", shown).note("jolt-icons has them all, in crates/jolt-icons/icons."),
+        ]
+    })
+}

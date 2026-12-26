@@ -696,35 +696,15 @@ impl DialogWrapper {
         window.remove_window();
     }
 
-    /// Shows an option button's options (`BasicOptionButtonUI.showPopup`): a list under the
-    /// button, from its left plus the popup's offset (`showPopupXOffset`: 3 and the popup border's
-    /// width) and below it by `showPopupYOffset` (6), at least as wide as the button less its
-    /// insets, or above it where it doesn't fit below: a popup here stays inside the dialog's
-    /// window, where IntelliJ's goes below it, outside. Choosing one closes the dialog with it.
+    /// Shows an option button's options (`OptionButton::list_place`): a popup here stays inside the dialog's window, where
+    /// IntelliJ's goes below it, outside. Choosing one closes the dialog with it.
     fn show_options(&mut self, index: usize, arrow: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        const SHOW_POPUP_X_OFFSET: f32 = 3. + 1.;
-        const SHOW_POPUP_Y_OFFSET: f32 = 6.;
         let Some(button) = self.buttons.get(index) else { return };
-        let width = button_width(button, window, cx);
-        let left = arrow.right() - px(width);
-        let position = point(left + px(SHOW_POPUP_X_OFFSET), arrow.bottom() + px(SHOW_POPUP_Y_OFFSET));
-        // `createActionMapping`: a separator between the options.
-        let entries = button
-            .options
-            .iter()
-            .enumerate()
-            .flat_map(|(option, entry)| {
-                let enabled = entry.enabled.as_ref().is_none_or(|enabled| enabled(cx));
-                let item = crate::list_popup::ListEntry::Item(
-                    crate::list_popup::ListItem::new(SharedString::from(option.to_string()), entry.label.clone()).enabled(enabled),
-                );
-                (option > 0).then_some(crate::list_popup::ListEntry::Separator).into_iter().chain(std::iter::once(item))
-            })
-            .collect();
-        // `showPopupAboveLocation` where it doesn't fit below: its bottom the offset above the
-        // button.
-        let mut style = crate::list_popup::ListStyle::option_button(width - 2. * button::INSETS, cx);
-        style.above = Some(f32::from(arrow.top()) - SHOW_POPUP_Y_OFFSET);
+        let (position, style) = crate::button::OptionButton::list_place(&button.text(cx), arrow, window, cx);
+        let entries = crate::button::OptionButton::list_entries(button.options.iter().enumerate().map(|(option, entry)| {
+            let enabled = entry.enabled.as_ref().is_none_or(|enabled| enabled(cx));
+            crate::list_popup::ListItem::new(SharedString::from(option.to_string()), entry.label.clone()).enabled(enabled)
+        }));
         crate::popup_menu::ContextMenu::show_list_styled(
             self,
             |this| &mut this.options_popup,

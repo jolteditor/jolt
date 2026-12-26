@@ -5,13 +5,9 @@ use objc2::msg_send;
 use objc2::runtime::AnyObject;
 use objc2_foundation::{NSPoint, NSRect};
 
-/// From one button to the next, as the runtime IntelliJ runs on places them (`WindowDecorations.CustomTitleBar`) whatever
-/// the title bar's height. The system's own distance differs between its versions.
-const SPACING: f64 = jolt_workbench::WINDOW_BUTTON_SPACING as f64;
-
-/// Has the minimize and zoom buttons at that distance after the close button, whose place gpui sets. gpui keeps the
+/// Has the minimize and zoom buttons `spacing` apart after the close button, whose place gpui sets. gpui keeps the
 /// distance it finds, but the system goes back to its own when it lays its title bar out again.
-pub(super) fn space(window: &dyn PlatformWindow) {
+pub(super) fn space(window: &dyn PlatformWindow, spacing: f64) {
     let Some(view) = super::native_view(window) else { return };
     // SAFETY: AppKit's documented methods of the live window that shows gpui's view, called on the main thread, which is the
     // only one that runs the app's code; `standardWindowButton:` takes `NSWindowButton` values 0 to 2, and every object is
@@ -32,7 +28,7 @@ pub(super) fn space(window: &dyn PlatformWindow) {
                 continue;
             }
             let frame: NSRect = msg_send![button, frame];
-            let x = close.origin.x + SPACING * kind as f64;
+            let x = close.origin.x + spacing * kind as f64;
             if frame.origin.x != x {
                 let _: () = msg_send![button, setFrameOrigin: NSPoint::new(x, frame.origin.y)];
                 let _: () = msg_send![button, updateTrackingAreas];

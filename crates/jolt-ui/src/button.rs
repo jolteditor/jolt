@@ -542,6 +542,32 @@ impl OptionButton {
     pub fn width(label: &str, window: &Window, cx: &App) -> f32 {
         Button::width(label, window, cx) + Self::arrow_width(cx)
     }
+
+    /// Where its options show (`BasicOptionButtonUI.showPopup`), given the arrow's bounds, and the list's look: under the
+    /// button, from its left plus the popup's offset (`showPopupXOffset`: 3 and the popup border's width) and below it by
+    /// `showPopupYOffset` (6), at least as wide as the button less its insets, or above it where it doesn't fit below
+    /// (`showPopupAboveLocation`): its bottom the offset above the button.
+    pub fn list_place(
+        label: &str,
+        arrow: gpui::Bounds<gpui::Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> (gpui::Point<gpui::Pixels>, crate::list_popup::ListStyle) {
+        const SHOW_POPUP_X_OFFSET: f32 = 3. + 1.;
+        const SHOW_POPUP_Y_OFFSET: f32 = 6.;
+        let width = Self::width(label, window, cx);
+        let left = arrow.right() - px(width);
+        let mut style = crate::list_popup::ListStyle::option_button(width - 2. * INSETS, cx);
+        style.above = Some(f32::from(arrow.top()) - SHOW_POPUP_Y_OFFSET);
+        (gpui::point(left + px(SHOW_POPUP_X_OFFSET), arrow.bottom() + px(SHOW_POPUP_Y_OFFSET)), style)
+    }
+
+    /// The options as the list's entries, with a separator between them (`createActionMapping`).
+    pub fn list_entries(options: impl IntoIterator<Item = crate::list_popup::ListItem>) -> Vec<crate::list_popup::ListEntry> {
+        use crate::list_popup::ListEntry;
+        let entries = options.into_iter().enumerate();
+        entries.flat_map(|(index, item)| (index > 0).then_some(ListEntry::Separator).into_iter().chain([ListEntry::Item(item)])).collect()
+    }
 }
 
 /// `DarculaUIUtil.BW` and `LW`, which the separator and the arrow's area keep from the edges.

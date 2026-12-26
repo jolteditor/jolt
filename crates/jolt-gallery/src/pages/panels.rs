@@ -1,0 +1,173 @@
+//! What other components are in.
+
+use gpui::{
+    App, InteractiveElement as _, IntoElement as _, ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window,
+    div, px, size,
+};
+use jolt_ui::content_tab::ContentTab;
+use jolt_ui::content_tab_strip::ContentTabStrip;
+use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
+use jolt_ui::hover::Hover;
+use jolt_ui::scrollbar;
+use jolt_ui::splitter::Splitter;
+use jolt_ui::status_text::{StatusLine, status_lines};
+use jolt_ui::title_panel::TitlePanel;
+use jolt_ui::{ActiveTheme as _, current_theme, islands_tab};
+
+use super::{kept, set};
+use crate::gallery::{Content, say};
+use crate::specimen::{control, section, still};
+
+pub fn tabs(_: &mut Window, cx: &mut App) -> Content {
+    let strip = ContentTabStrip::new(cx);
+    let selected = kept(0);
+    Content::new(move |_, cx| {
+        let theme = cx.theme();
+        let height = px(38.);
+        let background = current_theme::tool_window::background(theme);
+        let header = |tab: ContentTab| div().h(height).bg(background).flex().items_center().child(tab);
+        let names = ["Log", "Console", "Update Info: 24 Dec", "Repositories", "Pull Requests"];
+        let tabs = names.iter().enumerate().map(|(index, name)| {
+            let selected = selected.clone();
+            let tab = ContentTab::new(("strip", index), *name).multiple(true).active(true).selected(index == selected.get());
+            tab.on_click(move |_, window, _| set(&selected, index, window)).into_any_element()
+        });
+        let tabs = tabs.collect();
+        let strip = strip.render(tabs, Some(selected.get()), cx);
+        let pill = |active: bool, selected: bool, hover: Hover| {
+            div().relative().w(px(90.)).h(height).child(islands_tab::pill(height, false, active, selected, None, hover, theme))
+        };
+        vec![
+            section(
+                "Tool window tabs",
+                vec![
+                    control("Selected, active", header(ContentTab::new("active", "Log").selected(true).active(true).multiple(true))),
+                    control("Selected, inactive", header(ContentTab::new("inactive", "Log").selected(true).multiple(true))),
+                    control("Not selected", header(ContentTab::new("other", "Console").multiple(true))),
+                    control("With a counter", header(ContentTab::new("counter", "Problems").counter(12).multiple(true))),
+                    control(
+                        "Closeable",
+                        header(
+                            ContentTab::new("closeable", "Update Info")
+                                .multiple(true)
+                                .closeable(false, |_, _, cx| say("Closed the tab", cx)),
+                        ),
+                    ),
+                    control(
+                        "Pinned",
+                        header(
+                            ContentTab::new("pinned", "Update Info").multiple(true).closeable(true, |_, _, cx| say("Unpinned the tab", cx)),
+                        ),
+                    ),
+                ],
+            ),
+            section("Row of tabs", vec![still("Too narrow for all", div().w(px(320.)).h(height).bg(background).child(strip))])
+                .note("The wheel scrolls it, and the header's button lists the tabs that don't fit."),
+            section(
+                "Shapes under the tabs",
+                vec![
+                    still("Selected, active", pill(true, true, Hover::Hidden)),
+                    still("Selected, inactive", pill(false, true, Hover::Hidden)),
+                    still("Hovered", pill(true, false, Hover::Shown)),
+                ],
+            ),
+        ]
+    })
+}
+
+pub fn splitter(_: &mut Window, _: &mut App) -> Content {
+    let (across, down) = (kept(0.4), kept(0.5));
+    Content::new(move |_, cx| {
+        let line = current_theme::window::separator(cx.theme());
+        let side = |name: &'static str| div().size_full().flex().items_center().justify_center().child(name);
+        let split = |id: &'static str, vertical: bool, share: &std::rc::Rc<std::cell::Cell<f32>>| {
+            let (proportion, share) = (share.get(), share.clone());
+            let split = Splitter::new(id, vertical, proportion, side("First"), side("Second"));
+            let split = split.minimum_sizes(40., 40.).on_dragged(move |proportion, cx| {
+                share.set(proportion);
+                cx.refresh_windows();
+            });
+            div().w(px(260.)).h(px(140.)).border_1().border_color(line).child(split)
+        };
+        vec![
+            section(
+                "Splitters",
+                vec![still("Side by side", split("across", false, &across)), still("One over the other", split("down", true, &down))],
+            )
+            .note("Drag the line, or double-click it for equal halves."),
+        ]
+    })
+}
+
+pub fn scroll_bars(_: &mut Window, cx: &mut App) -> Content {
+    let (vertical, both) = (ScrollHandle::new(), ScrollHandle::new());
+    let vertical_bar = scrollbar::for_handle(&vertical, cx);
+    let bars = (scrollbar::for_handle(&both, cx), scrollbar::for_handle_horizontal(&both, cx));
+    Content::new(move |_, cx| {
+        let line = current_theme::window::separator(cx.theme());
+        let lines =
+            |width: f32| div().w(px(width)).p(px(8.)).children((1..=40).map(|line| div().child(format!("Line {line} of a long text"))));
+        let content = div().id("lines").size_full().overflow_y_scroll().track_scroll(&vertical).child(lines(200.));
+        let down = scrollbar::vertical_pane(content, &vertical, &vertical_bar, cx).size_full();
+        let around = scrollbar::scroll_pane("both", lines(500.), &both, &bars.0, &bars.1, cx).size_full();
+        let framed = |pane: gpui::Div| div().w(px(240.)).h(px(140.)).border_1().border_color(line).child(pane);
+        let style = match scrollbar::style(cx) {
+            scrollbar::Style::Overlay => "The system asks for bars over the content, which show while it scrolls.",
+            scrollbar::Style::Legacy => "The system asks for bars beside the content, which always show.",
+        };
+        vec![
+            section("Scroll panes", vec![still("Vertical", framed(down)), still("Both ways", framed(around))])
+                .note(format!("{style} JOLT_SCROLLBAR_STYLE=overlay or legacy asks for one of them.")),
+        ]
+    })
+}
+
+pub fn banners(_: &mut Window, _: &mut App) -> Content {
+    Content::new(|window, cx| {
+        let banner = |id: &'static str, status: Status, text: &'static str| {
+            EditorNotificationPanel::new(id, status, text)
+                .link("Reload", |_, _, cx| say("Pressed Reload", cx))
+                .on_close(|_, _, cx| say("Closed the banner", cx))
+        };
+        let wide = |banner: EditorNotificationPanel| div().w(px(560.)).child(banner);
+        let title = |panel: TitlePanel, window: &Window, cx: &App| {
+            div().w(px(240.)).h(px(TitlePanel::height(cx))).child(panel.render(240., window, cx))
+        };
+        vec![
+            section(
+                "Over an editor",
+                vec![
+                    still("Information", wide(banner("info", Status::Info, "The file changed on the disk."))),
+                    still("Warning", wide(banner("warning", Status::Warning, "This file is generated. Changes to it will be lost."))),
+                    still("From edge to edge", wide(banner("flat", Status::Info, "The file changed on the disk.").flat())),
+                ],
+            ),
+            section(
+                "Titles of popups",
+                vec![
+                    still("Active", title(TitlePanel::new("Choose Language", false).active(true), window, cx)),
+                    still("Inactive", title(TitlePanel::new("Choose Language", false).active(false), window, cx)),
+                ],
+            ),
+        ]
+    })
+}
+
+pub fn empty_text(_: &mut Window, _: &mut App) -> Content {
+    Content::new(|window, cx| {
+        let line = current_theme::window::separator(cx.theme());
+        let owner = size(260., 130.);
+        let framed =
+            |text: gpui::AnyElement| div().relative().w(px(owner.width)).h(px(owner.height)).border_1().border_color(line).child(text);
+        let with_link =
+            vec![StatusLine::text("No changes", cx), StatusLine::link("Open the log", |_, cx| say("Pressed Open the log", cx), cx)];
+        vec![section(
+            "Empty components",
+            vec![
+                still("Above the center", framed(jolt_ui::status_text::status_text("Nothing to show".into(), owner, true, window, cx))),
+                still("In the center", framed(jolt_ui::status_text::status_text("Nothing to show".into(), owner, false, window, cx))),
+                still("With a link", framed(status_lines(with_link, owner, true, window, cx))),
+            ],
+        )]
+    })
+}

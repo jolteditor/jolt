@@ -5,6 +5,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::PlatformOptions;
 use anyhow::Result;
 use futures::channel::oneshot;
 use gpui::{
@@ -29,6 +30,7 @@ pub(super) struct ScaledWindow {
     fake_full_screen: Option<Cell<bool>>,
     /// Whether the app places the system's window buttons, in a title bar of its own.
     places_buttons: bool,
+    options: PlatformOptions,
     executor: ForegroundExecutor,
 }
 
@@ -74,11 +76,10 @@ fn unscaled_window_bounds(bounds: WindowBounds) -> WindowBounds {
     }
 }
 
-pub(super) fn window_params(mut params: WindowParams) -> WindowParams {
+pub(super) fn window_params(mut params: WindowParams, app_id: &str) -> WindowParams {
     params.bounds = screen_bounds(params.bounds);
     params.window_min_size = params.window_min_size.map(screen_size);
-    // By this a Linux desktop finds the `.desktop` file, and with it the icon and the name.
-    params.app_id = Some(crate::updates::app_id().to_owned());
+    params.app_id = Some(app_id.to_owned());
     params
 }
 
@@ -110,7 +111,7 @@ fn unscaled_input(mut input: PlatformInput) -> PlatformInput {
 }
 
 impl ScaledWindow {
-    pub fn new(inner: Box<dyn PlatformWindow>, places_buttons: bool, executor: ForegroundExecutor) -> Self {
+    pub fn new(inner: Box<dyn PlatformWindow>, places_buttons: bool, options: PlatformOptions, executor: ForegroundExecutor) -> Self {
         let size = Cell::new((inner.content_size(), inner.scale_factor()));
         let resized = Rc::new(OnResize { callback: RefCell::new(None), size });
         let rescaled: Rc<dyn Fn()> = Rc::new({
@@ -119,14 +120,17 @@ impl ScaledWindow {
         });
         ide_scale::on_change(&rescaled);
         let fakes = cfg!(feature = "debug-port") && std::env::var_os("JOLT_FAKE_FULL_SCREEN").is_some();
-        Self { inner, resized, _rescaled: rescaled, fake_full_screen: fakes.then(Cell::default), places_buttons, executor }
+        Self { inner, resized, _rescaled: rescaled, fake_full_screen: fakes.then(Cell::default), places_buttons, options, executor }
     }
 
     /// Keeps the window buttons where the app has them, except in full screen, where they are in the system's own bar.
     fn space_buttons(&self) {
         #[cfg(target_os = "macos")]
-        if self.places_buttons && !self.inner.is_fullscreen() {
-            super::window_buttons::space(self.inner.as_ref());
+        if let Some(spacing) = self.options.window_button_spacing
+            && self.places_buttons
+            && !self.inner.is_fullscreen()
+        {
+            super::window_buttons::space(self.inner.as_ref(), f64::from(spacing));
         }
     }
 }
@@ -227,6 +231,15 @@ impl PlatformWindow for ScaledWindow {
         self.inner.on_hit_test_native_view(Box::new(move |at| callback(from_screen(at))))
     }
 
+    fn is_active(&self) -> bool {
+        self.options.always_active || self.inner.is_active()
+    }
+
+    fn on_active_status_change(&self, mut callback: Box<dyn FnMut(bool)>) {
+        let always = self.options.always_active;
+        self.inner.on_active_status_change(Box::new(move |active| callback(always || active)))
+    }
+
     fn show_window_menu(&self, position: Point<Pixels>) {
         self.inner.show_window_menu(to_screen(position))
     }
@@ -291,7 +304,6 @@ impl PlatformWindow for ScaledWindow {
         fn prompt(&self, level: PromptLevel, message: &str, detail: Option<&str>, answers: &[PromptButton]) -> Option<oneshot::Receiver<usize>>;
         fn activate(&self);
         fn request_attention(&self);
-        fn is_active(&self) -> bool;
         fn visibility(&self) -> WindowVisibility;
         fn is_hovered(&self) -> bool;
         fn background_appearance(&self) -> WindowBackgroundAppearance;
@@ -301,7 +313,6 @@ impl PlatformWindow for ScaledWindow {
         fn debug_state(&self) -> serde_json::Value;
         fn frame_waker(&self) -> Option<Rc<dyn Fn()>>;
         fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>);
-        fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>);
         fn on_visibility_change(&self, callback: Box<dyn FnMut(WindowVisibility)>);
         fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>);
         fn on_moved(&self, callback: Box<dyn FnMut()>);

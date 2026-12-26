@@ -15,6 +15,7 @@ rustup target add wasm32-unknown-unknown  # once: the plugins are built for WebA
 cargo run -p jolt                         # opens the current directory as a project
 cargo run -p jolt -- path/to/project      # opens another project
 cargo run -p jolt -- path/to/project a.rs # opens files in it
+cargo run -p jolt-gallery                 # shows the UI components (see below)
 cargo test                                # runs the tests
 cargo fmt                                 # formats the code; run before every commit
 ```
@@ -26,11 +27,31 @@ Environment variables:
 | `JOLT_THEME` | Overrides the saved theme, for example `"Islands Light"`, `"Islands Dark"` or `"Darcula"`. |
 | `JOLT_SCROLLBAR_STYLE` | `legacy` or `overlay` fixes the scrollbar style, which otherwise follows the system's. |
 | `JOLT_DEBUG_SOCKET` | With the `debug-port` feature, the path of the control socket (see below). |
-| `JOLT_BACKGROUND` | With the `debug-port` feature, `1` shows the first window without taking focus. |
+| `JOLT_BACKGROUND` | With the `debug-port` feature, and in the gallery, `1` shows the first window without taking focus. |
 | `RUST_LOG` | Log level (`info` by default). |
 
 Settings are stored in `~/Library/Application Support/Jolt` on macOS, `$XDG_CONFIG_HOME/jolt` (or
 `~/.config/jolt`) on Linux and `%APPDATA%\Jolt` on Windows.
+
+### Component gallery
+
+`jolt-gallery` shows the components of `jolt-ui`, each in its variants, with what its module's documentation says and the
+functions it has. Its window has the themes and compact mode, and everything in it works, so it is the place to look for a
+component before writing one, and to see what a change to a theme or a component does.
+
+```sh
+cargo run -p jolt-gallery                 # opens it
+cargo run -p jolt-gallery -- buttons      # opens a page
+cargo run -p jolt-gallery -- --list       # lists the pages, and the modules on each
+cargo run -p jolt-gallery -- --capture /tmp/gallery buttons menus --theme all
+```
+
+`--capture` saves a picture of each component as it is, hovered, focused and pressed, or of the popup it opens, and an
+`index.html` with them all. It takes all pages when none is named, and the Islands themes when no `--theme` is. It works
+in the background, so two runs, before and after a change, can be compared.
+
+A new component goes on a page in `crates/jolt-gallery/src/pages`. A test fails while a module of `jolt-ui` is neither on
+a page nor in the list of those with nothing to show.
 
 ### Debug port
 
@@ -62,6 +83,8 @@ inspect menus and popups.
 | `jolt-icons` | Embedded SVG icons with dark variants and theme color patching |
 | `jolt-actions` | The action system, read from IntelliJ's action descriptors, bundles and keymaps |
 | `jolt-ui` | Shared gpui components in IntelliJ's design language: trees, lists, popups, toolbars, fields |
+| `jolt-platform` | gpui's platform with IntelliJ's text metrics, the zoomed UI's windows and the window buttons' places |
+| `jolt-gallery` | A program for development that shows the components of `jolt-ui` |
 | `jolt-editor` | The text editor: documents, metrics, gutter, search and painting |
 | `jolt-git` | Repository discovery and state, running the `git` executable as git4idea does |
 | `jolt-settings` | The Settings dialog, its pages and saved options |
@@ -119,8 +142,8 @@ the same thing in Jolt, so that it stays right as those change.
 Build UI out of shared components, not per-view code. When something you are writing is generic (a
 tree, a list, colored text, a toolbar, a popup, a form row), make it a reusable component in
 `jolt-ui` or the crate it belongs to, porting the Swing component or UI delegate it comes from.
-Before writing a view, check `jolt-ui` for a component that already does the job, and extend it
-rather than copying it.
+Before writing a view, look in the [gallery](#component-gallery) for a component that already does
+the job, and extend it rather than copying it.
 
 ### Mark what doesn't work yet
 

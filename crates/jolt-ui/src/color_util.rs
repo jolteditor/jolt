@@ -4,6 +4,8 @@
 // - platform/util/ui/src/com/intellij/ui/MixedColorProducer.java
 // - platform/util/ui/src/com/intellij/ui/JBColor.java (GRAY)
 
+//! Arithmetic on colors: contrast, mixing, blending and conversions (`ColorUtil`, `MixedColorProducer`).
+
 use gpui::{Hsla, Rgba};
 use jolt_theme::Color;
 

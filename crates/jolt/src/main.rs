@@ -7,7 +7,6 @@
 #[cfg(feature = "debug-port")]
 mod debug_port;
 mod menus;
-mod platform;
 mod start;
 mod updates;
 
@@ -15,6 +14,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use gpui::App;
+use jolt_platform as platform;
 
 fn main() -> ExitCode {
     // A copy of this program installs updates.
@@ -41,7 +41,14 @@ fn main() -> ExitCode {
     let files: Vec<PathBuf> = files.into_iter().map(|file| root.as_ref().map_or(file.clone(), |root| root.join(file))).collect();
 
     // gpui's platform, laying UI text out with IntelliJ's integer metrics (`platform`).
-    let platform = std::rc::Rc::new(platform::JoltPlatform::new(gpui_platform::current_platform(false)));
+    let options = platform::PlatformOptions {
+        app_id: updates::app_id(),
+        // As the runtime IntelliJ runs on places them (`WindowDecorations.CustomTitleBar`) whatever the title bar's height. The
+        // system's own distance differs between its versions.
+        window_button_spacing: Some(jolt_workbench::WINDOW_BUTTON_SPACING),
+        always_active: false,
+    };
+    let platform = std::rc::Rc::new(platform::JoltPlatform::new(gpui_platform::current_platform(false), options));
     gpui::Application::with_platform(platform).run(move |cx: &mut App| {
         // `JOLT_THEME` overrides the theme saved in the settings.
         let theme = std::env::var("JOLT_THEME")

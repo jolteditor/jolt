@@ -1,0 +1,301 @@
+//! What is pressed.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui::{
+    App, AppContext as _, Bounds, ClickEvent, Div, InteractiveElement as _, ParentElement as _, Pixels, Point, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
+};
+use jolt_ui::action_toolbar::ActionToolbar;
+use jolt_ui::button::{Button, HelpButton, OptionButton};
+use jolt_ui::drop_down_link::DropDownLink;
+use jolt_ui::help_tooltip::HelpTooltip;
+use jolt_ui::hyperlink_label::HyperlinkLabel;
+use jolt_ui::jb_list::{self, JbList};
+use jolt_ui::link_label::LinkLabel;
+use jolt_ui::linked_label::{LabelPart, LinkedLabel};
+use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, PopupWindow};
+use jolt_ui::on_off_button::OnOffButton;
+use jolt_ui::pill_button::PillButton;
+use jolt_ui::segmented_button::{Segment, SegmentedButton};
+use jolt_ui::toolbar_decorator::{DecoratorButton, ToolbarDecorator};
+use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme as _, current_theme};
+
+use super::{kept, set};
+use crate::gallery::{Content, say};
+use crate::specimen::{control, opens, opens_at_end, rested, section, still};
+
+const COMMIT: &[&str] = &["Commit and Push…", "Create Patch…"];
+const MERGE: &[&str] = &["Merge without Fast-Forward", "Squash and Merge"];
+
+/// Says that the component was pressed.
+fn pressed(name: impl Into<SharedString>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let text = SharedString::from(format!("Pressed {}", name.into()));
+    move |_, _, cx| say(text.clone(), cx)
+}
+
+/// Opens a list of these at the place, and says what was chosen.
+pub fn choose_from(items: &[&'static str], origin: Point<Pixels>, style: ListStyle, window: &Window, cx: &mut App) {
+    show_list(items.iter().map(|text| ListEntry::Item(ListItem::new(*text, *text))).collect(), origin, style, window, cx);
+}
+
+fn show_list(entries: Vec<ListEntry>, origin: Point<Pixels>, style: ListStyle, window: &Window, cx: &mut App) {
+    // It stays until it is closed: nothing here has to close it.
+    std::mem::forget(PopupWindow::open(None, entries, style, origin, window, |chosen, cx| say(format!("Chose {chosen}"), cx), cx));
+}
+
+fn option_button(id: &'static str, label: &'static str, options: &'static [&'static str]) -> OptionButton {
+    OptionButton::new(id, label).on_click(pressed(label)).on_arrow(move |arrow, window, cx| {
+        let (origin, style) = OptionButton::list_place(label, arrow, window, cx);
+        let entries = OptionButton::list_entries(options.iter().map(|text| ListItem::new(*text, *text)));
+        show_list(entries, origin, style, window, cx);
+    })
+}
+
+/// A button that opens a list under it.
+fn drop_down(id: &'static str) -> Div {
+    let place = Rc::new(Cell::new(Bounds::default()));
+    let record = place.clone();
+    let button = ActionButton::new(id, "expui/general/add.svg").dropdown(true).on_click(move |_, window, cx| {
+        choose_from(&["File", "Directory", "Scratch File"], place.get().bottom_left(), ListStyle::default(), window, cx)
+    });
+    div()
+        .relative()
+        .child(button)
+        .child(canvas(move |bounds, _, _| record.set(bounds), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+}
+
+pub fn buttons(_: &mut Window, _: &mut App) -> Content {
+    Content::new(|_, cx| {
+        let theme = cx.theme();
+        let (background, border, text) = (gpui::rgb(0x3574F0).into(), current_theme::window::separator(theme), gpui::white());
+        vec![
+            section(
+                "Push buttons",
+                vec![
+                    control("Default", Button::new("default", "OK").default_button(true).on_click(pressed("OK"))),
+                    control("Regular", Button::new("regular", "Cancel").on_click(pressed("Cancel"))),
+                    control(
+                        "Long text",
+                        Button::new("long", "Show Differences with Clipboard").on_click(pressed("Show Differences with Clipboard")),
+                    ),
+                    control("Default, disabled", Button::new("default-disabled", "OK").default_button(true).enabled(false)),
+                    control("Disabled", Button::new("disabled", "Cancel").enabled(false)),
+                ],
+            ),
+            section(
+                "Variants",
+                vec![
+                    control("Small", Button::new("small", "Apply").small().on_click(pressed("Apply"))),
+                    control("Browse", Button::browse("browse").on_click(pressed("Browse"))),
+                    control("Icon", Button::icon("icon", "expui/general/settings.svg").on_click(pressed("Settings"))),
+                    control(
+                        "Colors of its own",
+                        Button::new("colors", "Commit").colors(background, border, text).on_click(pressed("Commit")),
+                    ),
+                    control("Help", HelpButton::new("help")),
+                    control("Not working yet", Button::new("unported", "Later").unported()),
+                ],
+            ),
+            section(
+                "Option buttons",
+                vec![
+                    control("Default", option_button("option-default", "Commit", COMMIT).default_button(true)),
+                    control("Regular", option_button("option", "Merge", MERGE)),
+                    control("Disabled", OptionButton::new("option-disabled", "Merge").enabled(false)),
+                    opens_at_end("Its options", option_button("option-open", "Merge", MERGE)),
+                ],
+            ),
+        ]
+    })
+}
+
+pub fn action_buttons(_: &mut Window, _: &mut App) -> Content {
+    let toggled = kept(true);
+    Content::new(move |_, cx| {
+        let theme = cx.theme();
+        let selected = current_theme::action_button::pressed_background(theme);
+        let button = |id: &'static str, icon: &'static str| ActionButton::new(id, icon).on_click(pressed(id));
+        let toggle = {
+            let toggled = toggled.clone();
+            ActionButton::new("toggle", "expui/general/show.svg")
+                .selected(toggled.get(), selected, None)
+                .on_click(move |_, window, _| set(&toggled, !toggled.get(), window))
+        };
+        let help = HelpTooltip::new("Refresh").shortcut(Some("⌘R".into())).description("Reads the changes from the disk again.");
+        vec![
+            section(
+                "Icon buttons",
+                vec![
+                    control("Regular", button("regular", "expui/general/add.svg")),
+                    control("Toggle", toggle),
+                    control("With a drop-down", drop_down("dropdown")),
+                    control("With a badge", button("badge", "expui/general/settings.svg").badge(Some(jolt_ui::warning_badge(theme)))),
+                    control("Live", button("live", "expui/run/run.svg").live(true, cx)),
+                    control("Disabled", button("disabled", "expui/general/add.svg").disabled(true)),
+                ],
+            ),
+            section(
+                "Tooltips",
+                vec![
+                    rested("Text", button("tooltip", "expui/general/remove.svg").tooltip("Remove")),
+                    rested("Shortcut and description", button("help", "expui/general/refresh.svg").help(help)),
+                ],
+            ),
+            section(
+                "With text",
+                vec![
+                    control("Regular", ActionButtonWithText::new("text", "Preview").on_click(pressed("Preview"))),
+                    control("Mnemonic", ActionButtonWithText::new("mnemonic", "Replace").mnemonic(0).on_click(pressed("Replace"))),
+                ],
+            ),
+        ]
+    })
+}
+
+pub fn toolbars(_: &mut Window, cx: &mut App) -> Content {
+    let list = cx.new(|cx| {
+        let height = f32::from(current_theme::list::row_height(cx.theme()));
+        JbList::new(3, height, |row, _, cx| jb_list::paint_text(["*.log", "target", "node_modules"][row.item], row, cx), cx)
+            .with_first_selected(cx)
+    });
+    Content::new(move |_, cx| {
+        let button = |id: &'static str, icon: &'static str| ActionButton::new(id, icon).tooltip(id).on_click(pressed(id));
+        let toolbar = |id: &'static str| {
+            ActionToolbar::new(id)
+                .button(button("Refresh", "expui/general/refresh.svg"))
+                .button(button("Undo", "expui/general/undo.svg"))
+                .separator()
+                .button(button("Expand All", "expui/general/expandAll.svg"))
+                .button(button("Collapse All", "expui/general/collapseAll.svg"))
+                .button(button("Settings", "expui/general/settings.svg").disabled(true))
+        };
+        let width = toolbar("measured").preferred_width(cx.theme());
+        let across = |width: f32, toolbar: ActionToolbar| div().w(px(width)).child(toolbar);
+        let decorated = ToolbarDecorator::new("decorated", &list, cx)
+            .button(DecoratorButton::Add, true, pressed("Add"))
+            .button(DecoratorButton::Remove, true, pressed("Remove"))
+            .button(DecoratorButton::Edit, true, pressed("Edit"))
+            .button(DecoratorButton::Up, false, pressed("Up"))
+            .button(DecoratorButton::Down, true, pressed("Down"));
+        let buttons_only = ToolbarDecorator::buttons_only("buttons-only")
+            .button(DecoratorButton::Add, true, pressed("Add"))
+            .button(DecoratorButton::Remove, false, pressed("Remove"))
+            .extra("expui/general/copy.svg", "Copy", true, pressed("Copy"));
+        vec![
+            section(
+                "Toolbars",
+                vec![
+                    still("Horizontal", across(width, toolbar("horizontal"))),
+                    still("Too narrow", across(width - 40., toolbar("narrow"))),
+                    still("Vertical", div().h(px(180.)).child(toolbar("vertical").vertical())),
+                ],
+            )
+            .note("What doesn't fit goes behind the button at the end, which shows the whole toolbar while the mouse is over it."),
+            section(
+                "Over a list or table",
+                vec![
+                    still("With a list", div().w(px(320.)).h(px(180.)).child(decorated)),
+                    still("Buttons only", div().w(px(200.)).h(px(40.)).child(buttons_only)),
+                ],
+            ),
+        ]
+    })
+}
+
+pub fn other_buttons(_: &mut Window, _: &mut App) -> Content {
+    let chosen = kept(0);
+    let switches = kept([true, false, true, false]);
+    Content::new(move |_, _| {
+        let segment = |index: usize, icon: &'static str| {
+            let chosen = chosen.clone();
+            Segment {
+                icon: icon.into(),
+                help: None,
+                on_select: Some(Rc::new(move |window, _| set(&chosen, index, window))),
+                unported: false,
+            }
+        };
+        let switch = |id: &'static str, index: usize, focused: bool| {
+            let switches = switches.clone();
+            div().id(id).child(OnOffButton::new(switches.get()[index]).focused(focused)).on_click(move |_, window, _| {
+                let mut on = switches.get();
+                on[index] = !on[index];
+                set(&switches, on, window);
+            })
+        };
+        let segments =
+            vec![segment(0, "expui/general/show.svg"), segment(1, "expui/general/edit.svg"), segment(2, "expui/general/settings.svg")];
+        vec![
+            section("Segmented button", vec![control("Three segments", SegmentedButton::new("segmented", segments, Some(chosen.get())))]),
+            section(
+                "Pill button",
+                vec![
+                    control("Regular", PillButton::new("pill", "Update").on_click(|_, _, cx| say("Pressed Update", cx))),
+                    control("Disabled", PillButton::new("pill-disabled", "Updating…").enabled(false)),
+                    still(
+                        "On a dark header",
+                        div().p(px(6.)).bg(gpui::rgb(0x27282E)).child(PillButton::new("pill-dark", "Update").on_dark(true)),
+                    ),
+                ],
+            ),
+            section(
+                "On/off switch",
+                vec![
+                    still("On", switch("on", 0, false)),
+                    still("Off", switch("off", 1, false)),
+                    still("On, focused", switch("on-focused", 2, true)),
+                    still("Off, focused", switch("off-focused", 3, true)),
+                    still("On, disabled", OnOffButton::new(true).enabled(false)),
+                    still("Off, disabled", OnOffButton::new(false).enabled(false)),
+                ],
+            ),
+        ]
+    })
+}
+
+pub fn links(_: &mut Window, _: &mut App) -> Content {
+    let open = |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+        let (origin, style) = DropDownLink::list_place(bounds, cx);
+        choose_from(&["Current file", "All open files", "Project"], origin, style, window, cx);
+    };
+    Content::new(move |_, _| {
+        let icon = "expui/status/info.svg";
+        let text = |text: &'static str| LabelPart::Text(text.into());
+        vec![
+            section(
+                "Link labels",
+                vec![
+                    control("Regular", LinkLabel::new("link", "Configure…").on_click(pressed("Configure…"))),
+                    control("Action link", LinkLabel::new("action", "Reset to defaults").action().on_click(pressed("Reset to defaults"))),
+                    control(
+                        "External",
+                        LinkLabel::new("external", "Learn more").icon_after("expui/ide/externalLink.svg").on_click(pressed("Learn more")),
+                    ),
+                    control("Disabled", LinkLabel::new("disabled", "Configure…").disabled(true)),
+                ],
+            ),
+            section(
+                "In banners",
+                vec![control("Hyperlink label", HyperlinkLabel::new("hyperlink", "Reload project").on_click(pressed("Reload project")))],
+            ),
+            section(
+                "Drop-down link",
+                vec![
+                    control("Closed", DropDownLink::new("drop-down", "Scope: Project", open)),
+                    opens("Open", DropDownLink::new("drop-down-open", "Scope: Project", open)),
+                ],
+            ),
+            section(
+                "Label with links",
+                vec![still(
+                    "Two lines",
+                    LinkedLabel::new("linked", icon)
+                        .line(vec![text("The project uses "), LabelPart::link("rust-analyzer", pressed("rust-analyzer")), text(" 1.92.")])
+                        .line(vec![text("It has not been indexed yet.")]),
+                )],
+            ),
+        ]
+    })
+}

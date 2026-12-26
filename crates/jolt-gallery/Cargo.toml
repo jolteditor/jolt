@@ -1,0 +1,24 @@
+[package]
+name = "jolt-gallery"
+description = "Shows the components of jolt-ui in their states and in every theme. For development; not part of Jolt."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+env_logger.workspace = true
+gpui.workspace = true
+# Its captures are what `test-support` adds.
+gpui_platform = { workspace = true, features = ["test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+jolt-actions.workspace = true
+jolt-platform = { workspace = true, features = ["debug-port"] }
+jolt-theme.workspace = true
+jolt-ui.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

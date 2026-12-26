@@ -49,6 +49,8 @@ IntelliJ's unscaled pixels map one to one to gpui's logical pixels: gpui applies
 | `jolt-icons` | Embedded SVG icons with `_dark` variants and theme color patching | `platform/icons`, the icon `ColorPalette` patcher |
 | `jolt-actions` | Actions and groups read from IntelliJ's bundled action descriptors, their texts from its message bundles and shortcuts from its keymaps; menus built from groups | `ActionPluginRegistrar.kt`, `DefaultActionGroup.java`, `MacOSDefaultKeymap.kt` |
 | `jolt-ui` | gpui building blocks: the active theme, `JBUI.CurrentTheme` metrics, icons, action buttons, separators; later popups, lists, trees, scrollbars, text fields | `platform/util/ui`, `platform/platform-api` UI components, Jewel |
+| `jolt-platform` | What gpui runs on: its own platform, with Swing's integer text metrics, windows that report a larger screen scale for the zoomed UI, and the places of macOS's window buttons | None |
+| `jolt-gallery` | A program for development, not released: the components of `jolt-ui` in their variants and in any theme, and captures of them in every state | None |
 | `jolt-editor` | The text editor: rope-backed documents with IntelliJ's file size limits, line metrics, the New UI gutter, and painting of only the visible lines (text, line numbers, caret row, right margin, caret) | `editor/impl/view/EditorView.java`, `EditorPainter.java`, `EditorCaretPainter.java`, `EditorGutterLayout.java`, `EditorGutterComponentImpl.java` |
 | `jolt-git` | Git repositories: finds them, reads `HEAD`, and runs the `git` executable for status and commits, as git4idea does | `git4idea`: `GitChangesCollector.java`, `GitIndexStatusUtil.kt`, `GitRepositoryReader.kt`, `GitRepositoryCommitter.kt` |
 | `jolt-workbench` | The IDE frame: main toolbar, tool window stripes and islands, editor tabs, status bar, project view | `platform-impl`: `openapi/wm/impl`, `toolWindow`, `fileEditor/impl`, `ui/tabs` |
@@ -128,6 +130,10 @@ See [deferred features](deferred.md) for work intentionally left out of these mi
 6. **Dialogs**: the settings dialog shell and the welcome screen.
 
 ## Testing the UI
+
+To see a component by itself, or a theme on all of them, use the gallery (`cargo run -p jolt-gallery`; see
+`CONTRIBUTING.md`). Its `--capture` saves pictures of every component in every state, to compare before and after a change.
+It is no replacement for the comparison with the reference: it shows what Jolt draws, not whether that is right.
 
 See [visual parity checks](visual-parity.md) for paired GPU screenshots,
 component differences, animation samples and regression baselines.

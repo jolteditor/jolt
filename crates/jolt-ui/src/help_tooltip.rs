@@ -5,6 +5,9 @@
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java
 // - platform/platform-impl/src/com/intellij/ide/IdeTooltipManager.kt
 
+//! The tooltip that shows once the mouse rests on a component (`HelpTooltip`): a title with its shortcut, a description and a
+//! link, in a window of its own.
+
 use crate::popup_window::PopupCornerType;
 use crate::{ActiveTheme, Insets};
 use gpui::{

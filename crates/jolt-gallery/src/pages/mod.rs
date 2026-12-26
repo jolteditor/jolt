@@ -1,0 +1,207 @@
+//! The gallery's pages. A new component of `jolt-ui` goes on one: a test asks for every module to be on a page, or in
+//! `NOT_SHOWN` because there is nothing to see.
+
+mod balloons;
+mod buttons;
+mod choices;
+mod dialogs;
+mod fields;
+mod lists;
+mod panels;
+mod popups;
+mod text;
+mod theme;
+mod trees;
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui::{App, AppContext as _, Entity, Window};
+use jolt_ui::text_field::TextField;
+
+use crate::gallery::Content;
+use crate::source::{Module, modules};
+
+pub struct Page {
+    /// What the command line calls it.
+    pub id: &'static str,
+    pub name: &'static str,
+    /// Its place in the tree. Pages of one group follow each other.
+    pub group: &'static str,
+    /// The modules of `jolt-ui` whose components it shows.
+    pub modules: &'static [Module],
+    pub make: fn(&mut Window, &mut App) -> Content,
+}
+
+const BUTTONS: &str = "Buttons";
+const INPUTS: &str = "Inputs";
+const LISTS: &str = "Lists and trees";
+const POPUPS: &str = "Popups";
+const DIALOGS: &str = "Dialogs";
+const PANELS: &str = "Panels";
+const TEXT: &str = "Text and icons";
+const THEME: &str = "Theme";
+
+macro_rules! page {
+    ($id:literal, $name:literal, $group:expr, [$($module:literal),*], $make:path) => {
+        Page { id: $id, name: $name, group: $group, modules: modules![$($module),*], make: $make }
+    };
+}
+
+pub const PAGES: &[Page] = &[
+    page!("buttons", "Buttons", BUTTONS, ["button"], buttons::buttons),
+    page!("action-buttons", "Action buttons", BUTTONS, ["action_button"], buttons::action_buttons),
+    page!("toolbars", "Toolbars", BUTTONS, ["action_toolbar", "toolbar_decorator"], buttons::toolbars),
+    page!("other-buttons", "Other buttons", BUTTONS, ["segmented_button", "pill_button", "on_off_button"], buttons::other_buttons),
+    page!("links", "Links", BUTTONS, ["link_label", "hyperlink_label", "drop_down_link", "linked_label"], buttons::links),
+    page!("checkboxes", "Check boxes and radio buttons", INPUTS, ["checkbox"], choices::checkboxes),
+    page!("combo-boxes", "Combo boxes", INPUTS, ["combo_box", "combo_box_button"], choices::combo_boxes),
+    page!("slider", "Slider", INPUTS, ["slider"], choices::slider),
+    page!("text-fields", "Text fields", INPUTS, ["text_field", "form", "int_text_field", "spinner"], fields::text_fields),
+    page!(
+        "search-fields",
+        "Search fields",
+        INPUTS,
+        ["search_field", "field_extensions", "search_text_area", "filter_component"],
+        fields::search_fields
+    ),
+    page!("path-field", "Path field", INPUTS, ["path_field", "path_completion"], fields::path_field),
+    page!("dates", "Dates", INPUTS, ["date_picker", "calendar_pane"], fields::dates),
+    page!("color-fields", "Color fields", INPUTS, ["color_panel", "color_picker/mod"], fields::colors),
+    page!("tree", "Tree", LISTS, ["tree", "speed_search"], trees::tree),
+    page!("checkbox-tree", "Check box tree", LISTS, ["checkbox_tree"], trees::checkbox_tree),
+    page!("list", "List", LISTS, ["jb_list", "list_filter", "elements_chooser"], lists::list),
+    page!("table", "Table", LISTS, ["table", "table_header"], lists::table),
+    page!("editable-table", "Editable table", LISTS, ["editable_table"], lists::editable_table),
+    page!("menus", "Menus", POPUPS, ["popup_menu"], popups::menus),
+    page!("list-popups", "List popups", POPUPS, ["list_popup", "popup_window"], popups::list_popups),
+    page!("completion", "Completion", POPUPS, ["lookup_popup"], popups::completion),
+    page!("documentation", "Documentation", POPUPS, ["highlight_hover_popup", "documentation_pane"], popups::documentation),
+    page!("tooltips", "Tooltips", POPUPS, ["help_tooltip", "validation_popup", "expandable_items"], popups::tooltips),
+    page!("hints", "Editor hints", POPUPS, ["editor_hint", "parameter_info"], balloons::hints),
+    page!("balloons", "Balloons", POPUPS, ["balloon", "tool_window_balloon", "label_balloon"], balloons::balloons),
+    page!("notifications", "Notifications", POPUPS, ["notification_balloon"], balloons::notifications),
+    page!("dialogs", "Dialogs", DIALOGS, ["dialog", "alert_dialog", "input_dialog"], dialogs::dialogs),
+    page!("input-popup", "Input popup", DIALOGS, ["input_popup"], dialogs::input_popup),
+    page!("forms", "Forms", DIALOGS, ["form_layout", "titled_separator"], dialogs::forms),
+    page!("progress", "Progress", DIALOGS, ["progress_bar", "spinning_icon", "progress_dialog"], dialogs::progress),
+    page!("tabs", "Tabs", PANELS, ["content_tab", "content_tab_strip", "islands_tab"], panels::tabs),
+    page!("splitter", "Splitter", PANELS, ["splitter"], panels::splitter),
+    page!("scroll-bars", "Scroll bars", PANELS, ["scrollbar"], panels::scroll_bars),
+    page!("banners", "Banners and titles", PANELS, ["editor_notification_panel", "title_panel"], panels::banners),
+    page!("empty-text", "Empty text", PANELS, ["status_text"], panels::empty_text),
+    page!("text", "Text", TEXT, ["colored_text", "wrapped_text", "text_effect", "shortcut_text"], text::text),
+    page!("icons", "Icons", TEXT, ["icon", "bookmark_icon", "text_icon", "badge"], text::icons),
+    page!("colors", "Colors", THEME, ["theme", "current_theme"], theme::colors),
+    page!("shadows", "Shadows", THEME, ["shadow"], theme::shadows),
+];
+
+/// The modules without a page, and why.
+#[cfg(test)]
+const NOT_SHOWN: &[(&str, &str)] = &[
+    ("animator", "timing"),
+    ("clipboard", "the clipboard"),
+    ("closest_match", "picks what a search selects"),
+    ("color_util", "arithmetic on colors"),
+    ("component_popup", "a popup window for a component of its caller's own"),
+    ("darcula", "colors of the classic themes"),
+    ("date_format", "text"),
+    ("drag_image", "shows only during a drag: drag a tool window's button in Jolt"),
+    ("easing", "timing"),
+    ("file_drop", "handles files dropped from other programs"),
+    ("focus_scope", "keeps Tab inside of a view"),
+    ("fonts", "loads the fonts"),
+    ("grid_layout_manager", "lays forms out"),
+    ("gui_form", "places a laid out form's components: the progress dialog is one"),
+    ("hover", "which hover a component shows"),
+    ("html", "reads HTML"),
+    ("ide_scale", "the zoom of the IDE"),
+    ("ide_tooltip", "a balloon at the mouse, whose text its owner draws"),
+    ("integer_metrics", "text metrics"),
+    ("java2d", "paints as Java 2D does"),
+    ("keep_popup", "keeps a menu open for its toggles"),
+    ("list_selection", "which rows are selected"),
+    ("mnemonic", "reads mnemonics"),
+    ("name_matcher", "matches names with what is typed"),
+    ("owned_window", "keeps a window over its owner"),
+    ("size_aware", "tells a component its size"),
+    ("strings", "text"),
+    ("text_metrics", "measures text"),
+    ("tree_state", "saves which nodes are expanded"),
+    ("ui_settings", "settings"),
+    ("uniform_list", "the rows of trees, lists and tables"),
+    ("unported", "the mark on what doesn't work yet"),
+    ("wheel", "the mouse wheel"),
+    ("window_mouse", "the mouse outside of a component"),
+    ("words", "word boundaries"),
+];
+
+pub fn find(id: &str) -> Option<&'static Page> {
+    PAGES.iter().find(|page| page.id == id)
+}
+
+/// A value that a specimen changes when it is used.
+fn kept<T>(value: T) -> Rc<Cell<T>> {
+    Rc::new(Cell::new(value))
+}
+
+/// Changes it, and shows that.
+fn set<T>(value: &Rc<Cell<T>>, to: T, window: &mut Window) {
+    value.set(to);
+    window.refresh();
+}
+
+/// A text field with a text.
+fn text_field(text: &str, cx: &mut App) -> Entity<TextField> {
+    cx.new(|cx| {
+        let mut field = TextField::new(cx);
+        field.set_text(text, cx);
+        field
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    /// The modules that `jolt-ui` declares.
+    fn declared() -> BTreeSet<&'static str> {
+        let modules = include_str!("../../../jolt-ui/src/lib.rs").lines();
+        modules.filter_map(|line| line.strip_prefix("pub mod ").or(line.strip_prefix("mod "))?.strip_suffix(';')).collect()
+    }
+
+    #[test]
+    fn every_module_is_on_a_page() {
+        let shown: BTreeSet<&str> = PAGES.iter().flat_map(|page| page.modules).map(|module| module.name.trim_end_matches("/mod")).collect();
+        let not_shown: BTreeSet<&str> = NOT_SHOWN.iter().map(|(name, _)| *name).collect();
+        let listed: BTreeSet<&str> = shown.union(&not_shown).copied().collect();
+        let missing: Vec<_> = declared().difference(&listed).copied().collect();
+        assert!(missing.is_empty(), "put these modules of jolt-ui on a page of the gallery, or in NOT_SHOWN: {missing:?}");
+        let gone: Vec<_> = listed.difference(&declared()).copied().collect();
+        assert!(gone.is_empty(), "jolt-ui has no such modules any more: {gone:?}");
+        let both: Vec<_> = shown.intersection(&not_shown).copied().collect();
+        assert!(both.is_empty(), "on a page, so not in NOT_SHOWN: {both:?}");
+    }
+
+    #[test]
+    fn pages_have_names_of_their_own() {
+        let ids: BTreeSet<&str> = PAGES.iter().map(|page| page.id).collect();
+        assert_eq!(ids.len(), PAGES.len());
+    }
+
+    #[test]
+    fn groups_stay_together() {
+        let mut groups: Vec<&str> = PAGES.iter().map(|page| page.group).collect();
+        groups.dedup();
+        assert_eq!(groups.len(), groups.iter().collect::<BTreeSet<_>>().len());
+    }
+
+    #[test]
+    fn every_page_says_what_it_shows() {
+        for module in PAGES.iter().flat_map(|page| page.modules) {
+            assert!(!module.documentation().is_empty(), "jolt_ui::{} has no documentation", module.name);
+        }
+    }
+}

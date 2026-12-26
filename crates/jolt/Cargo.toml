@@ -7,10 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-anyhow.workspace = true
 dunce.workspace = true
 env_logger.workspace = true
-futures = "0.3"
 gpui.workspace = true
 gpui_platform.workspace = true
 image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
@@ -19,16 +17,14 @@ jolt-editor.workspace = true
 jolt-env.workspace = true
 jolt-git.workspace = true
 jolt-icons.workspace = true
+jolt-platform.workspace = true
 jolt-settings.workspace = true
 jolt-theme.workspace = true
 jolt-ui.workspace = true
 jolt-update.workspace = true
 jolt-workbench.workspace = true
 log.workspace = true
-raw-window-handle = "0.6"
 serde_json.workspace = true
-smallvec = "1"
-uuid = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSView", "objc2-quartz-core"] }
@@ -36,16 +32,12 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"] }
 
-[target.'cfg(target_os = "windows")'.dependencies]
-# The window handle in gpui's platform interface: the version gpui uses.
-windows = { version = "0.62", default-features = false, features = ["Win32_Foundation"] }
-
 [target.'cfg(target_os = "windows")'.build-dependencies]
 winresource = "0.1"
 
 [features]
 # A control port for development (see `debug_port`): input events and frame captures over a Unix
 # socket named by `JOLT_DEBUG_SOCKET`. Not for release builds.
-debug-port = ["gpui_platform/test-support", "gpui/profiler", "jolt-editor/debug-port", "dep:image"]
+debug-port = ["gpui_platform/test-support", "gpui/profiler", "jolt-editor/debug-port", "jolt-platform/debug-port", "dep:image"]
 # Updates without asking, from the feed that the environment names: for packaging/test_update.py.
 update-test = []

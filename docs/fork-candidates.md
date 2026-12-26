@@ -2178,7 +2178,7 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **IntelliJ:** "Zoom IDE" multiplies each size and font size by the scale and rounds it (`JBUIScale.scale`), and misses some: the gaps
   in menus (`BegMenuItemUI`), the margins of editor tabs, the project widget's gap between icon and text. Proportions change a
   little with each step, and texts may be cut off.
-- **Jolt:** differs on purpose: the windows report a larger screen scale (`crates/jolt/src/platform/scaled_window.rs`), so everything
+- **Jolt:** differs on purpose: the windows report a larger screen scale (`crates/jolt-platform/src/scaled_window.rs`), so everything
   scales alike.
 
 ### The "Clear Read-Only Status" dialog's list has a fixed height

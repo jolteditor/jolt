@@ -1,0 +1,187 @@
+//! Lists and tables.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{App, AppContext as _, Context, Entity, ParentElement as _, Render, SharedString, Styled as _, Window, div, px};
+use jolt_ui::colored_text::{ColoredCell, Fragment};
+use jolt_ui::editable_table::{CellKind, EditableModel, EditableTable};
+use jolt_ui::elements_chooser::{Element, ElementsChooser};
+use jolt_ui::jb_list::{self, JbList};
+use jolt_ui::table::{Table, TableColumn, TableLook};
+use jolt_ui::tree;
+use jolt_ui::{ActiveTheme as _, current_theme};
+
+use crate::gallery::Content;
+use crate::specimen::{focusable, section, still};
+
+const BRANCHES: [&str; 8] =
+    ["master", "gallery", "feature/completion", "feature/a-branch-with-a-name-too-long-for-the-list", "fix/scroll", "v1", "v2", "v3"];
+
+fn sized<V: Render>(width: f32, height: f32, view: &Entity<V>) -> gpui::Div {
+    div().w(px(width)).h(px(height)).child(view.clone())
+}
+
+pub fn list(_: &mut Window, cx: &mut App) -> Content {
+    fn branches(count: usize, change: impl FnOnce(JbList, &mut Context<JbList>) -> JbList, cx: &mut App) -> Entity<JbList> {
+        cx.new(|cx| {
+            let height = f32::from(current_theme::list::row_height(cx.theme()));
+            let mut list = JbList::new(count, height, |row, _, cx| jb_list::paint_text(BRANCHES[row.item], row, cx), cx);
+            list.set_cell_width(|row, window, cx| jb_list::text_width(BRANCHES[row.item], window, cx));
+            change(list, cx)
+        })
+    }
+    let regular = branches(BRANCHES.len(), |list, cx| list.with_first_selected(cx), cx);
+    let filtered =
+        branches(BRANCHES.len(), |list, cx| list.with_filter(|index| BRANCHES[index].to_owned(), cx).with_first_selected(cx), cx);
+    let disabled = branches(
+        3,
+        |list, cx| {
+            let mut list = list.with_first_selected(cx);
+            list.set_enabled(false, cx);
+            list
+        },
+        cx,
+    );
+    let empty = branches(0, |list, _| list.empty_text("No branches"), cx);
+    let elements = [("Classes", "class"), ("Functions", "function"), ("Variables", "variable")];
+    let elements = elements.map(|(text, icon)| Element {
+        text: text.into(),
+        icon: Some(format!("expui/nodes/{icon}.svg").into()),
+        marked: text != "Variables",
+    });
+    let chooser = cx.new(|cx| ElementsChooser::new(elements.to_vec(), cx));
+    Content::new(move |_, _| {
+        vec![
+            section(
+                "Lists",
+                vec![
+                    focusable("Regular", sized(240., 150., &regular)),
+                    focusable("Typing filters it", sized(240., 150., &filtered)),
+                    focusable("Disabled", sized(240., 150., &disabled)),
+                    focusable("Empty", sized(240., 150., &empty)),
+                ],
+            ),
+            section("Elements to mark", vec![focusable("Regular", sized(240., 150., &chooser))]),
+        ]
+    })
+}
+
+const COMMITS: [[&str; 3]; 5] = [
+    ["Show the components in a gallery", "me", "Today"],
+    ["Give comparisons their keyboard shortcuts, and let the trees follow them", "me", "Yesterday"],
+    ["Keep each file's place", "someone else", "24 Dec"],
+    ["Fix the scroll bar", "me", "23 Dec"],
+    ["First commit", "me", "15 Dec"],
+];
+
+fn commits(rows: usize, change: impl FnOnce(&mut Table, &mut Context<Table>), cx: &mut App) -> Entity<Table> {
+    let columns = vec![TableColumn::new("Subject", 260.), TableColumn::new("Author", 90.), TableColumn::new("Date", 70.)];
+    cx.new(|cx| {
+        let mut table = Table::new(
+            columns,
+            |row, column, state, _, cx| {
+                tree::paint_element(ColoredCell::new(Table::row_height(cx)).append(Fragment::new(COMMITS[row][column], state.foreground)))
+            },
+            cx,
+        );
+        table.set_cell_width(|row, column, window, cx| {
+            let color = current_theme::table::foreground(cx.theme());
+            ColoredCell::new(Table::row_height(cx)).append(Fragment::new(COMMITS[row][column], color)).preferred_width(window, cx)
+        });
+        table.set_search_text(|row, _| Some(COMMITS[row][0].to_owned()));
+        table.set_row_count(rows, cx);
+        change(&mut table, cx);
+        table
+    })
+}
+
+pub fn table(_: &mut Window, cx: &mut App) -> Content {
+    let regular = commits(5, |table, cx| table.select(Some(0), cx), cx);
+    let grid = commits(5, |table, _| table.set_look(TableLook { grid: true, ..Default::default() }), cx);
+    let bare = commits(
+        5,
+        |table, cx| {
+            table.set_look(TableLook { header: false, ..Default::default() });
+            table.select(Some(1), cx);
+        },
+        cx,
+    );
+    let disabled = commits(3, |table, cx| table.set_enabled(false, cx), cx);
+    let empty = commits(0, |table, cx| table.set_empty_text("No commits", cx), cx);
+    Content::new(move |_, _| {
+        vec![
+            section(
+                "Tables",
+                vec![
+                    focusable("Regular", sized(400., 170., &regular)),
+                    focusable("With a grid", sized(400., 170., &grid)),
+                    focusable("Without a header", sized(400., 170., &bare)),
+                    focusable("Disabled", sized(400., 170., &disabled)),
+                    focusable("Empty", sized(400., 170., &empty)),
+                ],
+            )
+            .note("The header's columns can be moved and resized. Typing searches the rows."),
+        ]
+    })
+}
+
+/// Variables of a template: a name, an expression and whether to skip it.
+struct Variables(Vec<(String, String, bool)>);
+
+impl EditableModel for Variables {
+    fn row_count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn kind(&self, column: usize) -> CellKind {
+        match column {
+            0 => CellKind::Text,
+            1 => CellKind::Combo(["className()", "date()", "user()"].map(SharedString::from).to_vec()),
+            _ => CellKind::CheckBox,
+        }
+    }
+
+    fn text(&self, row: usize, column: usize) -> String {
+        let (name, expression, _) = &self.0[row];
+        if column == 0 { name.clone() } else { expression.clone() }
+    }
+
+    fn set_text(&mut self, row: usize, column: usize, text: String) {
+        let (name, expression, _) = &mut self.0[row];
+        *(if column == 0 { name } else { expression }) = text;
+    }
+
+    fn is_checked(&self, row: usize, _: usize) -> bool {
+        self.0[row].2
+    }
+
+    fn set_checked(&mut self, row: usize, _: usize, checked: bool) {
+        self.0[row].2 = checked;
+    }
+}
+
+pub fn editable_table(_: &mut Window, cx: &mut App) -> Content {
+    let mut new = |enabled: bool| {
+        let rows = [("NAME", "className()", false), ("DATE", "date()", true), ("USER", "user()", true)];
+        let rows = rows.map(|(name, expression, skipped)| (name.to_owned(), expression.to_owned(), skipped));
+        let model = Rc::new(RefCell::new(Variables(rows.to_vec())));
+        let columns = vec![TableColumn::new("Name", 100.), TableColumn::new("Expression", 160.), TableColumn::new("Skip", 60.)];
+        cx.new(|cx| {
+            let height = Table::row_height(cx);
+            let mut table = EditableTable::new(columns, model, height, cx);
+            table.set_enabled(enabled, cx);
+            table
+        })
+    };
+    let (regular, disabled) = (new(true), new(false));
+    Content::new(move |_, _| {
+        vec![
+            section(
+                "Tables to edit",
+                vec![focusable("Regular", sized(340., 130., &regular)), still("Disabled", sized(340., 130., &disabled))],
+            )
+            .note("A click on a cell edits it: a text, a text with choices, or a check box."),
+        ]
+    })
+}
