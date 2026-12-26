@@ -2333,3 +2333,12 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   after a start and about 0.2 for later ones, with or without Jolt around it, and the program stands still meanwhile
   (`NSOpenPanel`).
 - **Fork:** the button looks pressed from the press until the dialog shows. See also "Pressing a selected button shows nothing".
+
+### The calendar's arrows are black in dark themes
+
+- **IntelliJ:** the buttons that go a month or a year back and forth show microba's pictures (`ClassicCalendarPanel`, `back-16.png`
+  and the others), pure black in every theme, so they hardly show on a dark one. The row of the weekdays has its dark blue
+  (`activeCaption`) in light themes too.
+- **Jolt:** the same (`calendar_pane.rs`).
+- **Fork:** draw the arrows as SVG icons in the theme's icon color, which also makes them sharp (see "Raster icons scaled up by
+  repeating pixels"), and give the weekdays the calendar's own background.
