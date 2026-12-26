@@ -1251,6 +1251,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt** does the same (`Table::header_dragged`).
 - **Fork** could leave the lead on its cell.
 
+### Tables never scroll sideways
+
+- **IntelliJ:** a `JTable` always is as wide as its view (`getScrollableTracksViewportWidth`, unless `AUTO_RESIZE_OFF`, which only
+  the UI inspector's `StripeTable` sets). Many columns in a narrow window are squeezed together, down to 15 pixels each, and a
+  column can only be widened at the cost of those after it.
+- **Jolt** does the same (`Table::column_widths`, `table_header::resize_subsequent`).
+- **Fork** could give each column a least width that keeps it readable, and scroll sideways once they no longer fit.
+
 ### Columns come back as they were
 
 - **IntelliJ:** most tables forget the order and widths that their columns were given once the dialog closes.
