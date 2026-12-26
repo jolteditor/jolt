@@ -41,6 +41,12 @@ rust-embed = "8"
 serde_json = { version = "1", features = ["preserve_order"] }
 trash = "5"
 
+# What is packaged: smaller, for a build that takes longer.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
 # Unoptimized, writing one of the debug port's captures takes seconds.
 [profile.dev.package]
 image = { opt-level = 3 }
