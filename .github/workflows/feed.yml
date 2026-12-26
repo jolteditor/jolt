@@ -1,0 +1,77 @@
+# Offers a published release to the Jolts out there and to the install scripts: signs its feed, and puts it on the branch
+# `updates`, which Cloudflare Pages serves as updates.jolteditor.com. Can be run again for a tag, by hand.
+name: Feed
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: feed
+
+jobs:
+  feed:
+    name: Feed
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write
+      attestations: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the tool
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          cargo build --locked -p jolt-update --example release
+      - name: Get the release
+        run: |
+          gh release view "$TAG" --json body --jq .body > notes.md
+          gh release view "$TAG" --json isDraft,publishedAt --jq 'if .isDraft then error("it is a draft") else .publishedAt[:10] end' > date
+          gh release download "$TAG" --dir packages
+          for file in packages/*; do
+            gh attestation verify "$file" --repo "$GH_REPO" --source-ref "refs/tags/$TAG" \
+              --signer-workflow "$GH_REPO/.github/workflows/release.yml"
+          done
+      - name: Get what is there now
+        run: |
+          gh auth setup-git
+          git init --quiet --initial-branch updates site
+          cd site
+          git remote add origin "https://github.com/$GH_REPO"
+          if [ -n "$(git ls-remote origin refs/heads/updates)" ]; then git pull --quiet origin updates; fi
+      - name: Make the feed
+        env:
+          JOLT_FEED_KEY: ${{ contains(github.ref_name, '-nightly') && secrets.NIGHTLY_FEED_KEY || secrets.STABLE_FEED_KEY }}
+        run: |
+          cp packaging/updates/_headers packaging/updates/_redirects packaging/install.sh packaging/install.ps1 site
+          target/debug/examples/release feed packages "https://github.com/$GH_REPO/releases/download/$TAG" "$(cat date)" notes.md site
+      - name: Put it online
+        run: |
+          cd site
+          git add --all
+          git diff --cached --quiet && { echo "Nothing has changed."; exit; }
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit --quiet --message "Offer Jolt ${TAG#v}"
+          git push --quiet origin updates
+      - name: Wait until it is served
+        run: |
+          [[ $TAG = *-nightly* ]] && channel=nightly || channel=stable
+          for _ in {1..60}; do
+            curl -fsS --max-time 10 "https://updates.jolteditor.com/$channel.json" | cmp --silent - "site/$channel.json" && exit
+            sleep 10
+          done
+          echo "::error::updates.jolteditor.com does not have the new feed after 10 minutes"
+          exit 1

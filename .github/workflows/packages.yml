@@ -1,12 +1,25 @@
 # Makes the packages, and tries them: they are installed, update themselves, and go back from a version that doesn't start.
-# Nothing is published.
+# Nothing is published: release.yml does that with what this makes for a tag.
 name: Packages
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release's tag, such as v0.1.0
+        type: string
+        required: true
+    secrets:
+      MACOS_CERTIFICATE:
+        required: true
   push:
+    # Without this, every tag would start it.
+    branches: ["**"]
     paths:
+      - .github/workflows/feed.yml
       - .github/workflows/packages.yml
+      - .github/workflows/release.yml
       - packaging/**
       - crates/jolt/build.rs
       - crates/jolt/Cargo.toml
@@ -44,6 +57,8 @@ jobs:
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
+    # It has the secrets, and only takes tags.
+    environment: ${{ inputs.tag && 'release' || '' }}
     timeout-minutes: 90
     defaults:
       run:
@@ -53,6 +68,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Take the version from the tag
+        if: inputs.tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::$TAG is not a version"; exit 1; }
+          echo "JOLT_VERSION=${TAG#v}" >> "$GITHUB_ENV"
       - name: Install system libraries
         if: runner.os == 'Linux'
         run: |
@@ -66,7 +88,9 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
           rustup default stable
+      # Releases are built from scratch, so that nothing from another build gets into them.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ !inputs.tag }}
         with:
           save-if: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/distribution' }}
       - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
@@ -76,6 +100,16 @@ jobs:
         run: cargo build --locked --release -p jolt
       - name: Collect the licenses
         run: packaging/licenses.sh ${{ matrix.target }} target/licenses
+      # Only a release has the real one.
+      - name: Get the certificate
+        if: runner.os == 'macOS'
+        env:
+          MACOS_CERTIFICATE: ${{ inputs.tag && secrets.MACOS_CERTIFICATE || '' }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          [ -z "$TAG" ] || [ -n "$MACOS_CERTIFICATE" ] || { echo "::error::There is no MACOS_CERTIFICATE"; exit 1; }
+          identity=$(packaging/certificate.sh import)
+          echo "JOLT_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
       - name: Package
         run: |
           cat > target/package.sh <<'END'
@@ -140,6 +174,9 @@ jobs:
         run: |
           hdiutil attach -nobrowse -readonly -mountpoint /tmp/jolt target/packages/*.dmg
           codesign --verify --strict /tmp/jolt/Jolt.app
+          # What macOS knows the app by. An ad-hoc signature has the hash of the build here instead.
+          codesign --display --requirements - /tmp/jolt/Jolt.app 2> /dev/null | tee /dev/stderr |
+            grep -i "certificate .* = H\"$JOLT_SIGN_IDENTITY\"" > /dev/null
           /tmp/jolt/Jolt.app/Contents/MacOS/jolt --version
           hdiutil detach /tmp/jolt
       - name: Install the .deb and the .rpm
@@ -157,3 +194,27 @@ jobs:
             jolt --version
             dnf remove --assumeyes --quiet jolt
             test ! -e /usr/lib/jolt'
+
+  # As feed.yml does it, with a key for this run.
+  feed:
+    name: Feed
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: Packages for *
+          merge-multiple: true
+          path: packages
+      - name: Make a feed
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          cargo build --locked -p jolt-update --example release
+          release=target/debug/examples/release
+          $release key key
+          echo "New things" > notes.md
+          JOLT_FEED_KEY=$(cat key) $release feed packages https://example.com/packages 2027-01-05 notes.md site --trial

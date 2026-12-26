@@ -1,0 +1,54 @@
+# Makes a release from a tag such as v0.1.0. It stays a draft until someone has looked at it, written what is new and
+# published it, which starts feed.yml.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    name: Packages
+    uses: ./.github/workflows/packages.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets:
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+
+  draft:
+    name: Draft
+    needs: packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: Packages for *
+          merge-multiple: true
+          path: packages
+      # Someone who installs one of these by hand gets no updates: they wait for a repository.
+      - run: rm packages/*.deb packages/*.rpm
+      # Says that these files were built here, from this tag. feed.yml asks for it.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: packages/*
+      - name: Make the draft
+        run: |
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null); then
+            [ "$draft" = true ] || { echo "::error::$TAG is published already"; exit 1; }
+            gh release upload "$TAG" packages/* --clobber
+          else
+            [[ $TAG = *-* ]] && prerelease=--prerelease || prerelease=
+            gh release create "$TAG" packages/* --verify-tag --draft $prerelease --title "Jolt ${TAG#v}" --notes ""
+          fi

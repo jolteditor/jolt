@@ -1,8 +1,8 @@
 # Distribution
 
 How Jolt gets onto people's machines and stays up to date. So far there are the builds and tests in
-`.github/workflows/ci.yml`, the updater without its UI in `crates/jolt-update`, and the packages in `packaging`. Nothing
-is released yet: the rest is a plan.
+`.github/workflows/ci.yml`, the updater without its UI in `crates/jolt-update`, the packages in `packaging`, and the
+workflows that [make a release](#making-a-release). Nothing is released yet: the rest is a plan.
 
 ## Decisions
 
@@ -39,6 +39,8 @@ needs our signature.
 - **Cloudflare Pages serves it**, since the domain's DNS is at Cloudflare. It costs nothing at this size and lets us set
   how long files are cached (`_headers`): a few minutes, so that a release shows up soon. GitHub Pages would do as well,
   but doesn't document a way to set that.
+- **It serves the branch `updates`** of this repository, which only has the site's files. The workflow that signs a feed
+  commits it there, so GitHub needs no access to Cloudflare, and there is a history of what was offered when.
 - **The DNS record is "DNS only", not proxied.** Cloudflare's Bot Fight Mode may challenge programs that aren't browsers,
   covers the whole domain and
   [can't be skipped for one address](https://developers.cloudflare.com/bots/get-started/bot-fight-mode/) on the free
@@ -146,6 +148,8 @@ package manager can turn the check off in Settings, and `brew upgrade` and `wing
   then compares the version of the installed app: it skips an app that is as new as the cask, and
   upgrades one that is older ([FAQ](https://docs.brew.sh/FAQ)). The version in `Info.plist` therefore
   has to be right.
+- **The tap updates itself** with a workflow of its own, which looks at `stable.json` now and then. This repository then
+  needs no access to it, and a cask that is some hours late does no harm.
 - **The app can't tell that Homebrew installed it.** Homebrew moves it to `/Applications`, so it is
   the same app in the same place as from the `.dmg`. IntelliJ looks for `/homebrew/` in the path,
   which doesn't match there. With `auto_updates` it makes no difference: both update themselves.
@@ -294,8 +298,34 @@ Still to check: that access to folders and Homebrew's approval do carry over in 
   temporary keychain, which the workflow deletes afterwards.
 - **Moving to Apple's certificate later** changes the identity once.
 
-It is made with `openssl req -x509 -newkey rsa:3072 -nodes -days 10950`, with the extensions
-`keyUsage = critical,digitalSignature` and `extendedKeyUsage = critical,codeSigning`.
+`packaging/certificate.sh` makes it. Builds that aren't releases are signed with one made for that build alone.
+
+## Making a release
+
+1. Push a tag, `v0.1.0`. It gives the version, whatever `Cargo.toml` says. `release.yml` makes, signs and tries the
+   packages as `packages.yml` does for every change to them, and puts them in a draft of a release.
+2. Look at the draft, write what is new, and publish it. The notes are also what the updater shows.
+3. That starts `feed.yml`. It checks that the files are those that `release.yml` made from this tag
+   ([attestations](https://docs.github.com/en/actions/concepts/security/artifact-attestations)), signs the feed, commits it
+   to the branch `updates`, and waits until updates.jolteditor.com serves it. If something fails, run it again for the tag.
+
+A version that turns out bad is followed by a newer one: the updater takes no older version. Until then, reverting the
+commit on `updates` stops offering it.
+
+The `.deb` and `.rpm` aren't in the release as long as there is no repository for them.
+
+### To set up once
+
+1. **The certificate:** `packaging/certificate.sh new FILE`. Commit `packaging/certificate.crt`, which is public.
+2. **The feeds' keys:** `cargo run -p jolt-update --example release -- key FILE` for stable, for nightly and for the spare.
+   The public halves that it prints go in `crates/jolt-update/src/feed.rs`.
+3. **The secrets:** an environment `release` in the repository's settings that only tags `v*` can use, with
+   `MACOS_CERTIFICATE`, `STABLE_FEED_KEY` and `NIGHTLY_FEED_KEY`, each the contents of a file.
+4. **Backups** of all four files outside GitHub, which doesn't show secrets again. The spare key is nowhere else.
+5. **[Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)** in
+   the settings, so that nobody can exchange the files of a published release.
+6. **updates.jolteditor.com:** a Cloudflare Pages project for this repository with the production branch `updates`, no build
+   command, and no builds for other branches. The branch is there after the first release.
 
 ## Before the first release
 
@@ -311,8 +341,8 @@ It is made with `openssl req -x509 -newkey rsa:3072 -nodes -days 10950`, with th
   helps. Debian 13, Ubuntu 24.04 and Fedora are fine.
 - **The purple marks** on what isn't ported yet: release builds show them too (`JOLT_UNPORTED_MARKS=0` hides them).
 - **A log file.** What Jolt logs is lost when it isn't started from a terminal.
-- **updates.jolteditor.com**, and a workflow that signs the feeds and writes the lists for the install scripts.
-- **The keys:** the macOS certificate, and those of the update feed with their spare.
+- **[The keys and updates.jolteditor.com](#to-set-up-once).** The two release workflows have only been checked in parts, as
+  they need them.
 
 ## Order of work
 
