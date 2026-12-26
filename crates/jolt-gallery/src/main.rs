@@ -10,6 +10,7 @@
 mod actions;
 mod capture;
 mod gallery;
+mod owner;
 mod pages;
 mod source;
 mod specimen;

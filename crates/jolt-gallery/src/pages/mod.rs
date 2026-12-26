@@ -6,6 +6,7 @@ mod buttons;
 mod choices;
 mod completion;
 mod dialogs;
+mod documentation;
 mod fields;
 mod lists;
 mod panels;
@@ -84,7 +85,7 @@ pub const PAGES: &[Page] = &[
     page!("menus", "Menus", POPUPS, ["popup_menu"], popups::menus),
     page!("list-popups", "List popups", POPUPS, ["list_popup", "popup_window"], popups::list_popups),
     page!("completion", "Completion", POPUPS, ["lookup_popup"], completion::completion),
-    page!("documentation", "Documentation", POPUPS, ["highlight_hover_popup", "documentation_pane"], popups::documentation),
+    page!("documentation", "Documentation", POPUPS, ["highlight_hover_popup", "documentation_pane"], documentation::documentation),
     page!("tooltips", "Tooltips", POPUPS, ["help_tooltip", "validation_popup", "expandable_items"], popups::tooltips),
     page!("hints", "Editor hints", POPUPS, ["editor_hint", "parameter_info"], balloons::hints),
     page!("balloons", "Balloons", POPUPS, ["balloon", "tool_window_balloon", "label_balloon"], balloons::balloons),

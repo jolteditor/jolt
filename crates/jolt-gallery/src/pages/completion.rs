@@ -14,6 +14,7 @@ use jolt_ui::documentation_pane::Documentation;
 use jolt_ui::lookup_popup::{Anchor, Lookup, LookupContents, LookupEvent, LookupItem};
 
 use crate::gallery::{Content, say};
+use crate::owner::{Owner, watch};
 use crate::specimen::{opens, section};
 
 /// The popup while it shows, and what closes it or gives it keys.
@@ -55,36 +56,12 @@ impl Suggestions {
             // The popup is busy with the click.
             cx.defer(move |cx| drop(owner.update(cx, |_, window, cx| this.update(cx, |this, cx| this.answer(event, window, cx)))));
         });
-        let this = cx.weak_entity();
-        let keys = cx.intercept_keystrokes(move |event, window, cx| {
-            let is_ours = window.window_handle() == owner;
-            if is_ours && this.update(cx, |this, cx| this.key(&event.keystroke, window, cx)).unwrap_or(false) {
-                cx.stop_propagation();
-            }
-        });
-        let activation = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
-                this.close(cx);
-            }
-        });
-        let origin = window.bounds().origin;
-        let moved = cx.observe_window_bounds(window, move |this, window, cx| {
-            if window.bounds().origin != origin {
-                this.close(cx);
-            }
-        });
         let theme = cx.theme();
         let (font, size) = (theme.editor_font(), theme.editor_font_size);
         let anchor = Anchor { at: at.bottom_left(), line_height: px(22.) };
         self.contents.selected = 0;
         let lookup = Lookup::open(self.contents.clone(), anchor, font, size, on_event, window, cx);
-        self.shown = Some(Shown { lookup, anchor, _subscriptions: [keys, activation, moved] });
-    }
-
-    fn close(&mut self, cx: &mut Context<Self>) {
-        if let Some(shown) = self.shown.take() {
-            shown.lookup.close(cx);
-        }
+        self.shown = Some(Shown { lookup, anchor, _subscriptions: watch(window, cx) });
     }
 
     fn select(&mut self, item: usize, window: &Window, cx: &mut Context<Self>) {
@@ -144,9 +121,11 @@ impl Suggestions {
             LookupEvent::Action(..) | LookupEvent::ShowsBulb(_) => {}
         }
     }
+}
 
+impl Owner for Suggestions {
     /// The keys that an editor passes on (`LookupActionHandler`); whether it was one.
-    fn key(&mut self, key: &Keystroke, window: &Window, cx: &mut Context<Self>) -> bool {
+    fn key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(shown) = &self.shown else { return false };
         if shown.lookup.key(key, cx) {
             return true;
@@ -166,6 +145,12 @@ impl Suggestions {
             _ => return false,
         }
         true
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if let Some(shown) = self.shown.take() {
+            shown.lookup.close(cx);
+        }
     }
 }
 

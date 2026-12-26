@@ -92,6 +92,14 @@ pub fn opened(name: impl Into<SharedString>, open: impl Fn(Bounds<Pixels>, &mut 
     Specimen { name, element: element.into_any_element(), kind: Kind::Opened }
 }
 
+impl Specimen {
+    /// Told of a press anywhere else in the window.
+    pub fn on_press_elsewhere(self, pressed: impl Fn(&mut App) + 'static) -> Self {
+        let element = div().child(self.element).on_mouse_down_out(move |_, _, cx| pressed(cx)).into_any_element();
+        Self { element, ..self }
+    }
+}
+
 pub struct Section {
     pub title: SharedString,
     pub note: Option<SharedString>,

@@ -438,6 +438,40 @@ mod tests {
         assert_eq!(turn("Empty", 0., -30.), -30.);
     }
 
+    /// The popups of an editor, which don't close by themselves.
+    #[gpui::test]
+    fn a_press_elsewhere_closes_what_an_editor_would(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            crate::actions::init(cx);
+            cx.set_global(Specimens::recorded());
+        });
+        for page in ["completion", "documentation"] {
+            cx.update(|cx| open(Some(page), true, cx).detach());
+            cx.run_until_parked();
+            let window = cx.windows()[0];
+            let placed = cx.update(|cx| cx.global::<Specimens>().placed());
+            let buttons: Vec<_> =
+                placed.iter().filter(|placed| placed.kind == crate::specimen::Kind::Opened).map(|placed| placed.bounds.center()).collect();
+            let mut popups_after = |at| {
+                VisualTestContext::from_window(window, cx).simulate_click(at, gpui::Modifiers::default());
+                cx.run_until_parked();
+                cx.windows().len() - 1
+            };
+            let elsewhere = gpui::point(placed[0].bounds.left(), placed[0].bounds.top() - px(12.));
+            for (index, &button) in buttons.iter().enumerate() {
+                assert_eq!([button, elsewhere].map(&mut popups_after), [1, 0], "{page}: opened, then a press elsewhere");
+                assert_eq!([button, button].map(&mut popups_after), [1, 0], "{page}: its button again");
+                let other = buttons[(index + 1) % buttons.len()];
+                if other != button {
+                    assert_eq!([button, other, elsewhere].map(&mut popups_after), [1, 1, 0], "{page}: another button");
+                }
+            }
+            window.update(cx, |_, window, _| window.remove_window()).ok();
+            cx.run_until_parked();
+        }
+    }
+
     /// Presses everything on the pages whose popups belong to a component, and looks where on the screen they open.
     #[gpui::test]
     fn popups_open_at_their_components(cx: &mut TestAppContext) {

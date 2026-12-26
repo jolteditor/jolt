@@ -1,20 +1,17 @@
 //! What opens in a window of its own.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{App, AppContext as _, Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div, px};
+use gpui::{App, AppContext as _, Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div};
 use jolt_ui::button::Button;
-use jolt_ui::documentation_pane::{self, Documentation, MarkdownText};
 use jolt_ui::form::context_help_for;
 use jolt_ui::help_tooltip::{HelpTooltip, TipPanel};
-use jolt_ui::highlight_hover_popup::{self, Contents, Fix, Place, ShownPopup};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, Numbering};
 use jolt_ui::popup_menu::{ContextMenu, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::validation_popup::ValidationTooltip;
 
 use super::{open_list, say_choice};
-use crate::gallery::{Content, say};
+use crate::gallery::Content;
 use crate::specimen::{Specimen, opened, rested, section, still};
 
 /// Has the menu that the page shows, and draws it over the window.
@@ -117,65 +114,6 @@ pub fn list_popups(_: &mut Window, _: &mut App) -> Content {
                 list("Empty", None, style, Vec::new),
             ],
         )]
-    })
-}
-
-fn documented() -> Documentation {
-    Documentation {
-        path: Some("jolt_ui::button".into()),
-        definition: Some("pub fn default_button(mut self, default: bool) -> Self".into()),
-        language: Some("rust".into()),
-        description:
-            "Makes it the **default** button, which is filled.\n\n- `Enter` presses it in a dialog.\n- There is one in a dialog.\n\n\
-                      See [the guidelines](https://jolteditor.com)."
-                .into(),
-        markdown: true,
-    }
-}
-
-pub fn documentation(_: &mut Window, _: &mut App) -> Content {
-    let shown: Rc<RefCell<Option<(&'static str, ShownPopup)>>> = Rc::default();
-    Content::new(move |_, cx| {
-        let popup = |name: &'static str, message: Option<&'static str>, documented_too: bool| {
-            let shown = shown.clone();
-            opened(name, move |bounds, window, cx| {
-                if let Some((of, popup)) = shown.borrow_mut().take() {
-                    popup.close(cx);
-                    if of == name {
-                        return;
-                    }
-                }
-                let (documentation, fix) = (documented(), Fix::Found("Remove unused import".into()));
-                let contents = Contents {
-                    message,
-                    fix: message.is_some().then_some(&fix),
-                    shows_fix: true,
-                    documentation: documented_too.then_some((&documentation, |_, _, _| Vec::new())),
-                    documents_on_hover: true,
-                };
-                let place = Place::Under { at: bounds.bottom_left(), line_height: px(22.) };
-                *shown.borrow_mut() =
-                    Some((name, highlight_hover_popup::show(&contents, place, Rc::new(|_, cx| say("Pressed a fix", cx)), window, cx)));
-            })
-        };
-        let markdown = "### A heading\nText with `code`, **bold** and *italic*, and a [link](https://jolteditor.com).\n\n1. One\n2. Two\n\n\
-                        > A quote\n\n```\nlet code = true;\n```";
-        let background = documentation_pane::background(cx);
-        vec![
-            section(
-                "Over the editor",
-                vec![
-                    popup("Problem", Some("unused import: <code>gpui::div</code>"), false),
-                    popup("Documentation", None, true),
-                    popup("Problem and documentation", Some("unused import: <code>gpui::div</code>"), true),
-                ],
-            )
-            .note("Press a button again to close its popup."),
-            section(
-                "In a pane",
-                vec![still("Markdown", div().p(px(8.)).bg(background).child(MarkdownText::new(markdown, 360., background)))],
-            ),
-        ]
     })
 }
 
