@@ -33,6 +33,12 @@ file="jolt-$version-macos-$(lipo -archs "$program" | sed 's/arm64/aarch64/')"
 rm -f "$out/$file.tar.gz" "$out/$file.dmg"
 COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$work/image" -czf "$out/$file.tar.gz" "$name.app"
 ln -s /Applications "$work/image/Applications"
-hdiutil create -quiet -volname "$name" -srcfolder "$work/image" -fs HFS+ -format ULMO "$out/$file.dmg"
+# It fails now and then, as long as something else in macOS still has the new volume open.
+for pause in 2 5 10 end; do
+  if hdiutil create -ov -volname "$name" -srcfolder "$work/image" -fs HFS+ -format ULMO "$out/$file.dmg" > "$work/log" 2>&1; then break; fi
+  cat "$work/log" >&2
+  [ $pause != end ] || exit 1
+  sleep $pause
+done
 echo "$out/$file.dmg"
 echo "$out/$file.tar.gz"
