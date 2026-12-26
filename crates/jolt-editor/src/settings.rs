@@ -177,12 +177,20 @@ pub struct CompletionSettings {
     pub select_by_characters: bool,
     /// `AUTOCOMPLETE_ON_CODE_COMPLETION`: a single suggestion asked for is inserted at once.
     pub insert_single: bool,
+    /// `AUTOCOMPLETE_ON_SMART_TYPE_COMPLETION`: the same for Type-Matching Completion.
+    pub insert_single_smart: bool,
+    /// `INSERT_PARENTHESES_AUTOMATICALLY`.
+    pub parentheses: bool,
     /// `AUTO_POPUP_JAVADOC_INFO` and `JAVADOC_INFO_DELAY`.
     pub documentation: bool,
     pub documentation_delay_ms: u64,
     /// `AUTO_POPUP_PARAMETER_INFO` and `PARAMETER_INFO_DELAY`.
     pub parameter_info: bool,
     pub parameter_info_delay_ms: u64,
+    /// `SHOW_PARAMETER_NAME_HINTS_ON_COMPLETION`: a call inserted says what it takes.
+    pub parameter_names: bool,
+    /// `SHOW_FULL_SIGNATURES_IN_PARAMETER_INFO`, else only the parameters.
+    pub full_signatures: bool,
     /// How large the list gets by itself.
     pub limits: jolt_ui::lookup_popup::LookupLimits,
     /// A light bulb in the list for what else can be done with an item (`completion.show.intention.icon`).
@@ -200,10 +208,14 @@ impl Default for CompletionSettings {
             auto_popup: true,
             select_by_characters: false,
             insert_single: true,
+            insert_single_smart: true,
+            parentheses: true,
             documentation: false,
             documentation_delay_ms: 500,
             parameter_info: true,
             parameter_info_delay_ms: 1000,
+            parameter_names: false,
+            full_signatures: false,
             limits: Default::default(),
             shows_bulb: true,
             commands: true,

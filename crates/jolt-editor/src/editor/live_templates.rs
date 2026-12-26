@@ -55,6 +55,7 @@ fn item(template: &LiveTemplate, typed: usize, argument: Option<String>) -> Comp
         after: (0, 0),
         insert: key,
         is_snippet: false,
+        is_callable: false,
         is_word: false,
         template: Some(TemplateItem { template, argument }),
         postfix: None,

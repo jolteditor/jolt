@@ -59,6 +59,7 @@ fn item(form: Rc<Form>, typed: usize) -> CompletionItem {
         after: (0, 0),
         insert: form.key.to_string().into(),
         is_snippet: false,
+        is_callable: false,
         is_word: false,
         template: None,
         postfix: Some(form),

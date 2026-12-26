@@ -24,7 +24,7 @@ impl EditorArea {
         self.tabs.iter().find(|tab| shows(&tab.content) || tab.mirrors.values().any(shows)).map(|tab| tab.path.clone())
     }
 
-    pub(super) fn active_editor(&self) -> Option<(PathBuf, Entity<Editor>)> {
+    pub(crate) fn active_editor(&self) -> Option<(PathBuf, Entity<Editor>)> {
         let tab = self.tabs.get(self.active?)?;
         let TabContent::Editor(editor) = &tab.content else { return None };
         Some((tab.path.clone(), editor.clone()))
@@ -73,6 +73,11 @@ impl EditorArea {
             }
         }
         found
+    }
+
+    /// The files edited lately.
+    pub(crate) fn edited_files(&self) -> std::collections::HashSet<PathBuf> {
+        self.places.change_places().map(|place| place.path.clone()).collect()
     }
 
     pub(crate) fn remove_places(&mut self, edited: bool, places: &[Place]) {

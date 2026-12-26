@@ -1301,7 +1301,6 @@ impl ContextMenu {
     ) {
         let popup = cx.new(|cx| {
             let list = crate::list_popup::ListPopup::new(title, entries, cx).with_style(style);
-            let list = if style.speed_search { list.with_speed_search() } else { list };
             if let Some(hint) = style.search_hint { list.searchable(hint, cx) } else { list }
         });
         let mut position = position;

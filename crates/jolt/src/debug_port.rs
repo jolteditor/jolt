@@ -421,7 +421,10 @@ impl State {
                 }
                 "open" => {
                     // open PATH: as from the project view.
-                    let path = args.first().ok_or("expected PATH")?;
+                    let path = args.join(" ");
+                    if path.is_empty() {
+                        return Err("expected PATH".into());
+                    }
                     if !jolt_workbench::open_in(window, path.into(), cx) {
                         return Err("no workbench".into());
                     }

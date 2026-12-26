@@ -72,6 +72,7 @@ platform/icons/src/expui/nodes/textArea.svg
 # File types
 platform/icons/src/expui/fileTypes/text.svg
 platform/icons/src/expui/fileTypes/scratches.svg
+platform/icons/src/expui/fileTypes/scratch.svg
 platform/icons/src/expui/fileTypes/unknown.svg
 platform/icons/src/expui/fileTypes/anyType.svg
 platform/icons/src/expui/fileTypes/json.svg
@@ -275,6 +276,7 @@ platform/icons/src/expui/toolwindows/hierarchy@20x20.svg
 # Quick Definition's toolbar
 platform/icons/src/expui/actions/playBack.svg
 platform/icons/src/expui/actions/playForward.svg
+platform/icons/src/actions/colors.svg
 
 # Files of the languages whose support isn't the platform's: Python's own (PythonParserIcons.PythonFile), and what the
 # platform has for the plugins of the others (AllIcons.FileTypes and AllIcons.Language)

@@ -47,6 +47,19 @@ impl FileType {
         !self.binary && self.icon != file_types::IGNORED && ![&DIRECTORY, &PLAIN_TEXT].contains(&self) && self.name != "SVG"
     }
 
+    /// The name of its language (`Language.getDisplayName`), which some types show otherwise.
+    pub fn language_name(&self) -> &'static str {
+        match self.name {
+            "EditorConfig" | "SVG" => self.name,
+            _ => self.display_name,
+        }
+    }
+
+    /// `getDefaultExtension`: the extension of a new file.
+    pub fn default_extension(&self) -> Option<&'static str> {
+        self.extensions.first().copied()
+    }
+
     const fn shown_as(mut self, display_name: &'static str) -> Self {
         self.display_name = display_name;
         self
@@ -66,21 +79,21 @@ impl FileType {
 /// `GotoFileModel.DIRECTORY_FILE_TYPE_REF`: what the search for files takes folders for.
 pub(crate) static DIRECTORY: FileType = text("Directory", nodes::FOLDER, &[]);
 /// `PlainTextFileType`, also the type of a file of no other whose content is text.
-static PLAIN_TEXT: FileType = text("PLAIN_TEXT", file_types::TEXT, &["txt", "lock"]).shown_as("Plain text");
+pub(crate) static PLAIN_TEXT: FileType = text("PLAIN_TEXT", file_types::TEXT, &["txt", "lock"]).shown_as("Plain text");
 /// `UnknownFileType`.
 static UNKNOWN: FileType = text("UNKNOWN", file_types::ANY_TYPE, &[]).shown_as("Unknown").binary();
 
 static TYPES: [FileType; 28] = [
-    text("AnalysisIgnore", file_types::IGNORED, &[]).file_names(&[".analysisignore"]),
+    text("AnalysisIgnore", file_types::IGNORED, &["analysisignore"]),
     text("C", file_types::C, &["c"]),
     text("C#", file_types::C_SHARP, &["cs"]),
     text("C++", file_types::CPP, &["cpp", "cc", "cxx", "c++", "h", "hpp", "hh", "hxx", "h++", "inl", "ipp", "tpp", "cppm", "ixx"]),
     text("CSS", file_types::CSS, &["css"]),
-    text("EditorConfig", file_types::EDITOR_CONFIG, &[]).shown_as("File containing settings for editor").file_names(&[".editorconfig"]),
-    text("GitIgnore file", file_types::IGNORED, &[]).shown_as(".gitignore (GitIgnore)").file_names(&[".gitignore"]),
+    text("EditorConfig", file_types::EDITOR_CONFIG, &["editorconfig"]).shown_as("File containing settings for editor"),
+    text("GitIgnore file", file_types::IGNORED, &["gitignore"]).shown_as(".gitignore (GitIgnore)"),
     text("Go", file_types::GO, &["go"]),
     text("HTML", file_types::HTML, &["html", "htm", "xhtml"]),
-    text("IgnoreLang file", file_types::IGNORED, &[]).shown_as(".ignore (IgnoreLang)").file_names(&[".ignore", ".dockerignore"]),
+    text("IgnoreLang file", file_types::IGNORED, &["ignore"]).shown_as(".ignore (IgnoreLang)").file_names(&[".dockerignore"]),
     text("JAVA", file_types::JAVA, &["java"]).shown_as("Java"),
     text("JavaScript", file_types::JAVASCRIPT, &["js", "mjs", "cjs", "jsx"]),
     text("JSON", file_types::JSON, &["json", "jsonc", "webmanifest"]).file_names(&[".prettierrc", ".eslintrc", ".babelrc"]),
@@ -149,9 +162,14 @@ fn holds_text(path: &Path) -> bool {
     read > 0 && !head[..read].contains(&0) && utf8
 }
 
-/// The icon of a file's type.
+/// The icon of a file: its type's, with a mark for a scratch file.
 pub fn file_icon_for(path: &Path) -> &'static str {
-    of_file(path).icon
+    patched_icon(path, of_file(path).icon)
+}
+
+/// `ScratchRootType.patchIcon`, over a file's own icon.
+pub(crate) fn patched_icon(path: &Path, icon: &'static str) -> &'static str {
+    if crate::scratches::is_scratch(path) { jolt_ui::scratch_icon(icon) } else { icon }
 }
 
 /// The icon of the type of files with this name, without a look at the content.
@@ -192,11 +210,13 @@ mod tests {
         assert_eq!(name("a.bin"), None);
     }
 
+    /// The languages without highlighting.
+    const PLAIN: [&str; 2] = ["EditorConfig", "Properties"];
+
     /// A language with highlighting has a file type.
     #[test]
     fn languages_have_types() {
-        let mut files = TYPES.iter().filter(|file_type| file_type.is_language() && file_type.name != "Properties");
-        for file_type in &mut files {
+        for file_type in TYPES.iter().filter(|file_type| file_type.is_language() && !PLAIN.contains(&file_type.name)) {
             for extension in file_type.extensions {
                 let file = format!("a.{extension}");
                 assert!(jolt_syntax::Language::for_path(Path::new(&file)).is_some(), "{file}");

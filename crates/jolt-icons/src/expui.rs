@@ -63,6 +63,7 @@ icons! {
         MOVE_TO_LEFT_SIDE_BY_SIDE = "expui/actions/moveToLeftSideBySide.svg",
         MOVE_TO_RIGHT = "expui/actions/moveToRight.svg",
         MOVE_TO_RIGHT_SIDE_BY_SIDE = "expui/actions/moveToRightSideBySide.svg",
+        COLORS = "actions/colors.svg",
     }
     run {
         RUN = "expui/run/run.svg",
@@ -105,6 +106,7 @@ icons! {
         GITIGNORE = "expui/fileTypes/gitignore.svg",
         IGNORED = "expui/fileTypes/ignored.svg",
         SHELL = "expui/fileTypes/shell.svg",
+        SCRATCH = "expui/fileTypes/scratch.svg",
         HTML = "expui/fileTypes/html.svg",
         CSS = "expui/fileTypes/css.svg",
         JAVASCRIPT = "expui/fileTypes/javaScript.svg",

@@ -147,6 +147,7 @@ impl Offered {
                 after: (0, 0),
                 insert: "".into(),
                 is_snippet: false,
+                is_callable: false,
                 is_word: false,
                 template: None,
                 postfix: None,

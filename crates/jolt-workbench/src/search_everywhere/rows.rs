@@ -245,7 +245,7 @@ fn file_row(file: &FileItem, selected: bool, root: &Path, width: f32, window: &W
         None => (String::new(), None),
     };
     let icon = match file.folder {
-        false => crate::project_view::file_icon(&file.name),
+        false => crate::file_type::patched_icon(&file.path, crate::project_view::file_icon(&file.name)),
         true if file.path == root => nodes::MODULE,
         true => nodes::FOLDER,
     };

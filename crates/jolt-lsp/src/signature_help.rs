@@ -26,6 +26,21 @@ pub struct Signature {
     pub label: String,
     /// The current parameter's place in the label, in bytes.
     pub current: Option<Range<usize>>,
+    /// Where all its parameters are in the label, if the server says so.
+    parameters: Option<Range<usize>>,
+}
+
+/// `CodeInsightBundle`'s `parameter.info.no.parameters`.
+const NO_PARAMETERS: &str = "<no parameters>";
+
+impl Signature {
+    /// The signature without what surrounds its parameters (`MethodParameterInfoHandler.getUIPresentation`).
+    pub fn parameters_only(self) -> Self {
+        let Some(Range { start, end }) = self.parameters else { return self };
+        let label = if start == end { NO_PARAMETERS.to_owned() } else { self.label[start..end].to_owned() };
+        let current = self.current.map(|current| current.start - start..current.end - start);
+        Self { parameters: Some(0..label.len()), label, current }
+    }
 }
 
 pub(crate) fn capabilities() -> SignatureHelpClientCapabilities {
@@ -82,9 +97,13 @@ fn signatures(help: SignatureHelp) -> Option<Signatures> {
         .into_iter()
         .map(|signature| {
             let parameters = signature.parameters.unwrap_or_default();
-            let current = current_parameter(parameters.len(), signature.active_parameter, help.active_parameter)
-                .and_then(|current| parameter_ranges(&signature.label, &parameters).swap_remove(current));
-            Signature { label: signature.label, current }
+            let current = current_parameter(parameters.len(), signature.active_parameter, help.active_parameter);
+            let ranges = parameter_ranges(&signature.label, &parameters);
+            let all: Option<Vec<_>> = ranges.iter().cloned().collect();
+            // All of them in their order, or there are none.
+            let all = all.filter(|all| all.is_sorted_by(|a, b| a.end <= b.start));
+            let parameters = all.map(|all| all.first().map_or(0, |first| first.start)..all.last().map_or(0, |last| last.end));
+            Signature { label: signature.label, current: current.and_then(|current| ranges[current].clone()), parameters }
         })
         .collect();
     (!all.is_empty()).then_some(Signatures { all, active })

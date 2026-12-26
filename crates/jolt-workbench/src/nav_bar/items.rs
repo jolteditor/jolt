@@ -6,6 +6,7 @@
 // - platform/navbar/frontend/src/vm/impl/NavBarVmImpl.kt (autoExpand)
 // - platform/platform-impl/src/com/intellij/ide/navigationToolbar/DefaultNavBarExtension.java
 // - platform/lsp-impl/src/impl/features/documentSymbol/LspNavBarModelExtension.kt
+// - platform/lang-impl/src/com/intellij/ide/scratch/ScratchFileServiceImpl.java (NavBarExtension)
 
 //! What the navigation bar shows: folders, files and what a file declares.
 
@@ -92,6 +93,8 @@ impl Item {
     pub fn text(&self) -> SharedString {
         match self.symbol() {
             Some(symbol) => symbol.name.clone().into(),
+            // `ScratchRootType`'s display name.
+            None if matches!(self, Self::Folder(path) if is_scratch_root(path)) => "Scratches".into(),
             // The root of the file system has no name.
             None => {
                 let path = self.path();
@@ -128,18 +131,24 @@ impl Item {
     }
 }
 
-/// The bar's items for a file or folder and the symbols of it around `caret`, up from the project's folder, or from the
-/// root of the file system for one outside it.
+/// `ScratchFileServiceImpl.NavBarExtension.additionalRoots`: the folder that scratch files are in.
+fn is_scratch_root(folder: &Path) -> bool {
+    crate::project_view::scratch_dir().is_some_and(|scratches| folder == scratches)
+}
+
+/// The bar's items for a file or folder and the symbols of it around `caret`, up from the project's folder or the scratch
+/// files' one, or from the root of the file system for one in neither.
 pub(crate) fn trail(target: Item, root: &Path, members: Option<(&Rc<Members>, usize)>) -> Vec<Item> {
     let path = target.path().to_owned();
     if matches!(target, Item::File { local: false, .. }) {
         return vec![target];
     }
-    let inside = path.starts_with(root);
+    let scratches = crate::project_view::scratch_dir();
+    let root = [Some(root), scratches.as_deref()].into_iter().flatten().find(|root| path.starts_with(root));
     let mut folders: Vec<Item> = path
         .ancestors()
         .skip(1)
-        .take_while(|folder| !inside || folder.starts_with(root))
+        .take_while(|folder| root.is_none_or(|root| folder.starts_with(root)))
         .filter(|folder| !folder.as_os_str().is_empty())
         .map(|folder| Item::Folder(folder.to_owned()))
         .collect();

@@ -305,6 +305,10 @@ impl Workbench {
             }
             _ if self.perform_layout_action(id, window, cx) || self.perform_quick_switch(id, window, cx) => {}
             "ToggleCompactMode" => super::quick_switch::toggle_compact_mode(cx),
+            "EnableCommandCompletion" => {
+                let settings = jolt_editor::CompletionSettings::get(cx);
+                cx.set_global(jolt_editor::CompletionSettings { commands: !settings.commands, ..settings });
+            }
             "ToggleDistractionFreeMode" => self.toggle_distraction_free_mode(window, cx),
             "TogglePresentationMode" => self.toggle_presentation_mode(window, cx),
             "ToggleZenMode" => self.toggle_zen_mode(window, cx),

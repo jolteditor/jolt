@@ -80,6 +80,7 @@ mod remotes_dialog;
 mod rename_dialog;
 mod reset_dialog;
 mod rollback_dialog;
+mod scratches;
 mod search_everywhere;
 mod semantic_colors;
 mod stage_tree;

@@ -4,6 +4,8 @@
 // - platform/core-ui/src/ui/BadgeDotProvider.kt
 // - platform/core-ui/src/ui/icons/HoledIcon.kt
 // - platform/core-ui/src/util/IconUtil.kt (colorize, desaturate)
+// - platform/core-ui/src/ui/icons/IconWithOverlay.java
+// - platform/lang-impl/src/com/intellij/ide/scratch/ScratchFileTypeIcon.java
 
 //! Icons: SVGs from `jolt-icons`, recolored for the active theme and rasterized at the
 //! window's scale factor. gpui's own `svg()` element paints a single color, which would flatten
@@ -18,8 +20,8 @@
 //! size, a stroke a pixel wide or thinner is a hairline to tiny-skia, which spreads a pixel of
 //! coverage over each row it crosses rather than the stroke's area.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 
 use gpui::{
     App, DevicePixels, Global, Hsla, ImageSource, IntoElement, ParentElement, Pixels, RenderImage, RenderOnce, SharedString, Styled,
@@ -55,6 +57,33 @@ struct Style {
     badge: Option<u32>,
 }
 
+/// What the paths of scratch files' icons start with, before the path of their type's.
+const SCRATCH: &str = "scratch:";
+
+/// The icon of a scratch file whose type has `icon` (`ScratchFileTypeIcon`).
+pub fn scratch_icon(icon: &'static str) -> &'static str {
+    static ICONS: Mutex<BTreeMap<&str, &str>> = Mutex::new(BTreeMap::new());
+    // One for each type of file, kept for good.
+    ICONS.lock().unwrap().entry(icon).or_insert_with(|| format!("{SCRATCH}{icon}").leak())
+}
+
+/// `IconWithOverlay.paintIcon`: the icon `main` with a hole, and the scratch files' overlay in it.
+fn scratch_svg(main: &str, style: Style, cx: &App) -> Option<Vec<u8>> {
+    let style = Style { dark: style.dark, ..Style::default() };
+    let [main, overlay] = [main, crate::icons::file_types::SCRATCH].map(|path| icon_svg(path, style, cx));
+    let [main, overlay] = [main?, overlay?].map(|svg| sized(&element(&svg), MARKED_SIZE));
+    // `ScratchFileTypeIcon.getOverlayShape`: around the overlay's circle and one pixel more, in the top right corner and a
+    // pixel out of it.
+    let radius = 3.5 + 1.;
+    let (x, y) = (MARKED_SIZE - radius + 1., radius - 1.);
+    let area = format!(r#"width="{MARKED_SIZE}" height="{MARKED_SIZE}""#);
+    let hole = format!(r#"<rect {area} fill="white"/><circle cx="{x}" cy="{y}" r="{radius}" fill="black"/>"#);
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" {area}><mask id="scratch-hole" maskUnits="userSpaceOnUse" x="0" y="0" {area}>{hole}</mask><g mask="url(#scratch-hole)">{main}</g>{overlay}</svg>"##
+    );
+    Some(svg.into_bytes())
+}
+
 /// Rendered icons by path, scale factor and style, for one theme generation.
 #[derive(Default)]
 struct IconCache {
@@ -69,8 +98,10 @@ fn icon_svg(path: &str, style: Style, cx: &App) -> Option<Vec<u8>> {
     let theme: &Theme = cx.theme();
     let checkbox_palette = jolt_icons::checkbox::in_scope(path).then(|| theme.checkbox_palette());
     let spinning = crate::spinning_icon::frame_svg(path, theme);
+    let scratch = path.strip_prefix(SCRATCH);
     let svg: std::borrow::Cow<'static, [u8]> = match style.stroke {
         Some(rgba) => jolt_icons::stroke_icon(path, color_from_u32(rgba)),
+        None if let Some(main) = scratch => scratch_svg(main, style, cx).map(Into::into),
         None if spinning.is_some() => spinning.map(|svg| svg.into_bytes().into()),
         // Check boxes take the theme's palette by element id, switches the colors their elements
         // name; other icons by color.

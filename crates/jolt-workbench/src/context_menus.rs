@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use crate::analysis_ignore::Cancel;
 use crate::bookmarks::BookmarkState;
 use crate::changes_comparator::system_independent;
+use crate::scratches::CHANGE_LANGUAGE;
 use gpui::App;
 use jolt_git::{FileStatus, Repository, RepositoryState};
 use jolt_ui::input_popup::InputMessage;
@@ -171,8 +172,17 @@ pub(crate) fn project_view_menu(context: &FileContext, cx: &App) -> Vec<MenuEntr
     let git_group = ActionGroups::entries_at("Git.ContextMenu", PROJECT_VIEW_POPUP, cx);
     present(ActionGroups::entries_at("ProjectViewPopupMenu", PROJECT_VIEW_POPUP, cx), &|item| match item.id.as_ref() {
         id if crate::bookmarks::is_action(id) => context.bookmark.present_item(item, cx),
+        CHANGE_LANGUAGE => present_change_language(item, context, cx),
         _ => present_project_view(item, context, &new_group, &git_group),
     })
+}
+
+/// `ScratchChangeLanguageAction.update`: for scratch files.
+fn present_change_language(item: &mut MenuItem, context: &FileContext, cx: &App) -> bool {
+    let Some(text) = crate::scratches::change_language_text(context.paths(), cx) else { return false };
+    item.text = text.into();
+    item.set_enabled(true);
+    true
 }
 
 /// The main menu's New (`NewActionGroup` with `WeighingNewActionGroup`): what the Project view's has, `ActionPlaces.MAIN_MENU`'s
@@ -236,6 +246,7 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
         "FindUsages" | "ShowUsages" | "ReformatCode" | "OptimizeImports" => {}
         // `SynchronizeCurrentFileAction`: the selected files read again from disk.
         "SynchronizeCurrentFile" => item.set_enabled(true),
+        CHANGE_LANGUAGE => return false,
         // `RenameElementAction` on a file or folder: the Rename dialog.
         "RenameElement" => item.set_enabled(true),
         // `CopyReferencePopup` performs itself: it lists the paths in a popup of its own.
@@ -384,6 +395,7 @@ pub(crate) fn nav_bar_menu(context: &FileContext, is_symbol: bool, cx: &App) -> 
             item.set_enabled(false);
             true
         }
+        CHANGE_LANGUAGE => present_change_language(item, context, cx),
         _ => present_project_view(item, context, &new_group, &git_group),
     })
 }
@@ -422,6 +434,7 @@ pub(crate) fn bookmarks_menu(view: &crate::bookmarks::BookmarksView, context: Op
     let git_group = ActionGroups::entries_at("Git.ContextMenu", BOOKMARKS_VIEW_POPUP, cx);
     present(entries, &|item| match item.id.as_ref() {
         id if id.starts_with("BookmarksView.") || id == "OpenBookmarkGroup" => view.present(item, cx),
+        CHANGE_LANGUAGE => context.is_some_and(|context| present_change_language(item, context, cx)),
         _ => context.is_some_and(|context| present_project_view(item, context, &[], &git_group)),
     })
 }
@@ -443,6 +456,7 @@ fn bookmarked_folder_menu(context: &FileContext, cx: &App) -> Vec<MenuEntry> {
             item.set_enabled(false);
             true
         }
+        CHANGE_LANGUAGE => present_change_language(item, context, cx),
         _ => present_project_view(item, context, &new_group, &git_group),
     })
 }
@@ -537,12 +551,14 @@ pub(crate) fn editor_menu(
     let git_group = ActionGroups::entries_at("Git.ContextMenu", "EditorPopup", cx);
     let mut file_actions = std::collections::HashSet::new();
     collect_ids(&git_group, &mut file_actions);
+    file_actions.insert(CHANGE_LANGUAGE.into());
     let entries = present(ActionGroups::entries_at("EditorPopupMenu", "EditorPopup", cx), &|item| {
         match item.id.as_ref() {
             "CollapseSelection" => {
                 item.set_enabled(can_fold);
                 true
             }
+            CHANGE_LANGUAGE => file.is_some_and(|file| present_change_language(item, file, cx)),
             // `VcsGroupsWrapper`: the file's version control's own group.
             "VcsFileGroupPopup" => {
                 if file.is_none_or(|file| file.vcs.is_none()) {
@@ -716,8 +732,9 @@ fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[Me
         id if id.starts_with("Vcs.Diff.") || id.starts_with("Vcs.CombinedDiff.") => return false,
         "ConfigureEditorTabs" => item.set_enabled(true),
         "EditSourceInNewWindow" => item.set_enabled(true),
-        // Scratch files and files of unknown types have their own.
-        "Scratch.ChangeLanguage" | "AssociateWithFileType" | "ReverteOverrideFileTypeAction" | "OpenInRightSplit" => return false,
+        CHANGE_LANGUAGE => return present_change_language(item, &context.file, cx),
+        // Files of unknown types have their own.
+        "AssociateWithFileType" | "ReverteOverrideFileTypeAction" | "OpenInRightSplit" => return false,
         // `RenameFileAction`: the Rename dialog for the file.
         "RenameFile" => item.set_enabled(true),
         // The file's own actions, as the Project view presents them.

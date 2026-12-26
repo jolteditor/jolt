@@ -224,6 +224,11 @@ impl FileState {
                 item.enabled = count == 1 && self.folders == 0 && self.format.is_none_or(|format| format.encoding == Encoding::Utf8);
             }
             "RemoveBom" => item.enabled = self.folders > 0 || self.format.is_some_and(|format| format.encoding != Encoding::Utf8),
+            crate::scratches::NEW_BUFFER | crate::scratches::SHOW_FILES => {}
+            crate::scratches::CHANGE_LANGUAGE => match crate::scratches::change_language_text(&self.paths, cx) {
+                Some(text) => item.text = text,
+                None => return Some(MenuPresentation::hidden()),
+            },
             // `RenameFileAction`: for a file that can be written.
             "RenameFile" => {
                 item.enabled = self.files() == 1 && self.folders == 0 && self.read_only == 0;

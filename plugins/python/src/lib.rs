@@ -84,7 +84,9 @@ impl Guest for Python {
         None
     }
 
-    fn configuration(_server: String) -> Option<String> {
-        None
+    fn configuration(server: String) -> Option<String> {
+        // Off by default. Jolt leaves them out again if its own setting says so.
+        let ty = r#"{ "ty": { "completions": { "completeFunctionParentheses": true } } }"#;
+        (server == "ty").then(|| ty.into())
     }
 }

@@ -108,6 +108,10 @@ pub fn init(cx: &mut App) {
         install(cx);
     })
     .detach();
+    // What Compact Mode, Enable Command Completion and Distraction Free Mode show as checked.
+    cx.observe_global::<jolt_settings::AppearanceOptions>(jolt_workbench::main_menu::rebuild_soon).detach();
+    cx.observe_global::<jolt_editor::CompletionSettings>(jolt_workbench::main_menu::rebuild_soon).detach();
+    cx.observe_global::<jolt_editor::ViewMode>(jolt_workbench::main_menu::rebuild_soon).detach();
     install(cx);
 }
 

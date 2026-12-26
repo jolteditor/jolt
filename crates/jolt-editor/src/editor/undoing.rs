@@ -20,7 +20,7 @@ pub(super) fn name_of_action(id: &str, cx: &App) -> Option<SharedString> {
     match id {
         "EditorTab" | "EditorEnter" | "EditorSplitLine" | "EditorStartNewLine" | "EditorStartNewLineBefore" => name_of_typing(cx),
         "PasteMultiple" => ActionTexts::text("$Paste", None, cx),
-        "CodeCompletion" => None,
+        "CodeCompletion" | "SmartTypeCompletion" => None,
         _ => ActionTexts::text(id, None, cx),
     }
 }
