@@ -90,6 +90,10 @@ pub fn start(cx: &mut App) {
         }
     };
     log::info!("debug port listening on {path}");
+    if crate::platform::is_test_instance() {
+        jolt_ui::clipboard::keep_private(None, cx);
+        jolt_workbench::use_test_trash(std::path::PathBuf::from(format!("{path}.trash")));
+    }
     #[cfg(target_os = "macos")]
     if std::env::var("JOLT_WINDOW_ANIMATIONS").is_ok_and(|value| value == "0") {
         stop_window_animations();
@@ -272,6 +276,11 @@ impl State {
         let Some(window) = cx.windows().get(self.target).copied() else {
             return format!("error: no window {} of {}", self.target, cx.windows().len());
         };
+        // title: a dialog's title.
+        if command == "title" {
+            let title = window.downcast::<jolt_ui::dialog::DialogWrapper>().and_then(|dialog| Some(dialog.read(cx).ok()?.title().clone()));
+            return title.map_or_else(|| "error: not a dialog".into(), |title| title.to_string());
+        }
         if command == "cursor" {
             // Mirror Window::reset_cursor_style. The active drag takes
             // precedence over the underlying hitbox in the rendered frame.
@@ -474,8 +483,8 @@ impl State {
                 }
                 // choose ID: chooses an item of the open popup menu, at any depth, as a click does.
                 "choose" => {
-                    let id = args.first().ok_or("expected ID")?;
-                    if !jolt_ui::popup_menu::choose_open(id, cx) {
+                    let id = args.join(" ");
+                    if !jolt_ui::popup_menu::choose_open(&id, cx) {
                         return Err(format!("no open menu item {id}"));
                     }
                 }

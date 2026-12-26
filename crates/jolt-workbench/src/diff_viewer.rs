@@ -61,6 +61,7 @@ const GUTTER_CHECK_BOX_SELECTED: &str = "expui/diff/gutterCheckBoxSelected@14x14
 const GUTTER_ICON_SIZE: f32 = 14.;
 /// `AllIcons.Ide.Readonly`.
 const READ_ONLY_ICON: &str = "expui/general/locked.svg";
+const LOCK_SIZE: f32 = 16.;
 /// `JBUI.Panels.simplePanel(4, 0)`: the gap after the commit check box in the title.
 const CHECK_BOX_TITLE_GAP: f32 = 4.;
 /// `FilePathDiffTitleCustomizer`: the revision label's `ipadx`.
@@ -127,6 +128,26 @@ impl DiffType {
         let mut line = RangeHighlighter::new(TargetArea::Lines { start_line: lines.start, end_line: lines.end }, DEFAULT_LAYER);
         line.background = Some(self.colors(theme).ignored);
         line
+    }
+}
+
+/// Whether a comparison is of a file in a change list (`LocalChangeListDiffRequest`, shown by `SimpleLocalChangeListDiffViewer`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ChangeList {
+    #[default]
+    None,
+    Plain,
+    /// Where changes can be left out of the commit (`LocalChangeListDiffTool.ALLOW_EXCLUDE_FROM_COMMIT`): whether it includes the
+    /// file.
+    Commit(bool),
+}
+
+impl ChangeList {
+    pub fn included(self) -> Option<bool> {
+        match self {
+            Self::Commit(included) => Some(included),
+            Self::None | Self::Plain => None,
+        }
     }
 }
 
@@ -267,9 +288,7 @@ pub struct SimpleDiffViewer {
     /// Whether the titles show a lock: the sides that couldn't be changed at first (`DiffUtil.createTextTitles`).
     locked: [bool; 2],
     editable: [bool; 2],
-    /// Whether the commit includes the changes, for a local change the commit view shows
-    /// (`SimpleLocalChangeListDiffViewer`): all of them are, or none.
-    included: Option<bool>,
+    change_list: ChangeList,
     changes: Rc<Vec<Change>>,
     /// Whether the texts were too big to compare.
     too_big: bool,
@@ -302,7 +321,7 @@ impl SimpleDiffViewer {
         }
     }
 
-    pub fn new(sides: [DiffSide; 2], included: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(sides: [DiffSide; 2], change_list: ChangeList, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = Vec::new();
         let [left, right] = sides;
         let titles = [left.title.clone(), right.title.clone()];
@@ -382,7 +401,7 @@ impl SimpleDiffViewer {
             titles,
             locked: editable.map(|editable| !editable),
             editable,
-            included,
+            change_list,
             changes: Rc::default(),
             too_big: false,
             ready: false,
@@ -496,7 +515,7 @@ impl SimpleDiffViewer {
 
     /// `SimpleDiffChangeUi.installHighlighter` for each change, on both sides.
     fn install_highlighters(&mut self, cx: &mut Context<Self>) {
-        let excluded = self.included == Some(false);
+        let excluded = self.change_list == ChangeList::Commit(false);
         for side in 0..2 {
             let highlighters = self.side_highlighters(side, excluded, cx);
             self.editors[side].update(cx, |editor, cx| editor.set_highlighters(highlighters, cx));
@@ -549,7 +568,7 @@ impl SimpleDiffViewer {
                     unported: false,
                 });
             } else if side == 1
-                && let Some(included) = self.included
+                && let Some(included) = self.change_list.included()
             {
                 // `LocalTrackerDiffUtil`'s inclusion check box for the change.
                 line.gutter_icon = Some(GutterIcon {
@@ -896,13 +915,18 @@ impl SimpleDiffViewer {
         }
     }
 
-    /// The current side's caret line, which Jump to Source opens on the right side's file
-    /// (`getNavigatable`): the right side's own, or the left's carried over.
     /// The side of the editor last focused.
     pub fn current_side(&self) -> usize {
         self.current
     }
 
+    /// The editor last focused.
+    pub fn current_editor(&self) -> &Entity<Editor> {
+        &self.editors[self.current]
+    }
+
+    /// The current side's caret line, which Jump to Source opens on the right side's file
+    /// (`getNavigatable`): the right side's own, or the left's carried over.
     pub fn source_line(&self, cx: &App) -> usize {
         let line = self.caret_line(cx);
         let line = if self.current == 1 { line } else { self.transfer_line(0, line, cx) };
@@ -917,7 +941,7 @@ impl SimpleDiffViewer {
         let theme = cx.theme();
         let background = jolt_ui::current_theme::editor::background(theme);
         let separator = title_separator_color(theme);
-        let excluded = self.included == Some(false);
+        let excluded = self.change_list == ChangeList::Commit(false);
         let mut polygons = Vec::new();
         let editors = self.editors.each_ref().map(|editor| editor.read(cx));
         let heights = editors.each_ref().map(|editor| f32::from(editor.painted_bounds().size.height));
@@ -982,7 +1006,7 @@ impl SimpleDiffViewer {
         let mut row = div().flex().items_center().h(px(TITLE_LABEL_HEIGHT)).whitespace_nowrap().overflow_hidden();
         // `ExcludeAllCheckboxPanel` for a local change: the check box over the gutter's.
         if side == 1
-            && let Some(included) = self.included
+            && let Some(included) = self.change_list.included()
         {
             let gutter = self.editors[1].read(cx).gutter_icons_x(cx);
             let width = (gutter.1 + 2.).max(GUTTER_ICON_SIZE);
@@ -996,11 +1020,21 @@ impl SimpleDiffViewer {
                     .h(px(GUTTER_ICON_SIZE))
                     .child(div().absolute().left(px(x)).child(jolt_ui::icon(icon).size(px(GUTTER_ICON_SIZE)))),
             ));
+        }
+        if side == 1 && self.change_list != ChangeList::None {
             row = row.child(div().flex_none().w(px(CHECK_BOX_TITLE_GAP)));
         }
         if read_only {
             row = row
-                .child(div().flex_none().w(px(16.)).h(px(TITLE_LABEL_HEIGHT)).flex().items_center().child(jolt_ui::icon(READ_ONLY_ICON)));
+                // The label's icon, by whole pixels.
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(LOCK_SIZE))
+                        .h(px(TITLE_LABEL_HEIGHT))
+                        .pt(px(jolt_ui::text_metrics::centered(TITLE_LABEL_HEIGHT, LOCK_SIZE)))
+                        .child(jolt_ui::icon(READ_ONLY_ICON).size(px(LOCK_SIZE))),
+                );
         }
         let revision = div().flex_none().text_color(foreground).child(title.revision.clone());
         row = match &title.path {

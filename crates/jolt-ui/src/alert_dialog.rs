@@ -14,7 +14,7 @@ use gpui::{
 
 use crate::button::Button;
 use crate::text_metrics::java_string_width;
-use crate::{ActiveTheme, FontMetrics, button};
+use crate::{ActiveTheme, FontMetrics, button, wrapped_text};
 
 /// The content pane's border (`createContentPaneBorder`): 20 around, less the buttons' insets at
 /// the bottom and right.
@@ -251,37 +251,12 @@ fn button_width(option: &str, window: &Window, cx: &App) -> f32 {
     (width + 2 * grow) as f32
 }
 
-/// The message's lines at `width` (`withWordWrapViewFactory`): words fill a line while they fit;
-/// a word too long for a line of its own breaks where the line is full.
+/// The message's lines at `width` (`withWordWrapViewFactory`).
 fn wrap(message: &str, width: f32, window: &Window, cx: &App) -> Vec<SharedString> {
     let theme = cx.theme();
-    let font = crate::fonts::ui_font(&theme.ui_font_family);
-    let measure = |text: &str| f32::from(java_string_width(text, &font, theme.ui_font_size, window));
-    let mut lines = Vec::new();
-    for paragraph in message.split('\n') {
-        let mut line = String::new();
-        for word in paragraph.split(' ') {
-            let candidate = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
-            if measure(&candidate) <= width {
-                line = candidate;
-                continue;
-            }
-            if !line.is_empty() {
-                lines.push(std::mem::take(&mut line).into());
-            }
-            let mut rest = word;
-            while measure(rest) > width {
-                let fits =
-                    rest.char_indices().map(|(index, c)| index + c.len_utf8()).take_while(|&end| measure(&rest[..end]) <= width).last();
-                let end = fits.unwrap_or_else(|| rest.chars().next().map_or(rest.len(), char::len_utf8));
-                lines.push(rest[..end].to_owned().into());
-                rest = &rest[end..];
-            }
-            line = rest.to_owned();
-        }
-        lines.push(line.into());
-    }
-    lines
+    let run = wrapped_text::Run::new(message.to_owned(), crate::fonts::ui_font(&theme.ui_font_family), gpui::transparent_black());
+    let lines = wrapped_text::layout(&[run], width, theme.ui_font_size, true, window, cx);
+    lines.iter().map(|line| line.pieces.iter().map(|piece| piece.text.as_ref()).collect::<String>().trim_end().to_owned().into()).collect()
 }
 
 /// The text of a message, which may be HTML with line breaks.

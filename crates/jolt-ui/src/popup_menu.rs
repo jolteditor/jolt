@@ -150,7 +150,7 @@ pub enum MenuIcon {
 }
 
 /// The IDE's action groups as menu entries (`ActionManager`): the registry's texts and the
-/// keymap's shortcuts, every item disabled and without an icon until whoever shows the menu
+/// keymap's shortcuts and the actions' icons, every item disabled until whoever shows the menu
 /// presents its actions (`AnAction.update`).
 #[derive(Clone)]
 pub struct ActionGroups(pub std::rc::Rc<GroupEntries>);

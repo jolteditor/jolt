@@ -27,6 +27,11 @@ thread_local! {
     pub static CHOSEN_PATH: std::cell::Cell<Option<Option<PathBuf>>> = const { std::cell::Cell::new(None) };
 }
 
+thread_local! {
+    /// What a test instance has on its own clipboard.
+    static CLIPBOARD: std::cell::RefCell<Option<ClipboardItem>> = const { std::cell::RefCell::new(None) };
+}
+
 pub struct JoltPlatform {
     inner: Rc<dyn Platform>,
     text_system: Arc<dyn PlatformTextSystem>,
@@ -41,9 +46,14 @@ impl JoltPlatform {
     }
 }
 
-/// Whether what would open in another program is only logged: in tests, which must not open the user's browser or Finder.
+/// Whether this is a test instance, which must leave the user's browser, Finder and clipboard alone.
+pub fn is_test_instance() -> bool {
+    cfg!(feature = "debug-port") && std::env::var_os("JOLT_LOG_LINKS").is_some()
+}
+
+/// Whether what would open in another program is only logged: in tests.
 fn only_logs(opened: impl std::fmt::Display) -> bool {
-    let only_logs = cfg!(feature = "debug-port") && std::env::var_os("JOLT_LOG_LINKS").is_some();
+    let only_logs = is_test_instance();
     if only_logs {
         log::info!("Not opening {opened}");
     }
@@ -358,14 +368,23 @@ impl Platform for JoltPlatform {
     }
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
+        if is_test_instance() {
+            return CLIPBOARD.with_borrow(Clone::clone);
+        }
         self.inner.read_from_clipboard()
     }
 
     fn write_to_clipboard(&self, item: ClipboardItem) {
+        if is_test_instance() {
+            return CLIPBOARD.set(Some(item));
+        }
         self.inner.write_to_clipboard(item)
     }
 
     fn read_from_clipboard_async(&self) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
+        if is_test_instance() {
+            return Task::ready(Ok(self.read_from_clipboard()));
+        }
         self.inner.read_from_clipboard_async()
     }
 

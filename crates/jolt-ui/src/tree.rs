@@ -14,6 +14,7 @@
 // - platform/util/ui/src/com/intellij/ui/SmartExpander.java
 // - platform/platform-api/src/com/intellij/util/ui/tree/TreeUtil.java
 // - platform/platform-api/src/com/intellij/ide/DefaultTreeExpander.kt
+// - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/HoverChangesTree.kt
 
 //! A tree (`JTree` as IntelliJ's `Tree` sets it up): rows of nodes with their depth, an expand
 //! control before the expandable ones, a selection, the keyboard, a scroll bar over it, and a
@@ -297,6 +298,19 @@ impl CellState {
 /// updates in the window that last drew it.
 pub type Renderer<T> = dyn Fn(&TreeRow<T>, CellState, &mut Window, &mut App) -> CellPainter;
 
+/// A button over the end of the row under the mouse, and of the lead selection (`HoverIcon`).
+pub struct HoverIcon {
+    pub icon: &'static str,
+    pub tooltip: SharedString,
+    /// The shortcut after the tooltip's text.
+    pub shortcut: Option<SharedString>,
+    pub action: Rc<dyn Fn(&mut Window, &mut App)>,
+}
+
+const HOVER_ICON_SIZE: f32 = 16.;
+/// `UIUtil.getScrollBarWidth`: the look and feel's `ScrollBar.width`, more than the bar has.
+const SCROLL_BAR_WIDTH: f32 = 16.;
+
 /// Draws a row's cell, as the renderer returns it.
 pub type CellPainter = crate::expandable_items::ItemPainter;
 
@@ -406,6 +420,8 @@ pub struct Tree<T: TreeId> {
     root_handles: bool,
     /// A row's own background, under the selection (`Tree.getFileColorFor`).
     row_background: Option<Rc<RowBackground<T>>>,
+    /// A row's button (`HoverChangesTree`).
+    hover_icon: Option<Rc<dyn Fn(&T, &App) -> Option<HoverIcon>>>,
     empty_text: Option<SharedString>,
     /// Origin for popups shown at the selection.
     origin: Point<Pixels>,
@@ -584,6 +600,7 @@ impl<T: TreeId> Tree<T> {
             collapses_moved: false,
             root_handles: true,
             row_background: None,
+            hover_icon: None,
             empty_text: None,
             origin: Point::default(),
             renderer: Rc::new(renderer),
@@ -692,6 +709,57 @@ impl<T: TreeId> Tree<T> {
     /// Whether a scroll bar's thumb is being dragged (`JScrollBar.getValueIsAdjusting`), during which the width stays.
     fn is_adjusting(&self, cx: &App) -> bool {
         self.scrollbar.read(cx).is_adjusting() || self.horizontal_scrollbar.read(cx).is_adjusting()
+    }
+
+    /// `HoverChangesTree.install`: a button at the end of the rows for which there is one.
+    pub fn set_hover_icon(&mut self, icon: impl Fn(&T, &App) -> Option<HoverIcon> + 'static) {
+        self.hover_icon = Some(Rc::new(icon));
+    }
+
+    /// `HoverChangesTree.getComponentWidth`: the button's room at the visible part's right end, under a scroll bar that lies over
+    /// the rows too.
+    fn hover_icon_width(&self, cx: &App) -> f32 {
+        let bar = self.scrollbar.read(cx);
+        let range = bar.range().get();
+        let lies_over = range.content > range.viewport && !bar.takes_space(cx);
+        HOVER_ICON_SIZE + if lies_over { SCROLL_BAR_WIDTH } else { 2. }
+    }
+
+    /// `HoverChangesTreeRenderer.prepareIcon`: none on the row whose hint shows.
+    fn render_hover_icon(&self, row: &TreeRow<T>, state: &CellState, background: gpui::Hsla, cx: &App) -> Option<AnyElement> {
+        if self.expandable.expanded() == Some(&row.id) || !(state.hovered || state.selected && state.lead) {
+            return None;
+        }
+        let HoverIcon { icon: path, tooltip, shortcut, action } = self.hover_icon.as_ref()?(&row.id, cx)?;
+        let theme = cx.theme();
+        let hover_background = crate::current_theme::action_button::hover_background(theme);
+        let width = self.hover_icon_width(cx);
+        let button = div()
+            .id(("tree-hover-icon", state.index))
+            .group("tree-hover-icon")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .map(|button| match self.view_bounds() {
+                Some((x, view_width)) => button.left(px(x + view_width - width)),
+                None => button.right_0(),
+            })
+            .w(px(width))
+            .bg(background)
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(((state.row_height - HOVER_ICON_SIZE) / 2.).floor()))
+                    .size(px(HOVER_ICON_SIZE))
+                    // `ColorIcon`'s arc of 4 is a diameter.
+                    .rounded(px(2.))
+                    .group_hover("tree-hover-icon", move |style| style.bg(hover_background))
+                    .child(icon(path)),
+            )
+            .on_click(move |_, window, cx| action(window, cx));
+        let tooltip = crate::help_tooltip::HelpTooltip::by_place(move |_| Some(tooltip.clone())).shortcut(shortcut);
+        Some(tooltip.wrap(button, ("tree-hover-icon-tooltip", state.index)).into_any_element())
     }
 
     /// `Tree.setFileColorsEnabled`: colors for whole rows, under the selection.
@@ -1135,7 +1203,11 @@ impl<T: TreeId> Tree<T> {
 
     /// The selected rows in their order (`getSelectionPaths`), the lead among them.
     pub fn selection(&self) -> Vec<&T> {
-        self.rows.iter().map(|row| &row.id).filter(|id| self.selected.as_ref() == Some(*id) || self.also_selected.contains(id)).collect()
+        if self.also_selected.is_empty() {
+            return self.selected.iter().filter(|id| self.rows.iter().any(|row| row.id == **id)).collect();
+        }
+        let selected: HashSet<&T> = self.selected.iter().chain(&self.also_selected).collect();
+        self.rows.iter().map(|row| &row.id).filter(|id| selected.contains(id)).collect()
     }
 
     fn is_selected(&self, id: &T) -> bool {
@@ -1803,6 +1875,15 @@ impl<T: TreeId> Tree<T> {
             hovered,
             row_height: height,
         };
+        let own_background = self.row_background.as_ref().and_then(|color| color(&row.id, cx));
+        let hover_icon = self.hover_icon.is_some().then(|| {
+            let background = match own_background {
+                _ if selected => tree::selection_background(theme, focused),
+                Some(color) => color,
+                None => crate::current_theme::tool_window::background(theme),
+            };
+            self.render_hover_icon(&row, &state, background, cx)
+        });
         // `DefaultTreeUI.getBackground`: the selection, or the hover where the tree paints it.
         let background = if selected {
             Some(tree::selection_background(theme, focused))
@@ -1853,7 +1934,7 @@ impl<T: TreeId> Tree<T> {
             .h(px(height))
             .w_full()
             .when_some(self.widest, |row, (_, width)| row.min_w(px(width)))
-            .when_some(self.row_background.as_ref().and_then(|color| color(&row.id, cx)), |row, color| row.bg(color))
+            .when_some(own_background, |row, color| row.bg(color))
             .when_some(background, |row_element, background| match self.style {
                 // The rounded selection from the tree's sides less the offset, or from the control or
                 // renderer where that starts further left (`left = min(x + offset, insets.left +
@@ -1939,6 +2020,7 @@ impl<T: TreeId> Tree<T> {
                     })
                     .child(cell),
             )
+            .children(hover_icon.flatten())
             // Where the key row is, for its hint.
             .children(self.expandable.bounds_recorder(&row.id))
             // The tree's hover is the mouse's (`TreeHoverListener`): a key press leaves it.
@@ -1946,9 +2028,15 @@ impl<T: TreeId> Tree<T> {
             // `handleMouseEvent` on each move: a key the hint dropped comes back.
             .on_mouse_move({
                 let id = hover_id.clone();
-                cx.listener(move |this, _: &gpui::MouseMoveEvent, window, cx| {
+                cx.listener(move |this, event: &gpui::MouseMoveEvent, window, cx| {
                     let focused = this.focus_handle.is_focused(window);
-                    this.expandable.mouse_key(Some(id.clone()), focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
+                    // `setHoverData`: over the row's button the hints are off.
+                    let on_button = this.hover_icon.as_ref().is_some_and(|icon| {
+                        let start = this.view_right.map(|right| right - px(this.hover_icon_width(cx)));
+                        start.is_some_and(|start| event.position.x >= start) && icon(&id, cx).is_some()
+                    });
+                    let key = (!on_button).then(|| id.clone());
+                    this.expandable.mouse_key(key, focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
                 })
             })
             .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {

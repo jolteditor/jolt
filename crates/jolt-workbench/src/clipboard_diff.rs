@@ -12,9 +12,10 @@
 //! A comparison's panel (`DiffRequestProcessor`): the header with its toolbars and status, and
 //! the side-by-side viewer under it.
 use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
-use jolt_ui::{ActionButton, ActiveTheme, action_toolbar::ActionToolbar, popup_menu::ActionTexts};
+use jolt_ui::action_toolbar::{ActionToolbar, BUTTON_HEIGHT};
+use jolt_ui::{ActionButton, ActiveTheme, popup_menu::ActionTexts};
 
-use crate::diff_viewer::{DiffSide, DiffTitle, SimpleDiffViewer};
+use crate::diff_viewer::{ChangeList, DiffSide, DiffTitle, SimpleDiffViewer};
 
 /// Emitted to show another change of the comparison's chain (`Diff.PrevChange`, `Diff.NextChange`).
 pub(super) struct GoToChange(pub usize);
@@ -29,8 +30,8 @@ pub(super) struct ChainPlace {
     pub counter: (usize, usize),
     /// The right side's file in the work tree, which Jump to Source opens.
     pub source_path: Option<std::path::PathBuf>,
-    /// Whether the commit includes the change, for the Commit view's changes.
-    pub included: Option<bool>,
+    /// The change's change list, if it is of one.
+    pub change_list: ChangeList,
     /// Each side's file path as its title shows it (`DiffTitleWithDetailsCustomizers`).
     pub paths: [Option<String>; 2],
 }
@@ -48,9 +49,7 @@ pub(super) struct ClipboardDiff {
     /// The right side's file, which Jump to Source opens (its content's navigatable); none for a
     /// revision.
     source_path: Option<std::path::PathBuf>,
-    /// Whether the change is included into the commit, for a local change the commit view shows
-    /// (`LocalChangeListDiffRequest`): all its differences are, or none.
-    included: Option<bool>,
+    change_list: ChangeList,
     /// The files counter's place and count: the shown change's group in the chain.
     counter: Option<(usize, usize)>,
     /// Whether Next (true) or Previous Difference was pressed at the file's edge, so that the
@@ -60,10 +59,16 @@ pub(super) struct ClipboardDiff {
 }
 
 impl ClipboardDiff {
-    fn with_viewer(title: SharedString, sides: [DiffSide; 2], included: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let viewer = cx.new(|cx| SimpleDiffViewer::new(sides, included, window, cx));
+    fn with_viewer(
+        title: SharedString,
+        sides: [DiffSide; 2],
+        change_list: ChangeList,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let viewer = cx.new(|cx| SimpleDiffViewer::new(sides, change_list, window, cx));
         let subscription = cx.observe(&viewer, |_, _, cx| cx.notify());
-        Self { title, chain: None, viewer, source_path: None, included, counter: None, crossing: None, _viewer: subscription }
+        Self { title, chain: None, viewer, source_path: None, change_list, counter: None, crossing: None, _viewer: subscription }
     }
 
     /// `CompareClipboardWithSelectionAction`: the clipboard's text, which can be changed, against
@@ -85,7 +90,7 @@ impl ClipboardDiff {
             None => DiffSide::document(editor, right_title),
         };
         let left = DiffSide::text(clipboard, true, DiffTitle { revision: "From clipboard".into(), path: None });
-        let mut diff = Self::with_viewer(format!("Clipboard vs {name}").into(), [left, right], None, window, cx);
+        let mut diff = Self::with_viewer(format!("Clipboard vs {name}").into(), [left, right], ChangeList::None, window, cx);
         diff.source_path = Some(path.to_path_buf());
         diff.viewer.update(cx, |viewer, cx| viewer.set_language(path, cx));
         diff.start_at_line(editor.read(cx).caret().line, cx);
@@ -106,7 +111,7 @@ impl ClipboardDiff {
         let right_title = format!("{} ({})", name(path), path.parent().unwrap_or(path).display());
         let right = DiffSide::document(editor, DiffTitle { revision: right_title, path: None });
         let title = format!("{} vs {}", name(other), name(path));
-        let mut diff = Self::with_viewer(title.into(), [left, right], None, window, cx);
+        let mut diff = Self::with_viewer(title.into(), [left, right], ChangeList::None, window, cx);
         diff.source_path = Some(path.to_path_buf());
         diff
     }
@@ -123,7 +128,7 @@ impl ClipboardDiff {
     ) -> Self {
         let left = DiffSide::text(left, false, DiffTitle { revision: left_title, path: None });
         let right = DiffSide::document(editor, DiffTitle { revision: right_title, path: None });
-        Self::with_viewer(title.into(), [left, right], None, window, cx)
+        Self::with_viewer(title.into(), [left, right], ChangeList::None, window, cx)
     }
 
     /// `LineStatusMarkerPopupActions.showDiff`: the lines of a change, and one more at each end, in the last commit's text
@@ -146,7 +151,7 @@ impl ClipboardDiff {
         let left = DiffSide::lines(base, range.vcs_line1..range.vcs_line2, left_title);
         let part = crate::diff_viewer::lines_range(&document, range.line1..range.line2);
         let right = DiffSide::part_of(editor, part, right_title);
-        let mut diff = Self::with_viewer(title, [left, right], None, window, cx);
+        let mut diff = Self::with_viewer(title, [left, right], ChangeList::None, window, cx);
         diff.source_path = Some(path.to_path_buf());
         diff
     }
@@ -163,14 +168,14 @@ impl ClipboardDiff {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let ChainPlace { chain, counter, source_path, included, paths: [left_path, right_path] } = place;
+        let ChainPlace { chain, counter, source_path, change_list, paths: [left_path, right_path] } = place;
         let left = DiffSide::text(left, false, DiffTitle { revision: left_title, path: left_path });
         let right_title = DiffTitle { revision: right_title, path: right_path };
         let right = match editor {
             Some(editor) => DiffSide::document(editor, right_title),
             None => DiffSide::text(right, false, right_title),
         };
-        let mut diff = Self::with_viewer(crate::change_diff::tab_title(&title).into(), [left, right], included, window, cx);
+        let mut diff = Self::with_viewer(crate::change_diff::tab_title(&title).into(), [left, right], change_list, window, cx);
         diff.chain = chain;
         diff.counter = Some(counter);
         if let Some(path) = source_path.as_ref().filter(|_| editor.is_none()) {
@@ -183,6 +188,12 @@ impl ClipboardDiff {
     /// `DiffUserDataKeys.SCROLL_TO_LINE` on the right side: where the comparison starts, rather than at its first change.
     pub fn start_at_line(&mut self, line: usize, cx: &mut Context<Self>) {
         self.viewer.update(cx, |viewer, _| viewer.start_at_line(1, line));
+    }
+
+    /// Gives the current side's editor the focus (`DiffRequestProcessor.getPreferredFocusedComponent`).
+    pub(crate) fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = gpui::Focusable::focus_handle(self.viewer.read(cx).current_editor(), cx);
+        window.focus(&focus, cx);
     }
 
     /// The side of the editor last focused (`TwosideTextDiffViewer.getCurrentSide`).
@@ -256,7 +267,7 @@ impl ClipboardDiff {
                 .unwrap_or_default()
         };
         let mut text = message("diff.count.differences.status.text", &count);
-        if let Some(included) = self.included {
+        if let Some(included) = self.change_list.included() {
             let included = if included { total } else { 0 };
             if included != total {
                 text += &message("diff.included.count.differences.status.text", &included.to_string());
@@ -332,6 +343,10 @@ impl ClipboardDiff {
             } else {
                 theme.color_chain(&["Link.disabledForeground", "Label.disabledForeground"], 0x6F737A)
             };
+            // The toolbar centers the link, whose text has a pixel around it, by whole pixels.
+            let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, ui_size, gpui::FontWeight::NORMAL, cx);
+            let top = (BUTTON_HEIGHT as i32 - (metrics.height + 2)) / 2 + 1;
+            let (text_top, line_height) = (metrics.top_for_baseline(top + metrics.ascent), metrics.line_height());
             toolbar = toolbar
                 .button(
                     ActionButton::new("previous-file", back)
@@ -340,7 +355,8 @@ impl ClipboardDiff {
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(GoToChange(index - 1)))),
                 )
                 .custom(width, move |_, _| {
-                    let link = div().relative().h_full().flex().items_center().pl(px(1.)).text_color(color).child(counter.clone());
+                    let text = div().absolute().top(text_top).left(px(1.)).line_height(line_height).whitespace_nowrap();
+                    let link = div().relative().h(px(BUTTON_HEIGHT)).text_color(color).child(text.child(counter.clone()));
                     if enabled { jolt_ui::unported::Unported::unported(link) } else { link }.into_any_element()
                 })
                 .button(
@@ -396,7 +412,7 @@ impl ClipboardDiff {
         // `VISUAL_PADDINGS` are left out of their visual bounds. The grid's outside gaps
         // (`GridImpl.calculateOutsideGaps`, then `getOutsideGaps` with the panel's insets
         // `empty(0, 1)`) are how far the cells reach past the row, centered in its preferred height.
-        let toolbar_visual = jolt_ui::action_toolbar::BUTTON_HEIGHT;
+        let toolbar_visual = BUTTON_HEIGHT;
         let chooser_visual = chooser_height - 2. * chooser_padding;
         let row_preferred = toolbar_visual.max(chooser_visual).max(status_height);
         let centered = |visual: f32, row: f32| ((row - visual) / 2.).floor();

@@ -1,21 +1,43 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/diff-impl/src/com/intellij/diff/impl/DiffWindowBase.java
-// - platform/diff-impl/src/com/intellij/diff/util/DiffUtil.java (getDefaultDiffWindowSize)
+// - platform/diff-impl/src/com/intellij/diff/util/DiffUtil.java (getWindowMode)
+// - platform/diff-impl/src/com/intellij/diff/actions/impl/OpenInEditorAction.kt
+// - platform/platform-impl/src/com/intellij/openapi/ui/WindowWrapperBuilder.java
 
-//! A comparison in a window of its own (`DiffWindow`), as Show Diff opens one from a dialog: the
-//! editor's comparison tab is behind it.
+//! A comparison in a window of its own (`DiffWindow`), as Show Diff opens one from a dialog: a modal dialog without buttons over
+//! that one, which Escape closes.
 
-use gpui::{App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px};
+use std::path::{Path, PathBuf};
+
+use gpui::{App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
 use jolt_ui::ActiveTheme as _;
+use jolt_ui::dialog::{DialogOptions, DialogWrapper};
 
 use crate::change_diff::ChangeRequest;
-use crate::clipboard_diff::{ClipboardDiff, GoToChange};
+use crate::clipboard_diff::{ClipboardDiff, GoToChange, JumpToSource};
+use crate::editor_area::EditorArea;
 
-pub(crate) struct DiffWindow {
+/// `DiffWindowBase.DEFAULT_DIALOG_GROUP_KEY`.
+const PLACE_KEY: &str = "DiffContextDialog";
+/// `JBUI.DialogSizes.extraLarge`.
+const INITIAL_SIZE: gpui::Size<f32> = gpui::Size { width: 1000., height: 700. };
+
+struct DiffWindow {
     chain: Vec<ChangeRequest>,
+    /// The project's folder, whose window has the editors.
+    root: PathBuf,
+    /// The change to show once the window is there (`setOnShowCallback`).
+    first: Option<usize>,
     diff: Option<Entity<ClipboardDiff>>,
-    _subscription: Option<gpui::Subscription>,
+    _subscriptions: Vec<gpui::Subscription>,
+}
+
+/// The editors of the project at `root`.
+fn editors(root: &Path, cx: &App) -> Option<(gpui::AnyWindowHandle, Entity<EditorArea>)> {
+    let window = crate::project_window(root, cx)?;
+    let workbench = window.downcast::<crate::Workbench>()?.read(cx).ok()?;
+    Some((window, workbench.editors.clone()))
 }
 
 impl DiffWindow {
@@ -24,27 +46,32 @@ impl DiffWindow {
         let Some(request) = self.chain.get(index).cloned() else { return };
         let count = self.chain.len();
         let counter = crate::change_diff::counter(&self.chain, index);
-        let task = {
-            let request = request.clone();
-            cx.background_spawn(async move { request.load(None) })
-        };
+        let source_path = request.local_path().map(Path::to_path_buf);
+        // The project's window has the documents.
+        let Some((project, editors)) = editors(&self.root, cx) else { return };
+        let load = |window: &mut Window, cx: &mut App| editors.update(cx, |editors, cx| editors.load_change(request.clone(), window, cx));
+        let Ok(task) = project.update(cx, |_, window, cx| load(window, cx)) else { return };
         cx.spawn_in(window, async move |this, cx| {
             let loaded = task.await;
             this.update_in(cx, |this, window, cx| match loaded {
-                Ok(texts) => {
+                Ok((texts, editor)) => {
+                    editors.update(cx, |editors, cx| editors.release_compared(source_path.as_deref(), cx));
                     let title = request.title();
-                    window.set_window_title(&title);
-                    // A diff window has no editors for Jump to Source to open the file in.
+                    DialogWrapper::set_title(title.clone(), window, cx);
                     let place = crate::clipboard_diff::ChainPlace {
                         chain: Some((index, count)),
                         counter,
-                        source_path: None,
-                        included: request.included,
+                        source_path,
+                        change_list: request.change_list(),
                         paths: request.title_paths(),
                     };
-                    let diff = cx.new(|cx| ClipboardDiff::change(title, request.side_titles(), texts, None, place, window, cx));
-                    this._subscription =
-                        Some(cx.subscribe_in(&diff, window, |this, _, event: &GoToChange, window, cx| this.show(event.0, window, cx)));
+                    let titles = request.side_titles();
+                    let diff = cx.new(|cx| ClipboardDiff::change(title, titles, texts, editor.as_ref(), place, window, cx));
+                    this._subscriptions = vec![
+                        cx.subscribe_in(&diff, window, |this, _, event: &GoToChange, window, cx| this.show(event.0, window, cx)),
+                        cx.subscribe(&diff, |this, _, event: &JumpToSource, cx| this.jump_to_source(event.0.clone(), event.1, cx)),
+                    ];
+                    diff.update(cx, |diff, cx| diff.focus(window, cx));
                     this.diff = Some(diff);
                     cx.notify();
                 }
@@ -55,43 +82,64 @@ impl DiffWindow {
         })
         .detach();
     }
+
+    /// `OpenInEditorAction`: the file opens in the project's window, behind the dialog, which stays.
+    fn jump_to_source(&self, path: PathBuf, line: usize, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        cx.defer(move |cx| {
+            let Some((window, editors)) = editors(&root, cx) else { return };
+            let opened = window.update(cx, |_, window, cx| editors.update(cx, |editors, cx| editors.open_at_line(path, line, window, cx)));
+            if let Err(error) = opened {
+                log::error!("cannot open the file: {error}");
+            }
+        });
+    }
 }
 
 impl Render for DiffWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(index) = self.first.take() {
+            cx.defer_in(window, move |this, window, cx| this.show(index, window, cx));
+        }
         let theme = cx.theme();
         div()
             .size_full()
-            .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
-            .text_size(theme.ui_font_size)
             .text_color(jolt_ui::current_theme::editor::foreground(theme))
             .bg(jolt_ui::current_theme::editor::background(theme))
             .children(self.diff.clone())
     }
 }
 
-/// Opens a window comparing the change at `index` of `chain`, sized as `DiffWindowBase` sizes it:
-/// `DiffUtil.getDefaultDiffWindowSize`, 80% of the main screen, centered.
-pub(crate) fn open(chain: Vec<ChangeRequest>, index: usize, cx: &mut App) {
+/// Compares the change at `index` of `chain` over the dialog showing `over`, in the project at `root`
+/// (`DiffWindowBase.init`; `DiffUtil.getWindowMode`: modal under a dialog).
+pub(crate) fn open(chain: Vec<ChangeRequest>, index: usize, root: &Path, over: gpui::EntityId, cx: &mut App) {
     if chain.is_empty() {
         return;
     }
-    let screen = cx.primary_display().map(|display| display.bounds().size);
-    let size = screen.map_or(gpui::size(px(1000.), px(700.)), |s| gpui::size((s.width * 0.8).floor(), (s.height * 0.8).floor()));
-    let options = gpui::WindowOptions {
-        window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::centered(None, size, cx))),
-        titlebar: Some(gpui::TitlebarOptions { title: Some("Diff".into()), ..Default::default() }),
-        focus: true,
-        show: true,
-        ..Default::default()
-    };
-    cx.open_window(options, move |window, cx| {
-        jolt_ui::owned_window::decorate_window_header(window, cx);
-        cx.new(|cx| {
-            let mut diff_window = DiffWindow { chain, diff: None, _subscription: None };
-            diff_window.show(index, window, cx);
-            diff_window
-        })
-    })
-    .detach();
+    let root = root.to_owned();
+    // The dialog may be handling the click that asks for this.
+    cx.defer(move |cx| {
+        let Some(parent) = DialogWrapper::window_of(over, cx) else { return };
+        let opened = parent.update(cx, |_, parent, cx| {
+            let place = jolt_settings::window_state::dialog_place(&root, PLACE_KEY, parent, cx);
+            let project = root.clone();
+            let content = cx.new(|_| DiffWindow { chain, root, first: Some(index), diff: None, _subscriptions: Vec::new() });
+            let options = DialogOptions {
+                content_border: false,
+                initial_size: Some(INITIAL_SIZE),
+                content_min_size: Some(gpui::Size::default()),
+                place: Some(place),
+                ..DialogOptions::new("", content, INITIAL_SIZE)
+            };
+            let closed = move |_, cx: &mut App| {
+                if let Some((_, editors)) = editors(&project, cx) {
+                    editors.update(cx, |editors, cx| editors.release_compared(None, cx));
+                }
+            };
+            DialogWrapper::open(options, parent, closed, cx);
+        });
+        if let Err(error) = opened {
+            log::error!("cannot open the comparison: {error}");
+        }
+    });
 }

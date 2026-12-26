@@ -205,6 +205,12 @@ impl Workbench {
                 let context = self.file_context(path, cx);
                 self.perform_on_file(id, &context, window, cx);
             }
+            id if super::ignoring::is_action(id) => {
+                let path = paths.first().cloned().unwrap_or_else(|| self.root.clone());
+                let mut context = self.file_context(path, cx);
+                context.selection = paths;
+                self.perform_on_file(id, &context, window, cx);
+            }
             _ => return false,
         }
         true

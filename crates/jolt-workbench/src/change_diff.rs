@@ -10,6 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::diff_viewer::ChangeList;
+
 /// Where one side of a change comes from (`ContentRevision`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Revision {
@@ -34,8 +36,7 @@ pub(crate) struct ChangeRequest {
     /// The titles of a comparison that isn't a change's (`DiffActionExecutor`'s `SimpleDiffRequest`): it
     /// is in no chain of files, and its titles show no paths.
     pub titles: Option<[String; 2]>,
-    /// Whether the commit includes the change, for the commit view's changes
-    /// (`LocalChangeListDiffRequest`'s inclusion).
+    /// Whether the commit includes the change, for the commit view's changes.
     pub included: Option<bool>,
     /// The group the change counts in for the files counter: the run of the chain's requests
     /// with the same group around the shown one.
@@ -52,7 +53,6 @@ pub(crate) fn counter(chain: &[ChangeRequest], index: usize) -> (usize, usize) {
 }
 
 impl ChangeRequest {
-    /// The file in the work tree the change's right side shows, which Jump to Source opens.
     /// The changed file's name (`ChangesUtil.getFilePath`'s name: the file after the change, or
     /// before it when it is gone).
     pub(crate) fn file_name(&self) -> String {
@@ -60,6 +60,7 @@ impl ChangeRequest {
         path.and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
+    /// The file in the work tree the change's right side shows, which Jump to Source opens.
     pub(crate) fn local_path(&self) -> Option<&Path> {
         self.after.as_ref().filter(|(revision, _)| *revision == Revision::Local).map(|(_, path)| path.as_path())
     }
@@ -167,7 +168,17 @@ impl ChangeRequest {
     pub(crate) fn title(&self) -> String {
         let [before, after] = [&self.before, &self.after].map(|side| side.as_ref().map(|(_, path)| path.as_path()));
         // `DiffActionExecutor`: the title of the file as it is now.
-        modification_title(if self.titles.is_some() { after } else { before }, after)
+        let title = modification_title(if self.titles.is_some() { after } else { before }, after);
+        // VcsBundle `change.dialog.title.change.list.name`, of the default change list.
+        if self.change_list() == ChangeList::None { title } else { format!("{title} [{}]", crate::stage_tree::Kind::Changes.text()) }
+    }
+
+    /// `ChangeDiffRequestProducer.createLocalChangeListRequest`: a file changed in the work tree, not one added or deleted.
+    pub(crate) fn change_list(&self) -> ChangeList {
+        if self.staging || self.titles.is_some() || self.before.is_none() || self.local_path().is_none() {
+            return ChangeList::None;
+        }
+        self.included.map_or(ChangeList::Plain, ChangeList::Commit)
     }
 
     /// Each side's title: `getRevisionTitle` with the base and your version for a missing side,

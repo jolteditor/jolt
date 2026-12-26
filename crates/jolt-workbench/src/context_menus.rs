@@ -23,6 +23,12 @@
 // - plugins/git4idea/backend/src/index/actions/GitStageStashFilesAction.kt
 // - plugins/git4idea/backend/src/index/actions/GitStageConflictActions.kt
 // - plugins/git4idea/backend/src/index/actions/GitStageDiffAction.kt
+// - plugins/git4idea/backend/src/index/ui/GitStageTree.kt
+// - plugins/git4idea/backend/src/actions/GitRemoveFromVcsAction.kt
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/AnnotateLocalFileAction.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/TabbedShowHistoryAction.kt
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/ignore/actions/IgnoreFileActionGroup.kt
+// - platform/lvcs-impl/src/com/intellij/history/integration/ui/actions/LocalHistoryGroup.java
 
 //! The IDE's popup menus for files: what the selection is (`DataContext`), and how each action
 //! presents itself for it (`AnAction.update`): hidden where it does not apply, its text for the
@@ -118,13 +124,22 @@ impl FileContext {
         let is_directory = path.is_dir();
         let vcs = Repository::discover(path).map(|repository| {
             let relative = path.strip_prefix(repository.root()).map(Path::to_path_buf).unwrap_or_default();
-            let records =
-                repository.status_of(if relative.as_os_str().is_empty() { Path::new(".") } else { &relative }).unwrap_or_default();
+            let root = Path::new(".");
+            let mut records = repository.status_of(if relative.as_os_str().is_empty() { root } else { &relative }).unwrap_or_default();
+            // Asked for a renamed file alone, git takes it for an added one.
+            if let [record] = records.as_mut_slice()
+                && !is_directory
+                && record.staged_status() == Some(FileStatus::Added)
+                && let Ok(all) = repository.status_of(root)
+                && let Some(renamed) = all.into_iter().find(|other| other.orig_path.is_some() && other.path == record.path)
+            {
+                *record = renamed;
+            }
             let untracked = !is_directory && records.iter().any(|record| record.is_untracked());
             let statuses = records.iter().filter_map(|record| record.unstaged_status().or(record.staged_status())).collect();
             let known = known.filter(|known| known.root == repository.root());
             let has_changes = known.map(|known| known.has_changes).unwrap_or_else(|| {
-                let records = repository.status_of(Path::new("."));
+                let records = repository.status_of(root);
                 records.is_ok_and(|records| records.iter().any(|record| !record.is_untracked() && !record.is_ignored()))
             });
             VcsContext {
@@ -773,17 +788,18 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
             );
         }
         // `GitIgnoreFileActionGroup` (`IgnoreFileActionGroup.createActionsFor`).
-        "Git.Ignore.File" => return present_ignore_group(item, context, vcs),
-        "IgnoreFileAction" | "CreateNewIgnoreFileAction" | "AddToGitExcludeAction" => {}
-        "Git.RemoveFromVcs" => return vcs.tracked,
-        // `AnnotateToggleAction`: a tracked file's annotation, a toggle.
-        "Annotate" => {
-            if !file || !vcs.tracked {
-                return false;
-            }
-            item.text = "Annotate with Git Blame".into();
+        "Git.Ignore.File" => {
+            let unversioned = vcs.untracked || (context.is_directory && !vcs.ignored);
+            return unversioned && present_ignore_group(item, context.paths(), vcs.repository.root());
+        }
+        id if is_ignore_action(id) => {}
+        "Git.RemoveFromVcs" => {
             item.set_enabled(true);
-            item.icon = if context.annotated { MenuIcon::Checked } else { MenuIcon::Unchecked };
+            return vcs.tracked;
+        }
+        "Annotate" => {
+            let has_history = file && vcs.tracked && !vcs.statuses.contains(&FileStatus::Added);
+            return present_annotate(item, has_history, context.annotated);
         }
         // `CompareWithTheSameVersionAction` (`AbstractShowDiffAction.updateDiffAction`): shown with a
         // version control that diffs, enabled for one file it tracks (`fileInVcsByFileStatus`:
@@ -871,16 +887,26 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
     true
 }
 
-/// `GitIgnoreFileActionGroup`: for an unversioned file, or a folder that isn't ignored, the
-/// `.gitignore` files that cover it (named from the project's folder), or else a new one in the
+/// `AnnotateToggleAction`, a toggle: of a file that `has_history` in Git (`AnnotateLocalFileAction.isEnabled`).
+fn present_annotate(item: &mut MenuItem, has_history: bool, annotated: bool) -> bool {
+    item.text = "Annotate with Git Blame".into();
+    item.set_enabled(true);
+    item.icon = if annotated { MenuIcon::Checked } else { MenuIcon::Unchecked };
+    has_history
+}
+
+/// `IgnoreFileAction` for the ignore file whose path from the repository's root follows.
+pub(crate) const IGNORE_FILE_ACTION: &str = "IgnoreFileAction ";
+
+pub(crate) fn is_ignore_action(id: &str) -> bool {
+    matches!(id, "CreateNewIgnoreFileAction" | "AddToGitExcludeAction") || id.starts_with(IGNORE_FILE_ACTION)
+}
+
+/// `GitIgnoreFileActionGroup` for files of which some are unversioned (or folders that aren't ignored): the
+/// `.gitignore` files that cover them all (named from the project's folder), or else a new one in the
 /// repository's root, and `.git/info/exclude` (`AddToGitExcludeAction`). One action shows as
 /// itself (`isPerformGroup`), more as a submenu.
-fn present_ignore_group(item: &mut MenuItem, context: &FileContext, vcs: &VcsContext) -> bool {
-    let unversioned = vcs.untracked || (context.is_directory && !vcs.ignored);
-    if !unversioned {
-        return false;
-    }
-    let root = vcs.repository.root();
+fn present_ignore_group(item: &mut MenuItem, files: &[PathBuf], root: &Path) -> bool {
     // `findSuitableIgnoreFiles`: those in a file's folder or a folder above it, for every file.
     let suitable = |path: &Path| {
         let mut found = Vec::new();
@@ -893,25 +919,25 @@ fn present_ignore_group(item: &mut MenuItem, context: &FileContext, vcs: &VcsCon
         }
         found
     };
-    let selection = if context.selection.is_empty() { std::slice::from_ref(&context.path) } else { context.selection.as_slice() };
-    let mut ignore_files = suitable(&selection[0]);
-    for path in &selection[1..] {
-        let others = suitable(path);
+    // Files that none covers don't count.
+    let mut covered = files.iter().map(|path| suitable(path)).filter(|ignore_files| !ignore_files.is_empty());
+    let mut ignore_files = covered.next().unwrap_or_default();
+    for others in covered {
         ignore_files.retain(|file| others.contains(file));
     }
     let mut actions: Vec<MenuItem> = ignore_files
         .iter()
-        .map(|path| MenuItem::new("IgnoreFileAction", path.strip_prefix(root).unwrap_or(path).display().to_string()))
+        .map(|path| path.strip_prefix(root).unwrap_or(path).display().to_string())
+        .map(|path| MenuItem::new(format!("{IGNORE_FILE_ACTION}{path}"), path))
         .collect();
     // `createNewIgnoreFileAction`: none for the root itself (`getCommonIgnoreFileRoot`), nor when
     // the root has one.
-    if actions.is_empty() && !vcs.relative.as_os_str().is_empty() && !root.join(".gitignore").exists() {
+    if actions.is_empty() && !files.is_empty() && files.iter().all(|file| file != root) && !root.join(".gitignore").exists() {
         actions.push(MenuItem::new("CreateNewIgnoreFileAction", "Add to .gitignore"));
     }
     actions.push(MenuItem::new("AddToGitExcludeAction", ".git/info/exclude"));
     for action in &mut actions {
-        action.enabled = false;
-        action.unported = true;
+        action.set_enabled(true);
         action.icon = MenuIcon::Path(jolt_ui::icons::file_types::IGNORED.into());
     }
     match actions.len() {
@@ -921,6 +947,7 @@ fn present_ignore_group(item: &mut MenuItem, context: &FileContext, vcs: &VcsCon
         }
         _ => {
             item.text = "Add to .gitignore".into();
+            item.set_enabled(true);
             item.icon = MenuIcon::Path(jolt_ui::icons::file_types::IGNORED.into());
             item.submenu = Some(actions.into_iter().map(MenuEntry::Item).collect());
         }
@@ -928,23 +955,57 @@ fn present_ignore_group(item: &mut MenuItem, context: &FileContext, vcs: &VcsCon
     true
 }
 
-/// What a right click in the Commit tool window's changes tree selected (`ChangesListView`).
-pub(crate) enum ChangesNode {
-    /// The changelist, "Changes".
-    Changelist,
-    UnversionedGroup,
-    Change {
-        deleted: bool,
-    },
-    Unversioned,
+/// What is selected in the Commit tool window's changes tree (`ChangesListView.uiDataSnapshot`), by absolute paths.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ChangesSelection {
+    /// Whether the changelist itself is selected (`CHANGE_LISTS`).
+    pub changelist: bool,
+    /// Whether the project has changes, selected or not.
+    pub has_changes: bool,
+    /// The changed files under the selected nodes (`CHANGES`), and the unversioned ones (`UNVERSIONED_FILE_PATHS_DATA_KEY`).
+    pub changes: Vec<PathBuf>,
+    pub unversioned: Vec<PathBuf>,
+    /// Those of them that are on disk (`VIRTUAL_FILE_ARRAY`).
+    pub on_disk: Vec<PathBuf>,
+    /// The unversioned files selected themselves (`EXACTLY_SELECTED_FILES_DATA_KEY`: a change isn't mapped to its file).
+    pub exact: Vec<PathBuf>,
+    /// The file on disk of the row that the keyboard moves from (`VIRTUAL_FILE`).
+    pub lead: Option<Lead>,
 }
 
-/// The changes tree's selection: the node, how many files it has, and the file (or, for a group,
-/// the project's folder) for the actions on files.
+#[derive(Clone, Debug)]
+pub(crate) struct Lead {
+    pub path: PathBuf,
+    /// Whether a commit has it: it is neither unversioned nor added.
+    pub has_history: bool,
+}
+
+impl ChangesSelection {
+    /// Every selected file.
+    pub fn files(&self) -> Vec<PathBuf> {
+        self.changes.iter().chain(&self.unversioned).cloned().collect()
+    }
+
+    /// The files that the ignore actions take (`IgnoreFileAction`'s `getSelectedFiles`).
+    pub fn to_ignore(&self) -> &[PathBuf] {
+        if self.exact.is_empty() { &self.on_disk } else { &self.exact }
+    }
+}
+
+/// The changes tree's selection, and the file (or, for several, the project's folder) for the actions on files.
 pub(crate) struct ChangesContext {
-    pub node: ChangesNode,
-    pub files: Vec<PathBuf>,
+    pub selection: ChangesSelection,
+    /// Whether the lead's editor shows its annotation.
+    pub lead_annotated: bool,
     pub file: FileContext,
+}
+
+/// `Diff.ShowDiff` and `Diff.ShowStandaloneDiff`, as menus list them that a changes browser builds itself.
+pub(crate) fn diff_item(id: &'static str, enabled: bool, cx: &App) -> MenuEntry {
+    // `ShowStandaloneDiffAction.commonUpdate`: comparisons open in editor tabs.
+    let text = if id == "Diff.ShowDiff" { "Show Diff" } else { "Show Diff in a New Tab" };
+    let shortcut = jolt_ui::popup_menu::ActionShortcuts::text(id, cx);
+    MenuEntry::Item(MenuItem { enabled, shortcut, icon: action_icon("AllIcons.Actions.Diff"), ..MenuItem::new(id, text) })
 }
 
 /// The changes tree's popup menu (`ChangesViewPopupMenu`).
@@ -956,55 +1017,71 @@ pub(crate) fn changes_view_menu(context: &ChangesContext, cx: &App) -> Vec<MenuE
 }
 
 fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group: &[MenuEntry]) -> bool {
-    let single = context.files.len() == 1;
-    let deleted = matches!(context.node, ChangesNode::Change { deleted: true });
-    let changelist = matches!(context.node, ChangesNode::Changelist);
-    let in_changelist = changelist || matches!(context.node, ChangesNode::Change { .. });
-    let on_disk = !deleted;
+    let ChangesSelection { changelist, has_changes, changes, unversioned, on_disk, lead, .. } = &context.selection;
+    let count = changes.len() + unversioned.len();
+    let single = count == 1;
+    let in_changelist = *changelist || !changes.is_empty();
     match item.id.as_ref() {
         // `AbstractCommitChangesAction`: the commit of the selected files.
         "CheckinFiles" => item.text = if single { "Commit File\u{2026}" } else { "Commit Files\u{2026}" }.into(),
-        "ChangesView.Revert" => item.set_enabled(true),
-        // `ShowDiffAction`: with changes selected.
-        "Diff.ShowDiff" => item.set_enabled(!context.files.is_empty()),
+        // `RollbackAction.hasReversibleFiles`.
+        "ChangesView.Revert" => item.set_enabled(*has_changes),
+        // `ChangesViewShowDiffActionProvider.canShowDiff`.
+        "Diff.ShowDiff" => item.set_enabled(count > 0),
         "Diff.ShowStandaloneDiff" => {
             item.text = "Show Diff in a New Tab".into();
-            item.set_enabled(!context.files.is_empty());
+            item.set_enabled(count > 0);
         }
         // `MoveChangesToAnotherListAction`: "Files" with changelists selected.
         "ChangesView.Move" => {
-            item.text = if changelist { "Move Files to Another Changelist\u{2026}" } else { "Move to Another Changelist\u{2026}" }.into()
+            item.text = if *changelist { "Move Files to Another Changelist\u{2026}" } else { "Move to Another Changelist\u{2026}" }.into();
+            return count > 0;
         }
         // `ChangesViewPopupJumpToSourceAction`, as `EditSource`.
         // A group node's files are the selection too (`VcsTreeModelData.mapToVirtualFile`).
         "ChangesView.EditSource" => {
             item.text = "Jump to Source".into();
-            item.set_enabled(!context.files.is_empty() && on_disk);
-            return on_disk;
+            item.set_enabled(true);
+            return !on_disk.is_empty();
         }
         "CopyReferencePopupGroup" => {
             item.submenu = None;
-            item.set_enabled(!context.files.is_empty());
-            return on_disk;
+            item.set_enabled(true);
+            return !on_disk.is_empty();
         }
+        // `VirtualFileDeleteProvider`.
         "$Delete" => {
             item.text = "Delete\u{2026}".into();
-            return on_disk;
+            item.set_enabled(true);
+            return !on_disk.is_empty();
         }
-        // `ScheduleForAdditionAction`: unversioned files, or changes `GitAdd` adds.
-        "ChangesView.AddUnversioned" => item.set_enabled(true),
+        // `ScheduleForAdditionWithIgnoredFilesConfirmationAction`: unversioned files, or changes, all of which `GitAdd` adds.
+        "ChangesView.AddUnversioned" => {
+            item.set_enabled(true);
+            return count > 0;
+        }
         "ChangesView.NewChangeList" | "ChangesView.Rename" => return in_changelist,
-        "ChangesView.RemoveChangeList" => return changelist,
+        "ChangesView.RemoveChangeList" => return *changelist,
         "ChangesView.CreatePatch" | "ChangesView.CreatePatchToClipboard" | "ChangesView.Shelve" => {}
         "ChangesView.Refresh" => item.set_enabled(true),
-        // `LocalHistoryGroup`: one file selected, a group's only file included.
+        // `LocalHistoryGroup`.
         "LocalHistory" | "LocalHistory.ShowHistory" | "LocalHistory.ShowProjectHistory" | "RecentChanges" | "LocalHistory.PutLabel" => {
-            if !(single && on_disk) {
+            if lead.is_none() {
                 return false;
             }
         }
+        "Annotate" => return present_annotate(item, lead.as_ref().is_some_and(|lead| lead.has_history), context.lead_annotated),
+        // `ScheduleForAdditionAction.getUnversionedFiles`.
+        "Git.Ignore.File" => {
+            let Some(vcs) = context.file.vcs.as_ref().filter(|_| !unversioned.is_empty()) else { return false };
+            return present_ignore_group(item, context.selection.to_ignore(), vcs.repository.root());
+        }
+        "Git.RemoveFromVcs" => {
+            item.set_enabled(true);
+            return unversioned.is_empty() && !on_disk.is_empty();
+        }
         "VcsFileGroupPopup" => {
-            if deleted || context.file.vcs.is_none() {
+            if on_disk.is_empty() || context.file.vcs.is_none() {
                 return false;
             }
             item.text = "Git".into();
@@ -1027,6 +1104,7 @@ pub(crate) struct StageContext {
     pub conflicted: bool,
     /// The selected nodes' files that are on disk.
     pub on_disk: Vec<PathBuf>,
+    pub repository: Option<jolt_git::Repository>,
 }
 
 /// The staging area tree's popup menu (`Git.Stage.Tree.Menu`).
@@ -1081,8 +1159,14 @@ fn present_stage(item: &mut MenuItem, context: &StageContext) -> bool {
         }
         "$Delete" => {
             item.text = "Delete\u{2026}".into();
+            item.set_enabled(true);
             return on_disk;
         }
+        "Git.Ignore.File" => {
+            let Some(repository) = context.repository.as_ref().filter(|_| context.untracked) else { return false };
+            return present_ignore_group(item, &context.on_disk, repository.root());
+        }
+        id if is_ignore_action(id) => {}
         // `updateStageDiffAvailability`: files that are not ignored.
         "Diff.ShowDiff" => {
             item.set_enabled(any);
@@ -1095,13 +1179,14 @@ fn present_stage(item: &mut MenuItem, context: &StageContext) -> bool {
             return any;
         }
         "EditSource" => {
-            item.set_enabled(context.on_disk.len() == 1);
+            item.set_enabled(true);
             return on_disk;
         }
         "ChangesView.CreatePatchFromChanges" | "ChangesView.CreatePatchToClipboard" => return any,
-        "Vcs.ShowTabbedFileHistory" => return tracked,
+        "Vcs.ShowTabbedFileHistory" => {}
+        // `VIRTUAL_FILE`: the one of the selected files, if there is just one.
         "LocalHistory" | "LocalHistory.ShowHistory" | "LocalHistory.ShowProjectHistory" | "RecentChanges" | "LocalHistory.PutLabel" => {
-            if !on_disk {
+            if context.on_disk.len() != 1 {
                 return false;
             }
             if item.submenu.is_some() {
@@ -1209,7 +1294,7 @@ fn present_branches_popup(item: &mut MenuItem, context: &FileContext) -> bool {
 }
 
 /// An icon an action sets in code (`StagingAreaOperation.icon`), by its `AllIcons` field.
-fn action_icon(reference: &str) -> MenuIcon {
+pub(crate) fn action_icon(reference: &str) -> MenuIcon {
     jolt_icons::action_icon(reference).map_or(MenuIcon::None, |path| MenuIcon::Path(path.into()))
 }
 

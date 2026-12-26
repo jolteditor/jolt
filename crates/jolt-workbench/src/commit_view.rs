@@ -37,28 +37,32 @@ use jolt_git::{FileStatus, Repository, Status, StatusRecord};
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::CheckBox;
-use jolt_ui::colored_text::{ColoredCell, Fragment, fragments};
-use jolt_ui::current_theme::{action_button, tree, window as window_theme};
+use jolt_ui::colored_text::fragments;
 use jolt_ui::focus_scope::focus_scope;
 use jolt_ui::icons::general;
 use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::popup_window;
-use jolt_ui::tree::CellPainter;
-use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow};
 use jolt_ui::unported::Unported as _;
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use crate::amend_commit::AmendData;
 use crate::background_processes::BackgroundProcesses;
-use crate::changes_comparator::compare_paths;
+use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, Inclusion};
 use crate::commit_input_border::{self, commit_input_border};
 use crate::commit_message::{CommitMessage, message_text, set_message};
+use crate::context_menus::{ChangesSelection, Lead};
 use crate::editor_area::EditorArea;
 use crate::message_history::{self, FieldBounds};
 use crate::project_view::{OpenFile, file_icon_for};
-use crate::stage_tree::{self, Kind, NodeId, Operation, files_count};
+use crate::stage_tree::{self, Kind, NodeId, Operation};
 use message_policy::MessagePolicy;
 use progress_panel::ProgressPanel;
+
+/// What the trees' selections can have done to them from the keyboard: the actions of `ChangesViewPopupMenu` and `Git.Stage.Tree.Menu`
+/// that work.
+const CHANGES_ACTIONS: [&str; 6] =
+    ["ChangesView.Revert", "Diff.ShowDiff", "Diff.ShowStandaloneDiff", "EditSource", "$Delete", "ChangesView.AddUnversioned"];
+const STAGE_ACTIONS: [&str; 4] = ["Diff.ShowDiff", "Diff.ShowStandaloneDiff", "EditSource", "$Delete"];
 
 /// `ChangesViewCommitPanelSplitter`: the changes take this much of the height.
 const PROPORTION: f32 = 0.6;
@@ -66,9 +70,6 @@ const PROPORTION: f32 = 0.6;
 const STAGE_PROPORTION: f32 = 0.7;
 /// The amend option's panel and the history button in the toolbar left of the commit legend (`CommitStatusPanel`).
 const STATUS_TOOLBAR_CONTENT: f32 = 170. + jolt_ui::action_toolbar::BUTTON_WIDTH;
-/// The hover button's cell at a row's right end (`HoverChangesTree.getComponentWidth`): the icon
-/// and 2 pixels, the tree having no transparent scroll bar.
-const HOVER_ICON_WIDTH: f32 = 16. + 2.;
 /// The commit panel's insets (`NonModalCommitPanel`'s `UISpec`).
 struct CommitPanelInsets {
     /// `BASE_LEFT_RIGHT_INSET`.
@@ -114,16 +115,6 @@ enum Refreshed {
     Records(Vec<StatusRecord>),
 }
 
-/// A node of the changes tree.
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum Node {
-    /// The default changelist, "Changes".
-    Changes,
-    UnversionedFiles,
-    Change(PathBuf),
-    Unversioned(PathBuf),
-}
-
 /// The version control options the workbench follows, set from the Git settings
 /// (`GitVcsApplicationSettings`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -144,9 +135,6 @@ impl VcsSettings {
 #[derive(Default)]
 struct Stage {
     records: Vec<StatusRecord>,
-    nodes: Vec<stage_tree::Node>,
-    /// The nodes' texts for the tree's speed search.
-    search_texts: stage_tree::SearchTexts,
 }
 
 pub struct CommitView {
@@ -158,10 +146,10 @@ pub struct CommitView {
     stage: Stage,
     error: Option<SharedString>,
     /// The files included in the commit, by path from the root.
-    included: HashSet<PathBuf>,
+    included: Inclusion,
     /// The changes tree (`ChangesListView`) and the staging area's (`GitStageTree`).
-    changes_tree: Entity<Tree<Node>>,
-    stage_tree: Entity<Tree<NodeId>>,
+    changes_tree: Entity<ChangesTree>,
+    stage_tree: Entity<ChangesTree>,
     amend: bool,
     amend_data: AmendData,
     message: Entity<Editor>,
@@ -201,6 +189,11 @@ pub struct ShowStageMenu {
 }
 
 impl EventEmitter<ShowStageMenu> for CommitView {}
+
+/// Emitted for an action from the keyboard on the shown tree's selection.
+pub struct PerformOnSelection(pub SharedString);
+
+impl EventEmitter<PerformOnSelection> for CommitView {}
 
 /// Emitted to compare changes' revisions in the editor (`ShowDiffAction`): the chain of changes
 /// and the one to show first.
@@ -256,73 +249,44 @@ impl CommitView {
         let staging = VcsSettings::get(cx).staging_area;
         let (message_policy, text) = MessagePolicy::new(root.clone(), staging);
         set_message(&message, &text, cx);
-        let view = cx.weak_entity();
-        let repository_root = Repository::locate(&root).map_or_else(|| root.clone(), |repository| repository.root().to_path_buf());
-        let stage = Stage::default();
-        let changes_layout = TreeLayout::from_theme(cx);
-        let changes_tree = cx.new(|cx| {
-            let width_view = view.clone();
-            let view = view.clone();
-            let renderer = move |row: &TreeRow<Node>, state: CellState, _: &mut Window, cx: &mut App| match view.upgrade() {
-                Some(view) => view.read(cx).change_cell(&row.id, state, view.downgrade(), cx),
-                None => jolt_ui::tree::paint_nothing(),
-            };
-            // `ChangesTree` doesn't scroll sideways to a row.
-            let mut tree = Tree::new(changes_layout, renderer, cx).scrolls_sideways(false);
-            tree.set_cell_width(move |row, window, cx| {
-                width_view.upgrade().map_or(0., |view| view.read(cx).change_cell_width(&row.id, window, cx))
-            });
-            tree.expand_all_of([Node::Changes], cx);
-            // `ChangesTree`'s speed search (`TO_TEXT_CONVERTER`): a changelist's and a tag's names, a
-            // change's file name, an unversioned file's path from the home folder (a path node with
-            // no folder above it).
-            let search_root = repository_root.clone();
-            tree.set_search_text(move |node: &Node| match node {
-                Node::Changes => "Changes".to_owned(),
-                Node::UnversionedFiles => "Unversioned Files".to_owned(),
-                Node::Change(path) => path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
-                Node::Unversioned(path) => crate::project_widget::path_to_display(&search_root.join(path)),
-            });
-            tree
-        });
-        // A double click or Enter on a change opens the diff preview
-        // (`CommitChangesViewWithToolbarPanel.handleEnterOrDoubleClick` with
-        // `SHOW_EDITOR_PREVIEW_ON_DOUBLE_CLICK`, on by default).
-        cx.subscribe(&changes_tree, |this, _, event: &TreeEvent<Node>, cx| match event {
-            TreeEvent::Activated(Node::Change(_) | Node::Unversioned(_)) => this.show_diff(cx),
-            TreeEvent::SelectionChanged(_) => this.update_preview(cx),
-            TreeEvent::ContextMenu { position, .. } => cx.emit(ShowChangesMenu { position: *position }),
-            _ => {}
+        let included = Inclusion::default();
+        let options = ChangesTreeOptions {
+            icon: file_icon_for,
+            inclusion: Some(included.clone()),
+            folds: true,
+            hover_operations: false,
+            actions: &CHANGES_ACTIONS,
+        };
+        let changes_tree = cx.new(|cx| ChangesTree::new(options, |tree| tree, cx));
+        changes_tree.update(cx, |changes, cx| changes.tree().update(cx, |tree, cx| tree.expand_all_of([NodeId::Kind(Kind::Changes)], cx)));
+        cx.subscribe(&changes_tree, |this, _, event: &ChangesTreeEvent, cx| match event {
+            // `CommitChangesViewWithToolbarPanel.handleEnterOrDoubleClick` with `SHOW_EDITOR_PREVIEW_ON_DOUBLE_CLICK`, on by
+            // default.
+            ChangesTreeEvent::Open => this.show_diff(cx),
+            ChangesTreeEvent::SelectionChanged => {
+                this.update_preview(cx);
+                cx.notify();
+            }
+            ChangesTreeEvent::InclusionChanged => {
+                this.nothing_missing(cx);
+                cx.notify();
+            }
+            ChangesTreeEvent::ContextMenu(position) => cx.emit(ShowChangesMenu { position: *position }),
+            ChangesTreeEvent::Operation(..) => {}
+            ChangesTreeEvent::Perform(id) => cx.emit(PerformOnSelection(id.clone())),
         })
         .detach();
-        let stage_layout = TreeLayout::from_theme(cx);
-        let stage_tree = cx.new(|cx| {
-            let width_view = view.clone();
-            let view = view.clone();
-            let renderer = move |row: &TreeRow<NodeId>, state: CellState, window: &mut Window, cx: &mut App| match view.upgrade() {
-                Some(view) => view.read(cx).stage_cell(&row.id, state, view.downgrade(), window, cx),
-                None => jolt_ui::tree::paint_nothing(),
-            };
-            let mut tree = Tree::new(stage_layout, renderer, cx).smart_expander(true).scrolls_sideways(false);
-            tree.set_cell_width(move |row, window, cx| {
-                width_view.upgrade().map_or(0., |view| view.read(cx).stage_cell_width(&row.id, window, cx))
-            });
-            // `GitStageTree`'s speed search (`ChangesTree`'s, by the nodes' texts).
-            let texts = stage.search_texts.clone();
-            tree.set_search_text(move |id: &NodeId| texts.borrow().get(id).cloned().unwrap_or_default());
-            tree
-        });
-        // `GitStageEditorDiffPreview.isPreviewOnDoubleClick` and `isPreviewOnEnter`.
-        cx.subscribe(&stage_tree, |this, _, event: &TreeEvent<NodeId>, cx| match event {
-            TreeEvent::Activated(NodeId::File(..)) => {
-                let (chain, index) = this.preview_chain(cx);
-                if !chain.is_empty() {
-                    cx.emit(ShowDiff(chain, index));
-                }
-            }
-            TreeEvent::SelectionChanged(_) => this.update_preview(cx),
-            TreeEvent::ContextMenu { position, .. } => cx.emit(ShowStageMenu { position: *position }),
-            _ => {}
+        let options =
+            ChangesTreeOptions { icon: file_icon_for, inclusion: None, folds: true, hover_operations: true, actions: &STAGE_ACTIONS };
+        let stage_tree = cx.new(|cx| ChangesTree::new(options, |tree| tree.smart_expander(true), cx));
+        cx.subscribe(&stage_tree, |this, _, event: &ChangesTreeEvent, cx| match event {
+            // `GitStageEditorDiffPreview.isPreviewOnDoubleClick` and `isPreviewOnEnter`.
+            ChangesTreeEvent::Open => this.show_diff(cx),
+            ChangesTreeEvent::SelectionChanged => this.update_preview(cx),
+            ChangesTreeEvent::InclusionChanged => {}
+            ChangesTreeEvent::ContextMenu(position) => cx.emit(ShowStageMenu { position: *position }),
+            ChangesTreeEvent::Operation(operation, paths) => this.perform(*operation, paths.clone(), cx),
+            ChangesTreeEvent::Perform(id) => cx.emit(PerformOnSelection(id.clone())),
         })
         .detach();
         // `DefaultCommitAction` with `DEFAULT_COMMIT_ACTION_SHORTCUT`, registered on the view: a component's custom shortcuts
@@ -358,9 +322,9 @@ impl CommitView {
             root,
             staging,
             status: Status::default(),
-            stage,
+            stage: Stage::default(),
             error: None,
-            included: HashSet::new(),
+            included,
             changes_tree,
             stage_tree,
             amend: false,
@@ -425,9 +389,9 @@ impl CommitView {
                         // Files that no longer change leave the commit.
                         let present: HashSet<&PathBuf> =
                             status.changes.iter().map(|change| &change.path).chain(&status.unversioned).collect();
-                        let before = this.included.len();
-                        this.included.retain(|path| present.contains(path));
-                        if this.included.len() != before {
+                        let before = this.included.borrow().len();
+                        this.included.borrow_mut().retain(|path| present.contains(path));
+                        if this.included.borrow().len() != before {
                             this.nothing_missing(cx);
                         }
                         this.status = status;
@@ -456,8 +420,7 @@ impl CommitView {
                 self.stage_selection(cx).iter().filter_map(|(kind, status, path)| self.stage_request(*kind, *status, path)).collect();
             return (chain, 0);
         }
-        let files = self.changes_tree.read(cx).selected().map(|node| self.files(node)).unwrap_or_default();
-        self.diff_chain(&files)
+        self.diff_chain(cx)
     }
 
     /// Lets the diff preview follow the tree, if it is open.
@@ -478,22 +441,18 @@ impl CommitView {
     /// `ChangesViewManager.selectFile`.
     pub fn select_file(&mut self, path: &Path, cx: &mut Context<Self>) {
         if let Some(node) = self.node_of(path) {
-            self.changes_tree.update(cx, |tree, cx| tree.reveal_path(node, cx));
+            self.changes_tree.update(cx, |changes, cx| changes.tree().update(cx, |tree, cx| tree.reveal_path(node, cx)));
         }
     }
 
-    /// The changes tree's node of the last active editor's file, if it has one.
-    fn locatable(&self) -> Option<Node> {
-        self.node_of(self.last_active_file.as_ref()?)
-    }
-
-    fn node_of(&self, path: &Path) -> Option<Node> {
+    fn node_of(&self, path: &Path) -> Option<NodeId> {
         let root = self.absolute(Path::new(""));
         let relative = path.strip_prefix(&root).ok()?;
+        let node = |kind| NodeId::File(kind, kind, relative.to_path_buf());
         if self.status.changes.iter().any(|change| change.path == relative) {
-            return Some(Node::Change(relative.to_path_buf()));
+            return Some(node(Kind::Changes));
         }
-        self.status.unversioned.iter().any(|path| path == relative).then(|| Node::Unversioned(relative.to_path_buf()))
+        self.status.unversioned.iter().any(|path| path == relative).then(|| node(Kind::Unversioned))
     }
 
     fn absolute(&self, path: &Path) -> PathBuf {
@@ -503,20 +462,14 @@ impl CommitView {
         }
     }
 
-    /// Rebuilds the staging tree (`GitStageTree.rebuildTree`). A kind that gets files expands
-    /// (`GitStageTreeStateStrategy`), with the tree's `SmartExpander`; the rest keeps its state.
-    fn set_records(&mut self, records: Vec<StatusRecord>, cx: &mut Context<Self>) {
-        let module = self
-            .repository
-            .as_ref()
-            .and_then(|repository| self.root.strip_prefix(repository.root()).ok())
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
+    /// The project's folder in the repository, and its name.
+    fn module(&self) -> (PathBuf, String) {
+        let folder = self.repository.as_ref().and_then(|repository| self.root.strip_prefix(repository.root()).ok());
         let name = self.root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let before: HashSet<Kind> = self.stage.nodes.iter().filter(|node| !node.is_leaf()).map(|node| node.id.kind()).collect();
-        self.stage.nodes = stage_tree::build(&records, &module, &name);
-        let root = self.absolute(Path::new(""));
-        stage_tree::fill_search_texts(&self.stage.search_texts, &self.stage.nodes, &root, &module, false);
+        (folder.map(Path::to_path_buf).unwrap_or_default(), name)
+    }
+
+    fn set_records(&mut self, records: Vec<StatusRecord>, cx: &mut Context<Self>) {
         // `InclusionState.isInclusionChangedFrom`.
         let staged = |records: &[StatusRecord]| {
             let staged = records.iter().filter_map(|record| record.staged_status().map(|status| (record.path.clone(), status)));
@@ -526,19 +479,6 @@ impl CommitView {
             self.nothing_missing(cx);
         }
         self.stage.records = records;
-        let new: Vec<NodeId> = self
-            .stage
-            .nodes
-            .iter()
-            .filter(|node| !node.is_leaf() && !before.contains(&node.id.kind()))
-            .map(|node| node.id.clone())
-            .collect();
-        self.rebuild_trees(cx);
-        self.stage_tree.update(cx, |tree, cx| {
-            for id in new {
-                tree.set_expanded(id, true, cx);
-            }
-        });
     }
 
     /// Gives both trees their structure and their empty text (`ChangesTree`'s `StatusText`).
@@ -550,34 +490,34 @@ impl CommitView {
             None if self.staging => "Nothing to commit, working tree is clean".into(),
             None => "No changes".into(),
         };
-        let stage_roots = stage_tree::tree_nodes(&self.stage.nodes);
-        self.stage_tree.update(cx, |tree, cx| {
-            tree.set_roots(stage_roots, cx);
-            tree.set_empty_text(Some(empty_text.clone()), cx);
-        });
-        let mut roots = Vec::new();
-        let mut changes: Vec<&jolt_git::Change> = self.status.changes.iter().collect();
-        changes.sort_by(|a, b| compare_paths(&a.path, false, &b.path, false, true));
-        // `TreeModelBuilder.setChangeLists`: the default changelist's node shows even with no
-        // changes in it, a leaf then, as Swing's tree model takes a node without children.
-        if self.repository.is_some() {
-            roots.push(if changes.is_empty() {
-                TreeNode::leaf(Node::Changes)
-            } else {
-                TreeNode::branch(Node::Changes, changes.iter().map(|change| TreeNode::leaf(Node::Change(change.path.clone()))).collect())
+        let (root, (module, name)) = (self.absolute(Path::new("")), self.module());
+        // `GitStageTree.rebuildTree`: a kind that gets files expands (`GitStageTreeStateStrategy`), with the tree's
+        // `SmartExpander`; the rest keeps its state.
+        let records = &self.stage.records;
+        self.stage_tree.update(cx, |changes, cx| {
+            let with_files = |nodes: &[stage_tree::Node]| -> HashSet<NodeId> {
+                nodes.iter().filter(|node| !node.is_leaf()).map(|node| node.id.clone()).collect()
+            };
+            let before = with_files(changes.nodes());
+            changes.set_nodes(stage_tree::build(records, &module, &name), &root, &module, cx);
+            let new: Vec<NodeId> = with_files(changes.nodes()).difference(&before).cloned().collect();
+            changes.tree().update(cx, |tree, cx| {
+                for id in new {
+                    tree.set_expanded(id, true, cx);
+                }
             });
+            changes.set_empty_text(Some(empty_text.clone()), cx);
+        });
+        // `TreeModelBuilder.setChangeLists`: the default changelist's node shows even with no changes in it.
+        let flat = stage_tree::Grouping { directory: false, module: false };
+        let mut nodes = Vec::new();
+        if self.repository.is_some() {
+            nodes = stage_tree::local_changes(&self.status.changes, &module, &name, flat);
         }
-        if !self.status.unversioned.is_empty() {
-            let mut files: Vec<&PathBuf> = self.status.unversioned.iter().collect();
-            files.sort_by(|a, b| compare_paths(a, false, b, false, true));
-            roots.push(TreeNode::branch(
-                Node::UnversionedFiles,
-                files.into_iter().map(|path| TreeNode::leaf(Node::Unversioned(path.clone()))).collect(),
-            ));
-        }
-        self.changes_tree.update(cx, |tree, cx| {
-            tree.set_roots(roots, cx);
-            tree.set_empty_text(Some(empty_text), cx);
+        nodes.extend(stage_tree::unversioned(&self.status.unversioned, &module, &name, flat));
+        self.changes_tree.update(cx, |changes, cx| {
+            changes.set_nodes(nodes, &root, &module, cx);
+            changes.set_empty_text(Some(empty_text), cx);
         });
     }
 
@@ -636,38 +576,55 @@ impl CommitView {
     /// The changes the commit takes, for its legend (`ChangeInfoCalculator`): added, modified and
     /// deleted files, and the unversioned files it adds.
     fn legend_counts(&self) -> (usize, usize, usize, usize) {
+        let included = self.included.borrow();
+        let included_changes = self.status.changes.iter().filter(|change| included.contains(&change.path));
         let statuses: Vec<FileStatus> = if self.staging {
             self.stage.records.iter().filter_map(StatusRecord::staged_status).collect()
         } else {
-            self.status.changes.iter().filter(|change| self.included.contains(&change.path)).map(|change| change.status).collect()
+            included_changes.map(|change| change.status).collect()
         };
         let count = |status| statuses.iter().filter(|&&s| s == status).count();
-        let unversioned =
-            if self.staging { 0 } else { self.status.unversioned.iter().filter(|path| self.included.contains(*path)).count() };
+        let unversioned = if self.staging { 0 } else { self.status.unversioned.iter().filter(|path| included.contains(*path)).count() };
         (count(FileStatus::Added), count(FileStatus::Modified), count(FileStatus::Deleted), unversioned)
     }
 
-    /// The changes tree's selection for its popup menu: the node and its files, as absolute paths.
-    pub(crate) fn changes_selection(&self, cx: &App) -> Option<(crate::context_menus::ChangesNode, Vec<PathBuf>)> {
-        use crate::context_menus::ChangesNode;
-        let node = self.changes_tree.read(cx).selected()?.clone();
-        let kind = match &node {
-            Node::Changes => ChangesNode::Changelist,
-            Node::UnversionedFiles => ChangesNode::UnversionedGroup,
-            Node::Change(path) => ChangesNode::Change {
-                deleted: self.status.changes.iter().any(|change| &change.path == path && change.status == FileStatus::Deleted),
-            },
-            Node::Unversioned(_) => ChangesNode::Unversioned,
+    /// The changes tree's selection for the actions on it (`ChangesListView.uiDataSnapshot`).
+    pub(crate) fn changes_selection(&self, cx: &App) -> ChangesSelection {
+        let tree = self.changes_tree.read(cx);
+        let nodes = tree.selected_nodes(cx);
+        let mut selection = ChangesSelection {
+            changelist: nodes.iter().any(|node| node.id == NodeId::Kind(Kind::Changes)),
+            has_changes: !self.status.changes.is_empty(),
+            ..Default::default()
         };
-        Some((kind, self.files(&node).iter().map(|path| self.absolute(path)).collect()))
+        for file in tree.selected_files(cx) {
+            let path = self.absolute(&file.path);
+            if file.status != Some(FileStatus::Deleted) {
+                selection.on_disk.push(path.clone());
+            }
+            let list = if file.kind == Kind::Unversioned { &mut selection.unversioned } else { &mut selection.changes };
+            list.push(path);
+        }
+        let exact = nodes.iter().filter_map(|node| match &node.id {
+            NodeId::File(Kind::Unversioned, _, path) => Some(self.absolute(path)),
+            _ => None,
+        });
+        selection.exact = exact.collect();
+        if let Some(NodeId::File(kind, _, path)) = tree.tree().read(cx).selected() {
+            let status = self.status.changes.iter().find(|change| *kind == Kind::Changes && change.path == *path).map(|c| c.status);
+            if status != Some(FileStatus::Deleted) {
+                let has_history = status.is_some_and(|status| status != FileStatus::Added);
+                selection.lead = Some(Lead { path: self.absolute(path), has_history });
+            }
+        }
+        selection
     }
 
-    /// The staging tree's selection for its popup menu: the files under the selected node, each
+    /// The staging tree's selection for the actions on it: the files under the selected nodes, each
     /// with the kind it is listed as and its path from the repository root.
     pub(crate) fn stage_selection(&self, cx: &App) -> Vec<(Kind, Option<FileStatus>, PathBuf)> {
-        let Some(id) = self.stage_tree.read(cx).selected() else { return Vec::new() };
-        let Some(node) = stage_tree::find(&self.stage.nodes, id) else { return Vec::new() };
-        node.all_files().into_iter().map(|file| (file.kind, file.status, file.path.clone())).collect()
+        let files = self.stage_tree.read(cx).selected_files(cx);
+        files.into_iter().map(|file| (file.kind, file.status, file.path.clone())).collect()
     }
 
     /// Runs a staging area operation on files from the repository root, as the staging tree's
@@ -682,7 +639,7 @@ impl CommitView {
         let repository = self.repository.as_ref()?;
         if let Some(change) = self.status.changes.iter().find(|change| change.path == path) {
             let mut request = crate::change_diff::ChangeRequest::local(repository.root(), change, repository.head().as_deref());
-            request.included = Some(self.included.contains(path));
+            request.included = Some(self.included.borrow().contains(path));
             return Some(request);
         }
         self.status.unversioned.iter().any(|p| p == path).then(|| crate::change_diff::ChangeRequest::unversioned(repository.root(), path))
@@ -706,17 +663,15 @@ impl CommitView {
 
     /// `RollbackAction` from the Changes toolbar: the selected changes, or all of them when
     /// nothing is selected (`RollbackChangesDialog.rollbackChanges`).
-    fn rollback(&mut self, cx: &mut Context<Self>) {
-        let files = match self.changes_tree.read(cx).selected() {
-            Some(node) => self.files(node).into_iter().filter(|path| self.status.changes.iter().any(|c| &c.path == path)).collect(),
-            None => Vec::new(),
-        };
+    pub(crate) fn rollback(&mut self, cx: &mut Context<Self>) {
+        let selected = self.changes_tree.read(cx).selected_files(cx);
+        let files: Vec<PathBuf> = selected.into_iter().filter(|file| file.kind == Kind::Changes).map(|file| file.path.clone()).collect();
         let files = if files.is_empty() { self.status.changes.iter().map(|change| change.path.clone()).collect() } else { files };
         cx.emit(Rollback(files));
     }
 
-    /// `ShowDiffAction` from the Changes toolbar, on the selected node's files.
-    fn show_diff(&mut self, cx: &mut Context<Self>) {
+    /// `ShowDiffAction` on the shown tree's selection.
+    pub(crate) fn show_diff(&mut self, cx: &mut Context<Self>) {
         let (chain, index) = self.preview_chain(cx);
         if !chain.is_empty() {
             cx.emit(ShowDiff(chain, index));
@@ -728,23 +683,16 @@ impl CommitView {
     /// from that one; with several, those; with none, every change. Each request's group is the
     /// tree group its file counts in (`getGroupOrMultiSelectionListSelection`): the changes or the
     /// unversioned files, or the whole of a multiple selection.
-    pub(crate) fn diff_chain(&self, selected: &[PathBuf]) -> (Vec<crate::change_diff::ChangeRequest>, usize) {
-        let all_changes: Vec<PathBuf> = self.status.changes.iter().map(|change| change.path.clone()).collect();
-        let (files, index) = match selected {
-            [] => (all_changes, 0),
-            [one] => {
-                let all: Vec<PathBuf> = all_changes.into_iter().chain(self.status.unversioned.iter().cloned()).collect();
-                let index = all.iter().position(|path| path == one).unwrap_or(0);
-                (all, index)
-            }
-            many => (many.to_vec(), 0),
-        };
-        let single = selected.len() == 1;
+    pub(crate) fn diff_chain(&self, cx: &App) -> (Vec<crate::change_diff::ChangeRequest>, usize) {
+        let tree = self.changes_tree.read(cx);
+        let (files, index) = tree.selection_or_all(cx);
+        let selected = tree.selected_files(cx).len();
         let chain: Vec<_> = files
-            .iter()
-            .filter_map(|path| {
-                let mut request = self.change_request(path)?;
-                request.group = usize::from(single && self.status.unversioned.contains(path));
+            .into_iter()
+            .filter(|file| selected > 0 || file.kind == Kind::Changes)
+            .filter_map(|file| {
+                let mut request = self.change_request(&file.path)?;
+                request.group = usize::from(selected == 1 && file.kind == Kind::Unversioned);
                 Some(request)
             })
             .collect();
@@ -753,13 +701,17 @@ impl CommitView {
     }
 
     /// A path from the repository root as an absolute path.
+    pub(crate) fn repository(&self) -> Option<&Repository> {
+        self.repository.as_ref()
+    }
+
     pub(crate) fn absolute_path(&self, path: &Path) -> PathBuf {
         self.absolute(path)
     }
 
     /// Where a popup for the changes tree's selection shows, in window coordinates.
     pub(crate) fn changes_popup_location(&self, cx: &App) -> Option<gpui::Point<gpui::Pixels>> {
-        if self.staging { self.stage_tree.read(cx).popup_location() } else { self.changes_tree.read(cx).popup_location() }
+        if self.staging { self.stage_tree.read(cx).popup_location(cx) } else { self.changes_tree.read(cx).popup_location(cx) }
     }
 
     /// `isCommitButtonDefault`: the focus is anywhere in the view (`GitStagePanel`'s and `ChangesViewCommitPanel`'s).
@@ -777,7 +729,7 @@ impl CommitView {
         let mut files: Vec<PathBuf> = if self.staging {
             self.stage_selection(cx).into_iter().map(|(.., path)| self.absolute(&path)).collect()
         } else {
-            self.changes_selection(cx).map(|(_, files)| files).unwrap_or_default()
+            self.changes_selection(cx).on_disk
         };
         // Many files aren't asked about at each frame.
         if files.len() == 1 {
@@ -789,42 +741,6 @@ impl CommitView {
     /// The project's folder.
     pub(crate) fn root(&self) -> &Path {
         &self.root
-    }
-
-    /// The files under a node.
-    fn files(&self, node: &Node) -> Vec<PathBuf> {
-        match node {
-            Node::Changes => self.status.changes.iter().map(|change| change.path.clone()).collect(),
-            Node::UnversionedFiles => self.status.unversioned.clone(),
-            Node::Change(path) | Node::Unversioned(path) => vec![path.clone()],
-        }
-    }
-
-    /// A node's check box state (`ChangesTree.getNodeStatus`): `Some(true)` all included,
-    /// `Some(false)` none, `None` some.
-    fn inclusion(&self, node: &Node) -> Option<bool> {
-        let files = self.files(node);
-        let count = files.iter().filter(|path| self.included.contains(*path)).count();
-        if count == files.len() {
-            Some(true)
-        } else if count == 0 {
-            Some(false)
-        } else {
-            None
-        }
-    }
-
-    fn toggle_inclusion(&mut self, node: &Node, cx: &mut Context<Self>) {
-        let files = self.files(node);
-        if self.inclusion(node) == Some(true) {
-            for path in &files {
-                self.included.remove(path);
-            }
-        } else {
-            self.included.extend(files);
-        }
-        self.nothing_missing(cx);
-        cx.notify();
     }
 
     /// The staging area's toolbar (`Git.Stage.Toolbar` and the tree actions): refresh, stage the
@@ -866,78 +782,15 @@ impl CommitView {
             )
             .button(ActionButton::new("stage-expand", general::EXPAND_ALL).action("ExpandAll", STAGE_TOOLBAR).on_click(action(
                 |view, cx| {
-                    view.stage_tree.update(cx, |tree, cx| tree.expand_all(cx));
+                    view.stage_tree.update(cx, |changes, cx| changes.expand_all(cx));
                 },
             )))
             .button(ActionButton::new("stage-collapse", general::COLLAPSE_ALL).action("CollapseAll", STAGE_TOOLBAR).on_click(action(
                 |view, cx| {
-                    view.stage_tree.update(cx, |tree, cx| tree.collapse_all(cx));
+                    view.stage_tree.update(cx, |changes, cx| changes.collapse_all(cx));
                 },
             )))
             .into_any_element()
-    }
-
-    /// A cell of the staging tree (`ChangesBrowserNodeRenderer` with `HoverChangesTree`'s button):
-    /// no check boxes, the module and folders with their icons and counts, and on the row under
-    /// the mouse or the selected one a button at the row's end that stages or unstages its files.
-    /// A staging tree row's width: its text (`ChangesBrowserNodeRenderer`).
-    fn stage_cell_width(&self, id: &NodeId, window: &Window, cx: &App) -> f32 {
-        let Some(node) = stage_tree::find(&self.stage.nodes, id) else { return 0. };
-        stage_tree::node_cell(node, |path| file_icon_for(&self.absolute(path)), 0., cx.theme()).preferred_width(window, cx)
-    }
-
-    fn stage_cell(&self, id: &NodeId, state: CellState, view: gpui::WeakEntity<Self>, window: &Window, cx: &App) -> CellPainter {
-        let Some(node) = stage_tree::find(&self.stage.nodes, id) else { return jolt_ui::tree::paint_nothing() };
-        let theme = cx.theme();
-        let cell = stage_tree::node_cell(node, |path| file_icon_for(&self.absolute(path)), state.row_height, theme);
-        // `ChangesBrowserNodeRenderer`: the speed search's matches in all the text.
-        let cell = jolt_ui::speed_search::highlight(cell, usize::MAX, state.speed_search.as_deref());
-        let operation = if state.hovered || state.selected { Operation::of(node) } else { None };
-        let button_background = if state.selected {
-            tree::selection_background(theme, state.focused)
-        } else {
-            jolt_ui::current_theme::tool_window::background(theme)
-        };
-        let hover_background = action_button::hover_background(theme);
-        let paths: Vec<PathBuf> = node.all_files().into_iter().map(|file| file.path.clone()).collect();
-        let _ = window;
-        let (index, row_height) = (state.index, state.row_height);
-        std::rc::Rc::new(move |_, _| {
-            let (cell, paths, view) = (cell.clone(), paths.clone(), view.clone());
-            div()
-                .relative()
-                .size_full()
-                .child(cell)
-                .children(operation.map(|operation| {
-                    // `HoverChangesTree.getComponentWidth`: the icon's cell at the tree's right end.
-                    div()
-                        .id(("stage-hover-button", index))
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right_0()
-                        .w(px(HOVER_ICON_WIDTH))
-                        .bg(button_background)
-                        .child(
-                            div()
-                                .id(("stage-hover-icon", index))
-                                .absolute()
-                                .left_0()
-                                .top(px(((row_height - 16.) / 2.).floor()))
-                                .size(px(16.))
-                                .rounded(px(4.))
-                                .hover(move |style| style.bg(hover_background))
-                                .child(icon(operation.icon())),
-                        )
-                        // The button takes the press, so the row keeps its selection.
-                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
-                            let paths = paths.clone();
-                            view.update(cx, |this, cx| this.perform(operation, paths, cx)).ok();
-                        })
-                }))
-                .into_any_element()
-        })
     }
 
     /// The changes view's toolbar (`ChangesViewToolbar`).
@@ -949,9 +802,11 @@ impl CommitView {
                 this.update(cx, handler).ok();
             }
         };
-        let has_selected_changes = match self.changes_tree.read(cx).selected() {
-            Some(node) => !matches!(node, Node::UnversionedFiles | Node::Unversioned(_)) && !self.files(node).is_empty(),
-            None => !self.status.changes.is_empty(),
+        let view = this.clone();
+        let (has_selected_files, has_selected_changes) = {
+            let tree = self.changes_tree.read(cx);
+            let files = if tree.tree().read(cx).selected().is_some() { tree.selected_files(cx) } else { tree.all_files() };
+            (!files.is_empty(), files.iter().any(|file| file.kind == Kind::Changes))
         };
         ActionToolbar::new("changes-toolbar")
             .button(
@@ -959,8 +814,8 @@ impl CommitView {
                     .action("ChangesView.Refresh", CHANGES_VIEW_TOOLBAR)
                     .on_click(action(|view, cx| view.refresh(cx))),
             )
-            // `RollbackAction`: while the project has changes. Diff and `ShelveSilentlyAction`: with
-            // changes to act on, under the selection or else all of them.
+            // `RollbackAction`: while the project has changes. Diff (`ChangesViewShowDiffActionProvider.canShowDiff`): with files
+            // to compare, under the selection or else all of them. `ShelveSilentlyAction`: with changes among them.
             .button(
                 ActionButton::new("changes-revert", "expui/vcs/revert.svg")
                     .action("ChangesView.Revert", CHANGES_VIEW_TOOLBAR)
@@ -970,7 +825,7 @@ impl CommitView {
             .button(
                 ActionButton::new("changes-diff", "expui/vcs/diff.svg")
                     .action("Diff.ShowDiff", CHANGES_VIEW_TOOLBAR)
-                    .disabled(!has_selected_changes)
+                    .disabled(!has_selected_files)
                     .on_click(action(|view, cx| view.show_diff(cx))),
             )
             .button(
@@ -991,12 +846,17 @@ impl CommitView {
             .button(
                 ActionButton::new("changes-locate", general::LOCATE)
                     .action("ChangesView.SelectFile", CHANGES_VIEW_TOOLBAR)
-                    .disabled(self.locatable().is_none())
-                    .on_click(action(|view, cx| {
-                        if let Some(node) = view.locatable() {
-                            view.changes_tree.update(cx, |tree, cx| tree.select(Some(node), cx));
-                        }
-                    })),
+                    .disabled(self.last_active_file.as_deref().and_then(|file| self.node_of(file)).is_none())
+                    .on_click(move |_, window, cx| {
+                        let locate = |view: &mut CommitView, cx: &mut Context<CommitView>| {
+                            if let Some(file) = view.last_active_file.clone() {
+                                view.select_file(&file, cx);
+                                let tree = view.changes_tree.read(cx).tree().clone();
+                                window.focus(&tree.focus_handle(cx), cx);
+                            }
+                        };
+                        view.update(cx, locate).ok();
+                    }),
             )
             .button(ActionButton::new("changes-expand", general::EXPAND_ALL).action("ExpandAll", CHANGES_VIEW_TOOLBAR).on_click(action(
                 |view, cx| {
@@ -1009,68 +869,6 @@ impl CommitView {
                 }),
             ))
             .into_any_element()
-    }
-
-    /// A cell of the changes tree (`ChangesTreeCellRenderer`): the inclusion check box, then the
-    /// node as `ChangesBrowserNodeRenderer` draws it: a group's name and its count, a file's name
-    /// in its status color and the folder it is in.
-    fn change_cell(&self, node: &Node, state: CellState, view: gpui::WeakEntity<Self>, cx: &App) -> CellPainter {
-        let cell = self.change_text_cell(node, state.row_height, cx);
-        // `ChangesBrowserNodeRenderer`: the speed search's matches in all the text.
-        let cell = jolt_ui::speed_search::highlight(cell, usize::MAX, state.speed_search.as_deref());
-        if !self.shows_inclusion(node) {
-            return jolt_ui::tree::paint_element(cell);
-        }
-        let (included, node, row_height) = (self.inclusion(node), node.clone(), state.row_height);
-        std::rc::Rc::new(move |_, _| {
-            let (view, check_node) = (view.clone(), node.clone());
-            // `ChangesListView.getToggleClickCount`.
-            let folds = matches!(node, Node::Changes | Node::UnversionedFiles);
-            crate::changes_ui::inclusion_cell(included, cell.clone(), row_height, folds, move |cx| {
-                view.update(cx, |this, cx| this.toggle_inclusion(&check_node, cx)).ok();
-            })
-        })
-    }
-
-    /// A changes tree row's width: its check box and its text (`ChangesTreeCellRenderer`).
-    fn change_cell_width(&self, node: &Node, window: &Window, cx: &App) -> f32 {
-        let checkbox = if self.shows_inclusion(node) { crate::changes_ui::CHECKBOX_WIDTH } else { 0. };
-        checkbox + self.change_text_cell(node, 0., cx).preferred_width(window, cx)
-    }
-
-    /// `ChangesListView.isInclusionVisible`: a changelist's nodes have a check box while it has
-    /// changes.
-    fn shows_inclusion(&self, node: &Node) -> bool {
-        !matches!(node, Node::Changes) || !self.status.changes.is_empty()
-    }
-
-    /// The text of a changes tree row (`ChangesBrowserNodeRenderer`).
-    fn change_text_cell(&self, node: &Node, row_height: f32, cx: &App) -> ColoredCell {
-        let theme = cx.theme();
-        let grey = window_theme::info_foreground(theme);
-        let thin_space = " \u{2009}";
-        let cell = ColoredCell::new(row_height);
-        match node {
-            // `ChangesBrowserNode.getCountText`: no count without files.
-            Node::Changes => {
-                cell.append(Fragment::bold("Changes", tree::foreground(theme))).when(!self.status.changes.is_empty(), |cell| {
-                    cell.append(Fragment::new(format!("{thin_space}{}", files_count(self.status.changes.len())), grey))
-                })
-            }
-            Node::UnversionedFiles => cell
-                .append(Fragment::new("Unversioned Files", tree::foreground(theme)))
-                .append(Fragment::new(format!("{thin_space}{}", files_count(self.status.unversioned.len())), grey)),
-            Node::Change(path) | Node::Unversioned(path) => {
-                let status = match node {
-                    Node::Change(_) => self.status.changes.iter().find(|change| &change.path == path).map(|change| change.status),
-                    _ => None,
-                };
-                let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                cell.icon(file_icon_for(&self.absolute(path)))
-                    .append(Fragment::new(name, status_color(status, theme)))
-                    .append(Fragment::new(format!("{thin_space}{}", presentable_parent(&self.root, path)), grey))
-            }
-        }
     }
 
     /// The commit legend (`CommitLegendComponent`) at the status row's right: what the commit
@@ -1089,7 +887,8 @@ impl CommitView {
         }
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let baseline = metrics.colored_component_baseline(jolt_ui::action_toolbar::height(theme) as i32);
-        let width = jolt_ui::colored_text::fragments_width(&texts, window, cx);
+        // Whole pixels wide (`SimpleColoredComponent.computePreferredSize`).
+        let width = jolt_ui::colored_text::fragments_width(&texts, window, cx).ceil();
         // Right-aligned in the space the amend toolbar leaves, inside the panel's inset
         // and the component's 1 pixel border; clipped by that space when it is too narrow.
         Some(
@@ -1313,15 +1112,6 @@ impl Render for CommitView {
 
 /// The amend link's text for amending the last commit (`dropdown.link.amend`).
 const AMEND_LINK: &str = "last commit";
-
-/// The folder a file is in, as `VcsPresentablePath` shows it: relative to the project, or the
-/// project's name for files at its root.
-fn presentable_parent(root: &Path, path: &Path) -> String {
-    match path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-        Some(parent) => parent.to_string_lossy().into_owned(),
-        None => root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
-    }
-}
 
 /// The files' version control states as `FileStatusManager` keeps them, for the views that color
 /// files by them (the Project view, editor tabs): changed files by their status and unversioned

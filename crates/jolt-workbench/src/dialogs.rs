@@ -9,7 +9,7 @@
 
 //! The IDE's dialogs for files.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{
     App, AppContext as _, Context, FontWeight, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, px, size,
@@ -154,9 +154,44 @@ impl Render for SafeDeleteContent {
     }
 }
 
+/// `TrashBin.createCanMoveToTrashCheck`: whether every file is on the home folder's volume.
+pub(crate) fn can_move_to_trash(paths: &[PathBuf]) -> bool {
+    #[cfg(unix)]
+    let volume = |path: &Path| std::os::unix::fs::MetadataExt::dev(&std::fs::symlink_metadata(path).ok()?).into();
+    #[cfg(not(unix))]
+    let volume = |path: &Path| path.canonicalize().ok()?.components().next().map(|drive| drive.as_os_str().to_owned());
+    let home = std::env::home_dir().and_then(|home| volume(&home));
+    let mut checked = std::collections::HashMap::new();
+    home.is_some()
+        && paths.iter().all(|path| {
+            // A folder and a link have a volume of their own, a plain file its folder's.
+            let is_file = std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file());
+            let place = path.parent().filter(|_| is_file).unwrap_or(path);
+            *checked.entry(place.to_owned()).or_insert_with(|| volume(place) == home)
+        })
+}
+
+/// The folder that a test instance has for the system's trash.
+static TEST_TRASH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Moves deleted files to `folder`, which must be on their volume, and leaves the system's trash alone: for test instances.
+pub fn use_test_trash(folder: PathBuf) {
+    TEST_TRASH.set(folder).ok();
+}
+
 /// `DeleteHandler.deletePsiElement` for files: to the system's trash (`GeneralSettings.isDeletingToBin`,
 /// on by default), or deleted where there is none.
 pub(crate) fn delete_files(paths: &[PathBuf]) {
+    if let Some(trash) = TEST_TRASH.get() {
+        for path in paths {
+            let number = std::fs::read_dir(trash).map_or(0, |entries| entries.count());
+            let place = trash.join(format!("{number}-{}", path.file_name().unwrap_or_default().to_string_lossy()));
+            if let Err(error) = std::fs::create_dir_all(trash).and_then(|()| std::fs::rename(path, place)) {
+                log::error!("cannot move {} to {}: {error}", path.display(), trash.display());
+            }
+        }
+        return;
+    }
     let context = trash_context();
     for path in paths {
         if let Err(error) = context.delete(path) {

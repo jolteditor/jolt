@@ -39,11 +39,12 @@ use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::list_selection::{self, ListSelection, RowShape};
 use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 
+use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions};
 use crate::commit_details;
 use crate::log_changes::{self, LogChange};
 use crate::log_filters;
 use crate::log_graph::{self, GraphElement, Row as GraphRow};
-use crate::stage_tree::{self, NodeId};
+use crate::stage_tree;
 
 /// `VcsLogGraphTable`'s row height (`GraphCommitCellRenderer.calculateHeight`). The labels, 3 pixels taller than the text, never
 /// need more.
@@ -257,6 +258,8 @@ pub enum LogRequest {
         selected: bool,
         position: gpui::Point<Pixels>,
     },
+    /// `ShowStandaloneDiffAction` in the changes browser: a tab of its own.
+    StandaloneDiff(Vec<crate::change_diff::ChangeRequest>, usize),
     /// The filters changed, and with them the log's tab name (`onDisplayNameChange`).
     DisplayNameChanged,
 }
@@ -334,10 +337,8 @@ pub struct GitLogView {
     details_scroll: ScrollHandle,
     details_scrollbar: Entity<jolt_ui::scrollbar::Scrollbar>,
     table_scrollbar: Entity<jolt_ui::scrollbar::Scrollbar>,
-    /// The selected commit's changes, once read, grouped as the changes tree shows them.
-    selected_changes: Option<Vec<stage_tree::Node>>,
-    /// The changes' texts for their tree's speed search.
-    changes_search_texts: stage_tree::SearchTexts,
+    /// Whether the selected commits' changes are read.
+    changes_read: bool,
     /// The selected commits' changes (`VcsLogUtil.collectChanges`), for their comparisons.
     commit_changes: Vec<LogChange>,
     /// The changes tree's grouping keys (`ChangesGroupingSupport`).
@@ -377,7 +378,7 @@ pub struct GitLogView {
     branches_tree: Entity<Tree<String>>,
     branch_cells: HashMap<String, (Option<&'static str>, String)>,
     /// The selected commit's changes (`VcsLogChangesBrowser`'s tree).
-    changes_tree: Entity<Tree<NodeId>>,
+    changes_tree: Entity<ChangesTree>,
     /// The author and date columns' widths, measured once from the first rows to load
     /// (`VcsLogGraphTable.myInitializedColumns`), and the UI font they were measured in. The log
     /// reloading leaves them; only changed filters measure again, as would a new font here.
@@ -443,44 +444,17 @@ impl GitLogView {
             // `TreeHoverListener` and `SmartExpander`, as `BranchesTreeComponent` installs them.
             Tree::new(branches_layout, renderer, cx).hover_painting(true).smart_expander(true).scrolls_sideways(false)
         });
-        // The changes browser's tree (`ChangesTree`, the theme's tree insets) in its scroll pane,
-        // which keeps a pixel at its top.
-        let changes_layout = TreeLayout::from_theme(cx);
-        let changes_search_texts = stage_tree::SearchTexts::default();
-        let search_texts = changes_search_texts.clone();
-        let changes_tree = cx.new(|cx| {
-            let width_view = view.clone();
-            let view = view.clone();
-            let renderer = move |row: &TreeRow<NodeId>, state: CellState, _: &mut Window, cx: &mut App| {
-                let Some(view) = view.upgrade() else { return jolt_ui::tree::paint_nothing() };
-                let view = view.read(cx);
-                let Some(node) = view.selected_changes.as_deref().and_then(|nodes| stage_tree::find(nodes, &row.id)) else {
-                    return jolt_ui::tree::paint_nothing();
-                };
-                let cell = stage_tree::node_cell(node, commit_file_icon, state.row_height, cx.theme());
-                // `ChangesBrowserNodeRenderer`: the speed search's matches in all the text.
-                jolt_ui::tree::paint_element(jolt_ui::speed_search::highlight(cell, usize::MAX, state.speed_search.as_deref()))
-            };
-            let mut tree = Tree::new(changes_layout, renderer, cx).scrolls_sideways(false);
-            // `ChangesTree`'s speed search, by the nodes' texts (a change by its file name).
-            let texts = search_texts.clone();
-            tree.set_search_text(move |id: &NodeId| texts.borrow().get(id).cloned().unwrap_or_default());
-            // `ChangesTree`: `DISCONTIGUOUS_TREE_SELECTION`.
-            tree.set_multiple_selection(true);
-            // The rows' widths, which the tree scrolls sideways to show (`ChangesTree`).
-            tree.set_cell_width(move |row, window, cx| {
-                let Some(view) = width_view.upgrade() else { return 0. };
-                let view = view.read(cx);
-                view.selected_changes
-                    .as_deref()
-                    .and_then(|nodes| stage_tree::find(nodes, &row.id))
-                    .map_or(0., |node| stage_tree::node_cell(node, commit_file_icon, 0., cx.theme()).preferred_width(window, cx))
-            });
-            tree.set_empty_text(Some("Select commit to view changes".into()), cx);
-            // `ChangesBrowserBase.onDoubleClick` on any row, through `ChangesTreeHandlers`.
-            tree.set_double_click_any_row(true);
-            tree
-        });
+        // The changes browser's tree (`VcsLogChangesBrowser`) in its scroll pane, which keeps a pixel at its top.
+        let options = ChangesTreeOptions {
+            icon: commit_file_icon,
+            inclusion: None,
+            folds: false,
+            hover_operations: false,
+            // `ChangesBrowserBase` registers Show Diff's shortcut on itself.
+            actions: &["Diff.ShowDiff", "Diff.ShowStandaloneDiff"],
+        };
+        let changes_tree = cx.new(|cx| ChangesTree::new(options, |tree| tree, cx));
+        changes_tree.update(cx, |tree, cx| tree.set_empty_text(Some("Select commit to view changes".into()), cx));
         // The branches tree's popup (`BranchesTreeComponent`'s `Git.Branch` actions for the ref) and
         // the changes browser's (`Vcs.RepositoryChangesBrowserMenu`).
         cx.subscribe(&branches_tree, |this: &mut Self, tree, event: &jolt_ui::tree::TreeEvent<String>, cx| {
@@ -505,16 +479,19 @@ impl GitLogView {
             }
         })
         .detach();
-        cx.subscribe(&changes_tree, |this: &mut Self, tree, event: &jolt_ui::tree::TreeEvent<NodeId>, cx| match event {
-            jolt_ui::tree::TreeEvent::ContextMenu { position, .. } => {
-                let selected = tree.read(cx).selected().is_some();
+        cx.subscribe(&changes_tree, |this: &mut Self, tree, event: &ChangesTreeEvent, cx| match event {
+            ChangesTreeEvent::ContextMenu(position) => {
+                let selected = tree.read(cx).tree().read(cx).selected().is_some();
                 cx.emit(LogRequest::ChangesMenu { selected, position: *position });
             }
-            // A double click or Enter (`setDoubleClickAndEnterKeyHandler`): the diff, when there
-            // is one to show (`canShowDiff`).
-            jolt_ui::tree::TreeEvent::Activated(_) => this.show_diff(cx),
-            jolt_ui::tree::TreeEvent::SelectionChanged(_) => this.update_preview(cx),
-            _ => {}
+            ChangesTreeEvent::Open => this.show_diff(cx),
+            ChangesTreeEvent::Perform(id) => this.perform_on_changes(id, cx),
+            // The toolbar's actions follow the selection, too.
+            ChangesTreeEvent::SelectionChanged => {
+                this.update_preview(cx);
+                cx.notify();
+            }
+            ChangesTreeEvent::InclusionChanged | ChangesTreeEvent::Operation(..) => {}
         })
         .detach();
         let details_scroll = ScrollHandle::new();
@@ -555,8 +532,7 @@ impl GitLogView {
             resize_widths: None,
             fetching: false,
             loading: false,
-            selected_changes: None,
-            changes_search_texts,
+            changes_read: false,
             commit_changes: Vec::new(),
             grouping: Default::default(),
             show_details: true,
@@ -1698,71 +1674,41 @@ impl GitLogView {
 
     /// The changes browser for the selected commits' changes, or empty while they load
     /// (`VcsLogAsyncChangesTreeModel.setEmptySelection`).
-    /// The changes' speed search texts, a change by its file name (`ChangesBrowserChangeNode`).
-    fn fill_changes_search_texts(&self, nodes: &[stage_tree::Node]) {
-        let root = self.repository.as_ref().map(|repository| repository.root().to_path_buf()).unwrap_or_default();
-        stage_tree::fill_search_texts(&self.changes_search_texts, nodes, &root, &self.module, true);
-    }
-
     fn show_changes(&mut self, changes: Option<Vec<LogChange>>, cx: &mut Context<Self>) {
-        match changes {
-            Some(changes) => {
-                let git: Vec<jolt_git::Change> = changes.iter().map(LogChange::as_change).collect();
-                let nodes = stage_tree::commit_changes(&git, &self.module, &self.root_name, self.grouping);
-                let roots = stage_tree::tree_nodes(&nodes);
-                self.fill_changes_search_texts(&nodes);
-                self.selected_changes = Some(nodes);
-                self.commit_changes = changes;
-                self.changes_tree.update(cx, |tree, cx| {
-                    tree.set_roots(roots, cx);
-                    tree.expand_all(cx);
-                });
-                self.update_preview(cx);
-            }
-            None => {
-                self.selected_changes = None;
-                self.commit_changes = Vec::new();
-                self.changes_tree.update(cx, |tree, cx| {
-                    tree.set_roots(Vec::new(), cx);
-                    tree.set_empty_text(None, cx);
-                });
-            }
+        self.changes_read = changes.is_some();
+        self.commit_changes = changes.unwrap_or_default();
+        let nodes = self.changes_nodes();
+        let (root, module) = (self.repository_root(), self.module.clone());
+        self.changes_tree.update(cx, |tree, cx| {
+            tree.set_nodes(nodes, &root, &module, cx);
+            tree.expand_all(cx);
+        });
+        if self.changes_read {
+            self.update_preview(cx);
+        } else {
+            self.changes_tree.update(cx, |tree, cx| tree.set_empty_text(None, cx));
         }
         cx.notify();
     }
 
-    /// `ChangesTree.onGroupingChanged`: the tree built again with the new keys, keeping the
-    /// selected objects (`KEEP_SELECTED_OBJECTS`): collapsed, then the changes under the nodes
-    /// selected before selected again, which expands their folders.
+    fn changes_nodes(&self) -> Vec<stage_tree::Node> {
+        let changes: Vec<jolt_git::Change> = self.commit_changes.iter().map(LogChange::as_change).collect();
+        stage_tree::commit_changes(&changes, &self.module, &self.root_name, self.grouping)
+    }
+
+    fn repository_root(&self) -> PathBuf {
+        self.repository.as_ref().map(|repository| repository.root().to_path_buf()).unwrap_or_default()
+    }
+
+    /// The changes tree built again with other grouping keys.
     fn set_grouping(&mut self, grouping: stage_tree::Grouping, cx: &mut Context<Self>) {
         if self.grouping == grouping {
             return;
         }
         self.grouping = grouping;
-        let Some(nodes) = self.selected_changes.as_deref() else { return };
-        let selected: Vec<NodeId> = {
-            let tree = self.changes_tree.read(cx);
-            let mut ids = Vec::new();
-            for node in tree.selection().into_iter().filter_map(|id| stage_tree::find(nodes, id)) {
-                for file in node.all_files() {
-                    let id = NodeId::File(stage_tree::Kind::Staged, file.kind, file.path.clone());
-                    if !ids.contains(&id) {
-                        ids.push(id);
-                    }
-                }
-            }
-            ids
-        };
-        let git: Vec<jolt_git::Change> = self.commit_changes.iter().map(LogChange::as_change).collect();
-        let nodes = stage_tree::commit_changes(&git, &self.module, &self.root_name, grouping);
-        let roots = stage_tree::tree_nodes(&nodes);
-        self.fill_changes_search_texts(&nodes);
-        self.selected_changes = Some(nodes);
-        self.changes_tree.update(cx, |tree, cx| {
-            tree.set_roots(roots, cx);
-            tree.collapse_all(cx);
-            tree.select_many(selected, cx);
-        });
+        let nodes = self.changes_nodes();
+        let (root, module) = (self.repository_root(), self.module.clone());
+        self.changes_tree.update(cx, |tree, cx| tree.regroup(nodes, &root, &module, cx));
         cx.notify();
     }
 
@@ -3692,30 +3638,30 @@ impl GitLogView {
     /// The chain Show Diff opens.
     fn diff_chain(&self, cx: &App) -> Option<(Vec<crate::change_diff::ChangeRequest>, usize)> {
         let repository = self.repository.as_ref()?;
-        let nodes = self.selected_changes.as_deref()?;
-        let paths = |node: &stage_tree::Node| node.all_files().into_iter().map(|file| file.path.clone()).collect::<Vec<_>>();
-        let all: Vec<PathBuf> = nodes.iter().flat_map(paths).collect();
-        let tree = self.changes_tree.read(cx);
-        let selected: Vec<&stage_tree::Node> = tree.selection().into_iter().filter_map(|id| stage_tree::find(nodes, id)).collect();
-        // `selected(tree).userObjects()`: each change once, in the tree's order.
-        let mut entries: Vec<PathBuf> = Vec::new();
-        for path in selected.iter().flat_map(|node| paths(node)) {
-            if !entries.contains(&path) {
-                entries.push(path);
+        let (files, index) = self.changes_tree.read(cx).selection_or_all(cx);
+        let changes: HashMap<PathBuf, &LogChange> =
+            self.commit_changes.iter().map(|change| (change.as_change().path.clone(), change)).collect();
+        let changes = files.into_iter().filter_map(|file| changes.get(&file.path));
+        let chain: Vec<_> = changes.map(|change| crate::change_diff::ChangeRequest::revisions(repository.root(), change)).collect();
+        (!chain.is_empty()).then_some((chain, index))
+    }
+
+    /// Whether Show Diff has something to show (`ChangesBrowserBase.canShowDiff`).
+    pub(crate) fn can_show_diff(&self) -> bool {
+        !self.commit_changes.is_empty()
+    }
+
+    /// An action of the changes browser, from its popup menu or the keyboard.
+    pub(crate) fn perform_on_changes(&mut self, id: &str, cx: &mut Context<Self>) {
+        match id {
+            "Diff.ShowDiff" => self.show_diff(cx),
+            "Diff.ShowStandaloneDiff" => {
+                if let Some((chain, index)) = self.diff_chain(cx) {
+                    cx.emit(LogRequest::StandaloneDiff(chain, index));
+                }
             }
+            _ => log::info!("action {id} is not ported yet"),
         }
-        let (list, index) = if entries.len() > 1 || (!entries.is_empty() && all.len() <= entries.len()) {
-            (entries, 0)
-        } else {
-            let index = entries.first().and_then(|path| all.iter().position(|p| p == path)).unwrap_or(0);
-            (all, index)
-        };
-        let chain: Vec<_> = list
-            .iter()
-            .filter_map(|path| self.commit_changes.iter().find(|change| change.as_change().path == *path))
-            .map(|change| crate::change_diff::ChangeRequest::revisions(repository.root(), change))
-            .collect();
-        (!chain.is_empty()).then(|| (chain, index.min(list.len().saturating_sub(1))))
     }
 
     fn render_details(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -3732,26 +3678,15 @@ impl GitLogView {
         let options = changes_view.clone();
         let (has_rows, selected_changes) = {
             let tree = self.changes_tree.read(cx);
-            let mut files: Vec<&Path> = Vec::new();
-            if let Some(nodes) = self.selected_changes.as_deref() {
-                for node in tree.selection().into_iter().filter_map(|id| stage_tree::find(nodes, id)) {
-                    for file in node.all_files() {
-                        if !files.contains(&file.path.as_path()) {
-                            files.push(&file.path);
-                        }
-                    }
-                }
-            }
-            (!tree.rows().is_empty(), files.len())
+            (tree.has_rows(cx), tree.selected_files(cx).len())
         };
         let change_selected = selected_changes > 0;
-        let has_changes = self.selected_changes.as_ref().is_some_and(|nodes| !nodes.is_empty());
         let toolbar = ActionToolbar::new("log-changes-toolbar")
             .height(36.)
             .button(
                 ActionButton::new("log-diff", "expui/vcs/diff.svg")
                     .action("Diff.ShowDiff", None)
-                    .disabled(!(change_selected || has_changes))
+                    .disabled(!self.can_show_diff())
                     .on_click(cx.listener(|this, _, _, cx| this.show_diff(cx))),
             )
             .button(
@@ -3763,7 +3698,7 @@ impl GitLogView {
             // `TabbedShowHistoryForRevisionAction` shows only with a VCS for the browser: that of the
             // shown changes' roots (`VcsLogChangesTreeComponents.getSelectedVcs`), so once a commit's
             // changes are in.
-            .when(self.selected_changes.is_some(), |toolbar| {
+            .when(self.changes_read, |toolbar| {
                 toolbar.button(
                     ActionButton::new("log-history", "expui/general/history.svg")
                         .action("Vcs.ShowHistoryForRevision", None)

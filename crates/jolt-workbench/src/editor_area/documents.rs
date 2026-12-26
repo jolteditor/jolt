@@ -9,6 +9,9 @@ use super::*;
 use jolt_editor::{Document, DocumentChange};
 use std::sync::Arc;
 
+/// Each side's text of a comparison, and the editor of the file in the work tree.
+pub(crate) type LoadedChange = ([String; 2], Option<Entity<Editor>>);
+
 impl EditorArea {
     /// The file's document and its state on disk, of its tab or its own.
     pub(super) fn entry(&self, path: &Path) -> Option<&EditorTab> {
@@ -163,6 +166,62 @@ impl EditorArea {
         self.recall_commands(path, &editor, cx);
         self.show_bookmarks(path, cx);
         Some(editor)
+    }
+
+    /// What a comparison of `request` shows: each side's text and, for the file in the work tree, the editor with its document
+    /// (`DiffContentFactory.create(project, file)`), which can be changed there.
+    pub(crate) fn load_change(
+        &mut self,
+        request: crate::change_diff::ChangeRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Result<LoadedChange, String>> {
+        let path = request.local_path().map(Path::to_path_buf);
+        let cached = path.as_ref().and_then(|path| self.cached_editor(path));
+        let text = cached.as_ref().map(|editor| editor.read(cx).text());
+        let task = cx.background_spawn({
+            let path = path.clone().filter(|_| text.is_none());
+            async move {
+                let read = path.and_then(|path| match jolt_editor::document::open(&path) {
+                    Opened::Text(document) => Some(document),
+                    _ => None,
+                });
+                let text = text.or_else(|| read.as_ref().map(|document| document.contents().to_string()));
+                (request.load(text), read)
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (texts, read) = task.await;
+            let texts = texts?;
+            let made = this.update_in(cx, |this, window, cx| {
+                let (path, read) = (path?, read?);
+                let had_document = this.entry(&path).is_some();
+                let editor = this.document_editor(&path, Some(read), window, cx);
+                if let Some(entry) = this.documents.iter_mut().find(|entry| !had_document && entry.path == path) {
+                    entry.compared = true;
+                }
+                editor
+            });
+            Ok((texts, cached.or(made.ok().flatten())))
+        })
+    }
+
+    /// Lets go of the documents that comparisons made and no longer show, but for those that were changed
+    /// (`FileDocumentManager` holds documents weakly). `shown` is the file of a comparison outside the tabs.
+    pub(crate) fn release_compared(&mut self, shown: Option<&Path>, cx: &App) {
+        let in_tabs: std::collections::HashSet<PathBuf> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| match &tab.content {
+                TabContent::Diff(diff) => Some(&diff.files),
+                _ => None,
+            })
+            .flat_map(|files| files.iter().flatten().map(|file| file.path.clone()))
+            .collect();
+        self.documents.retain(|document| {
+            let has_history = matches!(&document.content, TabContent::Editor(editor) if editor.read(cx).has_history());
+            !document.compared || document.dirty() || has_history || shown == Some(&*document.path) || in_tabs.contains(&document.path)
+        });
     }
 
     /// A usage preview's editor changed the file's text: the file's document takes the change and

@@ -61,6 +61,21 @@ be rediscovered.
 - **Jolt** measures the head with both spaces and shows one (`commit_details::branches_text`).
 - **Fork** could drop the space from the plural choice, or measure what the panel shows.
 
+### One character beyond Latin-1 changes where every line breaks
+
+- **IntelliJ:** Swing's HTML text (`GlyphView`) breaks lines after white space alone, unless the document has a character beyond
+  Latin-1 anywhere: then it uses `BreakIterator`, which also breaks after hyphens and before brackets. So a message ending in
+  "…" wraps "well-known" at its hyphen, and the same message ending in "?" doesn't.
+- **Jolt** does the same in `jolt_ui::wrapped_text` (`breaks_between`, `is_wide`).
+- **Fork** could break at hyphens everywhere.
+
+### Whole words fit by a rounded width, parts of words by the exact one
+
+- **IntelliJ:** Swing decides whether a word still fits by its width rounded to whole pixels, but where to cut a word that is
+  longer than a line by the exact width, so the two can differ by a pixel.
+- **Jolt** does the same in `jolt_ui::wrapped_text`.
+- **Fork** could use the exact width for both.
+
 ## Layout and painting measure text differently
 
 - **IntelliJ:** `ActionButtonWithText` lays its text out with the component's integer metrics, but
@@ -1118,6 +1133,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 ## Tables and lists
 
+### A row's button leaves room for a scroll bar that is wider than the bar
+
+- **IntelliJ:** `HoverChangesTree` keeps the button at the end of a row clear of the overlay scroll bar by `UIManager`'s
+  `ScrollBar.width`, 16, though the bar it draws is 14 wide.
+- **Jolt** keeps the same 16 (`jolt_ui::tree`, `hover_icon_width`).
+- **Fork** could use the bar's own width.
+
 ### Page moves and arrow moves start from different rows
 
 - **IntelliJ:** `ScrollingUtil._move` (Up, Down) steps from the selection's lead, while
@@ -1928,6 +1950,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 - **IntelliJ:** the image is made from a check box with a border that the tree's own rows don't have: 4 px of empty room at its end.
 - **Jolt:** not reproduced: the image is as wide as the row.
+
+### The ignore menu overlooks files that no .gitignore covers
+
+- **IntelliJ:** `IgnoreFileActionGroup` offers the `.gitignore` files that all chosen files have in common, but leaves out of that
+  the files that have none above them. With such a file among them, the menu offers one that can't cover it.
+- **Jolt** does the same (`context_menus::present_ignore_group`).
+- **Fork** could offer only what covers every chosen file, or a new file at the root.
 
 ### Deleting a folder skips safe delete
 

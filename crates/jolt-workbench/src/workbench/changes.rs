@@ -1,0 +1,304 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/RollbackAction.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/diff/ChangesViewShowDiffActionProvider.kt
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/ChangesViewPopupJumpToSource.kt
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/ScheduleForAdditionAction.kt
+// - platform/platform-impl/src/com/intellij/openapi/fileChooser/actions/VirtualFileDeleteProvider.java
+
+//! What the Commit tool window's trees can have done to their selection, from their popup menus and the keyboard.
+
+use super::*;
+use crate::context_menus::ChangesContext;
+use crate::main_menu::message;
+use crate::stage_tree::{Kind, Operation};
+use jolt_ui::notification_balloon::NotificationType;
+
+const VCS: &str = "messages.VcsBundle";
+const UI: &str = "messages.UIBundle";
+
+/// The staging tree's selection: its files, with the kind each is listed as, its status and its path from the repository root.
+type StageFiles = Vec<(Kind, Option<jolt_git::FileStatus>, PathBuf)>;
+
+impl Workbench {
+    /// An action from the keyboard on the selection of the tree the Commit tool window shows.
+    pub(super) fn perform_on_commit_selection(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::VcsSettings::get(cx).staging_area {
+            let files = self.commit_view.read(cx).stage_selection(cx);
+            let context = self.stage_context(&files, cx);
+            self.perform_on_stage(id, &files, &context, window, cx);
+        } else {
+            let context = self.changes_context(cx);
+            self.perform_on_changes(id, &context, window, cx);
+        }
+    }
+
+    fn changes_context(&self, cx: &App) -> ChangesContext {
+        let selection = self.commit_view.read(cx).changes_selection(cx);
+        // One file's own state for its Git actions, more as the project's folder.
+        let files = selection.files();
+        let path = match files.as_slice() {
+            [file] => file.clone(),
+            _ => self.commit_view.read(cx).root().to_path_buf(),
+        };
+        let annotated = self.editors.read(cx).is_annotated(&path, cx);
+        let mut file = FileContext::read(&path, annotated, crate::VcsSettings::get(cx).staging_area);
+        if files.len() > 1
+            && selection.changes.is_empty()
+            && let Some(vcs) = &mut file.vcs
+        {
+            vcs.tracked = false;
+            vcs.untracked = true;
+        }
+        file.selection = files;
+        let lead_annotated = selection.lead.as_ref().is_some_and(|lead| self.editors.read(cx).is_annotated(&lead.path, cx));
+        ChangesContext { selection, lead_annotated, file }
+    }
+
+    /// The changes tree's popup menu (`ChangesViewPopupMenu`) for its selection.
+    pub(super) fn show_changes_menu(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let context = self.changes_context(cx);
+        let entries = context_menus::changes_view_menu(&context, cx);
+        jolt_ui::popup_menu::ContextMenu::show(
+            self,
+            |this| &mut this.context_menu,
+            entries,
+            position,
+            move |this, id, window, cx| this.perform_on_changes(&id, &context, window, cx),
+            window,
+            cx,
+        );
+    }
+
+    fn perform_on_changes(&mut self, id: &str, context: &ChangesContext, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(vcs) = &context.file.vcs {
+            let files = if id == "Git.RemoveFromVcs" { &context.selection.on_disk } else { context.selection.to_ignore() };
+            if self.perform_ignoring(id, &vcs.repository, files, window, cx) {
+                return;
+            }
+        }
+        match id {
+            "ChangesView.Refresh" => self.commit_view.update(cx, |view, cx| view.refresh(cx)),
+            "CopyReferencePopupGroup" => {
+                let position = self.commit_view.read(cx).changes_popup_location(cx).unwrap_or_default();
+                self.show_copy_reference(&context.file, position, window, cx);
+            }
+            // The selected changes, or all of them, checked in the Rollback Changes dialog.
+            "ChangesView.Revert" => {
+                if context.selection.has_changes {
+                    self.commit_view.update(cx, |view, cx| view.rollback(cx));
+                }
+            }
+            // `ShowDiffAction` opens the diff preview (`DiffPreview.performDiffAction`),
+            // `ShowStandaloneDiffAction` a tab of its own, from the first selected change.
+            "Diff.ShowDiff" | "Diff.ShowStandaloneDiff" => {
+                let source = if id == "Diff.ShowDiff" { DiffSource::Commit } else { DiffSource::Chain };
+                let (chain, index) = self.commit_view.read(cx).diff_chain(cx);
+                if !context.file.selection.is_empty() && !chain.is_empty() {
+                    self.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, source, window, cx));
+                }
+            }
+            "EditSource" | "ChangesView.EditSource" => self.edit_files(&context.selection.on_disk, window, cx),
+            "$Delete" => self.delete_to_trash(context.selection.on_disk.clone(), window, cx),
+            "ChangesView.AddUnversioned" | "Git.Add" => self.add_to_vcs(context, window, cx),
+            "Annotate" => {
+                if let Some(lead) = &context.selection.lead {
+                    self.annotate(lead.path.clone(), window, cx);
+                }
+            }
+            _ => self.perform_on_file(id, &context.file, window, cx),
+        }
+    }
+
+    /// `RollbackWorker.doRollback`: the changes rolled back in the background.
+    pub(super) fn roll_back(
+        &mut self,
+        repository: jolt_git::Repository,
+        changes: Vec<jolt_git::Change>,
+        delete_added: bool,
+        window: gpui::AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        let operation = message(VCS, "changes.action.rollback.text", &[], cx);
+        let status = message(VCS, "changes.progress.text.vcs.name.performing.operation.name", &["Git", &operation.to_lowercase()], cx);
+        let processes = self.processes.clone();
+        let status = crate::background_processes::Status { text: status.into(), ..Default::default() };
+        let process = processes.update(cx, |processes, cx| processes.start(operation.clone(), None, status, cx));
+        let task = cx.background_spawn(async move { repository.rollback(&changes, delete_added) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            processes.update(cx, |processes, cx| processes.finish(process, cx));
+            let updated = window.update(cx, |_, window, cx| {
+                // `AbstractVcsHelper.showErrors`, whose tab in the Messages tool window isn't there yet.
+                if let Err(error) = result {
+                    notify(window, Notification::new("VCS Messages", operation, error.to_string(), NotificationType::Error), cx);
+                }
+                this.update(cx, |this, cx| {
+                    this.commit_view.update(cx, |view, cx| view.refresh(cx));
+                    this.project_view.update(cx, |view, cx| view.refresh(cx));
+                })
+                .ok();
+            });
+            if let Err(error) = updated {
+                log::error!("cannot show the rollback's result: {error}");
+            }
+        })
+        .detach();
+    }
+
+    /// `ScheduleForAdditionAction.Manager.addUnversionedFilesToVcsInBackground`: `git add` of the selected files.
+    fn add_to_vcs(&mut self, context: &ChangesContext, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = context.file.vcs.as_ref().map(|vcs| vcs.repository.clone()) else { return };
+        let root = repository.root().to_path_buf();
+        let files = context.selection.files();
+        let paths: Vec<PathBuf> = files.iter().filter_map(|file| Some(file.strip_prefix(&root).ok()?.to_path_buf())).collect();
+        if paths.is_empty() {
+            return;
+        }
+        self.editors.update(cx, |editors, cx| editors.save_all(crate::editor_area::SaveReason::Asked, window, cx));
+        let title = message(VCS, "progress.title.adding.files.to.vcs", &[], cx);
+        let processes = self.processes.clone();
+        let process = processes.update(cx, |processes, cx| processes.start(title, None, Default::default(), cx));
+        let task = cx.background_spawn(async move { repository.add(&paths) });
+        cx.spawn_in(window, async move |this, cx| {
+            let added = task.await;
+            this.update_in(cx, |this, window, cx| {
+                processes.update(cx, |processes, cx| processes.finish(process, cx));
+                if let Err(error) = added {
+                    let title = message(VCS, "error.adding.files.notification.title", &[], cx);
+                    let text = format!("{}\n{error}", message(VCS, "error.adding.files.prompt", &[], cx));
+                    notify(window, Notification::new("VCS Messages", title, text, NotificationType::Error), cx);
+                }
+                this.commit_view.update(cx, |view, cx| view.refresh(cx));
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// `AnnotateToggleAction` on a file: its editor opens and toggles the annotation.
+    pub(super) fn annotate(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.editors.update(cx, |editors, cx| {
+            editors.open(path, window, cx);
+            editors.toggle_annotation(cx);
+        });
+    }
+
+    /// `OpenInEditorAction.openEditor`: the files in the editor, the first one last to be selected.
+    fn edit_files(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        for file in files.iter().filter(|file| file.is_file()) {
+            self.editors.update(cx, |editors, cx| editors.open(file.clone(), window, cx));
+        }
+    }
+
+    /// `VirtualFileDeleteProvider.deleteElement`: asks only for files the trash can't take.
+    fn delete_to_trash(&mut self, mut files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        files.sort();
+        let Some(first) = files.first() else { return };
+        let command = message("messages.IdeBundle", "command.deleting.files", &[], cx);
+        if crate::dialogs::can_move_to_trash(&files) {
+            return self.delete(&files, Some(command), window, cx);
+        }
+        // `createConfirmationMessage`: the changes are files.
+        let text = match files.len() {
+            1 => {
+                let name = first.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                message(UI, "are.you.sure.you.want.to.delete.selected.file.confirmation.message", &[&name], cx)
+            }
+            count => {
+                message(UI, "are.you.sure.you.want.to.delete.selected.files.and.files.confirmation.message", &[&count.to_string()], cx)
+            }
+        };
+        let options = jolt_ui::alert_dialog::AlertOptions {
+            title: message(UI, "delete.dialog.title", &[], cx).into(),
+            message: text.into(),
+            options: vec!["Delete".into(), "Cancel".into()],
+            default: 0,
+            icon: jolt_ui::alert_dialog::AlertIcon::Question,
+            do_not_ask: None,
+            help: false,
+        };
+        let (workbench, handle) = (cx.weak_entity(), window.window_handle());
+        let answered = move |choice, cx: &mut App| {
+            if choice == Some(0) {
+                let delete = |window: &mut Window, cx: &mut App| {
+                    workbench.update(cx, |this, cx| this.delete(&files, Some(command), window, cx)).ok();
+                };
+                handle.update(cx, |_, window, cx| delete(window, cx)).ok();
+            }
+        };
+        jolt_ui::alert_dialog::AlertDialog::show(options, window, answered, cx);
+    }
+
+    fn stage_context(&self, files: &StageFiles, cx: &App) -> StageContext {
+        let has = |kind: Kind| files.iter().any(|(k, ..)| *k == kind);
+        let view = self.commit_view.read(cx);
+        StageContext {
+            staged: has(Kind::Staged),
+            unstaged: has(Kind::Unstaged),
+            untracked: has(Kind::Untracked),
+            conflicted: has(Kind::Conflicted),
+            on_disk: files.iter().map(|(.., path)| view.absolute_path(path)).filter(|path| path.exists()).collect(),
+            repository: view.repository().cloned(),
+        }
+    }
+
+    /// The staging area tree's popup menu (`Git.Stage.Tree.Menu`) for its selection.
+    pub(super) fn show_stage_menu(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let files = self.commit_view.read(cx).stage_selection(cx);
+        if files.is_empty() {
+            return;
+        }
+        let context = self.stage_context(&files, cx);
+        let entries = context_menus::stage_menu(&context, cx);
+        jolt_ui::popup_menu::ContextMenu::show(
+            self,
+            |this| &mut this.context_menu,
+            entries,
+            position,
+            move |this, id, window, cx| this.perform_on_stage(&id, &files, &context, window, cx),
+            window,
+            cx,
+        );
+    }
+
+    fn perform_on_stage(&mut self, id: &str, files: &StageFiles, context: &StageContext, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(repository) = &context.repository
+            && self.perform_ignoring(id, repository, &context.on_disk, window, cx)
+        {
+            return;
+        }
+        // `StagingAreaOperation`s on the files of their kinds.
+        let paths = |kinds: &[Kind]| -> Vec<PathBuf> {
+            files.iter().filter(|(kind, ..)| kinds.contains(kind)).map(|(.., path)| path.clone()).collect()
+        };
+        match id {
+            "Git.Stage.Add" => {
+                let paths = paths(&[Kind::Unstaged, Kind::Untracked]);
+                self.commit_view.update(cx, |view, cx| view.stage_operation(Operation::Add, paths, cx));
+            }
+            "Git.Stage.Reset" => {
+                let paths = paths(&[Kind::Staged]);
+                self.commit_view.update(cx, |view, cx| view.stage_operation(Operation::Reset, paths, cx));
+            }
+            // `GitRevertOperation` runs without asking.
+            "Git.Stage.Revert" => {
+                let paths = paths(&[Kind::Unstaged]);
+                self.commit_view.update(cx, |view, cx| view.stage_operation(Operation::Revert, paths, cx));
+            }
+            "EditSource" => self.edit_files(&context.on_disk, window, cx),
+            "$Delete" => self.delete_to_trash(context.on_disk.clone(), window, cx),
+            // `GitStageShowDiffAction`: the first selected file's two-sided comparison, in
+            // the staging area's diff preview (`GitStageEditorDiffPreview`) or a tab of its own.
+            "Diff.ShowDiff" | "Diff.ShowStandaloneDiff" => {
+                let source = if id == "Diff.ShowDiff" { DiffSource::Commit } else { DiffSource::Chain };
+                let view = self.commit_view.read(cx);
+                let chain: Vec<_> = files.iter().filter_map(|(kind, status, path)| view.stage_request(*kind, *status, path)).collect();
+                if !chain.is_empty() {
+                    self.editors.update(cx, |editors, cx| editors.show_change_diff(chain, 0, source, window, cx));
+                }
+            }
+            _ => log::info!("action {id} is not ported yet"),
+        }
+    }
+}

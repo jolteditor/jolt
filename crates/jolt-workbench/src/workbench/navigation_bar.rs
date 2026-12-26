@@ -129,7 +129,7 @@ impl Workbench {
                 Some(Target { item: of_path(path), caret: None })
             }
             Some("Commit") => {
-                let (_, files) = self.commit_view.read(cx).changes_selection(cx)?;
+                let files = self.commit_view.read(cx).selected_files(cx);
                 Some(Target { item: file(files.into_iter().next()?), caret: None })
             }
             Some(layout::STRUCTURE) => {

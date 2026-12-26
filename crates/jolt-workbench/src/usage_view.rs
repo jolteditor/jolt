@@ -688,7 +688,7 @@ impl UsageView {
                 if texts.is_empty() {
                     return false;
                 }
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(texts.join("\n")));
+                jolt_ui::clipboard::write(texts.join("\n"), cx);
             }
             "EditSource" => match self.lead(cx) {
                 Some(node) if self.place(node).is_some() => self.open(node, true, cx),
