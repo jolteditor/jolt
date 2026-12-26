@@ -487,6 +487,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Unchecked:** hiding when the window deactivates (the test window's activity is faked); scrolling on Linux and Windows.
 - **Differs:**
   - It goes along at once; IntelliJ waits 10 ms after the last move, and so leaves it behind while it scrolls faster.
+  - On macOS it shows one or two refreshes of the screen after its item: 4 pixels behind in a slow scroll with the trackpad, 20
+    in a usual one, 40 in a flick.
   - On Linux, another window opens for each move.
   - One corner pixel (Java2D flattens the rounded clip a pixel narrower at its top).
   - IntelliJ draws an HTML label's text in the hint a device pixel lower than in its row; Jolt

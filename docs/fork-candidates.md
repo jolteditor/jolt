@@ -434,9 +434,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   scroll bar shows while the view scrolls: the bar covers a letter or two in the middle of the row's text. The hint goes along
   with its row as that scrolls (`updateCurrentSelectionOnMoveOrResize`) and not to the row that is under the mouse then,
   which only a move of the mouse gives it (`handleMouseEvent`).
-- **Jolt:** `jolt_ui::expandable_items`, `ExpandableItemsHandler::follow_owner` and `hover_key`.
-- **Fork:** hide the hint while the view scrolls and show the one of the row under the mouse once it stops, or start it left of
-  the bar.
+  It moves 10 ms after the last move of the row (`updateAlarm`), so a scroll without a pause leaves it where it was.
+- **Jolt:** `jolt_ui::expandable_items`, `ExpandableItemsHandler::follow_owner` and `hover_key`. The hint moves with each frame,
+  but macOS shows a moved window one or two refreshes of the screen after the frame, so it trails its row by up to 40 pixels in
+  a flick. Drawing the frame and moving the window in one `CATransaction` is no way out: it often lined them up, but the frames
+  then waited for a drawable, once for a second.
+- **Fork:** hide the hint once the view scrolls and show the one of the row under the mouse about 100 ms after it stops. Or start
+  it left of the bar, which leaves it trailing.
 
 ### A tree's width follows its scrolling
 

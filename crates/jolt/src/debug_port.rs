@@ -917,6 +917,26 @@ impl State {
                         .detach();
                     return Ok("ok".into());
                 }
+                // nativescroll X Y DX DY [PHASE]: a trackpad's event as the system sends it (an `NSEvent` to the window's
+                // view), which draws with the next frame, not at once as after `scroll`. PHASE is `began`, `changed` (the
+                // default), `ended`, or `glide` and `glided` for the momentum after it.
+                #[cfg(target_os = "macos")]
+                "nativescroll" => {
+                    let position = at()?;
+                    let delta = (number(2).unwrap_or(0.), number(3).unwrap_or(0.));
+                    let phase = match args.get(4).copied().unwrap_or("changed") {
+                        "began" => (1, 0),
+                        "changed" => (2, 0),
+                        "ended" => (4, 0),
+                        "glide" => (0, 2),
+                        "glided" => (0, 3),
+                        other => return Err(format!("unknown phase {other}")),
+                    };
+                    let native = fake_key::native_window(window).ok_or("no native window")?;
+                    let position = position.map(f32::from);
+                    cx.foreground_executor().spawn(async move { fake_key::scroll(native, position, delta, phase) }).detach();
+                    return Ok("ok".into());
+                }
                 #[cfg(target_os = "macos")]
                 "buttons" => {
                     let native = fake_key::native_window(window).ok_or("no native window")?;
@@ -950,6 +970,7 @@ impl State {
 #[cfg(target_os = "macos")]
 mod fake_key {
     use std::collections::{HashMap, HashSet};
+    use std::ffi::c_void;
     use std::sync::Mutex;
 
     use gpui::Window;
@@ -1021,6 +1042,69 @@ mod fake_key {
                     },
             )
         })
+    }
+
+    #[repr(C)]
+    struct CgEvent([u8; 0]);
+    // SAFETY: how the runtime encodes a `CGEventRef`.
+    unsafe impl objc2::RefEncode for CgEvent {
+        const ENCODING_REF: objc2::Encoding = objc2::Encoding::Pointer(&objc2::Encoding::Struct("__CGEvent", &[]));
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventCreateScrollWheelEvent2(source: *const c_void, units: u32, count: u32, y: i32, x: i32, z: i32) -> *mut CgEvent;
+        fn CGEventSetIntegerValueField(event: *mut CgEvent, field: u32, value: i64);
+        fn CGEventSetDoubleValueField(event: *mut CgEvent, field: u32, value: f64);
+        fn CGEventSetLocation(event: *mut CgEvent, at: objc2_foundation::NSPoint);
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(object: *const c_void);
+    }
+
+    /// Sends the window's view a trackpad's event (`NSResponder.scrollWheel:`), with the phases of the fingers and the momentum.
+    pub(super) fn scroll(window: usize, at: gpui::Point<f32>, delta: (f32, f32), phase: (i64, i64)) {
+        use objc2_foundation::{NSPoint, NSRect};
+        // `CGEventField`: the deltas in fixed point and in points, whether they are continuous, and the phases.
+        const FIXED: [u32; 2] = [93, 94];
+        const POINTS: [u32; 2] = [96, 97];
+        const CONTINUOUS: u32 = 88;
+        const PHASE: u32 = 99;
+        const MOMENTUM: u32 = 123;
+        let window = window as *mut AnyObject;
+        let (Some(class), Some(screens)) = (AnyClass::get(c"NSEvent"), AnyClass::get(c"NSScreen")) else { return };
+        // SAFETY: the window is alive a moment after it was looked up, on the AppKit main thread; the events are released.
+        unsafe {
+            let view: *mut AnyObject = msg_send![window, contentView];
+            let frame: NSRect = msg_send![view, frame];
+            let all: *mut AnyObject = msg_send![screens, screens];
+            let screen: *mut AnyObject = msg_send![all, firstObject];
+            if screen.is_null() {
+                return;
+            }
+            let screen: NSRect = msg_send![screen, frame];
+            let event = CGEventCreateScrollWheelEvent2(std::ptr::null(), 0, 2, delta.1 as i32, delta.0 as i32, 0);
+            if event.is_null() {
+                return;
+            }
+            CGEventSetIntegerValueField(event, CONTINUOUS, 1);
+            for (axis, delta) in [delta.1, delta.0].into_iter().enumerate() {
+                CGEventSetDoubleValueField(event, FIXED[axis], delta.into());
+                CGEventSetDoubleValueField(event, POINTS[axis], delta.into());
+            }
+            CGEventSetIntegerValueField(event, PHASE, phase.0);
+            CGEventSetIntegerValueField(event, MOMENTUM, phase.1);
+            // An event of no window has its place on the screen for its place in the window.
+            let up = frame.size.height - f64::from(at.y);
+            CGEventSetLocation(event, NSPoint::new(at.x.into(), screen.size.height - up));
+            let native: *mut AnyObject = msg_send![class, eventWithCGEvent: event];
+            let target: *mut AnyObject = msg_send![view, hitTest: NSPoint::new(at.x.into(), up)];
+            if !native.is_null() && !target.is_null() {
+                let _: () = msg_send![target, scrollWheel: native];
+            }
+            CFRelease(event.cast());
+        }
     }
 
     /// Sends the window a key's events (`NSWindow.sendEvent:`), or the application one with Command.
