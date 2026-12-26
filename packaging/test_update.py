@@ -13,6 +13,7 @@ import hashlib
 import http.server
 import os
 import pathlib
+import platform
 import re
 import shutil
 import subprocess
@@ -23,16 +24,17 @@ import time
 
 MACOS, WINDOWS = sys.platform == "darwin", sys.platform == "win32"
 HOME = pathlib.Path.home()
+MACHINE = "aarch64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
 SCRIPTS = pathlib.Path(__file__).resolve().parents[1] / "updates/site"
 if MACOS:
-    PLATFORM, ROOT, CACHES = "macos-aarch64", pathlib.Path("/Applications/Jolt.app"), HOME / "Library/Caches/Jolt"
+    PLATFORM, ROOT, CACHES = f"macos-{MACHINE}", pathlib.Path("/Applications/Jolt.app"), HOME / "Library/Caches/Jolt"
     PROGRAM = ROOT / "Contents/MacOS/jolt"
 elif WINDOWS:
     LOCAL = pathlib.Path(os.environ["LOCALAPPDATA"])
-    PLATFORM, ROOT, CACHES = "windows-x86_64", LOCAL / "Programs/Jolt", LOCAL / "Jolt"
+    PLATFORM, ROOT, CACHES = f"windows-{MACHINE}", LOCAL / "Programs/Jolt", LOCAL / "Jolt"
     PROGRAM = ROOT / "jolt.exe"
 else:
-    PLATFORM, ROOT, CACHES = "linux-x86_64", HOME / ".local/share/jolt", HOME / ".cache/jolt"
+    PLATFORM, ROOT, CACHES = f"linux-{MACHINE}", HOME / ".local/share/jolt", HOME / ".cache/jolt"
     PROGRAM = ROOT / "jolt"
 
 

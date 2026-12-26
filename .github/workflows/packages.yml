@@ -59,10 +59,16 @@ jobs:
           - name: Windows x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
+          - name: Windows arm64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
           # The oldest Ubuntu GitHub offers: a program needs at least the glibc it was built with.
           - name: Linux x64
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
+          - name: Linux arm64
+            os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
     environment: ${{ inputs.environment }}
     env:
@@ -170,10 +176,12 @@ jobs:
       - name: Install, update, and go back
         if: inputs.environment != 'canary'
         run: |
+          target=${{ matrix.target }}
+          machine=${target%%-*}
           case $RUNNER_OS in
-          macOS) platform=macos-aarch64.tar.gz python=python3 ;;
-          Linux) platform=linux-x86_64.tar.gz python="docker run --rm --init --volume $PWD:$PWD --workdir $PWD try" ;;
-          Windows) platform=windows-x86_64.exe python=python ;;
+          macOS) platform=macos-$machine.tar.gz python=python3 ;;
+          Linux) platform=linux-$machine.tar.gz python="docker run --rm --init --volume $PWD:$PWD --workdir $PWD try" ;;
+          Windows) platform=windows-$machine.exe python=python ;;
           esac
           # Not on the system that builds Jolt: with the software renderer of Ubuntu 22.04 (Mesa 23.2) its window stays empty.
           if [ $RUNNER_OS = Linux ]; then

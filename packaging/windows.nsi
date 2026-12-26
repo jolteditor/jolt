@@ -56,9 +56,18 @@ VIAddVersionKey "LegalCopyright" "The Jolt authors"
   ${Loop}
 !macroend
 
+; Windows on ARM runs the version for x64 too, but not the other way round.
+!if ${MACHINE} == aarch64
+  !define RUNS_HERE IsNativeARM64
+  !define NEEDS "a PC with an ARM processor. There is another installer for this one"
+!else
+  !define RUNS_HERE RunningX64
+  !define NEEDS "a 64-bit version of Windows"
+!endif
+
 Function .onInit
-  ${IfNot} ${RunningX64}
-    MessageBox MB_OK|MB_ICONSTOP "${NAME} needs a 64-bit version of Windows." /SD IDOK
+  ${IfNot} ${${RUNS_HERE}}
+    MessageBox MB_OK|MB_ICONSTOP "${NAME} needs ${NEEDS}." /SD IDOK
     SetErrorLevel 2
     Quit
   ${EndIf}

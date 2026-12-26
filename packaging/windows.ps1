@@ -15,6 +15,13 @@ $canary = $version.Contains('-canary')
 $name = if ($canary) { 'Jolt Canary' } else { 'Jolt' }
 $id = if ($canary) { 'com.jolteditor.JoltCanary' } else { 'com.jolteditor.Jolt' }
 $command = if ($canary) { 'jolt-canary' } else { 'jolt' }
+# The processor that the program is for is in its header, after the signature `PE\0\0`, whose place is at 0x3C.
+$header = [IO.File]::ReadAllBytes((Resolve-Path $Program))
+$machine = switch ([BitConverter]::ToUInt16($header, [BitConverter]::ToInt32($header, 0x3C) + 4)) {
+    0x8664 { 'x86_64' }
+    0xAA64 { 'aarch64' }
+    default { throw "$Program is for another processor: $_" }
+}
 
 # The logo on black for the installer's last page. The sizes are those of 109 x 193 dialog units at each
 # DPI, in the font MS Shell Dlg of 8 points.
@@ -47,12 +54,12 @@ try {
     Copy-Item $Licenses "$files/licenses" -Recurse
     Set-Content "$files/install.json" '{ "updates": "self" }' -Encoding ascii
     $kilobytes = [math]::Ceiling((Get-ChildItem $files -Recurse -File | Measure-Object Length -Sum).Sum / 1kb)
-    $installer = Join-Path (Resolve-Path $Out) "jolt-$version-windows-x86_64.exe"
+    $installer = Join-Path (Resolve-Path $Out) "jolt-$version-windows-$machine.exe"
     $icon = Resolve-Path "$PSScriptRoot/icon/$command.ico"
     $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
     if (-not $makensis) { $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
     & $makensis -V2 -WX "-DNAME=$name" "-DID=$id" "-DCOMMAND=$command" "-DVERSION=$version" "-DNUMBERS=$numbers" `
-        "-DKILOBYTES=$kilobytes" "-DFILES=$files" "-DPICTURES=$pictures" "-DICON=$icon" "-DOUT=$installer" "$PSScriptRoot/windows.nsi"
+        "-DKILOBYTES=$kilobytes" "-DMACHINE=$machine" "-DFILES=$files" "-DPICTURES=$pictures" "-DICON=$icon" "-DOUT=$installer" "$PSScriptRoot/windows.nsi"
     if ($LASTEXITCODE) { throw "makensis ended with $LASTEXITCODE" }
     Write-Output $installer
 } finally {

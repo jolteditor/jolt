@@ -23,7 +23,13 @@ use semver::Version;
 use sha2::{Digest as _, Sha256};
 
 /// What the updater takes on each system, by the end of the file's name.
-const PACKAGES: [(&str, &str); 3] = [("linux-x86_64", ".tar.gz"), ("macos-aarch64", ".tar.gz"), ("windows-x86_64", ".exe")];
+const PACKAGES: [(&str, &str); 5] = [
+    ("linux-aarch64", ".tar.gz"),
+    ("linux-x86_64", ".tar.gz"),
+    ("macos-aarch64", ".tar.gz"),
+    ("windows-aarch64", ".exe"),
+    ("windows-x86_64", ".exe"),
+];
 
 fn main() -> Result<()> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();

@@ -82,13 +82,14 @@ address is ours, moving later changes nothing for installed copies.
 |---|---|---|---|
 | macOS arm64 | `.dmg`, and a script that installs the same app | `/Applications` | Jolt |
 | macOS | Homebrew cask in our own tap | `/Applications` | Jolt, with Homebrew keeping track |
-| Windows x64 | Installer made with NSIS, for the current user | `%LOCALAPPDATA%\Programs\Jolt` | Jolt |
-| Windows x64 | winget, with the same installer | The same | Jolt, with winget keeping track |
-| Linux x64 | `.tar.gz`, and a script that installs it | `~/.local/share/jolt` | Jolt |
-| Linux x64 | `.deb` and `.rpm` from our own repositories | `/usr` | The package manager |
-| Linux x64 | AUR, `jolt-bin` | `/usr` | The package manager |
+| Windows x64, arm64 | Installer made with NSIS, for the current user | `%LOCALAPPDATA%\Programs\Jolt` | Jolt |
+| Windows x64, arm64 | winget, with the same installer | The same | Jolt, with winget keeping track |
+| Linux x64, arm64 | `.tar.gz`, and a script that installs it | `~/.local/share/jolt` | Jolt |
+| Linux x64, arm64 | `.deb` and `.rpm` from our own repositories | `/usr` | The package manager |
+| Linux x64, arm64 | AUR, `jolt-bin` | `/usr` | The package manager |
 
-Linux arm64, Windows arm64 and Intel Macs follow once the first three work.
+There is no package for Intel Macs. The x64 installer works on Windows 11 for ARM too, where Windows translates the program,
+but the install script chooses the arm64 one there.
 
 ### Making them
 
