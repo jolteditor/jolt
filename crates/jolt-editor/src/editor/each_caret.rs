@@ -267,7 +267,7 @@ impl Editor {
     /// Chooses the selected suggestion and completes its statement (`processAfterCompletion`).
     pub(super) fn choose_and_complete_statement(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (steps, before, caret) = (self.undo.len(), (*self.document).clone(), self.own_caret());
-        self.choose_completion(false, window, cx);
+        self.choose_completion(None, window, cx);
         // What is still to be said stays so where only something after it is missing.
         let template = self.end_of_template().map(|end| (end, std::mem::take(&mut self.templates)));
         if let Some((end, _)) = &template {

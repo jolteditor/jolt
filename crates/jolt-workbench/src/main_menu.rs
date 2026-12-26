@@ -505,6 +505,10 @@ fn present_action(
             let checked = jolt_editor::ViewMode::get(cx).distraction_free;
             return Some(MenuPresentation { checked, ..MenuPresentation::new(text, projects > 0) });
         }
+        "EnableCommandCompletion" => {
+            let checked = jolt_editor::CompletionSettings::get(cx).commands;
+            return Some(MenuPresentation { checked, ..MenuPresentation::new(text, true) });
+        }
         "ToggleCompactMode" => {
             return Some(MenuPresentation { checked: crate::workbench::is_compact(cx), ..MenuPresentation::new(text, true) });
         }
@@ -588,6 +592,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "HippieCompletion"
         | "HippieBackwardCompletion"
         | "CodeCompletion"
+        | "SmartTypeCompletion"
         | "EditorIncreaseFontSize"
         | "EditorDecreaseFontSize"
         | "EditorIncreaseFontSizeGlobal"
@@ -815,7 +820,7 @@ const REBUILD_DELAY: Duration = Duration::from_millis(100);
 
 /// Rebuilds the menu bar once for all that changes in a while: every key typed may change what it shows, and rebuilding takes
 /// longer than typing. IntelliJ looks at a menu's actions when it opens.
-fn rebuild_soon(cx: &mut App) {
+pub fn rebuild_soon(cx: &mut App) {
     if std::mem::replace(&mut cx.default_global::<MainMenuContext>().is_outdated, true) {
         return;
     }

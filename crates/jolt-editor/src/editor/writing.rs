@@ -17,6 +17,7 @@ const VIEWER_HINT: &str = "This view is read-only";
 const EDITS: &[&str] = &[
     "AutoIndentLines",
     "CodeCompletion",
+    "SmartTypeCompletion",
     "CommentByBlockComment",
     "CommentByLineComment",
     "ConvertIndentsToSpaces",
@@ -182,7 +183,7 @@ impl Editor {
             return true;
         }
         // `UndoRedo`, `CodeCompletionHandlerBase`.
-        let explains = !matches!(id, "$Undo" | "$Redo" | "CodeCompletion");
+        let explains = !matches!(id, "$Undo" | "$Redo" | "CodeCompletion" | "SmartTypeCompletion");
         let changes = edits
             // `PasteHandler`: there has to be something to paste.
             || EDITS_OF_FILES.contains(&id) && (!matches!(id, "$Paste" | "EditorPasteSimple") || jolt_ui::clipboard::read(cx).is_some())

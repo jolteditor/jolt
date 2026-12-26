@@ -178,13 +178,6 @@ impl CompletionPopupPage {
     }
 }
 
-/// A check box of an option that Jolt doesn't have yet, as IntelliJ has it by default.
-fn unported(key: &'static str, checked: bool, window: &Window, cx: &mut App) -> Cell {
-    let text = message(APPLICATION, key, cx);
-    let width = CheckBox::width(&text, window, cx);
-    Cell::checkbox(CheckBox::new(key, text.clone(), checked).unported(), width).searchable(text)
-}
-
 /// A shortcut beside an option (`commentRight(getFirstKeyboardShortcutText(…))`).
 fn with_shortcut(cell: Cell, action: &str, window: &Window, cx: &App) -> Vec<Cell> {
     let comment = ActionShortcuts::text(action, cx).map(|text| Cell::comment_right(&text, window, cx));
@@ -201,7 +194,13 @@ impl Render for CompletionPopupPage {
         let milliseconds = message(APPLICATION, "editbox.ms", cx);
         let basic =
             self.checkbox("checkbox.autocomplete.basic", settings.insert_single, |page, on| page.settings.insert_single = on, window, cx);
-        let smart = unported("checkbox.autocomplete.smart.type", true, window, cx);
+        let smart = self.checkbox(
+            "checkbox.autocomplete.smart.type",
+            settings.insert_single_smart,
+            |page, on| page.settings.insert_single_smart = on,
+            window,
+            cx,
+        );
         let commands_help = message(CODE_INSIGHT, "options.command.completion.display.comment", cx);
         let read_only_text = message(CODE_INSIGHT, "options.command.completion.enabled.read.only.files", cx);
         let read_only_width = CheckBox::width(&read_only_text, window, cx);
@@ -278,7 +277,13 @@ impl Render for CompletionPopupPage {
                 .gap(SMALL_GAP),
                 Cell::label(milliseconds.clone(), window, cx),
             ]),
-            Row::new(vec![unported("completion.option.insert.parentheses", true, window, cx)]),
+            Row::new(vec![self.checkbox(
+                "completion.option.insert.parentheses",
+                settings.parentheses,
+                |page, on| page.settings.parentheses = on,
+                window,
+                cx,
+            )]),
             // `CommandCompletionConfigurable`, where language plugins have theirs (`CodeCompletionConfigurableEP`).
             Row::group(message(CODE_INSIGHT, "options.command.completion.display.name", cx)),
             Row::new(vec![
@@ -311,7 +316,14 @@ impl Render for CompletionPopupPage {
             ])
             .indent(2),
             Row::group(message(APPLICATION, "title.parameter.info", cx)),
-            Row::new(vec![unported("editbox.complete.with.parameters", false, window, cx)]).indent(1),
+            Row::new(vec![self.checkbox(
+                "editbox.complete.with.parameters",
+                settings.parameter_names,
+                |page, on| page.settings.parameter_names = on,
+                window,
+                cx,
+            )])
+            .indent(1),
             Row::new(vec![
                 self.checkbox("editbox.autopopup.in", settings.parameter_info, |page, on| page.settings.parameter_info = on, window, cx)
                     .gap(SMALL_GAP),
@@ -326,7 +338,14 @@ impl Render for CompletionPopupPage {
                 Cell::label(milliseconds, window, cx),
             ])
             .indent(1),
-            Row::new(vec![unported("checkbox.show.full.signatures", false, window, cx)]).indent(1),
+            Row::new(vec![self.checkbox(
+                "checkbox.show.full.signatures",
+                settings.full_signatures,
+                |page, on| page.settings.full_signatures = on,
+                window,
+                cx,
+            )])
+            .indent(1),
         ];
         let (form, width, height) = layout(rows, Some(self.width), window, cx);
         if width != self.preferred_width {

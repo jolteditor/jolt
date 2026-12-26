@@ -32,6 +32,7 @@
 mod asking;
 mod backdrops;
 mod braces;
+mod calls;
 pub(crate) mod caret_state;
 mod carets;
 pub(crate) mod code_lens;
@@ -296,6 +297,7 @@ pub const ACTIONS: &[&str] = &[
     "ShowSettingsAndFindUsages",
     "ShowUsages",
     "CodeCompletion",
+    "SmartTypeCompletion",
     "InsertLiveTemplate",
     "ExpandLiveTemplateByTab",
     "ExpandLiveTemplateCustom",

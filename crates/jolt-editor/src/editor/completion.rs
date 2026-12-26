@@ -62,6 +62,8 @@ pub struct CompletionItem {
     pub after: (usize, usize),
     pub insert: SharedString,
     pub is_snippet: bool,
+    /// It is something that can be called.
+    pub is_callable: bool,
     /// It is a word of the text, not a server's.
     pub is_word: bool,
     /// The live template to expand instead.
@@ -164,6 +166,8 @@ pub(super) struct Completion {
 pub(super) struct Session {
     /// The user asked for it, not typing.
     pub explicit: bool,
+    /// `CompletionType.SMART`.
+    is_smart: bool,
     /// `LookupFocusDegree.FOCUSED`, else `SEMI_FOCUSED`.
     focused: bool,
     touched: bool,
@@ -564,6 +568,12 @@ impl Editor {
 
     /// `CodeCompletionHandlerBase.invokeCompletion`.
     pub(super) fn complete(&mut self, explicit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.complete_for(explicit, false, window, cx);
+    }
+
+    /// The same, for Type-Matching Completion with `is_smart`: servers have nothing else to say then, but what Jolt adds to it
+    /// is left out, as those add it to `CompletionType.BASIC` only.
+    fn complete_for(&mut self, explicit: bool, is_smart: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.close_completion(cx);
         if explicit {
             CompletionStatistics::settle(cx);
@@ -573,7 +583,7 @@ impl Editor {
             return;
         }
         let caret = self.caret_offset();
-        let Some(request) = self.ask_for_completion(explicit, window, cx) else {
+        let Some(request) = self.ask_for_completion(explicit, is_smart, window, cx) else {
             if explicit {
                 self.information_hint(NO_SUGGESTIONS, cx);
             }
@@ -583,6 +593,7 @@ impl Editor {
         self.open_session(caret, explicit || settings.select_by_characters, window, cx);
         if let Some(session) = &mut self.completion.session {
             (session.explicit, session.request, session.documents) = (explicit, Some(request), settings.documentation);
+            session.is_smart = is_smart;
             session._longest_wait = explicit.then(|| {
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(LONGEST_WAIT).await;
@@ -621,6 +632,7 @@ impl Editor {
                 after: (0, 0),
                 insert: text,
                 is_snippet: false,
+                is_callable: false,
                 is_word: false,
                 template: None,
                 postfix: None,
@@ -676,6 +688,7 @@ impl Editor {
         });
         self.completion.session = Some(Session {
             explicit: false,
+            is_smart: false,
             focused,
             touched: false,
             is_choice: false,
@@ -702,15 +715,19 @@ impl Editor {
     }
 
     /// Asks for suggestions at the caret, if there is anyone to ask.
-    fn ask_for_completion(&self, explicit: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Task<()>> {
+    fn ask_for_completion(&self, explicit: bool, is_smart: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Task<()>> {
         let caret = self.caret_offset();
-        if self.completion.provider.is_none() && self.one_line {
+        if self.completion.provider.is_none() && (self.one_line || is_smart) {
             return None;
         }
         let provider = self.completion.provider.clone();
         Some(cx.spawn_in(window, async move |this, cx| {
             // What is asked hears of the text's last change first.
             let asked = this.update_in(cx, |this, window, cx| {
+                if is_smart {
+                    let asked = provider.and_then(|provider| provider.suggest(caret, false, cx));
+                    return (asked, None, Vec::new(), (Vec::new(), false), false);
+                }
                 this.offer_commands(window, cx);
                 // With two dots there is nothing else to wait for.
                 let is_filtered = this.completion.session.as_ref().is_some_and(|session| this.wants_only_commands(session));
@@ -748,8 +765,9 @@ impl Editor {
 
     /// Asks again for the session; whether there was anyone to ask.
     fn ask_again(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(explicit) = self.completion.session.as_ref().map(|session| session.explicit) else { return false };
-        let request = self.ask_for_completion(explicit, window, cx);
+        let kind = self.completion.session.as_ref().map(|session| (session.explicit, session.is_smart));
+        let Some((explicit, is_smart)) = kind else { return false };
+        let request = self.ask_for_completion(explicit, is_smart, window, cx);
         let asked = request.is_some();
         if let Some(session) = self.completion.session.as_mut().filter(|_| asked) {
             session.request = request;
@@ -880,14 +898,16 @@ impl Editor {
             return self.close_completion(cx);
         }
         // `shouldAutoComplete`.
-        if let ([only], true, true, false) = (&arranged.items[..], is_new && settings.insert_single, session.explicit, waiting) {
+        let inserts = if session.is_smart { settings.insert_single_smart } else { settings.insert_single };
+        if let ([only], true, true, false) = (&arranged.items[..], is_new && inserts, session.explicit, waiting) {
             let item = &session.list.items[*only];
             let starts = !item.is_template()
                 && typed(item).is_some_and(|typed| PrefixMatcher::new(typed, settings.case).is_start_match(&item.match_text));
             if starts && self.identifier_end(session.caret) == session.caret {
                 let session = self.completion.session.as_mut().expect("just seen");
                 session.arranged = arranged;
-                return self.choose_completion(false, window, cx);
+                self.choose_completion(None, window, cx);
+                return;
             }
         }
         let rows = arranged.items.iter().map(|index| {
@@ -1194,11 +1214,11 @@ impl Editor {
 
     /// The editor's actions while the list shows (`LookupActionHandler`, `BackspaceHandler`).
     pub(super) fn completion_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Handled {
-        if id == "CodeCompletion" {
+        if id == "CodeCompletion" || id == "SmartTypeCompletion" {
             if self.completion.provider.is_none() && self.one_line {
                 cx.propagate();
             } else {
-                self.complete(true, window, cx);
+                self.complete_for(true, id == "SmartTypeCompletion", window, cx);
             }
             return Handled::Yes;
         }
@@ -1411,8 +1431,9 @@ impl Editor {
         let is_template = session.and_then(|session| session.arranged.current().map(|index| &session.list.items[index]));
         let is_template = is_template.is_some_and(CompletionItem::is_template);
         let text = text.filter(|_| !is_template);
-        self.choose_completion(replace, window, cx);
-        if let Some(character) = text.and_then(|text| text.chars().next()) {
+        let character = text.and_then(|text| text.chars().next());
+        let is_taken = self.choose_completion(if replace { Some('\t') } else { character }, window, cx);
+        if let Some(character) = character.filter(|_| !is_taken) {
             self.finish_typing(character, formats, window, cx);
             // `handleCompletionChar`.
             if is_choice && character != '.' {
@@ -1457,17 +1478,20 @@ impl Editor {
         self.complete(false, window, cx);
     }
 
-    /// Inserts the selected item (`finishLookup`); with `replace` the rest of the identifier goes.
-    pub(super) fn choose_completion(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Inserts the selected item (`finishLookup`), with `character` typed to choose it: for a tab the rest of the identifier
+    /// goes. Whether that character is there already.
+    pub(super) fn choose_completion(&mut self, character: Option<char>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let caret = self.caret_offset();
-        let Some(session) = self.completion.session.take() else { return };
+        let replace = character == Some('\t');
+        let Some(session) = self.completion.session.take() else { return false };
         self.unmark_command(cx);
         let Some(index) = session.arranged.current() else {
             // Only the blank row (`EmptyLookupItem`).
             if let Some(lookup) = session.lookup {
                 lookup.close(cx);
             }
-            return cx.notify();
+            cx.notify();
+            return false;
         };
         let item = session.list.items[index].clone();
         let typed = self.typed_for(&session, &item);
@@ -1475,35 +1499,54 @@ impl Editor {
         if let Some(lookup) = session.lookup {
             lookup.close(cx);
         }
-        let Some(typed) = typed else { return };
+        let Some(typed) = typed else { return false };
         if session.is_choice {
             // The text it is about is selected until something is typed.
             let (start, end) = if self.anchor.is_some() { self.selected_chars() } else { (typed.start, caret) };
-            return self.edit(start, end, &item.insert, false, cx);
+            self.edit(start, end, &item.insert, false, cx);
+            return false;
         }
         if let Some(template) = &item.template {
             CompletionStatistics::chosen(self.completion_language(), &item.match_text, typed.clone(), cx);
-            return self.expand_item(template, typed, cx);
+            self.expand_item(template, typed, cx);
+            return false;
         }
         if let Some(form) = &item.postfix {
-            return self.expand_postfix(form, typed, cx);
+            self.expand_postfix(form, typed, cx);
+            return false;
         }
         if let Some(command) = item.command {
-            return self.choose_command(command, session.invocation, session.offered, window, cx);
+            self.choose_command(command, session.invocation, session.offered, window, cx);
+            return false;
         }
         let end = if replace { (caret + item.after.1).max(self.identifier_end(caret)) } else { caret + item.after.0 };
-        let snippet =
-            if item.is_snippet { Snippet::parse(&item.insert, self.snippet_variables(typed.start..end)) } else { Snippet::default() };
-        let insert = if item.is_snippet { snippet.text.clone() } else { item.insert.to_string() };
-        let main = typed.start..end.min(self.document.len_chars());
+        let end = end.min(self.document.len_chars());
+        let place = self.position_of(end);
+        let rest = self.document.line_slice(place.line, place.column, self.document.line_len(place.line));
+        let takes_nothing = calls::takes_nothing(&item.tail, &item.type_text);
+        let call = item
+            .is_callable
+            .then(|| calls::inserted(&item.insert, takes_nothing, &rest, character, &CompletionSettings::get(cx)))
+            .flatten();
+        let is_snippet = item.is_snippet && call.is_none();
+        let snippet = if is_snippet { Snippet::parse(&item.insert, self.snippet_variables(typed.start..end)) } else { Snippet::default() };
+        let insert = match &call {
+            Some(call) => call.text.clone(),
+            None if is_snippet => snippet.text.clone(),
+            None => item.insert.to_string(),
+        };
+        // Among what follows if it goes past a parenthesis there.
+        let length = insert.chars().count();
+        let inside = call.as_ref().map_or(length, |call| call.caret.min(length));
+        let main = typed.start..end;
 
         // The other carets, where the same is typed.
         let prefix = self.document.text(typed.start, caret);
-        let mut changes = vec![Change { range: main.clone(), text: insert.clone(), caret: Some(insert.chars().count()), selects: None }];
+        let mut changes = vec![Change { range: main.clone(), text: insert.clone(), caret: Some(inside), selects: None }];
         for (_, other) in self.secondary.clone() {
             let other = self.char_index(other);
             let start = other.checked_sub(typed.len()).filter(|start| self.document.text(*start, other) == prefix).unwrap_or(other);
-            let change = Change { range: start..other, text: insert.clone(), caret: Some(insert.chars().count()), selects: None };
+            let change = Change { range: start..other, text: insert.clone(), caret: Some(inside), selects: None };
             if changes.iter().all(|known| known.range.end <= change.range.start || change.range.end <= known.range.start) {
                 changes.push(change);
             }
@@ -1529,16 +1572,25 @@ impl Editor {
         self.anchor = None;
         if !self.replace_at_carets(changes, false, cx) {
             // It is all there.
-            self.move_caret(self.position_of(main.start + insert.chars().count()), cx);
+            self.move_caret(self.position_of(main.start + inside), cx);
         }
-        let place = main.start..self.caret_offset();
+        let place = main.start..self.caret_offset() + length - inside;
         if place.start < place.end {
             self.completion.choice = Some(CompletionStatistics::chosen(self.completion_language(), &item.match_text, place, cx));
         }
-        if alone && item.is_snippet {
-            let at = self.caret_offset() - insert.chars().count();
+        if alone && is_snippet {
+            let at = self.caret_offset() - length;
             self.start_template(at, &snippet, cx);
         }
+        if let Some(call) = &call {
+            if alone && call.caret > length {
+                self.move_caret(self.position_of(self.caret_offset() + call.caret - length), cx);
+            }
+            if call.closes {
+                self.close_by_tab(1, cx);
+            }
+        }
+        let takes_character = call.is_some_and(|call| call.takes_character);
         // As inserting a method does in IntelliJ's own languages (`ParenthesesInsertHandler`'s callers).
         self.show_parameters_automatically(window, cx);
         let run = |details: CompletionDetails, window: &mut Window, cx: &mut Context<Self>| {
@@ -1550,7 +1602,7 @@ impl Editor {
             Some((details, _)) => run(details, window, cx),
             // Chosen before the server told of it: what comes with it follows.
             None => {
-                let Some(asked) = (item.details)(cx) else { return };
+                let Some(asked) = (item.details)(cx) else { return takes_character };
                 let name = self.command_name.clone().flatten();
                 cx.spawn_in(window, async move |this, cx| {
                     let details = asked.await;
@@ -1565,6 +1617,7 @@ impl Editor {
                 .detach();
             }
         }
+        takes_character
     }
 
     /// Moves the list with the text as the view scrolls, and closes it once its line is out of view.
@@ -1604,6 +1657,7 @@ mod tests {
             after: (0, 0),
             insert: text.to_owned().into(),
             is_snippet: false,
+            is_callable: false,
             is_word: false,
             template: None,
             postfix: None,

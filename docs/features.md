@@ -1713,7 +1713,8 @@ What the language servers tell about a declaration, in a row of its own above it
   - The languages listed are those Jolt knows, so the popup is narrower.
 - **Checked:** popup (opened, searching, nothing found, with a selection), badge, navigation bar, menus' entries and Show
   Scratch Files against the reference; the popup in the dark theme too.
-- **Not checked:** the popup's edges on screen, the error for a file that can't be created, Windows and Linux.
+- **Not checked:** the popup's edges on screen, the error for a file that can't be created, creating one from the selection in
+  Show Context Actions, New Scratch Buffer over a buffer that exists, Windows and Linux.
 
 #### Editor context menu
 
@@ -2395,6 +2396,10 @@ What the language servers tell about a declaration, in a row of its own above it
   - ↑, ↓, Page Up, Page Down, Escape; Enter inserts, Tab replaces the rest of the word, ⌃. adds a dot;
     Backspace, ← and → narrow and widen. A click selects, a double click inserts. Once an item is chosen by
     hand, `.`, `,`, `;`, `(` and the like insert it too.
+  - Type-Matching Completion (⌃⇧Space): the server's suggestions only, without words, templates and commands.
+  - Calls: a function goes in with its parentheses, the caret between them if it takes something, else after them. `(` always
+    goes between them; `.`, `,`, `;` and the like come after them. Parentheses already there are used. Tab leaves them.
+    Settings: no parentheses, or the parameters' names to go through with Tab.
   - What comes with an item: imports elsewhere in the file, in the same undo step; the server's command.
   - Snippets: Tab and Enter go to the next place, ⇧Tab to the one before, Escape first drops the selection, then ends it.
     Places with the same number say the same while typing, in one step to undo; a place with choices lists them; the
@@ -2416,27 +2421,28 @@ What the language servers tell about a declaration, in a row of its own above it
   - [Commands](#commands-after-a-dot) and [postfix templates](#postfix-templates) after a dot.
   - The list resizes by its edges, and keeps how wide (from 500 pixels) and how many rows (from 5) it was made.
   - Settings > Editor > General > Code Completion > Popup: matching case, inserting a single suggestion,
-    the order, opening while typing, inserting by characters, the documentation and its delay.
+    the order, opening while typing, inserting by characters, the documentation and its delay, parentheses, parameters' names.
 - **Missing:**
-  - On the settings page: Type-Matching Completion, inserting parentheses, inserting parameter
-    names, full signatures (marked). The Inline page is empty.
+  - The Inline settings page is empty. The Popup page has no option for tag names in HTML text, nor the link to the classes
+    left out (`Configure classes excluded from completion`, for imports in Java).
+  - Parentheses in TypeScript and JavaScript: their server sends only a function's name, and has no option for more.
   - Quick Definition of an item: servers don't say where a suggestion is declared. The light bulb with an item's own
     actions (⌥⏎ in the list) is there for live templates; IntelliJ has other such actions only for Java.
   - Suggestions without a server: file names, text of other strings.
-  - Smart Type (⌃⇧Space).
   - Snippets: transformations are left out, as in IntelliJ; several carets get plain text; code actions' snippets show
     the names of variables, not their values.
-  - Icons for colors.
   - The type of a suggestion in the row where a server gives it only for the selected one (TypeScript).
 - **Checked:** the same made-up suggestions in both, dark and light: size, place and pixels, plain, longer
   than eleven rows, a wide item, struck out and bold ones, the menu. With rust-analyzer: variables, fields,
   functions with parameters, imports, undo, documentation. Keys as macOS sends them; three carets. Words of a text file:
   19 lists. Snippets: 20 steps with repeated places, choices, variables, undo and leaving a place, and their pixels. Cyclic
-  Expand Word: 240 runs with one other file open, its highlight and stripe mark.
+  Expand Word: 240 runs with one other file open, its highlight and stripe mark. Calls: chosen by Enter, Tab, `(`, `.`, `;` and
+  `,` with rust-analyzer, gopls, clangd, ty and TypeScript, at two carets, with each setting. A color's icon in CSS.
 - **Differs:** in a list both longer than eleven rows and cut at 500 pixels, IntelliJ draws the types
   14 pixels further right, under the scroll bar. A word that starts with digits (`12ab`) replaces all
   that is typed of it; IntelliJ leaves the digits and inserts them again. The list moves along when the editor scrolls.
-  Typing in a snippet's earlier place keeps what was typed in later ones; IntelliJ puts their first texts back.
+  Typing in a snippet's earlier place keeps what was typed in later ones; IntelliJ puts their first texts back. The rules for
+  calls are those IntelliJ has for Java; from a language server it inserts the text as it comes.
 - **Not checked:** the shadow and edges on the screen (it was locked), the selected row's gray look
   against the reference, the list above its line, 1x screens, other servers, Windows and Linux.
 
@@ -2459,11 +2465,11 @@ IntelliJ's command completion. `command_completion.rs` and `editor/offered_comma
   - A hint tells of the second dot, six times.
   - Servers are asked as if the dots weren't there, so they don't stop at the broken line. Its errors aren't shown meanwhile.
   - Settings > Editor > General > Code Completion > Popup: turning them off, and not having them as a group of their own.
+    Code > Code Completion > Enable Command Completion does the first too.
 - **Missing:**
   - Safe delete, Change signature, Type info, Copy and Move of types, Generate, Create method from usage, Go to super method.
   - Mistyped names: IntelliJ allows one wrong letter, and some far matches.
   - In read-only files, where IntelliJ has a field for the name in the text (its setting is marked).
-  - The action that turns the feature on and off (`EnableCommandCompletion`).
 - **Checked** against the reference in Java, which has no server in Jolt: the lists at 25 places, their order, the text and caret after
   8 commands and their undo, the list's place while typing. The same pixels: the list in dark and light, as a group and not, the preview, its texts,
   the hint, the highlighted code, the settings and their help. By use: fixes, assists, rename, inline, introduce, extract and
@@ -2486,6 +2492,7 @@ IntelliJ's command completion. `command_completion.rs` and `editor/offered_comma
     from the suggestions. A setting turns this off or changes the delay.
   - It follows the caret and the text, and ends outside the call.
   - Escape and a press elsewhere hide it, and so do scrolling its line away and selecting another tab.
+  - Only the parameters show, or `<no parameters>`; with "Show full method signatures" the name and what it returns too.
   - Long signatures break after commas; more than about 20 rows scroll.
   - Below the line when the suggestions are above it.
 - **Missing:**
@@ -2493,7 +2500,8 @@ IntelliJ's command completion. `command_completion.rs` and `editor/offered_comma
   - A window of its own over or under the suggestions when it fits nowhere else.
   - A parameter's documentation, which servers send and IntelliJ doesn't show either.
 - **Differs:** all of a server's signatures show with the matching one marked, as for Java; IntelliJ shows
-  only the matching one of a language server's.
+  only the matching one of a language server's. It also shows a server's whole signature whatever the setting for full ones,
+  which only Java follows there.
 - **Checked:** the same made-up signatures in both, dark and light: one, three and a broken one; same
   sizes, places and colors, only text smoothing differs. With rust-analyzer: typing, moving between
   parameters, choosing a suggestion, hiding.

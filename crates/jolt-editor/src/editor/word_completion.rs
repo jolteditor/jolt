@@ -99,6 +99,7 @@ pub(super) fn item((word, before): (String, usize)) -> CompletionItem {
         after: (0, 0),
         insert: text,
         is_snippet: false,
+        is_callable: false,
         is_word: true,
         template: None,
         postfix: None,

@@ -26,8 +26,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, Task, Window};
 use jolt_editor::{
-    ActionProvider, ActionRequest, CompletionDetails, CompletionItem, CompletionList, CompletionProvider, ContextAction,
-    DocumentationProvider, HighlightLevel, HoverDocumentation, Occurrence, OccurrenceProvider, ParameterInfoProvider, Severity,
+    ActionProvider, ActionRequest, CompletionDetails, CompletionItem, CompletionList, CompletionProvider, CompletionSettings,
+    ContextAction, DocumentationProvider, HighlightLevel, HoverDocumentation, Occurrence, OccurrenceProvider, ParameterInfoProvider,
+    Severity,
 };
 use jolt_lsp::types::{CompletionItemKind, MessageType};
 use jolt_lsp::{Action, Client, DocumentationLayout, Event, FileChange, Progress, ServerCommand, ServerConfig, ShownDocument, State};
@@ -1242,13 +1243,16 @@ impl ParameterInfoProvider for Suggestions {
         let servers = self.servers.upgrade()?;
         let running = servers.read(cx).running.iter().filter(|running| running.open.contains(&self.path));
         let asked: Vec<_> = running.filter_map(|running| running.client.signatures(&self.path, offset)).collect();
+        let is_full = CompletionSettings::get(cx).full_signatures;
         (!asked.is_empty()).then(|| {
             cx.spawn(async move |_| {
                 // `findElementForParameterInfo`: the first server that knows.
                 for asked in asked {
                     if let Some(found) = asked.await {
+                        let shown = |signature: jolt_lsp::Signature| if is_full { signature } else { signature.parameters_only() };
+                        let signatures = found.all.into_iter().map(shown);
                         let signatures =
-                            found.all.into_iter().map(|signature| Signature { label: signature.label.into(), current: signature.current });
+                            signatures.map(|signature| Signature { label: signature.label.into(), current: signature.current });
                         return Some(ParameterInfo { signatures: signatures.collect(), highlighted: found.active });
                     }
                 }
@@ -1321,6 +1325,7 @@ impl CompletionProvider for MadeUpSuggestions {
                 after: (0, 0),
                 insert: snippet.clone().unwrap_or_else(|| text.clone()),
                 is_snippet: snippet.is_some(),
+                is_callable: kind.is_some_and(|kind| CALLABLE.contains(&kind)),
                 is_word: false,
                 template: None,
                 postfix: None,
@@ -1345,6 +1350,16 @@ impl CompletionProvider for MadeUpSuggestions {
     }
 }
 
+/// The kinds of what can be called.
+const CALLABLE: [CompletionItemKind; 6] = [
+    CompletionItemKind::METHOD,
+    CompletionItemKind::FUNCTION,
+    CompletionItemKind::CONSTRUCTOR,
+    CompletionItemKind::CLASS,
+    CompletionItemKind::STRUCT,
+    CompletionItemKind::ENUM_MEMBER,
+];
+
 /// `LspCompletionSupport.createLookupElement`.
 fn completion_item(client: &Client, path: &Path, suggestion: jolt_lsp::Suggestion) -> CompletionItem {
     let text = |text: Option<&str>| gpui::SharedString::from(text.unwrap_or_default().to_owned());
@@ -1363,6 +1378,7 @@ fn completion_item(client: &Client, path: &Path, suggestion: jolt_lsp::Suggestio
         after: suggestion.after,
         insert: suggestion.text.clone().into(),
         is_snippet: suggestion.is_snippet,
+        is_callable: kind.is_some_and(|kind| CALLABLE.contains(&kind)),
         is_word: false,
         template: None,
         postfix: None,
@@ -1391,7 +1407,7 @@ fn completion_item(client: &Client, path: &Path, suggestion: jolt_lsp::Suggestio
 
 /// `LspCompletionSupport.getIcon`.
 fn completion_icon(kind: CompletionItemKind) -> Option<&'static str> {
-    use jolt_ui::icons::{file_types, nodes};
+    use jolt_ui::icons::{actions, file_types, nodes};
     Some(match kind {
         CompletionItemKind::TEXT => nodes::WORD,
         CompletionItemKind::METHOD => nodes::METHOD,
@@ -1408,7 +1424,7 @@ fn completion_icon(kind: CompletionItemKind) -> Option<&'static str> {
         CompletionItemKind::CONSTANT => nodes::CONSTANT,
         CompletionItemKind::STRUCT => file_types::JSON_OBJECT,
         CompletionItemKind::TYPE_PARAMETER => nodes::TYPE,
-        // `AllIcons.Actions.Colors` comes with style sheets' servers.
+        CompletionItemKind::COLOR => actions::COLORS,
         _ => return None,
     })
 }

@@ -420,6 +420,14 @@ impl Editor {
         }
     }
 
+    /// Tab goes past the next `length` characters from here on (`TabOutScopesTracker.registerScopeRange`).
+    pub(super) fn close_by_tab(&mut self, length: usize, cx: &App) {
+        if SmartKeysSettings::get(cx).tab_exits {
+            let caret = self.caret_offset();
+            self.tab_outs.push(TabOut { range: caret..caret, length });
+        }
+    }
+
     /// Goes past what closed by itself (`TabOutScopesTracker.removeScopeEndingAt`).
     fn tab_out(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.secondary.is_empty() || self.selection().is_some() || !SmartKeysSettings::get(cx).tab_exits {

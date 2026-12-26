@@ -63,6 +63,7 @@ icons! {
         MOVE_TO_LEFT_SIDE_BY_SIDE = "expui/actions/moveToLeftSideBySide.svg",
         MOVE_TO_RIGHT = "expui/actions/moveToRight.svg",
         MOVE_TO_RIGHT_SIDE_BY_SIDE = "expui/actions/moveToRightSideBySide.svg",
+        COLORS = "actions/colors.svg",
     }
     run {
         RUN = "expui/run/run.svg",
