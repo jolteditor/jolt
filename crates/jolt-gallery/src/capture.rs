@@ -150,6 +150,10 @@ async fn capture_specimen(
             })?;
             draw(gallery.into(), cx)?;
             cx.background_executor().timer(if placed.kind == Kind::Rested { RESTING } else { OPENING }).await;
+            // While the computer is busy, a popup's window may take longer.
+            if others(gallery.into(), cx).is_empty() {
+                cx.background_executor().timer(OPENING).await;
+            }
             // The popup, or the part of the window where something shows now.
             match others(gallery.into(), cx).last() {
                 Some(popup) => save("", picture(*popup, None, cx)?)?,
