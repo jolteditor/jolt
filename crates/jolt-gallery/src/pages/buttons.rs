@@ -15,14 +15,14 @@ use jolt_ui::hyperlink_label::HyperlinkLabel;
 use jolt_ui::jb_list::{self, JbList};
 use jolt_ui::link_label::LinkLabel;
 use jolt_ui::linked_label::{LabelPart, LinkedLabel};
-use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, PopupWindow};
+use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
 use jolt_ui::on_off_button::OnOffButton;
 use jolt_ui::pill_button::PillButton;
 use jolt_ui::segmented_button::{Segment, SegmentedButton};
 use jolt_ui::toolbar_decorator::{DecoratorButton, ToolbarDecorator};
 use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme as _, current_theme};
 
-use super::{kept, set};
+use super::{kept, open_list, say_choice, set};
 use crate::gallery::{Content, say};
 use crate::specimen::{control, opens, opens_at_end, rested, section, still};
 
@@ -36,20 +36,16 @@ fn pressed(name: impl Into<SharedString>) -> impl Fn(&ClickEvent, &mut Window, &
 }
 
 /// Opens a list of these at the place, and says what was chosen.
-pub fn choose_from(items: &[&'static str], origin: Point<Pixels>, style: ListStyle, window: &Window, cx: &mut App) {
-    show_list(items.iter().map(|text| ListEntry::Item(ListItem::new(*text, *text))).collect(), origin, style, window, cx);
-}
-
-fn show_list(entries: Vec<ListEntry>, origin: Point<Pixels>, style: ListStyle, window: &Window, cx: &mut App) {
-    // It stays until it is closed: nothing here has to close it.
-    std::mem::forget(PopupWindow::open(None, entries, style, origin, window, |chosen, cx| say(format!("Chose {chosen}"), cx), cx));
+fn choose_from(items: &[&'static str], at: Point<Pixels>, style: ListStyle, window: &Window, cx: &mut App) {
+    let entries = items.iter().map(|text| ListEntry::Item(ListItem::new(*text, *text))).collect();
+    open_list(None, entries, at, style, window, say_choice, cx);
 }
 
 fn option_button(id: &'static str, label: &'static str, options: &'static [&'static str]) -> OptionButton {
     OptionButton::new(id, label).on_click(pressed(label)).on_arrow(move |arrow, window, cx| {
         let (origin, style) = OptionButton::list_place(label, arrow, window, cx);
         let entries = OptionButton::list_entries(options.iter().map(|text| ListItem::new(*text, *text)));
-        show_list(entries, origin, style, window, cx);
+        open_list(None, entries, origin, style, window, say_choice, cx);
     })
 }
 

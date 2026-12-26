@@ -4,12 +4,12 @@ use gpui::{App, AppContext as _, Bounds, Entity, ParentElement as _, Pixels, Sha
 use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::combo_box::{ComboBox, ItemEnd};
 use jolt_ui::combo_box_button::ComboBoxButton;
-use jolt_ui::list_popup::{ListEntry, ListItem, PopupWindow};
+use jolt_ui::list_popup::{ListEntry, ListItem};
 use jolt_ui::slider::Slider;
 use jolt_ui::{ActiveTheme as _, current_theme, icon};
 
-use super::{kept, set};
-use crate::gallery::{Content, say};
+use super::{kept, open_list, say_choice, set};
+use crate::gallery::Content;
 use crate::specimen::{control, focusable, opens, section, still};
 
 pub fn checkboxes(_: &mut Window, _: &mut App) -> Content {
@@ -70,19 +70,21 @@ pub fn combo_boxes(_: &mut Window, cx: &mut App) -> Content {
         })
     };
     let regular = combo(&|_, _| {});
-    let open_list = [regular.clone(), combo(&|combo, _| combo.set_list_popup())];
+    let with_list = [combo(&|_, _| {}), combo(&|combo, _| combo.set_list_popup())];
     let disabled = combo(&|combo, cx| combo.set_enabled(false, cx));
     let error = combo(&|combo, cx| combo.set_error(true, cx));
-    let icons = combo(&|combo, cx| {
+    // One for the look and one for the list, as a combo box has one place.
+    let mut twice = |change: &dyn Fn(&mut ComboBox, &mut gpui::Context<ComboBox>)| [combo(change), combo(change)];
+    let icons = twice(&|combo, cx| {
         let icon = |name: &str| Some(SharedString::from(format!("expui/fileTypes/{name}.svg")));
         combo.set_icons(vec![icon("text"), icon("text"), icon("text"), icon("text")], cx);
     });
-    let secondary = combo(&|combo, cx| combo.set_secondary(vec![Some("Recommended".into()), None, None, None], cx));
-    let ends = combo(&|combo, cx| {
+    let secondary = twice(&|combo, cx| combo.set_secondary(vec![Some("Recommended".into()), None, None, None], cx));
+    let ends = twice(&|combo, cx| {
         combo.set_list_popup();
         combo.set_ends(["1.92", "6.0", "3.14", "1.26"].map(|text| ItemEnd { icon: None, text: text.into() }).to_vec(), cx);
     });
-    let grouped = combo(&|combo, _| {
+    let grouped = twice(&|combo, _| {
         combo.set_list_popup();
         combo.set_separators(vec![(2, "Interpreted and others".into())]);
     });
@@ -95,15 +97,7 @@ pub fn combo_boxes(_: &mut Window, cx: &mut App) -> Content {
     let open = |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
         let entries = ["Error", "Warning", "Weak warning"].map(|text| ListEntry::Item(ListItem::new(text, text)));
         let origin = ComboBoxButton::popup_point(bounds, cx);
-        std::mem::forget(PopupWindow::open(
-            None,
-            entries.into(),
-            Default::default(),
-            origin,
-            window,
-            |chosen, cx| say(format!("Chose {chosen}"), cx),
-            cx,
-        ));
+        open_list(None, entries.into(), origin, Default::default(), window, say_choice, cx);
     };
     Content::new(move |_, _| {
         let warning = || Some(icon("expui/status/warning.svg"));
@@ -121,21 +115,21 @@ pub fn combo_boxes(_: &mut Window, cx: &mut App) -> Content {
             section(
                 "Items",
                 vec![
-                    control("Icons", icons.clone()),
-                    control("Secondary text", secondary.clone()),
-                    control("Text at the end", ends.clone()),
-                    control("Groups", grouped.clone()),
+                    control("Icons", icons[0].clone()),
+                    control("Secondary text", secondary[0].clone()),
+                    control("Text at the end", ends[0].clone()),
+                    control("Groups", grouped[0].clone()),
                 ],
             ),
             section(
                 "Their lists",
                 vec![
-                    opens("Of a combo box", open_list[0].clone()),
-                    opens("A list popup", open_list[1].clone()),
-                    opens("With icons", icons.clone()),
-                    opens("With secondary text", secondary.clone()),
-                    opens("With text at the end", ends.clone()),
-                    opens("In groups", grouped.clone()),
+                    opens("Of a combo box", with_list[0].clone()),
+                    opens("A list popup", with_list[1].clone()),
+                    opens("With icons", icons[1].clone()),
+                    opens("With secondary text", secondary[1].clone()),
+                    opens("With text at the end", ends[1].clone()),
+                    opens("In groups", grouped[1].clone()),
                 ],
             ),
             section(

@@ -11,11 +11,12 @@ use jolt_ui::button::Button;
 use jolt_ui::documentation_pane::{self, Documentation, MarkdownText};
 use jolt_ui::help_tooltip::{HelpTooltip, TipPanel};
 use jolt_ui::highlight_hover_popup::{self, Contents, Fix, Place, ShownPopup};
-use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, Numbering, PopupWindow};
+use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, Numbering};
 use jolt_ui::lookup_popup::{Anchor, Lookup, LookupContents, LookupItem};
 use jolt_ui::popup_menu::{ContextMenu, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::validation_popup::ValidationTooltip;
 
+use super::{open_list, say_choice};
 use crate::gallery::{Content, say};
 use crate::specimen::{Specimen, opened, rested, section, still};
 
@@ -79,17 +80,7 @@ pub fn menus(_: &mut Window, cx: &mut App) -> Content {
 /// A specimen that opens a list popup.
 fn list(name: &'static str, title: Option<&'static str>, style: ListStyle, entries: impl Fn() -> Vec<ListEntry> + 'static) -> Specimen {
     opened(name, move |bounds, window, cx| {
-        let popup = PopupWindow::open(
-            title.map(SharedString::from),
-            entries(),
-            style,
-            bounds.bottom_left(),
-            window,
-            |chosen, cx| say(format!("Chose {chosen}"), cx),
-            cx,
-        );
-        // It stays until a choice, Escape or a click elsewhere closes it.
-        std::mem::forget(popup);
+        open_list(title.map(SharedString::from), entries(), bounds.bottom_left(), style, window, say_choice, cx);
     })
 }
 

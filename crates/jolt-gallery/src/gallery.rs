@@ -122,7 +122,10 @@ pub fn open(page: Option<&str>, capture: bool, cx: &mut App) -> Task<anyhow::Res
         show: true,
         ..Default::default()
     };
-    cx.open_window(options, move |window, cx| cx.new(|cx| Gallery::new(page, capture, window, cx)))
+    cx.open_window(options, move |window, cx| {
+        jolt_ui::owned_window::decorate_window_header(window, cx);
+        cx.new(|cx| Gallery::new(page, capture, window, cx))
+    })
 }
 
 fn themes() -> Vec<(&'static str, SharedString)> {
@@ -372,5 +375,52 @@ mod tests {
         gallery.update(cx, |gallery, cx| gallery.themes.update(cx, |_, cx| cx.emit(ComboBoxEvent::Changed(light))));
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(cx.theme().id(), "Islands Light"));
+    }
+
+    /// Presses everything on the pages whose popups belong to a component, and looks where on the screen they open.
+    #[gpui::test]
+    fn popups_open_at_their_components(cx: &mut TestAppContext) {
+        const PAGES: [&str; 9] =
+            ["buttons", "action-buttons", "links", "combo-boxes", "search-fields", "menus", "list-popups", "completion", "documentation"];
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            crate::actions::init(cx);
+            cx.set_global(Specimens::recorded());
+        });
+        let mut opened = std::collections::BTreeSet::new();
+        for page in PAGES {
+            // One for each, as a window that was used may keep something open.
+            cx.update(|cx| open(Some(page), true, cx).detach());
+            cx.run_until_parked();
+            let window = cx.windows()[0].downcast::<Gallery>().expect("the gallery");
+            let owner = window.update(cx, |_, window, _| window.bounds().origin).expect("the window");
+            assert_ne!(owner, gpui::Point::default(), "the test needs a window away from the screen's corner");
+            let count = cx.update(|cx| cx.global::<Specimens>().placed().len());
+            for index in 0..count {
+                let placed = cx.update(|cx| cx.global::<Specimens>().placed()[index].clone());
+                let component = Bounds::new(owner + placed.bounds.origin, placed.bounds.size);
+                let end = gpui::point(placed.bounds.right() - px(8.), placed.bounds.center().y);
+                for at in [placed.bounds.center(), end] {
+                    let mut input = VisualTestContext::from_window(window.into(), cx);
+                    input.simulate_click(at, gpui::Modifiers::default());
+                    cx.run_until_parked();
+                    for popup in cx.windows().into_iter().filter(|other| other.window_id() != window.window_id()) {
+                        let shown = popup.update(cx, |_, window, _| window.bounds()).expect("the popup");
+                        let beside = shown.left() < component.right() && shown.right() > component.left();
+                        let gap = f32::from(shown.top() - component.bottom());
+                        let what = format!("{page}: {} opens {shown:?} for {component:?}", placed.name);
+                        println!("{what}");
+                        // A menu goes up by the room over its first item.
+                        assert!(beside && (-8. ..=10.).contains(&gap), "{what}");
+                        opened.insert(page);
+                        popup.update(cx, |_, window, _| window.remove_window()).ok();
+                    }
+                    cx.run_until_parked();
+                }
+            }
+            window.update(cx, |_, window, _| window.remove_window()).ok();
+            cx.run_until_parked();
+        }
+        assert_eq!(opened.len(), PAGES.len(), "opened only {opened:?}");
     }
 }

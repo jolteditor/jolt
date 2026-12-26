@@ -13,7 +13,7 @@ use jolt_ui::filter_component::FilterComponent;
 use jolt_ui::form::{self, BorderedField, Outline};
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::int_text_field::IntTextField;
-use jolt_ui::list_popup::{ListEntry, ListItem, PopupWindow};
+use jolt_ui::list_popup::{ListEntry, ListItem};
 use jolt_ui::path_field::PathField;
 use jolt_ui::search_field::{self, SearchFieldWithExtension};
 use jolt_ui::search_text_area::{FieldBorder, Frame, SearchTextArea, Style};
@@ -21,7 +21,7 @@ use jolt_ui::spinner::Spinner;
 use jolt_ui::text_field::TextField;
 use jolt_ui::{ActionButton, ActiveTheme as _};
 
-use super::{kept, set, text_field};
+use super::{kept, open_list, set, text_field};
 use crate::gallery::Content;
 use crate::specimen::{control, focusable, opens, section, still};
 
@@ -126,8 +126,7 @@ pub fn search_fields(_: &mut Window, cx: &mut App) -> Content {
                         cx.refresh_windows();
                     };
                     let entries = choices.map(|text| ListEntry::Item(ListItem::new(text, text))).into();
-                    // It stays until it is closed: nothing here has to close it.
-                    std::mem::forget(PopupWindow::open(None, entries, Default::default(), bounds.bottom_left(), window, choose, cx));
+                    open_list(None, entries, bounds.bottom_left(), Default::default(), window, choose, cx);
                 })
                 .on_reset(move |window, _| {
                     *reset.borrow_mut() = None;

@@ -16,10 +16,11 @@ mod trees;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{App, AppContext as _, Entity, Window};
+use gpui::{App, AppContext as _, Entity, Pixels, Point, SharedString, Window, px};
+use jolt_ui::list_popup::{ListEntry, ListPopup, ListStyle, PopupWindow};
 use jolt_ui::text_field::TextField;
 
-use crate::gallery::Content;
+use crate::gallery::{Content, say};
 use crate::source::{Module, modules};
 
 pub struct Page {
@@ -150,6 +151,41 @@ fn kept<T>(value: T) -> Rc<Cell<T>> {
 fn set<T>(value: &Rc<Cell<T>>, to: T, window: &mut Window) {
     value.set(to);
     window.refresh();
+}
+
+/// Opens a list at a place in the window, or with its bottom at `ListStyle::above` where it doesn't fit below.
+fn open_list(
+    title: Option<SharedString>,
+    entries: Vec<ListEntry>,
+    at: Point<Pixels>,
+    style: ListStyle,
+    window: &Window,
+    choose: impl FnOnce(SharedString, &mut App) + 'static,
+    cx: &mut App,
+) {
+    let list = cx.new(|cx| ListPopup::new(title, entries, cx).with_style(style));
+    let height = px(list.read(cx).size_for_window(window, cx).height);
+    // Popups are placed on the screen.
+    let owner = window.bounds().origin;
+    let mut origin = owner + at;
+    let screen = window.display(cx).map(|display| display.visible_bounds().bottom());
+    if let (Some(above), Some(bottom)) = (style.above, screen)
+        && origin.y + height > bottom
+    {
+        origin.y = owner.y + px(above) - height;
+    }
+    let choose = |chosen: Option<SharedString>, cx: &mut App| {
+        if let Some(chosen) = chosen {
+            choose(chosen, cx);
+        }
+    };
+    // It stays until a choice, Escape or a click elsewhere closes it.
+    std::mem::forget(PopupWindow::open_popup(list, origin, window, choose, cx));
+}
+
+/// What [`open_list`] does with a choice that changes nothing.
+fn say_choice(chosen: SharedString, cx: &mut App) {
+    say(format!("Chose {chosen}"), cx);
 }
 
 /// A text field with a text.
