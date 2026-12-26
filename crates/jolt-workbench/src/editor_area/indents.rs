@@ -174,7 +174,7 @@ fn file_name(path: &std::path::Path) -> String {
 impl EditorArea {
     /// The widget's popup, over it.
     pub(crate) fn show_indents_popup(&mut self, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.window_index(window).and_then(|index| self.tabs.get(index)) else { return };
+        let Some(tab) = self.window_index(window).and_then(|index| self.tabs.get(index)).filter(|tab| !tab.is_read_only()) else { return };
         let TabContent::Editor(editor) = &tab.content else { return };
         let path = tab.path.clone();
         let (title, found) = entries(&path, editor.read(cx).document(), cx);

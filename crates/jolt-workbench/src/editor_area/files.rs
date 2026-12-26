@@ -76,6 +76,9 @@ impl EditorTab {
     }
     /// Its editors ask whether the file can be written.
     pub(super) fn give_access(&self, access: &ReadonlyStatusHandler, cx: &mut App) {
+        if self.refuse_changes(cx) {
+            return;
+        }
         for content in std::iter::once(&self.content).chain(self.mirrors.values()) {
             if let TabContent::Editor(editor) = content {
                 access.give(&self.path, editor, cx);
@@ -122,8 +125,9 @@ impl EditorArea {
             TabContent::Notice(_) | TabContent::Diff(_) => Default::default(),
         };
         let fmt = tab.file.as_ref().map(|s| s.format).unwrap_or_default();
+        let encoding = tab.revision.as_ref().and_then(|revision| revision.encoding()).unwrap_or(fmt.encoding.label());
         let mut widgets =
-            vec![Widget::Position(position.into()), Widget::Endings(fmt.endings.label()), Widget::Encoding(fmt.encoding.label())];
+            vec![Widget::Position(position.into()), Widget::Endings(fmt.endings.label(), !tab.is_read_only()), Widget::Encoding(encoding)];
         if matches!(content, TabContent::Editor(editor) if editor.read(cx).column_mode()) {
             widgets.push(Widget::ColumnMode);
         }
@@ -675,6 +679,10 @@ impl EditorArea {
         let Some(index) = self.window_index(window) else { return };
         let tab = &self.tabs[index];
         let Some(file) = &tab.file else { return };
+        // `EditorBasedStatusBarPopup.isEnabledForFile`. Jolt changes the encoding of files on the disk only.
+        if tab.is_read_only() && lines || tab.revision.is_some() {
+            return;
+        }
         let path = tab.path.clone();
         let fmt = file.format;
         // ChangeLineSeparators in PlatformActions.xml, with ApplicationBundle's combobox.crlf labels.

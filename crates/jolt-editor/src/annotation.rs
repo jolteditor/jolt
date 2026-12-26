@@ -65,8 +65,9 @@ fn palette_of(anchors: &[Color]) -> Vec<Color> {
 pub enum AnnotatedLine {
     /// A line of the text annotated.
     Line(usize),
-    /// A line changed since (`UpToDateLineNumberProvider.ABSENT_LINE_NUMBER`).
-    Changed,
+    /// A line changed since (`UpToDateLineNumberProvider.ABSENT_LINE_NUMBER`), and the line where the change starts in the text
+    /// annotated.
+    Changed(usize),
     /// The space below the last line.
     None,
 }
@@ -185,6 +186,17 @@ impl ShownAnnotation {
         self.lines.get(line).copied().flatten()
     }
 
+    /// What a line shown is of the text annotated (`LineStatusTracker.transferLineToVcs`, `approximate` for a changed line).
+    pub(crate) fn place_of(&self, line: usize) -> AnnotatedLine {
+        self.annotated_line(line).map_or_else(
+            || {
+                let before = self.lines.iter().take(line).rev().find_map(|line| *line);
+                AnnotatedLine::Changed(before.map_or(0, |before| before + 1))
+            },
+            AnnotatedLine::Line,
+        )
+    }
+
     /// The area the gutter keeps for the columns: their total width, and the gap after them when
     /// the last column with any width uses a margin (`myGapAfterAnnotations`).
     pub(crate) fn area(&self) -> Annotations {
@@ -247,5 +259,6 @@ mod tests {
         // Lines 2 to 3 joined: one changed line left.
         shown.edit(2, 3, 0);
         assert_eq!(*shown.lines, [Some(0), None, None, Some(3)]);
+        assert_eq!([0, 2, 3].map(|line| shown.place_of(line)), [AnnotatedLine::Line(0), AnnotatedLine::Changed(1), AnnotatedLine::Line(3)]);
     }
 }

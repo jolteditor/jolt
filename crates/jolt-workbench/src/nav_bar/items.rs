@@ -60,6 +60,18 @@ pub(crate) enum Item {
         members: Rc<Members>,
         id: usize,
     },
+    /// A file as a commit has it, in the editor.
+    Revision(Rc<RevisionItem>),
+    /// The folder it is in (`VcsVirtualFolder`), which has nothing else in it and is in no other.
+    RevisionFolder(Rc<RevisionItem>),
+}
+
+pub(crate) struct RevisionItem {
+    /// Its tab's path.
+    pub path: PathBuf,
+    pub name: SharedString,
+    pub folder: SharedString,
+    pub icon: &'static str,
 }
 
 /// The same thing, whatever has changed about it since.
@@ -71,6 +83,7 @@ impl PartialEq for Item {
             (Self::Symbol { path: a, members: in_a, id: at_a }, Self::Symbol { path: b, members: in_b, id: at_b }) => {
                 a == b && in_a.keys[*at_a] == in_b.keys[*at_b]
             }
+            (Self::Revision(a), Self::Revision(b)) | (Self::RevisionFolder(a), Self::RevisionFolder(b)) => a.path == b.path,
             _ => false,
         }
     }
@@ -80,6 +93,8 @@ impl Item {
     pub fn path(&self) -> &Path {
         match self {
             Self::Folder(path) | Self::File { path, .. } | Self::Symbol { path, .. } => path,
+            Self::Revision(revision) => &revision.path,
+            Self::RevisionFolder(revision) => revision.path.parent().unwrap_or(&revision.path),
         }
     }
 
@@ -91,6 +106,11 @@ impl Item {
     }
 
     pub fn text(&self) -> SharedString {
+        match self {
+            Self::Revision(revision) => return revision.name.clone(),
+            Self::RevisionFolder(revision) => return revision.folder.clone(),
+            _ => {}
+        }
         match self.symbol() {
             Some(symbol) => symbol.name.clone().into(),
             // `ScratchRootType`'s display name.
@@ -105,28 +125,29 @@ impl Item {
 
     pub fn icon(&self) -> &'static str {
         match self {
-            Self::Folder(_) => jolt_ui::icons::nodes::FOLDER,
+            Self::Folder(_) | Self::RevisionFolder(_) => jolt_ui::icons::nodes::FOLDER,
             Self::File { icon, .. } => icon,
+            Self::Revision(revision) => revision.icon,
             Self::Symbol { members, id, .. } => crate::search_everywhere::symbol_icon(members.nodes.all[*id].symbol.kind),
         }
     }
 
     /// `PsiDirectory.isModuleContentRoot`: the project's folder, or one that is in no other.
     pub fn is_content_root(&self, root: &Path) -> bool {
-        matches!(self, Self::Folder(path) if path == root || path.parent().is_none())
+        matches!(self, Self::RevisionFolder(_)) || matches!(self, Self::Folder(path) if path == root || path.parent().is_none())
     }
 
     /// `NavBarItem.navigateOnClick`: choosing it goes to it rather than on to what is in it.
     fn navigates_on_click(&self) -> bool {
-        !matches!(self, Self::Folder(_))
+        !matches!(self, Self::Folder(_) | Self::RevisionFolder(_))
     }
 
     /// `NavBarItem.weight`, for the order of the items: folders, what files declare, then files.
     fn weight(&self) -> u32 {
         match self {
-            Self::Folder(_) => 4,
+            Self::Folder(_) | Self::RevisionFolder(_) => 4,
             Self::Symbol { .. } => 3,
-            Self::File { .. } => 2,
+            Self::File { .. } | Self::Revision(_) => 2,
         }
     }
 }
@@ -142,6 +163,9 @@ pub(crate) fn trail(target: Item, root: &Path, members: Option<(&Rc<Members>, us
     let path = target.path().to_owned();
     if matches!(target, Item::File { local: false, .. }) {
         return vec![target];
+    }
+    if let Item::Revision(revision) = &target {
+        return vec![Item::RevisionFolder(revision.clone()), target];
     }
     let scratches = crate::project_view::scratch_dir();
     let root = [Some(root), scratches.as_deref()].into_iter().flatten().find(|root| path.starts_with(root));
@@ -169,6 +193,8 @@ pub(crate) fn children(item: &Item, exclusions: &Exclusions, members: Option<&Rc
             .collect(),
         Item::File { path, .. } => members.map(|members| members.items(path, &members.nodes.top)).unwrap_or_default(),
         Item::Symbol { path, members, id } => members.items(path, &members.nodes.all[*id].children),
+        Item::Revision(_) => Vec::new(),
+        Item::RevisionFolder(revision) => vec![Item::Revision(revision.clone())],
     };
     children.sort_by(|a, b| b.weight().cmp(&a.weight()).then_with(|| jolt_ui::strings::natural_compare(&a.text(), &b.text())));
     children

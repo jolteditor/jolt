@@ -326,7 +326,7 @@ impl EditorArea {
         // `DiffEditorTabTitleProvider`: a comparison has its title.
         let path = match tab.is_diff() {
             true => name.to_owned(),
-            false => crate::search_everywhere::user_home_relative(&self.root.join(&tab.path)),
+            false => crate::search_everywhere::user_home_relative(&self.root.join(tab.file_path())),
         };
         let preview =
             tab.preview.then(|| ActionTexts::message("messages.LangBundle", "preview.editor.tab.tooltip.text", &[], cx)).flatten();
@@ -786,8 +786,10 @@ impl EditorArea {
             let _ = main.update(cx, |_, window, cx| {
                 owner.update(cx, |area, cx| {
                     if let Some(index) = area.tab_at(side, &path) {
+                        let place = area.place(cx);
                         area.choose_side(index, side);
                         area.activate(index, window, cx);
+                        area.left_tab(place);
                     }
                 })
             });

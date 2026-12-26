@@ -111,8 +111,8 @@ impl Editor {
     pub(super) fn annotation_popup(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         let is_on = self.annotation_provider().is_some() && self.gutter_area(position, cx) == Some(GutterArea::Annotations);
         if is_on {
-            let annotated = |line| self.annotated_line(line).map_or(AnnotatedLine::Changed, AnnotatedLine::Line);
-            let line = self.line_at(position.y, cx).map_or(AnnotatedLine::None, annotated);
+            let line = self.line_at(position.y, cx).and_then(|line| Some(self.annotation.as_ref()?.place_of(line)));
+            let line = line.unwrap_or(AnnotatedLine::None);
             cx.emit(EditorEvent::AnnotationPopup { position, line });
         }
         is_on

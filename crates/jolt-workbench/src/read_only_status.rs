@@ -187,12 +187,16 @@ fn is_protected(path: &Path) -> bool {
 /// `OperationStatusImpl.getReadonlyFilesMessage` of the files that are still protected (CoreBundle
 /// `failed.to.make.file.writable.error.message` and `failed.to.make.the.following.files.writable.error.message`).
 fn answer(paths: &[PathBuf]) -> Result<(), String> {
-    match &*protected(paths) {
-        [] => Ok(()),
-        [path] => Err(format!("Failed to make {} writable.", path.display())),
+    let protected = protected(paths);
+    if protected.is_empty() { Ok(()) } else { Err(failed_message(&protected)) }
+}
+
+pub(crate) fn failed_message(paths: &[PathBuf]) -> String {
+    match paths {
+        [path] => format!("Failed to make {} writable.", path.display()),
         paths => {
             let paths: String = paths.iter().map(|path| format!("\n{}", path.display())).collect();
-            Err(format!("Failed to make the following files writable:{paths}"))
+            format!("Failed to make the following files writable:{paths}")
         }
     }
 }

@@ -752,6 +752,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`is_inert` in `crates/jolt-workbench/src/annotate.rs`).
 - **Fork:** let it do what its neighbours do.
 
+### Annotate Revision looks for the line in the wrong text
+
+- **IntelliJ:** it takes the line's number in the committed text, but looks for that number in the text of the editor, which may have
+  lines added or removed above (`AnnotateRevisionActionBase.translateLine`). With uncommitted changes the caret then goes to another line.
+- **Jolt:** the same (`annotate_revision` in `crates/jolt-workbench/src/annotate/menu.rs`).
+- **Fork:** look for the line that was clicked on.
+
+### Annotate Revision opens the same revision again and again
+
+- **IntelliJ:** each use makes a new file (`VcsVirtualFile` equals only itself), so one revision can have many tabs of one name. Open
+  Repository Version goes to the tab there is (`ContentRevisionVirtualFile.create`).
+- **Jolt:** the same (`RevisionTab` in `crates/jolt-workbench/src/editor_area/revision_files.rs`).
+- **Fork:** go to the tab there is.
+
 ### Moving a last line without a line break adds one
 
 - **IntelliJ:** Move Line Up on the text's last line first gives it a line break (`insertLineBreakInTheEndIfMissing`), and keeps it.

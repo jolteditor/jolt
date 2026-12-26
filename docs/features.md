@@ -707,6 +707,7 @@ Remotes, Actions on Save. The Git log has no header and drags its columns over i
     are, its cancel button, a tooltip; a spinner where there is no room. Without the bar, see
     [View modes](#view-modes).
   - The indents widget: what new lines get and why, and its popup ([EditorConfig](#editorconfig-and-indents)).
+  - In a read-only file the line separator is grey, and neither it nor the indents open a popup.
   - "Column" while the editor selects columns.
   - View | Appearance | Status Bar hides it, and Status Bar Widgets each widget, as the right-click menu does. That one also
     hides the widget under the mouse.
@@ -2424,6 +2425,7 @@ What the language servers tell about a declaration, in a row of its own above it
 
 - **Works:** Back, Forward, Last and Next Edit Location, by menu, shortcut and the mouse's side buttons; Next and
   Previous Method, from the language server's symbols; Next and Previous Change.
+  - Back also returns to a tab that was closed or left by Next Tab, Reopen Closed Tab or the hidden tabs' list.
   - Recent Files (⌘E) and Recently Changed Files: the tool windows and the files side by side, Show edited only (⌘E
     again), speed search over both, opening in a tab, a right split (⇧Enter, the row's icon) or a new window (⇧F4),
     several files at once, Delete closing a file or hiding a tool window, F2 to the next file with errors.
@@ -3184,14 +3186,35 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     The choices are kept.
   - Show Diff opens all that the commit changed, at the line.
   - A middle click or Shift and a click closes the annotations, as does a new commit of the file.
+  - Annotate Revision and Annotate Previous Revision open the file as it was after the line's commit, or before it, at that line and
+    with its annotations ([Files at a revision](#files-at-a-revision)).
 - **Checked:** pixels with the reference, light, with lines added, changed and changed in white space only; typing and undo. Both
   sides of a comparison, scrolled, wrapped (dark too), and after another file. The tooltip, also with the mouse in it; the marks;
   the menu; each column, color and name; Show Diff; the cursor over a mirrored gutter. Tooltip, marks and menu in dark too.
 - **Missing:**
-  - Annotate Revision and Annotate Previous Revision (need tabs for files at a revision), Show in File History.
+  - Show in File History.
   - Links to issues in the tooltip.
   - Show Diff in the comparison dialog; the details of a commit that isn't in the log.
   - Opening another log tab for a commit that the filters hide.
+
+#### Files at a revision
+
+- **Works:**
+  - Tabs that show a file as a commit has it, named "lib.rs (6645714d)": from the annotations' menu, and by Open Repository Version
+    in the log's changed files.
+  - Typing in one says "Failed to make … writable." They can be annotated, split, pinned and searched, and opened again with Back, Recent
+    Files and Reopen Closed Tab until Jolt quits.
+  - The tabs' names, the frame's title, the status bar, the navigation bar with the file's folder, and the menus of the tab, the text and
+    the gutter, without what is only for files on the disk.
+- **Checked** against the reference, light: the texts, annotations, titles, status bar, navigation bar with its popup, the menus' entries,
+  the line gone to, a changed line's previous revision, two tabs of one revision, and Back and Forward after closing and switching.
+- **Missing:**
+  - The "Reader Mode" label and what it changes in read-only files.
+  - Bookmarks in them; places in them among Recent Locations.
+  - Choosing another encoding for one.
+  - Annotate and other actions on them in the main menu.
+  - The "Retrieving annotations…" task in the status bar.
+- **Not checked:** the message when git can't read a file; in dark.
 
 #### Gutter change markers
 
@@ -3636,11 +3659,13 @@ Apache 2.0.
   - "Commit details" until a selection change leaves nothing selected, then "No commits selected".
   - Changes: multiple selection; Diff shows the selected ones; a double click, Enter or Diff opens
     the diff preview (see Diff).
+  - Open Repository Version opens the selected files as the commit left them ([Files at a revision](#files-at-a-revision)).
   - Presentation settings (the eye): Group By Directory and Module (Ctrl+P, Ctrl+M) keeping the
     selection, and Show Details. Both kept per project.
 - **Checked:** stacked details, overflow label, copied text, each grouping and hidden details.
 - **Missing:**
-  - Show Diff Preview, Revert Selected Changes and Show History for Revision are marked.
+  - Show Diff Preview, Revert Selected Changes and Show History for Revision are marked, as are the menu's Edit Source, Compare with
+    Local, Cherry-Pick and Extract Selected Changes, Create Patch, Get from Revision and Show Changes to Parents.
 
 **Graph**
 

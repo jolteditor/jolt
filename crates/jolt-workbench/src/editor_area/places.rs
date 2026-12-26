@@ -1,6 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/history/WorkspaceDocumentHistory.kt
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorTabbedContainer.kt
 // - platform/platform-impl/src/com/intellij/ide/actions/JumpToLastEditAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/JumpToNextEditAction.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/ShowChangeMarkerAction.java
@@ -40,6 +41,15 @@ impl EditorArea {
     /// Notes where the caret is, before it goes elsewhere.
     pub(super) fn remember(&mut self, cx: &App) {
         if let Some(place) = self.place(cx) {
+            self.places.left(place);
+        }
+    }
+
+    /// Notes `place`, where the caret was, if another tab is selected since (`EditorTabbedContainer`'s selection change
+    /// handler, `onSelectionChanged`).
+    pub(super) fn left_tab(&mut self, place: Option<Place>) {
+        let selected = self.active.and_then(|active| self.tabs.get(active)).map(|tab| &tab.path);
+        if let Some(place) = place.filter(|place| selected != Some(&place.path)) {
             self.places.left(place);
         }
     }
@@ -95,7 +105,8 @@ impl EditorArea {
     }
 
     pub(super) fn go_to_place(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.places.retain(Path::is_file);
+        let revisions = &self.revisions;
+        self.places.retain(|path| revisions.get(path).is_some() || path.is_file());
         let current = self.place(cx);
         let target = if back { self.places.go_back(current) } else { self.places.go_forward(current) };
         if let Some(target) = target {
@@ -105,7 +116,8 @@ impl EditorArea {
 
     /// `JumpToLastEditAction` and `JumpToNextEditAction`.
     pub(super) fn go_to_edit(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.places.retain(Path::is_file);
+        let revisions = &self.revisions;
+        self.places.retain(|path| revisions.get(path).is_some() || path.is_file());
         let current = self.place(cx);
         let Some(target) = self.places.go_to_change(next, current.as_ref()) else { return };
         // Opening a file is a selection that changed, even that of the file shown.

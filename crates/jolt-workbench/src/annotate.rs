@@ -53,6 +53,19 @@ pub(crate) struct ShowRevisionInLog {
     pub path: Option<PathBuf>,
 }
 
+/// Opens a file as a commit has it, annotated, at the line that has `line` of `text`.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = jolt, no_json)]
+pub(crate) struct AnnotateRevision {
+    /// The repository's folder.
+    pub root: PathBuf,
+    pub hash: String,
+    /// Where the file is in that commit.
+    pub path: PathBuf,
+    pub line: usize,
+    pub text: Arc<str>,
+}
+
 /// Who changed the lines of a file, and when (`GitFileAnnotation`).
 pub(crate) struct FileAnnotation {
     repository: Repository,
@@ -89,7 +102,7 @@ impl History {
 
 /// What is read of a file at first.
 #[derive(Clone)]
-struct Lines {
+pub(crate) struct Lines {
     repository: Repository,
     path: PathBuf,
     asked: Option<String>,
@@ -97,23 +110,24 @@ struct Lines {
     lines: Arc<Vec<Option<BlameLine>>>,
 }
 
-impl Lines {
-    fn read(file: &Path, asked: Option<String>, options: BlameOptions) -> Option<Result<Self, jolt_git::Error>> {
-        let repository = Repository::discover(file)?;
-        let lines = match &asked {
-            Some(revision) => repository.blame_at(file, revision, options),
-            None => repository.blame(file, options),
+/// Reads who changed the lines of a file in a commit, or, without one, in the file's last commit; none for a file in no repository.
+pub(crate) fn read(file: &Path, asked: Option<String>, options: BlameOptions) -> Option<Result<Lines, jolt_git::Error>> {
+    let repository = Repository::discover(file)?;
+    let lines = match &asked {
+        Some(revision) => repository.blame_at(file, revision, options),
+        None => repository.blame(file, options),
+    };
+    Some(lines.map(|lines| {
+        let path = match &asked {
+            Some(_) => file.strip_prefix(repository.root()).unwrap_or(file).to_path_buf(),
+            None => repository.last_commit_path(file),
         };
-        Some(lines.map(|lines| {
-            let path = match &asked {
-                Some(_) => file.strip_prefix(repository.root()).unwrap_or(file).to_path_buf(),
-                None => repository.last_commit_path(file),
-            };
-            let revision = asked.clone().or_else(|| repository.last_revision(file));
-            Self { repository, path, asked, revision, lines: Arc::new(lines) }
-        }))
-    }
+        let revision = asked.clone().or_else(|| repository.last_revision(file));
+        Lines { repository, path, asked, revision, lines: Arc::new(lines) }
+    }))
+}
 
+impl Lines {
     fn annotation(self, file: PathBuf, history: Option<History>) -> Rc<FileAnnotation> {
         let Self { repository, path, asked, revision, lines } = self;
         Rc::new(FileAnnotation { repository, file, path, asked, revision, lines, history })
@@ -165,7 +179,7 @@ fn load(editor: &Entity<Editor>, file: PathBuf, revision: Option<String>, shown:
     let options = AnnotationSettings::get(cx).blame;
     let task = {
         let file = file.clone();
-        cx.background_spawn(async move { Lines::read(&file, revision, options) })
+        cx.background_spawn(async move { read(&file, revision, options) })
     };
     let editor = editor.downgrade();
     cx.spawn(async move |cx| {
@@ -174,6 +188,24 @@ fn load(editor: &Entity<Editor>, file: PathBuf, revision: Option<String>, shown:
             Some(Err(error)) => return log::error!("cannot annotate: {error}"),
             None => return,
         };
+        cx.update(|cx| {
+            if let Some(editor) = editor.upgrade() {
+                put(&editor, file, lines, shown, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Annotates an editor with what was read of a file.
+pub(crate) fn show(editor: &Entity<Editor>, file: PathBuf, lines: Lines, cx: &mut App) {
+    put(editor, file, lines, None, cx);
+}
+
+/// Shows an annotation, then with the file's history too, in the place of `shown` if that is given and the editor still has it.
+fn put(editor: &Entity<Editor>, file: PathBuf, lines: Lines, shown: Option<Rc<FileAnnotation>>, cx: &mut App) {
+    let editor = editor.downgrade();
+    cx.spawn(async move |cx| {
         let put = |annotation: Rc<FileAnnotation>, instead_of: Option<Rc<FileAnnotation>>, cx: &mut gpui::AsyncApp| {
             editor.update(cx, |editor, cx| {
                 let own = editor.annotated_by::<FileAnnotation>();

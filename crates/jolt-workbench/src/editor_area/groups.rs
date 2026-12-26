@@ -692,8 +692,10 @@ impl EditorArea {
                 let members = self.members(side);
                 let selected = members.iter().position(|member| *member == i).unwrap_or_default();
                 let Some(&tab) = step.target(selected, members.len()).and_then(|target| members.get(target)) else { return false };
+                let place = self.place(cx);
                 self.choose_side(tab, side);
                 self.activate(tab, window, cx);
+                self.left_tab(place);
             }
         }
         cx.notify();

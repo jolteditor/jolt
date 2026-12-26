@@ -41,7 +41,7 @@ use crate::status_bar::{font, text_at_baseline};
 mod items;
 
 use items::{Expanded, Members};
-pub(crate) use items::{Item, file};
+pub(crate) use items::{Item, RevisionItem, file};
 
 const ICON: i32 = 16;
 /// `NavBarItemComponent.iconTextGap`.

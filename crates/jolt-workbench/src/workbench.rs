@@ -492,7 +492,8 @@ impl Workbench {
                 );
             }
             crate::log_view::LogRequest::ChangesMenu { selected, position } => {
-                let entries = log_changes_menu(*selected, this.log_view.read(cx).can_show_diff(), cx);
+                let log = this.log_view.read(cx);
+                let entries = log_changes_menu(*selected, log.can_show_diff(), log.can_open_versions(cx), cx);
                 jolt_ui::popup_menu::ContextMenu::show(
                     this,
                     |this| &mut this.context_menu,
@@ -502,6 +503,10 @@ impl Workbench {
                     window,
                     cx,
                 );
+            }
+            crate::log_view::LogRequest::OpenVersions(changes) => {
+                let changes = changes.clone();
+                this.editors.update(cx, |editors, cx| editors.open_repository_versions(changes, window, cx));
             }
             crate::log_view::LogRequest::StandaloneDiff(chain, index) => {
                 let (chain, index) = (chain.clone(), *index);
@@ -2572,19 +2577,7 @@ impl Workbench {
     fn project_new(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.project_view.read(cx).selected(cx).unwrap_or(&self.root);
         // NewGroup needs the destination only. Avoid querying Git on the UI thread.
-        let context = FileContext {
-            path: path.to_owned(),
-            is_directory: path.is_dir(),
-            annotated: false,
-            vcs: None,
-            is_project_root: false,
-            active_editor: None,
-            selection: Vec::new(),
-            exclusion: Default::default(),
-            bookmark: Default::default(),
-            can_paste: false,
-            layout_actions: Vec::new(),
-        };
+        let context = FileContext { is_directory: path.is_dir(), ..FileContext::of(path) };
         let items = context_menus::new_items(&context, cx);
         self.activate(layout::PROJECT, window, cx);
         self.header_menu_tool = Some(layout::PROJECT);
@@ -2731,7 +2724,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let area = self.editors.read(cx);
-        let Some((index, side)) = area.tab_location(&context.file.path) else { return };
+        let Some((index, side)) = area.tab_location(&context.tab) else { return };
         if self.editors.update(cx, |area, cx| area.tab_action(id, index, window, cx)) {
             return;
         }
@@ -4348,7 +4341,7 @@ impl Workbench {
 
 /// The log's changes browser popup (`VcsLogChangesBrowser`: its Show Diff, then
 /// `Vcs.Log.ChangesBrowser.Popup`), for the selected changes; none of it works yet.
-fn log_changes_menu(selected: bool, can_show_diff: bool, cx: &App) -> Vec<jolt_ui::popup_menu::MenuEntry> {
+fn log_changes_menu(selected: bool, can_show_diff: bool, can_open: bool, cx: &App) -> Vec<jolt_ui::popup_menu::MenuEntry> {
     use jolt_ui::popup_menu::ActionGroups;
     let mut entries = vec![context_menus::diff_item("Diff.ShowDiff", can_show_diff, cx)];
     entries.extend(jolt_ui::popup_menu::present(
@@ -4362,6 +4355,7 @@ fn log_changes_menu(selected: bool, can_show_diff: bool, cx: &App) -> Vec<jolt_u
             // `OpenRepositoryVersionAction`'s text (VcsBundle `open.repository.version.text`).
             "Vcs.OpenRepositoryVersion" => {
                 item.text = "Open Repository Version".into();
+                item.set_enabled(can_open);
                 true
             }
             // Shown for selected changes only, as the reference build shows them.
@@ -4628,6 +4622,9 @@ impl Render for Workbench {
             }))
             .on_modifiers_changed(crate::diff_viewer::follow_control_key)
             .on_action(cx.listener(|this, action: &crate::annotate::ShowRevisionInLog, window, cx| this.show_in_log(action, window, cx)))
+            .on_action(cx.listener(|this, action: &crate::annotate::AnnotateRevision, window, cx| {
+                this.editors.update(cx, |editors, cx| editors.annotate_revision(action.clone(), window, cx));
+            }))
             .on_action(cx.listener(|this, action: &crate::annotate::menu::ShowCommittedChange, window, cx| {
                 let crate::annotate::menu::ShowCommittedChange { chain, index, start } = action.clone();
                 this.editors.update(cx, |editors, cx| editors.show_change_diff_at(chain, index, DiffSource::Chain, start, window, cx));

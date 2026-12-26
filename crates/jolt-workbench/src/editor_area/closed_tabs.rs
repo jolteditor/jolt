@@ -49,7 +49,7 @@ impl EditorArea {
         if self.has_closed(side) {
             self.reopen_closed_in(side, window, cx);
         } else if !self.focus_handle.contains_focused(window, cx)
-            && let Some(last) = self.history.recent.first().filter(|path| path.is_file())
+            && let Some(last) = self.history.recent.first().filter(|path| self.has_file(path))
         {
             self.open(last.clone(), window, cx);
         }
@@ -59,9 +59,10 @@ impl EditorArea {
     pub(crate) fn reopen_closed_in(&mut self, side: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(last) = self.closed.iter().rposition(|old| old.side == side) else { return };
         let old = self.closed.remove(last);
-        if !old.path.is_file() {
+        if !self.has_file(&old.path) {
             return;
         }
+        let place = self.place(cx);
         let index = match self.tabs.iter().position(|tab| tab.path == old.path) {
             Some(index) if self.tabs[index].in_side(side) => index,
             Some(index) => {
@@ -83,6 +84,7 @@ impl EditorArea {
         };
         self.choose_side(index, side);
         self.activate(index, window, cx);
+        self.left_tab(place);
         self.trim_group(side, cx);
     }
 

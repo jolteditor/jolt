@@ -67,6 +67,8 @@ const COMPARATOR: Comparator = Comparator::TREE;
 #[derive(Clone)]
 pub(crate) struct FileItem {
     pub path: PathBuf,
+    /// Where it is, or was, on the disk.
+    pub place: PathBuf,
     pub name: SharedString,
     /// The folder, once another file of the project is known to have the same name (`pathText`).
     pub folder: String,
@@ -369,7 +371,7 @@ impl Switcher {
     fn find_folders(&self, cx: &mut Context<Self>) {
         let root = self.root.clone();
         let names: HashSet<_> =
-            self.items.files.iter().chain(&self.items.edited).filter_map(|file| file.path.file_name().map(ToOwned::to_owned)).collect();
+            self.items.files.iter().chain(&self.items.edited).filter_map(|file| file.place.file_name().map(ToOwned::to_owned)).collect();
         if names.is_empty() {
             return;
         }
@@ -379,8 +381,8 @@ impl Switcher {
             this.update(cx, |this, cx| {
                 let root = &this.root;
                 for file in this.items.files.iter_mut().chain(&mut this.items.edited) {
-                    if file.path.file_name().is_some_and(|name| twice.contains(name)) {
-                        file.folder = folder_text(root, &file.path);
+                    if file.place.file_name().is_some_and(|name| twice.contains(name)) {
+                        file.folder = folder_text(root, &file.place);
                     }
                 }
                 cx.notify();
@@ -809,7 +811,7 @@ impl Switcher {
         let Some(&index) = list.shown.get(row) else { return String::new() };
         match self.side {
             Side::Files => {
-                let path = &self.all_files()[index].path;
+                let path = &self.all_files()[index].place;
                 crate::search_everywhere::user_home_relative(path.parent().unwrap_or(path))
             }
             Side::Tools => match self.left_item(index) {

@@ -42,6 +42,7 @@ mod groups;
 pub(crate) mod indents;
 mod line_status;
 mod places;
+pub(crate) mod revision_files;
 mod scratches;
 mod staged_documents;
 pub(crate) use line_status::{FileChanges, changed_lines, changes_of, line_status_ranges, roll_back_changes};
@@ -176,6 +177,8 @@ struct EditorTab {
     stamp: Option<FileStamp>,
     /// A document made for a comparison, without a tab.
     compared: bool,
+    /// The file's revision it shows, if it isn't the file on the disk.
+    revision: Option<std::rc::Rc<revision_files::RevisionFile>>,
     /// Which labels it covers: those with a lower number.
     order: i64,
 }
@@ -198,6 +201,7 @@ impl EditorTab {
             content,
             stamp: stamp(&path),
             compared: false,
+            revision: None,
             preview,
             path,
         }
@@ -263,6 +267,7 @@ pub struct EditorArea {
     tabs: Vec<EditorTab>,
     /// The documents of files changed without a tab (`documents`).
     documents: Vec<EditorTab>,
+    revisions: revision_files::RevisionFiles,
     staged_documents: Vec<staged_documents::StagedDocument>,
     active: Option<usize>,
     focus_handle: FocusHandle,
@@ -395,6 +400,7 @@ impl EditorArea {
             root,
             tabs: Vec::new(),
             documents: Vec::new(),
+            revisions: Default::default(),
             staged_documents: Vec::new(),
             active: None,
             focus_handle: cx.focus_handle(),
@@ -437,7 +443,7 @@ impl EditorArea {
     /// `NonProjectFilesScope`: an excluded file or one outside the project, but no scratch file
     /// and nothing that isn't a file (`EditorTabColorProviderImpl` gives its tab the scope's color).
     fn is_non_project(&self, tab: &EditorTab) -> bool {
-        !tab.is_diff() && self.is_path_non_project(&self.root.join(&tab.path))
+        tab.is_file() && self.is_path_non_project(&self.root.join(&tab.path))
     }
 
     pub(crate) fn exclusions(&self) -> &std::sync::Arc<crate::analysis_ignore::Exclusions> {
@@ -1114,13 +1120,15 @@ impl EditorArea {
 
     /// `CloseEditorAction` on tab `index`.
     pub(crate) fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.place(cx);
         if self.close_view(index, window, cx) {
-            return;
+            return self.left_tab(place);
         }
         if !self.save_one(index, window, cx) {
             return;
         }
         self.close(index, cx);
+        self.left_tab(place);
         self.focus_active(window, cx);
     }
 
@@ -1131,6 +1139,7 @@ impl EditorArea {
 
     /// Closes the tabs `close` picks, keeping the others' order (`CloseAllEditorsAction.closeTabs`).
     fn close_where(&mut self, side: usize, close: impl Fn(usize, &EditorTab) -> bool, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.place(cx);
         let doomed: Vec<PathBuf> = self
             .tabs
             .iter()
@@ -1157,6 +1166,7 @@ impl EditorArea {
             self.choose_side(i, side);
             self.select_group(i)
         }
+        self.left_tab(place);
         self.focus_active(window, cx);
     }
 
@@ -1171,7 +1181,7 @@ impl EditorArea {
     /// Closes the editors of deleted files, unsaved changes and all, as `FileEditorManagerImpl`
     /// closes a file's editors before its deletion.
     pub(crate) fn close_missing(&mut self, cx: &mut Context<Self>) {
-        while let Some(index) = self.tabs.iter().position(|tab| !tab.is_diff() && !tab.path.exists()) {
+        while let Some(index) = self.tabs.iter().position(|tab| tab.is_file() && !tab.path.exists()) {
             self.close(index, cx);
         }
         self.documents.retain(|document| document.path.exists());
@@ -1230,7 +1240,8 @@ impl EditorArea {
             editor.update(cx, |editor, cx| editor.set_annotation(None, cx));
             return;
         }
-        crate::annotate::annotate(&editor, tab.path.clone(), None, cx);
+        let revision = tab.revision.as_ref().map(|revision| revision.hash().to_owned());
+        crate::annotate::annotate(&editor, tab.file_path().to_path_buf(), revision, cx);
     }
 
     /// The gutter's popup menu (`IdeActions.GROUP_EDITOR_GUTTER`), its actions presented for
@@ -1268,7 +1279,9 @@ impl EditorArea {
         // `AnnotateToggleAction`: for a file under Git, "Annotate with Git Blame"
         // (`GitAnnotationProvider.getCustomActionName`), checked while the annotation shows.
         let bookmark = self.line_bookmark_state(path, line, cx);
-        let in_git = jolt_git::Repository::discover(path).is_some();
+        // `AnnotateVcsVirtualFileAction` for a file's revision.
+        let is_revision = self.revisions.get(path).is_some();
+        let in_git = is_revision || jolt_git::Repository::discover(path).is_some();
         let annotated = editor.read(cx).has_annotation();
         let line_numbers = jolt_editor::EditorSettings::get(cx).line_numbers;
         present(ActionGroups::entries_at("EditorGutterPopupMenu", "ICON_NAVIGATION_SECONDARY_BUTTON", cx), &|item| {
@@ -1278,7 +1291,12 @@ impl EditorArea {
                     item.set_enabled(true);
                     item.icon = if annotated { MenuIcon::Checked } else { MenuIcon::Unchecked };
                 }
-                id if crate::bookmarks::is_action(id) => return bookmark.present_item(item, cx),
+                // Jolt's bookmarks are for files on the disk.
+                id if crate::bookmarks::is_action(id) => {
+                    let shown = bookmark.present_item(item, cx);
+                    (item.enabled, item.unported) = (item.enabled && !is_revision, is_revision);
+                    return shown;
+                }
                 "EditorToggleUseSoftWraps" => {
                     item.set_enabled(true);
                     item.icon = if editor.read(cx).soft_wraps() { MenuIcon::Checked } else { MenuIcon::Unchecked };
@@ -1340,10 +1358,7 @@ impl EditorArea {
     ) -> (Vec<jolt_ui::popup_menu::MenuEntry>, std::collections::HashSet<gpui::SharedString>, Option<PathBuf>) {
         let shows = |content: &TabContent| matches!(content, TabContent::Editor(shown) if shown == editor);
         let tab = self.tabs.iter().find(|tab| std::iter::once(&tab.content).chain(tab.mirrors.values()).any(shows));
-        let file = tab.map(|tab| {
-            let staging = crate::VcsSettings::get(cx).staging_area;
-            crate::context_menus::FileContext::read(&tab.path, self.is_annotated(&tab.path, cx), staging)
-        });
+        let file = tab.map(|tab| self.file_context(tab, cx));
         let editor = editor.read(cx);
         let (entries, file_actions) = crate::context_menus::editor_menu(
             editor.can_fold_selection(),
@@ -1361,14 +1376,7 @@ impl EditorArea {
             self.close_floating(side, window, cx);
             return;
         }
-        if self.close_view(index, window, cx) {
-            return;
-        }
-        if !self.save_one(index, window, cx) {
-            return;
-        }
-        self.close(index, cx);
-        self.focus_active(window, cx)
+        self.close_tab(index, window, cx);
     }
 
     pub(crate) fn perform_goto_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1486,9 +1494,9 @@ impl EditorArea {
     }
 
     /// The open file's path relative to the project root, for the status bar breadcrumbs.
-    /// The selected tab's file from the project's folder; none for a comparison.
+    /// The selected tab's file from the project's folder; none for a comparison or a revision.
     pub fn active_path(&self) -> Option<&Path> {
-        let tab = self.tabs.get(self.active?).filter(|tab| !tab.is_diff())?;
+        let tab = self.tabs.get(self.active?).filter(|tab| tab.is_file())?;
         Some(tab.path.strip_prefix(&self.root).unwrap_or(&tab.path))
     }
 
@@ -1501,7 +1509,7 @@ impl EditorArea {
                 let side = diff.view.read(cx).current_side(cx).min(1);
                 diff.files[side].clone().or_else(|| diff.files[1 - side].clone())
             }
-            _ => Some(DiffFile { path: tab.path.clone(), icon: tab.icon, local: true }),
+            _ => Some(DiffFile { path: tab.file_path().to_path_buf(), icon: tab.icon, local: tab.is_file() }),
         }
     }
 
@@ -1519,18 +1527,19 @@ impl EditorArea {
             return tab.name.clone();
         }
         let options = TabOptions::get(cx);
-        let name = if options.directories {
-            let files = self.tabs.iter().filter(|tab| !tab.is_diff()).map(|tab| tab.path.as_path());
-            crate::unique_names::unique_name(&self.root, &tab.path, files)
-        } else {
-            tab.name.to_string()
+        let name = if options.directories { self.unique_name(tab) } else { tab.name.to_string() };
+        let name = match name.rsplit_once('.') {
+            Some((stem, _)) if !options.extensions && !stem.is_empty() && !stem.ends_with(std::path::MAIN_SEPARATOR) => stem.to_owned(),
+            _ => name,
         };
-        match name.rsplit_once('.') {
-            Some((stem, _)) if !options.extensions && !stem.is_empty() && !stem.ends_with(std::path::MAIN_SEPARATOR) => {
-                stem.to_owned().into()
-            }
-            _ => name.into(),
-        }
+        // `VcsFileEditorTabTitleProvider`.
+        tab.revision.as_ref().map_or(name.clone(), |revision| revision.named(&name)).into()
+    }
+
+    /// The name of a tab's file, told apart from the other open files'.
+    fn unique_name(&self, tab: &EditorTab) -> String {
+        let files = self.tabs.iter().filter(|tab| !tab.is_diff()).map(EditorTab::file_path);
+        crate::unique_names::unique_name_among(&self.root, tab.file_path(), files)
     }
 
     /// The selected tab's part of the frame's title (`PlatformFrameTitleBuilder.getFileTitle`): its
@@ -1542,10 +1551,15 @@ impl EditorArea {
         if tab.is_diff() {
             return Some(tab.name.to_string());
         }
-        let path = self.root.join(&tab.path);
+        let title = self.tab_title(self.active?, cx);
+        // `getCustomEditorTabTitle`: a revision's title where it isn't the file's name alone.
+        if tab.revision.as_ref().is_some_and(|revision| revision.name() != *title) {
+            return Some(title.to_string());
+        }
+        let path = self.root.join(tab.file_path());
         Some(if full_paths {
             path.display().to_string()
-        } else if path.starts_with(&self.root) {
+        } else if tab.is_file() && path.starts_with(&self.root) {
             self.tab_title(self.active?, cx).to_string()
         } else {
             crate::search_everywhere::user_home_relative(&path)
@@ -1563,14 +1577,16 @@ impl EditorArea {
         let (name, color) = if tab.is_diff() {
             (tab.name.to_string(), None)
         } else {
-            let files = self.tabs.iter().filter(|tab| !tab.is_diff()).map(|tab| tab.path.as_path());
             let status = crate::commit_view::FileStatuses::of(&tab.path, cx);
             let dark_toolbar = !theme.is_dark() && crate::main_toolbar::has_dark_background(theme);
             let color = status.map(|status| match dark_toolbar {
                 true => crate::commit_view::dark_status_color(status),
                 false => crate::commit_view::status_color(status, theme),
             });
-            (crate::unique_names::unique_name(&self.root, &tab.path, files), color)
+            let name = self.unique_name(tab);
+            // `getUniqueEditorTabTitle`.
+            let is_custom = tab.revision.is_some() && *name != *tab.name;
+            (if is_custom { self.tab_title(index, cx).to_string() } else { name }, color)
         };
         let path = self.file_title(full_paths, cx)?;
         let short = crate::main_toolbar::shorten_file_name(&name);
@@ -1589,16 +1605,23 @@ impl EditorArea {
         }
     }
 
+    /// What the actions see of a tab's file: of a revision no more than where it is.
+    fn file_context(&self, tab: &EditorTab, cx: &App) -> crate::context_menus::FileContext {
+        use crate::context_menus::FileContext;
+        match &tab.revision {
+            Some(revision) => FileContext::of_revision(revision.path()),
+            None => FileContext::read(&tab.path, self.is_annotated(&tab.path, cx), crate::VcsSettings::get(cx).staging_area),
+        }
+    }
+
     pub(crate) fn tab_context(&self, index: usize, cx: &App) -> Option<crate::context_menus::TabContext> {
-        let path = &self.tabs.get(index)?.path;
-        let annotated = self.is_annotated(path, cx);
-        let staging = crate::VcsSettings::get(cx).staging_area;
-        let mut file = crate::context_menus::FileContext::read(path, annotated, staging);
-        let bookmark = Some(BookmarkContext::One(Bookmark::File(path.clone())));
+        let tab = self.tabs.get(index)?;
+        let mut file = self.file_context(tab, cx);
+        let bookmark = tab.is_file().then(|| BookmarkContext::One(Bookmark::File(tab.path.clone())));
         file.bookmark = BookmarkState::new(bookmark, self.bookmarks.read(cx));
         let mut tabs = self.tabs_state(Some(index), cx);
-        tabs.unmodified &= file.vcs.is_some();
-        Some(crate::context_menus::TabContext { file, tabs })
+        tabs.unmodified &= file.vcs.is_some() || tab.revision.is_some();
+        Some(crate::context_menus::TabContext { tab: tab.path.clone(), file, tabs })
     }
 
     /// What the actions on tab `index`, or on the selected one, see.
@@ -1636,7 +1659,7 @@ impl EditorArea {
         state.before = closes_in(&self.tabs[..index], &|tab| !tab.pinned);
         state.after = closes_in(&self.tabs[index + 1..], &|tab| !tab.pinned);
         state.unmodified = closes(&|tab| !is_changed(&tab.path, cx));
-        state.read_only = closes(&|tab| tab.stamp.is_some_and(|stamp| stamp.readonly));
+        state.read_only = closes(&EditorTab::is_read_only);
         state.preview = self.preview(index);
         state.pinned = self.pinned(index);
         state.has_pins = closes_in(&self.tabs, &|tab| tab.pinned);
@@ -1868,7 +1891,7 @@ impl EditorArea {
     /// Whether the project isn't trusted, and the tab's file is an `.analysisignore` or an `.editorconfig` with something
     /// to say about it. A comparison isn't a file of the project.
     fn noticed(&self, tab: &EditorTab, cx: &App) -> [bool; 3] {
-        let is_file = !tab.is_diff();
+        let is_file = tab.is_file();
         [
             is_file && !jolt_settings::trusted_projects::is_trusted(&self.root),
             is_file && analysis_ignore_banner::shows(&tab.path, cx),
@@ -2417,7 +2440,7 @@ impl EditorArea {
     /// What Search Everywhere searches, the search in files' model it shares, and the text it starts
     /// with (`GotoActionBase.getInitialText`: a selection within a line).
     pub(crate) fn search_everywhere(&self, cx: &App) -> (crate::find_files::SearchSource, crate::find_files::FindModel, Option<String>) {
-        let editors = self.tabs.iter().filter(|tab| matches!(tab.content, TabContent::Editor(_)));
+        let editors = self.tabs.iter().filter(|tab| tab.is_file() && matches!(tab.content, TabContent::Editor(_)));
         let open = editors.map(|tab| tab.path.clone()).collect();
         let current = self.active.and_then(|index| self.tabs.get(index)).filter(|tab| matches!(tab.content, TabContent::Editor(_)));
         let selection = current.and_then(|tab| match &tab.content {
@@ -2425,7 +2448,7 @@ impl EditorArea {
             _ => None,
         });
         let initial = selection.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty() && !text.contains('\n'));
-        let current = current.map(|tab| tab.path.as_path());
+        let current = current.filter(|tab| tab.is_file()).map(|tab| tab.path.as_path());
         let documents = self.all_documents(cx);
         let source = crate::find_files::SearchSource::new(self.root.clone(), open, documents, &self.history.recent, current);
         (source, self.find_model.clone(), initial)
@@ -2453,6 +2476,7 @@ impl EditorArea {
         let open: Vec<_> = self
             .tabs
             .iter()
+            .filter(|tab| tab.is_file())
             .filter_map(|t| match &t.content {
                 TabContent::Editor(e) => Some((t.path.clone(), e.read(cx).document().clone())),
                 _ => None,
@@ -2461,6 +2485,7 @@ impl EditorArea {
         let documents = self.cached_documents(cx);
         let area = cx.weak_entity();
         let current = self.active.and_then(|index| self.tabs.get(index)).filter(|tab| matches!(tab.content, TabContent::Editor(_)));
+        let current = current.filter(|tab| tab.is_file());
         let viewed = (self.history.recent.clone(), current.map(|tab| tab.path.clone()));
         // `showUI`: a popup that shows already (it is pinned) takes the search.
         if let Some((popup, _)) = &self.find_files {

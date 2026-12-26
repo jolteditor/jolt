@@ -7,11 +7,14 @@
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/ShowShortenNames.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/AnnotateDiffOnHoverToggleAction.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/CopyRevisionNumberFromAnnotateAction.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/AnnotateCurrentRevisionAction.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/AnnotatePreviousRevisionAction.java
 // - plugins/git4idea/backend/src/actions/GitToggleAnnotationOptionsActionProvider.java
 // - platform/diff-api/src/com/intellij/openapi/diff/DiffNavigationContext.java
 
 //! The menu of a line's annotation, and what its entries do.
 
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -31,6 +34,8 @@ const LOG_BUNDLE: &str = "messages.VcsLogBundle";
 const CLOSE: &str = "Annotations.Close";
 const SHOW_DIFF: &str = "Annotations.ShowDiff";
 const COPY_REVISION: &str = "Annotations.CopyRevisionNumber";
+const ANNOTATE_REVISION: &str = "Annotations.AnnotateRevision";
+const ANNOTATE_PREVIOUS: &str = "Annotations.AnnotatePreviousRevision";
 const DIFF_ON_HOVER: &str = "Annotations.ShowDiffOnHover";
 const COMMIT_DATE: &str = "Annotations.ShowCommitTimestamp";
 /// `ShowDiffFromAnnotation.ourVicinity`.
@@ -153,9 +158,8 @@ pub(crate) fn show<V: 'static>(
 ) {
     let Some(annotation) = editor.read(cx).annotated_by::<FileAnnotation>() else { return };
     let entries = annotation.menu_entries(at, in_dialog, cx);
-    let line = annotation.line(at);
     let (editor, shown) = (editor.clone(), annotation.clone());
-    let choose = move |_: &mut V, id: SharedString, window: &mut Window, cx: &mut Context<V>| shown.choose(&id, line, &editor, window, cx);
+    let choose = move |_: &mut V, id: SharedString, window: &mut Window, cx: &mut Context<V>| shown.choose(&id, at, &editor, window, cx);
     ContextMenu::show(host, menu, entries, position, choose, window, cx);
     ContextMenu::keep_for_toggles(host, menu, move |_, _, cx| annotation.menu_entries(at, in_dialog, cx), window, cx);
 }
@@ -201,19 +205,18 @@ impl FileAnnotation {
             entries.push(MenuEntry::Item(MenuItem { icon: MenuIcon::Path("expui/general/copy.svg".into()), ..copy }));
         }
         entries.push(MenuEntry::Separator);
-        let unported = |id: &'static str, text, icon, enabled| MenuItem { unported: true, enabled, icon, ..MenuItem::new(id, text) };
         if !in_dialog {
-            let icon = || MenuIcon::Path("expui/general/listFiles.svg".into());
-            let text = message(VCS_BUNDLE, "action.annotate.revision.text", cx);
-            entries.push(MenuEntry::Item(unported("Annotations.AnnotateRevision", text, icon(), line.is_some())));
-            let text = message(VCS_BUNDLE, "action.annotate.previous.revision.text", cx);
-            // `AnnotatePreviousRevisionAction.getFileRevision`: for a changed line, the last one.
-            let is_enabled = at == AnnotatedLine::Changed || line.is_some_and(|line| self.previous_revision(line).is_some());
-            entries.push(MenuEntry::Item(unported("Annotations.AnnotatePreviousRevision", text, icon(), is_enabled)));
+            for (id, key) in
+                [(ANNOTATE_REVISION, "action.annotate.revision.text"), (ANNOTATE_PREVIOUS, "action.annotate.previous.revision.text")]
+            {
+                let icon = MenuIcon::Path("expui/general/listFiles.svg".into());
+                let enabled = self.revision_to_annotate(id, at).is_some();
+                entries.push(MenuEntry::Item(MenuItem { icon, enabled, ..MenuItem::new(id, message(VCS_BUNDLE, key, cx)) }));
+            }
         }
         if line.is_some() {
             let text = message(LOG_BUNDLE, "vcs.log.action.show.in.file.history.text", cx);
-            entries.push(MenuEntry::Item(unported("Annotations.ShowInFileHistory", text, MenuIcon::None, true)));
+            entries.push(MenuEntry::Item(MenuItem { unported: true, ..MenuItem::new("Annotations.ShowInFileHistory", text) }));
         }
         entries.push(submenu("Annotations.Options", message(GIT_BUNDLE, "annotations.options.group", cx), {
             let options = blame_options(settings.blame);
@@ -225,9 +228,32 @@ impl FileAnnotation {
         entries
     }
 
-    fn choose(self: &Rc<Self>, id: &str, line: Option<usize>, editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+    /// The commit whose version of the file one of the two actions annotates, and the file's path there
+    /// (`AnnotateRevisionAction.getFileRevision`).
+    fn revision_to_annotate(&self, id: &str, at: AnnotatedLine) -> Option<(String, PathBuf)> {
+        match (id, at) {
+            (ANNOTATE_REVISION, _) => self.commit(self.line(at)?).map(|commit| (commit.hash.clone(), commit.path.clone())),
+            // `GitPreviousFileRevisionProvider.getLastRevision`.
+            (_, AnnotatedLine::Changed(_)) => Some((self.revision.clone()?, self.path.clone())),
+            _ => self.previous_revision(self.line(at)?),
+        }
+    }
+
+    /// `AnnotateRevisionActionBase.actionPerformed`. The line is one of the text annotated, but is looked for as one of the
+    /// editor's text, as IntelliJ does.
+    fn annotate_revision(&self, id: &str, at: AnnotatedLine, editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+        let Some((hash, path)) = self.revision_to_annotate(id, at) else { return };
+        let (AnnotatedLine::Line(line) | AnnotatedLine::Changed(line)) = at else { return };
+        let text = editor.read(cx).document().contents().to_string().into();
+        let root = self.repository.root().to_owned();
+        window.dispatch_action(Box::new(super::AnnotateRevision { path: root.join(path), root, hash, line, text }), cx);
+    }
+
+    fn choose(self: &Rc<Self>, id: &str, at: AnnotatedLine, editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+        let line = self.line(at);
         match id {
             CLOSE => return editor.update(cx, |editor, cx| editor.set_annotation(None, cx)),
+            ANNOTATE_REVISION | ANNOTATE_PREVIOUS => return self.annotate_revision(id, at, editor, window, cx),
             SHOW_DIFF => return line.map_or((), |line| self.show_diff(line, window, cx)),
             COPY_REVISION => {
                 if let Some(commit) = line.and_then(|line| self.commit(line)) {

@@ -10,7 +10,7 @@
 use std::rc::Rc;
 
 use super::*;
-use crate::nav_bar::{Item, ItemMenu, NavBar, NavBarEvent, Place, Target, file};
+use crate::nav_bar::{Item, ItemMenu, NavBar, NavBarEvent, Place, RevisionItem, Target, file};
 use jolt_settings::{AppearanceOptions, NavBarLocation};
 
 fn options(cx: &App) -> AppearanceOptions {
@@ -143,6 +143,16 @@ impl Workbench {
             Some(_) => None,
             None => {
                 let editors = self.editors.read(cx);
+                if let Some((path, revision)) = editors.active_revision() {
+                    let folder = revision.path().parent().and_then(Path::file_name).unwrap_or_default();
+                    let item = RevisionItem {
+                        path: path.to_owned(),
+                        name: revision.name().into(),
+                        folder: folder.to_string_lossy().into_owned().into(),
+                        icon: crate::file_type::file_icon_for(revision.path()),
+                    };
+                    return Some(Target { item: Item::Revision(item.into()), caret: None });
+                }
                 let shown = editors.active_file(cx)?;
                 let path = self.root.join(&shown.path);
                 let caret = editors.active_path().and_then(|_| editors.cached_editor(&path)).map(|editor| editor.read(cx).caret_offset());

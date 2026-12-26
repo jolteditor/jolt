@@ -55,6 +55,8 @@ pub(crate) struct FileContext {
     pub annotated: bool,
     /// Whether it is the project's own folder.
     pub is_project_root: bool,
+    /// Whether it isn't the file at `path` but a revision of it.
+    pub is_revision: bool,
     /// The selected editor's file (`FileEditorManager.getSelectedFiles`), where it matters.
     pub active_editor: Option<PathBuf>,
     /// All the selected files (`VIRTUAL_FILE_ARRAY`) when there are more than `path`.
@@ -119,6 +121,11 @@ impl FileContext {
         Self::read_in(path, annotated, staging, None)
     }
 
+    /// A file as a commit has it: it isn't under version control itself.
+    pub fn of_revision(path: &Path) -> Self {
+        Self { is_revision: true, ..Self::of(path) }
+    }
+
     /// The same where `known` may be its repository.
     pub fn read_in(path: &Path, annotated: bool, staging: bool, known: Option<&KnownRepository>) -> Self {
         let is_directory = path.is_dir();
@@ -156,12 +163,18 @@ impl FileContext {
                 relative,
             }
         });
+        Self { is_directory, vcs, annotated, ..Self::of(path) }
+    }
+
+    /// A file of which no more is known.
+    pub fn of(path: &Path) -> Self {
         Self {
             path: path.to_path_buf(),
-            is_directory,
-            vcs,
-            annotated,
+            is_directory: false,
+            vcs: None,
+            annotated: false,
             is_project_root: false,
+            is_revision: false,
             active_editor: None,
             selection: Vec::new(),
             exclusion: Default::default(),
@@ -577,6 +590,7 @@ pub(crate) fn editor_menu(
     file_actions.insert(CHANGE_LANGUAGE.into());
     let entries = present(ActionGroups::entries_at("EditorPopupMenu", "EditorPopup", cx), &|item| {
         match item.id.as_ref() {
+            id if file.is_some_and(|file| file.is_revision) && needs_local_file(id) => false,
             "CollapseSelection" => {
                 item.set_enabled(can_fold);
                 true
@@ -705,6 +719,8 @@ fn present_open_in(item: &mut MenuItem, path_popup: bool) {
 /// An editor tab a popup menu acts on (`EditorWindow.DATA_KEY` and the tab's file) and the tabs
 /// around it.
 pub(crate) struct TabContext {
+    /// The path the tab is found by.
+    pub tab: PathBuf,
     pub file: FileContext,
     pub tabs: crate::main_menu::TabsState,
 }
@@ -727,6 +743,12 @@ pub(crate) fn entry_point_menu(group: &str, context: &TabContext, cx: &App) -> V
     })
 }
 
+/// Whether an action isn't for a file's revision, which is no file on the disk (`RenameFileAction`, `LocalHistoryGroup`,
+/// `RevealFileAction.findLocalFile`).
+fn needs_local_file(id: &str) -> bool {
+    matches!(id, "RenameFile" | "OverrideFileTypeAction" | "LocalHistory" | "RevealIn" | "OpenInAssociatedApplication")
+}
+
 fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[MenuEntry], cx: &App) -> bool {
     if let Some(enabled) = context.tabs.enabled(&item.id) {
         let enabled = enabled
@@ -745,6 +767,11 @@ fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[Me
         return enabled || matches!(item.id.as_ref(), "CloseContent" | "CloseAllEditorsButActive" | "CloseAllEditors");
     }
     match item.id.as_ref() {
+        id if context.file.is_revision && needs_local_file(id) => return false,
+        // Its actions are for local files (`contextBookmark`), and a group without any is disabled.
+        id if context.file.is_revision && (id == "popup@ExpandableBookmarkContextMenu" || crate::bookmarks::is_action(id)) => {
+            item.set_enabled(false);
+        }
         id if crate::bookmarks::is_action(id) => return context.file.bookmark.present_item(item, cx),
         // A tool window's tab moved into the editor.
         "MoveToolWindowTabFromEditorToToolWindowAction" => return false,

@@ -251,6 +251,8 @@ pub enum LogRequest {
     },
     /// `ShowStandaloneDiffAction` in the changes browser: a tab of its own.
     StandaloneDiff(Vec<crate::change_diff::ChangeRequest>, usize),
+    /// `OpenRepositoryVersionAction`: files as commits have them.
+    OpenVersions(Vec<crate::change_diff::ChangeRequest>),
     /// The filters changed, and with them the log's tab name (`onDisplayNameChange`).
     DisplayNameChanged,
     /// The log doesn't show a commit it was to go to: the filters leave it out, or it isn't there (`handleCommitNotFound`).
@@ -3655,6 +3657,21 @@ impl GitLogView {
         (!chain.is_empty()).then_some((chain, index))
     }
 
+    /// The selected changes that leave a file.
+    fn versions(&self, cx: &App) -> Vec<crate::change_diff::ChangeRequest> {
+        let Some(repository) = &self.repository else { return Vec::new() };
+        let selected = self.changes_tree.read(cx).selected_files(cx);
+        let selected: std::collections::HashSet<_> = selected.into_iter().map(|file| &file.path).collect();
+        let changes = self.commit_changes.iter().filter(|change| selected.contains(&change.as_change().path));
+        let requests = changes.map(|change| crate::change_diff::ChangeRequest::revisions(repository.root(), change));
+        requests.filter(|request| request.after.is_some()).collect()
+    }
+
+    /// `OpenRepositoryVersionAction.hasValidChanges`.
+    pub(crate) fn can_open_versions(&self, cx: &App) -> bool {
+        !self.versions(cx).is_empty()
+    }
+
     /// Whether Show Diff has something to show (`ChangesBrowserBase.canShowDiff`).
     pub(crate) fn can_show_diff(&self) -> bool {
         !self.commit_changes.is_empty()
@@ -3669,6 +3686,7 @@ impl GitLogView {
                     cx.emit(LogRequest::StandaloneDiff(chain, index));
                 }
             }
+            "Vcs.OpenRepositoryVersion" => cx.emit(LogRequest::OpenVersions(self.versions(cx))),
             _ => log::info!("action {id} is not ported yet"),
         }
     }

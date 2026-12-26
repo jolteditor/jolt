@@ -50,7 +50,7 @@ impl EditorArea {
 
     /// The bookmark of the line at the selected editor's caret (`contextBookmark`).
     pub(crate) fn bookmark_context(&self, cx: &App) -> Option<BookmarkContext> {
-        let (path, editor) = self.active_editor()?;
+        let (path, editor) = self.active_editor().filter(|(path, _)| self.revisions.get(path).is_none())?;
         Some(BookmarkContext::One(Bookmark::line(path, editor.read(cx).caret().line)))
     }
 
@@ -96,6 +96,9 @@ impl EditorArea {
         click: BookmarkClick,
         cx: &mut Context<Self>,
     ) {
+        if self.revisions.get(path).is_some() {
+            return;
+        }
         let (area, editor, path) = (cx.weak_entity(), editor.clone(), path.to_path_buf());
         cx.defer(move |cx| {
             cx.with_window(editor.entity_id(), |window, cx| {

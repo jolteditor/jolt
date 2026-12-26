@@ -63,7 +63,7 @@ pub(super) fn older_bookmarks(root: &Path) -> Vec<Location> {
 impl EditorArea {
     /// `updateHistoryEntry`: before the tab at `index` closes, keeps how its file is looked at.
     pub(super) fn keep_view(&mut self, index: usize, cx: &App) {
-        let Some(tab) = self.tabs.get(index).filter(|tab| !tab.is_diff()) else { return };
+        let Some(tab) = self.tabs.get(index).filter(|tab| tab.is_file()) else { return };
         if let Some(view) = view(&tab.content, cx) {
             let views = &mut self.history.views;
             views.retain(|(path, _)| *path != tab.path);
@@ -86,7 +86,7 @@ impl EditorArea {
         let tabs: Vec<_> = self
             .tabs
             .iter()
-            .filter(|t| !t.preview && !t.is_diff())
+            .filter(|t| !t.preview && t.is_file())
             .map(|t| {
                 let mirrors: Vec<_> = t.mirrors.iter().map(|(n, c)| (n, view(c, cx))).collect();
                 json!({
@@ -96,13 +96,16 @@ impl EditorArea {
             })
             .collect();
         let active = self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.path);
+        // Revisions are gone with this run.
+        let kept: Vec<_> = self.history.recent.iter().filter(|path| self.revisions.get(path).is_none()).collect();
+        let back = self.places.back_places().filter(|place| self.revisions.get(&place.path).is_none());
         ProjectProperties::set(
             &self.root,
             KEY,
             json!({
                 "tabs":tabs, "active":active, "layout":self.groups.layout, "sideTabs":self.groups.tab_limits, "next":self.groups.next,
-                "selected":self.groups.selected, "recent":self.history.recent, "changed":self.history.changed, "views":self.history.views,
-                "back":self.places.back_places().take(KEPT_PLACES).collect::<Vec<_>>(),
+                "selected":self.groups.selected, "recent":kept, "changed":self.history.changed, "views":self.history.views,
+                "back":back.take(KEPT_PLACES).collect::<Vec<_>>(),
             }),
         );
     }
@@ -165,7 +168,7 @@ impl EditorArea {
 
     /// `OpenFileDescriptor.navigate`: opens the file, the caret at a line's start.
     pub(super) fn jump(&mut self, path: PathBuf, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        if !path.is_file() {
+        if !self.has_file(&path) {
             return;
         }
         self.remember(cx);
@@ -190,12 +193,12 @@ impl EditorArea {
         use crate::switcher::FileItem;
         let open: Vec<&PathBuf> = self.tabs.iter().filter(|tab| !tab.is_diff()).map(|tab| &tab.path).collect();
         let item = |path: &PathBuf| FileItem { has_problems: problems.contains_key(path), ..self.recent_file(path, cx) };
-        let history = self.history.recent.iter().filter(|path| if recent { path.is_file() } else { open.contains(path) });
+        let history = self.history.recent.iter().filter(|path| if recent { self.has_file(path) } else { open.contains(path) });
         let missing = open.iter().copied().filter(|path| !self.history.recent.contains(path));
         let mut files: Vec<_> = history.chain(missing).map(item).collect();
         if !recent && files.len() < 2 {
             // Too few tabs to switch between: the files that were open too.
-            files = self.history.recent.iter().filter(|path| path.is_file()).map(item).collect();
+            files = self.history.recent.iter().filter(|path| self.has_file(path)).map(item).collect();
         }
         let current = self.active.and_then(|index| self.tabs.get(index)).filter(|tab| !tab.is_diff()).map(|tab| tab.path.clone());
         crate::switcher::Items {
@@ -208,12 +211,15 @@ impl EditorArea {
 
     fn recent_file(&self, path: &PathBuf, cx: &App) -> crate::switcher::FileItem {
         let theme = cx.theme();
+        let revision = self.revisions.get(path);
+        let name = || path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         crate::switcher::FileItem {
-            name: path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned().into(),
+            name: revision.map_or_else(name, |revision| revision.name()).into(),
+            place: revision.map_or(path.as_path(), |revision| revision.path()).to_owned(),
             folder: String::new(),
             icon: crate::project_view::file_icon_for(path),
             color: crate::commit_view::FileStatuses::of(path, cx).map(|status| crate::commit_view::status_color(status, theme)),
-            background: self.is_path_non_project(path).then(|| crate::project_view::non_project_color(cx)),
+            background: (revision.is_none() && self.is_path_non_project(path)).then(|| crate::project_view::non_project_color(cx)),
             has_problems: false,
             path: path.clone(),
         }
@@ -221,7 +227,7 @@ impl EditorArea {
 
     /// The files that were open, the last one first (`EditorHistoryManager.fileList`).
     pub(crate) fn recent_files(&self, cx: &App) -> Vec<crate::switcher::FileItem> {
-        self.history.recent.iter().filter(|path| path.is_file()).map(|path| self.recent_file(path, cx)).collect()
+        self.history.recent.iter().filter(|path| self.has_file(path)).map(|path| self.recent_file(path, cx)).collect()
     }
 
     /// Opens what was chosen in Recent Files (`navigate`).
@@ -237,7 +243,10 @@ impl EditorArea {
         if open == OpenIn::RightSplit {
             return self.open_all_in_right_split(paths, window, cx);
         }
-        for path in paths.into_iter().filter(|path| path.is_file()) {
+        for path in paths.into_iter() {
+            if !self.has_file(&path) {
+                continue;
+            }
             self.open_at_path(path, OpenMode::Focus, window, cx);
             if let Some(index) = self.active.filter(|_| open == OpenIn::NewWindow) {
                 self.detach(index, None, window, cx);
@@ -270,7 +279,7 @@ impl EditorArea {
             "Back" | "Forward" => self.go_to_place(id == "Back", window, cx),
             "JumpToLastChange" | "JumpToNextChange" => self.go_to_edit(id == "JumpToNextChange", window, cx),
             "BookmarkOpenTabs" => {
-                let files: Vec<_> = self.tabs.iter().filter(|tab| !tab.is_diff()).map(|tab| tab.path.clone()).collect();
+                let files: Vec<_> = self.tabs.iter().filter(|tab| tab.is_file()).map(|tab| tab.path.clone()).collect();
                 if !files.is_empty() {
                     crate::bookmarks::bookmark_open_tabs(&self.bookmarks, files, window, cx);
                 }

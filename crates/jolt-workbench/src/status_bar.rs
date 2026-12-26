@@ -32,7 +32,8 @@ const HOVERED_WIDGET: &str = "status-widget";
 
 pub(crate) enum Widget {
     Position(SharedString),
-    Endings(&'static str),
+    /// The line separators, and whether they can change.
+    Endings(&'static str, bool),
     Encoding(&'static str),
     Indent(crate::editor_area::indents::IndentState),
     ReadOnly(bool),
@@ -46,7 +47,7 @@ impl Widget {
     fn factory(&self) -> &'static str {
         match self {
             Self::Position(_) => "Position",
-            Self::Endings(_) => "LineSeparator",
+            Self::Endings(..) => "LineSeparator",
             Self::Encoding(_) => "Encoding",
             Self::Indent(_) => "CodeStyleStatusBarWidget",
             Self::ReadOnly(_) => "ReadOnlyAttribute",
@@ -200,16 +201,19 @@ fn widget(
             let help = jolt_ui::help_tooltip::HelpTooltip::new(title).remark(state.remark);
             (help.install_on(item.id(id), id, window, cx), content.into_any_element())
         }
-        Widget::Endings(_) | Widget::Encoding(_) => {
-            let (Widget::Endings(text) | Widget::Encoding(text)) = widget else { unreachable!() };
-            let lines = matches!(widget, Widget::Endings(_));
+        Widget::Endings(..) | Widget::Encoding(_) => {
+            let (Widget::Endings(text, _) | Widget::Encoding(text)) = widget else { unreachable!() };
+            let lines = matches!(widget, Widget::Endings(..));
             let item = jolt_ui::with_bounds(div(), move |bounds, window, cx| {
                 editors.update(cx, |ed, cx| ed.format_menu(lines, bounds.origin, window, cx));
             });
+            // `TextPanel.paintComponent`: `NamedColorUtil.getInactiveTextColor` for a disabled one.
+            let inactive = cx.theme().color_or("Component.infoForeground", 0x787878);
             let label = text_at_baseline(text.into(), metrics.string_y(height), metrics);
+            let label = div().when(matches!(widget, Widget::Endings(_, false)), |label| label.text_color(inactive)).child(label);
             let help = match widget {
                 // `LineSeparatorPanel`: the separator escaped (`StringUtil.escapeLineBreak`).
-                Widget::Endings(text) => {
+                Widget::Endings(text, _) => {
                     let separator = match text {
                         "CRLF" => "\\r\\n",
                         "CR" => "\\r",

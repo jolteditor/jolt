@@ -1,0 +1,321 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/vfs/AbstractVcsVirtualFile.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/vfs/VcsVirtualFile.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/vfs/ContentRevisionVirtualFile.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/vfs/VcsFileEditorTabTitleProvider.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/AnnotateRevisionActionBase.kt
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/OpenRepositoryVersionAction.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/impl/AbstractVcsHelperImpl.java (showAnnotationAsync)
+
+//! Files as a commit has them, in tabs of their own: read-only, and found again by Recent Files, Back and Reopen Closed Tab
+//! as long as Jolt runs.
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use futures::future::{Either, select};
+use jolt_editor::WriteAccess;
+use jolt_editor::document::{Opened, opened};
+use jolt_git::Repository;
+use jolt_ui::popup_menu::ActionTexts;
+
+use super::*;
+use crate::annotate::AnnotateRevision;
+use crate::change_diff::{ChangeRequest, Revision, short_hash};
+
+/// `ProgressUIUtil.DEFAULT_PROGRESS_DELAY_MILLIS`.
+const PROGRESS_DELAY: Duration = Duration::from_millis(300);
+
+/// A file as a commit has it (`VcsVirtualFile`).
+pub(crate) struct RevisionFile {
+    hash: String,
+    /// Where the file is in that commit, from the root of the file system.
+    path: PathBuf,
+    opened: Opened,
+    encoding: Option<&'static str>,
+}
+
+/// How the opened revisions are told apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RevisionTab {
+    /// Each one opened gets a tab (`VcsVirtualFile`, each equal to itself only).
+    New,
+    /// The one there is for the commit and path (`ContentRevisionVirtualFile.create`).
+    Shared,
+}
+
+impl RevisionFile {
+    pub fn read(repository: &Repository, hash: String, path: PathBuf) -> Result<Self, String> {
+        let bytes = repository.file_content(&hash, &path).map_err(|error| error.0)?;
+        // `CharsetToolkit.guessEncoding`.
+        let encoding = (!bytes.is_empty() && bytes.is_ascii()).then_some("US-ASCII");
+        Ok(Self { opened: opened(&bytes, &path), hash, path, encoding })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn hash(&self) -> &str {
+        &self.hash
+    }
+
+    /// The text, unless the file has none.
+    pub fn text(&self) -> Option<String> {
+        match &self.opened {
+            Opened::Text(document) => Some(document.contents().to_string()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn opened(&self) -> Opened {
+        self.opened.clone()
+    }
+
+    /// What the encoding widget shows instead of the document's encoding.
+    pub(super) fn encoding(&self) -> Option<&'static str> {
+        self.encoding
+    }
+
+    /// `getPresentableName` for one of the file's names.
+    pub(super) fn named(&self, name: &str) -> String {
+        format!("{name} ({})", short_hash(&self.hash))
+    }
+
+    /// The file's name with its commit.
+    pub fn name(&self) -> String {
+        self.named(&self.path.file_name().unwrap_or_default().to_string_lossy())
+    }
+}
+
+/// `AbstractVcsVirtualFile.isWritable`: never.
+struct NoAccess(PathBuf);
+
+impl WriteAccess for NoAccess {
+    fn is_writable(&self) -> bool {
+        false
+    }
+
+    fn ask(&self, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
+        let answer = Err(crate::read_only_status::failed_message(std::slice::from_ref(&self.0)));
+        editor.update(cx, |editor, cx| editor.writing_answered(answer, window, cx));
+    }
+}
+
+/// `AbstractVcsVirtualFile.showLoadingContentFailedMessage`.
+fn cannot_load(path: &Path, error: &str, window: &Window, cx: &mut App) {
+    use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
+    let message = |key, args: &[&str]| ActionTexts::message("messages.VcsBundle", key, args, cx).unwrap_or_default();
+    let options = AlertOptions {
+        title: message("message.title.could.not.load.content", &[]),
+        message: message("message.text.could.not.load.virtual.file.content", &[&path.display().to_string(), error]),
+        options: vec!["OK".into()],
+        default: 0,
+        icon: AlertIcon::Information,
+        do_not_ask: None,
+        help: false,
+    };
+    AlertDialog::show(options, window, |_, _| {}, cx);
+}
+
+/// The revisions opened, by the paths their tabs have.
+#[derive(Default)]
+pub(super) struct RevisionFiles {
+    files: std::collections::HashMap<PathBuf, Rc<RevisionFile>>,
+    opened: usize,
+}
+
+impl RevisionFiles {
+    pub fn get(&self, key: &Path) -> Option<&Rc<RevisionFile>> {
+        self.files.get(key)
+    }
+
+    /// The path among the tabs for a file: there is nothing at it on the disk, and it ends in the file's name.
+    fn add(&mut self, file: RevisionFile, tab: RevisionTab) -> PathBuf {
+        let number = match tab {
+            RevisionTab::New => {
+                self.opened += 1;
+                self.opened
+            }
+            RevisionTab::Shared => 0,
+        };
+        let path = file.path.components().filter(|part| matches!(part, std::path::Component::Normal(_)));
+        let folder = Path::new(std::path::MAIN_SEPARATOR_STR).join(format!("revision:{number}:{}", file.hash));
+        let key = folder.join(path.collect::<PathBuf>());
+        self.files.entry(key.clone()).or_insert_with(|| Rc::new(file));
+        key
+    }
+}
+
+impl EditorTab {
+    /// Whether it shows a file on the disk: neither a comparison nor a file's revision.
+    pub(super) fn is_file(&self) -> bool {
+        !self.is_diff() && self.revision.is_none()
+    }
+
+    /// Where its file is, or was.
+    pub(super) fn file_path(&self) -> &Path {
+        self.revision.as_ref().map_or(&self.path, |revision| &revision.path)
+    }
+
+    /// Whether nothing can be written into its file (`VirtualFile.isWritable`).
+    pub(super) fn is_read_only(&self) -> bool {
+        self.revision.is_some() || self.stamp.is_some_and(|stamp| stamp.readonly)
+    }
+
+    /// Has the editors of a revision refuse changes; false for another tab.
+    pub(super) fn refuse_changes(&self, cx: &mut App) -> bool {
+        let Some(revision) = &self.revision else { return false };
+        for content in std::iter::once(&self.content).chain(self.mirrors.values()) {
+            if let TabContent::Editor(editor) = content {
+                let access = NoAccess(revision.path.clone());
+                editor.update(cx, |editor, _| editor.set_write_access(Some(Rc::new(access))));
+            }
+        }
+        true
+    }
+}
+
+impl EditorArea {
+    /// Whether `path` is a file on the disk or a revision opened before (`VirtualFile.isValid`).
+    pub(crate) fn has_file(&self, path: &Path) -> bool {
+        self.revisions.get(path).is_some() || path.is_file()
+    }
+
+    /// The revision that the selected tab shows, with the tab's path.
+    pub(crate) fn active_revision(&self) -> Option<(&Path, &RevisionFile)> {
+        let tab = self.tabs.get(self.active?)?;
+        Some((&tab.path, tab.revision.as_deref()?))
+    }
+
+    /// Opens a file's revision in a tab, with the caret at the start of `line` if that is given
+    /// (`OpenFileDescriptor.navigate`). Gives the tab's path.
+    pub(crate) fn open_revision(
+        &mut self,
+        file: RevisionFile,
+        tab: RevisionTab,
+        line: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PathBuf {
+        let key = self.revisions.add(file, tab);
+        self.show_revision(key.clone(), line, window, cx);
+        key
+    }
+
+    /// `OpenRepositoryVersionAction`: the files as their changes left them, each in a tab.
+    pub(crate) fn open_repository_versions(&mut self, changes: Vec<ChangeRequest>, window: &mut Window, cx: &mut Context<Self>) {
+        let files = cx.background_spawn(async move {
+            let read = |change: ChangeRequest| {
+                let (Revision::Commit(hash), path) = change.after? else { return None };
+                let repository = Repository::discover(&change.root)?;
+                Some(RevisionFile::read(&repository, hash, path.clone()).map_err(|error| (path, error)))
+            };
+            changes.into_iter().filter_map(read).collect::<Vec<_>>()
+        });
+        cx.spawn_in(window, async move |area, cx| {
+            for file in files.await {
+                area.update_in(cx, |area, window, cx| match file {
+                    Ok(file) => {
+                        // `ContentRevisionVirtualFile` takes every text for UTF-8.
+                        area.open_revision(RevisionFile { encoding: None, ..file }, RevisionTab::Shared, None, window, cx);
+                    }
+                    Err((path, error)) => cannot_load(&path, &error, window, cx),
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn show_revision(&mut self, key: PathBuf, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        match line {
+            Some(line) => self.jump(key, Some(line), window, cx),
+            None => self.open(key, window, cx),
+        }
+    }
+
+    /// Opens a file as a commit has it, with its lines annotated. Its text comes first when git takes long.
+    pub(crate) fn annotate_revision(&mut self, asked: AnnotateRevision, window: &mut Window, cx: &mut Context<Self>) {
+        let AnnotateRevision { root, hash, path, line, text } = asked;
+        let file = cx.background_spawn({
+            let (hash, path) = (hash.clone(), path.clone());
+            async move {
+                let repository = Repository::discover(&root).ok_or("Not a Git repository")?;
+                let file = RevisionFile::read(&repository, hash, path)?;
+                let line = file.text().map_or(line, |new| jolt_editor::line_status::approximate_line(&text, &new, line));
+                Ok::<_, String>((file, line))
+            }
+        });
+        let options = jolt_settings::AnnotationSettings::get(cx).blame;
+        cx.spawn_in(window, async move |area, cx| {
+            let (file, line) = match file.await {
+                Ok(read) => read,
+                Err(error) => {
+                    cx.update(|window, cx| cannot_load(&path, &error, window, cx)).ok();
+                    return;
+                }
+            };
+            let Ok(key) = area.update(cx, |area, _| area.revisions.add(file, RevisionTab::New)) else { return };
+            let show = |area: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if area.cached_editor(&key).is_none() {
+                    area.show_revision(key.clone(), Some(line), window, cx);
+                }
+            };
+            let lines = cx.background_spawn({
+                let path = path.clone();
+                async move { crate::annotate::read(&path, Some(hash), options) }
+            });
+            let lines = match select(lines, cx.background_executor().timer(PROGRESS_DELAY)).await {
+                Either::Left((lines, _)) => lines,
+                Either::Right((_, lines)) => {
+                    area.update_in(cx, show).ok();
+                    lines.await
+                }
+            };
+            let lines = match lines {
+                Some(Ok(lines)) => lines,
+                Some(Err(error)) => return log::error!("cannot annotate: {error}"),
+                None => return,
+            };
+            area.update_in(cx, |area, window, cx| {
+                show(area, window, cx);
+                if let Some(editor) = area.cached_editor(&key) {
+                    crate::annotate::show(&editor, path, lines, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(hash: &str) -> RevisionFile {
+        let path = Path::new("/work/src/lib.rs");
+        RevisionFile { opened: opened(b"a\n", path), hash: hash.into(), path: path.into(), encoding: None }
+    }
+
+    #[test]
+    fn each_revision_opened_has_a_path_of_its_own() {
+        let mut files = RevisionFiles::default();
+        let first = files.add(file("0123456789"), RevisionTab::New);
+        let second = files.add(file("0123456789"), RevisionTab::New);
+        assert_ne!(first, second);
+        assert_eq!(first.file_name(), Some("lib.rs".as_ref()));
+        assert!(files.get(&first).is_some() && !first.exists());
+        let shared = files.add(file("0123456789"), RevisionTab::Shared);
+        assert_eq!(files.add(file("0123456789"), RevisionTab::Shared), shared);
+        assert_ne!(files.add(file("9876543210"), RevisionTab::Shared), shared);
+    }
+
+    #[test]
+    fn its_name_tells_the_commit() {
+        assert_eq!(file("0123456789").name(), "lib.rs (01234567)");
+        assert_eq!(file("0123456789").named("src/lib"), "src/lib (01234567)");
+    }
+}

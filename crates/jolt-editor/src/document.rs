@@ -452,12 +452,20 @@ pub fn open(path: &Path) -> Opened {
         return Opened::TooLarge { size };
     }
     match std::fs::read(path) {
-        Ok(bytes) => decode(&bytes).map_or(Opened::Binary, |mut doc| {
-            doc.set_language(path);
-            Opened::Text(Arc::new(doc))
-        }),
+        Ok(bytes) => opened(&bytes, path),
         Err(error) => Opened::Error(error.to_string()),
     }
+}
+
+/// The same for what has been read of a file named as `path` is.
+pub fn opened(bytes: &[u8], path: &Path) -> Opened {
+    if bytes.len() as u64 > CONTENT_LOAD_LIMIT {
+        return Opened::TooLarge { size: bytes.len() as u64 };
+    }
+    decode(bytes).map_or(Opened::Binary, |mut doc| {
+        doc.set_language(path);
+        Opened::Text(Arc::new(doc))
+    })
 }
 
 #[cfg(test)]

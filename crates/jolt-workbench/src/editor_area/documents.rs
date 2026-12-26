@@ -25,7 +25,7 @@ impl EditorArea {
 
     /// The files with a document (comparisons have none of their own).
     pub(super) fn document_paths(&self) -> Vec<PathBuf> {
-        self.tabs.iter().chain(&self.documents).filter(|tab| !tab.is_diff()).map(|tab| tab.path.clone()).collect()
+        self.tabs.iter().chain(&self.documents).filter(|tab| tab.is_file()).map(|tab| tab.path.clone()).collect()
     }
 
     /// The editor whose document and history are the file's (`getCachedDocument`), if it has any.
@@ -65,16 +65,17 @@ impl EditorArea {
     }
 
     fn texts<'a>(tabs: impl Iterator<Item = &'a EditorTab>, cx: &App) -> Vec<(PathBuf, Arc<Document>)> {
-        tabs.filter_map(|tab| match &tab.content {
-            TabContent::Editor(editor) => Some((tab.path.clone(), editor.read(cx).document().clone())),
-            _ => None,
-        })
-        .collect()
+        tabs.filter(|tab| tab.is_file())
+            .filter_map(|tab| match &tab.content {
+                TabContent::Editor(editor) => Some((tab.path.clone(), editor.read(cx).document().clone())),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The text files open in tabs, in the tabs' order, which a search goes through first.
     pub(crate) fn open_text_files(&self, _: &App) -> Vec<PathBuf> {
-        self.tabs.iter().filter(|tab| matches!(tab.content, TabContent::Editor(_))).map(|tab| tab.path.clone()).collect()
+        self.tabs.iter().filter(|tab| tab.is_file() && matches!(tab.content, TabContent::Editor(_))).map(|tab| tab.path.clone()).collect()
     }
 
     /// The files whose tabs are selected, in every split and window.
@@ -306,6 +307,7 @@ impl EditorArea {
             self.keep_view(old, cx);
             self.note_closed(old, side, cx);
         }
+        let revision = self.revisions.get(&path).cloned();
         let kept = self.documents.iter().position(|document| document.path == path).map(|at| self.documents.remove(at));
         // A changed file's tab isn't a preview (`FileEditorManagerImpl.fileUpdateChannel`).
         let preview = preview && !kept.as_ref().is_some_and(EditorTab::dirty);
@@ -318,8 +320,12 @@ impl EditorArea {
                 }
                 content
             }
-            _ => Self::load(path, window, cx),
+            _ => match &revision {
+                Some(revision) => Self::build_content(revision.opened(), window, cx),
+                None => Self::load(path, window, cx),
+            },
         });
+        self.tabs[index].revision = revision;
         if let Some(kept) = kept {
             self.tabs[index].file = kept.file;
             self.tabs[index].stamp = kept.stamp;

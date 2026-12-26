@@ -119,6 +119,12 @@ pub(crate) fn unique_name<'a>(root: &Path, path: &'a Path, files: impl IntoItera
     same.push(path);
     same.sort_unstable();
     same.dedup();
+    unique_name_among(root, path, same)
+}
+
+/// The same where `files` has the file itself, and others of the same path (a file and its revisions) count as others.
+pub(crate) fn unique_name_among<'a>(root: &Path, path: &'a Path, files: impl IntoIterator<Item = &'a Path>) -> String {
+    let same: Vec<&Path> = files.into_iter().filter(|file| file.file_name() == path.file_name()).collect();
     if same.len() < 2 {
         return path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     }
