@@ -77,6 +77,8 @@ fn unscaled_window_bounds(bounds: WindowBounds) -> WindowBounds {
 pub(super) fn window_params(mut params: WindowParams) -> WindowParams {
     params.bounds = screen_bounds(params.bounds);
     params.window_min_size = params.window_min_size.map(screen_size);
+    // By this a Linux desktop finds the `.desktop` file, and with it the icon and the name.
+    params.app_id = Some(crate::updates::app_id().to_owned());
     params
 }
 

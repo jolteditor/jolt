@@ -1,10 +1,14 @@
-//! Jolt: `jolt [project] [file...]` opens the project (the current directory by default) and the
+//! Jolt: `jolt [project] [file...]` opens the project (see `start` for the default) and the
 //! given files in it, like IntelliJ's command-line launcher. `jolt --version` tells the version.
+
+// Without it, Windows opens a console window beside Jolt's. Development builds keep it for the log.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[cfg(feature = "debug-port")]
 mod debug_port;
 mod menus;
 mod platform;
+mod start;
 mod updates;
 
 use std::path::PathBuf;
@@ -28,11 +32,13 @@ fn main() -> ExitCode {
 
     let mut args = std::env::args_os().skip(1).map(PathBuf::from).peekable();
     let reopens = args.next_if(|argument| argument.as_os_str() == updates::REOPEN).is_some();
-    let root = args.next().unwrap_or_else(|| std::env::current_dir().expect("no current directory"));
-    let root = dunce::canonicalize(&root).unwrap_or(root);
+    if updates::is_nightly() {
+        jolt_settings::use_nightly_folders();
+    }
+    let root = args.next().or_else(start::project).map(|root| dunce::canonicalize(&root).unwrap_or(root));
     // The files to open in the project, or the other projects.
     let (projects, files) = if reopens { (args.collect(), Vec::new()) } else { (Vec::new(), args.collect::<Vec<_>>()) };
-    let files: Vec<PathBuf> = files.into_iter().map(|file| if file.is_absolute() { file } else { root.join(file) }).collect();
+    let files: Vec<PathBuf> = files.into_iter().map(|file| root.as_ref().map_or(file.clone(), |root| root.join(file))).collect();
 
     // gpui's platform, laying UI text out with IntelliJ's integer metrics (`platform`).
     let platform = std::rc::Rc::new(platform::JoltPlatform::new(gpui_platform::current_platform(false)));
@@ -73,7 +79,11 @@ fn main() -> ExitCode {
                 workbench.open_file(file, window, cx);
             }
         };
-        jolt_workbench::open_project(root.clone(), focus, open_files, cx);
+        match root.clone() {
+            Some(root) => jolt_workbench::open_project(root, focus, open_files, cx),
+            // Where IntelliJ shows its welcome screen.
+            None => jolt_workbench::open_project_with_chooser(cx),
+        }
         for project in &projects {
             jolt_workbench::open_project(project.clone(), false, |_, _, _| {}, cx);
         }

@@ -55,6 +55,17 @@ pub fn variables() -> &'static Variables {
     })
 }
 
+/// Keeps a program for the terminal from opening one: Windows gives each its own window when Jolt, which has no console,
+/// starts it.
+pub fn without_console(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// Starts [`variables`]' first call, so that later ones need not wait.
 pub fn load() {
     thread::spawn(variables);

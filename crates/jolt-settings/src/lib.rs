@@ -47,7 +47,7 @@ pub use pages::{
 };
 pub use storage::{
     AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, SearchEverywherePreview, TreePresentation, caches_dir, config_dir, save,
-    saved_theme,
+    saved_theme, use_nightly_folders,
 };
 pub use theme_sync::ThemeSync;
 

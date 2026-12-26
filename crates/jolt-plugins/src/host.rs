@@ -120,16 +120,16 @@ fn is_executable(path: &Path) -> bool {
 
 /// What the command writes, if it exits with 0 in time. One that takes longer is stopped.
 fn output(command: &Command, root: &Path, timeout: Duration) -> Option<Vec<u8>> {
-    let child = process::Command::new(&command.program)
+    let mut process = process::Command::new(&command.program);
+    process
         .args(&command.args)
         .envs(jolt_env::variables())
         .envs(command.env.iter().map(|(name, value)| (name, value)))
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
-    let mut child = child.ok()?;
+        .stderr(Stdio::null());
+    let mut child = jolt_env::without_console(&mut process).spawn().ok()?;
     let stdout = child.stdout.take()?;
     // Read on the side: a command that writes much waits for that. One that leaves another behind holding the
     // output isn't waited for longer than it may take.

@@ -9,6 +9,7 @@
 
 use jolt_ui::words::CaretStopBoundary;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{App, BorrowAppContext as _, SharedString, px};
 use jolt_ui::ide_scale::IdeScale;
@@ -57,18 +58,35 @@ impl SearchEverywherePreview {
     }
 }
 
+static NIGHTLY: AtomicBool = AtomicBool::new(false);
+
+/// Gives the nightly version folders of its own (`idea.paths.selector`), so that it can't spoil the stable one's
+/// settings. Call it before anything is read.
+pub fn use_nightly_folders() {
+    NIGHTLY.store(true, Ordering::Relaxed);
+}
+
+fn folder_name() -> &'static str {
+    match (cfg!(any(target_os = "macos", target_os = "windows")), NIGHTLY.load(Ordering::Relaxed)) {
+        (true, false) => "Jolt",
+        (true, true) => "Jolt Nightly",
+        (false, false) => "jolt",
+        (false, true) => "jolt-nightly",
+    }
+}
+
 /// The configuration directory: `~/Library/Application Support/Jolt` on macOS, the XDG one on
 /// Linux, `%APPDATA%\Jolt` on Windows.
 pub fn config_dir() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
-        Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/Jolt"))
+        Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support").join(folder_name()))
     } else if cfg!(target_os = "windows") {
-        Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Jolt"))
+        Some(PathBuf::from(std::env::var_os("APPDATA")?).join(folder_name()))
     } else {
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-        Some(base.join("jolt"))
+        Some(base.join(folder_name()))
     }
 }
 
@@ -77,11 +95,11 @@ pub fn config_dir() -> Option<PathBuf> {
 pub fn caches_dir() -> Option<PathBuf> {
     let home = || std::env::var_os("HOME").map(PathBuf::from);
     if cfg!(target_os = "macos") {
-        Some(home()?.join("Library/Caches/Jolt"))
+        Some(home()?.join("Library/Caches").join(folder_name()))
     } else if cfg!(target_os = "windows") {
-        Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Jolt"))
+        Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(folder_name()))
     } else {
-        Some(std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| Some(home()?.join(".cache")))?.join("jolt"))
+        Some(std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| Some(home()?.join(".cache")))?.join(folder_name()))
     }
 }
 

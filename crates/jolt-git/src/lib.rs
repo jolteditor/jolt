@@ -601,6 +601,7 @@ impl Repository {
             // the operations read.
             .env("LANGUAGE", "")
             .env("LC_ALL", "en_US.UTF-8");
+        jolt_env::without_console(&mut command);
         command
     }
 

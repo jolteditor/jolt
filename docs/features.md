@@ -681,8 +681,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 #### Recent projects
 
-- **Works:** recorded, listed in the project widget and in File | Recent Projects; Close Project.
-- **Missing:** reopening the last project at startup, Manage Projects.
+- **Works:** recorded, listed in the project widget and in File | Recent Projects; Close Project. Started without a project, as from
+  the Dock or the Start menu, Jolt opens the last one that still exists, or asks for a folder.
+- **Missing:** the welcome screen, reopening every project that was open, Manage Projects.
 
 #### Compact mode
 
@@ -2942,7 +2943,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Missing:**
   - All of the UI: Check for Updates, the toolbar's widget, the Updates settings page, the daily check and a word on how an update
     went. Only the debug port's `update` starts one.
-  - The keys that sign the feeds, so no build looks for updates yet, and packages to install Jolt from.
+  - The keys that sign the feeds, so no build looks for updates yet, and a release to install. The packages are made
+    ([distribution.md](distribution.md#making-them)).
   - Another Jolt of the same install has to be closed by hand first.
 - **Checked:** whole updates with a stand-in for Jolt on each system (`tests/installing.rs`). With Jolt itself only on macOS: an
   update, and one that doesn't start.

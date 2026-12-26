@@ -1812,11 +1812,9 @@ pub(crate) fn project_files(root: &std::path::Path) -> Vec<String> {
     if jolt_git::Repository::discover(root).is_none() {
         return folder_files(root);
     }
-    let output = std::process::Command::new(jolt_git::executable())
-        .args(["-c", "core.quotepath=false", "ls-files", "--cached", "--others", "--exclude-standard"])
-        .current_dir(root)
-        .output();
-    if let Ok(output) = output
+    let mut command = std::process::Command::new(jolt_git::executable());
+    command.args(["-c", "core.quotepath=false", "ls-files", "--cached", "--others", "--exclude-standard"]).current_dir(root);
+    if let Ok(output) = jolt_env::without_console(&mut command).output()
         && output.status.success()
     {
         return String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect();
@@ -1829,9 +1827,9 @@ pub(crate) fn tracked_files(root: &std::path::Path) -> Vec<String> {
     if jolt_git::Repository::discover(root).is_none() {
         return Vec::new();
     }
-    let output =
-        std::process::Command::new(jolt_git::executable()).args(["-c", "core.quotepath=false", "ls-files"]).current_dir(root).output();
-    match output {
+    let mut command = std::process::Command::new(jolt_git::executable());
+    command.args(["-c", "core.quotepath=false", "ls-files"]).current_dir(root);
+    match jolt_env::without_console(&mut command).output() {
         Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect(),
         _ => Vec::new(),
     }

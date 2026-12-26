@@ -1431,7 +1431,7 @@ fn run_installer(command: &Command, root: &Path, stopped: impl Fn() -> bool) -> 
     let mut process = std::process::Command::new(&command.program);
     process.args(&command.args).envs(jolt_env::variables()).envs(command.env.iter().map(|(name, value)| (name, value)));
     process.current_dir(root).stdin(Stdio::null()).stdout(output.reopen()?).stderr(output.reopen()?);
-    let mut process = process.spawn()?;
+    let mut process = jolt_env::without_console(&mut process).spawn()?;
     let status = loop {
         if let Some(status) = process.try_wait()? {
             break status;

@@ -6,7 +6,11 @@ use std::time::Duration;
 use gpui::{App, AppContext as _, Global};
 use jolt_update::{Channel, Source, Updater, Updates};
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// What is packaged is built with `JOLT_VERSION`: only this crate is built again for it.
+pub const VERSION: &str = match option_env!("JOLT_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 /// Before the folders of projects on the command line, all of which are opened: those of the version before.
 pub const REOPEN: &str = "--reopen";
 
@@ -14,8 +18,20 @@ const POLL: Duration = Duration::from_millis(50);
 /// By then the helper that installed this version has ended.
 const CLEAN_UP_DELAY: Duration = Duration::from_secs(5);
 
+pub fn is_nightly() -> bool {
+    Channel::of(&VERSION.parse().expect("the version is a semantic one")) == Channel::Nightly
+}
+
+/// The name of the `.desktop` file and of the macOS bundle.
+pub fn app_id() -> &'static str {
+    if is_nightly() { "com.jolteditor.JoltNightly" } else { "com.jolteditor.Jolt" }
+}
+
 struct SelfUpdates {
-    #[cfg_attr(not(feature = "debug-port"), expect(dead_code, reason = "held for its lock until there is a UI"))]
+    #[cfg_attr(
+        not(any(feature = "debug-port", feature = "update-test")),
+        expect(dead_code, reason = "held for its lock until there is a UI")
+    )]
     updater: Arc<Updater>,
 }
 
@@ -45,6 +61,14 @@ pub fn init(cx: &mut App) {
         while cx.update(|cx| cx.windows().is_empty()) {
             cx.background_executor().timer(POLL).await;
         }
+        #[cfg(feature = "update-test")]
+        if std::env::var_os("JOLT_UPDATE_FEED").is_some() {
+            cx.update(|cx| {
+                if let Err(error) = update_now(cx) {
+                    log::error!("{error}");
+                }
+            });
+        }
         let timer = cx.background_executor().timer(CLEAN_UP_DELAY);
         cx.background_spawn(async move {
             if let Err(error) = updater.report_started() {
@@ -63,7 +87,7 @@ pub fn init(cx: &mut App) {
 /// Development builds can take another feed than the released ones, from `JOLT_UPDATE_FEED`, signed with the key in
 /// `JOLT_UPDATE_KEY`.
 fn source(channel: Channel) -> Option<Source> {
-    let variable = |name: &str| std::env::var(name).ok().filter(|_| cfg!(feature = "debug-port"));
+    let variable = |name: &str| std::env::var(name).ok().filter(|_| cfg!(any(feature = "debug-port", feature = "update-test")));
     match (variable("JOLT_UPDATE_FEED"), variable("JOLT_UPDATE_KEY")) {
         (Some(feed), Some(key)) => Some(Source { feed, keys: vec![key] }),
         _ => Source::built_in(channel),
@@ -71,7 +95,7 @@ fn source(channel: Channel) -> Option<Source> {
 }
 
 /// Goes through a whole update without asking anything, and tells how it goes in the log.
-#[cfg(feature = "debug-port")]
+#[cfg(any(feature = "debug-port", feature = "update-test"))]
 pub fn update_now(cx: &mut App) -> Result<(), String> {
     let updates = cx.try_global::<SelfUpdates>().ok_or("this install does not update itself")?;
     let updater = updates.updater.clone();

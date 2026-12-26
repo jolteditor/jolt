@@ -40,7 +40,12 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # The window handle in gpui's platform interface: the version gpui uses.
 windows = { version = "0.62", default-features = false, features = ["Win32_Foundation"] }
 
+[target.'cfg(target_os = "windows")'.build-dependencies]
+winresource = "0.1"
+
 [features]
 # A control port for development (see `debug_port`): input events and frame captures over a Unix
 # socket named by `JOLT_DEBUG_SOCKET`. Not for release builds.
 debug-port = ["gpui_platform/test-support", "gpui/profiler", "jolt-editor/debug-port", "dep:image"]
+# Updates without asking, from the feed that the environment names: for packaging/test_update.py.
+update-test = []

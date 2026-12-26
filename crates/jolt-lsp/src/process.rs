@@ -42,13 +42,7 @@ impl ServerCommand {
             .envs(self.env.iter().map(|(name, value)| (name, value)))
             .current_dir(&self.folder);
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt as _;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut process = command.spawn()?;
+        let mut process = jolt_env::without_console(&mut command).spawn()?;
         let missing = || io::Error::other("the process has no pipes");
         Ok(Connection {
             input: Box::new(process.stdin.take().ok_or_else(missing)?),
