@@ -199,7 +199,7 @@ fn no_updates(cx: &App) -> SharedString {
 }
 
 fn failed(error: &anyhow::Error, cx: &App) -> SharedString {
-    ide("updates.error.connection.failed", &[&format!("{error:#}")], cx)
+    ide("updates.error.connection.failed", &[&jolt_update::reason(error)], cx)
 }
 
 /// The dialog about the update that was found; `download` runs if the user wants it.

@@ -547,6 +547,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Narrow windows, down to IntelliJ's least size (340 wide): the names get shorter, then the right part is cut off.
   - The selected file, with "Always show full path in window header" or without editor tabs: its status color, its path as a
     tooltip, a click for the recent files, a middle or Shift click to close it. The window's title has the full paths then.
+  - The button for [updates](#updates).
 - **Missing:**
   - Right-click menu entries listed but not working: Customize Toolbar…, Add Action to Main Toolbar, Change Project Color, Set
     Custom Project Icon….
@@ -3071,13 +3072,29 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Works:** looking at a signed feed, downloading and checking the package, installing it once Jolt has quit, and opening the
   same projects in the new version. The old version comes back if the new one ends before it shows a window, and doesn't offer that
   one again.
+  - The main toolbar's button: a new version, its download, then the restart, which is only ever made by a click. Its popup:
+    Download, What's New, Remind Me Later (in three days), Skip This Update and Configure Updates.
+  - The update window: the release's notes, the versions, the size and the same choices.
+  - Checks once a day, for canary at each start and every few hours too. Check for Updates in the application's menu and on the
+    Updates page of the settings, which can also turn the checks off.
+  - Notifications without a toolbar, and when a check, a download or an update fails.
+  - A Jolt from apt or dnf shows the command that updates it on the settings page.
 - **Missing:**
-  - All of the UI: Check for Updates, the toolbar's widget, the Updates settings page, the daily check and a word on how an update
-    went. Only the debug port's `update` starts one.
   - A release to install. How one is made is ready ([distribution.md](distribution.md#making-a-release)).
   - Another Jolt of the same install has to be closed by hand first.
+  - "Manage ignored updates…" on the settings page: a skipped version can't be brought back.
+  - "Show What's New in the editor after an IDE update".
+  - The window that shows a check from the settings page while it runs; the check goes on without one.
+  - Quotes, tables and rules in the notes look as in documentation, not as in IntelliJ's window.
+  - Updates of plugins and the offer of the Toolbox App: Jolt has neither.
 - **Checked:** whole updates with a stand-in for Jolt on each system (`tests/installing.rs`). With Jolt itself, installed from its
-  packages on each system in CI (`packaging/test_update.py`): an update, and one that doesn't start.
+  packages on each system in CI (`packaging/test_update.py`): an update, and one that doesn't start. On macOS one through the
+  update window, with the project and its tabs back afterwards.
+- **Checked:** against the reference, at 2x: the button (resting, hovered, downloading, restart, its tooltip) in Islands Dark and
+  Light and the light theme with a dark header, and in windows 340 to 1400 wide; the popup and its submenu, which opens and
+  closes with the pointer; the window with short and long notes, scrolled, and at its least size; the settings page and the
+  window without a new version.
+- **Not checked:** the shadows and edges of the popup and the window on screen; the buttons' order on Windows and Linux.
 
 #### Settings dialog
 

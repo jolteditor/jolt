@@ -100,6 +100,8 @@ const PLAIN_BULLETS: i32 = 15;
 const PLAIN_NUMBERS: i32 = 22;
 /// Its headings' font sizes: Swing's `x-large` to `xx-small`.
 const PLAIN_HEADINGS: [f32; 6] = [24., 18., 14., 12., 10., 8.];
+/// Around code of its own (`pre`).
+const PLAIN_CODE: i32 = 5;
 /// `div.code-block`'s padding.
 const BLOCK_PADDING: (i32, i32) = (13, 10);
 /// `documentation.component.highlighting.saturation.for.rendered.docs`.
@@ -531,6 +533,7 @@ impl Layout<'_> {
             Block::Text(..) if style.plain => (style.size, None, false),
             Block::Text(TextKind::Loose, _) => (style.size, None, false),
             Block::Text(..) => (style.size, Some(PARAGRAPH_LINE_HEIGHT), false),
+            Block::Code(_) if style.plain => (style.code_size, None, false),
             Block::Code(_) => (style.size, Some(CODE_LINE_HEIGHT), false),
             Block::Path(_) => (crate::fonts::small_font_size(style.size), None, false),
             _ => (style.size, None, false),
@@ -556,7 +559,7 @@ impl Layout<'_> {
             Run {
                 size: span.code.then_some(style.code_size),
                 // `padding: 1px 4px; margin: 1px 0`.
-                padding: if span.code { (css(4), css(1) + css(1)) } else { (0., 0.) },
+                padding: if span.code && !style.plain { (css(4), css(1) + css(1)) } else { (0., 0.) },
                 icon: (span.text == ICON).then_some(LINK_ICON_SIZE),
                 wide: self.wide,
                 ..Run::new(wrapped_text::soft_breaks(&span.text), font, span.color.unwrap_or(default))
@@ -587,7 +590,7 @@ impl Layout<'_> {
                     self.paints.push((area, Paint::Icon { link: span.link.clone() }));
                     continue;
                 }
-                if span.code {
+                if span.code && !self.style.plain {
                     let padded = bounds(point(left, top - css(1)), gpui::size(piece.width, area.size.height + 2. * css(1)));
                     let (background, radius) = (Some(self.style.code_background), self.style.radius);
                     self.paints.push((padded, Paint::Box { background, border: None, radius }));
@@ -631,6 +634,7 @@ impl Layout<'_> {
                 }
                 Block::Text(TextKind::Paragraph, _) => self.place_text(block, x, y + css(SPACE), width) + css(SPACE),
                 Block::Text(TextKind::Heading(_), _) => self.place_text(block, x, y + css(4) + css(SPACE), width) + css(SPACE),
+                Block::Code(_) if self.style.plain => self.place_text(block, x, y + css(PLAIN_CODE), width) + css(PLAIN_CODE),
                 Block::Code(_) => {
                     let index = self.paints.len();
                     let top = y + css(SPACE);
@@ -935,7 +939,9 @@ impl RenderOnce for MarkdownText {
         let mut blocks = read(&documentation, &|_, _| Vec::new());
         remove_link_icons(&mut blocks);
         let text = cx.theme().color_or("Label.foreground", 0xD1D3D9);
-        let style = Style { plain: true, text, ..Style::new(self.background, cx) };
+        // Code has the text's size (`getCssFontDeclaration`).
+        let code_size = cx.theme().ui_font_size;
+        let style = Style { plain: true, text, code_text: text, code_size, ..Style::new(self.background, cx) };
         let mut layout = Layout { style: &style, window, cx, wide: is_wide(&blocks), paints: Vec::new() };
         let height = layout.place(&blocks, 0., 0., self.width, 0);
         let paints = layout.paints;

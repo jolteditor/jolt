@@ -7,8 +7,8 @@
 //! The dialog about a new version (`PlatformUpdateDialog`): what is new in it, and whether to get it.
 
 use gpui::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString, Styled as _, Window, div,
-    px, size,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px, size,
 };
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper, SouthInsets};
 use jolt_ui::documentation_pane::MarkdownText;
@@ -144,7 +144,8 @@ impl Render for UpdateInfo {
             div().relative().flex_none().h(px(metrics.height as f32)).child(line.whitespace_nowrap().child(text.clone()))
         };
         let notes = MarkdownText::new(self.notes.clone(), width.max(0.), background);
-        let pane = scrollbar::vertical_pane(notes, &self.scroll, &self.scrollbar, cx);
+        let notes = div().id("update-notes").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(notes);
+        let pane = scrollbar::vertical_pane(notes, &self.scroll, &self.scrollbar, cx).size_full();
         // The rows of the panel: each with its component gap, and the title's `BottomGap.SMALL`.
         let info = div()
             .flex_1()
@@ -175,13 +176,14 @@ impl Render for UpdateInfo {
     }
 }
 
-/// The message area's insets above it.
+/// The message area's insets above it, and the spacer under it: a panel without a component, so its flow layout's two gaps.
 const MESSAGE_GAP: f32 = 10.;
+const SPACER: f32 = 2. * 5.;
 
 /// `NoUpdatesDialog`, as the settings page has it: without the link to that page.
 pub(crate) fn show_no_updates(title: SharedString, text: SharedString, parent: &Window, cx: &mut App) {
     let label = Cell::label(text.clone(), parent, cx);
-    let (width, height) = (label.width, label.height + MESSAGE_GAP);
+    let (width, height) = (label.width, label.height + MESSAGE_GAP + SPACER);
     let content = cx.new(|_| NoUpdates { text });
     let options =
         DialogOptions { buttons: vec![DialogButton::default("Close")], ..DialogOptions::new(title, content, size(width, height)) };

@@ -44,6 +44,14 @@ pub fn feed(source: &Source, version: &Version) -> Result<Vec<u8>> {
     answer.body_mut().with_config().limit(LARGEST_FEED).read_to_vec().context("Cannot read the update feed")
 }
 
+/// Why a connection failed, without what was being done.
+pub fn reason(error: &anyhow::Error) -> String {
+    match error.chain().find_map(|cause| cause.downcast_ref()) {
+        Some(ureq::Error::Io(cause)) => cause.to_string(),
+        _ => error.root_cause().to_string(),
+    }
+}
+
 /// Puts the package at `target`, where it may be already.
 pub fn package(
     source: &Source,
@@ -120,4 +128,21 @@ fn compare(size: u64, hash: Sha256, expected: &File) -> Result<()> {
 
 pub fn hexadecimal(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reason_leaves_out_what_was_being_done() {
+        // Nothing listens on the port of a listener that is gone.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let source = Source { feed: format!("http://127.0.0.1:{port}/feed"), keys: Vec::new() };
+        let error = feed(&source, &Version::new(1, 0, 0)).unwrap_err();
+        assert!(format!("{error:#}").starts_with("Cannot look for updates: "));
+        let reason = reason(&error);
+        assert!(reason.contains("refused") && !reason.contains("Cannot look"), "{reason}");
+        assert_eq!(super::reason(&anyhow::anyhow!("inner").context("outer")), "inner");
+    }
 }

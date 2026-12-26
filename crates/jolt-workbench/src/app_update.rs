@@ -154,12 +154,7 @@ impl AppUpdate {
     fn schedule_first(&mut self, cx: &mut Context<Self>) {
         let options = UpdateOptions::get(cx);
         if options.check {
-            // Canary has a new version several times a day, so each start looks for one.
-            let delay = match self.channel {
-                Channel::Canary => Duration::ZERO,
-                Channel::Stable => first_check_in(&options, &self.version, self.interval(), now()),
-            };
-            self.schedule(delay, cx);
+            self.schedule(first_check_in(self.channel, &options, &self.version, self.interval(), now()), cx);
         }
     }
 
@@ -319,7 +314,11 @@ fn remind_later_active(now: i64) -> bool {
 }
 
 /// How long until the first check of a Jolt that starts `now`.
-fn first_check_in(options: &UpdateOptions, version: &str, interval: Duration, now: i64) -> Duration {
+fn first_check_in(channel: Channel, options: &UpdateOptions, version: &str, interval: Duration, now: i64) -> Duration {
+    // Canary has a new version several times a day, so each start looks for one.
+    if channel == Channel::Canary {
+        return Duration::ZERO;
+    }
     let Some(last) = options.last_checked.filter(|_| options.last_version.as_deref() == Some(version)) else { return Duration::ZERO };
     interval.saturating_sub(Duration::from_secs((now - last).max(0) as u64))
 }
@@ -335,12 +334,15 @@ mod tests {
             last_version: Some(version.into()),
             ..UpdateOptions::default()
         };
-        let first = |options: UpdateOptions| first_check_in(&options, "0.2.0", Duration::from_secs(100), 1000).as_secs();
+        let first_of =
+            |channel, options: UpdateOptions| first_check_in(channel, &options, "0.2.0", Duration::from_secs(100), 1000).as_secs();
+        let first = |options| first_of(Channel::Stable, options);
         assert_eq!(first(UpdateOptions::default()), 0, "never checked");
         assert_eq!(first(options(Some(970), "0.2.0")), 70);
         assert_eq!(first(options(Some(500), "0.2.0")), 0, "long ago");
         assert_eq!(first(options(Some(970), "0.1.0")), 0, "another version");
         assert_eq!(first(options(Some(2000), "0.2.0")), 100, "the clock went back");
+        assert_eq!(first_of(Channel::Canary, options(Some(970), "0.2.0")), 0, "canary looks at each start");
     }
 
     #[test]

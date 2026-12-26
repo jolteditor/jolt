@@ -359,6 +359,7 @@ The `.deb` and `.rpm` aren't in the release as long as there is no repository fo
    `master` can't get at the stable feed's key:
    - `release`, only for tags `v*`: `MACOS_CERTIFICATE` and `STABLE_FEED_KEY`.
    - `canary`, only for the branch `master`: `MACOS_CERTIFICATE` and `CANARY_FEED_KEY`.
+   Done.
 4. **Backups** of all four files outside GitHub, which doesn't show secrets again. The spare key is nowhere else.
 5. **The variable `CANARY`** with the value `on`, also in the settings. Without it there are no canaries.
 6. **updates.jolteditor.com** at Cloudflare, as the README of jolteditor/updates tells.
@@ -387,10 +388,10 @@ The `.deb` and `.rpm` aren't in the release as long as there is no repository fo
 
 1. Builds and tests on all three platforms. Done.
 2. Packages that update themselves, tested with an update from one version to the next on each
-   platform, including one that fails to start.
+   platform, including one that fails to start. Done.
 3. The items above.
 4. Preview releases.
-5. The update UI.
+5. The update UI. Done.
 6. Homebrew, winget, then the apt, dnf and AUR packages.
 
 From step 4 on, CI installs the previous release and updates it to the new one on every platform before

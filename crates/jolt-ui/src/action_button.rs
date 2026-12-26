@@ -76,6 +76,7 @@ pub struct ActionButton {
     pushed: Option<(Hsla, Hsla)>,
     disabled: bool,
     stroke: Option<Hsla>,
+    dark: bool,
     badge: Option<Hsla>,
     /// The drop-down mark's place from the icon's corner.
     dropdown: Option<f32>,
@@ -136,6 +137,7 @@ impl ActionButton {
             pushed: None,
             disabled: false,
             stroke: None,
+            dark: false,
             badge: None,
             dropdown: None,
             on_click: None,
@@ -217,6 +219,12 @@ impl ActionButton {
     /// Draws the icon as outlines in `color` (`toStrokeIcon`), as the run widget does.
     pub fn stroke(mut self, color: Hsla) -> Self {
         self.stroke = Some(color);
+        self
+    }
+
+    /// Shows the icon as in a dark theme, for a dark background in a light one (`IconLoader.getDarkIcon`).
+    pub fn dark_icon(mut self, dark: bool) -> Self {
+        self.dark = dark;
         self
     }
 
@@ -308,6 +316,9 @@ impl ActionButton {
         };
 
         let mut icon = icon(self.icon).size(self.icon_size);
+        if self.dark {
+            icon = icon.dark();
+        }
         if let Some(color) = self.stroke {
             icon = icon.stroke(color);
         }

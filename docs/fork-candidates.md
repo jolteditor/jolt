@@ -2220,6 +2220,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`crates/jolt-workbench/src/main_toolbar.rs`).
 - **Fork:** move what doesn't fit into a menu.
 
+### An update can go unnoticed for a day
+
+- **IntelliJ:** a start looks for updates only if the last check is a day old (`UpdateCheckerService.scheduleFirstCheck`). The
+  update found by that check isn't remembered, so after a restart its button is gone until the next one.
+- **Jolt:** the same for stable versions (`first_check_in` in `crates/jolt-workbench/src/app_update.rs`); canary looks at each start.
+- **Fork:** keep the update that was found and show its button at once.
+
 ### The islands' outline is soft
 
 - **IntelliJ:** a line a pixel wide is centered on a device pixel, so at 2x it covers half of the device pixels beside it, one of

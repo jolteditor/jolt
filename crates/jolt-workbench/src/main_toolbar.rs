@@ -288,11 +288,6 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &mut Wind
         .children(update)
 }
 
-/// `forceDarkColors`: whether a light theme has a dark toolbar.
-fn is_dark_on_light(theme: &Theme) -> bool {
-    !theme.is_dark() && jolt_ui::color_util::is_dark(main_toolbar::background(theme, true))
-}
-
 /// The selected file's widget, where the toolbar's layout puts it. A middle click or a click with Shift
 /// (`UIUtil.isCloseClick`) closes the file.
 fn file_widget(
@@ -329,7 +324,12 @@ fn file_widget(
 /// A widget's icon, its dark version on a dark header in a light theme (`adjustIconForHeader`).
 fn header_icon(path: impl Into<SharedString>, theme: &Theme) -> jolt_ui::Icon {
     let icon = icon(path);
-    if !theme.is_dark() && has_dark_background(theme) { icon.dark() } else { icon }
+    if is_dark_on_light(theme) { icon.dark() } else { icon }
+}
+
+/// `forceDarkColors`: whether a light theme has a dark header.
+fn is_dark_on_light(theme: &Theme) -> bool {
+    !theme.is_dark() && has_dark_background(theme)
 }
 
 /// `isDarkToolbar`.
@@ -854,6 +854,7 @@ fn run_widget_button(
 fn main_toolbar_button(id: &'static str, path: &'static str, gradient: bool, theme: &Theme, help: HelpTooltip) -> Div {
     let icon_size = main_toolbar::icon_size(theme);
     let button = ActionButton::new(id, jolt_ui::icon_of_size(path, icon_size))
+        .dark_icon(is_dark_on_light(theme))
         .help(help)
         .size(main_toolbar::button_size(theme))
         .icon_size(px(icon_size as f32))

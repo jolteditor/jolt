@@ -25,6 +25,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use semver::Version;
 
+pub use download::reason;
 pub use feed::{Channel, Source, Update};
 pub use helper::run_if_asked;
 pub use install::{Install, Updates};
