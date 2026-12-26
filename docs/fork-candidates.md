@@ -2324,3 +2324,12 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`spinner.rs`).
 - **Fork:** the half under the mouse gets the hover background of a toolbar button, and its pressed one while held down. The arrow
   that can't go further is drawn as a disabled one.
+
+### Nothing shows while the file dialog opens
+
+- **IntelliJ:** the "..." button of a path field has no pressed look, as other ordinary buttons (`DarculaButtonUI`), and nothing
+  shows until the system's dialog does.
+- **Jolt:** the same (`browse_field::browse`, `button.rs`). On macOS the system takes 0.5 to 0.9 seconds to make the first dialog
+  after a start and about 0.2 for later ones, with or without Jolt around it, and the program stands still meanwhile
+  (`NSOpenPanel`).
+- **Fork:** the button looks pressed from the press until the dialog shows. See also "Pressing a selected button shows nothing".
