@@ -79,6 +79,7 @@ pub(crate) mod renaming;
 mod scrolling;
 mod selected_changes;
 pub(crate) mod semantic;
+mod separators;
 mod smart_typing;
 pub(crate) mod snippet;
 mod stripe_hover;
@@ -117,7 +118,7 @@ use crate::gutter::{GutterLayout, string_width};
 use crate::metrics::{DEFAULT_LINE_SPACING, EditorMetrics};
 use crate::replacement::ReplacementPreview;
 use crate::search::{MATCHES_LIMIT, Search, SearchOptions, first_from};
-use inlay_hints::Gap;
+use inlay_hints::{Gap, Gaps};
 use jolt_ui::balloon::Position as HintPosition;
 use jolt_ui::editor_hint::EditorHint;
 use jolt_ui::label_balloon::LabelBalloons;
@@ -1024,6 +1025,8 @@ struct Frame {
     current_match: Option<(Position, Position)>,
     /// The places of a snippet, with their outlines' colors.
     templates: Vec<([Span; 1], Hsla)>,
+    /// Whether selection and highlighting end with the text (`EditorImpl.isHuggingHighlighting`).
+    hugs: bool,
     /// Rounded selection and highlighting (`EditorSettings.rounded_highlighting`).
     rounded: bool,
     annotation: Option<ShownAnnotation>,
@@ -1046,6 +1049,8 @@ struct Frame {
     /// The column of its right margin.
     right_margin: usize,
     right_margin_shown: bool,
+    /// Whether lines between methods are shown.
+    has_separators: bool,
     soft_margins: Vec<usize>,
     /// Where the syntax's attributes don't count (`TextAttributes.ERASE_MARKER`), in characters of the document.
     erased: Vec<std::ops::Range<usize>>,
@@ -4019,7 +4024,8 @@ impl Editor {
             excluded_matches: search.excluded.into_iter().map(span).collect(),
             current_match: search.current.map(span),
             templates,
-            rounded: EditorSettings::get(cx).rounded_highlighting,
+            hugs: !self.column_mode && EditorSettings::get(cx).hugs_highlighting(cx),
+            rounded: EditorSettings::get(cx).rounds_highlighting(cx),
             annotation: self.annotation.clone(),
             line_status: self.line_status.clone(),
             // `VcsPreviewPanel` paints each range on its own (`paintRange`), none of them as hovered.
@@ -4034,6 +4040,8 @@ impl Editor {
                 _ => self.document.right_margin(),
             },
             right_margin_shown: self.kind == EditorKind::Sample || EditorSettings::get(cx).right_margin,
+            has_separators: EditorSettings::get(cx).method_separators
+                && matches!(self.kind, EditorKind::MainEditor | EditorKind::Diff | EditorKind::Preview | EditorKind::Definition),
             soft_margins: self.sample.as_ref().map(|sample| sample.soft_margins.clone()).unwrap_or_default(),
             erased: self.erased(cx),
             highlights: self.highlights.clone(),
@@ -4580,8 +4588,7 @@ impl Frame {
             // EditorImpl.getDefaultCursor: the I-beam becomes an arrow over selected text,
             // except during a drag. Clip the hits like the selection, clear of the gutter.
             if !dragging {
-                for row in &layout.selection {
-                    let rect = Bounds::from_corners(point(px(row.left), px(row.top)), point(px(row.right), px(row.bottom)));
+                for rect in self.selected_places(first..last, bounds, text_area, window) {
                     let hit = rect.intersect(&text_area);
                     if hit.size.width > px(0.) && hit.size.height > px(0.) {
                         layout.selected_text.push(window.insert_hitbox(hit, gpui::HitboxBehavior::Normal));
@@ -4906,6 +4913,9 @@ impl Frame {
                     window
                         .paint_quad(fill(Bounds::new(point(left, line_top(start)), size(px(1.), line_top(end) - line_top(start))), color));
                 }
+            }
+            if self.has_separators && !embedded {
+                self.paint_separators((first, last), bounds, text_area, window);
             }
             let styles = self.with_diagnostic_colors(syntax_styles.clone(), first..last, false);
             let styles = self.with_diagnostic_colors(self.with_placeholders(styles, first..last), first..last, true);
@@ -5328,6 +5338,8 @@ impl Frame {
         }
     }
 
+    /// A range's part of each line. Those to be filled are at whole pixels, and end at the side of the editor where the range goes
+    /// on past the line's end, unless they hug the text (`paintAfterLineEnd`).
     fn rows(
         &self,
         start: Position,
@@ -5336,11 +5348,11 @@ impl Frame {
         last: usize,
         bounds: Bounds<Pixels>,
         text_area: Bounds<Pixels>,
-        to_pixels: bool,
+        filled: bool,
         window: &Window,
     ) -> Vec<Row> {
         let scale = window.scale_factor();
-        let snap = |value: f32| if to_pixels { snap(value, scale) } else { value };
+        let snap = |value: f32| if filled { snap(value, scale) } else { value };
         let line_height = self.line_height;
         let text_x = text_area.origin.x - self.scroll.x;
         let mut rows = Vec::new();
@@ -5353,7 +5365,9 @@ impl Frame {
             }
             let (display, shaped) = self.measured_line(line, text_area.size.width, window);
             let from = if line == start.line { start.column } else { 0 };
-            let to = if line == end.line { end.column } else { self.document.line_len(line) };
+            // The sign of a wrap isn't the text's.
+            let text_end = || self.projection.as_ref().map_or_else(|| self.document.line_len(line), |view| view.row_end(line).0.column);
+            let to = if line == end.line { end.column } else { text_end() };
             let stub = if line < end.line { self.metrics.space_width } else { 0. };
             // From after the hints at the range's start to before those at its end.
             let left = if line == start.line && start < end {
@@ -5366,7 +5380,10 @@ impl Frame {
             } else {
                 display.x_for_column(to, &shaped, &self.metrics)
             };
-            let (left, right) = (f32::from(text_x + left), f32::from(text_x + right) + stub);
+            let (left, mut right) = (f32::from(text_x + left), f32::from(text_x + right) + stub);
+            if filled && !self.hugs && line < end.line {
+                right = right.max(f32::from(text_area.right()));
+            }
             let top = f32::from(bounds.origin.y + line_height * line as f32 - self.scroll.y);
             rows.push(Row { top: snap(top), bottom: snap(top + f32::from(self.line_height)), left: snap(left), right: snap(right) });
         }
@@ -5406,6 +5423,45 @@ impl Frame {
         spans
     }
 
+    /// Where the pointer is at a character that the caret has selected (`EditorImpl.getDefaultCursor`): what is right of a line
+    /// belongs to its end.
+    fn selected_places(
+        &self,
+        lines: std::ops::Range<usize>,
+        bounds: Bounds<Pixels>,
+        text_area: Bounds<Pixels>,
+        window: &Window,
+    ) -> Vec<Bounds<Pixels>> {
+        let Some((start, end)) = self.selection.map(|selection| match self.block {
+            Some(block) => {
+                let place = |column| crate::column::position(&self.document, self.caret.line, column);
+                (place(block.left), place(block.right))
+            }
+            None => selection,
+        }) else {
+            return Vec::new();
+        };
+        let text_x = text_area.origin.x - self.scroll.x;
+        let mut places = Vec::new();
+        for line in start.line.max(lines.start)..(end.line + 1).min(lines.end).min(self.document.line_count()) {
+            let (display, shaped) = self.measured_line(line, text_area.size.width, window);
+            // Half of a character belongs to the place after it.
+            let middle = |column: usize| {
+                let x = |column| display.x_for_column(column, &shaped, &self.metrics);
+                text_x + (x(column - 1) + x(column)) / 2.
+            };
+            let left = if line == start.line && start.column > 0 { middle(start.column) } else { text_area.origin.x };
+            let right = match end.column {
+                _ if line < end.line => text_area.right(),
+                0 => continue,
+                column => middle(column),
+            };
+            let top = bounds.origin.y + self.line_height * line as f32 - self.scroll.y;
+            places.push(Bounds::from_corners(point(left, top), point(right, top + self.line_height)));
+        }
+        places
+    }
+
     /// `isBlockInlayInSelection`: whether a row above a line is between the first and the last line selected.
     fn is_row_selected(&self, row: usize) -> bool {
         let selected = self.selection.into_iter().chain(self.other_selections.iter().copied());
@@ -5418,7 +5474,7 @@ impl Frame {
         })
     }
 
-    /// `paintBetweenLines`: the selection in the rows above lines, from the text's left to past the lenses.
+    /// `paintBetweenLines`: the selection in the rows above lines, from the text's left to past the lenses, or to the side.
     fn select_lens_rows(
         &self,
         selection: &mut Vec<Row>,
@@ -5432,7 +5488,8 @@ impl Frame {
         for shown in self.lenses.iter().flat_map(|lenses| &lenses.rows) {
             if rows.contains(&shown.row) && self.block.is_none() && self.is_row_selected(shown.row) {
                 let top = f32::from(bounds.origin.y + self.line_height * shown.row as f32 - self.scroll.y);
-                let (right, bottom) = (left + shown.right() + self.metrics.space_width, top + f32::from(self.line_height));
+                let right = if self.hugs { left + shown.right() + self.metrics.space_width } else { f32::from(text_area.right()) };
+                let bottom = top + f32::from(self.line_height);
                 selection.push(Row { top: snap(top), bottom: snap(bottom), left: snap(left), right: snap(right) });
             }
         }
@@ -5707,20 +5764,21 @@ struct DisplayLine {
     /// The byte offset in `text` of each source character from `first_column`, and the end.
     starts: Vec<usize>,
     long: bool,
-    /// The hints in the line, by column.
-    gaps: Vec<Gap>,
+    gaps: Gaps,
 }
 
 /// A line's text laid out: the pieces between its hints, each with where it starts in the text and in the line.
 struct LaidOut {
     pieces: Vec<(usize, Pixels, ShapedLine)>,
     width: Pixels,
+    /// From which byte on, and how much, a wrapped row's text is moved to start at a whole pixel. What is before isn't drawn.
+    moved: (usize, Pixels),
 }
 
 impl LaidOut {
     fn paint(&self, origin: Point<Pixels>, line_height: Pixels, window: &mut Window, cx: &mut App) {
         for (_, x, piece) in &self.pieces {
-            piece.paint(point(origin.x + *x, origin.y), line_height, TextAlign::Left, None, window, cx).ok();
+            piece.paint(point(origin.x + *x + self.moved.1, origin.y), line_height, TextAlign::Left, None, window, cx).ok();
         }
     }
 
@@ -5728,7 +5786,8 @@ impl LaidOut {
     fn x_for_index(&self, index: usize, past_hints: bool) -> Pixels {
         let after = self.pieces.partition_point(|(start, ..)| if past_hints { *start <= index } else { *start < index });
         let (start, x, piece) = &self.pieces[after.saturating_sub(1)];
-        *x + piece.x_for_index(index - start)
+        let moved = if index >= self.moved.0 { self.moved.1 } else { px(0.) };
+        *x + piece.x_for_index(index - start) + moved
     }
 }
 
@@ -5745,7 +5804,7 @@ fn runs_within(runs: &[TextRun], from: usize, to: usize) -> Vec<TextRun> {
 }
 
 impl DisplayLine {
-    fn new(document: &Document, line: usize, scroll_x: Pixels, width: Pixels, metrics: &EditorMetrics, gaps: Vec<Gap>) -> Self {
+    fn new(document: &Document, line: usize, scroll_x: Pixels, width: Pixels, metrics: &EditorMetrics, gaps: Gaps) -> Self {
         let len = document.line_len(line);
         let long = len > LONG_LINE;
         let (first_column, end) = shown_columns(len, scroll_x, width, metrics);
@@ -5769,14 +5828,26 @@ impl DisplayLine {
         Self { text, x, first_column, starts, long, gaps }
     }
 
-    /// Lays the text out, apart where hints are.
+    /// Lays the text out, a wrapped row's from its place on.
     fn shape(&self, size: Pixels, runs: &[TextRun], window: &Window) -> LaidOut {
+        let mut shaped = self.shape_pieces(size, runs, window);
+        if let Some((column, x)) = self.gaps.text_start.filter(|(column, _)| self.first_column == 0 && *column < self.starts.len()) {
+            let from = self.starts[column];
+            let by = px(x) - shaped.x_for_index(from, false);
+            shaped.moved = (from, by);
+            shaped.width += by;
+        }
+        shaped
+    }
+
+    /// Lays the text out, apart where hints are.
+    fn shape_pieces(&self, size: Pixels, runs: &[TextRun], window: &Window) -> LaidOut {
         let shape = |from: usize, to: usize| {
             window.text_system().shape_line(self.text[from..to].to_owned().into(), size, &runs_within(runs, from, to), None)
         };
         if self.gaps.is_empty() {
             let piece = window.text_system().shape_line(self.text.clone().into(), size, runs, None);
-            return LaidOut { width: piece.width, pieces: vec![(0, px(0.), piece)] };
+            return LaidOut { width: piece.width, pieces: vec![(0, px(0.), piece)], moved: Default::default() };
         }
         let mut pieces = Vec::new();
         let (mut from, mut x) = (0, px(0.));
@@ -5790,7 +5861,7 @@ impl DisplayLine {
         let last = shape(from, self.text.len());
         let width = x + last.width;
         pieces.push((from, x, last));
-        LaidOut { pieces, width }
+        LaidOut { pieces, width, moved: Default::default() }
     }
 
     /// The hints and where each starts, from the line start.
@@ -5826,7 +5897,7 @@ impl DisplayLine {
 
     /// The column nearest to `x`, from the line start, and how many of the hints there are left of it.
     fn column_for_x(&self, x: Pixels, shaped: &LaidOut) -> (usize, usize) {
-        let x = x - self.x;
+        let x = x - self.x - shaped.moved.1;
         for (index, (start, left, piece)) in shaped.pieces.iter().enumerate() {
             let next = shaped.pieces.get(index + 1);
             let at = self.column_of(start + jolt_ui::text_metrics::closest_index(piece, x - *left));
@@ -5886,7 +5957,7 @@ fn column_for_x(
     metrics: &EditorMetrics,
     font: gpui::Font,
     size: Pixels,
-    gaps: Vec<Gap>,
+    gaps: Gaps,
     window: &Window,
 ) -> (usize, usize) {
     let display = DisplayLine::new(document, line, x.max(px(0.)), px(0.), metrics, gaps);
@@ -5911,7 +5982,7 @@ fn x_for_column(
     metrics: &EditorMetrics,
     font: gpui::Font,
     size: Pixels,
-    gaps: Vec<Gap>,
+    gaps: Gaps,
     window: &Window,
 ) -> Pixels {
     let display = DisplayLine::new(document, line, px(column as f32 * metrics.space_width), px(0.), metrics, gaps);

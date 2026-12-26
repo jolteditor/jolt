@@ -280,6 +280,15 @@ impl Document {
         found.map(|(kind, range)| (kind, char(range.start)..char(range.end))).collect()
     }
 
+    /// The declarations with a line above them that start in the lines of the characters `range` or the next one.
+    pub(crate) fn separators(&self, range: std::ops::Range<usize>) -> Vec<usize> {
+        let Some(syntax) = &self.syntax else { return Vec::new() };
+        let len = self.rope.len_chars();
+        let next = (self.rope.char_to_line(range.end.min(len)) + 1).min(self.rope.len_lines());
+        let bytes = self.rope.char_to_byte(range.start.min(len))..self.rope.line_to_byte(next);
+        syntax.separators(&self.code(), bytes).into_iter().map(|byte| self.rope.byte_to_char(byte.min(self.rope.len_bytes()))).collect()
+    }
+
     /// The strings, characters and comments that touch the characters `range`.
     pub fn literals(&self, range: std::ops::Range<usize>) -> Vec<(std::ops::Range<usize>, jolt_syntax::Literal)> {
         let Some(syntax) = &self.syntax else { return Vec::new() };

@@ -15,6 +15,7 @@ mod markup;
 mod moving;
 mod place;
 mod postfix;
+mod separators;
 mod surrounding;
 mod tag_pairs;
 mod tags;

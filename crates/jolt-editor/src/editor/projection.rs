@@ -19,6 +19,8 @@ pub(super) struct Room {
     width: f32,
     /// The signs at a wrapped row's end and at the start of the next (`updateSignWidths`), which another font than the text's may have.
     signs: [f32; 2],
+    /// A column's width.
+    space: f32,
 }
 
 impl Room {
@@ -28,7 +30,15 @@ impl Room {
             0. => 1.,
             width => width / metrics.space_width,
         };
-        Self { width: (width / metrics.space_width).max(1.), signs: [sign("⤦"), sign("⤥")] }
+        Self { width: (width / metrics.space_width).max(1.), signs: [sign("⤦"), sign("⤥")], space: metrics.space_width }
+    }
+    /// How many columns a wrapped row's text is from the left, at a whole pixel: after the sign and the indentation, `more` of
+    /// which isn't the line's own (`SoftWrapEngine.createSoftWrap`, `indentInPixels`).
+    fn text_start(self, indent: usize, more: Indent) -> f32 {
+        let more = more.unwrap_or(0).min(indent);
+        let sign = (self.signs[1] * self.space).round();
+        let own = (sign + (indent - more) as f32 * self.space).trunc();
+        (own + more as f32 * self.space).trunc() / self.space
     }
     fn wraps(self) -> bool {
         self.width > 0.
@@ -38,7 +48,7 @@ impl Room {
 #[cfg(test)]
 impl From<usize> for Room {
     fn from(columns: usize) -> Self {
-        Self { width: columns as f32, signs: [1.; 2] }
+        Self { width: columns as f32, signs: [1.; 2], space: 1. }
     }
 }
 
@@ -178,6 +188,7 @@ pub(super) struct Projection {
     pub doc: Arc<Document>,
     pub source: Arc<Document>,
     room: Room,
+    indent: Indent,
     folds: Map,
     /// The text with what is folded replaced.
     folded: Arc<Document>,
@@ -239,7 +250,7 @@ fn wrap_offsets(doc: &Document, lines: Range<usize>, room: Room, folds: &Map, in
     if !room.wraps() {
         return breaks;
     }
-    let [sign_before, sign_after] = room.signs;
+    let sign_before = room.signs[0];
     let tab = doc.tab_size();
     for line in lines {
         let base = doc.char_index(line, 0);
@@ -254,7 +265,7 @@ fn wrap_offsets(doc: &Document, lines: Range<usize>, room: Room, folds: &Map, in
         let mut first = 0;
         let mut row_indent = None;
         while first < row.len() {
-            let mut x = row_indent.map_or(0., |indent| indent as f32 + sign_after);
+            let mut x = row_indent.map_or(0., |columns| room.text_start(columns, indent));
             let mut limit = first;
             for (i, &c) in row.iter().enumerate().skip(first) {
                 x += hint_before(i) as f32 + if c == '\t' { tab as f32 - x % tab as f32 } else { 1. };
@@ -331,7 +342,7 @@ impl Projection {
         let rows = put_in(&folded, 0..folded.line_count(), room, &folds, indent, (&hints, &above));
         let doc = wraps.replace(&folded, rows.into_iter().map(|(at, text)| (at..at, text)));
         let doc = doc.map_or_else(|| folded.clone(), Arc::new);
-        Self { doc, source, room, folds, folded, wraps }
+        Self { doc, source, room, indent, folds, folded, wraps }
     }
     /// After an edit apart from what is folded.
     fn edited(&self, source: &Arc<Document>, start: usize, end: usize, inserted: &str, indent: Indent, beside: Beside) -> Self {
@@ -366,7 +377,7 @@ impl Projection {
         }));
         let mut doc = (*self.doc).clone();
         doc.replace(shown_from, shown_to, &text);
-        Self { doc: Arc::new(doc), source: source.clone(), room: self.room, folds, folded, wraps }
+        Self { doc: Arc::new(doc), source: source.clone(), room: self.room, indent, folds, folded, wraps }
     }
     /// What is folded after an edit apart from it, and the text with it replaced.
     fn refolded(&self, source: &Arc<Document>, start: usize, end: usize, inserted: &str) -> (Map, Arc<Document>) {
@@ -499,6 +510,13 @@ impl Projection {
         self.folds.pieces(r, &mut folded);
         folded.into_iter().for_each(|r| self.wraps.pieces(r, &mut out));
         out
+    }
+    /// After which column a wrapped row's text starts, and how far from the left.
+    pub fn text_start(&self, row: usize) -> Option<(usize, f32)> {
+        let start = self.doc.char_index(row, 0);
+        let (_, shown) = self.wraps.0.get(self.wraps.0.partition_point(|(_, shown)| shown.end <= start))?;
+        let column = shown.end - start;
+        (shown.start < start).then(|| (column, self.room.text_start(column - 1, self.indent) * self.room.space))
     }
     /// The signs of the wraps in the characters `r`, in order.
     pub fn wrap_signs(&self, r: Range<usize>) -> impl Iterator<Item = Range<usize>> + '_ {
@@ -650,8 +668,8 @@ mod tests {
     #[test]
     fn signs_take_the_room_of_their_font() {
         let wrapped = |room| Projection::build(Arc::new(Document::from_text("longer")), room, &[], None, Beside::default()).doc.contents();
-        assert_eq!(wrapped(Room { width: 4.9, signs: [1.; 2] }), "lon⤦\n⤥ger");
-        assert_eq!(wrapped(Room { width: 4.9, signs: [0.9; 2] }), "long⤦\n⤥er");
+        assert_eq!(wrapped(Room { width: 4.9, signs: [1.; 2], space: 1. }), "lon⤦\n⤥ger");
+        assert_eq!(wrapped(Room { width: 4.9, signs: [0.9; 2], space: 1. }), "long⤦\n⤥er");
     }
 
     #[test]

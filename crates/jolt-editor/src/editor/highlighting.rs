@@ -21,6 +21,7 @@ pub(super) struct Cached {
     version: Option<(u64, bool)>,
     names: Rc<Vec<jolt_syntax::Span>>,
     ranges: Vec<Range<usize>>,
+    has_separators: bool,
     shown: Highlighted,
 }
 
@@ -29,6 +30,8 @@ pub(super) struct Cached {
 struct Highlighted {
     spans: Rc<Vec<jolt_syntax::Span>>,
     backdrops: Rc<Vec<(Backdrop, Range<usize>)>>,
+    /// Where declarations start that have a line above them; none unless such lines are shown.
+    separators: Rc<Vec<usize>>,
 }
 
 /// Characters of the shown document and their attributes.
@@ -302,19 +305,27 @@ impl Frame {
             && !source.is_template()
             && Rc::ptr_eq(&cached.names, &self.names)
             && cached.ranges == ranges
+            && cached.has_separators == self.has_separators
         {
             return cached.shown.clone();
         }
         let spans = ranges.iter().flat_map(|range| semantic::merged(source.highlights(range.clone()), &self.names, range.clone()));
         let all = ranges.first().zip(ranges.last()).map_or(0..0, |(first, last)| first.start..last.end);
-        let shown = Highlighted { spans: Rc::new(spans.collect()), backdrops: Rc::new(source.backdrops(all)) };
-        *cache = Some(Cached { version, names: self.names.clone(), ranges, shown: shown.clone() });
+        let separators = if self.has_separators { source.separators(all.clone()) } else { Vec::new() };
+        let shown =
+            Highlighted { spans: Rc::new(spans.collect()), backdrops: Rc::new(source.backdrops(all)), separators: Rc::new(separators) };
+        *cache = Some(Cached { version, names: self.names.clone(), ranges, has_separators: self.has_separators, shown: shown.clone() });
         shown
     }
 
     /// The parts of the source text with a background of their own in the lines `lines`.
     pub(super) fn backdrops(&self, lines: Range<usize>, width: Pixels) -> Rc<Vec<(Backdrop, Range<usize>)>> {
         self.highlighted(lines, width).backdrops
+    }
+
+    /// Where the declarations with a line above them start, for the lines `lines` and the next one.
+    pub(super) fn separators(&self, lines: Range<usize>, width: Pixels) -> Rc<Vec<usize>> {
+        self.highlighted(lines, width).separators
     }
 
     /// The attributes of the lines `lines`, in the text's order.

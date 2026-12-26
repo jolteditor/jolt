@@ -218,7 +218,7 @@ pub fn load(cx: &mut App) {
             settings.right_margin = value;
         }
         if let Some(value) = editor.get("roundedHighlighting").and_then(Value::as_bool) {
-            settings.rounded_highlighting = value;
+            settings.rounded_highlighting = Some(value);
         }
         if let Some(value) = editor.get("codeLens").and_then(Value::as_bool) {
             settings.code_lens = value;
@@ -803,7 +803,9 @@ pub fn save(cx: &App) {
     editor.insert("lineNumbers".into(), json!(settings.line_numbers));
     editor.insert("gutterIcons".into(), json!(settings.gutter_icons));
     editor.insert("rightMargin".into(), json!(settings.right_margin));
-    editor.insert("roundedHighlighting".into(), json!(settings.rounded_highlighting));
+    if let Some(rounded) = settings.rounded_highlighting {
+        editor.insert("roundedHighlighting".into(), json!(rounded));
+    }
     editor.insert("codeLens".into(), json!(settings.code_lens));
     editor.insert("intentionBulb".into(), json!(settings.intention_bulb));
     options.insert("editor".into(), Value::Object(editor));

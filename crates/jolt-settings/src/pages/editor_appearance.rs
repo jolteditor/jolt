@@ -12,6 +12,7 @@ use gpui::{
 };
 use jolt_editor::settings::BLINK_PERIOD_RANGE;
 use jolt_editor::{CaretEasing, EditorSettings, TagTree};
+use jolt_ui::ActiveTheme as _;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::form::field_width;
@@ -46,7 +47,8 @@ pub struct EditorAppearanceOptions {
     pub method_separators: bool,
     pub indent_guides: bool,
     pub highlight_occurrences: bool,
-    pub hugging: bool,
+    /// None follows the theme.
+    pub hugging: Option<bool>,
     pub whitespaces: bool,
     pub leading_whitespaces: bool,
     pub inner_whitespaces: bool,
@@ -60,6 +62,7 @@ pub struct EditorAppearanceOptions {
 impl EditorAppearanceOptions {
     pub(crate) fn apply_to(&self, s: &mut EditorSettings) {
         s.indent_guides = self.indent_guides;
+        s.method_separators = self.method_separators;
         s.whitespaces = self.whitespaces;
         s.space_regions = [self.leading_whitespaces, self.inner_whitespaces, self.trailing_whitespaces, self.selection_whitespaces];
         s.numeration = self.line_numeration;
@@ -69,6 +72,7 @@ impl EditorAppearanceOptions {
         s.smooth_caret = self.smooth_caret_movement;
         s.caret_easing = if self.caret_easing == 1 { CaretEasing::Gliding } else { CaretEasing::Snappy };
         s.highlight_occurrences = self.highlight_occurrences;
+        s.hugging_highlighting = self.hugging;
         s.editor_font_in_hints = self.editor_font_in_hints;
         s.tag_tree = self.tag_tree;
     }
@@ -85,7 +89,7 @@ impl Default for EditorAppearanceOptions {
             method_separators: false,
             indent_guides: true,
             highlight_occurrences: true,
-            hugging: true,
+            hugging: None,
             whitespaces: false,
             leading_whitespaces: true,
             inner_whitespaces: true,
@@ -119,6 +123,9 @@ macro_rules! json_fields {
             pub fn to_json(&self) -> Map<String, Value> {
                 let mut map = Map::new();
                 $(map.insert(stringify!($field).into(), Value::Bool(self.$field));)*
+                if let Some(hugging) = self.hugging {
+                    map.insert("hugging".into(), Value::Bool(hugging));
+                }
                 map.insert("caret_easing".into(), Value::from(self.caret_easing));
                 map.insert("line_numeration".into(), Value::from(self.line_numeration));
                 map.insert("tag_tree".into(), Value::Bool(self.tag_tree.enabled));
@@ -132,6 +139,7 @@ macro_rules! json_fields {
                 $(if let Some(value) = map.get(stringify!($field)).and_then(Value::as_bool) {
                     options.$field = value;
                 })*
+                options.hugging = map.get("hugging").and_then(Value::as_bool);
                 if let Some(value) = map.get("caret_easing").and_then(Value::as_u64) {
                     options.caret_easing = value as usize;
                 }
@@ -162,7 +170,6 @@ json_fields!(
     method_separators,
     indent_guides,
     highlight_occurrences,
-    hugging,
     whitespaces,
     leading_whitespaces,
     inner_whitespaces,
@@ -312,9 +319,7 @@ impl EditorAppearancePage {
         let text = message(bundle, key, cx);
         let width = CheckBox::width(&text, window, cx);
         let page = cx.weak_entity();
-        // Saved but not applied yet, marked as unported.
-        let unapplied = id == "method-separators";
-        let check = CheckBox::new(id, text.clone(), checked).enabled(enabled).unported_when(unapplied).on_toggle(move |checked, _, cx| {
+        let check = CheckBox::new(id, text.clone(), checked).enabled(enabled).on_toggle(move |checked, _, cx| {
             page.update(cx, |page, cx| {
                 set(page, checked);
                 cx.notify();
@@ -450,9 +455,9 @@ impl Render for EditorAppearancePage {
             Row::new(vec![self.checkbox(
                 "rounded",
                 "checkbox.use.rounded.corners",
-                s.rounded_highlighting,
+                s.rounds_highlighting(cx),
                 true,
-                |p, v| p.settings.rounded_highlighting = v,
+                |p, v| p.settings.rounded_highlighting = Some(v),
                 window,
                 cx,
             )])
@@ -460,9 +465,9 @@ impl Render for EditorAppearancePage {
             Row::new(vec![self.checkbox(
                 "hugging",
                 "checkbox.end.highlighting.at.text.end",
-                o.hugging,
+                o.hugging.unwrap_or_else(|| cx.theme().is_islands()),
                 true,
-                |p, v| p.options.hugging = v,
+                |p, v| p.options.hugging = Some(v),
                 window,
                 cx,
             )])

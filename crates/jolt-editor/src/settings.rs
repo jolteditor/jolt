@@ -6,6 +6,7 @@
 //! The editor options of Editor | General | Appearance and Code Completion that the editor follows.
 
 use gpui::{App, Global};
+use jolt_ui::ActiveTheme as _;
 use jolt_ui::name_matcher::MatchingMode;
 use jolt_ui::words::CaretStopBoundary;
 
@@ -35,9 +36,12 @@ pub struct EditorSettings {
     pub full_height: bool,
     /// `IS_RIGHT_MARGIN_SHOWN` (Show hard wrap and visual guides).
     pub right_margin: bool,
-    /// Rounded corners for selection and highlighting (`roundedHighlightingOption`, on with
-    /// Islands).
-    pub rounded_highlighting: bool,
+    /// `DaemonCodeAnalyzerSettings.SHOW_METHOD_SEPARATORS`.
+    pub method_separators: bool,
+    /// Rounded corners for selection and highlighting (`ROUNDED_HIGHLIGHTING`). None follows the theme, as for the next one.
+    pub rounded_highlighting: Option<bool>,
+    /// Whether they end at the end of the text (`HUGGING_HIGHLIGHTING`), not at the editor's side.
+    pub hugging_highlighting: Option<bool>,
     /// Show code lens on scrollbar hover (`UISettings.showEditorToolTip`).
     pub code_lens: bool,
     /// `isShowIntentionBulb`.
@@ -92,7 +96,9 @@ impl Default for EditorSettings {
             block_caret: false,
             full_height: false,
             right_margin: true,
-            rounded_highlighting: true,
+            method_separators: false,
+            rounded_highlighting: None,
+            hugging_highlighting: None,
             code_lens: true,
             intention_bulb: true,
             highlight_occurrences: true,
@@ -103,6 +109,18 @@ impl Default for EditorSettings {
 }
 
 impl Global for EditorSettings {}
+
+impl EditorSettings {
+    /// `EditorImpl.isRoundedHighlighting`.
+    pub fn rounds_highlighting(&self, cx: &App) -> bool {
+        self.rounded_highlighting.unwrap_or_else(|| cx.theme().is_islands())
+    }
+
+    /// `EditorImpl.isHuggingHighlighting`, outside of column mode.
+    pub fn hugs_highlighting(&self, cx: &App) -> bool {
+        self.hugging_highlighting.unwrap_or_else(|| cx.theme().is_islands())
+    }
+}
 
 /// Distraction free mode, as it changes how editors show their text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

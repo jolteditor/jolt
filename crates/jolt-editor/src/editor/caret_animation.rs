@@ -712,7 +712,7 @@ mod tests {
         let start = Instant::now();
         let mut settings = EditorSettings { smooth_blink: false, ..Default::default() };
         let mut blink = Blink::new(start);
-        let mut step = |blink: &mut Blink, settings: &EditorSettings, millis| {
+        let step = |blink: &mut Blink, settings: &EditorSettings, millis| {
             let next = blink.advance(settings, after(start, millis)).map(|next| next.as_millis());
             (blink.opacity, next)
         };

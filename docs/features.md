@@ -1443,8 +1443,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     The caret can stand at a row's end, or in the space around a wrap, as when moving up and down.
 - **Checked:** where rows break and start against the reference, in a `.txt` file; indented lists; 754 moves in wrapped lines (3 differed,
     by Extend Selection's caret, which stays now), clicks and drags; the signs' places.
-- **Differs:** the sign before a row is painted a column wide, up to a pixel off IntelliJ's; files over 2.5 MB don't wrap by
-  themselves.
+- **Differs:** files over 2.5 MB don't wrap by themselves.
 - **Missing:** showing whitespace in wrapped rows marks their indentation too; an edit in wrapped lines in a split
   editor wraps the whole text again.
 
@@ -1733,8 +1732,13 @@ What the language servers tell about a declaration, in a row of its own above it
 - **Works:**
   - The caret (`editor/caret_animation.rs`): it glides to its place, snappy or gliding, and fades in and out as it blinks; or both
     at once. A bar, or a block with the text under it in black or white; as high as the text or the line.
+  - Method separators (`editor/separators.rs`, `jolt-syntax/src/separators.rs`): a line above each method, class or function
+    longer than a line, above its comment; not over folded text, and up to the right margin.
+  - End selection and highlighting at the end of the text: on, a selected line break is a space wide; off, it reaches the
+    editor's side. Until chosen, on in the Islands themes only.
+  - The mouse is an arrow over the selection, also right of a selected line's end.
 - **Missing:**
-  - Saved but not applied: method separators, end highlighting at text end, letter spacing.
+  - Saved but not applied: letter spacing.
   - Editor > General: placing the caret past a line's end or in tabs (marked on the page).
   - Editor > Code Editing: the refactoring options, which renaming doesn't follow, and the autoreparse delay (language
     servers hear of each change at once); marked on the page.
@@ -1742,6 +1746,9 @@ What the language servers tell about a declaration, in a row of its own above it
     Breadcrumbs and Bidi Text Direction are disabled.
   - Smooth scrolling (`glide.rs`): comparisons jump instead of gliding; the wheel moves as the system sends it.
   - Font size: not in comparisons or terminals; no balloon for a comparison's editor.
+- **Differs:** IntelliJ has method separators for Java, Kotlin and Python; Jolt has them for Java, Python, Rust, Go, TypeScript,
+  JavaScript and C++, all but Python by Java's rule.
+- **Not checked:** separators for other languages than Java, below code lens rows, in comparisons and previews.
 - **Checked:** the Code Editing page against the reference, light: only text smoothing differs. Higher stripe marks
   (4 pixels at most, as in IntelliJ) have the same height and left edge.
 - **Differs:** the block caret covers a whole emoji or letter with its accent, IntelliJ's the first half. A fade has fewer steps where

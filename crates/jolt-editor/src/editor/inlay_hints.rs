@@ -190,6 +190,20 @@ pub(super) struct Gap {
     pub hint: usize,
 }
 
+/// What moves a shown line's text: its hints, by column, and in a wrapped row after which column the text starts and where.
+#[derive(Clone, Default)]
+pub(super) struct Gaps {
+    pub hints: Vec<Gap>,
+    pub text_start: Option<(usize, f32)>,
+}
+
+impl std::ops::Deref for Gaps {
+    type Target = [Gap];
+    fn deref(&self) -> &[Gap] {
+        &self.hints
+    }
+}
+
 /// The hints of a text and their widths.
 #[derive(Clone, Default)]
 pub(super) struct ShownHints {
@@ -199,10 +213,11 @@ pub(super) struct ShownHints {
 
 impl ShownHints {
     /// The hints in a line of `shown`, which is `source` or what `view` shows of it.
-    pub fn gaps(&self, line: usize, source: &Document, shown: &Document, view: Option<&projection::Projection>) -> Vec<Gap> {
+    pub fn gaps(&self, line: usize, source: &Document, shown: &Document, view: Option<&projection::Projection>) -> Gaps {
+        let text_start = view.filter(|_| line < shown.line_count()).and_then(|view| view.text_start(line));
         // Only a part of a long line is laid out.
         if self.hints.is_empty() || line >= shown.line_count() || shown.line_len(line) > LONG_LINE {
-            return Vec::new();
+            return Gaps { hints: Vec::new(), text_start };
         }
         let start = shown.char_index(line, 0);
         let range = start..start + shown.line_len(line);
@@ -218,7 +233,7 @@ impl ShownHints {
             let folded = view.is_some_and(|view| view.logical(shown) != place);
             (shown.line == line && !folded).then_some(Gap { column: shown.column, width: *width, hint: number })
         });
-        gaps.collect()
+        Gaps { hints: gaps.collect(), text_start }
     }
 }
 
@@ -522,11 +537,8 @@ impl Editor {
     }
 
     /// The hints in a line shown.
-    pub(super) fn gaps(&self, line: usize, cx: &App) -> Vec<Gap> {
+    pub(super) fn gaps(&self, line: usize, cx: &App) -> Gaps {
         let hints = self.shown_hints(cx);
-        if hints.hints.is_empty() {
-            return Vec::new();
-        }
         let view = self.projection(cx);
         hints.gaps(line, &self.document, view.as_ref().map_or(&self.document, |view| &view.doc), view.as_deref())
     }
@@ -582,7 +594,7 @@ impl Editor {
         let left = |this: &Self, cx: &App| this.text_left(bounds, &this.gutter(cx), cx) - this.scroll.x;
         let known = self.preferred_x.filter(|_| self.preferred_column.is_some());
         let x = known.unwrap_or_else(|| {
-            let gaps = self.gaps(shown.line, cx).into_iter().filter(|gap| gap.column == shown.column);
+            let gaps = self.gaps(shown.line, cx).hints.into_iter().filter(|gap| gap.column == shown.column);
             let hints: f32 = gaps.take(self.past_hints()).map(|gap| gap.width).sum();
             self.x_of(shown, window, cx) - left(self, cx) + px(hints)
         });
@@ -757,7 +769,7 @@ impl Editor {
         let top = (line as i32 * line_height + (line_height - style.height) / 2) as f32;
         let mut earlier: Option<Gap> = None;
         let mut left = 0.;
-        for gap in gaps {
+        for gap in gaps.hints {
             // Hints at one place follow each other.
             left = match earlier {
                 Some(before) if before.column == gap.column => left + before.width,
