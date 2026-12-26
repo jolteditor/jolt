@@ -114,7 +114,7 @@ impl Editor {
     pub(super) fn wrapped_end_at(&self, point: Point<Pixels>, cx: &App) -> Option<Position> {
         let view = self.projection(cx)?;
         let metrics = self.metrics(cx);
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let row = ((point.y - bounds.origin.y + self.scroll.y) / metrics.line_height_px()).floor().max(0.) as usize;
         if row >= view.doc.line_count() {
             return None;

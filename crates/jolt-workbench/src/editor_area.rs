@@ -43,6 +43,7 @@ pub(crate) mod indents;
 mod line_status;
 mod places;
 mod scratches;
+mod staged_documents;
 pub(crate) use line_status::{FileChanges, changed_lines, changes_of, line_status_ranges, roll_back_changes};
 pub(crate) mod storage;
 mod tab_drag;
@@ -98,6 +99,8 @@ struct DiffTab {
     /// Each side's file, which the navigation bar shows for the current side (the viewer's
     /// `VIRTUAL_FILE`).
     files: [Option<DiffFile>; 2],
+    /// The file whose text in the index it shows, which is saved when the comparison goes.
+    staged: Option<PathBuf>,
     places: crate::diff_places::DiffPlaces,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -254,12 +257,13 @@ pub struct EditorArea {
     /// The files whose conflict between their document and their changed file waits for its
     /// dialog (`MemoryDiskConflictResolver`'s conflict queue), in the order they came; a save of
     /// one of them, or of the one whose dialog shows, is vetoed.
-    conflicts: Vec<PathBuf>,
+    conflicts: Vec<files::Stored>,
     recovery_dir: Option<PathBuf>,
     root: PathBuf,
     tabs: Vec<EditorTab>,
     /// The documents of files changed without a tab (`documents`).
     documents: Vec<EditorTab>,
+    staged_documents: Vec<staged_documents::StagedDocument>,
     active: Option<usize>,
     focus_handle: FocusHandle,
     line_status: line_status::LineStatusBases,
@@ -322,6 +326,8 @@ pub enum EditorAreaEvent {
     ToggleProblems(PathBuf),
     /// The caret of a file went to a problem.
     WentToProblem(PathBuf, jolt_editor::Diagnostic),
+    /// A document has unsaved changes now, or none any more.
+    UnsavedChanged,
     /// A file was saved.
     Saved(PathBuf),
     /// All unsaved files were saved, these.
@@ -389,6 +395,7 @@ impl EditorArea {
             root,
             tabs: Vec::new(),
             documents: Vec::new(),
+            staged_documents: Vec::new(),
             active: None,
             focus_handle: cx.focus_handle(),
             line_status: Default::default(),
@@ -532,10 +539,10 @@ impl EditorArea {
                 // A later request for the tab, or its closing, replaces this one.
                 _ if this.diffs_requested.get(&key).is_none_or(|requested| requested.load != load)
                     || (!focus && !this.tabs.iter().any(|tab| tab.path == key)) => {}
-                Ok((texts, local)) => {
+                Ok(contents) => {
                     let RequestedDiff { chain, index, .. } = &this.diffs_requested[&key];
                     let (counter, chain) = (crate::change_diff::counter(chain, *index), (*index, chain.len()));
-                    let titles = request.side_titles();
+                    let titles = request.side_titles(source.preview().is_some());
                     let title = source.title(&request);
                     let in_chain = request.titles.is_none();
                     let place = crate::clipboard_diff::ChainPlace {
@@ -546,11 +553,12 @@ impl EditorArea {
                         change_list: request.change_list(),
                         accept_texts: request.accept_texts(cx),
                         paths: request.title_paths(),
+                        has_plain_revision: request.staging,
                     };
-                    let view =
-                        cx.new(|cx| crate::clipboard_diff::ClipboardDiff::change(title, titles, texts, local.as_ref(), place, window, cx));
+                    let view = cx.new(|cx| crate::clipboard_diff::ClipboardDiff::change(title, titles, contents, place, window, cx));
                     // `DiffActionExecutor.getSelectedLine`: from the caret's line in the file's editor.
-                    let line = local.as_ref().filter(|_| !in_chain).map(|editor| editor.read(cx).caret().line);
+                    let local = request.local_path().filter(|_| !in_chain).and_then(|path| this.cached_editor(path));
+                    let line = local.map(|editor| editor.read(cx).caret().line);
                     let start = start.or_else(|| Some(crate::diff_viewer::Start::Line(1, line?)));
                     let mut places = match this.tabs.iter_mut().find(|tab| tab.path == key).map(|tab| &mut tab.content) {
                         Some(TabContent::Diff(diff)) => {
@@ -574,10 +582,11 @@ impl EditorArea {
                     let files = [&request.before, &request.after].map(|side| {
                         side.as_ref().map(|(revision, path)| DiffFile::new(path, *revision == crate::change_diff::Revision::Local))
                     });
+                    let staged = request.staged_path().map(Path::to_path_buf);
                     places.enter(request, start, &view, cx);
-                    let diff = DiffTab { view, source, files, places, _subscriptions: vec![go_to, jump] };
+                    let diff = DiffTab { view, source, files, staged, places, _subscriptions: vec![go_to, jump] };
                     this.put_diff(key, diff, focus, window, cx);
-                    this.release_compared(None, cx);
+                    this.release_compared(None, window, cx);
                 }
                 // DiffBundle `error.cant.show.diff.cant.load.revision.content`.
                 Err(error) => log::error!("Can't load revision content: {error}"),
@@ -631,7 +640,7 @@ impl EditorArea {
         let files = files.map(|path| path.map(|path| DiffFile::new(path, true)));
         self.put_diff(
             key,
-            DiffTab { view, source: DiffSource::Chain, files, places: Default::default(), _subscriptions: vec![jump] },
+            DiffTab { view, source: DiffSource::Chain, files, staged: None, places: Default::default(), _subscriptions: vec![jump] },
             true,
             window,
             cx,
@@ -816,18 +825,25 @@ impl EditorArea {
                                 other.update(cx, |other, cx| other.follow_document(&editor, change, cx));
                             }
                             tab.preview = false;
+                            let was_unsaved = tab.dirty();
                             tab.record(this.recovery_dir.as_deref(), cx);
+                            if tab.dirty() != was_unsaved {
+                                cx.emit(EditorAreaEvent::UnsavedChanged);
+                            }
                             // `LocalLineStatusTracker` follows the document's changes.
                             let path = tab.path.clone();
                             this.bookmarks.update(cx, |bookmarks, cx| bookmarks.text_changed(&path, change, cx));
                             this.refresh_line_status(&path, cx);
                             this.note_change(&path, cx);
                             this.notify_find(&path, &editor, change, cx);
-                            this.drop_lost_redos(&path, cx);
+                            this.drop_lost_redos(&files::Stored::Disk(path.clone()), cx);
                             cx.notify();
                         }
                     }
-                    EditorEvent::DocumentFollowed => {}
+                    EditorEvent::DocumentFollowed | EditorEvent::HistoryChanged => {}
+                    EditorEvent::ReplaceBeside { beside, name, edits } => {
+                        this.replace_beside(&editor, beside, name.clone(), edits.clone(), cx);
+                    }
                     // `trackMouseClick`: a press in the editor closes the marker popup.
                     EditorEvent::MousePressed => this.close_line_status_popup(cx),
                     EditorEvent::Navigated { from } => this.left(&editor, *from),
@@ -987,7 +1003,11 @@ impl EditorArea {
         let tab = self.tabs.remove(index);
         self.diffs_requested.remove(&tab.path);
         if tab.is_diff() {
-            self.release_compared(None, cx);
+            // The closing may be part of a save.
+            let area = cx.entity();
+            cx.defer(move |cx| {
+                cx.with_window(area.entity_id(), |window, cx| area.update(cx, |this, cx| this.release_compared(None, window, cx)));
+            });
         }
         self.active = match self.active {
             _ if self.tabs.is_empty() => None,
@@ -1887,6 +1907,7 @@ impl Render for EditorArea {
                 gpui::anchored().position(host.origin).position_mode(gpui::AnchoredPositionMode::Window).child(
                     // The old lines take no actions, and Escape closes the hint from them too.
                     div()
+                        .cursor_default()
                         .on_key_down(cx.listener(|area, event: &gpui::KeyDownEvent, window, cx| {
                             if event.keystroke.key == "escape" {
                                 area.escape_line_status_popup(window, cx);

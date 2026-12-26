@@ -113,7 +113,7 @@ impl Editor {
         if !single || extends || self.embedded.is_some() || self.block().is_some() || !GeneralSettings::get(cx).drag_text {
             return false;
         }
-        let in_gutter = event.position.x < self.text_left(self.painted.get().0, &self.gutter(cx), cx);
+        let in_gutter = event.position.x < self.text_left(self.painted.get(), &self.gutter(cx), cx);
         let Some((start, end)) = self.selection().filter(|_| !in_gutter) else { return false };
         // `isPointAfterSelectionEnd`.
         let after = event.position.x > self.x_of(self.visual_end(end, cx), window, cx)
@@ -192,7 +192,7 @@ impl Editor {
     /// `visibleSelectionOutline`: around the parts of the selection in view, on the window.
     fn selection_outline(&self, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
         let (start, end) = self.selection()?;
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let height = self.metrics(cx).line_height_px();
         let projection = self.projection(cx);
         let document = projection.as_ref().map_or(&self.document, |view| &view.doc);

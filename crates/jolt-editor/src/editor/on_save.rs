@@ -186,6 +186,9 @@ impl Editor {
             let (range, text) = difference(&old, &new);
             let name = ActionTexts::message("messages.UIBundle", "file.cache.conflict.action", &[], cx);
             self.in_named_command(name, |this| this.edit_beneath(range, text.to_owned(), |line| line_after(line, &hunks), false, cx));
+            if let Some(step) = self.undo.last_mut() {
+                step.asks = true;
+            }
         }
         self.changed_lines.keep(&[]);
         self.strip_later = false;
@@ -258,6 +261,25 @@ fn line_after(line: usize, hunks: &[crate::line_status::LineStatusRange]) -> usi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn undoing_a_reload_asks(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let document = std::sync::Arc::new(Document::from_text("one\n"));
+        let window = cx.add_window(|window, cx| Editor::new(document, window, cx));
+        let run = |editor: &mut Editor, window: &mut gpui::Window, cx: &mut Context<Editor>| {
+            editor.reload(&Document::from_text("two\n"), cx);
+            editor.type_text("x", window, cx);
+            editor.undo(cx);
+            assert_eq!(editor.text(), "two\n");
+            // This one waits for an answer.
+            editor.undo(cx);
+            assert_eq!((editor.text(), editor.asks_to_undo_reload(false, cx)), ("two\n".to_owned(), true));
+            editor.undo_or_redo(false, cx);
+            assert_eq!((editor.text(), editor.asks_to_undo_reload(true, cx)), ("one\n".to_owned(), true));
+        };
+        window.update(cx, run).unwrap();
+    }
 
     #[test]
     fn lines_after_a_reload() {

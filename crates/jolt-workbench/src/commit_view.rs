@@ -22,6 +22,7 @@
 
 mod message_policy;
 mod progress_panel;
+mod unsaved;
 mod workflow;
 
 use std::collections::{HashMap, HashSet};
@@ -51,12 +52,13 @@ use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, Inc
 use crate::commit_input_border::{self, commit_input_border};
 use crate::commit_message::{CommitMessage, message_text, set_message};
 use crate::context_menus::{ChangesSelection, Lead};
-use crate::editor_area::EditorArea;
+use crate::editor_area::{EditorArea, SaveReason};
 use crate::message_history::{self, FieldBounds};
 use crate::project_view::{OpenFile, file_icon_for};
 use crate::stage_tree::{self, FileEntry, Kind, NodeId, Operation, Place};
 use message_policy::MessagePolicy;
 use progress_panel::ProgressPanel;
+use unsaved::Unsaved;
 
 /// What the trees' selections can have done to them from the keyboard: the actions of `ChangesViewPopupMenu` and `Git.Stage.Tree.Menu`
 /// that work.
@@ -387,12 +389,20 @@ impl CommitView {
         let Some(repository) = self.repository.clone() else { return };
         let staging = self.staging;
         let with_ignored = if staging { &self.stage_tree } else { &self.changes_tree }.read(cx).shows_ignored();
+        let unsaved = self.editors.upgrade().map(|editors| Unsaved::of(editors.read(cx), cx)).unwrap_or_default();
+        self.editors.update(cx, |editors, cx| editors.refresh_staged_documents(cx)).ok();
         let task = cx.background_spawn(async move {
             let messages = (repository.prepared_message(), repository.commit_template());
             let result = if staging {
-                repository.status_records(with_ignored).map(Refreshed::Records)
+                repository.status_records(with_ignored).map(|mut records| {
+                    unsaved.add_to_records(&mut records, &repository);
+                    Refreshed::Records(records)
+                })
             } else {
-                repository.status(with_ignored).map(Refreshed::Status)
+                repository.status(with_ignored).map(|mut status| {
+                    unsaved.add_to_status(&mut status, &repository);
+                    Refreshed::Status(status)
+                })
             };
             (result, messages)
         });
@@ -454,7 +464,7 @@ impl CommitView {
             return self.diff_chain(cx);
         }
         let (files, index) = self.stage_tree.read(cx).selection_or_all(cx);
-        let request = |file: &&FileEntry| self.stage_request(file.kind, file.status, &file.path);
+        let request = |file: &&FileEntry| self.stage_request(file.kind, &file.path);
         let before = files[..index].iter().filter_map(request).count();
         (files.iter().filter_map(request).collect(), before)
     }
@@ -475,7 +485,7 @@ impl CommitView {
         let files: Vec<FileEntry> = tree.read(cx).all_files().into_iter().filter(|file| file.path == path).cloned().collect();
         let shown = files.into_iter().find(|file| {
             let of_file = match self.staging {
-                true => self.stage_request(file.kind, file.status, &file.path),
+                true => self.stage_request(file.kind, &file.path),
                 false => self.change_request(&file.path),
             };
             of_file.is_some_and(|of_file| of_file.is_same_change(request))
@@ -564,13 +574,26 @@ impl CommitView {
         });
     }
 
-    /// Stages or unstages files (`performStageOperation`), off the main thread, then reads the
-    /// state again.
+    /// Stages or unstages files (`performStageOperation`), as they are in the editors, which are saved first.
     fn perform(&mut self, operation: Operation, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let Some(repository) = self.repository.clone() else { return };
         if paths.is_empty() {
             return;
         }
+        let (this, editors) = (cx.entity(), self.editors.clone());
+        cx.defer(move |cx| {
+            if let Some(editors) = editors.upgrade() {
+                // `FileDocumentManager.saveAllDocuments`.
+                cx.with_window(editors.entity_id(), |window, cx| {
+                    editors.update(cx, |editors, cx| editors.save_all(SaveReason::Asked, window, cx))
+                });
+            }
+            this.update(cx, |this, cx| this.run_on_index(repository, operation, paths, cx));
+        });
+    }
+
+    /// Runs the operation off the main thread, then reads the state again.
+    fn run_on_index(&mut self, repository: Repository, operation: Operation, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let task = cx.background_spawn(async move {
             match operation {
                 Operation::Add => repository.add(&paths),
@@ -702,14 +725,13 @@ impl CommitView {
 
     /// The comparison of a file in the staging tree (`createTwoSidesDiffRequestProducer`):
     /// staged against `HEAD`, unstaged against the index, or an untracked file's content.
-    pub(crate) fn stage_request(&self, kind: Kind, status: Option<FileStatus>, path: &Path) -> Option<crate::change_diff::ChangeRequest> {
+    pub(crate) fn stage_request(&self, kind: Kind, path: &Path) -> Option<crate::change_diff::ChangeRequest> {
         let repository = self.repository.as_ref()?;
         let root = repository.root();
-        let added = status == Some(FileStatus::Added);
-        let deleted = status == Some(FileStatus::Deleted);
+        let record = || self.stage.records.iter().find(|record| record.path == path);
         match kind {
-            Kind::Staged => Some(crate::change_diff::ChangeRequest::stage(root, path, true, repository.head().as_deref(), added, deleted)),
-            Kind::Unstaged => Some(crate::change_diff::ChangeRequest::stage(root, path, false, None, added, deleted)),
+            Kind::Staged => Some(crate::change_diff::ChangeRequest::stage(root, record()?, true, repository.head().as_deref())),
+            Kind::Unstaged => Some(crate::change_diff::ChangeRequest::stage(root, record()?, false, None)),
             Kind::Untracked => Some(crate::change_diff::ChangeRequest::unversioned(root, path)),
             // `MergedProducer` shows a three-way merge, which isn't ported.
             _ => None,

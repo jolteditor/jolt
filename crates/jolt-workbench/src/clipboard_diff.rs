@@ -48,6 +48,8 @@ pub(super) struct ChainPlace {
     pub accept_texts: [Option<SharedString>; 2],
     /// Each side's file path as its title shows it (`DiffTitleWithDetailsCustomizers`).
     pub paths: [Option<String>; 2],
+    /// Whether the titles have the revisions in plain labels (`DiffTitle::has_plain_revision`).
+    pub has_plain_revision: bool,
 }
 
 /// Emitted to open a side's file (`Diff.OpenInEditor`).
@@ -60,6 +62,18 @@ pub(super) struct JumpToSource {
 }
 
 impl gpui::EventEmitter<JumpToSource> for ClipboardDiff {}
+
+/// What a side of a change's comparison shows.
+pub(crate) enum SideContent {
+    /// There is no file on this side.
+    Missing,
+    /// A revision's text, which can't be changed.
+    Text(String),
+    /// The document of a file, which an editor shows; it can be changed.
+    Document(Entity<jolt_editor::Editor>),
+    /// The same for a file's text in git's index.
+    Staged(Entity<jolt_editor::Editor>),
+}
 
 pub(super) struct ClipboardDiff {
     pub title: SharedString,
@@ -103,12 +117,13 @@ impl ClipboardDiff {
         let (start, end) = editor.read(cx).selected_range();
         let selection = (start < end).then_some(start..end);
         let prefix = if selection.is_some() { "Selection from " } else { "" };
-        let right_title = DiffTitle { revision: format!("{prefix}{name} ({})", path.parent().unwrap_or(path).display()), path: None };
+        let right_title =
+            DiffTitle { revision: format!("{prefix}{name} ({})", path.parent().unwrap_or(path).display()), ..Default::default() };
         let right = match selection {
             Some(part) => DiffSide::part_of(editor, part, right_title),
             None => DiffSide::document(editor, right_title),
         };
-        let left = DiffSide::text(clipboard, true, DiffTitle { revision: "From clipboard".into(), path: None });
+        let left = DiffSide::text(clipboard, true, DiffTitle { revision: "From clipboard".into(), ..Default::default() });
         let mut diff = Self::with_viewer(format!("Clipboard vs {name}").into(), [left, right], ChangeList::None, window, cx);
         diff.source_paths[1] = Some(path.to_path_buf());
         diff.viewer.update(cx, |viewer, cx| viewer.set_language(path, cx));
@@ -127,9 +142,9 @@ impl ClipboardDiff {
         cx: &mut Context<Self>,
     ) -> Self {
         let name = |path: &std::path::Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let left = DiffSide::document(source, DiffTitle { revision: other.display().to_string(), path: None });
+        let left = DiffSide::document(source, DiffTitle { revision: other.display().to_string(), ..Default::default() });
         let right_title = format!("{} ({})", name(path), path.parent().unwrap_or(path).display());
-        let right = DiffSide::document(editor, DiffTitle { revision: right_title, path: None });
+        let right = DiffSide::document(editor, DiffTitle { revision: right_title, ..Default::default() });
         let title = format!("{} vs {}", name(other), name(path));
         let mut diff = Self::with_viewer(title.into(), [left, right], ChangeList::None, window, cx);
         diff.source_paths = [other, path].map(|path| Some(path.to_path_buf()));
@@ -146,8 +161,8 @@ impl ClipboardDiff {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let left = DiffSide::text(left, false, DiffTitle { revision: left_title, path: None });
-        let right = DiffSide::document(editor, DiffTitle { revision: right_title, path: None });
+        let left = DiffSide::text(left, false, DiffTitle { revision: left_title, ..Default::default() });
+        let right = DiffSide::document(editor, DiffTitle { revision: right_title, ..Default::default() });
         Self::with_viewer(title.into(), [left, right], ChangeList::None, window, cx)
     }
 
@@ -164,7 +179,7 @@ impl ClipboardDiff {
         let text = |key: &str| ActionTexts::message("messages.DiffBundle", key, &[], cx).unwrap_or_default();
         let title = text("dialog.title.diff.for.range");
         let titles = ["diff.content.title.up.to.date", "diff.content.title.current.range"]
-            .map(|key| DiffTitle { revision: text(key).to_string(), path: None });
+            .map(|key| DiffTitle { revision: text(key).to_string(), ..Default::default() });
         let [left_title, right_title] = titles;
         let document = editor.read(cx).document().clone();
         let range = range.expanded(document.line_count(), base.split('\n').count());
@@ -177,33 +192,32 @@ impl ClipboardDiff {
     }
 
     /// A change's revisions (`ChangeDiffRequestProducer.createRequest`): `title` and each side's
-    /// title, and their text, none for a side there isn't. When `editor` shows the right side's file, that side follows its
-    /// document and can be changed; a revision can't be.
+    /// title and content.
     pub fn change(
         title: String,
         [left_title, right_title]: [String; 2],
-        [left, right]: [Option<String>; 2],
-        editor: Option<&Entity<jolt_editor::Editor>>,
+        [left, right]: [SideContent; 2],
         place: ChainPlace,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let ChainPlace { chain, counter, source_paths, change_list, accept_texts, paths: [left_path, right_path] } = place;
-        let side = |text: Option<String>, title: DiffTitle| match text {
-            Some(text) => DiffSide::text(text, false, title),
-            None => DiffSide::missing(title),
+        let ChainPlace { chain, counter, source_paths, change_list, accept_texts, paths: [left_path, right_path], has_plain_revision } =
+            place;
+        let has_document = [&left, &right].iter().any(|content| matches!(content, SideContent::Document(_) | SideContent::Staged(_)));
+        let side = |content: SideContent, title: DiffTitle| match content {
+            SideContent::Missing => DiffSide::missing(title),
+            SideContent::Text(text) => DiffSide::text(text, false, title),
+            SideContent::Document(editor) => DiffSide::document(&editor, title),
+            // Not a file of the project (`GitIndexVirtualFile`).
+            SideContent::Staged(editor) => DiffSide { inspected: jolt_editor::Inspected::Partly, ..DiffSide::document(&editor, title) },
         };
-        let left = side(left, DiffTitle { revision: left_title, path: left_path });
-        let right_title = DiffTitle { revision: right_title, path: right_path };
-        let right = match editor {
-            Some(editor) => DiffSide::document(editor, right_title),
-            None => side(right, right_title),
-        };
+        let left = side(left, DiffTitle { revision: left_title, path: left_path, has_plain_revision });
+        let right = side(right, DiffTitle { revision: right_title, path: right_path, has_plain_revision });
         let mut diff = Self::with_viewer(crate::change_diff::tab_title(&title).into(), [left, right], change_list, window, cx);
         diff.chain = chain;
         diff.counter = Some(counter);
         diff.viewer.update(cx, |viewer, _| viewer.set_accept_texts(accept_texts));
-        if let Some(path) = source_paths[1].as_ref().filter(|_| editor.is_none()) {
+        if let Some(path) = source_paths[1].as_ref().filter(|_| !has_document) {
             diff.viewer.update(cx, |viewer, cx| viewer.set_language(path, cx));
         }
         diff.source_paths = source_paths;

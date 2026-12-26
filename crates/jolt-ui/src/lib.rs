@@ -7,6 +7,7 @@ mod action_button;
 pub mod action_toolbar;
 pub mod alert_dialog;
 pub mod animator;
+pub mod application_activation;
 pub mod badge;
 pub mod balloon;
 pub mod bookmark_icon;
@@ -145,6 +146,7 @@ use gpui::{App, Hsla, IntoElement, ParentElement, Styled, div};
 
 /// Loads the bundled fonts and makes `theme_id` the active theme. Call once at startup.
 pub fn init(theme_id: &str, cx: &mut App) -> Result<(), jolt_theme::ThemeError> {
+    application_activation::init(cx);
     drag_image::init();
     fonts::load(cx);
     scrollbar::watch_style(cx);

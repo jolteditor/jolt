@@ -393,7 +393,7 @@ impl Editor {
 
         // A diff editor's shows no toolbar (`isToolbarEnabled` off).
         let small = self.kind == EditorKind::Diff || InspectionWidget::get(cx).compact || {
-            let (bounds, _) = self.painted.get();
+            let bounds = self.painted.get();
             let caret = self.shown_caret(self.projection(cx).as_deref());
             let y = f32::from(self.metrics(cx).line_height_px()) * caret.line as f32 - f32::from(self.scroll.y);
             let text_left = if mirrored { f32::from(mirrored_text_inset(cx)) } else { gutter_width };

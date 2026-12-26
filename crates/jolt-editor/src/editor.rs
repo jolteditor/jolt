@@ -39,7 +39,7 @@ pub(crate) mod caret_state;
 mod carets;
 pub(crate) mod code_lens;
 pub(crate) mod color_sample;
-mod commands;
+pub(crate) mod commands;
 pub(crate) mod completion;
 pub(crate) mod context_actions;
 mod declarations;
@@ -67,6 +67,7 @@ pub(crate) mod inlay_hints;
 pub(crate) mod inspection_popup;
 mod light_bulb;
 mod line_ends;
+mod line_widths;
 pub(crate) mod links;
 pub(crate) mod live_templates;
 mod mouse_carets;
@@ -474,8 +475,12 @@ pub enum EditorEvent {
     WentToProblem(diagnostics::Diagnostic),
     /// Undo or Redo at an edit that is a part of a change of several files.
     UndoCommand { id: u64, redo: bool },
+    /// Parts of this document are to be replaced while the editor of another is in use, as one step to undo in both.
+    ReplaceBeside { beside: gpui::WeakEntity<Editor>, name: Option<SharedString>, edits: Vec<(std::ops::Range<usize>, String)> },
     /// The document changed in another editor of the file.
     DocumentFollowed,
+    /// The steps to undo or redo are others, the text being the same.
+    HistoryChanged,
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -616,8 +621,9 @@ pub struct Editor {
     /// The font that the text shows in, if not the editors'.
     own_font: Option<font_sample::EditorFont>,
     preview_text: Option<font_sample::PreviewText>,
-    /// The bounds of the last paint and the widest line painted so far, for scrolling.
-    painted: Rc<Cell<(Bounds<Pixels>, Pixels)>>,
+    /// The bounds of the last paint.
+    painted: Rc<Cell<Bounds<Pixels>>>,
+    line_widths: Rc<RefCell<line_widths::LineWidths>>,
     /// Whether the view got too short to show the caret, which was in it.
     caret_covered: Rc<Cell<bool>>,
     /// Whether the view got so large that it shows more than there is.
@@ -762,6 +768,8 @@ pub struct Editor {
     inspected: Inspected,
     /// An edit by the owner, which a viewer takes.
     programmatic: bool,
+    /// It only has the document of a file that no tab shows.
+    unseen: bool,
     /// A file's editor's icons area starts at `START_ICON_AREA_WIDTH` and a gap follows it; a
     /// diff editor's line numbers take `DIFF_LINE_NUMBERS_COLOR` on the changes.
     kind: EditorKind,
@@ -850,6 +858,11 @@ struct Edit {
     command: Option<u64>,
     /// It is undone and redone together with the one before it.
     transparent: bool,
+    /// Made where no editor was in view, whose carets say nothing (`CommandBuilder.currentEditorState` is that of the editor with
+    /// the focus).
+    unseen: bool,
+    /// Undoing it asks first (`UndoConfirmationPolicy.REQUEST_CONFIRMATION`).
+    asks: bool,
 }
 
 impl Edit {
@@ -1006,6 +1019,8 @@ struct Frame {
     projection: Option<Rc<projection::Projection>>,
     /// The text that `document` shows.
     source: Arc<Document>,
+    /// Whether lines are wrapped.
+    wraps: bool,
     hints: inlay_hints::ShownHints,
     hint_style: Option<inlay_hints::HintStyle>,
     lenses: Option<code_lens::ShownLenses>,
@@ -1039,7 +1054,8 @@ struct Frame {
     metrics: EditorMetrics,
     number_font_size: Pixels,
     number_metrics: FontMetrics,
-    painted: Rc<Cell<(Bounds<Pixels>, Pixels)>>,
+    painted: Rc<Cell<Bounds<Pixels>>>,
+    line_widths: Rc<RefCell<line_widths::LineWidths>>,
     /// Whether the view got too short to show the caret, which was in it.
     caret_covered: Rc<Cell<bool>>,
     /// Whether the view got so large that it shows more than there is.
@@ -1160,7 +1176,7 @@ impl Editor {
     fn line_status_at(&self, y: Pixels, cx: &App) -> Vec<crate::line_status::LineStatusRange> {
         let Some(ranges) = self.line_status.as_ref().filter(|_| self.embedded.is_none()) else { return Vec::new() };
         let line_height = f32::from(self.metrics(cx).line_height_px());
-        let y = f32::from(y - self.painted.get().0.origin.y + self.scroll.y);
+        let y = f32::from(y - self.painted.get().origin.y + self.scroll.y);
         // `EditorGutterComponentImpl.getActiveRendererByMouseEvent`: a marker that isn't `LineStatusMarkerRenderer`'s own is where
         // its lines are, or the one that removed lines were before.
         if self.kind == EditorKind::ChangesSample {
@@ -1179,7 +1195,7 @@ impl Editor {
     /// under the caret's line, the popup's text over the editor's (`getEditorTextOffset`: the
     /// fragment's one-pixel border and two-pixel inset).
     pub fn line_status_anchor(&self, cx: &App) -> Point<Pixels> {
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let start = Position { line: self.caret.line, column: 0 };
         let row = self.projection(cx).map_or(start.line, |view| view.visual(start).line) + 1;
         let y = bounds.origin.y + self.metrics(cx).line_height_px() * row as f32 - self.scroll.y;
@@ -1190,7 +1206,7 @@ impl Editor {
     /// (`LineStatusMarkerDrawUtil.isInsideMarkerArea`).
     fn line_status_under(&self, position: Point<Pixels>, cx: &App) -> Vec<crate::line_status::LineStatusRange> {
         let gutter = self.gutter(cx);
-        let x = position.x - self.painted.get().0.origin.x;
+        let x = position.x - self.painted.get().origin.x;
         if self.mirrored || x < px(gutter.extra_right_free_painters_x()) || x >= px(gutter.width) {
             return Vec::new();
         }
@@ -1293,6 +1309,12 @@ impl Editor {
         cx.notify();
     }
 
+    /// Makes this an editor that nobody sees, which has the document of a file without a tab: its changes leave the carets of the
+    /// editors that follow it alone when they are undone.
+    pub fn set_unseen(&mut self) {
+        self.unseen = true;
+    }
+
     /// `EditorImpl.setRendererMode`: a viewer that shows no caret (`isCaretShown`), whose caret row
     /// is marked in the gutter only (`IterationState` takes no caret row attributes), and which no
     /// action finds (`EditorComponentImpl.uiDataSnapshot`), so that only the mouse works in it.
@@ -1349,7 +1371,7 @@ impl Editor {
         self.caret = self.position_of(offset.min(self.document.len_chars()));
         self.layout.reveal(offset);
         self.desired_x = None;
-        if self.painted.get().0.size.height > px(0.) {
+        if self.painted.get().size.height > px(0.) {
             self.scroll_caret_to_center(cx);
         } else {
             self.center_pending = true;
@@ -1382,8 +1404,8 @@ impl Editor {
         let field_columns = if self.field_bars { ADDITIONAL_COLUMNS } else { 1. };
         let (lines, mut columns) = if is_field { (0., field_columns) } else { self.kind.additional() };
         // `shouldRespectAdditionalColumns`.
-        let (bounds, widest) = self.painted.get();
-        if self.soft_wraps() && widest <= bounds.size.width - self.beside_text(&self.gutter(cx), cx) {
+        let bounds = self.painted.get();
+        if self.soft_wraps() && self.text_width(cx) <= bounds.size.width - self.beside_text(&self.gutter(cx), cx) {
             columns = 0.;
         }
         if is_field || self.kind != EditorKind::MainEditor || !cx.try_global::<crate::GeneralSettings>().is_some_and(|it| it.page_at_bottom)
@@ -1399,7 +1421,7 @@ impl Editor {
     /// visible height).
     pub fn max_scroll_y(&self, cx: &App) -> Pixels {
         let metrics = self.metrics(cx);
-        let (bounds, widest) = self.painted.get();
+        let (bounds, widest) = (self.painted.get(), self.text_width(cx));
         let gutter = self.gutter(cx);
         let projection = self.projection(cx);
         let doc = projection.as_ref().map_or(&self.document, |p| &p.doc);
@@ -1539,7 +1561,8 @@ impl Editor {
             sample: None,
             own_font: None,
             preview_text: None,
-            painted: Rc::new(Cell::new((Bounds::default(), px(0.)))),
+            painted: Rc::default(),
+            line_widths: Rc::default(),
             caret_covered: Default::default(),
             past_end: Default::default(),
             stripe,
@@ -1619,6 +1642,7 @@ impl Editor {
             auto_wrap: None,
             inspected: Inspected::Fully,
             programmatic: false,
+            unseen: false,
             kind: EditorKind::MainEditor,
             center_pending: false,
             from_top_pending: None,
@@ -1698,7 +1722,7 @@ impl Editor {
 
     /// The bounds the editor's text and gutter painted in last.
     pub fn painted_bounds(&self) -> Bounds<Pixels> {
-        self.painted.get().0
+        self.painted.get()
     }
 
     /// Where the text shows, beside the gutter (the content component's visible rectangle).
@@ -1785,7 +1809,7 @@ impl Editor {
         self.anchor = Some(self.position_of(start));
         self.move_caret(self.position_of(end), cx);
         // An editor that hasn't been shown has no visible area to center in yet.
-        if self.painted.get().0.size.height > px(0.) {
+        if self.painted.get().size.height > px(0.) {
             self.scroll_caret_to_center(cx);
         } else {
             self.center_pending = true;
@@ -1914,7 +1938,7 @@ impl Editor {
 
     fn clamp_scroll(&mut self, cx: &App) {
         let metrics = self.metrics(cx);
-        let (bounds, widest) = self.painted.get();
+        let (bounds, widest) = (self.painted.get(), self.text_width(cx));
         let gutter = self.gutter(cx);
         let projection = self.projection(cx);
         let range = scroll_ranges(
@@ -2148,15 +2172,15 @@ impl Editor {
 
     /// The editor's width, as last painted.
     pub(crate) fn view_width(&self) -> Pixels {
-        self.painted.get().0.size.width
+        self.painted.get().size.width
     }
 
     /// `EditorHeaderPanel.validateTree`: when the header grows or shrinks, the scroll position
     /// moves with it so the text stays where it was on screen.
     pub(crate) fn header_resized(&mut self, delta: Pixels, cx: &mut Context<Self>) {
-        let (mut bounds, widest) = self.painted.get();
+        let mut bounds = self.painted.get();
         bounds.size.height -= delta;
-        self.painted.set((bounds, widest));
+        self.painted.set(bounds);
         self.scroll.y += delta;
         self.clamp_scroll(cx);
         cx.notify();
@@ -2389,7 +2413,7 @@ impl Editor {
             self.layout.reveal(self.char_index(start));
             let line_height = self.metrics(cx).line_height_px();
             let top = line_height * self.projection(cx).map_or(start, |p| p.visual(start)).line as f32 - self.scroll.y;
-            if top < px(0.) || top >= self.painted.get().0.size.height {
+            if top < px(0.) || top >= self.painted.get().size.height {
                 self.scroll_to_center(start, cx);
             }
             cx.notify();
@@ -2671,7 +2695,7 @@ impl Editor {
     /// PopupFactoryImpl.guessBestPopupLocation places lists under the caret,
     /// falling back to a point inside the viewport when the caret is off screen.
     pub fn popup_position(&self, cx: &App) -> Point<Pixels> {
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let metrics = self.metrics(cx);
         let width = px(self.gutter(cx).width);
         let view = self.projection(cx);
@@ -2715,7 +2739,7 @@ impl Editor {
 
     /// `FileInEditorProcessor.showHint`: under the caret, or in the middle of the view's edge that it is beyond.
     pub fn hint_under_caret(&mut self, mut hint: EditorHint, cx: &mut Context<Self>) {
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let (width, height) = (f32::from(bounds.size.width) - self.gutter(cx).width, f32::from(bounds.size.height));
         let (left, top) = (f32::from(self.scroll.x), f32::from(self.scroll.y));
         let (x, y) = self.hint_place(self.caret_offset(), cx);
@@ -2825,7 +2849,7 @@ impl Editor {
     /// Where a click at a window point puts the caret (`EditorImpl.getTargetPosition`).
     fn place_under(&self, point: Point<Pixels>, window: &Window, cx: &App) -> caret_moves::Spot {
         let metrics = self.metrics(cx);
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let gutter = self.gutter(cx);
         let projection = self.projection(cx);
         let doc = projection.as_ref().map_or(&self.document, |p| &p.doc);
@@ -2843,7 +2867,7 @@ impl Editor {
         if self.embedded.is_some() {
             return;
         }
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let position = event.position;
         let (target, spot) = (self.position_at(position, window, cx), self.place_under(position, window, cx));
         window.focus(&self.focus_handle, cx);
@@ -2888,7 +2912,7 @@ impl Editor {
         // (`LineStatusMarkerPopupService.showPopupAt` with the mouse position), or goes to the first of several changes.
         let changes = if event.click_count == 1 { self.line_status_under(event.position, cx) } else { Vec::new() };
         if let Some(&range) = changes.first() {
-            let (bounds, _) = self.painted.get();
+            let bounds = self.painted.get();
             let line_height = self.metrics(cx).line_height_px();
             let row = ((event.position.y - bounds.origin.y + self.scroll.y) / line_height).floor() + 1.;
             let y = bounds.origin.y + line_height * row - self.scroll.y;
@@ -3214,6 +3238,8 @@ impl Editor {
             name: self.command_name.clone().flatten(),
             command: None,
             transparent: self.joins_step.take().is_some_and(|step| step > 0 && step == self.undo.len()) && !typing,
+            unseen: self.unseen,
+            asks: false,
         };
         let goes_on = typing && self.is_still_typing(edit.caret_before);
         // A line break that came with typing.
@@ -3493,7 +3519,7 @@ impl Editor {
         }
         // `calcVisualLineIncrement`: the line a page's height away.
         let page = {
-            let (bounds, _) = self.painted.get();
+            let bounds = self.painted.get();
             ((bounds.size.height / self.metrics(cx).line_height_px()).ceil() as usize).max(1)
         };
         let moves = matches!(base, "EditorLeft" | "EditorRight" | "EditorUp" | "EditorDown" | "EditorPageUp" | "EditorPageDown");
@@ -3983,7 +4009,7 @@ impl Editor {
 
     /// JBTabsImpl.getComponentImage uses the component's last laid-out size.
     pub fn thumbnail(&self, window: &Window, cx: &Context<Self>) -> EditorThumbnail {
-        let mut size = self.painted.get().0.size;
+        let mut size = self.painted.get().size;
         if size.width <= px(0.) || size.height <= px(0.) {
             size = gpui::size(px(500.), px(500.))
         }
@@ -4048,6 +4074,7 @@ impl Editor {
             line_numbers: self.line_numbers,
             line_height: metrics.line_height_px(),
             projection: projection.clone(),
+            wraps: self.soft_wraps(),
             source: self.document.clone(),
             hint_style: (!self.inlay_hints().is_empty()).then(|| inlay_hints::HintStyle::new(self, cx)),
             hints: self.shown_hints(cx),
@@ -4081,6 +4108,7 @@ impl Editor {
             number_font_size,
             number_metrics: FontMetrics::new(&theme.editor_font_family, number_font_size, gpui::FontWeight::NORMAL, cx),
             painted: self.painted.clone(),
+            line_widths: self.line_widths.clone(),
             caret_covered: self.caret_covered.clone(),
             past_end: self.past_end.clone(),
             vertical_range: self.plain_bar.as_ref().map_or_else(|| self.stripe.read(cx).range(), |bar| bar.read(cx).range()),
@@ -4267,7 +4295,7 @@ impl Editor {
             return Default::default();
         }
         let line_height = self.metrics(cx).line_height_px();
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let projection = self.projection(cx);
         let lines = projection.as_ref().map_or(&self.document, |p| &p.doc).line_count();
         let first = ((self.scroll.y / line_height).floor().max(1.) as usize - 1).min(lines - 1);
@@ -4331,7 +4359,7 @@ impl Render for Editor {
         self.keep_top_row(cx);
         self.update_search_marks(cx);
         if self.center_pending || self.from_top_pending.is_some() {
-            if self.painted.get().0.size.height > px(0.) {
+            if self.painted.get().size.height > px(0.) {
                 let centers = std::mem::take(&mut self.center_pending);
                 self.scroll_at_once();
                 if !centers {
@@ -4978,7 +5006,7 @@ impl Frame {
         }
 
         // The text, clipped to the area right of the gutter.
-        let mut widest = px(0.);
+        let mut widths = Vec::new();
         let text_metrics = self.metrics.font;
         let carets = window.with_content_mask(Some(ContentMask { bounds: self.text_clip(text_area) }), |window| {
             let mut carets = Vec::new();
@@ -5038,7 +5066,11 @@ impl Frame {
                 let display = self.display_line(line, text_area.size.width);
                 let shaped = self.shape_line(line, &display, &styles, window);
                 let x = text_x + display.x;
-                widest = widest.max(display.x + shaped.width);
+                // Only a part of a long line is laid out.
+                if !display.long {
+                    let lenses = self.lens_row(line).map_or(0., code_lens::LensRow::right);
+                    widths.push((line, f32::from(shaped.width).max(lenses)));
+                }
                 let x_for_column = |column: usize, past_hints: bool| {
                     text_x
                         + match past_hints {
@@ -5254,19 +5286,30 @@ impl Frame {
         if self.thumbnail {
             return;
         }
-        // The widest line seen so far: measuring every line of a giant file is not affordable.
         let depends_on_width = self.projection.is_some() || self.centered;
-        if depends_on_width && bounds.size.width != self.painted.get().0.size.width {
+        if depends_on_width && bounds.size.width != self.painted.get().size.width {
             window.refresh();
         }
-        let widest = if self.projection.is_some() { widest } else { widest.max(self.painted.get().1) };
+        let widest = {
+            let shown = line_widths::Shown {
+                document: &self.document,
+                source: &self.source,
+                view: self.projection.as_deref(),
+                hints: &self.hints,
+                metrics: &self.metrics,
+                wraps: self.wraps,
+            };
+            let mut known = self.line_widths.borrow_mut();
+            widths.into_iter().for_each(|(line, width)| known.insert(line, width, &shown));
+            px(known.text_painted(&shown))
+        };
         // `moveCaretIntoViewIfCoveredByToolWindowBelow`.
         let caret = line_height * self.caret.line as f32 - self.scroll.y;
-        if caret < self.painted.get().0.size.height && caret > bounds.size.height && bounds.size.height > px(0.) {
+        if caret < self.painted.get().size.height && caret > bounds.size.height && bounds.size.height > px(0.) {
             self.caret_covered.set(true);
             window.refresh();
         }
-        let (before, _) = self.painted.replace((bounds, widest));
+        self.painted.set(bounds);
         let (vertical, horizontal) = scroll_ranges(
             &self.document,
             &self.metrics,
@@ -5276,9 +5319,10 @@ impl Frame {
             self.scroll,
             self.additional,
         );
-        // `JBViewport.doLayout`: a view that grew past its content's end moves back.
-        let grew = bounds.size.height > before.size.height || bounds.size.width > before.size.width;
-        if grew && (self.scroll.y > vertical.max_offset() || self.scroll.x > horizontal.max_offset()) {
+        // `JBViewport.doLayout`: once the view or its content has another size, a view past the content's end moves back.
+        let sizes = |range: ScrollRange| (range.content, range.viewport);
+        let resized = sizes(self.vertical_range.get()) != sizes(vertical) || sizes(self.horizontal_range.get()) != sizes(horizontal);
+        if resized && (self.scroll.y > vertical.max_offset() || self.scroll.x > horizontal.max_offset()) {
             self.past_end.set(true);
             window.refresh();
         }
@@ -5739,7 +5783,7 @@ fn scroll_ranges(
         offset: scroll.y,
     };
     let horizontal = ScrollRange {
-        content: widest + px(additional_columns * metrics.space_width),
+        content: px((f32::from(widest) + additional_columns * metrics.space_width).trunc()),
         viewport: (bounds.size.width - gutter_width).max(px(0.)),
         offset: scroll.x,
     };

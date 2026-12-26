@@ -36,6 +36,7 @@ use gpui::{
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
+use jolt_ui::application_activation::ApplicationActivation;
 use jolt_ui::content_tab::ContentTab;
 use jolt_ui::current_theme::{islands, main_toolbar as main_toolbar_theme, tool_window, window as window_theme};
 use jolt_ui::help_tooltip::HelpTooltip;
@@ -262,25 +263,30 @@ impl Workbench {
                 let dialogs = jolt_ui::dialog::modeless_dialogs(window, cx);
                 let floats: Vec<_> = this.floating.values().map(|float| (*float).into()).chain(find).chain(dialogs).collect();
                 jolt_ui::owned_window::order_above_owner(window, floats, cx);
-                let syncs = jolt_settings::GeneralOptions::get(cx).sync_on_activation;
-                if syncs {
-                    this.editors.update(cx, |ed, cx| ed.reload(&[], window, cx));
-                }
                 crate::main_menu::refresh(this.root.clone(), cx);
-                // Files, nesting and last-modified details can change outside the IDE.
-                if syncs {
-                    this.project_view.update(cx, |view, cx| view.refresh(cx));
-                    let held = std::mem::take(&mut this.held_changes);
-                    this.files_changed(held.into(), window, cx);
-                }
                 crate::main_menu::set_editor(this.editors.read(cx).edit_menu_state(window, cx), cx);
                 crate::main_menu::set_places(this.editors.read(cx).places_state(), cx);
             } else {
-                if jolt_settings::GeneralOptions::get(cx).save_on_deactivation {
+                crate::main_menu::set_editor(None, cx);
+            }
+        })
+        .detach();
+        // `SaveAndSyncHandlerImpl.listenIdleAndActivate`.
+        cx.observe_global_in::<ApplicationActivation>(window, |this, window, cx| {
+            let options = jolt_settings::GeneralOptions::get(cx);
+            let (saves, syncs) = (options.save_on_deactivation, options.sync_on_activation);
+            if !ApplicationActivation::is_active(cx) {
+                // `canSyncOrSave`.
+                if saves && !jolt_ui::dialog::has_modal(cx) {
                     this.editors.update(cx, |ed, cx| ed.save_all(crate::editor_area::SaveReason::Deactivated, window, cx));
                 }
                 this.save_workspace(cx);
-                crate::main_menu::set_editor(None, cx);
+            } else if syncs {
+                this.editors.update(cx, |ed, cx| ed.reload(&[], window, cx));
+                // Files, nesting and last-modified details can change outside the IDE.
+                this.project_view.update(cx, |view, cx| view.refresh(cx));
+                let held = std::mem::take(&mut this.held_changes);
+                this.files_changed(held.into(), window, cx);
             }
         })
         .detach();
@@ -556,6 +562,7 @@ impl Workbench {
         });
         let tab_menu = cx.subscribe_in(&editors, window, |this, _, event: &crate::editor_area::EditorAreaEvent, window, cx| match event {
             crate::editor_area::EditorAreaEvent::VcsChanged => this.refresh_vcs(cx),
+            crate::editor_area::EditorAreaEvent::UnsavedChanged => this.commit_view.update(cx, |view, cx| view.refresh(cx)),
             crate::editor_area::EditorAreaEvent::SelectInProject(folder) => this.select_in_project(folder, window, cx),
             crate::editor_area::EditorAreaEvent::FilesChanged => {
                 this.project_view.update(cx, |view, cx| view.refresh(cx));
@@ -634,7 +641,7 @@ impl Workbench {
         let file_watcher = cx.new(|cx| crate::file_watcher::FileWatcher::new(root.clone(), cx));
         cx.subscribe_in(&file_watcher, window, |this, _, event: &crate::file_watcher::FilesChanged, window, cx| {
             let options = jolt_settings::GeneralOptions::get(cx);
-            if options.sync_in_background || options.sync_on_activation && window.is_window_active() {
+            if options.sync_in_background || options.sync_on_activation && ApplicationActivation::is_active(cx) {
                 this.files_changed(event.0.clone(), window, cx);
             } else {
                 this.held_changes.extend(&event.0);
@@ -2412,7 +2419,6 @@ impl Workbench {
         Some(items)
     }
 
-    /// The files with unsaved changes in the editors.
     pub(crate) fn log_view(&self) -> &Entity<GitLogView> {
         &self.log_view
     }
@@ -2421,8 +2427,10 @@ impl Workbench {
         self.editors.update(cx, |editors, cx| editors.save_all(crate::editor_area::SaveReason::Idle, window, cx));
     }
 
+    /// The files with unsaved changes in the editors, then those whose staged text is unsaved.
     pub(crate) fn unsaved_files(&self, cx: &App) -> Vec<PathBuf> {
-        self.editors.read(cx).unsaved_paths()
+        let editors = self.editors.read(cx);
+        editors.unsaved_paths().into_iter().chain(editors.unsaved_staged_paths()).collect()
     }
 
     /// Runs a gear menu choice in the main window.

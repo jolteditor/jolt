@@ -161,7 +161,7 @@ impl Editor {
             y: line as i32 * line_height,
             line_height,
             bounds: (first as i32 * line_height, (last as i32 + 1) * line_height),
-            height: f32::from(self.painted.get().0.size.height) as i32,
+            height: f32::from(self.painted.get().size.height) as i32,
             settings,
         }
     }
@@ -171,7 +171,7 @@ impl Editor {
     pub(super) fn scroll_to_caret(&mut self, cx: &App) {
         self.begin_scroll();
         self.reveal_column = true;
-        if self.painted.get().0.size.height > px(0.) {
+        if self.painted.get().size.height > px(0.) {
             self.scroll.y = px(self.vertical(self.caret, cx).relative(f32::from(self.scroll.y) as i32) as f32);
         }
         self.clamp_scroll(cx);
@@ -181,7 +181,7 @@ impl Editor {
     pub fn make_caret_visible(&mut self, cx: &mut Context<Self>) {
         self.begin_scroll();
         (self.reveal_column, self.reveal_from_start) = (true, true);
-        if self.painted.get().0.size.height > px(0.) {
+        if self.painted.get().size.height > px(0.) {
             self.scroll.y = px(self.vertical(self.caret, cx).visible(f32::from(self.scroll.y) as i32) as f32);
         }
         self.clamp_scroll(cx);
@@ -192,7 +192,7 @@ impl Editor {
     pub(super) fn is_in_view(&self, offset: usize, cx: &App) -> bool {
         let (x, y) = self.hint_place(offset, cx);
         let (x, y) = (px(x) - self.scroll.x, px(y) - self.scroll.y);
-        let size = self.painted.get().0.size;
+        let size = self.painted.get().size;
         x >= px(0.) && y >= px(0.) && x < size.width - px(self.gutter(cx).width) && y < size.height
     }
 
@@ -231,7 +231,7 @@ impl Editor {
     pub(super) fn scroll_page(&mut self, down: bool, cx: &App) {
         self.begin_scroll();
         let line = self.metrics(cx).line_height_px();
-        let page = line * (self.painted.get().0.size.height / line).floor();
+        let page = line * (self.painted.get().size.height / line).floor();
         let y = self.scroll.y + if down { page } else { -page };
         // `adjustYToVisualLineBase`.
         self.scroll.y = line * (y / line).floor();
@@ -240,7 +240,7 @@ impl Editor {
 
     /// Scrolls sideways to the caret, if it was scrolled to since the last frame.
     pub(super) fn reveal_caret_column(&mut self, window: &Window, cx: &App) {
-        let (bounds, widest) = self.painted.get();
+        let bounds = self.painted.get();
         let gutter = self.gutter(cx);
         let width = bounds.size.width - self.beside_text(&gutter, cx);
         if !self.reveal_column || width <= px(0.) {
@@ -258,8 +258,8 @@ impl Editor {
         let start = self.text_left(bounds, &gutter, cx) - self.scroll.x;
         let in_tab = px(self.in_tab() as f32 * self.metrics(cx).space_width);
         let x = |column| self.x_of(Position { column, ..caret }, window, cx) - start;
-        // The line may be wider than those painted so far.
-        self.painted.set((bounds, widest.max(x(end))));
+        // The line may be wider than it is taken for (`EditorSizeManager` never takes the caret's for its columns).
+        self.note_line_width(caret.line, x(end), cx);
         let space = crate::gutter::string_width(self.metrics(cx).space_width) as i32;
         let left = f32::from(self.scroll.x);
         let settings = cx.try_global::<crate::GeneralSettings>().map(|settings| settings.scrolling).unwrap_or_default();
@@ -298,7 +298,7 @@ impl Editor {
             return;
         }
         self.caret_animation.borrow_mut().motion.is_dragged = true;
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let gutter = self.gutter(cx);
         let left = self.text_left(bounds, &gutter, cx);
         let right = left + bounds.size.width - self.beside_text(&gutter, cx);

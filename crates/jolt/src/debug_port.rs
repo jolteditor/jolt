@@ -153,9 +153,9 @@ struct State {
     held: Modifiers,
     /// The window commands act on, as an index into the app's windows (`use N`).
     target: usize,
-    /// The native window `fakeactive` makes key once the command returns.
+    /// The native window `fakeactive` makes key once the command returns; none for `fakeinactive`.
     #[cfg(target_os = "macos")]
-    fake_key: Option<usize>,
+    fake_key: Option<Option<usize>>,
 }
 
 impl State {
@@ -825,7 +825,13 @@ impl State {
                 // (a locked screen): it reports itself key and its delegate hears it became key.
                 #[cfg(target_os = "macos")]
                 "fakeactive" => {
-                    self.fake_key = Some(fake_key::native_window(window).ok_or("no native window")?);
+                    self.fake_key = Some(Some(fake_key::native_window(window).ok_or("no native window")?));
+                    return Ok("ok".into());
+                }
+                // The window that `fakeactive` made active isn't any more, as if another application was used.
+                #[cfg(target_os = "macos")]
+                "fakeinactive" => {
+                    self.fake_key = Some(None);
                     return Ok("ok".into());
                 }
                 // Clicks the window's close button (`performClose:`). It runs from the run loop, as
@@ -1133,8 +1139,8 @@ mod fake_key {
         }
     }
 
-    /// Marks the window key (and no other), and tells the delegates as AppKit would.
-    pub(super) fn make_key(native: usize) {
+    /// Has the window's class answer `isKeyWindow` from the windows marked here.
+    fn patch_class(native: usize) {
         let window = native as *mut AnyObject;
         // SAFETY: a live window from `native_window`, on the main thread; the replacement keeps
         // the method's signature (its type encoding is the original's).
@@ -1157,12 +1163,22 @@ mod fake_key {
                     }
                 }
             }
+        }
+    }
+
+    /// Marks the window key (and no other), or none, and tells the delegates as AppKit would.
+    pub(super) fn make_key(native: Option<usize>) {
+        if let Some(native) = native {
+            patch_class(native);
+        }
+        // SAFETY: only windows that are open are asked, on the main thread.
+        unsafe {
             let resigned: Vec<usize> = {
                 let mut key = KEY.lock().expect("key windows");
                 let key = key.get_or_insert_with(HashSet::new);
-                let others = key.iter().copied().filter(|&other| other != native).collect();
+                let others = key.iter().copied().filter(|&other| Some(other) != native).collect();
                 key.clear();
-                key.insert(native);
+                key.extend(native);
                 others
             };
             let nil: *mut AnyObject = std::ptr::null_mut();
@@ -1184,7 +1200,8 @@ mod fake_key {
                     let _: () = msg_send![delegate, windowDidResignKey: nil];
                 }
             }
-            let delegate: *mut AnyObject = msg_send![window, delegate];
+            let Some(native) = native else { return };
+            let delegate: *mut AnyObject = msg_send![native as *mut AnyObject, delegate];
             if !delegate.is_null() {
                 let _: () = msg_send![delegate, windowDidBecomeKey: nil];
             }

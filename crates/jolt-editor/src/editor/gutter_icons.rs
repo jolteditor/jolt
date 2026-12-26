@@ -200,12 +200,20 @@ impl Editor {
                 .size(px(side));
             match icon {
                 Icon::Marker(icon) => {
+                    let (focus, control_focus) = (self.focus_handle.clone(), self.focus_handle.clone());
                     let on_click = icon.on_click.clone();
                     let on_control_click = icon.on_click.clone();
                     base.cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        // `MyMouseAdapter.mousePressed`: any press in the editor gives it the focus.
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            window.focus(&focus, cx);
+                            cx.stop_propagation();
+                        })
                         // It has no menu (`getPopupMenuActions`). A click with Control comes as one of the right button on macOS.
-                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                            window.focus(&control_focus, cx);
+                            cx.stop_propagation();
+                        })
                         .on_mouse_up(MouseButton::Right, move |_, window, cx| {
                             if cfg!(target_os = "macos") && jolt_ui::popup_window::held_modifiers(window, cx).control {
                                 on_control_click(window, cx);

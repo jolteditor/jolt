@@ -7,6 +7,7 @@
 //! its edit names the command, and undoing it is left to the one who knows the other files.
 
 use super::*;
+use jolt_ui::popup_menu::ActionTexts;
 
 impl Editor {
     /// Whether there is anything to undo or redo.
@@ -25,9 +26,10 @@ impl Editor {
 
     /// Makes the command one to undo here, though it leaves the text as it is
     /// (`MentionOnlyUndoableAction`): one that renamed the file.
-    pub fn mention_command(&mut self, id: u64) {
+    pub fn mention_command(&mut self, id: u64, cx: &mut Context<Self>) {
         self.undo.push(self.command_edit(id, 0, String::new(), String::new()));
         self.redo.clear();
+        cx.emit(EditorEvent::HistoryChanged);
     }
 
     fn command_edit(&self, id: u64, start: usize, removed: String, inserted: String) -> Edit {
@@ -43,6 +45,8 @@ impl Editor {
             name: None,
             command: Some(id),
             transparent: false,
+            unseen: false,
+            asks: false,
         }
     }
 
@@ -51,15 +55,21 @@ impl Editor {
         if redo { &self.redo } else { &self.undo }.last()?.command
     }
 
+    /// Whether something was changed after the last step that is undone with it, as spaces stripped by a save are.
+    pub fn has_transparent_step(&self) -> bool {
+        self.undo.last().is_some_and(|step| step.transparent)
+    }
+
     /// Whether the command can still be redone, now or after others.
     pub fn may_redo_command(&self, id: u64) -> bool {
         self.redo.iter().any(|edit| edit.command == Some(id))
     }
 
     /// Forgets a command that can't be redone any more, and what was undone before it.
-    pub fn forget_redo(&mut self, id: u64) {
+    pub fn forget_redo(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(at) = self.redo.iter().position(|edit| edit.command == Some(id)) {
             self.redo.drain(..=at);
+            cx.emit(EditorEvent::HistoryChanged);
         }
     }
 
@@ -117,6 +127,60 @@ impl Editor {
         }
         command.is_some()
     }
+
+    /// Asks before undoing that the file was read again, or a step that goes with it (`UndoableGroup.shouldAskConfirmation`);
+    /// whether it did.
+    pub(super) fn asks_to_undo_reload(&self, redo: bool, cx: &mut Context<Self>) -> bool {
+        // A step and those that go with it.
+        let asks = if redo {
+            let more = self.redo.iter().rev().skip(1).take_while(|step| step.transparent);
+            self.redo.last().into_iter().chain(more).any(|step| step.asks)
+        } else {
+            let first = self.undo.iter().rposition(|step| !step.transparent).unwrap_or(0);
+            self.undo[first..].iter().any(|step| step.asks)
+        };
+        if asks {
+            let text = undo_question(&self.step_name(redo, cx).unwrap_or_default(), redo, cx);
+            let this = cx.entity();
+            cx.defer(move |cx| {
+                let editor = this.clone();
+                let undo = move |cx: &mut App| editor.update(cx, |editor, cx| editor.undo_or_redo(redo, cx));
+                cx.with_window(this.entity_id(), |window, cx| confirm_undo(text, redo, undo, window, cx));
+            });
+        }
+        asks
+    }
+}
+
+const IDE: &str = "messages.IdeBundle";
+
+/// The question whether to undo or redo the command `name` (`UndoRedo.askUser`, `Undo.getActionName`), which may have none.
+pub fn undo_question(name: &str, redo: bool, cx: &App) -> String {
+    let (key, unnamed) =
+        if redo { ("redo.command", "action.redo.description.empty") } else { ("undo.command", "action.undo.description.empty") };
+    let unnamed = name.is_empty().then(|| ActionTexts::message("messages.ActionsBundle", unnamed, &[], cx)).flatten();
+    format!("{}?", ActionTexts::message(IDE, key, &[unnamed.as_deref().unwrap_or(name)], cx).unwrap_or_default())
+}
+
+/// Asks `question` before undoing or redoing (`UndoRedo.showDialog`: `Messages.showOkCancelDialog`); then does it, if the answer
+/// is yes.
+pub fn confirm_undo(question: String, redo: bool, undo: impl FnOnce(&mut App) + 'static, window: &Window, cx: &mut App) {
+    let title = if redo { "redo.dialog.title" } else { "undo.dialog.title" };
+    let options = jolt_ui::alert_dialog::AlertOptions {
+        title: ActionTexts::message(IDE, title, &[], cx).unwrap_or_default().into(),
+        message: question.into(),
+        options: vec!["OK".into(), "Cancel".into()],
+        default: 0,
+        icon: jolt_ui::alert_dialog::AlertIcon::Question,
+        do_not_ask: None,
+        help: false,
+    };
+    let answered = move |choice, cx: &mut App| {
+        if choice == Some(0) {
+            cx.defer(undo);
+        }
+    };
+    jolt_ui::alert_dialog::AlertDialog::show(options, window, answered, cx);
 }
 
 /// Where two texts differ: from which character on, and what stands there in each.

@@ -226,6 +226,8 @@ impl Editor {
             name,
             command: None,
             transparent: false,
+            unseen: false,
+            asks: false,
         });
     }
 

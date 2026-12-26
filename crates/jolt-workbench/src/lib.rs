@@ -428,8 +428,6 @@ fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<
     })
 }
 
-/// The files with unsaved changes in a window's workbench, for development tools; none when the
-/// window holds no workbench.
 /// The Git log table's selection, for the debug port: the selected rows, the anchor, the lead,
 /// the rows in view and the view's offset, as the reference's `tablesel` reports a table's.
 pub fn log_selection(window: &gpui::Window, cx: &App) -> Option<String> {
@@ -437,6 +435,8 @@ pub fn log_selection(window: &gpui::Window, cx: &App) -> Option<String> {
     Some(workbench.read(cx).log_view().read(cx).describe_selection(cx))
 }
 
+/// The files with unsaved changes in a window's workbench, and those whose staged text is unsaved, for development tools; none
+/// when the window holds no workbench.
 pub fn unsaved_files(window: &gpui::Window, cx: &App) -> Option<Vec<PathBuf>> {
     let workbench = window.root::<workbench::Workbench>().flatten()?;
     Some(workbench.read(cx).unsaved_files(cx))

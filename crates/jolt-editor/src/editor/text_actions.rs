@@ -498,7 +498,7 @@ impl Editor {
             }
             "EditorMoveToPageTop" | "EditorMoveToPageBottom" => {
                 let line_height = self.metrics(cx).line_height_px();
-                let height = self.painted.get().0.size.height;
+                let height = self.painted.get().size.height;
                 // The first or last row that is wholly in view.
                 let row = if id == "EditorMoveToPageTop" {
                     (self.scroll.y / line_height).ceil()

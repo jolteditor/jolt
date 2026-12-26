@@ -100,6 +100,7 @@ pub const PAGES: &[Page] = &[
 #[cfg(test)]
 const NOT_SHOWN: &[(&str, &str)] = &[
     ("animator", "timing"),
+    ("application_activation", "whether the application has the focus"),
     ("clipboard", "the clipboard"),
     ("closest_match", "picks what a search selects"),
     ("color_util", "arithmetic on colors"),

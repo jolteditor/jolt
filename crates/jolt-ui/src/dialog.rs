@@ -149,6 +149,11 @@ pub fn is_modal(window: &Window, cx: &App) -> bool {
     cx.try_global::<ModalWindows>().is_some_and(|windows| windows.0.contains(&window.window_handle()))
 }
 
+/// Whether a modal dialog is open (`LaterInvocator.isInModalContext`).
+pub fn has_modal(cx: &App) -> bool {
+    cx.try_global::<ModalWindows>().is_some_and(|windows| !windows.0.is_empty())
+}
+
 /// The modal dialog that blocks `window`, if one does.
 fn modal_blocker(window: &Window, cx: &App) -> Option<gpui::AnyWindowHandle> {
     let top = *cx.try_global::<ModalWindows>()?.0.last()?;

@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
+use jolt_git::{ContentVersion, StatusRecord};
 use jolt_ui::popup_menu::ActionTexts;
 
 use crate::diff_viewer::ChangeList;
@@ -93,6 +94,12 @@ impl ChangeRequest {
         self.after.as_ref().filter(|(revision, _)| *revision == Revision::Local).map(|(_, path)| path.as_path())
     }
 
+    /// The file whose text in the index one of the sides shows.
+    pub(crate) fn staged_path(&self) -> Option<&Path> {
+        let staged = [&self.before, &self.after].into_iter().flatten().find(|(revision, _)| *revision == Revision::Staged);
+        staged.map(|(_, path)| path.as_path())
+    }
+
     /// Each side's file in the work tree (`FileContextByPath`), if there is one at its path: Jump to Source opens it.
     pub(crate) fn source_paths(&self) -> [Option<PathBuf>; 2] {
         [&self.before, &self.after].map(|side| side.as_ref().map(|(_, path)| path.clone()).filter(|path| path.is_file()))
@@ -139,15 +146,15 @@ impl ChangeRequest {
         }
     }
 
-    /// The staging area's staged (`compareHeadWithStaged`) or unstaged (`compareStagedWithLocal`)
-    /// change of a file; `added` and `deleted` say which side is missing.
-    pub(crate) fn stage(root: &Path, path: &Path, staged: bool, head: Option<&str>, added: bool, deleted: bool) -> Self {
-        let file = root.join(path);
+    /// The staging area's staged (`compareHeadWithStaged`) or unstaged (`compareStagedWithLocal`) change of a file, with its
+    /// revision in the last commit, if there is one.
+    pub(crate) fn stage(root: &Path, record: &StatusRecord, staged: bool, head: Option<&str>) -> Self {
+        let side = |version, revision| record.has(version).then(|| (revision, root.join(record.path_in(version))));
         let (before, after) = if staged {
-            let before = head.filter(|_| !added).map(|head| (Revision::Commit(head.to_owned()), file.clone()));
-            (before, (!deleted).then(|| (Revision::Staged, file)))
+            let before = head.and_then(|head| side(ContentVersion::Head, Revision::Commit(head.to_owned())));
+            (before, side(ContentVersion::Staged, Revision::Staged))
         } else {
-            (Some((Revision::Staged, file.clone())), (!deleted).then(|| (Revision::Local, file)))
+            (side(ContentVersion::Staged, Revision::Staged), side(ContentVersion::Local, Revision::Local))
         };
         Self { root: root.to_path_buf(), before, after, staging: true, titles: None, included: None, group: 0 }
     }
@@ -201,7 +208,11 @@ impl ChangeRequest {
     pub(crate) fn title(&self) -> String {
         let [before, after] = [&self.before, &self.after].map(|side| side.as_ref().map(|(_, path)| path.as_path()));
         // `DiffActionExecutor`: the title of the file as it is now.
-        let title = modification_title(if self.titles.is_some() { after } else { before }, after);
+        let title = match (before, after) {
+            // `GitStageDiffUtil.getTitle` gives the path a renamed file had as the one after.
+            (Some(before), Some(after)) if self.staging && before != after => modification_title(Some(after), Some(before)),
+            _ => modification_title(if self.titles.is_some() { after } else { before }, after),
+        };
         // VcsBundle `change.dialog.title.change.list.name`, of the default change list.
         if self.change_list() == ChangeList::None { title } else { format!("{title} [{}]", crate::stage_tree::Kind::Changes.text()) }
     }
@@ -215,13 +226,15 @@ impl ChangeRequest {
     }
 
     /// Each side's title: `getRevisionTitle` with the base and your version for a missing side,
-    /// or the staging area's.
-    pub(crate) fn side_titles(&self) -> [String; 2] {
+    /// or the staging area's, whose preview (`in_preview`) doesn't tell the commit.
+    pub(crate) fn side_titles(&self, in_preview: bool) -> [String; 2] {
         if let Some(titles) = &self.titles {
             return titles.clone();
         }
         let title = |side: &Option<(Revision, PathBuf)>, default: &str| match side.as_ref().map(|(revision, _)| revision) {
             None => default.to_owned(),
+            // `GitUtil.HEAD`.
+            Some(Revision::Commit(_)) if self.staging && in_preview => "HEAD".to_owned(),
             // `VcsUtil.getShortRevisionString`: `DvcsUtil.getShortHash`.
             Some(Revision::Commit(hash)) => short_hash(hash).to_owned(),
             // GitBundle `stage.content.staged`.
@@ -233,23 +246,26 @@ impl ChangeRequest {
         [title(&self.before, "Base version"), title(&self.after, "Your version")]
     }
 
-    /// Reads each side's text, none for a missing side (`createContent`'s `createEmpty`).
-    /// The local side is read only when `local` doesn't have it already.
-    pub(crate) fn load(&self, local: Option<String>) -> Result<[Option<String>; 2], String> {
-        let repository = jolt_git::Repository::discover(&self.root).ok_or_else(|| "Not a Git repository".to_owned())?;
-        let read = |side: &Option<(Revision, PathBuf)>, local: Option<String>| -> Result<Option<String>, String> {
+    /// Reads each side's text, none for a missing side (`createContent`'s `createEmpty`), but for the revisions of which `known`
+    /// has the text already.
+    pub(crate) fn load(
+        &self,
+        repository: &jolt_git::Repository,
+        known: impl Fn(&Revision) -> Option<String>,
+    ) -> Result<[Option<String>; 2], String> {
+        let read = |side: &Option<(Revision, PathBuf)>| -> Result<Option<String>, String> {
             let Some((revision, path)) = side else { return Ok(None) };
+            if let Some(text) = known(revision) {
+                return Ok(Some(text));
+            }
             let bytes = match revision {
                 Revision::Commit(hash) => repository.file_content(hash, path).map_err(|e| e.0)?,
                 Revision::Staged => repository.file_content("", path).map_err(|e| e.0)?,
-                Revision::Local => match local {
-                    Some(text) => return Ok(Some(text)),
-                    None => std::fs::read(path).map_err(|e| e.to_string())?,
-                },
+                Revision::Local => std::fs::read(path).map_err(|e| e.to_string())?,
             };
             Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
         };
-        Ok([read(&self.before, None)?, read(&self.after, local)?])
+        Ok([read(&self.before)?, read(&self.after)?])
     }
 }
 
@@ -318,10 +334,16 @@ mod tests {
     fn sides_are_titled_by_revision() {
         let change = jolt_git::Change { path: "a.rs".into(), status: jolt_git::FileStatus::Modified, old_path: None };
         let request = ChangeRequest::local(Path::new("/p"), &change, Some("0123456789"));
-        assert_eq!(request.side_titles(), ["01234567", "Current version"]);
+        assert_eq!(request.side_titles(true), ["01234567", "Current version"]);
         let added = jolt_git::Change { status: jolt_git::FileStatus::Added, ..change };
-        assert_eq!(ChangeRequest::local(Path::new("/p"), &added, Some("0123456789")).side_titles(), ["Base version", "Current version"]);
-        let staged = ChangeRequest::stage(Path::new("/p"), Path::new("a.rs"), false, None, false, false);
-        assert_eq!(staged.side_titles(), ["Staged", "Local"]);
+        let request = ChangeRequest::local(Path::new("/p"), &added, Some("0123456789"));
+        assert_eq!(request.side_titles(true), ["Base version", "Current version"]);
+        let record = StatusRecord { index: 'R', work_tree: 'M', path: "b.rs".into(), orig_path: Some("a.rs".into()) };
+        let unstaged = ChangeRequest::stage(Path::new("/p"), &record, false, None);
+        assert_eq!((unstaged.side_titles(true), unstaged.title()), (["Staged".into(), "Local".into()], "b.rs (/p)".into()));
+        let staged = ChangeRequest::stage(Path::new("/p"), &record, true, Some("0123456789"));
+        assert_eq!((staged.side_titles(true), staged.title()), (["HEAD".into(), "Staged".into()], "b.rs -> a.rs (/p)".into()));
+        assert_eq!(staged.side_titles(false), ["01234567", "Staged"]);
+        assert_eq!(staged.title_paths(), [Some("a.rs".into()), Some("b.rs".into())]);
     }
 }

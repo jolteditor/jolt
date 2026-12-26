@@ -43,7 +43,7 @@ impl Editor {
         if self.embedded.is_some() {
             return None;
         }
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let gutter = self.gutter(cx);
         let x = if self.mirrored { bounds.right() - point.x } else { point.x - bounds.origin.x };
         (x >= px(0.) && x < px(gutter.width)).then(|| gutter.area_at(x.into()))
@@ -51,7 +51,7 @@ impl Editor {
 
     /// The row at a height, which may be past the last one.
     fn row_at(&self, y: Pixels, cx: &App) -> usize {
-        ((y - self.painted.get().0.origin.y + self.scroll.y) / self.metrics(cx).line_height_px()).floor().max(0.) as usize
+        ((y - self.painted.get().origin.y + self.scroll.y) / self.metrics(cx).line_height_px()).floor().max(0.) as usize
     }
 
     /// The line at a height, if there is one.
@@ -189,7 +189,7 @@ mod tests {
         let window = cx.add_window(|window, cx| Editor::new(std::sync::Arc::new(document), window, cx));
         let done = window.update(cx, |editor, window, cx| {
             let row = editor.metrics(cx).line_height_px();
-            editor.painted.set((Bounds::new(Point::default(), size(px(800.), row * 20.)), px(100.)));
+            editor.painted.set(Bounds::new(Point::default(), size(px(800.), row * 20.)));
             editor.select_range(0, 0, cx);
             let at = |(x, line): (f32, usize)| point(px(x), row * (line as f32 + 0.5));
             let (button, modifiers) = (MouseButton::Left, Modifiers::default());

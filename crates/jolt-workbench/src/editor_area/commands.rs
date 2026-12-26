@@ -19,7 +19,8 @@ use jolt_editor::Document;
 use jolt_lsp::{FileChange, FileEdit};
 use jolt_ui::popup_menu::ActionTexts;
 
-use super::files::SaveOutcome;
+use super::files::{SaveOutcome, Stored};
+use super::staged_documents::Staged;
 use super::*;
 
 const IDE: &str = "messages.IdeBundle";
@@ -54,7 +55,7 @@ struct Command {
 /// A file's text before and after, for when its editor is gone.
 #[derive(Clone)]
 struct TextStep {
-    path: PathBuf,
+    file: Stored,
     before: Arc<Document>,
     after: Arc<Document>,
 }
@@ -105,7 +106,7 @@ enum Content {
 #[derive(Default)]
 struct Obstacles {
     /// Files changed since (`collectClashingActions`).
-    changed: Vec<PathBuf>,
+    changed: Vec<Stored>,
     /// Files of which too little is known (`isUndoable`).
     not_undoable: Vec<PathBuf>,
 }
@@ -233,6 +234,14 @@ impl FileStep {
             _ => Some(path),
         }
     }
+
+    /// The same for a file's text, of which git's index has another.
+    fn stored_before(&self, file: Stored) -> Option<Stored> {
+        match file {
+            Stored::Disk(path) => self.before(path).map(Stored::Disk),
+            Stored::Index(_) => Some(file),
+        }
+    }
 }
 
 impl EditorArea {
@@ -331,23 +340,88 @@ impl EditorArea {
         live: Option<(PathBuf, usize, String)>,
         cx: &mut Context<Self>,
     ) {
+        let used = self.used_document(cx);
+        let edits = edits.into_iter().map(|(path, editor, edits)| (Stored::Disk(path), editor, edits)).collect();
+        self.run_command_in(used, name, asks, files, edits, live, cx);
+    }
+
+    /// The text of the editor in use (`CommandBuilder.originalDocument`).
+    fn used_document(&self, cx: &App) -> Option<Stored> {
+        let tab = self.tabs.get(self.active?)?;
+        match &tab.content {
+            TabContent::Editor(_) => Some(Stored::Disk(tab.path.clone())),
+            TabContent::Diff(diff) => self.stored_of(&diff.view.read(cx).viewer().read(cx).current_source()?),
+            TabContent::Notice(_) => None,
+        }
+    }
+
+    /// Where the text is stored that `editor` has the document of.
+    fn stored_of(&self, editor: &Entity<Editor>) -> Option<Stored> {
+        let has = |tab: &&EditorTab| matches!(&tab.content, TabContent::Editor(own) if own == editor);
+        let on_disk = self.tabs.iter().chain(&self.documents).find(has).map(|tab| Stored::Disk(tab.path.clone()));
+        on_disk.or_else(|| self.staged_path_of(editor).map(Stored::Index))
+    }
+
+    /// The editor whose document and history are those of the text, if it has any.
+    fn cached_document(&self, file: &Stored) -> Option<Entity<Editor>> {
+        match file {
+            Stored::Disk(path) => self.cached_editor(path),
+            Stored::Index(path) => self.cached_staged(path),
+        }
+    }
+
+    /// The same, read when it has none.
+    fn document_of(&mut self, file: &Stored, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<Editor>> {
+        match file {
+            Stored::Disk(path) => self.document_editor(path, None, window, cx),
+            Stored::Index(path) => self.cached_staged(path).or_else(|| {
+                let repository = jolt_git::Repository::discover(path.parent()?)?;
+                self.staged_editor(Staged::read(&repository, path).ok()??, window, cx)
+            }),
+        }
+    }
+
+    /// Replaces parts of the document of `editor` while the one of `beside` is in use: a comparison's other side.
+    pub(super) fn replace_beside(
+        &mut self,
+        editor: &Entity<Editor>,
+        beside: &gpui::WeakEntity<Editor>,
+        name: Option<SharedString>,
+        edits: Vec<(std::ops::Range<usize>, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(file) = self.stored_of(editor) else { return };
+        let used = beside.upgrade().and_then(|beside| self.stored_of(&beside));
+        self.run_command_in(used, &name.unwrap_or_default(), true, Vec::new(), vec![(file, editor.clone(), edits)], None, cx);
+    }
+
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+    fn run_command_in(
+        &mut self,
+        used: Option<Stored>,
+        name: &str,
+        asks: bool,
+        files: Vec<FileStep>,
+        edits: Vec<(Stored, Entity<Editor>, Vec<(std::ops::Range<usize>, String)>)>,
+        live: Option<(PathBuf, usize, String)>,
+        cx: &mut Context<Self>,
+    ) {
         self.commands.last_id += 1;
         let id = self.commands.last_id;
         // `CommandBuilder.originalDocument`: the editor in use has the command to undo too, whatever it changes.
-        let used = self.active.and_then(|active| self.tabs.get(active)).filter(|tab| matches!(tab.content, TabContent::Editor(_)));
-        let used = used.map(|tab| tab.path.clone());
         // `affectsMultiplePhysical`, or a `GlobalUndoableAction`.
-        let is_elsewhere = |(path, ..): &(PathBuf, _, _)| used.as_ref().is_some_and(|used| used != path);
+        let is_elsewhere = |(file, ..): &(Stored, _, _)| used.as_ref().is_some_and(|used| used != file);
         let is_global = !files.is_empty() || edits.len() > 1 || edits.iter().any(is_elsewhere);
         let mut texts = Vec::new();
-        for (path, editor, edits) in edits {
-            let live = live.as_ref().filter(|(of, ..)| *of == path).map(|(_, index, snippet)| (*index, snippet.as_str()));
+        for (file, editor, edits) in edits {
+            let is_of = |of: &PathBuf| matches!(&file, Stored::Disk(path) if path == of);
+            let live = live.as_ref().filter(|(of, ..)| is_of(of)).map(|(_, index, snippet)| (*index, snippet.as_str()));
             editor.update(cx, |editor, cx| {
                 let before = editor.document().clone();
                 if !is_global {
                     editor.in_named_command(Some(name.to_owned().into()), |editor| editor.replace_ranges_with_snippet(&edits, live, cx));
                 } else if editor.in_command(id, |editor| editor.replace_ranges_with_snippet(&edits, live, cx)) {
-                    texts.push(TextStep { path, before, after: editor.document().clone() });
+                    texts.push(TextStep { file, before, after: editor.document().clone() });
                 }
             });
         }
@@ -355,21 +429,24 @@ impl EditorArea {
             for command in std::mem::take(&mut self.commands.redo) {
                 self.forget_redo(&command, cx);
             }
-            for path in self.document_paths() {
-                let is_of_step = |step: &FileStep| match step {
-                    FileStep::Create(new, _) | FileStep::Rename { new, .. } | FileStep::Copy { to: new, .. } => path.starts_with(new),
-                    FileStep::CreateFolder(_) | FileStep::Delete(..) => false,
+            let staged = used.iter().filter(|used| matches!(used, Stored::Index(_))).cloned();
+            for file in self.document_paths().into_iter().map(Stored::Disk).chain(staged) {
+                let is_of_step = |step: &FileStep| match (step, &file) {
+                    (FileStep::Create(new, _) | FileStep::Rename { new, .. } | FileStep::Copy { to: new, .. }, Stored::Disk(path)) => {
+                        path.starts_with(new)
+                    }
+                    _ => false,
                 };
-                if !files.iter().any(is_of_step) && used.as_ref() != Some(&path) || texts.iter().any(|text| text.path == path) {
+                if !files.iter().any(is_of_step) && used.as_ref() != Some(&file) || texts.iter().any(|text| text.file == file) {
                     continue;
                 }
-                if let Some(editor) = self.cached_editor(&path) {
-                    let text = editor.update(cx, |editor, _| {
-                        editor.mention_command(id);
+                if let Some(editor) = self.cached_document(&file) {
+                    let text = editor.update(cx, |editor, cx| {
+                        editor.mention_command(id, cx);
                         editor.document().clone()
                     });
-                    self.sync_mirrors(&path, cx);
-                    texts.push(TextStep { path, before: text.clone(), after: text });
+                    self.sync_mirrors(&file, cx);
+                    texts.push(TextStep { file, before: text.clone(), after: text });
                 }
             }
             self.commands.undo.push(Command { id, name: name.to_owned(), asks, files, texts });
@@ -378,23 +455,23 @@ impl EditorArea {
     }
 
     /// Tells a file's editor, made after them, of the commands to undo there: those that changed, made or moved the file.
-    pub(super) fn recall_commands(&mut self, path: &Path, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+    pub(super) fn recall_commands(&mut self, file: &Stored, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         if self.commands.undo.is_empty() || editor.read(cx).has_history() {
             return;
         }
         let text = editor.read(cx).document().clone();
         let mut recalled = Vec::new();
-        let mut at = path.to_owned();
+        let mut at = file.clone();
         for command in self.commands.undo.iter_mut().rev() {
-            if let Some(step) = command.texts.iter().find(|step| step.path == at) {
+            if let Some(step) = command.texts.iter().find(|step| step.file == at) {
                 recalled.push((command.id, step.before.clone(), step.after.clone()));
-            } else if command.files.iter().rev().any(|step| step.leads_to(&at)) {
+            } else if matches!(&at, Stored::Disk(path) if command.files.iter().rev().any(|step| step.leads_to(path))) {
                 // As if it had been open then.
                 let text = recalled.last().map_or(&text, |(_, before, _)| before).clone();
-                command.texts.push(TextStep { path: at.clone(), before: text.clone(), after: text.clone() });
+                command.texts.push(TextStep { file: at.clone(), before: text.clone(), after: text.clone() });
                 recalled.push((command.id, text.clone(), text));
             }
-            match command.files.iter().rev().try_fold(at, |path, step| step.before(path)) {
+            match command.files.iter().rev().try_fold(at, |file, step| step.stored_before(file)) {
                 Some(before) => at = before,
                 None => break,
             }
@@ -656,7 +733,7 @@ impl EditorArea {
         } else {
             stack.last()
         };
-        command.map(|command| command.name.clone())
+        command.map(|command| command.name.clone()).filter(|name| !name.is_empty())
     }
 
     /// Undoes or redoes the last command, without an editor in use; whether there is one.
@@ -681,11 +758,9 @@ impl EditorArea {
             return log::error!("there is no command {id} to undo or redo");
         };
         let last = stack.last().filter(|last| last.id != id).cloned();
-        let obstacles = self.obstacles(&command, redo, window, cx);
-        let question = |command: &Command| {
-            let key = if redo { "redo.command" } else { "undo.command" };
-            format!("{}?", ActionTexts::message(IDE, key, &[&command.name], cx).unwrap_or_default())
-        };
+        let used = editor.and_then(|editor| self.stored_of(editor).or_else(|| self.used_document(cx)));
+        let obstacles = self.obstacles(&command, redo, used.as_ref(), window, cx);
+        let question = |command: &Command| jolt_editor::undo_question(&command.name, redo, cx);
         if !obstacles.not_undoable.is_empty() {
             return self.report_obstacles(&command, obstacles, redo, window, cx);
         }
@@ -699,7 +774,7 @@ impl EditorArea {
             None if !obstacles.changed.is_empty() => return self.report_obstacles(&command, obstacles, redo, window, cx),
             None if !command.asks => {
                 if editor.is_none_or(|editor| !editor.update(cx, |editor, cx| editor.take_carets_back(redo, cx))) {
-                    self.execute(command, redo, window, cx);
+                    self.execute(command, redo, used, window, cx);
                 }
                 return;
             }
@@ -708,40 +783,26 @@ impl EditorArea {
                 (command, text)
             }
         };
-        let title = if redo { "redo.dialog.title" } else { "undo.dialog.title" };
-        // `Messages.showOkCancelDialog`.
-        let options = jolt_ui::alert_dialog::AlertOptions {
-            title: ActionTexts::message(IDE, title, &[], cx).unwrap_or_default().into(),
-            message: text.into(),
-            options: vec!["OK".into(), "Cancel".into()],
-            default: 0,
-            icon: jolt_ui::alert_dialog::AlertIcon::Question,
-            do_not_ask: None,
-            help: false,
-        };
         let (area, handle) = (cx.weak_entity(), window.window_handle());
-        let answered = move |choice, cx: &mut App| {
-            if choice == Some(0) {
-                cx.defer(move |cx| {
-                    handle.update(cx, |_, window, cx| area.update(cx, |area, cx| area.execute(command, redo, window, cx)).ok()).ok();
-                });
-            }
+        let execute = move |cx: &mut App| {
+            handle.update(cx, |_, window, cx| area.update(cx, |area, cx| area.execute(command, redo, used, window, cx)).ok()).ok();
         };
-        jolt_ui::alert_dialog::AlertDialog::show(options, window, answered, cx);
+        jolt_editor::confirm_undo(text, redo, execute, window, cx);
     }
 
     /// `UndoRedo.execute`, once the user agreed.
-    fn execute(&mut self, command: Command, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn execute(&mut self, command: Command, redo: bool, used: Option<Stored>, window: &mut Window, cx: &mut Context<Self>) {
         // Nothing may have changed while the question was open.
         if self.commands.stack(redo).last().is_none_or(|last| last.id != command.id) {
             return;
         }
-        let obstacles = self.obstacles(&command, redo, window, cx);
+        let obstacles = self.obstacles(&command, redo, used.as_ref(), window, cx);
         if !obstacles.changed.is_empty() || !obstacles.not_undoable.is_empty() {
             return self.report_obstacles(&command, obstacles, redo, window, cx);
         }
         // `collectReadOnlyAffectedFiles`.
-        let paths = command.texts.iter().map(|text| text.path.clone()).collect();
+        let on_disk = |text: &TextStep| matches!(text.file, Stored::Disk(_)).then(|| text.file.path().to_owned());
+        let paths = command.texts.iter().filter_map(on_disk).collect();
         let execute = move |this: &mut Self, answer: Result<(), String>, window: &mut Window, cx: &mut Context<Self>| {
             if answer.is_ok() {
                 this.execute_writable(command, redo, window, cx);
@@ -784,7 +845,7 @@ impl EditorArea {
 
     fn undo_texts(&mut self, command: &Command, redo: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         for text in &command.texts {
-            let editor = self.document_editor(&text.path, None, window, cx);
+            let editor = self.document_of(&text.file, window, cx);
             let is_ready = editor.is_some_and(|editor| {
                 editor.update(cx, |editor, cx| {
                     let is_ready = editor.last_command(redo) == Some(command.id)
@@ -796,15 +857,16 @@ impl EditorArea {
                 })
             });
             if !is_ready {
-                return Err(format!("{} has changed", text.path.display()));
+                return Err(format!("{} has changed", text.file.presentable_url(cx)));
             }
-            self.sync_mirrors(&text.path, cx);
+            self.sync_mirrors(&text.file, cx);
         }
         Ok(())
     }
 
     /// Gives the file's other editors the history of the first, which a change of its text does too.
-    fn sync_mirrors(&self, path: &Path, cx: &mut Context<Self>) {
+    fn sync_mirrors(&self, file: &Stored, cx: &mut Context<Self>) {
+        let Stored::Disk(path) = file else { return };
         let (Some(tab), Some(editor)) = (self.entry(path), self.cached_editor(path)) else { return };
         for mirror in tab.mirrors.values() {
             if let TabContent::Editor(mirror) = mirror {
@@ -813,23 +875,34 @@ impl EditorArea {
         }
     }
 
-    fn obstacles(&mut self, command: &Command, redo: bool, window: &mut Window, cx: &mut Context<Self>) -> Obstacles {
+    /// `used`: the file that it is undone from.
+    fn obstacles(
+        &mut self,
+        command: &Command,
+        redo: bool,
+        used: Option<&Stored>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Obstacles {
         let mut found = Obstacles::default();
         for text in &command.texts {
             // Where the file is now; one still to be made has its text to come.
-            let path = match redo {
-                true => command.files.iter().rev().try_fold(text.path.clone(), |path, step| step.before(path)),
-                false => Some(text.path.clone()),
+            let file = match redo {
+                true => command.files.iter().rev().try_fold(text.file.clone(), |file, step| step.stored_before(file)),
+                false => Some(text.file.clone()),
             };
-            let Some(path) = path else { continue };
-            let is_ready = path.exists()
-                && self.document_editor(&path, None, window, cx).is_some_and(|editor| {
+            let Some(file) = file else { continue };
+            let is_ready = (matches!(file, Stored::Index(_)) || file.path().exists())
+                && self.document_of(&file, window, cx).is_some_and(|editor| {
                     let editor = editor.read(cx);
                     let expected = if redo { &text.before } else { &text.after };
-                    editor.last_command(redo) == Some(command.id) || editor.is_untouched(redo) && editor.document().same_text(expected)
+                    // Only the file in use has what a save stripped undone first (`UndoClientState.undoOrRedo`).
+                    let is_last = redo || used == Some(&file) || !editor.has_transparent_step();
+                    is_last && editor.last_command(redo) == Some(command.id)
+                        || editor.is_untouched(redo) && editor.document().same_text(expected)
                 });
             if !is_ready {
-                found.changed.push(path);
+                found.changed.push(file);
             }
         }
         // What the steps find on disk, those before them having been made.
@@ -846,20 +919,20 @@ impl EditorArea {
                 }
                 FileStep::Create(path, text) => {
                     let length = text.len() as u64;
-                    let has_text = command.texts.iter().any(|text| text.path == *path);
+                    let has_text = command.texts.iter().any(|text| text.file == Stored::Disk(path.clone()));
                     if !redo && !has_text && fs::metadata(path).is_ok_and(|metadata| metadata.len() != length) {
-                        found.changed.push(path.clone());
+                        found.changed.push(Stored::Disk(path.clone()));
                     }
                     if redo { (None, Some(path)) } else { (Some(path), None) }
                 }
                 FileStep::Copy { from, to, made } => {
-                    let has_text = command.texts.iter().any(|text| text.path == *to);
+                    let has_text = command.texts.iter().any(|text| text.file == Stored::Disk(to.clone()));
                     if !redo && !has_text && stamp(to) != made.get() {
-                        found.changed.push(to.clone());
+                        found.changed.push(Stored::Disk(to.clone()));
                     }
                     // The one it is copied from stays.
                     if redo && !is_there(from) {
-                        found.changed.push(from.clone());
+                        found.changed.push(Stored::Disk(from.clone()));
                     }
                     if redo { (None, Some(to)) } else { (Some(to), None) }
                 }
@@ -875,10 +948,10 @@ impl EditorArea {
                 }
             };
             if let Some(path) = needed.filter(|path| !is_there(path) && !made.iter().any(|made| path.starts_with(made))) {
-                found.changed.push(path.clone());
+                found.changed.push(Stored::Disk(path.clone()));
             }
             if let Some(path) = free.filter(|path| is_there(path) && !gone.iter().any(|gone| path.starts_with(gone))) {
-                found.changed.push(path.clone());
+                found.changed.push(Stored::Disk(path.clone()));
             }
             gone.extend(needed);
             made.extend(free);
@@ -895,22 +968,26 @@ impl EditorArea {
         } else {
             let key = if redo { "redo.command" } else { "undo.command" };
             let name = ActionTexts::message(IDE, key, &[&command.name], cx).unwrap_or_default();
-            (ActionTexts::message(IDE, "cannot.undo.error.contains.nonundoable.changes.message", &[&name], cx), not_undoable)
+            (
+                ActionTexts::message(IDE, "cannot.undo.error.contains.nonundoable.changes.message", &[&name], cx),
+                not_undoable.into_iter().map(Stored::Disk).collect(),
+            )
         };
+        let files = files.into_iter().map(|file: Stored| (file.presentable_url(cx), file.path().to_owned())).collect();
         let area = cx.weak_entity();
         crate::cannot_undo_dialog::show(&text.unwrap_or_default(), files, area, window, cx);
     }
 
     /// The commands that `path` was a part of can't be redone once something else changed its text
     /// (`UndoRedoStacksHolder.clearStacks`).
-    pub(super) fn drop_lost_redos(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub(super) fn drop_lost_redos(&mut self, file: &Stored, cx: &mut Context<Self>) {
         if self.commands.redo.is_empty() {
             return;
         }
-        let Some(editor) = self.cached_editor(path) else { return };
+        let Some(editor) = self.cached_document(file) else { return };
         let is_lost = |command: &Command| {
-            let before = |text: &TextStep| command.files.iter().rev().try_fold(text.path.clone(), |path, step| step.before(path));
-            command.texts.iter().any(|text| before(text).as_deref() == Some(path)) && !editor.read(cx).may_redo_command(command.id)
+            let before = |text: &TextStep| command.files.iter().rev().try_fold(text.file.clone(), |file, step| step.stored_before(file));
+            command.texts.iter().any(|text| before(text).as_ref() == Some(file)) && !editor.read(cx).may_redo_command(command.id)
         };
         let Some(lost) = self.commands.redo.iter().rposition(is_lost) else { return };
         // Those below it can't come before it.
@@ -922,7 +999,12 @@ impl EditorArea {
     fn forget_redo(&mut self, command: &Command, cx: &mut Context<Self>) {
         for content in self.tabs.iter().chain(&self.documents).flat_map(|tab| std::iter::once(&tab.content).chain(tab.mirrors.values())) {
             if let TabContent::Editor(editor) = content {
-                editor.update(cx, |editor, _| editor.forget_redo(command.id));
+                editor.update(cx, |editor, cx| editor.forget_redo(command.id, cx));
+            }
+        }
+        for path in self.staged_document_paths() {
+            if let Some(editor) = self.cached_staged(&path) {
+                editor.update(cx, |editor, cx| editor.forget_redo(command.id, cx));
             }
         }
     }

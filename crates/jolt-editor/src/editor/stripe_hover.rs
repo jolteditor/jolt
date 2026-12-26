@@ -195,7 +195,7 @@ impl Editor {
         let line = self.line_at_stripe(at + self.stripe_hover.wheel as f32, cx);
         let line_height = self.metrics(cx).line_height_px();
         let line_y = line_height * line as f32;
-        let view = self.painted.get().0.size.height;
+        let view = self.painted.get().size.height;
         let visible = self.stripe_hover.wheel == 0 && line_y >= self.scroll.y && line_y < self.scroll.y + view;
         if !visible && EditorSettings::get(cx).code_lens && self.kind == EditorKind::MainEditor {
             let turned = self.stripe_hover.wheel / f32::from(line_height) as i32 != 0;
@@ -315,7 +315,7 @@ impl Editor {
         let (first, last) = self.preview_lines(line, cx);
         let metrics = self.metrics(cx);
         let line_height = metrics.line_height as f32;
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         // `EditorFragmentPreviewPanel.getPreferredSize`.
         let width = f32::from(bounds.size.width - error_stripe::width(cx)) - (PREVIEW_BORDER * 2. + CONTENT_INSETS) - POINTER_LENGTH;
         let height = (2 * PREVIEW_LINES).min(last - first) as f32 * line_height;

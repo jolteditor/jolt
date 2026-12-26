@@ -340,6 +340,8 @@ fn compare_tracked(left: &str, right: &str) -> Option<(Vec<Change>, Vec<Toggleab
 pub struct DiffTitle {
     pub revision: String,
     pub path: Option<String>,
+    /// Whether the revision beside the path is in a plain label, not in a text pane (`ContentRevisionLabel`).
+    pub has_plain_revision: bool,
 }
 
 /// What a side shows: an editor's document, which it changes too, or a text of its own.
@@ -540,6 +542,9 @@ impl SimpleDiffViewer {
                     if matches!(event, EditorEvent::DocumentChanged(_) | EditorEvent::DocumentFollowed) {
                         this.source_changed(side, &source, cx);
                     }
+                    if matches!(event, EditorEvent::HistoryChanged) && this.parts[side].is_none() {
+                        this.editors[side].update(cx, |editor, cx| editor.follow_history(&source, cx));
+                    }
                 }));
             }
         }
@@ -583,6 +588,14 @@ impl SimpleDiffViewer {
     /// Whether the file has one side only.
     pub fn is_one_sided(&self) -> bool {
         self.only.is_some()
+    }
+
+    /// The side with the focus, if it shows the whole document of `source`.
+    pub fn focused_side_of(&self, source: &Entity<Editor>, window: &Window, cx: &App) -> Option<Entity<Editor>> {
+        let shows =
+            |side: &usize| self.parts[*side].is_none() && self.sources[*side].as_ref().is_some_and(|own| *own == source.downgrade());
+        let is_focused = |editor: &&Entity<Editor>| editor.focus_handle(cx).contains_focused(window, cx);
+        (0..2).filter(shows).map(|side| &self.editors[side]).find(is_focused).cloned()
     }
 
     /// The changes, once compared.
@@ -873,11 +886,36 @@ impl SimpleDiffViewer {
         if edits.is_empty() {
             return;
         }
+        // An arrow's click gives its own side the focus.
+        let has_focus = self.editors[to].focus_handle(cx).contains_focused(window, cx);
+        let beside = self.document_beside(to, window, cx);
         // `DiffUtil.executeWriteCommand`.
         let copy = move |editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>| {
-            editor.in_named_command(name, |editor| editor.replace_differences(&edits, cx));
+            // `CommandBuilder.commandFinished`: a change of one file while another is in use counts for both.
+            if let Some((source, beside)) = beside {
+                return source.update(cx, |_, cx| cx.emit(EditorEvent::ReplaceBeside { beside, name, edits }));
+            }
+            let mut change = |editor: &mut Editor| editor.replace_differences(&edits, cx);
+            editor.in_named_command(name, |editor| if has_focus { change(editor) } else { editor.without_focus(change) });
         };
         self.editors[to].update(cx, |editor, cx| editor.change_with_access(copy, window, cx));
+    }
+
+    /// The editor with the document of `side`, and the one of the other side's if that is another file and has the focus.
+    fn document_beside(&self, side: usize, window: &Window, cx: &App) -> Option<(Entity<Editor>, WeakEntity<Editor>)> {
+        let other = 1 - side;
+        let has_focus = self.editors[other].focus_handle(cx).contains_focused(window, cx);
+        // A part of a document is a text of its own.
+        if !has_focus || self.parts.iter().any(Option::is_some) {
+            return None;
+        }
+        let (source, beside) = (self.sources[side].as_ref()?.upgrade()?, self.sources[other].clone()?);
+        (source.downgrade() != beside && beside.upgrade().is_some()).then_some((source, beside))
+    }
+
+    /// The editor with the document of the side in use, if that is a file's.
+    pub fn current_source(&self) -> Option<Entity<Editor>> {
+        self.sources[self.current].as_ref().filter(|_| self.parts[self.current].is_none())?.upgrade()
     }
 
     /// Copies the changes in the lines of the current side's carets and selections (`ApplySelectedChangesActionBase`).
@@ -1427,10 +1465,11 @@ impl SimpleDiffViewer {
         }
         let revision = div().flex_none().text_color(foreground).child(title.revision.clone());
         row = match &title.path {
-            Some(path) => row
-                // The revision label is a text pane (`ContentRevisionLabel`).
-                .child(revision.w(px(revision_width + jolt_ui::text_metrics::TEXT_PANE_CARET_WIDTH + REVISION_LABEL_IPAD)))
-                .child(div().min_w_0().overflow_hidden().text_color(path_color).child(path.clone())),
+            Some(path) => {
+                let caret_width = if title.has_plain_revision { 0. } else { jolt_ui::text_metrics::TEXT_PANE_CARET_WIDTH };
+                row.child(revision.w(px(revision_width + caret_width + REVISION_LABEL_IPAD)))
+                    .child(div().min_w_0().overflow_hidden().text_color(path_color).child(path.clone()))
+            }
             None => row.child(revision),
         };
         div()

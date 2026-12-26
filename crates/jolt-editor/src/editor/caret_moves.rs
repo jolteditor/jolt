@@ -210,7 +210,7 @@ impl Editor {
 
     /// Where a caret is, from the text's left (`getCurrentX`, in whole pixels).
     fn caret_x(&self, shown: Position, past_hints: usize, in_tab: usize, window: &Window, cx: &App) -> Pixels {
-        let left = self.text_left(self.painted.get().0, &self.gutter(cx), cx) - self.scroll.x;
+        let left = self.text_left(self.painted.get(), &self.gutter(cx), cx) - self.scroll.x;
         let gaps = self.gaps(shown.line, cx).hints.into_iter().filter(|gap| gap.column == shown.column);
         let hints: f32 = gaps.take(past_hints).map(|gap| gap.width).sum();
         let aside = hints + in_tab as f32 * self.metrics(cx).space_width;

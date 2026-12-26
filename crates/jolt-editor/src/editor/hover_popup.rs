@@ -250,7 +250,7 @@ impl Editor {
     /// The offset nearest to `point` if that is over text (`EditorMouseEvent.isOverText`: not past a
     /// line's end by more than half a column).
     pub(super) fn offset_under(&self, point: Point<Pixels>, window: &Window, cx: &App) -> Option<usize> {
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let gutter = self.gutter(cx);
         // Nor over what is folded (`getCollapsedFoldRegion`).
         if !bounds.contains(&point) || point.x < self.text_left(bounds, &gutter, cx) || self.placeholder_at(point, window, cx).is_some() {
@@ -286,7 +286,7 @@ impl Editor {
 
     /// The place in the window of a visual position's left (`visualPositionToXY`).
     pub(super) fn x_of(&self, position: Position, window: &Window, cx: &App) -> Pixels {
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let metrics = self.metrics(cx);
         let projection = self.projection(cx);
         let document = projection.as_ref().map_or(&self.document, |projection| &projection.doc);
@@ -312,7 +312,7 @@ impl Editor {
             None => (offset, offset),
         };
         let (x, line) = self.problem_position(target, end, window, cx);
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let line_height = self.metrics(cx).line_height_px();
         let top = bounds.origin.y + line_height * line as f32 - self.scroll.y;
         let mut at = point(x.floor(), top + line_height);

@@ -15,6 +15,7 @@ use gpui::{
     SystemWindowTab, TextInputConfiguration, TextInputStateChange, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
     WindowControlArea, WindowControls, WindowDecorations, WindowInsets, WindowParams, WindowVisibility, px,
 };
+use jolt_ui::application_activation::WindowActivation;
 use jolt_ui::ide_scale::{self, factor, from_screen, to_screen};
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle};
 
@@ -32,6 +33,7 @@ pub(super) struct ScaledWindow {
     places_buttons: bool,
     options: PlatformOptions,
     executor: ForegroundExecutor,
+    activation: WindowActivation,
 }
 
 /// gpui's callback, and the window's own size and scale.
@@ -120,7 +122,16 @@ impl ScaledWindow {
         });
         ide_scale::on_change(&rescaled);
         let fakes = cfg!(feature = "debug-port") && std::env::var_os("JOLT_FAKE_FULL_SCREEN").is_some();
-        Self { inner, resized, _rescaled: rescaled, fake_full_screen: fakes.then(Cell::default), places_buttons, options, executor }
+        Self {
+            inner,
+            resized,
+            _rescaled: rescaled,
+            fake_full_screen: fakes.then(Cell::default),
+            places_buttons,
+            options,
+            executor,
+            activation: Default::default(),
+        }
     }
 
     /// Keeps the window buttons where the app has them, except in full screen, where they are in the system's own bar.
@@ -237,7 +248,12 @@ impl PlatformWindow for ScaledWindow {
 
     fn on_active_status_change(&self, mut callback: Box<dyn FnMut(bool)>) {
         let always = self.options.always_active;
-        self.inner.on_active_status_change(Box::new(move |active| callback(always || active)))
+        let set = self.activation.setter();
+        self.inner.on_active_status_change(Box::new(move |active| {
+            let active = always || active;
+            set(active);
+            callback(active);
+        }))
     }
 
     fn show_window_menu(&self, position: Point<Pixels>) {

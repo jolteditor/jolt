@@ -6,6 +6,8 @@
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/RollbackLineStatusAction.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/ShowDiffLineStatusAction.java
 // - platform/diff-impl/src/com/intellij/openapi/vcs/ex/LineStatusTrackerBase.kt (rollbackChanges)
+// - plugins/git4idea/backend/src/index/GitStageLineStatusTracker.kt (when it saves)
+// - plugins/git4idea/backend/src/index/GitStageLineStatusTrackerProvider.kt (loadContent)
 
 //! The editors' VCS markers (`LineStatusTrackerManager`): each open file's text against its
 //! content in `HEAD`, recomputed off the UI thread as the document changes.
@@ -25,6 +27,38 @@ use super::{EditorArea, TabContent};
 pub(super) struct LineStatusBases {
     bases: HashMap<PathBuf, Option<Arc<String>>>,
     generations: HashMap<PathBuf, u64>,
+    /// With the staging area, each file's text in the index, none for a file that isn't there.
+    staged: HashMap<PathBuf, Option<Arc<String>>>,
+    unchanged: HashMap<PathBuf, Unchanged>,
+}
+
+/// With the staging area, whether the staged text is the last commit's and whether the file's text is the staged one
+/// (`GitStageLineStatusTracker.isTrackerEmpty`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Unchanged {
+    staged: bool,
+    unstaged: bool,
+}
+
+impl Unchanged {
+    fn of(base: &str, staged: &str, text: &str) -> Self {
+        let is_same = |before, after| jolt_editor::line_status::compute(before, after).is_empty();
+        Self { staged: is_same(base, staged), unstaged: is_same(staged, text) }
+    }
+
+    /// What is saved when it was `before` (`MyDocumentTrackerHandler.afterBulkRangeChange`).
+    fn to_save(self, before: Option<Self>) -> ToSave {
+        // `wasEmpty` before the contents are there.
+        let before = before.unwrap_or(Self { staged: true, unstaged: true });
+        ToSave { file: self.unstaged && !before.unstaged, staged: self != before }
+    }
+}
+
+/// The documents to save because they have no changes left, or their first ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ToSave {
+    file: bool,
+    staged: bool,
 }
 
 /// `LineStatusTrackerBase.rollbackChanges`: the ranges' lines become those of the last commit's text `base` again, in one step.
@@ -68,37 +102,89 @@ impl EditorArea {
         self.show_bookmarks(path, cx);
     }
 
-    /// Recomputes a file's markers against its base, reading the base first if it has none yet.
+    /// Recomputes a file's markers against its base, reading the base first if it has none yet. Then the document is saved if it has
+    /// no changes any more.
     pub(super) fn refresh_line_status(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let Some(editor) = self.editors_of(path).into_iter().next() else { return };
-        let text = editor.read(cx).text();
+        // A file changed without an editor (Replace in Files) has no tracker.
+        if self.documents.iter().any(|document| document.path == path && !document.compared) {
+            return;
+        }
+        let Some(editor) = self.cached_editor(path) else { return };
+        let text = editor.read(cx).document().rope().clone();
         let generation = {
             let next = self.line_status.generations.get(path).map_or(0, |g| g + 1);
             self.line_status.generations.insert(path.to_path_buf(), next);
             next
         };
         let base = self.line_status.bases.get(path).cloned();
+        let has_staging_area = crate::VcsSettings::get(cx).staging_area;
+        let staged = self.line_status.staged.get(path).cloned();
+        let staged_document = self.staged_text(path, cx);
         let file = path.to_path_buf();
         let task = cx.background_spawn(async move {
+            let text = text.to_string();
             let base = base.unwrap_or_else(|| load_base(&file));
             let ranges = base.as_ref().map(|base| jolt_editor::line_status::compute_marked(base, &text));
-            (base, ranges)
+            let staged = if has_staging_area { staged.unwrap_or_else(|| load_staged(&file)) } else { None };
+            let unchanged = staged
+                .as_ref()
+                .map(|staged| Unchanged::of(base.as_ref().map_or("", |base| base), staged_document.as_ref().unwrap_or(staged), &text));
+            (base, ranges, staged, unchanged)
         });
         let path = path.to_path_buf();
         cx.spawn(async move |this, cx| {
-            let (base, ranges) = task.await;
+            let (base, ranges, staged, unchanged) = task.await;
             this.update(cx, |this, cx| {
                 if this.line_status.generations.get(&path) != Some(&generation) {
                     return;
                 }
                 this.line_status.bases.insert(path.clone(), base);
+                this.line_status.staged.insert(path.clone(), staged);
+                let to_save = if has_staging_area {
+                    unchanged.map(|now| now.to_save(this.line_status.unchanged.insert(path.clone(), now)))
+                } else {
+                    // `LocalLineStatusTrackerImpl.LocalDocumentTrackerHandler`.
+                    ranges.as_ref().map(|ranges| ToSave { file: ranges.is_empty(), staged: false })
+                };
                 for editor in this.editors_of(&path) {
                     editor.update(cx, |editor, cx| editor.set_line_status(ranges.clone(), cx));
+                }
+                if let Some(to_save) = to_save {
+                    this.save_when_unchanged(path, to_save, cx);
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// `saveDocumentWhenUnchanged`.
+    fn save_when_unchanged(&mut self, path: PathBuf, to_save: ToSave, cx: &mut Context<Self>) {
+        let is_unsaved = to_save.file && self.entry(&path).is_some_and(super::EditorTab::dirty);
+        let is_staged_unsaved = to_save.staged && self.unsaved_staged_paths().contains(&path);
+        if !(is_unsaved || is_staged_unsaved) || !jolt_settings::GeneralOptions::get(cx).save_on_deactivation {
+            return;
+        }
+        let this = cx.entity();
+        cx.defer(move |cx| {
+            let save = |window: &mut gpui::Window, cx: &mut gpui::App| {
+                this.update(cx, |this, cx| {
+                    let mut outcomes = Vec::new();
+                    if is_unsaved {
+                        outcomes.push(this.save_document(&path, window, cx));
+                    }
+                    if is_staged_unsaved {
+                        outcomes.push(this.save_staged(&path, window, cx));
+                    }
+                    let failures = outcomes.into_iter().filter_map(|outcome| match outcome {
+                        super::files::SaveOutcome::Failed(stored, error) => Some((stored, error)),
+                        _ => None,
+                    });
+                    this.show_save_failures(failures.collect(), window, cx);
+                });
+            };
+            cx.with_window(this.entity_id(), save);
+        });
     }
 
     /// `RollbackLineStatusAction` and `ShowDiffLineStatusAction` on the changes in the selected lines: undoes them all, or
@@ -250,7 +336,8 @@ impl EditorArea {
     /// again (`LineStatusTrackerManager` on `VcsBaseContentProviderListener`).
     pub(crate) fn reload_line_status_bases(&mut self, cx: &mut Context<Self>) {
         self.line_status.bases.clear();
-        let mut paths: Vec<PathBuf> = self.tabs.iter().filter(|tab| !tab.is_diff()).map(|tab| tab.path.clone()).collect();
+        self.line_status.staged.clear();
+        let mut paths = self.document_paths();
         paths.dedup();
         for path in paths {
             self.refresh_line_status(&path, cx);
@@ -277,6 +364,12 @@ fn base_of(path: &Path) -> Option<Option<Arc<String>>> {
         let bytes = repository.file_content("HEAD", &repository.last_commit_path(path)).ok()?;
         Some(Arc::new(String::from_utf8_lossy(&bytes).into_owned()))
     })
+}
+
+/// The file's content in the index, or none for a file that isn't there.
+fn load_staged(path: &Path) -> Option<Arc<String>> {
+    let staged = super::staged_documents::Staged::read(&jolt_git::Repository::discover(path)?, path).ok()??;
+    Some(Arc::new(String::from_utf8_lossy(&staged.bytes).into_owned()))
 }
 
 /// Whether a file's text is the same in `HEAD` (`VcsFacadeImpl.hasChanges`).
@@ -307,5 +400,25 @@ pub(crate) fn changed_lines(path: &Path, text: &str) -> Vec<std::ops::Range<usiz
         }
         Some(None) => vec![0..usize::MAX],
         None => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_when_the_changes_begin_or_end() {
+        let state = |staged, unstaged| Unchanged { staged, unstaged };
+        assert_eq!(Unchanged::of("a\nb\n", "a\r\nb\r\n", "a\nc\n"), state(true, false));
+        assert_eq!(Unchanged::of("a\nb\n", "a\nc\n", "a\nc\n"), state(false, true));
+        let save = |file, staged| ToSave { file, staged };
+        // The first of several changes is staged, then another one, then the last.
+        assert_eq!(state(false, false).to_save(Some(state(true, false))), save(false, true));
+        assert_eq!(state(false, false).to_save(Some(state(false, false))), save(false, false));
+        assert_eq!(state(false, true).to_save(Some(state(false, false))), save(true, true));
+        // Nothing has changed since the file was opened.
+        assert_eq!(state(true, true).to_save(None), save(false, false));
+        assert_eq!(state(false, true).to_save(Some(state(false, true))), save(false, false));
     }
 }

@@ -51,7 +51,6 @@ impl DiffWindow {
         let Some(request) = self.chain.get(index).cloned() else { return };
         let count = self.chain.len();
         let counter = crate::change_diff::counter(&self.chain, index);
-        let source_path = request.local_path().map(Path::to_path_buf);
         // The project's window has the documents.
         let Some((project, editors)) = editors(&self.root, cx) else { return };
         let load = |window: &mut Window, cx: &mut App| editors.update(cx, |editors, cx| editors.load_change(request.clone(), window, cx));
@@ -59,8 +58,13 @@ impl DiffWindow {
         cx.spawn_in(window, async move |this, cx| {
             let loaded = task.await;
             this.update_in(cx, |this, window, cx| match loaded {
-                Ok((texts, editor)) => {
-                    editors.update(cx, |editors, cx| editors.release_compared(source_path.as_deref(), cx));
+                Ok(contents) => {
+                    let released = project.update(cx, |_, window, cx| {
+                        editors.update(cx, |editors, cx| editors.release_compared(Some(&request), window, cx));
+                    });
+                    if let Err(error) = released {
+                        log::error!("the project's window is gone: {error}");
+                    }
                     let title = request.title();
                     DialogWrapper::set_title(title.clone(), window, cx);
                     let place = crate::clipboard_diff::ChainPlace {
@@ -70,9 +74,10 @@ impl DiffWindow {
                         change_list: request.change_list(),
                         accept_texts: request.accept_texts(cx),
                         paths: request.title_paths(),
+                        has_plain_revision: request.staging,
                     };
-                    let titles = request.side_titles();
-                    let diff = cx.new(|cx| ClipboardDiff::change(title, titles, texts, editor.as_ref(), place, window, cx));
+                    let titles = request.side_titles(false);
+                    let diff = cx.new(|cx| ClipboardDiff::change(title, titles, contents, place, window, cx));
                     this._subscriptions = vec![
                         cx.subscribe_in(&diff, window, |this, _, event: &GoToChange, window, cx| this.show(event.0, event.1, window, cx)),
                         cx.subscribe(&diff, |this, _, event: &JumpToSource, cx| this.jump_to_source(event.clone(), cx)),
@@ -150,9 +155,17 @@ pub(crate) fn open(chain: Vec<ChangeRequest>, index: usize, root: &Path, over: g
                 ..DialogOptions::new("", content, INITIAL_SIZE)
             };
             let closed = move |_, cx: &mut App| {
-                if let Some((_, editors)) = editors(&project, cx) {
-                    editors.update(cx, |editors, cx| editors.release_compared(None, cx));
-                }
+                // Once the dialog is gone, whose window this may be.
+                let project = project.clone();
+                cx.defer(move |cx| {
+                    if let Some((window, editors)) = editors(&project, cx) {
+                        let released =
+                            window.update(cx, |_, window, cx| editors.update(cx, |editors, cx| editors.release_compared(None, window, cx)));
+                        if let Err(error) = released {
+                            log::error!("the project's window is gone: {error}");
+                        }
+                    }
+                });
             };
             DialogWrapper::open(options, parent, closed, cx);
         });

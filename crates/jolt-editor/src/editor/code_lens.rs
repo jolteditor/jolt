@@ -221,7 +221,7 @@ impl Editor {
         let metrics = self.metrics(cx);
         let line_height = metrics.line_height_px();
         let first = (self.scroll.y / line_height).floor().max(0.) as usize;
-        let last = ((self.scroll.y + self.painted.get().0.size.height) / line_height).ceil() as usize;
+        let last = ((self.scroll.y + self.painted.get().size.height) / line_height).ceil() as usize;
         let last = last.min(view.doc.line_count() - 1);
         // The line under the last row may be in view only by its lenses.
         let shown = view.source_range(
@@ -278,7 +278,7 @@ impl Editor {
 
     /// The row of lenses at a point in the window, and the one there.
     fn lens_under(&self, at: Point<Pixels>, cx: &App) -> Option<(LensRow, Option<Placed>)> {
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let left = self.text_left(bounds, &self.gutter(cx), cx);
         if !self.has_lens_rows() || !bounds.contains(&at) || at.x < left {
             return None;
@@ -314,7 +314,7 @@ impl Editor {
 
     /// `hasBlockInlay`: a press from the text's left to the end of a row of lenses leaves the caret alone.
     pub(super) fn is_press_on_lenses(&self, at: Point<Pixels>, cx: &App) -> bool {
-        let left = self.text_left(self.painted.get().0, &self.gutter(cx), cx) - self.scroll.x;
+        let left = self.text_left(self.painted.get(), &self.gutter(cx), cx) - self.scroll.x;
         self.lens_under(at, cx).is_some_and(|(row, _)| f32::from(at.x - left) < row.right())
     }
 
@@ -341,7 +341,7 @@ impl Editor {
             item(HIDE_ALL, "Hide All `Code Vision` Inlay Hints"),
             item(CONFIGURE, "Configure\u{2026}"),
         ];
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let line_height = self.metrics(cx).line_height_px();
         let left = self.text_left(bounds, &self.gutter(cx), cx) - self.scroll.x + px(placed.left);
         // `Disposition.MOUSE_POPUP_DISPOSITION`: over the row, the popup's left at the lens's.
@@ -373,7 +373,7 @@ impl Editor {
         }
         self.scroll_at_once();
         let line_height = self.metrics(cx).line_height_px();
-        let height = self.painted.get().0.size.height;
+        let height = self.painted.get().size.height;
         let top = |this: &Self, place: Position, cx: &App| {
             let row = if place == this.caret {
                 this.shown_caret(this.projection(cx).as_deref())

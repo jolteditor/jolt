@@ -5,12 +5,13 @@
 //! changed without one (Replace in Files, a usage preview), one of its own, which is saved,
 //! reloaded and asked about as a tab's is, and which a tab opened later shows.
 
+use super::files::Stored;
+use super::staged_documents::Staged;
 use super::*;
+use crate::change_diff::{ChangeRequest, Revision};
+use crate::clipboard_diff::SideContent;
 use jolt_editor::{Document, DocumentChange};
 use std::sync::Arc;
-
-/// Each side's text of a comparison, and the editor of the file in the work tree.
-pub(crate) type LoadedChange = ([Option<String>; 2], Option<Entity<Editor>>);
 
 impl EditorArea {
     /// The file's document and its state on disk, of its tab or its own.
@@ -33,6 +34,24 @@ impl EditorArea {
             TabContent::Editor(editor) => Some(editor.clone()),
             _ => None,
         }
+    }
+
+    /// The editor with the focus that shows the document of `source`: itself, another of its tab or a comparison's side
+    /// (`TrailingSpacesStripper.getActiveEditor`).
+    pub(super) fn focused_editor_of(&self, source: &Entity<Editor>, window: &Window, cx: &App) -> Option<Entity<Editor>> {
+        let is_source = |content: &TabContent| matches!(content, TabContent::Editor(editor) if editor == source);
+        let own = self.tabs.iter().find(|tab| is_source(&tab.content));
+        let own =
+            own.into_iter().flat_map(|tab| std::iter::once(&tab.content).chain(tab.mirrors.values())).find_map(|content| match content {
+                TabContent::Editor(editor) if editor.focus_handle(cx).contains_focused(window, cx) => Some(editor.clone()),
+                _ => None,
+            });
+        own.or_else(|| {
+            self.tabs.iter().find_map(|tab| match &tab.content {
+                TabContent::Diff(diff) => diff.view.read(cx).viewer().read(cx).focused_side_of(source, window, cx),
+                _ => None,
+            })
+        })
     }
 
     /// The texts of the files that have a document without a tab.
@@ -160,55 +179,83 @@ impl EditorArea {
         let content = Self::build_content(opened, window, cx);
         let TabContent::Editor(editor) = &content else { return None };
         let editor = editor.clone();
+        editor.update(cx, |editor, _| editor.set_unseen());
         let mut tab = EditorTab::new(path.to_path_buf(), 0, false, content);
         tab.attach(&self.read_only_handler(cx.weak_entity()), cx);
         self.documents.push(tab);
-        self.recall_commands(path, &editor, cx);
+        self.recall_commands(&Stored::Disk(path.to_path_buf()), &editor, cx);
         self.show_bookmarks(path, cx);
         Some(editor)
     }
 
-    /// What a comparison of `request` shows: the text of each side there is and, for the file in the work tree, the editor with its document
-    /// (`DiffContentFactory.create(project, file)`), which can be changed there.
+    /// What each side of a comparison of `request` shows: a revision's text, or, for the file in the work tree and the staged one,
+    /// the editor with its document (`DiffContentFactory.create(project, file)`), which can be changed there.
     pub(crate) fn load_change(
         &mut self,
-        request: crate::change_diff::ChangeRequest,
+        request: ChangeRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> gpui::Task<Result<LoadedChange, String>> {
+    ) -> gpui::Task<Result<[SideContent; 2], String>> {
         let path = request.local_path().map(Path::to_path_buf);
         let cached = path.as_ref().and_then(|path| self.cached_editor(path));
         let text = cached.as_ref().map(|editor| editor.read(cx).text());
         let task = cx.background_spawn({
             let path = path.clone().filter(|_| text.is_none());
+            let request = request.clone();
             async move {
                 let read = path.and_then(|path| match jolt_editor::document::open(&path) {
                     Opened::Text(document) => Some(document),
                     _ => None,
                 });
                 let text = text.or_else(|| read.as_ref().map(|document| document.contents().to_string()));
-                (request.load(text), read)
+                let repository = jolt_git::Repository::discover(&request.root).ok_or_else(|| "Not a Git repository".to_owned())?;
+                let staged = match request.staged_path() {
+                    Some(path) => Staged::read(&repository, path)?,
+                    None => None,
+                };
+                let texts = request.load(&repository, |revision| match revision {
+                    Revision::Local => text.clone(),
+                    Revision::Staged => staged.as_ref().map(|staged| String::from_utf8_lossy(&staged.bytes).into_owned()),
+                    Revision::Commit(_) => None,
+                })?;
+                Ok::<_, String>((texts, read, staged))
             }
         });
         cx.spawn_in(window, async move |this, cx| {
-            let (texts, read) = task.await;
-            let texts = texts?;
+            let (texts, read, staged) = task.await?;
             let made = this.update_in(cx, |this, window, cx| {
-                let (path, read) = (path?, read?);
-                let had_document = this.entry(&path).is_some();
-                let editor = this.document_editor(&path, Some(read), window, cx);
-                if let Some(entry) = this.documents.iter_mut().find(|entry| !had_document && entry.path == path) {
-                    entry.compared = true;
-                }
-                editor
+                let staged = staged.and_then(|staged| this.staged_editor(staged, window, cx));
+                let made = path.zip(read).and_then(|(path, read)| {
+                    let had_document = this.entry(&path).is_some();
+                    let editor = this.document_editor(&path, Some(read), window, cx);
+                    if let Some(entry) = this.documents.iter_mut().find(|entry| !had_document && entry.path == path) {
+                        entry.compared = true;
+                    }
+                    this.refresh_line_status(&path, cx);
+                    editor
+                });
+                (made, staged)
             });
-            Ok((texts, cached.or(made.ok().flatten())))
+            let (made, staged) = made.unwrap_or_default();
+            let local = cached.or(made);
+            let content = |side: &Option<(Revision, PathBuf)>, text: Option<String>| {
+                let editor = match side {
+                    Some((Revision::Local, _)) => local.clone().map(SideContent::Document),
+                    Some((Revision::Staged, _)) => staged.clone().map(SideContent::Staged),
+                    _ => None,
+                };
+                editor.unwrap_or_else(|| text.map_or(SideContent::Missing, SideContent::Text))
+            };
+            let [before, after] = texts;
+            Ok([content(&request.before, before), content(&request.after, after)])
         })
     }
 
     /// Lets go of the documents that comparisons made and no longer show, but for those that were changed
-    /// (`FileDocumentManager` holds documents weakly). `shown` is the file of a comparison outside the tabs.
-    pub(crate) fn release_compared(&mut self, shown: Option<&Path>, cx: &App) {
+    /// (`FileDocumentManager` holds documents weakly). `shown` is a comparison outside the tabs.
+    pub(crate) fn release_compared(&mut self, shown: Option<&ChangeRequest>, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_staged(shown, window, cx);
+        let shown = shown.and_then(ChangeRequest::local_path);
         let in_tabs: std::collections::HashSet<PathBuf> = self
             .tabs
             .iter()
@@ -281,7 +328,7 @@ impl EditorArea {
         self.tabs[index].attach(&access, cx);
         if let TabContent::Editor(editor) = &self.tabs[index].content {
             let (path, editor) = (self.tabs[index].path.clone(), editor.clone());
-            self.recall_commands(&path, &editor, cx);
+            self.recall_commands(&Stored::Disk(path.clone()), &editor, cx);
         }
         if !is_open {
             self.restore_view(index, cx);

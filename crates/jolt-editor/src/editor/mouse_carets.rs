@@ -105,7 +105,7 @@ impl Editor {
     /// The place under the mouse, which may be past the line's end (`xyToLogicalPosition`).
     pub(super) fn place_at(&self, point: Point<Pixels>, window: &Window, cx: &App) -> Place {
         let metrics = self.metrics(cx);
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let projection = self.projection(cx);
         let doc = projection.as_ref().map_or(&self.document, |view| &view.doc);
         let row = ((point.y - bounds.origin.y + self.scroll.y) / metrics.line_height_px()).floor().max(0.) as usize;
@@ -177,7 +177,7 @@ impl Editor {
         if !self.press.as_ref().is_some_and(|press| press.in_gutter) {
             return point;
         }
-        gpui::point(self.text_left(self.painted.get().0, &self.gutter(cx), cx) - self.scroll.x, point.y)
+        gpui::point(self.text_left(self.painted.get(), &self.gutter(cx), cx) - self.scroll.x, point.y)
     }
 
     /// The part of `processMouseDragged` for several carets. Whether the mouse drags them, or nothing.

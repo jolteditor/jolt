@@ -12,7 +12,7 @@ use jolt_syntax::{Language, Span, Syntax};
 use ropey::Rope;
 
 use crate::code_style::CodeStyle;
-use crate::line_indents::LineIndents;
+use crate::line_columns::LineColumns;
 use crate::live_templates::Piece;
 
 /// Above this size language features are off and the file is not sent to language servers
@@ -37,7 +37,8 @@ pub struct Document {
     is_template: bool,
     /// What is asked for that file.
     style: Arc<CodeStyle>,
-    indents: LineIndents,
+    indents: LineColumns,
+    lengths: LineColumns,
 }
 
 impl Document {
@@ -51,7 +52,8 @@ impl Document {
             path: None,
             is_template: false,
             style: Arc::default(),
-            indents: LineIndents::default(),
+            indents: LineColumns::indents(),
+            lengths: LineColumns::lengths(),
         }
     }
 
@@ -126,7 +128,7 @@ impl Document {
     /// The text between two character indexes.
     pub fn text(&self, start: usize, end: usize) -> String {
         let end = end.min(self.rope.len_chars());
-        self.rope.slice(start.min(end)..end).chars().collect()
+        self.rope.slice(start.min(end)..end).into()
     }
 
     /// The character at `column` of `line`, if it is not past the end.
@@ -182,15 +184,17 @@ impl Document {
         if let Some(syntax) = &mut self.syntax {
             syntax.edit(&self.rope, self.rope.char_to_byte(start)..self.rope.char_to_byte(end), text);
         }
-        let change = self.indents.before_change(&self.rope, start, end);
+        let changes = [&self.indents, &self.lengths].map(|columns| columns.before_change(&self.rope, start, end));
         if start < end {
             self.rope.remove(start..end);
         }
         if !text.is_empty() {
             self.rope.insert(start, text);
         }
-        if let Some(change) = change {
-            self.indents.changed(&self.rope, change);
+        for (columns, change) in [&mut self.indents, &mut self.lengths].into_iter().zip(changes) {
+            if let Some(change) = change {
+                columns.changed(&self.rope, change);
+            }
         }
         // What is a variable can change anywhere.
         if self.is_template {
@@ -203,12 +207,18 @@ impl Document {
         self.indents.get(&self.rope, self.tab_size())
     }
 
+    /// Goes over the columns that each line takes.
+    pub(crate) fn each_line_length(&self, visit: impl FnMut((usize, u32))) {
+        self.lengths.each(&self.rope, self.tab_size(), visit);
+    }
+
     /// Takes the language of the file at `path` (its `FileType`), if it is small enough for
     /// language features. Parses nothing yet.
     pub fn set_language(&mut self, path: &Path) {
         self.path = Some(path.into());
         self.style = crate::code_style::of(path);
-        self.indents = LineIndents::default();
+        self.indents = LineColumns::indents();
+        self.lengths = LineColumns::lengths();
         let language = Language::for_path(path).filter(|_| self.language_features);
         if self.syntax.as_ref().map(|syntax| syntax.language().name) != language.map(|language| language.name) {
             self.syntax = language.map(Syntax::new);
@@ -219,7 +229,8 @@ impl Document {
     pub fn set_language_of(&mut self, other: &Self) {
         self.syntax = other.syntax.as_ref().filter(|_| self.language_features).map(|syntax| Syntax::new(syntax.language()));
         self.style = other.style.clone();
-        self.indents = LineIndents::default();
+        self.indents = LineColumns::indents();
+        self.lengths = LineColumns::lengths();
     }
 
     /// The file's name, if it has one.
@@ -321,7 +332,7 @@ impl Document {
     /// The document as it is with what is asked for its file now, if that is something else.
     pub(crate) fn with_new_code_style(&self) -> Option<Self> {
         let style = self.path.as_deref().map(crate::code_style::of).unwrap_or_default();
-        (style != self.style).then(|| Self { style, indents: LineIndents::default(), ..self.clone() })
+        (style != self.style).then(|| Self { style, indents: LineColumns::indents(), lengths: LineColumns::lengths(), ..self.clone() })
     }
 
     /// The document without what its text has for indentation: only what is asked for it, or its language's, counts.

@@ -989,7 +989,7 @@ impl Editor {
 
     /// The region whose placeholder is at a point in the window (`getFoldingPlaceholderAt`).
     pub(super) fn placeholder_at(&self, at: Point<Pixels>, window: &Window, cx: &App) -> Option<Range<usize>> {
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let view = self.projection(cx)?;
         if !bounds.contains(&at) || at.x < self.text_left(bounds, &self.gutter(cx), cx) {
             return None;
@@ -1055,7 +1055,7 @@ impl Editor {
     }
 
     pub(super) fn on_folding_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let width = px(self.gutter(cx).width);
         let inside = if self.mirrored { event.position.x >= bounds.right() - width } else { event.position.x < bounds.left() + width };
         self.on_gutter_hover(inside, cx);
@@ -1107,7 +1107,7 @@ impl Editor {
         }
         let range = popup.range.clone();
         let line_height = self.metrics(cx).line_height as f32;
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let origin = bounds.origin.map(f32::from);
         let (start, end) = (self.position_of(range.start), self.position_of(range.end));
         let row = self.projection(cx).map_or(start, |view| view.visual(start)).line;
@@ -1154,7 +1154,7 @@ impl Editor {
         let x = (origin.x - LINE_BORDER - EMPTY_BORDER).min(viewport.width - width - around).max(0.);
         let content = div().relative().w(px(width)).h(px(height)).overflow_hidden().child(frame.canvas(gutter, false)).children(icons);
         let hint = div().absolute().left(px(x)).top(px(y)).p(px(EMPTY_BORDER)).bg(background).border(px(LINE_BORDER)).child(content);
-        let hint = hint.when_some(border, |hint, border| hint.border_color(border));
+        let hint = hint.when_some(border, |hint, border| hint.border_color(border)).cursor_default();
         // Placed in the window, not in the editor.
         Some(gpui::deferred(gpui::anchored().position(point(px(0.), px(0.))).child(div().size_0().child(hint))).into_any_element())
     }
@@ -1187,7 +1187,7 @@ impl Editor {
         let document = view.as_ref().map_or(&self.document, |view| &view.doc);
         let rows = document.line_count() - 1;
         let first = ((self.scroll.y / px(line_height as f32)).floor().max(0.) as usize).min(rows);
-        let last = (((self.scroll.y + self.painted.get().0.size.height) / px(line_height as f32)).ceil() as usize).min(rows);
+        let last = (((self.scroll.y + self.painted.get().size.height) / px(line_height as f32)).ceil() as usize).min(rows);
         let logical = |line, column| {
             let place = Position { line, column };
             self.char_index(view.as_ref().map_or(place, |view| view.logical(place)))

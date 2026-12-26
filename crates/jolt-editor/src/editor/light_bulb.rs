@@ -160,7 +160,7 @@ impl Editor {
             let columns = document.visual_column(line, column);
             columns as f32 * self.metrics(cx).space_width
         });
-        let view = f32::from(self.painted.get().0.size.height);
+        let view = f32::from(self.painted.get().size.height);
         let y = bulb_y(line as f32 * line_height, line_height, self.scroll.map(f32::from), view, text_x)?;
         Some(point(f32::from(self.scroll.x), y))
     }
@@ -209,7 +209,7 @@ impl Editor {
     /// `LightBulbPanel`: the bulb, and with the mouse on it an arrow and a border.
     pub(super) fn render_light_bulb(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let at = self.light_bulb.shown?;
-        let bounds = self.painted.get().0;
+        let bounds = self.painted.get();
         let place = at - self.scroll.map(f32::from);
         // `HIDE_IF_OUT_OF_EDITOR`.
         if place.y < 0. || place.y > f32::from(bounds.size.height) {

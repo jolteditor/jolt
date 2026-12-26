@@ -170,7 +170,7 @@ impl Editor {
     /// The characters of the lines shown, whole ones.
     fn shown_characters(&self, cx: &App) -> Range<usize> {
         let line_height = self.metrics(cx).line_height_px();
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         // Before it is first painted, more than it will show.
         let height = if bounds.size.height > px(0.) { bounds.size.height } else { UNKNOWN_HEIGHT };
         let view = self.projection(cx);

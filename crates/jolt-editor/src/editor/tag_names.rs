@@ -96,6 +96,8 @@ impl Editor {
                 name: None,
                 command: None,
                 transparent: true,
+                unseen: self.unseen,
+                asks: false,
             });
             let (old, new) = (other.len(), name.chars().count());
             other.end = other.start + new;

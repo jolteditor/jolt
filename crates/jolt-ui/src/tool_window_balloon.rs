@@ -478,6 +478,8 @@ impl Render for ToolWindowBalloon {
                     .h(px(component_height))
                     .opacity(shown.opacity)
                     .child(shape_layer)
+                    // What is under it gets the mouse, but not to show its cursor.
+                    .child(div().absolute().left(px(SHADOW_SIZE)).top(px(SHADOW_SIZE)).w(px(width)).h(px(height)).cursor_default())
                     .children(icon)
                     .child(content),
             ),

@@ -357,7 +357,7 @@ impl Workbench {
             "Diff.ShowDiff" | "Diff.ShowStandaloneDiff" => {
                 let source = if id == "Diff.ShowDiff" { DiffSource::Commit } else { DiffSource::Chain };
                 let view = self.commit_view.read(cx);
-                let chain: Vec<_> = files.iter().filter_map(|(kind, status, path)| view.stage_request(*kind, *status, path)).collect();
+                let chain: Vec<_> = files.iter().filter_map(|(kind, _, path)| view.stage_request(*kind, path)).collect();
                 if !chain.is_empty() {
                     self.editors.update(cx, |editors, cx| editors.show_change_diff(chain, 0, source, window, cx));
                 }

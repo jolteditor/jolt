@@ -565,7 +565,7 @@ pub fn render(
     let theme = cx.theme();
     gpui::deferred(
         gpui::anchored().position(point(px(cx0), px(cy0))).child(
-            // No listeners of its own: the mouse goes through to what is under it.
+            // No listeners of its own: the mouse goes through to what is under it, but not its cursor.
             div()
                 .relative()
                 .w(px(cw))
@@ -574,6 +574,7 @@ pub fn render(
                 .font(crate::fonts::ui_font(&theme.ui_font_family))
                 .text_size(theme.ui_font_size)
                 .child(shape_layer)
+                .child(div().absolute().left(px(local.x)).top(px(local.y)).w(px(local.width)).h(px(local.height)).cursor_default())
                 .child(div().absolute().left(px(content_x - cx0)).top(px(content_y - cy0)).child(content)),
         ),
     )

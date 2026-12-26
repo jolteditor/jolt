@@ -83,7 +83,7 @@ impl Editor {
     /// `canAnimateScroll`. A comparison's sides follow each other's place at each change, so they
     /// don't glide yet.
     fn glides(&self, cx: &App) -> bool {
-        self.kind == EditorKind::MainEditor && self.painted.get().0.size.height > px(0.) && crate::GeneralSettings::get(cx).smooth_scrolling
+        self.kind == EditorKind::MainEditor && self.painted.get().size.height > px(0.) && crate::GeneralSettings::get(cx).smooth_scrolling
     }
 
     /// Moves the view on for a frame.

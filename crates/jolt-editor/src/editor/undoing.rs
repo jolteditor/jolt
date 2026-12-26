@@ -41,6 +41,15 @@ impl Editor {
         result
     }
 
+    /// Runs `change` as a command of an editor that hasn't the focus: undoing it leaves the carets alone, and doesn't first take
+    /// them back to where they were (`EditorAndState.canBeAppliedTo`).
+    pub fn without_focus<R>(&mut self, change: impl FnOnce(&mut Self) -> R) -> R {
+        let unseen = std::mem::replace(&mut self.unseen, true);
+        let result = change(self);
+        self.unseen = unseen;
+        result
+    }
+
     /// `CommandProcessor.setCurrentCommandName`. Returns the name so far.
     pub(super) fn rename_command(&mut self, name: Option<SharedString>) -> Option<SharedString> {
         self.command_name.as_mut().and_then(|current| std::mem::replace(current, name))
@@ -80,9 +89,15 @@ impl Editor {
         if std::mem::take(&mut self.command_open) {
             let (own, others) = (self.own_caret(), self.other_carets());
             if let Some(step) = self.undo.last_mut() {
-                (step.after, step.extra_after) = (Some(own), others);
+                (step.after, step.extra_after) = if step.unseen { (None, Vec::new()) } else { (Some(own), others) };
             }
         }
+    }
+
+    /// Takes the steps of another editor of the same file, whose text it has already.
+    pub fn follow_history(&mut self, source: &Entity<Self>, cx: &mut Context<Self>) {
+        self.take_steps(source.read(cx));
+        cx.notify();
     }
 
     /// Takes the steps of another editor of the same file.
@@ -93,7 +108,8 @@ impl Editor {
         if source.command_open
             && let Some(step) = self.undo.last_mut()
         {
-            (step.after, step.extra_after) = (Some(source.own_caret()), source.other_carets());
+            let carets = (Some(source.own_caret()), source.other_carets());
+            (step.after, step.extra_after) = if step.unseen { (None, Vec::new()) } else { carets };
         }
     }
 
@@ -148,7 +164,11 @@ impl Editor {
             None => (cx.entity(), true),
         };
         let step = |this: &mut Self, cx: &mut Context<Self>| {
-            if !this.viewer && !this.asks_to_undo_command(redo, cx) && !(seen && this.take_carets_back(redo, cx)) {
+            if !this.viewer
+                && !this.asks_to_undo_command(redo, cx)
+                && !this.asks_to_undo_reload(redo, cx)
+                && !(seen && this.take_carets_back(redo, cx))
+            {
                 this.undo_or_redo(redo, cx);
             }
         };
@@ -160,16 +180,21 @@ impl Editor {
         self.tag_names = None;
         let Some(edit) = self.undo.pop() else { return };
         if edit.is_mention() {
+            cx.emit(EditorEvent::HistoryChanged);
             return self.redo.push(edit);
         }
         let end = edit.start + edit.inserted.chars().count();
         let templates = self.templates.clone();
         let followed = self.before_step(edit.start..end, &edit.removed, cx);
         self.apply(edit.start, end, &edit.removed, Some(edit.caret_before.restored()), cx);
-        self.keep_view(&followed, cx);
-        self.scroll_to_caret(cx);
+        if edit.unseen {
+            self.after_edits(followed, cx);
+        } else {
+            self.keep_view(&followed, cx);
+            self.scroll_to_caret(cx);
+            self.put_other_carets(edit.extra_before.iter().map(|caret| caret.restored()).collect::<Vec<_>>());
+        }
         self.restore_templates(templates);
-        self.put_other_carets(edit.extra_before.iter().map(|caret| caret.restored()).collect::<Vec<_>>());
         let more = edit.transparent;
         self.redo.push(edit);
         if more {
@@ -181,15 +206,20 @@ impl Editor {
         self.tag_names = None;
         let Some(edit) = self.redo.pop() else { return };
         if edit.is_mention() {
+            cx.emit(EditorEvent::HistoryChanged);
             return self.undo.push(edit);
         }
         let end = edit.start + edit.removed.chars().count();
         let templates = self.templates.clone();
         let followed = self.before_step(edit.start..end, &edit.inserted, cx);
         self.apply(edit.start, end, &edit.inserted, edit.after.map(CaretState::restored), cx);
-        self.keep_view(&followed, cx);
-        self.scroll_to_caret(cx);
-        self.put_other_carets(edit.extra_after.iter().map(|caret| caret.restored()).collect::<Vec<_>>());
+        if edit.unseen {
+            self.after_edits(followed, cx);
+        } else {
+            self.keep_view(&followed, cx);
+            self.scroll_to_caret(cx);
+            self.put_other_carets(edit.extra_after.iter().map(|caret| caret.restored()).collect::<Vec<_>>());
+        }
         self.undo.push(edit);
         self.restore_templates(templates);
         if self.redo.last().is_some_and(|edit| edit.transparent) {
@@ -201,6 +231,41 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn changes_made_out_of_sight_leave_the_caret(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let document = Arc::new(Document::from_text("one\ntwo\nthree\n"));
+        let source = cx.add_window(|window, cx| {
+            let mut editor = Editor::new(document.clone(), window, cx);
+            editor.set_unseen();
+            editor
+        });
+        let seen = cx.add_window(|window, cx| Editor::new(document, window, cx));
+        let root = source.root(cx).unwrap();
+        let follow = |cx: &mut gpui::TestAppContext| {
+            seen.update(cx, |editor, _, cx| {
+                editor.sync_document(&root, cx);
+                editor.move_caret_to(Position { line: 2, column: 1 }, cx);
+            })
+            .unwrap();
+        };
+        source.update(cx, |editor, _, cx| editor.replace_text(0, 3, "1", cx)).unwrap();
+        follow(cx);
+        let mut step = |redo: bool| {
+            let run = |editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>| {
+                if redo {
+                    editor.redo(cx)
+                } else {
+                    editor.undo(cx)
+                }
+                (editor.text(), editor.caret())
+            };
+            seen.update(cx, run).unwrap()
+        };
+        assert_eq!(step(false), ("one\ntwo\nthree\n".to_owned(), Position { line: 2, column: 1 }));
+        assert_eq!(step(true), ("1\ntwo\nthree\n".to_owned(), Position { line: 2, column: 1 }));
+    }
 
     #[gpui::test]
     fn carets_go_back_before_the_text_does(cx: &mut gpui::TestAppContext) {

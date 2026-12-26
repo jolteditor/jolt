@@ -94,7 +94,7 @@ impl Editor {
 
     /// `setFontSizeImpl`: keeps what is at `center`, a point in the window, where it is; without one, the text's top left corner.
     pub(super) fn set_font_size(&mut self, size: f32, center: Option<Point<Pixels>>, window: &Window, cx: &mut Context<Self>) {
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let left = |this: &Self, cx: &App| this.text_left(bounds, &this.gutter(cx), cx);
         let relative = center.map_or(Point::default(), |center| {
             point(f32::from(center.x - left(self, cx)).max(0.).trunc(), f32::from(center.y - bounds.origin.y).trunc())

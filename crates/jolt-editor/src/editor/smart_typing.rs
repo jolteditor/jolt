@@ -146,7 +146,7 @@ impl Editor {
     /// For the debug port: how far the view is scrolled, where the caret is, where the text starts, a line's height and a space's width.
     pub fn view_state(&self, cx: &App) -> String {
         let (scroll, caret) = (self.scroll_target(), self.caret);
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let left = self.text_left(bounds, &self.gutter(cx), cx);
         format!(
             "offset={} x={} caret={}:{} text={} {} line={} space={} at={}",

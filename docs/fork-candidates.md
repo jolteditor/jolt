@@ -1100,6 +1100,21 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`crates/jolt-workbench/src/bookmarks/popups.rs`).
 - **Fork:** close it only when it goes somewhere; let Escape end the search first.
 
+### Spaces removed by a save block undoing from another file
+
+- **IntelliJ:** a save that strips spaces at line ends adds a step that Undo passes over in that file only. A change of two files
+  (an arrow between the staged and the local text) can be undone from both, but from the other one it then says "Cannot Undo"
+  (`UndoRedo.java`, `UndoRedoStacksHolder.java`). Whether it happens depends on when the file was last saved.
+- **Jolt:** the same (`obstacles` in `crates/jolt-workbench/src/editor_area/commands.rs`).
+- **Fork:** undo the stripping with the change, from either file.
+
+### Lines not shown yet have an estimated width
+
+- **IntelliJ:** a line that wasn't laid out counts as its columns times the width of a bold italic `W`, so in a proportional or wide
+  font the sideways scroll range changes as lines come into view (`EditorSizeManager.java`).
+- **Jolt:** the same (`crates/jolt-editor/src/editor/line_widths.rs`).
+- **Fork:** measure all lines in the background.
+
 ### Closed tabs are forgotten at a restart
 
 - **IntelliJ:** Reopen Closed Tab knows the tabs closed since the start, by split; closing a split drops its own

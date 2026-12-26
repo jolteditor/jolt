@@ -6,6 +6,7 @@
 // - plugins/git4idea/backend/src/checkin/GitRepositoryCommitter.kt
 // - plugins/git4idea/backend/src/checkin/GitCheckinEnvironment.kt
 // - plugins/git4idea/backend/src/index/GitFileStatus.kt
+// - plugins/git4idea/backend/src/index/GitIndexUtil.java
 // - plugins/git4idea/backend/src/util/GitFileUtils.kt
 // - plugins/git4idea/backend/src/annotate/GitAnnotationProvider.java
 // - plugins/git4idea/backend/src/commands/GitImpl.java (push)
@@ -834,22 +835,9 @@ impl Repository {
     /// commit and staged, as `GitStagingAreaStateManager` keeps them; the index then holds the
     /// committed content for `path`, as IntelliJ's is left.
     pub fn commit_partial(&self, message: &str, path: &Path, content: &[u8], amend: bool) -> Result<()> {
-        use std::io::Write as _;
-        let relative = path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().replace('\\', "/");
-        let staged = self.run(self.git().args(["ls-files", "-s", "--"]).arg(&relative))?;
-        let mode = String::from_utf8_lossy(&staged.stdout).split_whitespace().next().unwrap_or("100644").to_owned();
-        let mut hash = self.git();
-        hash.args(["hash-object", "-w", "--stdin", "--path"]).arg(&relative);
-        hash.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-        let mut child = hash.spawn().map_err(|error| Error(format!("cannot run git: {error}")))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(content).map_err(|error| Error(error.to_string()))?;
-        }
-        let output = child.wait_with_output().map_err(|error| Error(format!("cannot run git: {error}")))?;
-        if !output.status.success() {
-            return Err(Error(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
-        }
-        let blob = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        let relative = self.relative(path);
+        let mode = self.staged_file(path)?.map_or_else(|| "100644".to_owned(), |staged| staged.mode);
+        let blob = self.hash_object(&relative, content)?;
         let cacheinfo = format!("{mode},{blob},{relative}");
         static INDEXES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = INDEXES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -868,6 +856,50 @@ impl Repository {
         std::fs::remove_file(&index).ok();
         result?;
         self.run(self.git().args(["update-index", "--add", "--cacheinfo", &cacheinfo])).map(|_| ())
+    }
+
+    /// A path as git names it: from the root, with slashes.
+    fn relative(&self, path: &Path) -> String {
+        path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+    }
+
+    /// What the index holds of a file (`GitIndexUtil.listStaged`): none for one it doesn't have, or has in conflict.
+    pub fn staged_file(&self, path: &Path) -> Result<Option<StagedFile>> {
+        let output = self.run(self.git().args(["--literal-pathspecs", "ls-files", "-s", "-z", "--"]).arg(self.relative(path)))?;
+        let listed = String::from_utf8_lossy(&output.stdout);
+        let staged = listed.split('\0').find_map(|line| {
+            let mut parts = line.split('\t').next()?.split(' ');
+            let (mode, blob, stage) = (parts.next()?, parts.next()?, parts.next()?);
+            (stage == "0").then(|| StagedFile { mode: mode.to_owned(), blob: blob.to_owned() })
+        });
+        Ok(staged)
+    }
+
+    /// Puts a file's text into the index and leaves the file on disk alone (`GitIndexUtil.write`). `staged` is what the index
+    /// holds of it; what it holds then is returned.
+    pub fn write_staged(&self, path: &Path, staged: &StagedFile, content: &[u8]) -> Result<StagedFile> {
+        let relative = self.relative(path);
+        let blob = self.hash_object(&relative, content)?;
+        let cacheinfo = format!("{},{blob},{relative}", staged.mode);
+        self.run(self.git().args(["update-index", "--cacheinfo", &cacheinfo]))?;
+        Ok(StagedFile { mode: staged.mode.clone(), blob })
+    }
+
+    /// Stores a text as the file at `relative` would be, through its filters, and returns its hash (`GitIndexUtil.hashObject`).
+    fn hash_object(&self, relative: &str, content: &[u8]) -> Result<String> {
+        use std::io::Write as _;
+        use std::process::Stdio;
+        let mut command = self.git();
+        command.args(["hash-object", "-w", "--stdin", "--path", relative]);
+        let spawned = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        let mut child = spawned.map_err(|error| Error(format!("cannot run git: {error}")))?;
+        let written = child.stdin.take().map_or(Ok(()), |mut stdin| stdin.write_all(content));
+        let output = child.wait_with_output().map_err(|error| Error(format!("cannot run git: {error}")))?;
+        if !output.status.success() {
+            return Err(Error(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
+        }
+        written.map_err(|error| Error(error.to_string()))?;
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
 
     /// Commits what the index holds (`GitRepositoryCommitter.commitStaged`), as the staging area
@@ -1784,6 +1816,13 @@ impl Repository {
     }
 }
 
+/// What the index holds of a file (`GitIndexUtil.StagedFile`): its mode and its content's hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StagedFile {
+    pub mode: String,
+    pub blob: String,
+}
+
 /// A file's state in the staging area (`GitFileStatus`), a line of `git status --porcelain -z`:
 /// the index and work tree status codes, the path and, for a rename or copy, the original path.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1831,6 +1870,37 @@ impl StatusRecord {
     /// The path a rename in the work tree came from (`NodeKind.UNSTAGED.origPath`).
     pub fn unstaged_orig_path(&self) -> Option<&Path> {
         if matches!(self.work_tree, 'R' | 'C') { self.orig_path.as_deref() } else { None }
+    }
+}
+
+/// Where a version of a file is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContentVersion {
+    Head,
+    Staged,
+    Local,
+}
+
+impl StatusRecord {
+    /// Whether there is such a version of the file.
+    pub fn has(&self, version: ContentVersion) -> bool {
+        match version {
+            // Not one that `git add --intent-to-add` announced either.
+            ContentVersion::Head => self.is_tracked() && self.index != 'A' && (self.index, self.work_tree) != (' ', 'A'),
+            ContentVersion::Staged => self.is_tracked() && self.index != 'D',
+            ContentVersion::Local => self.work_tree != 'D',
+        }
+    }
+
+    /// The path the file has in that version.
+    pub fn path_in(&self, version: ContentVersion) -> &Path {
+        let original = self.orig_path.as_deref().unwrap_or(&self.path);
+        match version {
+            ContentVersion::Head => original,
+            ContentVersion::Staged if matches!(self.index, 'R' | 'C') => &self.path,
+            ContentVersion::Staged => original,
+            ContentVersion::Local => &self.path,
+        }
     }
 }
 
@@ -1982,6 +2052,18 @@ mod tests {
     }
 
     #[test]
+    fn versions_of_a_renamed_file() {
+        use ContentVersion::{Head, Local, Staged};
+        let records = parse_status("R  new.rs\0old.rs\0 R b.rs\0a.rs\0AD gone.rs\0D  staged.rs\0 A intended.rs\0?? new.txt\0").unwrap();
+        let paths = |record: &StatusRecord| [Head, Staged, Local].map(|version| record.path_in(version).display().to_string());
+        assert_eq!(paths(&records[0]), ["old.rs", "new.rs", "new.rs"]);
+        assert_eq!(paths(&records[1]), ["a.rs", "a.rs", "b.rs"]);
+        let has: Vec<_> = records.iter().map(|record| [Head, Staged, Local].map(|version| record.has(version))).collect();
+        let [all, no_head] = [[true; 3], [false, true, true]];
+        assert_eq!(has, [all, all, [false, true, false], [true, false, true], no_head, [false, false, true]]);
+    }
+
+    #[test]
     fn parses_blame_porcelain() {
         let a = "a".repeat(40);
         let b = "b".repeat(40);
@@ -2074,6 +2156,39 @@ mod tests {
         assert_eq!(git(&["rev-list", "--count", "HEAD"]).trim(), "2");
         assert_eq!(git(&["log", "-1", "--format=%s"]).trim(), "part, amended");
         assert_eq!(git(&["diff", "--name-only"]).trim(), "");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn writes_a_text_into_the_index_alone() {
+        let dir = std::env::temp_dir().join(format!("jolt-git-staged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git").current_dir(&dir).args(args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join(".gitattributes"), "*.txt text eol=crlf\n").unwrap();
+        // A name that is a pattern too.
+        std::fs::write(dir.join("a[1].txt"), "1\r\n2\r\n").unwrap();
+        std::fs::write(dir.join("a1.txt"), "other\r\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["update-index", "--chmod=+x", "a[1].txt"]);
+
+        let repository = Repository::discover(&dir).unwrap();
+        let path = dir.join("a[1].txt");
+        let staged = repository.staged_file(&path).unwrap().unwrap();
+        assert_eq!(staged.mode, "100755");
+        assert_eq!(repository.file_content("", &path).unwrap(), b"1\r\n2\r\n");
+        let written = repository.write_staged(&path, &staged, b"1\r\nX\r\n").unwrap();
+        assert_eq!(repository.staged_file(&path).unwrap(), Some(written.clone()));
+        assert_eq!((written.mode.as_str(), written.blob == staged.blob), ("100755", false));
+        // As git stores it, and as the file would have it.
+        assert_eq!(git(&["cat-file", "blob", &written.blob]), "1\nX\n");
+        assert_eq!(repository.file_content("", &path).unwrap(), b"1\r\nX\r\n");
+        assert_eq!(std::fs::read(&path).unwrap(), b"1\r\n2\r\n");
+        assert_eq!(repository.staged_file(&dir.join("none.txt")).unwrap(), None);
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -11,6 +11,7 @@
 
 use super::*;
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
+use jolt_ui::popup_menu::ActionTexts;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
@@ -26,7 +27,36 @@ pub(super) enum SaveOutcome {
     Saved,
     /// The save didn't happen: a conflict or the file's deletion stopped it (`SaveVetoException`).
     Vetoed,
-    Failed(PathBuf, std::io::Error),
+    Failed(Stored, std::io::Error),
+}
+
+/// Where a document's text is stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Stored {
+    /// In the file.
+    Disk(PathBuf),
+    /// In git's index, as the file's staged text.
+    Index(PathBuf),
+}
+
+impl Stored {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Disk(path) | Self::Index(path) => path,
+        }
+    }
+
+    /// `VirtualFile.getPresentableUrl`.
+    pub fn presentable_url(&self, cx: &App) -> String {
+        let path = self.path().display().to_string();
+        match self {
+            Self::Disk(_) => path,
+            Self::Index(_) => {
+                let text = ActionTexts::message("messages.GitBundle", "stage.vfs.presentable.file.name", &[&path], cx);
+                text.map_or(path, String::from)
+            }
+        }
+    }
 }
 
 pub(super) fn recovery_dir(root: &Path) -> Option<PathBuf> {
@@ -207,6 +237,19 @@ impl EditorArea {
                 }
             }
         }
+        for path in self.staged_document_paths() {
+            if reason == SaveReason::Idle && self.is_staged_not_to_save_when_idle(&path, cx) {
+                continue;
+            }
+            match self.save_staged(&path, window, cx) {
+                SaveOutcome::Saved => {}
+                SaveOutcome::Vetoed => ok = false,
+                SaveOutcome::Failed(stored, error) => {
+                    ok = false;
+                    failures.push((stored, error));
+                }
+            }
+        }
         self.show_save_failures(failures, window, cx);
         if !saved.is_empty() {
             storage::settle(&saved);
@@ -267,18 +310,15 @@ impl EditorArea {
         if content_changed(tab.stamp, stamp(&path)) {
             self.refresh_files(std::slice::from_ref(&path), false, window, cx);
         }
-        if self.conflicts.contains(&path) {
+        if self.conflicts.contains(&Stored::Disk(path.clone())) {
             return SaveOutcome::Vetoed;
         }
         self.bookmarks.update(cx, |bookmarks, cx| bookmarks.saving(&path, cx));
+        // The carets of the editor that has the focus keep the spaces before them.
+        let active = self.cached_editor(&path).and_then(|editor| self.focused_editor_of(&editor, window, cx));
         let Some(tab) = self.entry_mut(&path) else { return SaveOutcome::Vetoed };
         let (Some(state), TabContent::Editor(ed)) = (&mut tab.file, &tab.content) else { return SaveOutcome::Vetoed };
-        // The carets of the editor that has the focus keep the spaces before them.
         let ed = ed.clone();
-        let active = std::iter::once(&tab.content).chain(tab.mirrors.values()).find_map(|content| match content {
-            TabContent::Editor(editor) if editor.focus_handle(cx).contains_focused(window, cx) => Some(editor.clone()),
-            _ => None,
-        });
         active.as_ref().unwrap_or(&ed).update(cx, |editor, cx| editor.prepare_to_save(active.is_some(), cx));
         let doc = active.as_ref().unwrap_or(&ed).read(cx).document().clone();
         state.changed(&doc);
@@ -292,12 +332,12 @@ impl EditorArea {
             Ok(()) => {}
             Err(Failure::Conflict) => {
                 tab.stamp = stamp(&tab.path);
-                self.queue_conflict(path, window, cx);
+                self.queue_conflict(Stored::Disk(path), window, cx);
                 return SaveOutcome::Vetoed;
             }
             Err(Failure::Write(error)) => {
                 state.failed = true;
-                return SaveOutcome::Failed(path, error);
+                return SaveOutcome::Failed(Stored::Disk(path), error);
             }
         }
         state.saved = doc;
@@ -316,13 +356,13 @@ impl EditorArea {
 
     /// The Cannot Save Files dialog for `failures` (`handleErrorsOnSave`, later, out of the save);
     /// Revert Changes reloads each failed document from its file.
-    fn show_save_failures(&mut self, failures: Vec<(PathBuf, std::io::Error)>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_save_failures(&mut self, failures: Vec<(Stored, std::io::Error)>, window: &mut Window, cx: &mut Context<Self>) {
         if failures.is_empty() {
             return;
         }
         // `StringUtil.join(failures.values(), Throwable::getMessage, "\n")`.
-        let errors = failures.iter().map(|(path, error)| format!("{} ({error})", path.display())).collect();
-        let paths: Vec<PathBuf> = failures.into_iter().map(|(path, _)| path).collect();
+        let errors = failures.iter().map(|(stored, error)| format!("{} ({error})", stored.path().display())).collect();
+        let failed: Vec<Stored> = failures.into_iter().map(|(stored, _)| stored).collect();
         let weak = cx.weak_entity();
         let handle = window.window_handle();
         cx.defer_in(window, move |_, window, cx| {
@@ -332,8 +372,11 @@ impl EditorArea {
                 move |cx| {
                     _ = handle.update(cx, |_, window, cx| {
                         weak.update(cx, |this, cx| {
-                            for path in &paths {
-                                this.replace(path, window, cx);
+                            for stored in &failed {
+                                match stored {
+                                    Stored::Disk(path) => this.replace(path, window, cx),
+                                    Stored::Index(path) => this.revert_staged(path, cx),
+                                }
                             }
                         })
                     });
@@ -345,9 +388,9 @@ impl EditorArea {
 
     /// `scheduleConflictDialog`: queues the file's conflict unless it is queued, and shows the
     /// dialogs once the save or refresh is over.
-    fn queue_conflict(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.conflicts.contains(&path) {
-            self.conflicts.push(path);
+    pub(super) fn queue_conflict(&mut self, stored: Stored, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.conflicts.contains(&stored) {
+            self.conflicts.push(stored);
         }
         cx.defer_in(window, |this, window, cx| this.show_queued_conflicts(window, cx));
     }
@@ -358,23 +401,33 @@ impl EditorArea {
         if self.prompting {
             return;
         }
-        while let Some(path) = self.conflicts.first().cloned() {
-            let Some(tab) = self.entry(&path).filter(|tab| tab.dirty()) else {
-                self.conflicts.remove(0);
-                continue;
+        while let Some(stored) = self.conflicts.first().cloned() {
+            let (disk, staged, editor) = match &stored {
+                Stored::Disk(path) => {
+                    let Some(tab) = self.entry(path).filter(|tab| tab.dirty()) else {
+                        self.conflicts.remove(0);
+                        continue;
+                    };
+                    let editor = match &tab.content {
+                        TabContent::Editor(editor) => Some(editor.clone()),
+                        TabContent::Notice(_) | TabContent::Diff(_) => None,
+                    };
+                    (storage::read(path).ok().flatten(), None, editor)
+                }
+                Stored::Index(path) => {
+                    let Some((staged, editor)) = self.conflicting_staged(path) else {
+                        self.conflicts.remove(0);
+                        continue;
+                    };
+                    (Some(staged.bytes.clone()), Some(staged), Some(editor))
+                }
             };
-            let disk = storage::read(&path).ok().flatten();
             let disk_text = disk.as_deref().and_then(jolt_editor::document::decode).map(|doc| doc.contents()).unwrap_or_default();
-            let editor = match &tab.content {
-                TabContent::Editor(editor) => Some(editor.clone()),
-                TabContent::Notice(_) | TabContent::Diff(_) => None,
-            };
             self.prompting = true;
             let weak = cx.weak_entity();
             let handle = window.window_handle();
-            let shown = path.clone();
             file_dialogs::ask_reload_from_disk(
-                &path.display().to_string(),
+                &stored.path().display().to_string(),
                 disk_text,
                 editor,
                 window,
@@ -382,13 +435,16 @@ impl EditorArea {
                     _ = handle.update(cx, |_, window, cx| {
                         weak.update(cx, |this, cx| {
                             this.prompting = false;
-                            this.conflicts.retain(|path| path != &shown);
-                            match choice {
-                                file_dialogs::ConflictChoice::LoadFileSystemChanges => this.replace(&shown, window, cx),
+                            this.conflicts.retain(|other| other != &stored);
+                            let loads = matches!(choice, file_dialogs::ConflictChoice::LoadFileSystemChanges);
+                            match (staged, loads) {
+                                (Some(staged), true) => this.load_staged(staged, cx),
+                                (Some(staged), false) => this.keep_over_staged(staged),
+                                (None, true) => this.replace(stored.path(), window, cx),
                                 // The document stays unsaved; its next save replaces what is
                                 // on disk now.
-                                file_dialogs::ConflictChoice::KeepMemoryChanges => {
-                                    if let Some(tab) = this.entry_mut(&shown) {
+                                (None, false) => {
+                                    if let Some(tab) = this.entry_mut(stored.path()) {
                                         tab.stamp = stamp(&tab.path);
                                         if let Some(state) = &mut tab.file {
                                             state.kept_over = Some(disk);
@@ -514,7 +570,7 @@ impl EditorArea {
             }
             tab.stamp = current;
             if tab.dirty() {
-                self.queue_conflict(path, window, cx);
+                self.queue_conflict(Stored::Disk(path), window, cx);
             } else {
                 self.replace(&path, window, cx);
             }

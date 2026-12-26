@@ -36,7 +36,8 @@ struct CannotUndoDialog {
     /// A line of text, or two (`cannot.undo.error.contains.nonundoable.changes.message`).
     lines: Vec<SharedString>,
     group: SharedString,
-    files: Vec<PathBuf>,
+    /// What each is called, and where it is.
+    files: Vec<(String, PathBuf)>,
     list: Entity<JbList>,
     area: WeakEntity<EditorArea>,
 }
@@ -58,7 +59,7 @@ impl CannotUndoDialog {
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
         let width = |text: &str| f32::from(java_string_width(text, &font, theme.ui_font_size, window));
         let label = ICON + ICON_GAP + self.lines.iter().map(|line| width(line)).fold(0., f32::max);
-        let widest = self.files.iter().map(|file| width(&file.display().to_string()) + 2. * CELL_X).fold(0., f32::max);
+        let widest = self.files.iter().map(|(name, _)| width(name) + 2. * CELL_X).fold(0., f32::max);
         // The scroll pane's border is a pixel wide.
         let (list_width, list_height) = self.list.read(cx).preferred_viewport_size(widest, cx);
         let group = MEDIUM_ROW_GAP + Cell::label(self.group.clone(), window, cx).height + 2. * COMPONENT_GAP;
@@ -70,7 +71,7 @@ impl CannotUndoDialog {
     /// `EditSourceOnDoubleClickHandler` and `EditSourceOnEnterKeyHandler`: opens the selected file and
     /// closes the dialog; whether there is one.
     fn open_selected(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(file) = self.list.read(cx).selected().and_then(|row| self.files.get(row)).cloned() else { return false };
+        let Some((_, file)) = self.list.read(cx).selected().and_then(|row| self.files.get(row)).cloned() else { return false };
         let area = self.area.clone();
         window.remove_window();
         cx.defer(move |cx| {
@@ -161,14 +162,14 @@ impl Render for CannotUndoDialog {
     }
 }
 
-/// Shows `text` with the `files` it is about.
-pub(crate) fn show(text: &str, files: Vec<PathBuf>, area: WeakEntity<EditorArea>, window: &mut Window, cx: &mut App) {
+/// Shows `text` with the `files` it is about, each with what it is called.
+pub(crate) fn show(text: &str, files: Vec<(String, PathBuf)>, area: WeakEntity<EditorArea>, window: &mut Window, cx: &mut App) {
     let lines = text.trim_start_matches("<html>").split("<br>").map(|line| line.trim().to_owned().into()).collect();
     let message = |key: &str, cx: &App| ActionTexts::message(IDE, key, &[], cx).unwrap_or_default();
     let (title, group) = (message("cannot.undo.title", cx), message("border.title.problem.files", cx).into());
     let theme = cx.theme();
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-    let names: Vec<SharedString> = files.iter().map(|file| file.display().to_string().into()).collect();
+    let names: Vec<SharedString> = files.iter().map(|(name, _)| name.clone().into()).collect();
     let rows = files.len();
     // `updateListRowHeight` makes the renderer's label as tall as a row, which centers its text.
     let height = (metrics.height as f32 + 2. * CELL_Y).max(f32::from(jolt_ui::current_theme::list::row_height(theme)));

@@ -655,6 +655,13 @@ impl NotificationBalloons {
         let arc = theme.int("Notification.arc", 12) as f32 / 2.;
 
         let mut card = div()
+            .id(("balloon", id))
+            // What is behind it hears nothing of the mouse, nor sets the cursor; its shadow lets the mouse through
+            // (`BalloonImpl.MyComponent.contains`).
+            .occlude()
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.hover(id, *hovered, cx)))
+            // A middle click hides it (`BalloonImpl`'s `isCloseByMouse`).
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.remove(id, cx)))
             .absolute()
             .left(px(SHADOW))
             .top(px(SHADOW))
@@ -738,21 +745,20 @@ impl NotificationBalloons {
         }
         if let Some((x, y)) = geometry.expand {
             let icon = if balloon.expanded { "expui/general/chevronUp.svg" } else { "expui/general/chevronDown.svg" };
-            card = card.child(
-                div()
-                    .id(("balloon-expand", id))
-                    .absolute()
-                    .left(px(x))
-                    .top(px(y))
-                    .size(px(ICON_SIZE))
-                    .cursor_pointer()
-                    .child(crate::icon(icon))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+            // `HoverAdapter`: the text shortened, or once it is all there the arrow's row, does what the arrow does.
+            let (area_y, area_height) = match &geometry.content {
+                Some(content) if !balloon.expanded => (content.y, content.height),
+                _ => (y - 5., ICON_SIZE + 12.),
+            };
+            card = card.child(div().absolute().left(px(x)).top(px(y)).child(crate::icon(icon))).child(
+                div().id(("balloon-expand", id)).absolute().left_0().top(px(area_y)).w_full().h(px(area_height)).cursor_pointer().on_click(
+                    cx.listener(move |this, _, _, cx| {
                         if let Some(balloon) = this.balloon(id) {
                             balloon.expanded = !balloon.expanded;
                         }
                         cx.notify();
-                    })),
+                    }),
+                ),
             );
         }
         let link_color = theme.color_or("Notification.linkForeground", 0x71A1FE);
@@ -797,15 +803,11 @@ impl NotificationBalloons {
 
         let bounds = balloon.bounds.clone();
         div()
-            .id(("balloon", id))
             .relative()
             .flex_none()
             .w(px(width))
             .h(px(height))
             .opacity(balloon.opacity)
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.hover(id, *hovered, cx)))
-            // A middle click hides it (`BalloonImpl`'s `isCloseByMouse`).
-            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.remove(id, cx)))
             .children(Shadow::Notification.paint(width, height, SHADOW_ARC, None, theme))
             .child(card)
             .child(canvas(move |element_bounds, _, _| bounds.set(element_bounds), |_, _, _, _| {}).absolute().size_full())

@@ -64,7 +64,7 @@ impl Editor {
         self.keep_folds(state.folds.clone(), cx);
         self.center_pending = false;
         self.from_top_pending = Some(state.from_top);
-        if self.painted.get().0.size.height > px(0.) {
+        if self.painted.get().size.height > px(0.) {
             self.scroll_as_before(cx);
         } else {
             // About there, for the first frame.

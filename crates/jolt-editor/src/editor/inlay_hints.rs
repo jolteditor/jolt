@@ -208,10 +208,30 @@ impl std::ops::Deref for Gaps {
 #[derive(Clone, Default)]
 pub(super) struct ShownHints {
     pub hints: Rc<Vec<InlayHint>>,
-    widths: Rc<Vec<f32>>,
+    pub widths: Rc<Vec<f32>>,
 }
 
 impl ShownHints {
+    /// How much wider hints make the lines shown that have any.
+    pub fn widths_by_line(
+        &self,
+        source: &Document,
+        shown: &Document,
+        view: Option<&projection::Projection>,
+    ) -> std::collections::HashMap<usize, f32> {
+        let mut lines = std::collections::HashMap::new();
+        for (hint, width) in self.hints.iter().zip(&*self.widths) {
+            let (line, column) = source.position_of(hint.offset);
+            let place = Position { line, column };
+            let at = view.map_or(place, |view| view.visual(place));
+            // One in folded text isn't shown, nor those in a line of which only a part is laid out.
+            if view.is_none_or(|view| view.logical(at) == place) && shown.line_len(at.line) <= LONG_LINE {
+                *lines.entry(at.line).or_default() += width;
+            }
+        }
+        lines
+    }
+
     /// The hints in a line of `shown`, which is `source` or what `view` shows of it.
     pub fn gaps(&self, line: usize, source: &Document, shown: &Document, view: Option<&projection::Projection>) -> Gaps {
         let text_start = view.filter(|_| line < shown.line_count()).and_then(|view| view.text_start(line));
@@ -708,7 +728,7 @@ impl Editor {
     /// The hint at a point; none within it but beside its text.
     #[allow(clippy::option_option)]
     fn find_hint(&self, at: Point<Pixels>, window: &Window, cx: &App) -> Option<Option<(usize, Option<usize>)>> {
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         if self.inlay_hints.hints.is_empty() || !bounds.contains(&at) || at.x < self.text_left(bounds, &self.gutter(cx), cx) {
             return None;
         }
@@ -813,7 +833,7 @@ impl Editor {
         let (id, offset) = (self.inlay_hints.hints[hint].id, self.inlay_hints.hints[hint].offset);
         if let Some(color) = self.inlay_hints.hints[hint].color {
             // `PresentationFactory.showTooltip`: at the mouse.
-            let (bounds, _) = self.painted.get();
+            let bounds = self.painted.get();
             let x = event.position.x - self.text_left(bounds, &self.gutter(cx), cx) + self.scroll.x;
             let place = HintPlace::InLine { offset, x: f32::from(x) };
             self.show_hint_at(EditorHint::new(color_text(color), HintPosition::Above), place, cx);

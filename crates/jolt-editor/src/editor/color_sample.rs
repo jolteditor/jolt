@@ -155,7 +155,7 @@ impl Editor {
         self.blink(joined(places.into_iter().filter(|place| !place.is_empty()).collect()), Some(BLINKS), cx);
         if let Some(first) = first.filter(|_| !is_in_view) {
             // `ScrollType.MAKE_VISIBLE`: what isn't in view gets to its center.
-            self.top_pending = self.painted.get().0.size.height <= px(0.);
+            self.top_pending = self.painted.get().size.height <= px(0.);
             self.move_caret_and_center(first, cx);
         }
         cx.notify();

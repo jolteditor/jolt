@@ -42,7 +42,7 @@ impl Editor {
     /// `EditorScrollingPositionKeeper.savePosition`.
     pub(super) fn save_position(&self, cx: &App) -> KeptPosition {
         let line_height = self.metrics(cx).line_height_px();
-        let height = self.painted.get().0.size.height;
+        let height = self.painted.get().size.height;
         let scroll = self.scroll_target().y;
         let caret = self.row_top(self.caret, cx) - scroll;
         if caret + line_height > px(0.) && caret < height || height <= px(0.) {
@@ -274,7 +274,7 @@ mod tests {
     fn the_view_stays_with_its_rows(cx: &mut gpui::TestAppContext) {
         with_editor(cx, &"line\n".repeat(100), |editor, cx| {
             let row = editor.metrics(cx).line_height_px();
-            editor.painted.set((Bounds::new(Point::default(), gpui::size(px(400.), row * 10.)), px(100.)));
+            editor.painted.set(Bounds::new(Point::default(), gpui::size(px(400.), row * 10.)));
             let top = |editor: &Editor| (editor.scroll.y / row).round() as usize;
             // The caret's row, in view.
             editor.select_range(25 * 5, 25 * 5, cx);

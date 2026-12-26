@@ -47,6 +47,8 @@ pub struct EditorMetrics {
     pub descent: i32,
     /// The width of a space, the column width of a monospaced font.
     pub space_width: f32,
+    /// The width of the widest letter (`EditorView.getMaxCharWidth`), which lines are estimated with.
+    pub letter_width: f32,
     /// What of it, and of each letter's width, is the spacing between letters.
     pub letter_spacing: f32,
     /// How far the background of a line break reaches past the line's end (`EditorPainter.stubWidth`): an M's width,
@@ -72,11 +74,14 @@ impl EditorMetrics {
         let space_width = text_system.advance(id, size, ' ').map(|a| f32::from(a.width)).unwrap_or(f32::from(size) * 0.6);
         let stub_width = text_system.advance(id, size, 'M').map_or(space_width, |advance| f32::from(advance.width));
         let space_width = Some(space_width + letter_spacing).filter(|width| *width > 0.).unwrap_or(1.);
+        let bold_italic = text_system.resolve_font(&gpui::font(family.clone()).bold().italic());
+        let letter_width = text_system.advance(bold_italic, size, 'W').map_or(space_width, |a| f32::from(a.width) + letter_spacing);
         Self {
             line_height,
             ascent: line_height - descent,
             descent,
             space_width,
+            letter_width,
             letter_spacing,
             stub_width,
             scale: line_height as f32 / spacing.line / NORMALIZED_LINE_HEIGHT,

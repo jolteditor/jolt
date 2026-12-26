@@ -667,7 +667,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 #### Notifications
 
-- **Works:** balloons, raised only by Git.
+- **Works:** balloons, raised by Git and for language servers that aren't installed. The mouse over one is an arrow, or a hand
+  over its links and the text that expands it; what is behind it gets no clicks.
+- **Checked:** the cursor over each part of a balloon and at 296 points of the main window, against
+  the reference.
 - **Missing:** balloons past the visible maximum are dropped; the Notifications tool window is
   empty; the balloon's Settings opens an empty page.
 
@@ -1696,17 +1699,23 @@ What the language servers tell about a declaration, in a row of its own above it
     (`file_watcher.rs`): open files, the Project view, the changes, and the branch.
   - A reload keeps the editor's place and history: carets stay on their lines, and Undo brings the
     text before it back.
+    Undoing it asks first.
+  - Files are saved when the application loses the focus, and read again when it gets it; not when one of Jolt's own windows
+    takes it, nor while a modal dialog is open.
+  - A file is saved at once when its first difference from Git's version appears or its last one goes.
+  - Undo that would change another file than the one in use asks first. Where a save removed spaces at line ends there, it
+    says that it can't.
   - Save errors show the Cannot Save Files dialog.
 - **Checked on screen:** the conflict dialog.
-- **Checked** (in Jolt only): files, folders and branches changed from a terminal; Undo after a reload.
+- **Checked** (in Jolt only): files, folders and branches changed from a terminal; Undo after a reload; saving on focus loss with and
+  without a dialog open.
+- **Not checked:** Redo after a save, against the reference.
 - **Missing:**
-  - Undoing a reload doesn't ask first (`UndoConfirmationPolicy.REQUEST_CONFIRMATION`).
   - Only the project's folder is watched: other open files, Scratches and a worktree's or submodule's
     Git folder elsewhere are read again when Jolt is activated.
   - The Log tool window isn't told of what is staged, only of branches and commits.
   - Show Difference's dialog is narrower than IntelliJ's (not sized to its viewers); its viewer is
     unchecked.
-  - Saving on focus loss also saves when one of Jolt's own dialogs takes the focus.
   - The Cannot Save Files dialog is unchecked (IntelliJ's async writes never reach it, see
     fork-candidates).
 - **Differs:**
@@ -1788,7 +1797,12 @@ What the language servers tell about a declaration, in a row of its own above it
   - The caret past a line's end and inside tabs (`editor/caret_moves.rs`), each if its option on Editor > General is on: by keys,
     clicks, drags and Clone Caret. What is typed, pasted or completed there gets the missing spaces before it.
   - Up and Down keep the caret's place in pixels, so they stay in line in tabs and wide characters.
+  - Scrolling sideways reaches the longest line of the file, on screen or not (`editor/line_widths.rs`, from
+    `EditorSizeManager`). A line that wasn't shown yet counts with its estimated width.
+- **Checked:** how far it scrolls sideways, against the reference, to the pixel: long lines on screen and off, tabs, wide
+  characters, folded and wrapped text, after deleting the longest line, both sides of a comparison.
 - **Missing:**
+  - Room for the "no usages" text after a line in Java, which widens IntelliJ's range.
   - The caret beside a wrap, past the row's end: it stays at the row's end. Inside tabs in column mode, where IntelliJ always
     allows it.
   - Undo puts a caret that was inside a tab before the tab.
@@ -3013,6 +3027,9 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Show Diff from the Commit window, staging area, Git log, Git submenu, and the Push and Rollback
     dialogs: there in a modal window over the dialog, which remembers its size and closes with Escape.
   - The side of a file on disk can be edited, whether or not the file is open in a tab.
+  - The staged side can be edited too (`editor_area/staged_documents.rs`). Its arrows stage or unstage a single change, which is one
+    step to undo from either side, after a question. Saving it stages the text.
+  - Text that isn't saved yet counts in the staging area's trees, and is saved before it is staged, unstaged or committed.
   - The Git submenu's Show Diff compares a file with the last commit that changed it, under its old
     name if it was renamed since. It starts at the caret's line of the file's open editor, else at the
     first change.
@@ -3026,17 +3043,20 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   names; the caret after five jumps from both sides, from the Commit window and the log; both hints; the tree through 16 files, and
   after a refresh. In Jolt only: the comparison with the clipboard. A chain of 16 files in light, one after the other: added,
   deleted, renamed, moved, too big and with ranges in parts; stepping on and back by file and by difference.
+- **Checked:** the staged side, light: arrows from both sides, with undo and redo, their questions and what is staged after each.
+- **Not checked:** leaving a comparison with an unsaved staged side by Next File or by closing its tab; the index changed by
+  another program meanwhile; the staged side of a renamed file and in dark; tooltips of its arrows.
 - **Not checked:** an added or deleted file that is empty, wide or scrolled, in the window over a dialog, in the staging area and
   in dark; the trees of the staging area and the log following the comparison; tooltips and hints in dark.
 - **Differs:** the divider's curves (antialiasing). A renamed file's first scroll was 11 points off once, later ones weren't; the
   cause isn't known.
 - **Missing:**
-  - The staged side can't be edited, and has no arrows that stage a single change.
+  - Undoing an arrow doesn't put the caret of the side in use back.
+  - With two sides that can be edited, Undo takes back what was typed last in the focused side; IntelliJ what was typed last in both.
   - The Commit view's inclusion check boxes (shown, marked), and the one for a single line under the mouse.
   - The context menus of the sides and of their gutters; a click with ⌘ on a line number, which jumps to the source.
   - Go to Line, Go to Declaration, usages, intentions, refactorings, live templates, Copy Path and the line separators for the
     focused side; Git > Rollback and Add, and Stretch Editor.
-  - With two sides that can be edited, Undo takes back the focused side's last change; IntelliJ the last one of both.
   - Collapsing unchanged fragments.
   - Banners for texts that differ only in charset or line separators.
   - Binary files and images.

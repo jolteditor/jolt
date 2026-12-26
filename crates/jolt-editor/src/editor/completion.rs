@@ -1009,7 +1009,7 @@ impl Editor {
     fn completion_anchor(&self, start: usize, window: &Window, cx: &App) -> Anchor {
         let position = self.position_of(start);
         let position = self.projection(cx).as_ref().map_or(position, |projection| projection.visual(position));
-        let (bounds, _) = self.painted.get();
+        let bounds = self.painted.get();
         let line_height = self.metrics(cx).line_height_px();
         let y = bounds.origin.y + line_height * (position.line + 1) as f32 - self.scroll.y;
         Anchor { at: point(self.x_of(position, window, cx).floor(), y), line_height }
@@ -1638,7 +1638,7 @@ impl Editor {
         cx.defer_in(window, |this, window, cx| {
             let caret = this.caret_offset();
             let line = this.completion_anchor(caret, window, cx);
-            let (bounds, _) = this.painted.get();
+            let bounds = this.painted.get();
             if line.at.y <= bounds.top() || line.at.y - line.line_height >= bounds.bottom() {
                 this.close_completion(cx);
             } else {

@@ -19,7 +19,7 @@ mod comments;
 pub mod gutter;
 pub mod letter_spacing;
 mod line_actions;
-mod line_indents;
+mod line_columns;
 mod line_joining;
 pub mod line_status;
 pub mod live_templates;
@@ -48,6 +48,7 @@ pub use annotation::{AnnotationColumn, GAP_BETWEEN_ANNOTATIONS, GutterAnnotation
 pub use document::{Document, Opened};
 pub use editor::code_lens::{CodeLens, CodeLensProvider};
 pub use editor::color_sample::{ColorSample, SampleMark};
+pub use editor::commands::{confirm_undo, undo_question};
 pub use editor::completion::{CompletionDetails, CompletionItem, CompletionList, CompletionProvider};
 pub use editor::context_actions::{ActionProvider, ActionRequest, ChangedText, ContextAction, ShowQuickFixes};
 pub use editor::decorations::Decorations;
