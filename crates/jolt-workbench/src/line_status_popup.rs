@@ -8,7 +8,6 @@
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/RollbackLineStatusAction.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/PartialLocalLineStatusTracker.kt (MyLineStatusMarkerRenderer)
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/commit/CommitChunkComponent.kt
-// - platform/vcs-impl/src/com/intellij/vcs/commit/CommitInputBorder.kt
 // - platform/vcs-impl/src/com/intellij/vcs/commit/AmendCommitHandlerImpl.kt
 
 //! A VCS marker's popup (`LineStatusMarkerPopupPanel`): a toolbar with the previous and next
@@ -32,6 +31,7 @@ use jolt_editor::{Document, Editor, Excerpt};
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::{ActionButton, ActiveTheme as _};
 
+use crate::commit_input_border;
 use crate::diff_viewer::DiffType;
 
 /// `LineStatusMarkerPopupPanel`'s toolbar border: `JBUI.Borders.empty(3, 0)` around the toolbar,
@@ -58,9 +58,6 @@ const COMMIT_MAX_HEIGHT: f32 = 100.;
 const INLINED_ACTIONS_TEXT_LIMIT: usize = 50;
 /// `Spec.Animation`: 20 frames over 150 ms.
 const COMMIT_ANIMATION: jolt_ui::animator::Animator = jolt_ui::animator::Animator::new(20, 150);
-/// `CommitInputBorder.COMMIT_BORDER_INSET`, and `DarculaUIUtil.paddings()` inside it.
-const COMMIT_BORDER_INSET: f32 = 3.;
-const COMMIT_BORDER_PADDING: f32 = 1.;
 /// The message editor's text inset (`EditorImpl`'s scroll pane).
 const MESSAGE_TEXT_INSET: f32 = 6.;
 
@@ -236,7 +233,7 @@ impl LineStatusPopup {
         let message = lines as f32 * f32::from(Self::line_height(cx));
         let button = jolt_ui::action_toolbar::BUTTON_HEIGHT;
         let inner = if Self::actions_below(&text) { message + button } else { message.max(button) };
-        Some((width as f32, (inner + 2. * COMMIT_BORDER_INSET).min(COMMIT_MAX_HEIGHT)))
+        Some((width as f32, (inner + 2. * commit_input_border::INSET).min(COMMIT_MAX_HEIGHT)))
     }
 
     /// The toolbar row's height: the toolbar in its padding, or the commit field when taller.
@@ -476,22 +473,7 @@ impl LineStatusPopup {
         let focused = jolt_ui::popup_window::contains_focus(&gpui::Focusable::focus_handle(field.message.read(cx), cx), window, cx);
         // `Spec.INPUT_BACKGROUND`: the scheme's background, inside the border too.
         let background = jolt_ui::current_theme::editor::background(theme);
-        let arc = theme.int("Component.arc", 8) as f32;
-        let ring =
-            if focused { theme.color_or("Component.focusColor", 0x3871E1) } else { theme.color_or("Component.borderColor", 0x40434A) };
-        let border = gpui::canvas(
-            |_, _, _| {},
-            move |bounds, _, window, cx| {
-                use jolt_ui::{darcula, java2d::fill_even_odd};
-                let pad = COMMIT_BORDER_PADDING;
-                let (x, y) = (f32::from(bounds.origin.x) + pad, f32::from(bounds.origin.y) + pad);
-                let (w, h) = (f32::from(bounds.size.width) - 2. * pad, f32::from(bounds.size.height) - 2. * pad);
-                fill_even_odd(&darcula::inside_component_border(x, y, w, h, arc), background, bounds, window, cx);
-                fill_even_odd(&darcula::component_border(x, y, w, h, focused, darcula::BW, arc), ring, bounds, window, cx);
-            },
-        )
-        .absolute()
-        .size_full();
+        let border = commit_input_border::commit_input_border(focused, background, cx);
         let vcs = |key: &str| jolt_ui::popup_menu::ActionTexts::message("messages.VcsBundle", key, &[], cx).unwrap_or_default();
         let amend_text = vcs("checkbox.amend").replacen(['_', '&'], "", 1);
         // `CommonShortcuts.getCtrlEnter`: Command with Enter on macOS, Control elsewhere.
@@ -522,7 +504,7 @@ impl LineStatusPopup {
             );
         let actions_width = actions.preferred_width(cx.theme());
         let button = jolt_ui::action_toolbar::BUTTON_HEIGHT;
-        let inset = COMMIT_BORDER_INSET;
+        let inset = commit_input_border::INSET;
         let message = div()
             .absolute()
             .left(px(inset))

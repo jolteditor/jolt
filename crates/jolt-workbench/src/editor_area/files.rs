@@ -198,7 +198,7 @@ impl EditorArea {
                 continue;
             }
             let is_unsaved = self.entry(&path).is_some_and(EditorTab::dirty);
-            match self.save_document(&path, window, cx) {
+            match self.write_document(&path, window, cx) {
                 SaveOutcome::Saved => saved.extend(is_unsaved.then_some(path)),
                 SaveOutcome::Vetoed => ok = false,
                 SaveOutcome::Failed(path, error) => {
@@ -209,6 +209,7 @@ impl EditorArea {
         }
         self.show_save_failures(failures, window, cx);
         if !saved.is_empty() {
+            storage::settle(&saved);
             cx.emit(EditorAreaEvent::SavedAll(saved));
         }
         ok
@@ -240,12 +241,22 @@ impl EditorArea {
         }
     }
 
+    /// Saves a document so that it lasts.
+    pub(super) fn save_document(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> SaveOutcome {
+        let is_unsaved = self.entry(path).is_some_and(EditorTab::dirty);
+        let outcome = self.write_document(path, window, cx);
+        if is_unsaved && matches!(outcome, SaveOutcome::Saved) {
+            storage::settle(&[path]);
+        }
+        outcome
+    }
+
     /// `doSaveDocument`: a file changed on disk since it was read is refreshed first
     /// (`needsRefresh`), which closes its editors if it was deleted or queues its conflict; a
     /// queued conflict vetoes the save (`maySaveDocument`). The write replaces only the content
     /// the document was read from, or that Keep Memory Changes kept it over; another content
     /// there is a conflict too.
-    pub(super) fn save_document(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> SaveOutcome {
+    fn write_document(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> SaveOutcome {
         let Some(tab) = self.entry(path) else { return SaveOutcome::Saved };
         // Spaces that the caret kept go when it has left them, though nothing else changed.
         let TabContent::Editor(editor) = &tab.content else { return SaveOutcome::Saved };
@@ -277,7 +288,7 @@ impl EditorArea {
         }
         let bytes = state.format.encode(&doc);
         let expected = state.kept_over.clone().unwrap_or_else(|| Some(state.original.encode(&state.saved)));
-        match storage::write(&tab.path, expected.as_deref(), &bytes) {
+        match storage::replace(&tab.path, expected.as_deref(), &bytes) {
             Ok(()) => {}
             Err(Failure::Conflict) => {
                 tab.stamp = stamp(&tab.path);

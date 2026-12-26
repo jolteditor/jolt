@@ -19,10 +19,8 @@ use jolt_ui::form_layout::{Cell, INDENT, Row, layout_dialog};
 use jolt_ui::popup_menu::ActionTexts;
 
 use super::popup::SCOPE_KEY;
-use crate::find_files::{SCOPE_COMBO_WIDTH, SearchSource, opens_new_tab, toggle_new_tab};
+use crate::find_files::{SCOPE_COMBO_WIDTH, SCOPE_MIN_WIDTH, SearchSource, opens_new_tab, toggle_new_tab};
 
-/// `ScopeChooserCombo.getMinimumSize`.
-const SCOPE_MIN_WIDTH: f32 = 200.;
 /// The focus room around the scope's combo box, which sticks out of the form at its left.
 const FOCUS_ROOM: f32 = 3.;
 /// `UIUtil.DEFAULT_HGAP`, the panel's border beside the check box, and `FlowLayout`'s own gaps around it.

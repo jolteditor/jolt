@@ -273,6 +273,29 @@ impl EditorArea {
         Ok(())
     }
 
+    /// Replaces parts of files, each at its place in the text that it is given for, as one step to undo; gives the files that
+    /// have another text by now, which stay as they are.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn edit_files(
+        &mut self,
+        name: &str,
+        files: Vec<(PathBuf, Arc<Document>, Vec<(std::ops::Range<usize>, String)>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<PathBuf> {
+        let (mut edits, mut missed) = (Vec::new(), Vec::new());
+        for (path, text, replaced) in files {
+            match self.document_editor(&path, Some(text.clone()), window, cx) {
+                Some(editor) if editor.read(cx).document().same_text(&text) => edits.push((path, editor, replaced)),
+                _ => missed.push(path),
+            }
+        }
+        if !edits.is_empty() {
+            self.run_command(name, false, Vec::new(), edits, None, cx);
+        }
+        missed
+    }
+
     /// Has what was done to files already as one step to undo.
     pub(crate) fn add_command(&mut self, name: &str, steps: Vec<FileStep>, window: &mut Window, cx: &mut Context<Self>) {
         if steps.is_empty() {

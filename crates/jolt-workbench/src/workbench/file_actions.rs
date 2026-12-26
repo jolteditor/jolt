@@ -12,6 +12,7 @@
 
 use super::*;
 use crate::bookmarks::{Bookmark, BookmarkContext, BookmarkState};
+use crate::layout_code::Step;
 use crate::main_menu::{FileState, PROJECT_ACTION, separator_of};
 use jolt_editor::document::{Encoding, FileFormat};
 use jolt_ui::notification_balloon::NotificationType;
@@ -40,6 +41,10 @@ impl Workbench {
         if let Some(path) = self.nav_bar_selection(window, cx) {
             return (vec![path], false);
         }
+        // The message is no file of the project.
+        if self.commit_view.read(cx).is_message_focused(window, cx) {
+            return (Vec::new(), false);
+        }
         if self.commit_view.focus_handle(cx).contains_focused(window, cx) {
             return (self.commit_view.read(cx).selected_files(cx), false);
         }
@@ -52,6 +57,13 @@ impl Workbench {
         let in_tool_window = self.tool_windows.iter().any(|tool| tool.visible && self.is_active(tool.id, window, cx));
         let editor = self.editors.read(cx).active_path().filter(|_| !in_tool_window).map(|path| self.root.join(path));
         (editor.into_iter().collect(), !in_tool_window)
+    }
+
+    /// What Reformat Code and Optimize Imports can do to files, so many of them folders, that aren't an editor's.
+    pub(super) fn layout_actions(&self, paths: &[PathBuf], folders: usize, cx: &App) -> Vec<Step> {
+        let servers = self.language_servers.read(cx);
+        let steps = [Step::Reformat, Step::OptimizeImports].into_iter();
+        steps.filter(|step| crate::layout_code::is_available(*step, paths, folders, servers, cx)).collect()
     }
 
     /// What the actions on bookmarks show for files.
@@ -93,6 +105,7 @@ impl Workbench {
             (folders, paths.iter().filter(is_read_only).count(), super::can_copy(&paths), can_move)
         });
         FileState {
+            layout_actions: if in_editor { Vec::new() } else { self.layout_actions(&paths, folders, cx) },
             folders,
             read_only,
             can_copy,
@@ -126,6 +139,9 @@ impl Workbench {
         if let Some(separator) = separator_of(id) {
             self.change_formats(paths, |format| FileFormat { endings: separator, ..format }, window, cx);
             return true;
+        }
+        if Step::of(id).is_some() {
+            return !in_editor && self.file_operation(id, &paths, window, cx);
         }
         match id {
             "ToggleReadOnlyAttribute" => {

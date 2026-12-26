@@ -74,12 +74,14 @@ fn trailing_spaces(
             continue;
         }
         let range = document.char_index(line, start)..document.char_index(line, end);
-        let in_string = !in_strings
-            && document
-                .literals(range.end..(range.end + 1).min(document.len_chars()))
-                .iter()
-                .any(|(literal, kind)| *kind == jolt_syntax::Literal::String && literal.start < range.end && range.end < literal.end);
-        if !in_string {
+        let in_string = || {
+            // Only for this, as many files may be saved at once.
+            document.parse(None);
+            let literals = document.literals(range.end..(range.end + 1).min(document.len_chars()));
+            let is_around = |literal: &Range<usize>| literal.start < range.end && range.end < literal.end;
+            literals.iter().any(|(literal, kind)| *kind == jolt_syntax::Literal::String && is_around(literal))
+        };
+        if in_strings || !in_string() {
             found.push((range, String::new()));
         }
     }
@@ -129,7 +131,6 @@ impl Editor {
         let markdown = self.document.syntax().is_some_and(|syntax| syntax.language().name == "markdown");
         let strips = settings.strip != StripSpaces::None && (enforced || !markdown);
         if strips {
-            self.document.parse(None);
             let all = settings.strip == StripSpaces::Whole;
             let spaces = trailing_spaces(&self.document, |line| all || self.changed_lines.contains(line), enforced, &carets);
             self.edit_transparently(spaces, cx);

@@ -16,6 +16,7 @@ mod clipboard_diff;
 mod code_lens;
 mod command_actions;
 mod commit_details;
+mod commit_input_border;
 mod commit_view;
 mod content_chooser;
 mod contents;
@@ -841,6 +842,41 @@ pub fn debug_docs(window: &gpui::Window, file: Option<&str>, cx: &mut App) -> Re
         editor.update(cx, |editor, _| editor.set_documentation_provider(provider.clone()));
     }
     Ok("ok".into())
+}
+
+/// For the debug port: has the window wait for something that does nothing, or changes how far it is, from
+/// `TITLE|TEXT|DETAILS|FRACTION`; ends it without a title, and does nothing for `?`. Says whether the window waits.
+pub fn debug_modal_progress(window: &mut gpui::Window, spec: &str, cx: &mut App) -> Result<String, String> {
+    use workbench::modal_progress::ModalProgress;
+    thread_local! {
+        /// The wait's progress, and what ends it.
+        static SHOWN: std::cell::RefCell<Option<(ModalProgress, async_channel::Sender<()>)>> = Default::default();
+    }
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    match spec.split('|').collect::<Vec<_>>()[..] {
+        ["?"] => {}
+        [""] => _ = SHOWN.take(),
+        [title, text, details, fraction] => {
+            let fraction = (!fraction.is_empty()).then(|| fraction.parse()).transpose().map_err(|_| "expected a fraction")?;
+            let (text, details) = (text.to_owned(), details.to_owned());
+            let is_shown = SHOWN.with_borrow(|shown| {
+                let shown = shown.as_ref().filter(|(progress, _)| !progress.is_cancelled());
+                shown.inspect(|(progress, _)| progress.set(text.clone(), details.clone(), fraction)).is_some()
+            });
+            if !is_shown {
+                let (end, ended) = async_channel::bounded(1);
+                let work = async move |progress: ModalProgress, _: &mut gpui::AsyncWindowContext| {
+                    progress.set(text, details, fraction);
+                    SHOWN.set(Some((progress.clone(), end)));
+                    progress.unless_cancelled(ended.recv()).await;
+                };
+                let title = title.to_owned();
+                workbench.update(cx, |workbench, cx| workbench.run_modally(title, work, |_, _, _, _| {}, window, cx));
+            }
+        }
+        _ => return Err("expected TITLE|TEXT|DETAILS|FRACTION".into()),
+    }
+    Ok(if workbench.read(cx).is_waiting() { "waiting" } else { "not waiting" }.to_owned())
 }
 
 /// For the debug port: starts, changes or ends a background task of `window`'s project that does

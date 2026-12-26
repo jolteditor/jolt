@@ -26,8 +26,8 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FontWeight, Global, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement, Render, SharedString, Styled, Window, canvas, div, px,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, Focusable as _, FontWeight, Global, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement, Render, SharedString, Styled, Window, canvas, div, px,
 };
 use jolt_editor::{Document, Editor};
 use jolt_git::{FileStatus, Repository, Status, StatusRecord};
@@ -36,13 +36,16 @@ use jolt_ui::button::Button;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::colored_text::{ColoredCell, Fragment, fragments};
 use jolt_ui::current_theme::{action_button, tree, window as window_theme};
+use jolt_ui::focus_scope::focus_scope;
 use jolt_ui::icons::general;
+use jolt_ui::popup_window;
 use jolt_ui::tree::CellPainter;
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow};
 use jolt_ui::unported::Unported as _;
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use crate::changes_comparator::compare_paths;
+use crate::commit_input_border::{self, commit_input_border};
 use crate::project_view::{OpenFile, file_icon_for};
 use crate::stage_tree::{self, Kind, NodeId, Operation, files_count};
 
@@ -150,11 +153,13 @@ pub struct CommitView {
     stage_tree: Entity<Tree<NodeId>>,
     amend: bool,
     message: Entity<Editor>,
+    /// For whether the focus is anywhere in the view.
+    scope: gpui::FocusHandle,
+    _keys: gpui::Subscription,
     /// The view's size at the last layout: the width for the commit legend, the height for the
     /// splitter.
     width: f32,
     height: f32,
-    focus_handle: gpui::FocusHandle,
     /// The file of the last active editor (`LAST_ACTIVE_FILE_EDITOR`), for locating it.
     last_active_file: Option<PathBuf>,
 }
@@ -292,6 +297,27 @@ impl CommitView {
             _ => {}
         })
         .detach();
+        // `DefaultCommitAction` with `DEFAULT_COMMIT_ACTION_SHORTCUT`, registered on the view: a component's custom shortcuts
+        // go before the keymap's actions on the same keys, here the message's Split Line.
+        let this = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            let pressed = &event.keystroke;
+            let modifiers = pressed.modifiers;
+            let one = (modifiers.control != (modifiers.platform && cfg!(target_os = "macos"))) && !modifiers.alt && !modifiers.shift;
+            if pressed.key != "enter" || !one || popup_window::owns_popup(window.window_handle().window_id()) {
+                return;
+            }
+            let commit = |this: &mut Self, cx: &mut Context<Self>| {
+                let takes = this.is_commit_button_default(window, cx);
+                if takes {
+                    this.commit(window, cx);
+                }
+                takes
+            };
+            if this.update(cx, commit).unwrap_or(false) {
+                cx.stop_propagation();
+            }
+        });
         let mut view = Self {
             repository: Repository::discover(&root),
             root,
@@ -304,9 +330,10 @@ impl CommitView {
             stage_tree,
             amend: false,
             message,
+            scope: cx.focus_handle(),
+            _keys: keys,
             width: 0.,
             height: 0.,
-            focus_handle: cx.focus_handle(),
             last_active_file: None,
         };
         view.refresh(cx);
@@ -672,6 +699,16 @@ impl CommitView {
         if self.staging { self.stage_tree.read(cx).popup_location() } else { self.changes_tree.read(cx).popup_location() }
     }
 
+    /// `isCommitButtonDefault`: the focus is anywhere in the view (`GitStagePanel`'s and `ChangesViewCommitPanel`'s).
+    fn is_commit_button_default(&self, window: &Window, cx: &App) -> bool {
+        popup_window::contains_focus(&self.scope, window, cx)
+    }
+
+    /// Whether the caret is in the commit message.
+    pub(crate) fn is_message_focused(&self, window: &Window, cx: &App) -> bool {
+        self.message.focus_handle(cx).contains_focused(window, cx)
+    }
+
     /// The files under the selected node that are on disk (`VIRTUAL_FILE_ARRAY`).
     pub(crate) fn selected_files(&self, cx: &App) -> Vec<PathBuf> {
         let mut files: Vec<PathBuf> = if self.staging {
@@ -748,6 +785,10 @@ impl CommitView {
             editor.set_line_cursor_width(1., cx);
             editor
         });
+        // IntelliJ's field stays the same one, and so keeps the focus.
+        if self.is_message_focused(window, cx) {
+            message.focus_handle(cx).focus(window, cx);
+        }
         self.message = message;
     }
 
@@ -1086,7 +1127,8 @@ impl CommitView {
         let font = gpui::font(theme.ui_font_family.clone());
         let link_width = f32::from(jolt_ui::text_metrics::java_string_width(AMEND_LINK, &font, theme.ui_font_size, window));
         let link_metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-        let ring = theme.color_or("Component.borderColor", 0x40434A);
+        let message_focused = popup_window::contains_focus(&self.message.focus_handle(cx), window, cx);
+        let is_default = self.is_commit_button_default(window, cx);
         let amend_link = theme.color_or("Link.activeForeground", 0x71A1FE);
         let amend = CheckBox::new("amend", "Amend", self.amend).on_toggle({
             let this = cx.weak_entity();
@@ -1158,7 +1200,7 @@ impl CommitView {
             // The message, in its insets.
             .child(
                 // The editor fills the insets, with its 6 pixel left inset (`EditorImpl`'s scroll
-                // pane); the rounded border is 2 pixels outside it.
+                // pane); the border is around it.
                 div().flex_1().min_h_0().px(px(insets.message_x)).py(px(insets.message_y)).child(
                     div()
                         .relative()
@@ -1166,13 +1208,12 @@ impl CommitView {
                         .child(
                             div()
                                 .absolute()
-                                .top(px(-2.))
-                                .left(px(-2.))
-                                .right(px(-2.))
-                                .bottom(px(-2.))
-                                .rounded(px(4.))
-                                .border_1()
-                                .border_color(ring),
+                                .top(px(-commit_input_border::INSET))
+                                .left(px(-commit_input_border::INSET))
+                                .right(px(-commit_input_border::INSET))
+                                .bottom(px(-commit_input_border::INSET))
+                                // `UISpec.COMMIT_EDITOR_COLOR`.
+                                .child(commit_input_border(message_focused, jolt_ui::current_theme::editor::background(theme), cx)),
                         )
                         .child(div().absolute().top_0().left_0().right_0().bottom_0().pl(px(6.)).child(self.message.clone())),
                 ),
@@ -1190,9 +1231,11 @@ impl CommitView {
                     // `MigLayout("[left]0[left, fill]push[pref:pref, right]")`: the commit button,
                     // the primary actions shrinking (and clipped) to what is left, and the
                     // options at the right end at their own width.
-                    .child(div().flex_none().child(Button::new("commit", "Commit").on_click(cx.listener(|this, _, window, cx| {
-                        this.commit(window, cx);
-                    }))))
+                    .child(div().flex_none().child(Button::new("commit", "Commit").default_button(is_default).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.commit(window, cx);
+                        },
+                    ))))
                     .child(
                         div().flex_shrink(1.).min_w_0().overflow_hidden().child(
                             Button::new("commit-and-push", "Commit and Push…")
@@ -1229,8 +1272,7 @@ impl Render for CommitView {
         let changes = div().id("changes-tree").flex_1().min_h_0().when(!self.staging, |changes| changes.pt(px(1.))).child(tree);
         let proportion = if self.staging { STAGE_PROPORTION } else { PROPORTION };
         let this = cx.weak_entity();
-        div()
-            .track_focus(&self.focus_handle)
+        let content = div()
             .relative()
             .size_full()
             .flex()
@@ -1267,7 +1309,8 @@ impl Render for CommitView {
                     div().size_full().child(commit_panel),
                 )
                 .minimum_sizes(changes_minimum_height(cx.theme()), COMMIT_PANEL_MINIMUM_HEIGHT),
-            )
+            );
+        focus_scope(&self.scope, content)
     }
 }
 

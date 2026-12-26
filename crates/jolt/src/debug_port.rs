@@ -59,6 +59,25 @@ use gpui::{
 
 type Request = (String, mpsc::Sender<String>);
 
+/// Has macOS show and close windows at once, for test instances. Each animation takes a thread until it ends, and none ends while
+/// the display is asleep: after 64 windows no background work would run any more.
+#[cfg(target_os = "macos")]
+fn stop_window_animations() {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+
+    let key = objc2_foundation::NSString::from_str("NSAutomaticWindowAnimationsEnabled");
+    // SAFETY: the types are those of the called methods, `+standardUserDefaults`, `+numberWithBool:`,
+    // `+dictionaryWithObject:forKey:` and `-registerDefaults:`, whose dictionary keeps what is in it.
+    unsafe {
+        let defaults: Retained<AnyObject> = msg_send![class!(NSUserDefaults), standardUserDefaults];
+        let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
+        let values: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionaryWithObject: &*no, forKey: &*key];
+        let _: () = msg_send![&*defaults, registerDefaults: &*values];
+    }
+}
+
 pub fn start(cx: &mut App) {
     let Ok(path) = std::env::var("JOLT_DEBUG_SOCKET") else { return };
     let _ = std::fs::remove_file(&path);
@@ -70,6 +89,10 @@ pub fn start(cx: &mut App) {
         }
     };
     log::info!("debug port listening on {path}");
+    #[cfg(target_os = "macos")]
+    if std::env::var("JOLT_WINDOW_ANIMATIONS").is_ok_and(|value| value == "0") {
+        stop_window_animations();
+    }
     let (requests, incoming) = mpsc::channel::<Request>();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -454,6 +477,9 @@ impl State {
                 // progress [ID[|CANCELLABLE|TITLE|TEXT|DETAILS|FRACTION]]: starts or changes a made-up
                 // background task, ends it, or lists the tasks, as the reference's `progress` does.
                 "progress" => return jolt_workbench::debug_progress(window, &args.join(" "), cx),
+                // modalprogress [TITLE|TEXT|DETAILS|FRACTION]: has the window wait for something, or changes how far that is;
+                // ends it without arguments. `modalprogress ?` only says whether the window waits.
+                "modalprogress" => return jolt_workbench::debug_modal_progress(window, &args.join(" "), cx),
                 // problems: what the language servers have found, by file.
                 "problems" => return jolt_workbench::debug_problems(window, cx),
                 // diagnose [START|END|SEVERITY|TAG|TOOLTIP|MESSAGE ;; ...]: shows made-up problems in the

@@ -883,7 +883,7 @@ pub(crate) fn project_avatar(name: &str, color: usize, size: i32, window: &Windo
         .flex_none()
         .relative()
         .rounded(px(size * 0.4 / 2.))
-        .bg(linear_gradient(45., linear_color_stop(end, 0.), linear_color_stop(start, 1.)))
+        .bg(jolt_ui::java2d::gradient_paint((size, size), (0., size), end, (size, 0.), start))
         .child(
             div()
                 .absolute()

@@ -11,7 +11,29 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use gpui::{App, Bounds, DevicePixels, Global, Hsla, Pixels, RenderImage, SvgSize, Window, px};
+use gpui::{App, Background, Bounds, DevicePixels, Global, Hsla, Pixels, RenderImage, SvgSize, Window, px};
+
+/// `GradientPaint` from the color `from` at `p0` to `to` at `p1`, for a box of `size` whose coordinates these are: the first
+/// color before `p0`, the second one after `p1`.
+pub fn gradient_paint(size: (f32, f32), p0: (f32, f32), from: Hsla, p1: (f32, f32), to: Hsla) -> Background {
+    let direction = (p1.0 - p0.0, p1.1 - p0.1);
+    let at = |point| gradient_stop(point, size, direction);
+    gpui::linear_gradient(gradient_angle(size, direction), gpui::linear_color_stop(from, at(p0)), gpui::linear_color_stop(to, at(p1)))
+}
+
+/// The angle for which gpui's shaders draw a gradient in a direction: 0 to the top, clockwise. In a box that isn't square they
+/// shrink the direction's part along the shorter side.
+fn gradient_angle((width, height): (f32, f32), (dx, dy): (f32, f32)) -> f32 {
+    let (dx, dy) = if width > height { (dx, dy * width / height) } else { (dx * height / width, dy) };
+    dx.atan2(-dy).to_degrees()
+}
+
+/// How far along a gradient a point of a box is for gpui's shaders. They count from the box's center, and take the length of the
+/// side that the gradient follows more for 1, which is less than the way across for a gradient at an angle.
+fn gradient_stop(point: (f32, f32), (width, height): (f32, f32), (dx, dy): (f32, f32)) -> f32 {
+    let extent = if dx.abs() > dy.abs() { width } else { height };
+    0.5 + ((point.0 - width / 2.) * dx + (point.1 - height / 2.) * dy) / (dx.hypot(dy) * extent)
+}
 
 /// A path's segments, in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -412,6 +434,20 @@ fn rasterize(svg: String, width: i32, height: i32, cx: &mut App) -> Option<Arc<R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gradients_have_their_colors_where_java_has_them() {
+        assert_eq!(gradient_stop((0., 4.), (8., 16.), (0., 1.)), 0.25);
+        assert_eq!(gradient_stop((8., 0.), (8., 16.), (1., 0.)), 1.);
+        assert_eq!(gradient_angle((8., 16.), (1., 0.)), 90.);
+        // A square's corner is farther from its center than its side.
+        assert_eq!(gradient_stop((8., 8.), (16., 16.), (1., 1.)), 0.5);
+        assert!((gradient_stop((16., 16.), (16., 16.), (1., 1.)) - (0.5 + 0.5_f32.sqrt())).abs() < 1e-5);
+        assert_eq!(gradient_angle((16., 16.), (1., -1.)), 45.);
+        // What the shaders make of the angle is the direction again.
+        let angle = (gradient_angle((40., 10.), (4., 1.)) - 90.).to_radians();
+        assert!(((angle.sin() * 10. / 40.) / angle.cos() - 0.25).abs() < 1e-5);
+    }
 
     #[test]
     fn points_snap_to_their_pixels_centers() {

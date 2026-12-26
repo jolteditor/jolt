@@ -131,7 +131,6 @@ pub(crate) struct ProblemsView {
     fixes: Option<(NodeId, Vec<ContextAction>)>,
     asking: Option<Task<()>>,
     selection: Option<Task<()>>,
-    focus_handle: FocusHandle,
 }
 
 /// A tab's tree (`ProblemsViewPanel`).
@@ -189,7 +188,6 @@ impl ProblemsView {
             fixes: None,
             asking: None,
             selection: None,
-            focus_handle: cx.focus_handle(),
         };
         view.update_status(cx);
         view
@@ -777,7 +775,6 @@ impl Render for ProblemsView {
             first.into_any_element()
         };
         div()
-            .track_focus(&self.focus_handle)
             .size_full()
             .on_action(cx.listener(|this, action: &PerformAction, window, cx| {
                 // The preview is an editor of its own, with its own actions.

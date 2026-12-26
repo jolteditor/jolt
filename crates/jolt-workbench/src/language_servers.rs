@@ -16,7 +16,10 @@
 //! A project window's language servers. One starts when a file it supports opens in a trusted
 //! project, and runs until the window closes. The plugins say which servers there are.
 
+mod lending;
 mod pulling;
+
+pub(crate) use lending::Loans;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -49,7 +52,7 @@ const RESTART_DELAY: Duration = Duration::from_secs(1);
 /// How often to look whether an installation has ended.
 const INSTALL_POLL: Duration = Duration::from_millis(100);
 /// `SHOW_MESSAGE_NOTIFICATION_GROUP`.
-const MESSAGES: &str = "LSP window/showMessage";
+pub(crate) const MESSAGES: &str = "LSP window/showMessage";
 /// The notifications about servers that aren't there, which have no counterpart in IntelliJ's LSP
 /// support: there, each language's plugin asks in its own way.
 const INSTALLATION: &str = "Language server installation";
@@ -66,7 +69,7 @@ struct Server {
 }
 
 /// The names of the plugin and its server.
-type ServerKey = (&'static str, &'static str);
+pub(crate) type ServerKey = (&'static str, &'static str);
 
 impl Server {
     fn key(self) -> ServerKey {
@@ -143,6 +146,8 @@ pub(crate) struct LanguageServers {
     offered: HashSet<&'static str>,
     crashes: HashMap<ServerKey, Vec<Instant>>,
     last_run: usize,
+    /// The files that are open in servers for a while ([`Self::lend`]), each with the runs that opened it for that.
+    lent: HashMap<PathBuf, lending::Lent>,
     /// The editors that have shown the servers' diagnostics.
     shown: HashSet<gpui::EntityId>,
     /// The files' levels that aren't the default, by their paths from the project's folder.
@@ -221,6 +226,7 @@ impl LanguageServers {
             offered: HashSet::new(),
             crashes: HashMap::new(),
             last_run: 0,
+            lent: HashMap::new(),
             shown: HashSet::new(),
             levels: levels.and_then(|levels| levels.as_object().cloned()).unwrap_or_default(),
             events,
@@ -240,8 +246,8 @@ impl LanguageServers {
         let unsaved = editors.unsaved_paths();
         let mut closed_files = Vec::new();
         for running in &mut self.running {
-            let closed: Vec<PathBuf> =
-                running.open.iter().filter(|path| !wanted.contains(path) && !unsaved.contains(path)).cloned().collect();
+            let is_wanted = |path: &PathBuf| wanted.contains(path) || unsaved.contains(path) || self.lent.contains_key(path);
+            let closed: Vec<PathBuf> = running.open.iter().filter(|path| !is_wanted(path)).cloned().collect();
             for path in closed {
                 running.client.close(&path);
                 running.open.remove(&path);

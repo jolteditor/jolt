@@ -22,6 +22,7 @@ use jolt_editor::document::{Encoding, Endings, FileFormat};
 use jolt_ui::popup_menu::{MenuEntry, MenuIcon, MenuItem};
 
 use super::{MainMenuContext, MenuPresentation, message};
+use crate::layout_code::Step;
 use crate::tab_navigation::TabStep;
 
 /// What the actions on files see: the files selected in the Project view while it has the focus, else the selected
@@ -51,6 +52,8 @@ pub(crate) struct FileState {
     pub project_view_follows: Option<bool>,
     /// Whether files were copied or cut (`CopyPasteManager`'s contents for the Project view).
     pub can_paste: bool,
+    /// What Reformat Code and Optimize Imports can do to them, unless they are the editor's.
+    pub layout_actions: Vec<Step>,
 }
 
 /// What the actions on the selected editor tab see.
@@ -207,6 +210,7 @@ impl FileState {
         }
         let mut item = MenuPresentation::new(text, true);
         match id {
+            _ if let Some(step) = Step::of(id).filter(|_| !self.in_editor) => item.enabled = self.layout_actions.contains(&step),
             "ToggleReadOnlyAttribute" => {
                 item.enabled = count > 0;
                 item.visible = item.enabled;

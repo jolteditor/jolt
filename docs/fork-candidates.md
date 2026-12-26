@@ -1041,6 +1041,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same, in `notice` (`crates/jolt-workbench/src/layout_code.rs`).
 - **Fork:** say that the code was cleaned up.
 
+### Reformatting a folder ignores some of its dialog's boxes
+
+- **IntelliJ:** "Include subdirectories" does nothing: subfolders are always taken (`AbstractLayoutCodeProcessor`'s
+  `DirectoryTarget` holds the answer, which nothing reads). For a module or the project, "Cleanup code" does nothing (`ReformatCodeAction.reformatModule`),
+  nor does Optimize Imports' "Only changes uncommitted to VCS" (`OptimizeImportsAction`).
+- **Jolt:** not reproduced: each box does what it says (`crates/jolt-workbench/src/layout_code/{bulk,files_dialogs}.rs`).
+- **Fork:** nothing to do.
+
 ## Text fields
 
 ### Two word rules in one text field

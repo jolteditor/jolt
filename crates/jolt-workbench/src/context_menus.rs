@@ -58,6 +58,8 @@ pub(crate) struct FileContext {
     pub bookmark: BookmarkState,
     /// Whether there are files on the clipboard.
     pub can_paste: bool,
+    /// The actions of [`crate::layout_code::Step::of`] that can be done to what is selected.
+    pub layout_actions: Vec<crate::layout_code::Step>,
 }
 
 /// `MarkRootActionBase.RootsSelection`, of what is excluded.
@@ -149,6 +151,7 @@ impl FileContext {
             exclusion: Default::default(),
             bookmark: Default::default(),
             can_paste: false,
+            layout_actions: Vec::new(),
         }
     }
 
@@ -242,7 +245,12 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
         // `CopyPasteDelegator.isCutEnabled` and `isCopyEnabled`.
         "$Cut" => item.set_enabled(!context.is_project_root && crate::workbench::can_move(context.paths())),
         "$Copy" => item.set_enabled(true),
-        "FindUsages" | "ShowUsages" | "ReformatCode" | "OptimizeImports" => {}
+        "FindUsages" | "ShowUsages" => {}
+        id if let Some(step) = crate::layout_code::Step::of(id) => {
+            let is_available = context.layout_actions.contains(&step);
+            item.set_enabled(is_available);
+            return is_available;
+        }
         // `SynchronizeCurrentFileAction`: the selected files read again from disk.
         "SynchronizeCurrentFile" => item.set_enabled(true),
         CHANGE_LANGUAGE => return false,

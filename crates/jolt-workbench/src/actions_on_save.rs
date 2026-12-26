@@ -6,6 +6,7 @@
 //! What is done to files once they were saved, by their language servers; they are saved again after it.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{App, AsyncWindowContext, Context, Entity, WeakEntity, Window};
@@ -14,8 +15,8 @@ use jolt_settings::actions_on_save::{ActionsOnSave, ApplicableTypes, FileTypeCho
 use jolt_ui::popup_menu::ActionTexts;
 
 use crate::file_type;
-use crate::language_servers::LanguageServers;
-use crate::layout_code::{Part, Step, lay_out};
+use crate::language_servers::{LanguageServers, Loans};
+use crate::layout_code::{Part, Step, lay_out_editor};
 use crate::workbench::Workbench;
 
 /// A file with what to do to it.
@@ -46,7 +47,7 @@ impl LanguageServers {
         let work = saved.iter().filter(|path| path.starts_with(self.root()) && !editors.is_excluded(path)).filter_map(|path| {
             let file_type = file_type::of_file(path).name;
             let steps = [Step::OptimizeImports, Step::CleanUp, Step::Reformat].into_iter();
-            let steps = steps.filter(|step| is_on(*step, &actions, file_type) && self.clients_of(path).any(|client| step.can(client)));
+            let steps = steps.filter(|step| is_on(*step, &actions, file_type) && self.can_change(path, |client| step.can(client), cx));
             let steps: Vec<_> = steps.map(|step| (step, part(step))).collect();
             let editor = editors.cached_editor(path).filter(|_| !steps.is_empty())?;
             let text = editor.read(cx).document().clone();
@@ -56,24 +57,35 @@ impl LanguageServers {
         if work.is_empty() {
             return;
         }
+        let loans = Rc::new(Loans::default());
+        let lent = loans.clone();
         let done = cx.spawn_in(window, async move |this, cx| {
             for work in work {
                 let path = work.path.clone();
-                if act_on(&this, work, cx).await.is_none() {
+                if act_on(&this, &loans, work, cx).await.is_none() {
                     log::debug!("{}: edited before the actions on save were done", path.display());
                 }
             }
         });
         let title = ActionTexts::message("messages.IdeBundle", "actions.on.save.background.progress", &[], cx).unwrap_or_default();
-        self.wait_for(&title, done, cx).detach();
+        let ended = self.wait_for(&title, done, cx);
+        cx.spawn(async move |this, cx| {
+            ended.await;
+            this.update(cx, |servers, cx| lent.end(servers, cx)).ok();
+        })
+        .detach();
     }
 }
 
 /// Does all to one file, as one step to undo in its editor, and saves it (`runDocumentUpdatingActionsOnSaveAndSaveDocument`);
 /// none if it was edited meanwhile, which ends it.
-async fn act_on(servers: &WeakEntity<LanguageServers>, work: Work, cx: &mut AsyncWindowContext) -> Option<()> {
+async fn act_on(servers: &WeakEntity<LanguageServers>, loans: &Loans, work: Work, cx: &mut AsyncWindowContext) -> Option<()> {
     let Work { path, editor, text, steps } = work;
-    let done = lay_out(servers, &path, &editor, text.clone(), steps, None, cx).await?;
+    // The servers know only the files in tabs, but others are saved too, as after Replace in Files.
+    servers.update(cx, |servers, _| loans.lend(servers, &path, &text)).ok()?;
+    let done = lay_out_editor(servers, &path, &editor, text.clone(), steps, None, cx).await;
+    servers.update(cx, |servers, cx| loans.take_back(servers, &path, cx)).ok()?;
+    let done = done?;
     for (step, error) in &done.failures {
         // Code that has errors isn't formatted, mostly.
         let level = if *step == Step::Reformat { log::Level::Info } else { log::Level::Warn };

@@ -11,8 +11,10 @@
 //! Reformats an open file, optimizes its imports and cleans it up, by its language servers: for Reformat Code with what
 //! its dialog was last told, and after saving.
 
+mod bulk;
 mod dialog;
 mod edits;
+mod files_dialogs;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -35,6 +37,7 @@ use crate::language_servers::LanguageServers;
 use crate::main_menu::message;
 pub(crate) use dialog::show as show_dialog;
 use edits::{Edits, changed_lines_between, edits_of};
+pub(crate) use files_dialogs::{is_available, start};
 
 pub(crate) const SHOW_DIALOG: &str = "ShowReformatFileDialog";
 const CODE_INSIGHT: &str = "messages.CodeInsightBundle";
@@ -55,6 +58,15 @@ pub(crate) enum Step {
 }
 
 impl Step {
+    /// What an action on files does.
+    pub(crate) fn of(action: &str) -> Option<Self> {
+        match action {
+            "ReformatCode" => Some(Self::Reformat),
+            "OptimizeImports" => Some(Self::OptimizeImports),
+            _ => None,
+        }
+    }
+
     /// What it is called in the Edit menu (`ReformatCodeProcessor.getCommandName` and the other two's).
     fn name(self, cx: &App) -> Option<SharedString> {
         match self {
@@ -199,13 +211,42 @@ pub(crate) struct Done {
 
 /// Does steps to an open file's text, each to a part of it, as one step to undo in its editor, called `name` or as the last
 /// one; none if the text was edited meanwhile, which ends it.
-pub(crate) async fn lay_out(
+pub(crate) async fn lay_out_editor(
     servers: &WeakEntity<LanguageServers>,
     path: &Path,
     editor: &Entity<Editor>,
     text: Arc<Document>,
     steps: Vec<(Step, Part)>,
     name: Option<SharedString>,
+    cx: &mut AsyncWindowContext,
+) -> Option<Done> {
+    let mut has_changes = false;
+    let change = |step: Step, before: &Arc<Document>, edits: &Edits, cx: &mut AsyncWindowContext| {
+        editor.update(cx, |editor, cx| {
+            if !editor.document().same_text(before) {
+                return None;
+            }
+            if !edits.is_empty() {
+                if std::mem::replace(&mut has_changes, true) {
+                    editor.join_next_step();
+                }
+                let name = name.clone().or_else(|| step.name(cx));
+                editor.in_named_command(name, |editor| editor.replace_ranges(edits, cx));
+            }
+            Some(editor.document().clone())
+        })
+    };
+    lay_out(servers, path, text, steps, change, cx).await
+}
+
+/// Does steps to a file's text, each to a part of it. `change` makes the edits of each, also when there are none, in what has
+/// the text, and gives the text after them; it ends with none from it.
+async fn lay_out(
+    servers: &WeakEntity<LanguageServers>,
+    path: &Path,
+    text: Arc<Document>,
+    steps: Vec<(Step, Part)>,
+    mut change: impl FnMut(Step, &Arc<Document>, &Edits, &mut AsyncWindowContext) -> Option<Arc<Document>>,
     cx: &mut AsyncWindowContext,
 ) -> Option<Done> {
     let mut done = Done { text, changed: Vec::new(), failures: Vec::new() };
@@ -222,19 +263,7 @@ pub(crate) async fn lay_out(
             }
         };
         let before = done.text.clone();
-        done.text = editor.update(cx, |editor, cx| {
-            if !editor.document().same_text(&before) {
-                return None;
-            }
-            if !edits.is_empty() {
-                if !all_edits.is_empty() {
-                    editor.join_next_step();
-                }
-                let name = name.clone().or_else(|| step.name(cx));
-                editor.in_named_command(name, |editor| editor.replace_ranges(&edits, cx));
-            }
-            Some(editor.document().clone())
-        })?;
+        done.text = change(step, &before, &edits, cx)?;
         if edits.is_empty() {
             continue;
         }
@@ -349,7 +378,7 @@ fn run_writable(
         .update(cx, |servers, cx| {
             let done = cx.spawn_in(window, {
                 let editor = editor.clone();
-                async move |this, cx| (lay_out(&this, &path, &editor, text, steps, name, cx).await, changes.await)
+                async move |this, cx| (lay_out_editor(&this, &path, &editor, text, steps, name, cx).await, changes.await)
             });
             let done = servers.wait_for("Reformatting code\u{2026}", done, cx);
             cx.spawn_in(window, async move |_, cx| {

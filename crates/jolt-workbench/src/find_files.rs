@@ -38,7 +38,8 @@ pub(crate) use find_model::{FindModel, load_settings, project_opened, save};
 pub(crate) use in_project::{FindRequest, UsageScope, follow_change, usages_at};
 use search_state::SearchState;
 pub(crate) use text_tab::{ALL_PLACES, PROJECT_FILES, SearchSource, TextScan, recent_masks};
-use validation::{FileMask, Part, track};
+pub(crate) use validation::FileMask;
+use validation::{Part, track};
 
 pub(crate) type Buffers = HashMap<PathBuf, Arc<Document>>;
 pub(crate) enum FindEvent {
@@ -259,6 +260,16 @@ enum Files {
     /// The changed lines of the files changed since the last commit, or of this one, which counts
     /// whole when it isn't in Git yet (`VcsChangesLocalSearchScope`).
     ChangedLines(Option<PathBuf>),
+}
+
+/// The project's files in a folder and those under it: also what the project ignores where the folder is ignored.
+pub(crate) fn files_under(folder: &std::path::Path, project: &std::path::Path) -> Vec<PathBuf> {
+    Files::Subdirectories.list(folder, project)
+}
+
+/// The files under a folder that are tracked and changed since the last commit.
+pub(crate) fn changed_files(folder: &std::path::Path) -> Vec<PathBuf> {
+    Files::Changed.list(folder, folder)
 }
 
 /// The names among `names` that more than one of the project's files has.
@@ -2492,6 +2503,8 @@ impl FindFiles {
 
 /// `FindPopupScopeUIImpl`: the module combo box's width, `as ScopeChooser`'s.
 pub(crate) const SCOPE_COMBO_WIDTH: f32 = 300.;
+/// `ScopeChooserCombo.getMinimumSize`.
+pub(crate) const SCOPE_MIN_WIDTH: f32 = 200.;
 /// `mySearchComponent.setColumns(25)`.
 const SEARCH_COLUMNS: f32 = 25.;
 /// The scope chooser's browse button and the directory chooser's (`FixedSizeButton`, as tall as

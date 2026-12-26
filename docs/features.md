@@ -211,8 +211,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Shortcuts with Shift and a digit or sign work on a US keyboard layout only.
 - **Differs:**
   - Jolt knows languages the reference treats as plain text (`.rs`), so Refactor This, Rename,
-    Reformat Code, Optimize Imports, Safe Delete on folders and the breadcrumbs' place differ
-    until language support decides them.
+    Safe Delete on folders and the breadcrumbs' place differ until language support decides them.
   - Override File Type shows where the reference offers Associate with File Type.
   - The Build menu stays hidden, as the platform's does (its actions are the Java plugin's).
 
@@ -611,7 +610,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Too long a path scrolls to its end, by the wheel or a thin bar too.
 - **Missing:**
   - Selecting several rows of a list.
-  - In the context menu: Find Usages, Safe Delete, Reformat Code, Optimize Imports, Override File Type, Local History.
+  - In the context menu: Find Usages, Safe Delete, Override File Type, Local History.
   - The bar in detached editor windows.
   - Java's class names and package icons.
 - **Differs:**
@@ -2341,7 +2340,7 @@ What the language servers tell about a declaration, in a row of its own above it
   - Compare takes only the clicked file.
   - No menu for "Scratches and Consoles", nor with nothing selected.
   - The "Add File to Git" question after a file is made, copied or moved.
-  - Find Usages, Reformat, Local History, Apply Patch and most of the Git submenu are disabled.
+  - Find Usages, Local History, Apply Patch and most of the Git submenu are disabled.
   - Safe delete looks for no usages. Deleting read-only files asks nothing.
   - The Rename dialog: searching comments and strings, the scope and Preview (marked). "Search for references" works and is
     remembered, for files and folders apart.
@@ -2620,7 +2619,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 `refactoring.rs` in `jolt-lsp` and `jolt-workbench`, `editor/renaming.rs` in `jolt-editor`, ported from
 `LspRenameHandler`, `InplaceRefactoring`, `TemplateState`, `LspOnTypeFormatting` and `LspRefactoringCodeActions`;
 `refactor_this.rs` in `jolt-workbench` from `RefactoringQuickListPopupAction`; `layout_code.rs` and `layout_code/` there from
-`ReformatCodeAction`, `FileInEditorProcessor`, `LayoutCodeDialog` and `LspFormattingService`.
+`ReformatCodeAction`, `FileInEditorProcessor`, `AbstractLayoutCodeProcessor`, `LayoutCodeDialog`, `LayoutProjectCodeDialog` and
+`LspFormattingService`; `progress_dialog.rs` in `jolt-ui` from `ProgressDialogUI` and `GlassPaneDialogWrapperPeer`.
 
 - **Works:**
   - Rename (⇧F6, the Refactor menu and the editor's menu): the new name is typed over the old one, in a box.
@@ -2640,6 +2640,11 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     `let a = 1` adds the missing `;`, and a line that starts with `.` is indented. Undo takes back only that.
   - Optimize Imports (⌃⌥O, the Code menu), where the server organizes imports (gopls does): unused ones go,
     missing ones come, the rest is sorted. A hint says whether anything changed.
+  - Reformat Code and Optimize Imports for files, a folder or the whole project, from the Project view, the navigation bar, the
+    Commit window and other views with files. A dialog asks what to do for folders: subfolders, only changes, a scope, file masks,
+    imports and cleanup.
+  - A panel in the middle of the window then shows how far it is, and nothing else can be used. It can be cancelled; what is done
+    by then stays. All of it is one step to undo. A notification names files that couldn't be done.
   - Introduce Variable (⌥⌘V), Constant (⌥⌘C) and Field (⌥⌘F), Extract Method (⌥⌘M) and Inline (⌥⌘N), for the selection or
     what is at the caret. If the server offers several, a list asks which; if none, a hint says so.
   - What was extracted can be given its name at once, as in Rename, also when chosen with ⌥⏎ (rust-analyzer).
@@ -2655,10 +2660,11 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - The Rename dialog (⇧F6 twice), suggested names, and the options next to the name (comments, texts).
   - Renaming a file from the name of what is in it.
   - Servers that ask to be told of renames only after they have started (dynamic registration).
-  - Reformatting on paste, and several files or folders.
+  - Reformatting on paste.
   - The dialog's "Rearrange code" and "Do not keep line breaks": servers have neither. Its help button.
   - "Formatting is disabled for …", for files that the settings leave out.
-  - Optimize Imports in Rust: rust-analyzer doesn't offer it. On paste, and on folders for any language.
+  - Optimize Imports in Rust: rust-analyzer doesn't offer it. On paste for any language.
+  - The folder dialog's "..." beside the scope, and its help button.
   - Introduce Parameter, Change Signature, Move for symbols, Safe Delete: servers have no common way for them.
   - A name for what gopls extracts: it stays `newVar` or `newMethod` until renamed.
   - "{server} is starting" when Extract or Inline is used too early: they are disabled until then.
@@ -2671,6 +2677,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Where a server can't format a part of a file (rust-analyzer, gopls), the whole text is formatted, and only the changes in the
     lines wanted are made. IntelliJ does nothing then.
   - The hint shows after a language server's formatting, too; IntelliJ has it only for its own formatters.
+  - The folder dialog's boxes always count. IntelliJ takes subfolders even when told not to, and leaves out the cleanup, or "only
+    changes" for imports, on a whole project.
   - "Code cleanup" is disabled where no server can do it. It and the imports come before the format.
   - For Go, Extract Method offers methods too, and Introduce Variable all places of the expression. IntelliJ asks only for
     functions and for the one place.
@@ -2684,8 +2692,11 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - The Reformat File dialog against IntelliJ's for a Java file (light): the same but for the boxes that Jolt doesn't have. The
     radio buttons' keys. The hint, also with the caret out of view. Each scope with rust-analyzer; selections with gopls; imports
     and cleanup with Ruff; undo.
+  - Folders: the dialogs and the progress panel against IntelliJ's (light), and the Project view's menu. Runs with
+    rust-analyzer, gopls and Ruff: each option, masks, scopes, broken files, read-only files, servers that aren't installed, safe
+    mode, cancelling, undo and redo, 600 files (1.5 s).
 - **Not checked:** renaming in dark themes, a name on a wrapped or folded line, Extract and Inline with Python; the Reformat
-  dialog's window edges on screen.
+  dialogs' window edges on screen; the panel while a server still starts.
 
 #### Actions on save
 
@@ -2697,8 +2708,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     at first.
   - Reformat code and Optimize imports for all file types or chosen ones. The list has those that a server can do it for.
   - Reformat code for the whole file or, with Git, only the lines that differ from the last commit.
-  - They run after Save All, when another application is used and when saving idle files. The file is saved as it is, then
-    changed and saved again.
+  - They run after Save All, when another application is used and when saving idle files, for all files that weren't saved, in a
+    tab or not. The file is saved as it is, then changed and saved again.
   - All of it is one step to undo, and the caret stays at its text.
   - Typing before the server has answered stops the rest for that file; nothing typed is lost.
   - A slow server shows as a process that can be cancelled.
@@ -3250,8 +3261,15 @@ Apache 2.0.
 
 #### Commit
 
-- **Works:** Commit, Commit and Push, Stage, Unstage, Rollback, Show Diff, Jump to Source.
+- **Works:**
+  - Commit (also ⌘⏎ and ⌃⏎ anywhere in the window), Commit and Push, Stage, Unstage, Rollback, Show Diff, Jump to Source.
+  - Commit is the blue button while the focus is in the window, and the message has a focus ring.
+- **Checked:** the message, its border and the buttons against IntelliJ with the focus in the message, the tree and an editor
+  (light).
 - **Missing:**
+  - The message's inspections (line lengths, the empty line after the subject) with their settings, the margin line, and Reformat
+    Commit Message (⌥⌘L there).
+  - ⌥⇧⏎, which lists the other ways to commit.
   - Shelve and View Options in the Changes toolbar do nothing.
   - The commit options gear, the amend link and message history.
   - Stash tab, partial staging, before-commit checks.

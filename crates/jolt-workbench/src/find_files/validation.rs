@@ -141,7 +141,7 @@ impl FindFiles {
 
 /// `createFileMaskCondition`: "*.js, !*_min.js" takes the names one mask matches and none after a
 /// "!" does, whatever their case.
-pub(super) struct FileMask {
+pub(crate) struct FileMask {
     masks: Vec<regex::Regex>,
     excluded: Vec<regex::Regex>,
 }

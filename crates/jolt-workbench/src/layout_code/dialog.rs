@@ -11,12 +11,11 @@ use std::path::Path;
 use gpui::{AnyElement, App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement, Render, Styled, WeakEntity, Window, div};
 use jolt_editor::Editor;
 use jolt_settings::AppProperties;
-use jolt_settings::window_state::dialog_place;
 use jolt_ui::Insets;
-use jolt_ui::checkbox::{self, CheckBox, RadioGroup};
+use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
 use jolt_ui::grid_layout_manager::{GridConstraints as C, GridLayoutManager, GridPanel, Item};
-use jolt_ui::gui_form::{GridForm, bounds, nested_bounds, place};
+use jolt_ui::gui_form::{GridForm, bounds, check_box_item, nested_bounds, place};
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::titled_separator::TitledSeparator;
 
@@ -88,10 +87,7 @@ impl LayoutCodeDialog {
 
     fn form(&self, window: &Window, cx: &App) -> GridForm {
         let both = C::SIZEPOLICY_CAN_SHRINK | C::SIZEPOLICY_CAN_GROW;
-        let button = |row: usize, text: &str| {
-            let size = jolt_ui::Size::new(CheckBox::width(text, window, cx) as i32, checkbox::HEIGHT as i32);
-            Item::new(C::new(row, 0, 1, 1, C::ANCHOR_WEST, C::FILL_NONE, both, C::SIZEPOLICY_FIXED), size, size)
-        };
+        let button = |row: usize, text: &str| check_box_item(row, text, window, cx);
         // `IdeBorderFactory.PlainSmallWithoutIndent`.
         let (top, _, bottom) = TitledSeparator::border_insets(cx);
         let insets = Insets { top: top as i32, left: 0, bottom: bottom as i32, right: 0 };
@@ -185,7 +181,7 @@ impl LayoutCodeDialog {
 }
 
 /// `setToolTipText`, which the New UI shows as a help tooltip.
-fn with_tooltip(id: &'static str, text: Option<String>, control: CheckBox) -> AnyElement {
+pub(super) fn with_tooltip(id: &'static str, text: Option<String>, control: CheckBox) -> AnyElement {
     use gpui::InteractiveElement as _;
     match text {
         Some(text) => {
@@ -228,9 +224,9 @@ fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Ok((root, imports, clean_up)) = servers.read_with(cx, |servers, _| {
+    let Ok((imports, clean_up)) = servers.read_with(cx, |servers, _| {
         let can = |step: Step| servers.clients_of(path).any(|client| step.can(client));
-        (servers.root().to_path_buf(), can(Step::OptimizeImports), can(Step::CleanUp))
+        (can(Step::OptimizeImports), can(Step::CleanUp))
     }) else {
         return;
     };
@@ -257,7 +253,6 @@ fn open(
             DialogButton::default(message(CODE_INSIGHT, "reformat.code.accept.button.text", &[], cx)),
         ],
         help: true,
-        place: Some(dialog_place(&root, "LayoutCode", window, cx)),
         ..DialogOptions::new(
             message(CODE_INSIGHT, "dialog.title.reformat.file.0", &[&name], cx),
             content.clone(),
