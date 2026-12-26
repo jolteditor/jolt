@@ -39,25 +39,29 @@ func lines(_ size: CGFloat, width: CGFloat? = nil, fitted lines: (height: CGFloa
     }
 }
 
-/// Drawings for sizes with no room for seven lines. A letter is a pixel's color; the lines are 2 high and 1 apart.
-func drawn(_ top: CGFloat, _ rows: [String]) -> [Line] {
+/// Drawings for the sizes that are too small to fit the logo to. A letter is a pixel's color; the lines are 1 apart.
+func drawn(_ top: CGFloat, height: CGFloat, _ rows: [String]) -> [Line] {
     rows.enumerated().map { index, row in
         var words: [Word] = [], x = 0
         for run in row.split(separator: ".", omittingEmptySubsequences: false) {
             if !run.isEmpty { words.append(Word(x: CGFloat(x), width: CGFloat(run.count), color: run.first == "y" ? yellow : white)) }
             x += run.count + 1
         }
-        return Line(y: top + CGFloat(index) * 3, height: 2, words: words)
+        return Line(y: top + CGFloat(index) * (height + 1), height: height, words: words)
     }
 }
-let drawn16 = drawn(1, [
-    "........yy.www..",
-    "......wwwww.....",
-    "..yyyy.wwwwwww..",
+/// Wider than the logo, whose bolt would be lost in lines this thin.
+let drawn16 = drawn(1, height: 1, [
+    ".......yy.www...",
     "......www.yy....",
-    "...wwwww........",
+    ".....ww.ww......",
+    "...yyyy.wwwww...",
+    "......www.yy....",
+    ".....yy.www.....",
+    "...www.ww.......",
 ])
-let drawn20 = drawn(3, [
+/// Five lines, as seven that are 2 high would fill it from edge to edge.
+let drawn20 = drawn(3, height: 2, [
     "...........yy.www...",
     "........www.yy......",
     "...yyyy.wwwwwwwww...",
@@ -187,8 +191,8 @@ struct Border {
     }
 }
 
-/// The radius of a line's ends. Round ends of 2 or 3 pixels would only be dimmer.
-func roundness(_ height: CGFloat) -> CGFloat { height <= 2 ? 0.5 : height <= 3 ? 1.1 : height / 2 }
+/// The radius of a line's ends. Round ends of 1 to 3 pixels would only be dimmer.
+func roundness(_ height: CGFloat) -> CGFloat { height <= 1 ? 0 : height <= 2 ? 0.5 : height <= 3 ? 1.1 : height / 2 }
 
 func color(_ hex: String) -> NSColor {
     let value = Int(hex.dropFirst(), radix: 16)!, part = { (shift: Int) in CGFloat(value >> shift & 0xff) / 255 }
