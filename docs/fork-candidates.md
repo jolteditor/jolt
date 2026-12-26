@@ -44,6 +44,13 @@ be rediscovered.
   when its features turn `kern` off, so it can't be left to the font features.
 - **Fork:** kern UI text, as native toolkits do.
 
+### Bold UI text on Windows is the regular font made thicker
+
+- **IntelliJ:** on Windows its bold Inter has the regular font's widths: the trust question's title is 189 pixels wide, the sum of
+  Inter Regular's rounded advances at 14, where Inter SemiBold's come to 197. So Java seems to thicken the regular font there,
+  rather than take the semi-bold one as on macOS.
+- **Jolt only:** the semi-bold font on every system, so bold texts are a little wider than IntelliJ's on Windows.
+
 ### Fonts told apart by the order of their features
 
 - **Jolt only:** the text system cannot be told per call whether to round advances. So the
@@ -1520,6 +1527,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   Tab seems to do nothing twice.
 - **Jolt:** `StartupDialog::texts` in `crates/jolt-workbench/src/trusted_projects.rs`.
 - **Fork:** make them focusable only with a screen reader on.
+
+### The trust question's text is cut off at the right
+
+- **IntelliJ:** on Windows the first line of the trust question's message loses its last letters at the dialog's right edge.
+- **Jolt only:** the message wraps within the dialog (`text_width` in `crates/jolt-workbench/src/trusted_projects.rs`).
 
 ### A folder's tooltip goes by the average character
 

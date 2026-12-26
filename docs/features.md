@@ -731,7 +731,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The folder's path in a tooltip over its name, Tab order, arrows, Space, Enter, Escape.
 - **Missing:**
   - The Trusted Locations settings page, and forgetting an answer.
-  - Trust of single files, and the Windows Defender check box.
+  - Trust of single files.
+  - On Windows, the check box that adds the project and the program to Microsoft Defender's exclusions. Left out for now, maybe
+    added later: Jolt isn't signed, and Defender could take an unsigned program that asks for this for malware.
   - The help button and "Read more"; the help button isn't a Tab stop. Selecting the texts.
   - The "Error loading project" notice, as Jolt loads no project configuration files.
   - The toolbar's "Version Control" widget in safe mode.
@@ -739,7 +741,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Checked:** both dialogs, dark and light, on screen with their shadows; ticked, long names, the
   tooltip; the banner wide, narrow, hovered and over another. A repository with a `core.fsmonitor`
   script: it runs only once trusted. On Windows for ARM, "Trust Project" and "Don't Open" for the
-  first project.
+  first project, and the dialog's look and first focus beside the reference.
 - **Not checked:** dragging with a real mouse; Enter and the Tab order in the reference (from the
   source); the rest on Windows, and Linux.
 

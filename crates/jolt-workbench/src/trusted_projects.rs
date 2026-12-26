@@ -64,6 +64,13 @@ enum Choice {
     Cancel,
 }
 
+/// The buttons' choices (`createActions`), before they are put in the order they show.
+const CHOICES: [Choice; 3] = [Choice::TrustAndOpen, Choice::OpenInSafeMode, Choice::Cancel];
+
+/// The button with the focus at first: on macOS the one marked `FOCUSED_ACTION`, elsewhere the default one
+/// (`DialogWrapper.getPreferredFocusedComponent` gives none there, so `DialogWrapperPeerImpl` takes the default button).
+const FIRST_FOCUS: Choice = if cfg!(target_os = "macos") { Choice::OpenInSafeMode } else { Choice::TrustAndOpen };
+
 /// `confirmOpeningOrLinkingUntrustedProject`: whether the project at `root` opens, given to
 /// `answered`: at once when the user has said before whether it is trusted, else once they say so
 /// in a dialog over `parent`, or on the screen without one.
@@ -241,9 +248,9 @@ impl StartupDialog {
                 check_box: cx.focus_handle(),
                 buttons: std::array::from_fn(|_| cx.focus_handle()),
             });
-            // Preview in Safe Mode (`FOCUSED_ACTION`), the second in either order.
-            let safe_mode = dialog.read(cx).buttons[1].clone();
-            window.focus(&safe_mode, cx);
+            let first = Self::shown(CHOICES).iter().position(|choice| *choice == FIRST_FOCUS).unwrap_or(0);
+            let button = dialog.read(cx).buttons[first].clone();
+            window.focus(&button, cx);
             dialog
         };
         let task = alert_dialog::open_window(window_size, parent, focus, build, cx);
@@ -316,7 +323,7 @@ impl Render for StartupDialog {
                 .child(self.render_check_box(&location, window, cx))
         });
         let labels = Self::labels(self.location.as_deref().filter(|_| self.trust_all));
-        let choices = Self::shown([Choice::TrustAndOpen, Choice::OpenInSafeMode, Choice::Cancel]);
+        let choices = Self::shown(CHOICES);
         let buttons = labels.into_iter().zip(choices).enumerate().map(|(index, (label, choice))| {
             alert_dialog::not_draggable(div()).flex_none().child(
                 Button::new(("trust-button", index), label)
