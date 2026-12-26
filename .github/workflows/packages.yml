@@ -115,6 +115,9 @@ jobs:
         if: inputs.environment != 'release'
         with:
           save-if: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/distribution' }}
+      # The cache has the whole folder, with the packages of the build that it is from.
+      - name: Remove old packages
+        run: rm -rf target/packages target/test target/broken target/try target/pictures target/licenses
       - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: cargo-about@0.9.3
