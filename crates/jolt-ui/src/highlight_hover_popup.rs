@@ -23,7 +23,7 @@ use crate::documentation_pane::{self, CodeSpan, Documentation, DocumentationPane
 use crate::html::{self, HtmlStyle};
 use crate::hyperlink_label::HyperlinkLabel;
 use crate::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, PopupWindow};
-use crate::popup_menu::{self, ActionShortcuts};
+use crate::popup_menu::ActionShortcuts;
 use crate::popup_window::{self, PopupCornerType};
 use crate::wrapped_text::{self, Run, WrappedText};
 use crate::{ActiveTheme, FontMetrics};
@@ -200,7 +200,7 @@ fn layout_row(fix: &Fix, highlighted: bool, window: &Window, cx: &App) -> FixRow
     let row = FixRow {
         fix: None,
         fix_width: 0.,
-        shortcut: popup_menu::mac_shortcut_text(&[(false, true, true, false, "enter")]).into(),
+        shortcut: crate::keymap_text::shortcut_text(&[(false, true, true, false, "enter")]).into(),
         more_shortcut: ActionShortcuts::text(SHOW_ACTIONS, cx).unwrap_or_default(),
         places: [0.; 3],
         width: LEFT + label(LOADING) + LINK_RIGHT,

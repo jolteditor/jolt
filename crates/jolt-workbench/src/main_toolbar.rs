@@ -379,7 +379,7 @@ fn not_runnable_tooltip(action: &str, cx: &App) -> HelpTooltip {
 fn search_everywhere_tooltip(cx: &App) -> HelpTooltip {
     let classes = bundle("IdeBundle", "go.to.class.kind.text.pluralized", &[], cx);
     HelpTooltip::new(ActionTexts::text("SearchEverywhere", Some("MainToolbar"), cx).unwrap_or_default())
-        .shortcut(Some("\u{21E7} \u{21E7}".into()))
+        .shortcut(Some(jolt_ui::keymap_text::double_shift_text().into()))
         .description(bundle("IdeBundle", "search.everywhere.action.tooltip.description.text", &[&classes], cx))
 }
 

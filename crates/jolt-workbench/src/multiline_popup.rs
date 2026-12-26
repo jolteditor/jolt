@@ -66,7 +66,7 @@ impl MultilinePopup {
     /// The ad (`getAdText`, VcsLogBundle `vcs.log.filter.popup.advertisement.with.key.text`).
     fn ad_text(separators: &[char]) -> String {
         let mac = cfg!(target_os = "macos");
-        let shortcut = jolt_ui::popup_menu::mac_shortcut_text(&[(!mac, false, false, mac, "enter")]);
+        let shortcut = jolt_ui::keymap_text::shortcut_text(&[(!mac, false, false, mac, "enter")]);
         format!("Select one or more values separated with {}, use {shortcut} to finish", separators_text(separators))
     }
 

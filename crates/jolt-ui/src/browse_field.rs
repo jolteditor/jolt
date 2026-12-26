@@ -52,11 +52,7 @@ pub fn browse(
 
 /// The browse button's shortcut (`ComponentWithBrowseButton`), as its tooltip shows it.
 pub(crate) fn shortcut_text() -> String {
-    if cfg!(target_os = "macos") {
-        crate::popup_menu::mac_shortcut_text(&[(false, false, true, false, "enter")])
-    } else {
-        "Shift+Enter".to_owned()
-    }
+    crate::keymap_text::shortcut_text(&[(false, false, true, false, "enter")])
 }
 
 /// Whether a key is the browse button's shortcut.

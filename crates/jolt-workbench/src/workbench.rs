@@ -1330,7 +1330,7 @@ impl Workbench {
                         .map_or(jolt_ui::popup_menu::MenuIcon::None, |path| jolt_ui::popup_menu::MenuIcon::Path(path.into()));
                 }
                 // `RunAnythingAction.computeModifierShortcutText`: its double Ctrl gesture.
-                "RunAnything" => item.shortcut = Some("\u{2303}\u{2303}".into()),
+                "RunAnything" => item.shortcut = Some(if cfg!(target_os = "macos") { "\u{2303}\u{2303}" } else { "Ctrl Ctrl" }.into()),
                 _ => {}
             }
             // `SettingsEntryPointGroup.postProcessVisibleChildren`: an ellipsis after each text.

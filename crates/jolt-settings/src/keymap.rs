@@ -130,7 +130,7 @@ fn editor_twin(id: &str) -> Option<String> {
 
 /// `KeymapUtil.getShortcutText`.
 pub fn shortcut_text(shortcut: &Shortcut) -> String {
-    jolt_ui::popup_menu::mac_shortcut_text(&strokes(shortcut))
+    jolt_ui::keymap_text::shortcut_text(&strokes(shortcut))
 }
 
 /// A shortcut's strokes, as jolt-ui takes them.

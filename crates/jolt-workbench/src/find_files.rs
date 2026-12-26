@@ -14,6 +14,7 @@ use jolt_editor::{
     Document, Opened, SearchOptions,
     search::{Search, SearchContext},
 };
+use jolt_ui::keymap_text::shortcut_text;
 use jolt_ui::list_selection::{self, ListSelection};
 use jolt_ui::{ActionButton, ActiveTheme, PerformAction, splitter::Splitter, text_field::TextField};
 use std::{
@@ -715,14 +716,9 @@ fn scan(
     hits
 }
 
-/// `REPLACE_ALL`'s keystroke text (`KeymapUtil.getKeystrokeText`): Option, Shift and Enter on
-/// macOS (`MacKeymapUtil`'s symbols), else Alt+Shift+Enter.
+/// `REPLACE_ALL`'s keystroke text (`KeymapUtil.getKeystrokeText`).
 fn replace_all_text() -> String {
-    if cfg!(target_os = "macos") {
-        jolt_ui::popup_menu::mac_shortcut_text(&[(false, true, true, false, "enter")])
-    } else {
-        "Alt+Shift+Enter".to_owned()
-    }
+    shortcut_text(&[(false, true, true, false, "enter")])
 }
 
 /// FindBundle `find.popup.replace.selected.button`: "Replace", with the count from two selected
@@ -745,13 +741,10 @@ fn navigation_hint_text(text: &str, cx: &gpui::App) -> Option<String> {
 }
 
 /// `myOKHintLabel`: `KeymapUtil.getKeystrokeText(ENTER_WITH_MODIFIERS)`, Enter with Command on
-/// macOS (`MacKeymapUtil`'s symbols), with Control elsewhere.
+/// macOS, with Control elsewhere.
 fn ok_hint_text() -> String {
-    if cfg!(target_os = "macos") {
-        jolt_ui::popup_menu::mac_shortcut_text(&[(false, false, false, true, "enter")])
-    } else {
-        "Ctrl+Enter".to_owned()
-    }
+    let mac = cfg!(target_os = "macos");
+    shortcut_text(&[(!mac, false, false, mac, "enter")])
 }
 
 /// `PopupUtil.applyPreviewTitleInsets`: the New UI's border around the preview's title.
@@ -1595,7 +1588,6 @@ impl FindFiles {
     /// the search's state; after a search, with the options used, which may be why nothing was
     /// found, and a link that clears them, or searches with a regular expression.
     fn empty_lines(&self, this: &gpui::WeakEntity<Self>, cx: &App) -> Vec<jolt_ui::status_text::StatusLine> {
-        use jolt_ui::popup_menu::mac_shortcut_text;
         use jolt_ui::{search_text_area::option_text, status_text::StatusLine};
         let query = self.field.read(cx).text();
         if query.is_empty() && !self.mask_on {
@@ -1652,7 +1644,7 @@ impl FindFiles {
         }
         lines.push(StatusLine::text(" ", cx));
         // `RESET_FILTERS`.
-        let reset = format!(" {}", mac_shortcut_text(&[(false, true, true, false, "backspace")]));
+        let reset = format!(" {}", shortcut_text(&[(false, true, true, false, "backspace")]));
         if could_be_regex {
             // FindBundle `message.nothingFound.search.with.regex`.
             let (_, shortcut) = option_text("find.regex", cx);
@@ -2214,11 +2206,7 @@ impl FindFiles {
         self.directory.update(cx, |combo, _| combo.set_width(width - button - RECURSIVE_TOOLBAR));
         let theme = cx.theme();
         let selected = jolt_ui::current_theme::action_button::pressed_background(theme);
-        let shortcut = if cfg!(target_os = "macos") {
-            jolt_ui::popup_menu::mac_shortcut_text(&[(true, true, false, false, "y")])
-        } else {
-            "Alt+Y".to_owned()
-        };
+        let shortcut = shortcut_text(&[(cfg!(target_os = "macos"), true, false, false, "y")]);
         let help = jolt_ui::help_tooltip::HelpTooltip::new(RECURSIVELY_HINT).shortcut(Some(shortcut.into()));
         let recursive = ActionButton::new("find-recursive", "expui/general/showAsTree.svg")
             .pushed(self.recursive, selected, gpui::transparent_black())

@@ -795,11 +795,7 @@ impl UsageView {
             entries.push(ListEntry::Separator);
             let mut merge = item(MERGE_SAME_LINE, text("action.merge.same.line"), settings.filter_duplicated_line);
             // The action's own shortcut, Control+L.
-            merge.shortcut = Some(if cfg!(target_os = "macos") {
-                jolt_ui::popup_menu::mac_shortcut_text(&[(true, false, false, false, "l")]).into()
-            } else {
-                "Ctrl+L".into()
-            });
+            merge.shortcut = Some(jolt_ui::keymap_text::shortcut_text(&[(true, false, false, false, "l")]).into());
             entries.push(ListEntry::Item(merge));
         }
         entries
@@ -1048,11 +1044,7 @@ impl UsageView {
         let theme = cx.theme();
         let small = (theme.ui_font_size - px(2.)).max(px(11.));
         let metrics = FontMetrics::new(&theme.ui_font_family, small, FontWeight::NORMAL, cx);
-        let hint = if cfg!(target_os = "macos") {
-            jolt_ui::popup_menu::mac_shortcut_text(&[(false, true, false, false, "enter")])
-        } else {
-            "Alt+Enter".to_owned()
-        };
+        let hint = jolt_ui::keymap_text::shortcut_text(&[(false, true, false, false, "enter")]);
         // The usages to replace are the selected ones that aren't excluded; Replace All asks for any
         // usage at all.
         let selected = self.selected_rows(cx).into_iter().filter(|row| !self.model.is_excluded(NodeId::Usage(*row))).count();

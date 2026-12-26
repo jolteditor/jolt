@@ -27,7 +27,7 @@ use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::link_label::LinkLabel;
 use jolt_ui::linked_label::{LabelPart, LinkedLabel};
 use jolt_ui::list_popup::from_menu;
-use jolt_ui::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuItem, mac_shortcut_keys, mac_shortcut_text};
+use jolt_ui::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuItem};
 use jolt_ui::shortcut_text::{ShortcutKeys, ShortcutsCell};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::tree::{CellPainter, CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow};
@@ -114,7 +114,7 @@ impl ModelBuilder<'_> {
     }
 
     fn shortcuts(&self, id: &str) -> Vec<ShortcutKeys> {
-        self.system.keymap.shortcuts(id).iter().map(|shortcut| mac_shortcut_keys(&strokes(shortcut))).collect()
+        self.system.keymap.shortcuts(id).iter().map(|shortcut| jolt_ui::keymap_text::shortcut_keys(&strokes(shortcut))).collect()
     }
 
     fn action(&self, id: &str) -> RowData {
@@ -803,7 +803,7 @@ impl KeymapPage {
         let half = (width / 2.).floor();
         let filtering = self.filtering.read(cx).shortcut().is_some();
         let edit = HelpTooltip::new(message("edit.shortcut.action.text", cx))
-            .shortcut(Some(mac_shortcut_text(&[(false, false, false, false, "enter")]).into()));
+            .shortcut(Some(jolt_ui::keymap_text::shortcut_text(&[(false, false, false, false, "enter")]).into()));
         let left = action_toolbar::ActionToolbar::new("keymap-edit")
             .button(
                 ActionButton::new("keymap-expand", general::EXPAND_ALL)

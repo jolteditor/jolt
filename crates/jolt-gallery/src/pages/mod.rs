@@ -97,7 +97,7 @@ pub const PAGES: &[Page] = &[
     page!("scroll-bars", "Scroll bars", PANELS, ["scrollbar"], panels::scroll_bars),
     page!("banners", "Banners and titles", PANELS, ["editor_notification_panel", "title_panel"], panels::banners),
     page!("empty-text", "Empty text", PANELS, ["status_text"], panels::empty_text),
-    page!("text", "Text", TEXT, ["colored_text", "wrapped_text", "text_effect", "shortcut_text"], text::text),
+    page!("text", "Text", TEXT, ["colored_text", "wrapped_text", "text_effect", "shortcut_text", "keymap_text"], text::text),
     page!("icons", "Icons", TEXT, ["icon", "bookmark_icon", "text_icon", "badge"], text::icons),
     page!("colors", "Colors", THEME, ["theme", "current_theme"], theme::colors),
     page!("shadows", "Shadows", THEME, ["shadow"], theme::shadows),

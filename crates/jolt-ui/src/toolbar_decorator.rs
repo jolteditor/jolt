@@ -61,13 +61,15 @@ impl DecoratorButton {
     /// `CommonActionsPanel.getCommonShortcut`, as the tooltip shows it.
     fn shortcut(self, cx: &App) -> Option<SharedString> {
         let mac = cfg!(target_os = "macos");
+        let text = |stroke| Some(crate::keymap_text::shortcut_text(&[stroke]).into());
         match self {
             Self::Add => ActionShortcuts::text("NewElement", cx),
-            Self::Remove => Some(if mac { "⌘⌫" } else { "Alt+Delete" }.into()),
-            Self::Edit => Some(if mac { "⏎" } else { "Enter" }.into()),
+            Self::Remove if mac => text((false, false, false, true, "backspace")),
+            Self::Remove => text((false, true, false, false, "delete")),
+            Self::Edit => text((false, false, false, false, "enter")),
             // `CommonShortcuts.MOVE_UP`, `MOVE_DOWN`.
-            Self::Up => Some(if mac { "⌥↑" } else { "Alt+Up" }.into()),
-            Self::Down => Some(if mac { "⌥↓" } else { "Alt+Down" }.into()),
+            Self::Up => text((false, true, false, false, "up")),
+            Self::Down => text((false, true, false, false, "down")),
         }
     }
 }

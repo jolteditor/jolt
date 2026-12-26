@@ -263,7 +263,7 @@ fn install(cx: &mut App) {
     let clicks = keymap_system.clone();
     cx.set_global(jolt_ui::popup_menu::ActionClickTexts(std::rc::Rc::new(move |id| {
         let click = clicks.keymap.clicks(id).first()?;
-        let modifiers = jolt_ui::popup_menu::mac_shortcut_text(&[(click.ctrl, click.alt, click.shift, click.meta, "")]);
+        let modifiers = jolt_ui::keymap_text::modifiers_text(click.ctrl, click.alt, click.shift, click.meta);
         // KeyMapBundle's `mouse.click.shortcut.text` and `mouse.double.click.shortcut.text`.
         let double = if click.clicks > 1 { "Double " } else { "" };
         let button = match click.button {
@@ -350,9 +350,7 @@ fn all_actions(system: &ActionSystem) -> Vec<jolt_ui::popup_menu::CatalogAction>
     actions
 }
 
-/// A group's entries for a popup menu: each action's text and first shortcut as macOS shows it,
-/// disabled until the menu's owner presents it.
-/// The first shortcut of the action `id`, as macOS shows it.
+/// The first shortcut of the action `id`.
 fn shortcut_text(system: &ActionSystem, id: &str) -> Option<gpui::SharedString> {
     shortcut_texts(system, id).next()
 }
@@ -363,10 +361,12 @@ fn shortcut_texts(system: &ActionSystem, id: &str) -> impl Iterator<Item = gpui:
             .chain(shortcut.second.as_ref())
             .map(|stroke| (stroke.ctrl, stroke.alt, stroke.shift, stroke.meta, stroke.key.as_str()))
             .collect();
-        jolt_ui::popup_menu::mac_shortcut_text(&strokes).into()
+        jolt_ui::keymap_text::shortcut_text(&strokes).into()
     })
 }
 
+/// A group's entries for a popup menu: each action's text and first shortcut, disabled until the
+/// menu's owner presents it.
 fn popup_entries(system: &ActionSystem, entries: &[MenuEntry]) -> Vec<jolt_ui::popup_menu::MenuEntry> {
     use jolt_ui::popup_menu::{MenuEntry as Entry, MenuIcon, MenuItem};
     entries

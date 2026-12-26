@@ -12,7 +12,7 @@ use jolt_actions::KeyStroke;
 use jolt_ui::field_extensions::Extension;
 use jolt_ui::form::BorderedField;
 use jolt_ui::help_tooltip::HelpTooltip;
-use jolt_ui::popup_menu::{ActionTexts, ContextMenu, ItemLook, MenuEntry, MenuItem, mac_shortcut_text};
+use jolt_ui::popup_menu::{ActionTexts, ContextMenu, ItemLook, MenuEntry, MenuItem};
 use jolt_ui::text_field::TextField;
 
 /// A text field's insets (`DarculaTextBorder`), which the menu opens inside of.
@@ -44,7 +44,7 @@ impl Focusable for ShortcutTextField {
 
 /// `KeymapUtil.getKeystrokeText`.
 fn stroke_text(stroke: &KeyStroke) -> String {
-    mac_shortcut_text(&[(stroke.ctrl, stroke.alt, stroke.shift, stroke.meta, stroke.key.as_str())])
+    jolt_ui::keymap_text::shortcut_text(&[(stroke.ctrl, stroke.alt, stroke.shift, stroke.meta, stroke.key.as_str())])
 }
 
 /// `getKeyStrokes`: Enter and Escape, then the keys that move the focus on and back.

@@ -67,6 +67,7 @@ pub mod islands_tab;
 pub mod java2d;
 pub mod jb_list;
 pub mod keep_popup;
+pub mod keymap_text;
 pub mod label_balloon;
 pub mod link_label;
 pub mod linked_label;

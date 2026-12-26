@@ -1881,14 +1881,8 @@ impl EditorArea {
     /// shadow one pixel right and down.
     fn render_empty(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        // `DefaultEditorEmptyTextProvider`: Project View after Search Everywhere while the Project
-        // tool window is hidden (`appendToolWindow`).
-        let mut lines = EMPTY_TEXT_LINES.to_vec();
-        if !self.project_view_visible {
-            lines.insert(1, ("Project View", "⌘1"));
-        }
         let style = EmptyTextStyle {
-            lines,
+            lines: empty_text_lines(self.project_view_visible, cx),
             family: theme.ui_font_family.clone(),
             text: editor::empty_text_foreground(theme),
             shortcut: editor::empty_text_shortcut_foreground(theme),
@@ -1981,22 +1975,36 @@ impl Render for EditorArea {
     }
 }
 
-/// The lines of the empty editor area (`DefaultEditorEmptyTextProvider`): Search Everywhere, Go to
-/// File, Recent Files, Navigation Bar, then the drop hint, Project View joining while its tool
-/// window is hidden. The shortcuts are the macOS keymap's.
-const EMPTY_TEXT_LINES: &[(&str, &str)] = &[
-    ("Search Everywhere", "⇧ ⇧"),
-    ("Go to File", "⇧⌘O"),
-    ("Recent Files", "⌘E"),
-    ("Navigation Bar", "⌘↑"),
-    ("Drop files here to open them", ""),
-];
+/// The lines of the empty editor area (`DefaultEditorEmptyTextProvider`): actions with their
+/// shortcuts, Project View only while its tool window is hidden, then the drop hint.
+fn empty_text_lines(project_view_visible: bool, cx: &App) -> Vec<(SharedString, SharedString)> {
+    use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
+    let text = |key: &str| ActionTexts::message("messages.IdeBundle", key, &[], cx).unwrap_or_default();
+    // `getShortcutsText`: the double Shift first, then the shortcuts the keymap has.
+    let mut everywhere = vec![SharedString::from(jolt_ui::keymap_text::double_shift_text())];
+    everywhere.extend(ActionShortcuts::every("SearchEverywhere", cx));
+    let mut lines = vec![(
+        text("empty.text.search.everywhere"),
+        SharedString::from(everywhere.join(&format!(" {} ", text("empty.text.shortcut.separator")))),
+    )];
+    let actions = [
+        ("empty.text.project.view", "ActivateProjectToolWindow"),
+        ("empty.text.go.to.file", "GotoFile"),
+        ("empty.text.recent.files", "RecentFiles"),
+        ("empty.text.navigation.bar", "ShowNavBar"),
+    ];
+    let shown = actions.into_iter().skip(if project_view_visible { 1 } else { 0 });
+    // `appendAction`: none without a shortcut.
+    lines.extend(shown.filter_map(|(key, id)| Some((text(key), ActionShortcuts::text(id, cx)?))));
+    lines.push((text("empty.text.drop.files.to.open"), SharedString::default()));
+    lines
+}
 
 /// `UIUtil.TextPainter`'s line spacing for the empty editor text.
 const EMPTY_TEXT_LINE_SPACING: f32 = 1.8;
 
 struct EmptyTextStyle {
-    lines: Vec<(&'static str, &'static str)>,
+    lines: Vec<(SharedString, SharedString)>,
     family: SharedString,
     text: Hsla,
     shortcut: Hsla,
@@ -2017,7 +2025,7 @@ impl EmptyTextStyle {
         let java_width = |text: String, window: &Window| -> i32 {
             f32::from(jolt_ui::text_metrics::painter_string_width(&text, &font, size, window)) as i32
         };
-        let line_text = |(action, shortcut): &(&str, &str)| {
+        let line_text = |(action, shortcut): &(SharedString, SharedString)| {
             if shortcut.is_empty() { action.to_string() } else { format!("{action} {shortcut}") }
         };
         let max_width = self.lines.iter().map(|line| java_width(line_text(line), window)).max().unwrap_or(0);

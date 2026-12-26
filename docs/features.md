@@ -185,6 +185,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Recent Projects, the open projects in the Window menu, Close (All, Other) Projects, Next and Previous Project Window.
   - File Properties: read-only, BOM and line separators, for the open file or files and folders of the Project view.
   - Actions that name themselves in code have their names (`scripts/action-texts.py`), so Find Action and the keymap list them.
+  - Shortcuts read as on each system: symbols on macOS, "Ctrl+Alt+S" elsewhere. The empty editor's hints take theirs from
+    the keymap.
   - Copy Path/Reference's popup (`CopyReferencePopup`): each item with its shortcut and what it
     copies, one path to a line for several files, under the selected row or in the middle of the
     tab.
@@ -212,7 +214,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Close Project quits after the last one: there is no welcome screen. Merge All Project Windows, grouped
     recent projects and Manage Projects….
   - No menu button on Linux and Windows.
-  - 2 of 10 keymaps bundled; the macOS keymap is used on every OS.
   - The Keymap page's gaps are under [Keymap page](#keymap-page).
   - Shortcuts with Shift and a digit or sign work on a US keyboard layout only.
 - **Differs:**

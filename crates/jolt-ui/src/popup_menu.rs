@@ -197,7 +197,7 @@ impl ActionAvailability {
     }
 }
 
-/// The keymap's shortcuts of an action as popups show them on macOS, for lists built outside the action groups.
+/// The keymap's shortcuts of an action as popups show them, for lists built outside the action groups.
 #[derive(Clone)]
 pub struct ActionShortcuts(pub std::rc::Rc<dyn Fn(&str) -> Vec<SharedString>>);
 
@@ -210,9 +210,14 @@ impl ActionShortcuts {
         cx.try_global::<Self>().and_then(|shortcuts| (shortcuts.0)(id).into_iter().next())
     }
 
+    /// All its shortcuts.
+    pub fn every(id: &str, cx: &App) -> Vec<SharedString> {
+        cx.try_global::<Self>().map(|shortcuts| (shortcuts.0)(id)).unwrap_or_default()
+    }
+
     /// All its shortcuts in one text (`KeymapUtil.getShortcutsText`), if it has any.
     pub fn all(id: &str, cx: &App) -> Option<SharedString> {
-        let texts = cx.try_global::<Self>().map(|shortcuts| (shortcuts.0)(id))?;
+        let texts = Self::every(id, cx);
         (!texts.is_empty()).then(|| texts.join(" ").into())
     }
 }
@@ -1594,76 +1599,6 @@ fn tidy(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
     out
 }
 
-/// A shortcut as macOS menus show it (`MacKeymapUtil`): the modifiers' symbols in the order
-/// Control, Option, Shift, Command, then the key; a second stroke after a comma.
-pub fn mac_shortcut_text(strokes: &[(bool, bool, bool, bool, &str)]) -> String {
-    strokes
-        .iter()
-        .map(|&(ctrl, alt, shift, meta, key)| {
-            let mut text = String::new();
-            if ctrl {
-                text.push('\u{2303}');
-            }
-            if alt {
-                text.push('\u{2325}');
-            }
-            if shift {
-                text.push('\u{21E7}');
-            }
-            if meta {
-                text.push('\u{2318}');
-            }
-            text.push_str(&mac_key_text(key));
-            text
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// A shortcut's keys apart (`ShortcutTextList.getShortcutTexts` on macOS): each modifier's symbol,
-/// then the key, of each stroke.
-pub fn mac_shortcut_keys(strokes: &[(bool, bool, bool, bool, &str)]) -> Vec<SharedString> {
-    let mut keys = Vec::new();
-    for &(ctrl, alt, shift, meta, key) in strokes {
-        for (held, symbol) in [(ctrl, "\u{2303}"), (alt, "\u{2325}"), (shift, "\u{21E7}"), (meta, "\u{2318}")] {
-            if held {
-                keys.push(symbol.into());
-            }
-        }
-        keys.push(mac_key_text(key).into());
-    }
-    keys
-}
-
-/// `MacKeymapUtil.getKeyText` for gpui's key names.
-fn mac_key_text(key: &str) -> String {
-    match key {
-        "backspace" => "\u{232B}".into(),
-        "escape" => "\u{238B}".into(),
-        "tab" => "\u{21E5}".into(),
-        "space" => "Space".into(),
-        "delete" => "\u{2326}".into(),
-        "home" => "\u{2196}".into(),
-        "end" => "\u{2198}".into(),
-        "pageup" => "\u{21DE}".into(),
-        "pagedown" => "\u{21DF}".into(),
-        "up" => "\u{2191}".into(),
-        "down" => "\u{2193}".into(),
-        "left" => "\u{2190}".into(),
-        "right" => "\u{2192}".into(),
-        "enter" => "\u{23CE}".into(),
-        "insert" => "Insert".into(),
-        // The keypad's plus and minus read as the main keys'; its other keys get the keypad sign.
-        "numpad_add" => "+".into(),
-        "numpad_subtract" => "-".into(),
-        "numpad_multiply" => "\u{2328} *".into(),
-        "numpad_divide" => "\u{2328}/".into(),
-        key if key.starts_with("numpad") => format!("\u{2328}{}", &key["numpad".len()..]),
-        key if key.len() > 1 && key.starts_with('f') && key[1..].chars().all(|c| c.is_ascii_digit()) => key.to_uppercase(),
-        key => key.to_uppercase(),
-    }
-}
-
 /// The menu's colors (`IdeaPopupMenuUI`, `BegMenuItemUI` and the theme's `MenuItem` keys).
 struct Colors {
     background: Hsla,
@@ -1740,13 +1675,6 @@ mod tests {
         // Without room at the right it opens to the left.
         let item = gpui::Bounds { origin: point(1400., 300.), size: gpui::size(287., 26.) };
         assert_eq!(submenu_origin(item, gpui::size(261., 142.), screen).x, 1400. - SUBMENU_OFFSET.0 - 261.);
-    }
-
-    #[test]
-    fn shortcuts_read_as_on_macos() {
-        assert_eq!(mac_shortcut_text(&[(false, true, false, false, "f3")]), "\u{2325}F3");
-        assert_eq!(mac_shortcut_text(&[(false, false, true, true, "o")]), "\u{21E7}\u{2318}O");
-        assert_eq!(mac_shortcut_text(&[(false, false, false, false, "f3")]), "F3");
     }
 
     #[test]

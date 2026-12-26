@@ -796,11 +796,7 @@ impl ShowUsages {
         };
         let pressed = cx.theme().color_or("ActionButton.pressedBackground", 0x4E5157);
         let merge = message("action.merge.same.line", &[], cx);
-        let merge_shortcut = if cfg!(target_os = "macos") {
-            jolt_ui::popup_menu::mac_shortcut_text(&[(true, false, false, false, "l")])
-        } else {
-            "Ctrl+L".into()
-        };
+        let merge_shortcut = jolt_ui::keymap_text::shortcut_text(&[(true, false, false, false, "l")]);
         let mut toolbar = ActionToolbar::new("show-usages-toolbar").insets_x(0., 0.).height(action_toolbar::BUTTON_HEIGHT).button(
             ActionButton::new(MERGE_SAME_LINE, "expui/actions/filterdups.svg")
                 .help(HelpTooltip::new(merge).shortcut(Some(merge_shortcut.into())))

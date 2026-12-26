@@ -382,12 +382,13 @@ pub fn history_tooltip(search: bool, cx: &App) -> crate::help_tooltip::HelpToolt
 }
 
 /// `FindPopupPanel.MySwitchStateToggleAction`: FindBundle's text, its mnemonic as its shortcut
-/// (`KeymapUtil.getShortcutsForMnemonicCode`: Control and Option with the letter on macOS), and
+/// (`KeymapUtil.getShortcutsForMnemonicCode`: Alt with the letter, and Control on macOS), and
 /// the description `SearchTextArea.setExtraActions` gives the field's buttons.
 pub fn option_tooltip(key: &str, cx: &App) -> crate::help_tooltip::HelpTooltip {
     let text = crate::popup_menu::ActionTexts::message("messages.FindBundle", key, &[], cx).unwrap_or_default();
     let mnemonic = text.find('&').and_then(|i| text[i + 1..].chars().next()).map(|c| c.to_ascii_lowercase().to_string());
-    let shortcut = mnemonic.map(|key| crate::popup_menu::mac_shortcut_text(&[(true, true, false, false, key.as_str())]).into());
+    let shortcut =
+        mnemonic.map(|key| crate::keymap_text::shortcut_text(&[(cfg!(target_os = "macos"), true, false, false, key.as_str())]).into());
     let description = crate::popup_menu::ActionTexts::message("messages.FindBundle", "find.embedded.buttons.description", &[], cx);
     let mut tooltip = crate::help_tooltip::HelpTooltip::new(text.replacen('&', "", 1)).shortcut(shortcut);
     if let Some(description) = description {
@@ -408,7 +409,7 @@ pub fn option_text(key: &str, cx: &App) -> (String, String) {
     let text = crate::popup_menu::ActionTexts::message("messages.FindBundle", key, &[], cx).unwrap_or_default();
     let mnemonic = text.find('&').and_then(|i| text[i + 1..].chars().next()).map(|c| c.to_ascii_lowercase().to_string());
     let mac = cfg!(target_os = "macos");
-    let shortcut = mnemonic.map(|key| crate::popup_menu::mac_shortcut_text(&[(mac, true, false, false, key.as_str())]));
+    let shortcut = mnemonic.map(|key| crate::keymap_text::shortcut_text(&[(mac, true, false, false, key.as_str())]));
     (text.replacen('&', "", 1), shortcut.unwrap_or_default())
 }
 
@@ -417,6 +418,6 @@ pub fn option_text(key: &str, cx: &App) -> (String, String) {
 pub fn new_line_tooltip(cx: &App) -> crate::help_tooltip::HelpTooltip {
     let text = crate::popup_menu::ActionTexts::message("messages.FindBundle", "find.new.line", &[], cx).unwrap_or_default();
     let mac = cfg!(target_os = "macos");
-    let shortcut = crate::popup_menu::mac_shortcut_text(&[(!mac, false, true, mac, "enter")]);
+    let shortcut = crate::keymap_text::shortcut_text(&[(!mac, false, true, mac, "enter")]);
     crate::help_tooltip::HelpTooltip::new(text).shortcut(Some(shortcut.into()))
 }

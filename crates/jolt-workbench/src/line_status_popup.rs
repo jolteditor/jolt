@@ -501,7 +501,7 @@ impl LineStatusPopup {
         let amend_text = vcs("checkbox.amend").replacen(['_', '&'], "", 1);
         // `CommonShortcuts.getCtrlEnter`: Command with Enter on macOS, Control elsewhere.
         let mac = cfg!(target_os = "macos");
-        let commit_shortcut = jolt_ui::popup_menu::mac_shortcut_text(&[(!mac, false, false, mac, "enter")]);
+        let commit_shortcut = jolt_ui::keymap_text::shortcut_text(&[(!mac, false, false, mac, "enter")]);
         let amend_icon = "AmendInline.svg";
         let actions = ActionToolbar::new("lst-commit-actions")
             .insets_x(0., 0.)

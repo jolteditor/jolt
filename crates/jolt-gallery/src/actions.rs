@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{App, SharedString};
 use jolt_actions::ActionSystem;
-use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, mac_shortcut_text};
+use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 
 pub fn init(cx: &mut App) {
     let system = Rc::new(ActionSystem::load_bundled(jolt_actions::default_keymap_name()));
@@ -14,7 +14,7 @@ pub fn init(cx: &mut App) {
         let text = |shortcut: &jolt_actions::Shortcut| {
             let strokes = std::iter::once(&shortcut.first).chain(shortcut.second.as_ref());
             let strokes: Vec<_> = strokes.map(|stroke| (stroke.ctrl, stroke.alt, stroke.shift, stroke.meta, stroke.key.as_str())).collect();
-            SharedString::from(mac_shortcut_text(&strokes))
+            SharedString::from(jolt_ui::keymap_text::shortcut_text(&strokes))
         };
         shortcuts.map(text).collect()
     })));
