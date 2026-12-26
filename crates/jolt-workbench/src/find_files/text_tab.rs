@@ -65,7 +65,12 @@ impl SearchSource {
     /// A chooser of these scopes on the whole project (`GlobalSearchScope.projectScope`).
     pub fn scope_chooser(&self, cx: &mut App) -> gpui::Entity<jolt_ui::combo_box::ComboBox> {
         let project = self.scopes.iter().position(|scope| matches!(scope.files, Files::Project)).unwrap_or(0);
-        super::scope_chooser(&self.scopes, self.local_changes, project, cx)
+        self.scope_chooser_on(project, cx)
+    }
+
+    /// The same on the scope `selected`.
+    pub fn scope_chooser_on(&self, selected: usize, cx: &mut App) -> gpui::Entity<jolt_ui::combo_box::ComboBox> {
+        super::scope_chooser(&self.scopes, self.local_changes, selected, cx)
     }
 
     pub fn root(&self) -> &Path {

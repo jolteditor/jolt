@@ -23,6 +23,7 @@
 
 use super::*;
 use crate::main_menu::{ActiveToolWindow, HideAll, TabsState, WindowState};
+use crate::tab_navigation::TabStep;
 use jolt_ui::popup_menu::{MenuEntry, MenuItem};
 
 /// Before the ids of the active tool window's options (`tool_options_entries`) in the main menu.
@@ -55,7 +56,7 @@ impl Workbench {
     }
 
     /// `ToolWindowManager.activeToolWindowId`: the tool window with the focus.
-    fn active_tool_window(&self, window: &Window, cx: &App) -> Option<&'static str> {
+    pub(super) fn active_tool_window(&self, window: &Window, cx: &App) -> Option<&'static str> {
         self.tool_windows.iter().find(|tool| tool.visible && self.is_active(tool.id, window, cx)).map(|tool| tool.id)
     }
 
@@ -133,8 +134,42 @@ impl Workbench {
             files: self.file_state(window, cx),
             tabs: {
                 let editors = self.editors.read(cx);
-                TabsState { has_closed: editors.can_reopen(window, cx), ..editors.tabs_state(None, cx) }
+                let state = if active.is_some() { editors.tabs_state_outside(cx) } else { editors.tabs_state(None, cx) };
+                TabsState { has_closed: editors.can_reopen(window, cx), ..state }
             },
+        }
+    }
+
+    pub(crate) fn debug_tool_window(
+        &mut self,
+        id: &str,
+        hides: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        if !id.is_empty() {
+            let id = self.tool_windows.iter().find(|tool| tool.id == id).map(|tool| tool.id).ok_or("no such tool window")?;
+            if hides { self.hide_tool_window(id, window, cx) } else { self.show_tool_window(id, window, cx) }
+        }
+        let shown = self.tool_windows.iter().filter(|tool| tool.visible || self.floating.contains_key(tool.id));
+        Ok(shown.map(|tool| tool.id).collect::<Vec<_>>().join(", "))
+    }
+
+    /// `TabNavigationActionBase.doNavigate`, in the tool window `id`.
+    pub(super) fn step_tool_window_tab(&mut self, id: &str, step: TabStep, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::project_view::Pane;
+        match id {
+            layout::FIND => self.usage_views.update(cx, |views, cx| views.step(step, cx)),
+            layout::HIERARCHY => self.hierarchy_views.update(cx, |views, cx| views.step(step, cx)),
+            layout::PROBLEMS => self.step_problems_tab(step, window, cx),
+            layout::PROJECT => {
+                let pane = self.project_view.read(cx).pane();
+                let selected = Pane::ALL.iter().position(|other| *other == pane).unwrap_or_default();
+                if let Some(target) = step.target(selected, Pane::ALL.len()) {
+                    self.show_pane(Pane::ALL[target], window, cx);
+                }
+            }
+            _ => {}
         }
     }
 

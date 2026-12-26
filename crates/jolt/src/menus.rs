@@ -33,6 +33,7 @@ const IMPLEMENTED: &[&str] = &[
     "SearchEverywhere",
     "TextSearchAction",
     "RecentLocations",
+    "ShowRecentFindUsagesGroup",
     "ShowNavBar",
     "NavBarLocationTop",
     "NavBarLocationBottom",
@@ -78,6 +79,13 @@ const IMPLEMENTED: &[&str] = &[
     "Unsplit",
     "UnsplitAll",
     "ChangeSplitOrientation",
+    "NextSplitter",
+    "PrevSplitter",
+    "StretchSplitToTop",
+    "StretchSplitToLeft",
+    "StretchSplitToBottom",
+    "StretchSplitToRight",
+    "MaximizeEditorInSplit",
 ];
 
 struct Actions(std::rc::Rc<ActionSystem>);

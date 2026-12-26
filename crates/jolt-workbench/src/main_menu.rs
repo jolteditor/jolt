@@ -39,7 +39,8 @@ use gpui::{App, AppContext as _, Global};
 use jolt_ui::popup_menu::{ActionTexts, MenuEntry, MenuIcon, MenuItem};
 
 use crate::context_menus::FileContext;
-pub(crate) use files::{FileState, TabsState, separator_of};
+use crate::tab_navigation::TabStep;
+pub(crate) use files::{FileState, NEEDS_EDITOR, TabsState, separator_of};
 
 /// A message without its mnemonic.
 pub(crate) fn message(bundle: &str, key: &str, args: &[&str], cx: &App) -> String {
@@ -203,10 +204,8 @@ impl WindowState {
             "MoveWindowBuiltinDisplayAction" if cx.displays().len() < 2 => shown(false),
             // `MacWindowActionBase` and `MacEmojiAndSymbolsInputAction`.
             "MinimizeCurrentWindow" | "ZoomCurrentWindow" | "EmojiAndSymbols" => shown(cfg!(target_os = "macos")),
-            // `SplitAction` and `TabListAction`: for the tabs around an editor (`EditorWindow.DATA_KEY`).
-            "SplitVertically" | "SplitHorizontally" | "MoveTabRight" | "MoveTabDown" | "TabList" if active.is_some() => {
-                MenuPresentation::hidden()
-            }
+            // `TabNavigationActionBase.update`, of a tool window's tabs.
+            _ if TabStep::of(id).is_some() && active.is_some() => item(active.is_some_and(|tool| tool.contents > 1)),
             // `OccurenceNavigatorActionBase.update`.
             "NextOccurence" | "PreviousOccurence" => shown(self.occurrences),
             _ => return self.files.present(id, text, cx).or_else(|| self.tabs.present(id, text, cx)),
@@ -294,6 +293,11 @@ pub fn own_text(id: &str, cx: &App) -> Option<String> {
             message("messages.UIBundle", "switch.ide.scale.action.format", &[&scale], cx)
         }
         "Vcs.Show.Log" => message("messages.VcsLogBundle", "action.Vcs.Show.Log.text.template", &["Git"], cx),
+        // `MaximizeEditorInSplitAction`'s constructor.
+        "MaximizeEditorInSplit" => {
+            let text = |key: &str| message("messages.IdeBundle", key, &[], cx);
+            format!("{}/{}", text("action.maximize.editor"), text("action.normalize.splits"))
+        }
         "ShowLog" => message("messages.ActionsBundle", "show.log.in.action.text", &[crate::context_menus::file_manager_name()], cx),
         _ => return None,
     })
@@ -597,7 +601,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         "MoveElementLeft" | "MoveElementRight" => item.enabled = editor.can_move_element,
         "PasteMultiple" | "GotoLine" | "GotoCustomRegion" | "GotoNextError" | "GotoPreviousError" => {}
         "ShowErrorDescription" => item.enabled = editor.problem,
-        "GotoNextElementUnderCaretUsage" | "GotoPrevElementUnderCaretUsage" | "HighlightUsagesInFile" => {}
+        "GotoNextElementUnderCaretUsage" | "GotoPrevElementUnderCaretUsage" | "HighlightUsagesInFile" | "FindUsagesInFile" => {}
         "CommentByLineComment" => item.enabled = editor.comments.0,
         "CommentByBlockComment" => item.enabled = editor.comments.1,
         "MethodDown" | "MethodUp" => item.enabled = editor.structure,
@@ -649,6 +653,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "EditorToggleCase" => {}
         "CompareClipboardWithSelection" | "ReplaceInPath" | "FindInPath" | "CopyReference" | "ShowIntentionActions" | "Generate" => {}
         "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" | "GotoRelated" | "FindUsages" | "ShowUsages" => {}
+        "ShowSettingsAndFindUsages" => {}
         crate::file_structure_popup::ACTION => item.enabled = editor.structure,
         "CallHierarchy" => item.enabled = editor.hierarchies.0,
         "TypeHierarchy" => item.enabled = editor.hierarchies.1,

@@ -118,6 +118,19 @@ impl LinkLabel {
     }
 }
 
+/// The line under a link in HTML text, a child of the link shown while the mouse is over the group that the link is: drawn from
+/// the text's left to its right, `width` further, a pixel below the baseline.
+pub(crate) fn html_underline(baseline: f32, width: f32, color: Hsla, window: &Window) -> impl FnOnce(SharedString) -> gpui::Div + use<> {
+    // A drawn line covers its last pixel too, and above 1x it is centered on its coordinates.
+    let shift = if crate::java2d::normalizes(window.scale_factor()) { 0. } else { 0.5 };
+    move |group| hover_line(group, (-shift, baseline + 1. - shift), width + 1., color)
+}
+
+fn hover_line(group: SharedString, (left, top): (f32, f32), width: f32, color: Hsla) -> gpui::Div {
+    let line = div().absolute().left(px(left)).top(px(top)).w(px(width)).h(px(1.)).bg(color);
+    line.opacity(0.).group_hover(group, |style| style.opacity(1.))
+}
+
 impl RenderOnce for LinkLabel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = if self.action { crate::button::take_focus(&self.id, None, !self.disabled, window, cx) } else { None };
@@ -133,12 +146,15 @@ impl RenderOnce for LinkLabel {
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
         let text_width = f32::from(java_string_width(&self.text, &font, size, window));
         let (width, height) = if self.font_size.is_some() { (text_width, metrics.height as f32) } else { label_size };
-        // `ActionLink`'s underline is as wide as its text. A drawn line covers its last pixel too, and
-        // above 1x it is centered on its coordinates.
-        let underline = if (self.font_size.is_some() || self.action) && !self.html { text_width } else { text_width + 1. };
-        let shift = if self.html && !crate::java2d::normalizes(window.scale_factor()) { 0.5 } else { 0. };
         let baseline = metrics.label_baseline(0, height as i32);
         let group = SharedString::from(format!("link-{:?}", self.id));
+        let underline = if self.html {
+            html_underline(baseline as f32, text_width, color, window)(group.clone())
+        } else {
+            // `ActionLink`'s underline is as wide as its text. A drawn line covers its last pixel too.
+            let width = if self.font_size.is_some() || self.action { text_width } else { text_width + 1. };
+            hover_line(group.clone(), (0., (baseline + 1) as f32), width, color)
+        };
         let mut link = div()
             .id(self.id)
             .group(group.clone())
@@ -159,18 +175,7 @@ impl RenderOnce for LinkLabel {
                     .text_color(color)
                     .child(self.text),
             )
-            // The underline, shown while hovered.
-            .child(
-                div()
-                    .absolute()
-                    .left(px(-shift))
-                    .top(px((baseline + 1) as f32 - shift))
-                    .w(px(underline))
-                    .h(px(1.))
-                    .bg(color)
-                    .opacity(0.)
-                    .when(!disabled, |line| line.group_hover(group, |style| style.opacity(1.))),
-            )
+            .children((!disabled).then_some(underline))
             .children(self.icon_after.map(|icon| {
                 div().absolute().left(px(text_width + ICON_GAP)).top(px(((height - 16.) / 2.).floor() + 1.)).child(crate::icon(icon))
             }));

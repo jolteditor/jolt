@@ -22,6 +22,7 @@ use jolt_editor::document::{Encoding, Endings, FileFormat};
 use jolt_ui::popup_menu::{MenuEntry, MenuIcon, MenuItem};
 
 use super::{MainMenuContext, MenuPresentation, message};
+use crate::tab_navigation::TabStep;
 
 /// What the actions on files see: the files selected in the Project view while it has the focus, else the selected
 /// editor's (`VIRTUAL_FILE_ARRAY`).
@@ -76,12 +77,43 @@ pub(crate) struct TabsState {
     pub has_pins: bool,
     /// The tabs don't fit.
     pub overflows: bool,
+    /// A tool window has the focus, so that nothing says which group the actions are for (`EditorWindow.DATA_KEY`).
+    pub outside: bool,
+    /// Whether the group is in a splitter whose divider moves sideways, and up or down.
+    pub stretches: [bool; 2],
+    /// Whether the group can be maximized among the others, or the room be given back.
+    pub maximizes: Option<bool>,
 }
+
+/// The actions that a group of tabs must have the focus for (`SplitAction`, `SplitterAction`, `TabListAction`, `StretchSplitAction`,
+/// `MaximizeEditorInSplitAction`).
+pub(crate) const NEEDS_EDITOR: [&str; 14] = [
+    "SplitVertically",
+    "SplitHorizontally",
+    "MoveTabRight",
+    "MoveTabDown",
+    "TabList",
+    "ChangeSplitOrientation",
+    "Unsplit",
+    "NextSplitter",
+    "PrevSplitter",
+    "StretchSplitToTop",
+    "StretchSplitToLeft",
+    "StretchSplitToBottom",
+    "StretchSplitToRight",
+    "MaximizeEditorInSplit",
+];
 
 impl TabsState {
     /// Whether an action on tabs is enabled; none for another.
     pub fn enabled(&self, id: &str) -> Option<bool> {
         Some(match id {
+            _ if self.outside && NEEDS_EDITOR.contains(&id) => false,
+            _ if let Some(step) = TabStep::of(id) => step.is_enabled(self.count),
+            "StretchSplitToLeft" | "StretchSplitToRight" => self.stretches[0],
+            "StretchSplitToTop" | "StretchSplitToBottom" => self.stretches[1],
+            "MaximizeEditorInSplit" => self.maximizes.is_some(),
+            "NextSplitter" | "PrevSplitter" => self.split,
             "CloseContent" | "CloseAllEditors" | "SplitVertically" | "SplitHorizontally" | "PinActiveEditorTab" => self.count > 0,
             // `CloseAllEditorsButActiveAction`.
             "CloseAllEditorsButActive" | "MoveTabRight" | "MoveTabDown" => self.count > 1,
@@ -104,7 +136,12 @@ impl TabsState {
     /// The text of an action whose text depends on them (`CloseEditorsActionBase.getPresentationText`, `PinActiveTabAction`,
     /// `CloseAllEditorsToTheLeftAction.getAlternativeTextKey`).
     pub fn text(&self, id: &str, cx: &App) -> Option<String> {
-        let key = match (id, self.split) {
+        let key = match (id, self.split && !self.outside) {
+            ("MaximizeEditorInSplit", _) if self.outside => return None,
+            ("MaximizeEditorInSplit", _) => match self.maximizes? {
+                true => "action.maximize.editor",
+                false => "action.normalize.splits",
+            },
             ("PinActiveEditorTab", _) if self.pinned => "action.unpin.tab",
             ("PinActiveEditorTab", _) => "action.pin.tab",
             ("CloseAllEditors", true) => "action.close.all.editors.in.tab.group",
@@ -127,7 +164,9 @@ impl TabsState {
             item.text = text;
         }
         match id {
-            "ReopenClosedTab" | "TabList" => item.visible = item.enabled,
+            "ReopenClosedTab" | "TabList" | "SplitVertically" | "SplitHorizontally" | "MoveTabRight" | "MoveTabDown" => {
+                item.visible = item.enabled
+            }
             // `PinActiveTabAction`.
             "PinActiveEditorTab" => (item.visible, item.checked) = (item.enabled, self.pinned),
             // They are for more than one group of tabs only.
@@ -328,6 +367,10 @@ impl MainMenuContext {
                 };
                 let enabled = !self.window.files.paths.is_empty();
                 Some(MenuEntry::Item(MenuItem { enabled, ..MenuItem::new(id.to_owned(), text) }))
+            }
+            crate::usage_view::history::ACTION => {
+                let enabled = cx.try_global::<crate::OpenProjects>().is_some_and(|projects| !projects.0.is_empty());
+                Some(MenuEntry::Item(MenuItem { enabled, ..MenuItem::new(id.to_owned(), text.to_owned()) }))
             }
             // `GitIgnoreFileActionGroup`.
             "Git.Ignore.File" => {

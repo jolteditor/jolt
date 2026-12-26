@@ -24,7 +24,7 @@ pub const NAVIGATION: [&str; 5] = ["GotoDeclaration", "GotoDeclarationOnly", "Go
 const BALLOON_TIME: Duration = Duration::from_secs(3);
 
 /// The actions that look for the usages of a name.
-pub const USAGES: [&str; 2] = ["FindUsages", "ShowUsages"];
+pub const USAGES: [&str; 3] = ["FindUsages", "ShowUsages", "ShowSettingsAndFindUsages"];
 
 /// Finds what the names in a text stand for.
 pub trait NavigationProvider {
@@ -244,7 +244,7 @@ impl Editor {
                 }
             }
             // FindBundle `find.no.usages.at.cursor.error`.
-            "FindUsages" | "ShowUsages" => self.error_hint(
+            "FindUsages" | "ShowUsages" | "ShowSettingsAndFindUsages" => self.error_hint(
                 "Cannot search for usages from this location.\nPlace the caret on the element to find usages for and try again.",
                 cx,
             ),

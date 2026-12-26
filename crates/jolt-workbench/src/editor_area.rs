@@ -300,6 +300,10 @@ pub enum EditorAreaEvent {
     /// A search to show in the Find tool window: Find in Files' "Open in Find Window", or the usages
     /// of a name.
     ShowUsages(crate::usage_view::UsageSearch),
+    /// Ask for the options of a search for usages, then run it (`ShowSettingsAndFindUsages`).
+    ShowUsagesOptions(crate::usage_view::LanguageUsages),
+    /// A double click on a tab hides the tool windows, or shows those that it hid.
+    HideToolWindows,
     /// A click on a file's inspection widget: its problems in the Problems tool window.
     ToggleProblems(PathBuf),
     /// The caret of a file went to a problem.
@@ -1502,8 +1506,29 @@ impl EditorArea {
     pub(crate) fn tabs_state(&self, index: Option<usize>, cx: &App) -> crate::main_menu::TabsState {
         let tab = index.or(self.active).and_then(|index| Some((index, self.tabs.get(index)?)));
         let side = tab.map_or(self.side(), |(_, tab)| tab.side);
+        self.tabs_state_in(side, tab.map(|(index, _)| index), cx)
+    }
+
+    /// What they see while a tool window has the focus: the tabs of all groups.
+    pub(crate) fn tabs_state_outside(&self, cx: &App) -> crate::main_menu::TabsState {
+        let mut state = self.tabs_state(None, cx);
+        state.outside = true;
+        let mut sides = Vec::new();
+        self.groups.layout.leaves(&mut sides);
+        for side in sides {
+            let other = self.tabs_state_in(side, self.selected(side), cx);
+            state.unpinned |= other.unpinned;
+            state.unmodified |= other.unmodified;
+            state.read_only |= other.read_only;
+            state.before |= other.before;
+            state.after |= other.after;
+        }
+        state
+    }
+
+    fn tabs_state_in(&self, side: usize, index: Option<usize>, cx: &App) -> crate::main_menu::TabsState {
         let mut state = crate::main_menu::TabsState { has_closed: self.has_closed(side), ..Default::default() };
-        let Some((index, _)) = tab else { return state };
+        let Some(index) = index else { return state };
         // `CloseEditorsActionBase.getFilesToClose`.
         let closes_in = |tabs: &[EditorTab], close: &dyn Fn(&EditorTab) -> bool| tabs.iter().any(|tab| tab.in_side(side) && close(tab));
         let closes = |close: &dyn Fn(&EditorTab) -> bool| closes_in(&self.tabs, &|tab| !tab.pinned && close(tab));
@@ -1520,6 +1545,7 @@ impl EditorArea {
         state.split = self.split() && self.groups.layout.contains(side);
         state.groups = self.groups.count();
         state.overflows = self.hides_tabs(side, cx);
+        (state.stretches, state.maximizes) = self.splitter_state(side);
         state
     }
 
@@ -1671,15 +1697,34 @@ impl EditorArea {
             .children(fade)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, window, _| this.press_tab(index, side, event.position, window)),
-            )
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(move |this, _, window, cx| {
-                    this.choose_side(index, side);
-                    this.close_label(index, window, cx)
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    this.press_tab(index, side, event.position, window);
+                    this.groups.closing = event.modifiers.shift;
+                    if event.click_count % 2 == 0 && !event.modifiers.shift {
+                        this.double_click_tabs(Some(index), cx);
+                    }
                 }),
             )
+            .on_mouse_down(MouseButton::Middle, cx.listener(|this, _, _, _| this.groups.closing = true))
+            // `TabMouseListener.mouseReleased`: the tab under the pointer closes, with ⌥ all but it.
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseUpEvent, window, cx| {
+                    if std::mem::take(&mut this.groups.closing) {
+                        this.close_clicked_tab(index, side, event.modifiers.alt, window, cx);
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(move |this, _, window, cx| {
+                    if std::mem::take(&mut this.groups.closing) {
+                        this.close_clicked_tab(index, side, false, window, cx);
+                    }
+                }),
+            )
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, _, _, cx| this.end_closing_click(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_closing_click(cx)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
@@ -1692,11 +1737,18 @@ impl EditorArea {
                 }),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                // EditorTabbedContainer.doProcessDoubleClick
-                if event.click_count() == 2
-                    && let Some(tab) = this.tabs.get_mut(index)
-                {
-                    tab.preview = false;
+                let modifiers = event.modifiers();
+                // `TabMouseListener.mouseClicked`: the file and the folders it is in (`EditorTabKeyImpl.showFinder`).
+                if modifiers.platform || !cfg!(target_os = "macos") && modifiers.control {
+                    if let Some(path) = this.tabs.get(index).map(|tab| tab.path.clone()) {
+                        let place = crate::file_path_popup::PopupPlace::at(event.position());
+                        crate::file_path_popup::show(this, |this| &mut this.context_menu, &path, place, window, cx);
+                    }
+                    return;
+                }
+                // `JBTabsImpl.isSelectionClick`.
+                if event.click_count() != 1 || modifiers.shift || modifiers.control || modifiers.alt {
+                    return;
                 }
                 if this.groups.floating.contains_key(&side) {
                     this.focus_side(side, window, cx);
@@ -2269,6 +2321,11 @@ impl EditorArea {
         let documents = self.all_documents(cx);
         let source = crate::find_files::SearchSource::new(self.root.clone(), open, documents, &self.history.recent, current);
         (source, self.find_model.clone(), initial)
+    }
+
+    /// The search in files that was made last (`FindManager.getFindInProjectModel`).
+    pub(crate) fn set_find_model(&mut self, model: crate::find_files::FindModel) {
+        self.find_model = model;
     }
 
     pub(crate) fn take_find_options(&mut self, model: &crate::find_files::FindModel) {

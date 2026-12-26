@@ -325,7 +325,7 @@ impl Focusable for DocumentationPopup {
 }
 
 impl Render for DocumentationPopup {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         let open: OpenLink = Rc::new(move |link, _, cx| {
             if documentation_pane::is_absolute(link) {
@@ -336,7 +336,7 @@ impl Render for DocumentationPopup {
         let this = cx.weak_entity();
         let more: documentation_pane::OpenMenu =
             Rc::new(move |button, window, cx| drop(this.update(cx, |this, cx| this.show_menu(button, window, cx))));
-        let content = self.pane.render(&self.scroll, &open, Some(&more), cx);
+        let content = self.pane.render(&self.scroll, &open, Some(&more), window, cx);
         div()
             .relative()
             .size_full()

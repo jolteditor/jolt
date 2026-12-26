@@ -48,6 +48,7 @@ pub mod hover;
 pub mod html;
 pub mod hyperlink_label;
 pub use help_tooltip::with_help;
+pub mod easing;
 pub mod editable_table;
 pub mod editor_hint;
 mod icon;

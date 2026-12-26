@@ -525,7 +525,7 @@ impl HighlightHoverPopup {
 }
 
 impl Render for HighlightHoverPopup {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let on_event = self.on_event.clone();
         let open_in_browser: OpenLink = Rc::new(move |link, _, cx| {
             // The others lead to places in the documentation.
@@ -540,7 +540,8 @@ impl Render for HighlightHoverPopup {
         let this = cx.weak_entity();
         let menu: OpenMenu =
             Rc::new(move |button, window, cx| drop(this.update(cx, |this, cx| this.show_documentation_menu(button, window, cx))));
-        let documentation = self.documentation.as_ref().map(|(pane, scroll)| pane.render(scroll, &open_in_browser, Some(&menu), cx));
+        let documentation =
+            self.documentation.as_ref().map(|(pane, scroll)| pane.render(scroll, &open_in_browser, Some(&menu), window, cx));
         let content = div().relative().size_full().flex().flex_col().children(message).children(line).children(documentation);
         let on_event = self.on_event.clone();
         let this = cx.weak_entity();

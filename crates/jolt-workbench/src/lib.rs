@@ -90,6 +90,7 @@ mod structure_chooser;
 mod structure_view;
 mod surround_with;
 mod switcher;
+mod tab_navigation;
 mod tag_dialog;
 mod target_chooser;
 mod target_popup;
@@ -362,6 +363,9 @@ pub fn open_project(
     trusted_projects::confirm_opening(root, parent, focus, answered, cx);
 }
 
+/// `createIdeFrame`: a frame's least width, and its least height, that of its title bar on macOS.
+const MIN_FRAME_SIZE: (f32, f32) = (340., 28.);
+
 fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<WindowHandle<Workbench>>> {
     let title = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let toolbar_height = workbench::header_height(cx);
@@ -371,8 +375,8 @@ fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<
     // Restore the project frame when its title bar is still on a connected display.
     if let Some(layout) = jolt_settings::ProjectProperties::get(&root, "layout")
         && let Ok(frame) = serde_json::from_value::<[f32; 4]>(layout["frame"].clone())
-        && frame[2] >= 640.
-        && frame[3] >= 400.
+        && frame[2] >= MIN_FRAME_SIZE.0
+        && frame[3] >= MIN_FRAME_SIZE.1
         && let [x, y, w, h] = frame.map(|side| side / jolt_ui::ide_scale::factor())
         && cx
             .displays()
@@ -395,7 +399,7 @@ fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<
         }),
         app_owns_titlebar_drag: true,
         // On the screen, whatever the UI's scale.
-        window_min_size: Some(size(px(640.), px(400.)).map(|side| side / jolt_ui::ide_scale::factor())),
+        window_min_size: Some(size(px(MIN_FRAME_SIZE.0), px(MIN_FRAME_SIZE.1)).map(|side| side / jolt_ui::ide_scale::factor())),
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {
@@ -661,6 +665,12 @@ pub fn debug_hierarchy(window: &mut gpui::Window, cx: &mut App) -> Result<String
     let tabs: Vec<_> = views.tabs.iter().map(|tab| serde_json::json!([tab.title.as_ref(), tab.pinned])).collect();
     let shown = views.selected().map(|tab| tab.view.read(cx).describe(cx));
     Ok(serde_json::json!({ "tabs": tabs, "selected": views.selected, "shown": shown }).to_string())
+}
+
+/// For the debug port: hides the tool window `id` or shows it, then names those that show.
+pub fn debug_tool_window(window: &mut gpui::Window, id: &str, hides: bool, cx: &mut App) -> Result<String, String> {
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    workbench.update(cx, |workbench, cx| workbench.debug_tool_window(id, hides, window, cx))
 }
 
 /// For the debug port: the usages and occurrences highlighted in the selected editor, or shows `made_up`'s START,END,WRITTEN

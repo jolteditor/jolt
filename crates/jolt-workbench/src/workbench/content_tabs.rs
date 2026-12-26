@@ -9,6 +9,7 @@ use jolt_ui::popup_menu::{MenuEntry, MenuItem};
 
 use super::*;
 use crate::contents::{Content, ContentManager};
+use crate::tab_navigation::TabStep;
 
 const IDE: &str = "messages.IdeBundle";
 /// Before the tab's number and an action in the ids of its menu.
@@ -170,6 +171,7 @@ fn perform<M: ContentManager>(manager: &Entity<M>, index: usize, action: &str, c
         "close-all" => manager.close_all(cx),
         "close-others" => manager.close_others(index, cx),
         "pin" => manager.toggle_pinned(index, cx),
-        step => manager.select_beside(step == "next", cx),
+        "next" => manager.step(TabStep::Next, cx),
+        _ => manager.step(TabStep::Previous, cx),
     });
 }

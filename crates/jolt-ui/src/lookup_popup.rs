@@ -1212,7 +1212,7 @@ impl Render for BesideLookup {
                 cx.open_url(link);
             }
         });
-        let content = self.pane.render(&self.scroll, &open, None, cx);
+        let content = self.pane.render(&self.scroll, &open, None, window, cx);
         div().size_full().child(popup_window::bordered(border, content))
     }
 }

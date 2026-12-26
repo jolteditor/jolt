@@ -561,6 +561,12 @@ impl State {
                 "bookmarks" => return jolt_workbench::debug_bookmarks(window, line.split_once(' ').map(|(_, rest)| rest), cx),
                 // navbar: the navigation bar's items, the selected one in brackets, and what its popup lists.
                 "navbar" => return jolt_workbench::debug_nav_bar(window, cx),
+                // toolwindow [ID [hide]]: shows a tool window, or hides it, then names those that show.
+                "toolwindow" => {
+                    let rest = line.split_once(' ').map_or("", |(_, rest)| rest);
+                    let (id, hides) = rest.strip_suffix(" hide").map_or((rest, false), |id| (id, true));
+                    return jolt_workbench::debug_tool_window(window, id, hides, cx);
+                }
                 // hierarchy: the Hierarchy tool window's tabs, and what the selected one lists.
                 "hierarchy" => return jolt_workbench::debug_hierarchy(window, cx),
                 // paraminfo [LABEL|START|END;;...]: the parameter info that shows, or what the selected editor says from now on.

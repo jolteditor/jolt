@@ -11,8 +11,10 @@
 
 pub(crate) mod contents;
 mod filters;
+pub(crate) mod history;
 mod language;
 pub(crate) mod model;
+pub(crate) mod options_dialog;
 pub(crate) mod popup;
 mod search;
 mod settings;
@@ -42,6 +44,7 @@ use crate::editor_area::EditorArea;
 use crate::find_files::{Buffers, FileChange, FindRequest, Place, changes, follow_change, usages_at};
 use crate::usage_preview::{Previewed, Replacement, UsagePreview};
 use filters::{FILTERS, Filters};
+use history::UsageHistory;
 pub(crate) use language::LanguageUsages;
 use model::{Group, NodeId, Target, Usage, UsageModel};
 pub(crate) use search::UsageSearch;
@@ -97,6 +100,8 @@ pub(crate) enum UsageViewEvent {
     TooMany,
     /// Show the search's popup again (`showSettings`).
     Settings(FindRequest),
+    /// The same for a search for usages: their options.
+    Options(LanguageUsages),
     /// The Group By popup, at the button.
     GroupBy(Point<Pixels>),
     ContextMenu(Point<Pixels>),
@@ -584,12 +589,8 @@ impl UsageView {
 
     /// The document of `path` changed: the usages in it follow.
     pub fn document_changed(&mut self, path: &Path, source: &Entity<Editor>, change: &DocumentChange, cx: &mut Context<Self>) {
-        if let UsageSearch::Language(usages) = &mut self.search
-            && usages.path == path
-            && let Some(place) = jolt_editor::apply_change(usages.offset..usages.offset, change)
-        {
-            usages.offset = place.start;
-            self.model.move_target(place.start);
+        if let Some(offset) = self.search.document_changed(path, change) {
+            self.model.move_target(offset);
         }
         if self.model.usages().iter().any(|usage| usage.path.as_path() == path) {
             let document = source.read(cx).document().clone();
@@ -738,6 +739,10 @@ impl UsageView {
                 Some(request) if request.replace == (id == "ReplaceInPath") => cx.emit(UsageViewEvent::Settings(request.clone())),
                 _ => return false,
             },
+            "ShowSettingsAndFindUsages" => match &self.search {
+                UsageSearch::Language(usages) if usages.has_options() => cx.emit(UsageViewEvent::Options(usages.clone())),
+                _ => return false,
+            },
             "preview" => {
                 let replace = self.search.replaces();
                 ViewSettings::update(cx, |settings| {
@@ -802,8 +807,18 @@ impl UsageView {
         entries
     }
 
+    /// Where the tree is seen, in window coordinates.
+    pub fn tree_bounds(&self, cx: &App) -> gpui::Bounds<Pixels> {
+        self.tree.read(cx).viewport()
+    }
+
+    /// Where a popup for the selection shows.
+    pub fn popup_location(&self, cx: &App) -> Option<Point<Pixels>> {
+        self.tree.read(cx).popup_location()
+    }
+
     /// The tree's popup menu (`UsageView.Popup`).
-    pub fn menu_entries(&self, cx: &App) -> Vec<MenuEntry> {
+    pub fn menu_entries(&self, history: &UsageHistory, cx: &App) -> Vec<MenuEntry> {
         let selection = self.selection(cx);
         let rows = self.selected_rows(cx);
         let any = |excluded: bool| rows.iter().any(|row| self.model.is_excluded(NodeId::Usage(*row)) == excluded);
@@ -832,7 +847,8 @@ impl UsageView {
                     return any(true);
                 }
                 "UsageView.Remove" => item.set_enabled(!rows.is_empty() && !selection.is_empty()),
-                "UsageView.ShowRecentFindUsages" | "ExportToTextFile" => {}
+                history::VIEW_ACTION => item.set_enabled(history.newest_first().nth(1).is_some()),
+                "ExportToTextFile" => {}
                 _ => return false,
             }
             true
@@ -982,8 +998,13 @@ impl UsageView {
                     HelpTooltip::new(message("action.text.usage.view.settings", &[], cx))
                         .shortcut(ActionShortcuts::text(settings_action, cx)),
                 );
-            // Find Usages' options have no dialog yet.
-            let settings = if find.is_some() { settings.on_click(action(settings_action)) } else { settings.unported() };
+            // Those of Search Everywhere's results are about a file or folder, whose usages Jolt doesn't find.
+            let has_options = match &self.search {
+                UsageSearch::Find(_) => true,
+                UsageSearch::Everywhere(_) => false,
+                UsageSearch::Language(usages) => usages.has_options(),
+            };
+            let settings = if has_options { settings.on_click(action(settings_action)) } else { settings.unported() };
             toolbar = toolbar.button(settings).separator();
         }
         toolbar = toolbar.button(

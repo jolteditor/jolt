@@ -1,6 +1,9 @@
 //! What a usage view shows the results of.
 
+use std::path::Path;
+
 use gpui::App;
+use jolt_editor::DocumentChange;
 
 use super::language::LanguageUsages;
 use super::model::Targets;
@@ -32,6 +35,32 @@ impl UsageSearch {
             Self::Everywhere(_) => false,
             Self::Language(usages) => usages.can_run(cx),
         }
+    }
+
+    /// The name it is remembered by among the last searches (`ConfigurableUsageTarget.getLongDescriptiveName`); none for one
+    /// that isn't: a file's from the find bar, the results of Search Everywhere, places found already.
+    pub fn descriptive_name(&self, cx: &App) -> Option<String> {
+        match self {
+            Self::Find(request) => request.asks.then(|| request.descriptive_name(cx)),
+            Self::Everywhere(_) => None,
+            Self::Language(usages) => usages.has_options().then(|| usages.descriptive_name(cx)),
+        }
+    }
+
+    /// Whether what it is about is still there (`UsageTarget.isValid`).
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Self::Find(_) | Self::Everywhere(_) => true,
+            Self::Language(usages) => usages.path.exists(),
+        }
+    }
+
+    /// The place asked about follows the change of a file; where it is now, if it is in that file.
+    pub fn document_changed(&mut self, path: &Path, change: &DocumentChange) -> Option<usize> {
+        let Self::Language(usages) = self else { return None };
+        let place = jolt_editor::apply_change(usages.offset..usages.offset, change).filter(|_| usages.path == path)?;
+        usages.offset = place.start;
+        Some(place.start)
     }
 
     /// Whether the view shows even when nothing was found (`showUsages`).

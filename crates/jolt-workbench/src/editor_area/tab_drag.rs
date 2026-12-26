@@ -238,6 +238,7 @@ impl EditorArea {
             if by.magnitude() < START_DISTANCE {
                 return;
             }
+            self.groups.closing = false;
             let area = cx.weak_entity();
             drag.escape = Some(cx.intercept_keystrokes(move |event, window, cx| {
                 if event.keystroke.key == "escape" && area.update(cx, |area, cx| area.cancel_tab_drag(window, cx)).unwrap_or_default() {

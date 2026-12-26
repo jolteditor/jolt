@@ -3,6 +3,7 @@
 
 //! A tool window's tabs, which can be pinned and closed.
 
+use crate::tab_navigation::TabStep;
 use gpui::{App, Context, Entity, FocusHandle, Focusable, Render, SharedString, Subscription};
 use jolt_ui::content_tab_strip::ContentTabStrip;
 
@@ -69,11 +70,9 @@ pub(crate) trait ContentManager: Sized + 'static {
         }
     }
 
-    /// `NextTabAction` and `PreviousTabAction`, round from the other end.
-    fn select_beside(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let (count, selected) = (self.contents().tabs.len(), self.contents().selected);
-        if count > 1 {
-            self.select((selected + if forward { 1 } else { count - 1 }) % count, cx);
+    fn step(&mut self, step: TabStep, cx: &mut Context<Self>) {
+        if let Some(target) = step.target(self.contents().selected, self.contents().tabs.len()) {
+            self.select(target, cx);
         }
     }
 

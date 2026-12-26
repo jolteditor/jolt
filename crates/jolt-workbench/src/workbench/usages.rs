@@ -11,7 +11,8 @@ use jolt_ui::popup_menu::{MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::tool_window_balloon::{BalloonLink, MessageType};
 
 use super::*;
-use crate::usage_view::{UsageSearch, UsageView, ViewSettings};
+use crate::find_files::{PROJECT_FILES, SearchSource};
+use crate::usage_view::{LanguageUsages, UsageSearch, UsageView, ViewSettings, history};
 
 fn message(bundle: &str, key: &str, args: &[&str], cx: &App) -> SharedString {
     ActionTexts::message(bundle, key, args, cx).unwrap_or_default()
@@ -42,7 +43,87 @@ pub(super) fn usage_view_options(cx: &App) -> Vec<MenuEntry> {
     vec![MenuEntry::Item(group)]
 }
 
+/// How long a repeated search waits for a language server to have its file.
+const OPEN_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+const OPEN_CHECK: std::time::Duration = std::time::Duration::from_millis(50);
+
 impl Workbench {
+    /// Runs a search in the Find tool window. The servers find the usages of a name in an open file only: one that has been
+    /// closed since opens first.
+    pub(super) fn find_usages(&mut self, search: UsageSearch, window: &mut Window, cx: &mut Context<Self>) {
+        let find = |this: &mut Self, search: UsageSearch, window: &mut Window, cx: &mut Context<Self>| {
+            let new_tab = crate::find_files::opens_new_tab(cx);
+            this.usage_views.update(cx, |views, cx| views.find(search, new_tab, window, cx));
+        };
+        let closed = match &search {
+            UsageSearch::Language(usages) if usages.has_options() && !usages.can_run(cx) => usages.clone(),
+            _ => return find(self, search, window, cx),
+        };
+        self.editors.update(cx, |editors, cx| editors.navigate_to(closed.path.clone(), closed.offset, false, window, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let start = std::time::Instant::now();
+            while start.elapsed() < OPEN_TIME && !cx.update(|_, cx| closed.can_run(cx)).unwrap_or(true) {
+                cx.background_executor().timer(OPEN_CHECK).await;
+            }
+            this.update_in(cx, |this, window, cx| find(this, search, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// `ShowSettingsAndFindUsages` and `SearchTarget2UsageTarget.showSettings`: the options, then the search with them.
+    pub(super) fn show_usages_options(&mut self, usages: LanguageUsages, can_reuse_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let source = self.editors.read(cx).search_everywhere(cx).0;
+        let scope = source.all_scopes().find(|(_, name, _)| *name == usages.scope.name).map_or(PROJECT_FILES, |(index, ..)| index);
+        let (this, name) = (cx.weak_entity(), usages.name.clone());
+        let find = move |source: SearchSource, scope, window: &mut Window, cx: &mut App| {
+            let search = UsageSearch::Language(usages.in_scope(source.usage_scope(scope)));
+            this.update(cx, |this, cx| this.find_usages(search, window, cx)).ok();
+        };
+        crate::usage_view::options_dialog::show(name, source, scope, can_reuse_tab, window, find, cx);
+    }
+
+    /// `rerunAndRecallFromHistory`.
+    fn run_recent(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(search) = self.usage_views.read(cx).history().search(name).cloned() else { return };
+        // `startFindInProject`: it is the last search in files again.
+        if let UsageSearch::Find(request) = &search {
+            self.editors.update(cx, |editors, _| editors.set_find_model(request.model.clone()));
+        }
+        self.find_usages(search, window, cx);
+    }
+
+    /// `ShowRecentFindUsagesGroup`: the last searches, the newest first.
+    pub(super) fn show_recent_usages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = ActionTexts::text(history::ACTION, None, cx).map(Into::into);
+        let entries = self.usage_views.read(cx).history().group_entries();
+        let place = self.file_popup_place(window, cx);
+        let style = jolt_ui::list_popup::ListStyle { above: place.above, speed_search: true, ..Default::default() };
+        let choose = |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| this.run_recent(&id, window, cx);
+        jolt_ui::popup_menu::ContextMenu::show_list_with(
+            self,
+            |this| &mut this.context_menu,
+            title,
+            entries,
+            place.position,
+            style,
+            choose,
+            window,
+            cx,
+        );
+    }
+
+    /// `ShowRecentFindUsagesAction`: the last searches but the newest, over the middle of a view's tree.
+    fn show_other_recent_usages(&mut self, view: &Entity<UsageView>, window: &mut Window, cx: &mut Context<Self>) {
+        let title = message("messages.FindBundle", "recent.find.usages.action.title", &[], cx);
+        let entries = self.usage_views.read(cx).history().other_entries(cx);
+        let style = jolt_ui::list_popup::ListStyle { own_icon_room: true, ..Default::default() };
+        let popup = cx.new(|cx| jolt_ui::list_popup::ListPopup::new(Some(title), entries, cx).with_style(style));
+        let size = popup.read(cx).size_for_window(window, cx);
+        let position = jolt_ui::popup_window::centered(view.read(cx).tree_bounds(cx), size, cx);
+        let choose = |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| this.run_recent(&id, window, cx);
+        jolt_ui::popup_menu::ContextMenu::show_popup(self, |this| &mut this.context_menu, popup, position, None, choose, window, cx);
+    }
+
     pub(super) fn usage_views_event(
         &mut self,
         _: &Entity<UsageViews>,
@@ -94,6 +175,7 @@ impl Workbench {
                 );
             }
             UsageViewEvent::Settings(request) => self.editors.update(cx, |editors, cx| editors.find_again(&request, window, cx)),
+            UsageViewEvent::Options(usages) => self.show_usages_options(usages, true, window, cx),
             UsageViewEvent::GroupBy(position) => {
                 let (shown, view, main) = (view.downgrade(), view.downgrade(), window.window_handle());
                 self.toolbar_popup = jolt_ui::list_popup::PopupWindow::open_group(
@@ -108,13 +190,16 @@ impl Workbench {
                 );
             }
             UsageViewEvent::ContextMenu(position) => {
-                let entries = view.read(cx).menu_entries(cx);
+                let entries = view.read(cx).menu_entries(self.usage_views.read(cx).history(), cx);
                 jolt_ui::popup_menu::ContextMenu::show(
                     self,
                     |this| &mut this.context_menu,
                     entries,
                     position,
-                    move |_, id, window, cx| {
+                    move |this, id, window, cx| {
+                        if id == history::VIEW_ACTION {
+                            return this.show_other_recent_usages(&view, window, cx);
+                        }
                         view.update(cx, |view, cx| view.perform(&id, window, cx));
                     },
                     window,
@@ -147,20 +232,28 @@ impl Workbench {
             let (searched, scope) = search.nothing_found_texts(cx);
             text = format!("{searched}\n{}", message(USAGES, "search.result.nothing.in.0", &[&scope], cx));
         }
-        // Find Usages' options have no dialog yet.
-        if nothing && let Some(request) = search.find() {
-            let action = if request.replace { "ReplaceInPath" } else { "FindInPath" };
-            let suffix = ActionShortcuts::text(action, cx).map(|shortcut| format!("\u{a0}({shortcut})")).unwrap_or_default();
-            let editors = self.editors.downgrade();
-            let request = request.clone();
-            links.push(BalloonLink {
-                prefix: Default::default(),
-                text: message(USAGES, "link.display.name.find.options", &[], cx),
-                suffix: suffix.into(),
-                run: std::rc::Rc::new(move |window, cx| {
+        let mut options = |suffix: SharedString, run: std::rc::Rc<dyn Fn(&mut Window, &mut App)>| {
+            let text = message(USAGES, "link.display.name.find.options", &[], cx);
+            links.push(BalloonLink { prefix: Default::default(), text, suffix, run });
+        };
+        match search {
+            UsageSearch::Find(request) if nothing => {
+                let action = if request.replace { "ReplaceInPath" } else { "FindInPath" };
+                let suffix = ActionShortcuts::text(action, cx).map(|shortcut| format!("\u{a0}({shortcut})")).unwrap_or_default();
+                let (editors, request) = (self.editors.downgrade(), request.clone());
+                let run = move |window: &mut Window, cx: &mut App| {
                     editors.update(cx, |editors, cx| editors.find_again(&request, window, cx)).ok();
-                }),
-            });
+                };
+                options(suffix.into(), std::rc::Rc::new(run));
+            }
+            UsageSearch::Language(usages) if nothing && usages.has_options() => {
+                let (this, usages) = (cx.weak_entity(), usages.clone());
+                let run = move |window: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| this.show_usages_options(usages.clone(), true, window, cx)).ok();
+                };
+                options(crate::usage_view::popup::options_shortcut(cx), std::rc::Rc::new(run));
+            }
+            _ => {}
         }
         if skipped && let Some(request) = search.find().cloned() {
             let views = self.usage_views.downgrade();

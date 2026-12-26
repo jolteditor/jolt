@@ -27,6 +27,7 @@
 
 use crate::analysis_ignore::Cancel;
 use crate::file_path_popup::PopupPlace;
+use crate::tab_navigation::TabStep;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -556,20 +557,21 @@ impl Workbench {
                 this.refresh_vcs(cx);
             }
             crate::editor_area::EditorAreaEvent::ShowUsages(search) => {
-                let new_tab = crate::find_files::opens_new_tab(cx);
-                this.usage_views.update(cx, |views, cx| views.find(search.clone(), new_tab, window, cx));
+                this.find_usages(search.clone(), window, cx);
+            }
+            crate::editor_area::EditorAreaEvent::ShowUsagesOptions(usages) => {
+                let can_reuse_tab = this.usage_views.read(cx).can_reuse_tab();
+                this.show_usages_options(usages.clone(), can_reuse_tab, window, cx);
             }
             crate::editor_area::EditorAreaEvent::DocumentChanged(path, editor, change) => {
-                let views: Vec<_> = this.usage_views.read(cx).views().cloned().collect();
-                for view in views {
-                    view.update(cx, |view, cx| view.document_changed(path, editor, change, cx));
-                }
+                this.usage_views.update(cx, |views, cx| views.document_changed(path, editor, change, cx));
                 this.problems_view.update(cx, |view, cx| view.document_changed(path, editor, change, cx));
                 this.structure_view.update(cx, |view, cx| view.document_changed(path, cx));
                 this.bookmarks_view.update(cx, |view, cx| view.document_changed(path, editor, change, cx));
                 this.language_servers.update(cx, |servers, cx| servers.document_changed(path, change, cx));
                 crate::autosave::user_activity(cx);
             }
+            crate::editor_area::EditorAreaEvent::HideToolWindows => _ = this.perform_window_action("HideAllWindows", window, cx),
             crate::editor_area::EditorAreaEvent::ToggleProblems(path) => this.toggle_problems(path, window, cx),
             crate::editor_area::EditorAreaEvent::WentToProblem(path, problem) => this.select_problem(path, problem, cx),
             crate::editor_area::EditorAreaEvent::Refreshed(path) => this.language_servers.read(cx).document_refreshed(path, cx),
@@ -1902,6 +1904,7 @@ impl Workbench {
         let (allowed, force_allowed, options) = (content.clone(), content.clone(), content.clone());
         let south_additional = jolt_ui::dialog::SouthAdditional {
             width: options_width,
+            height: 0.,
             render: std::rc::Rc::new(move |_, cx| options.update(cx, |dialog, cx| dialog.render_options(cx))),
         };
         // `ComplexPushAction`: Push, with Force Push behind its arrow; on macOS the default action
@@ -2007,6 +2010,7 @@ impl Workbench {
         let options = jolt_ui::dialog::DialogOptions {
             south_additional: Some(jolt_ui::dialog::SouthAdditional {
                 width: crate::pull_dialog::PullDialog::link_width(window, cx),
+                height: 0.,
                 render: std::rc::Rc::new(move |_, cx| link.update(cx, |dialog, cx| dialog.render_link(cx))),
             }),
             window_min_size: Some(crate::git_options::DIALOG_MIN_SIZE),
@@ -2056,6 +2060,7 @@ impl Workbench {
         let options = jolt_ui::dialog::DialogOptions {
             south_additional: Some(jolt_ui::dialog::SouthAdditional {
                 width: crate::merge_dialog::MergeDialog::link_width(window, cx),
+                height: 0.,
                 render: std::rc::Rc::new(move |_, cx| link.update(cx, |dialog, cx| dialog.render_link(cx))),
             }),
             window_min_size: Some(crate::git_options::DIALOG_MIN_SIZE),
@@ -2106,6 +2111,7 @@ impl Workbench {
             error: Some(std::rc::Rc::new(move |cx| error.upgrade().and_then(|dialog| dialog.read(cx).error(cx)))),
             south_additional: Some(jolt_ui::dialog::SouthAdditional {
                 width: crate::rebase_dialog::RebaseDialog::link_width(window, cx),
+                height: 0.,
                 render: std::rc::Rc::new(move |_, cx| link.update(cx, |dialog, cx| dialog.render_link(cx))),
             }),
             pack: Some(jolt_ui::dialog::Follow::Preferred(std::rc::Rc::new(move |cx| {
@@ -2409,8 +2415,8 @@ impl Workbench {
             return;
         }
         if tool == layout::PROBLEMS {
-            if matches!(id, "NextTab" | "PreviousTab") {
-                return self.select_other_problems_tab(window, cx);
+            if let Some(step) = TabStep::of(id) {
+                return self.step_problems_tab(step, window, cx);
             }
             if self.problems_view.update(cx, |view, cx| view.perform(id, window, cx)) {
                 return;
@@ -2498,14 +2504,18 @@ impl Workbench {
             ListStyle { initial: Some(active), min_width: f32::from(bounds.size.width), ..Default::default() },
             |this, id, window, cx| {
                 if let Some(pane) = Pane::ALL.into_iter().find(|p| p.name() == id.as_ref()) {
-                    let tabs = this.editors.read(cx).tab_paths();
-                    this.project_view.update(cx, |view, cx| view.switch(pane, tabs, cx));
-                    this.activate(layout::PROJECT, window, cx);
+                    this.show_pane(pane, window, cx);
                 }
             },
             window,
             cx,
         );
+    }
+
+    fn show_pane(&mut self, pane: crate::project_view::Pane, window: &mut Window, cx: &mut Context<Self>) {
+        let tabs = self.editors.read(cx).tab_paths();
+        self.project_view.update(cx, |view, cx| view.switch(pane, tabs, cx));
+        self.activate(layout::PROJECT, window, cx);
     }
 
     /// NewElementAction.ProjectViewPopupHandler uses the tree selection as its context.
@@ -2879,6 +2889,7 @@ impl Workbench {
             "SearchEverywhere" => self.show_search_everywhere("AllTab", window, cx),
             "RecentFiles" | "RecentChangedFiles" | "Switcher" => self.show_switcher(id, window, cx),
             "RecentLocations" => self.show_recent_locations(false, window, cx),
+            crate::usage_view::history::ACTION => self.show_recent_usages(window, cx),
             "ShowBookmarks" => self.show_line_bookmarks(window, cx),
             "ShowTypeBookmarks" => self.show_sign_bookmarks(window, cx),
             "ShowNavBar" => self.show_nav_bar(window, cx),
@@ -3861,7 +3872,7 @@ impl Workbench {
     }
 
     /// `ToolWindow.activate`: shows the tool window if hidden and activates it, never hiding it.
-    fn show_tool_window(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_tool_window(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(float) = self.floating.get(id) {
             let _ = float.update(cx, |_, w, _| w.activate_window());
             return;
@@ -3948,7 +3959,37 @@ impl Workbench {
         let title = if is_project { SharedString::from(self.project_view.read(cx).pane().name()) } else { tw.title.clone() };
         let title_font = gpui::Font { weight: FontWeight::SEMIBOLD, ..jolt_ui::fonts::ui_font(&theme.ui_font_family) };
         let title_size = tool_window::header_font_size(theme);
-        let title = div().w(jolt_ui::text_metrics::java_string_width(&title, &title_font, title_size, window)).child(title);
+        let title_width = jolt_ui::text_metrics::java_string_width(&title, &title_font, title_size, window);
+        // `ComboContentLayout`'s label, no wider than the room beside the toolbar: its text is cut to all of that, with the
+        // arrow (`myComboIconPoint`) staying after the whole text.
+        const ICONS_GAP: Pixels = px(3.);
+        let left = label_insets.left;
+        let title = if is_project {
+            div().h_full().w_full().relative().child(jolt_ui::size_aware::with_allocation(move |bounds, window, _| {
+                let room = bounds.size.width - left - ICONS_GAP;
+                let text = jolt_ui::text_metrics::clip_string(&title, f32::from(room), &title_font, title_size, window);
+                div()
+                    .size_full()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .pl(left)
+                    .child(div().flex_none().whitespace_nowrap().child(text))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .left(left + title_width + ICONS_GAP)
+                            .child(icon(general::CHEVRON_DOWN)),
+                    )
+            }))
+        } else {
+            div().w(title_width).child(title)
+        };
         // `InternalDecoratorImpl.updateActiveAndHoverState`: the header's toolbar and the tab
         // toolbar show while the tool window is active or under the mouse, and always while it is
         // narrower than 120 pixels (`showsHeaderIconsAlways`).
@@ -4025,16 +4066,15 @@ impl Workbench {
                     .overflow_hidden()
                     .flex()
                     .items_center()
-                    // `TabContentLayout`'s id label, between `headerLabelLeftRightInsets`; the arrow `ContentLabel.ICONS_GAP`
-                    // after the text.
+                    // `TabContentLayout`'s id label, between `headerLabelLeftRightInsets`.
                     .child(
                         div()
-                            .flex_none()
                             .flex()
                             .items_center()
-                            .gap(px(3.))
-                            .pl(label_insets.left)
-                            .pr(label_insets.right)
+                            .map(|label| match is_project {
+                                true => label.flex_shrink(1.).min_w_0().w(left + title_width + ICONS_GAP + px(16.)),
+                                false => label.flex_none().pl(left).pr(label_insets.right),
+                            })
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(title_size)
                             .text_color(tool_window::header_foreground(theme))
@@ -4042,7 +4082,7 @@ impl Workbench {
                             .child(title)
                             .when(is_project, |d| {
                                 jolt_ui::on_press_with_bounds(
-                                    d.h_full().child(icon(general::CHEVRON_DOWN)),
+                                    d.h_full(),
                                     cx.listener(|this, bounds, window, cx| this.project_panes(*bounds, window, cx)),
                                 )
                                 .child(
@@ -4658,18 +4698,21 @@ impl Render for Workbench {
                         _ => {}
                     }
                 }
-                if let step @ ("NextTab" | "PreviousTab") = action.id.as_ref()
-                    && this.is_active(layout::FIND, window, cx)
-                {
-                    return this.usage_views.update(cx, |views, cx| views.select_beside(step == "NextTab", cx));
-                }
-                if let step @ ("NextTab" | "PreviousTab") = action.id.as_ref()
-                    && this.is_active(layout::HIERARCHY, window, cx)
-                {
-                    return this.hierarchy_views.update(cx, |views, cx| views.select_beside(step == "NextTab", cx));
-                }
-                if matches!(action.id.as_ref(), "NextTab" | "PreviousTab") && this.is_active(layout::PROBLEMS, window, cx) {
-                    return this.select_other_problems_tab(window, cx);
+                if let Some(tool) = this.active_tool_window(window, cx) {
+                    if let Some(step) = TabStep::of(&action.id) {
+                        return this.step_tool_window_tab(tool, step, window, cx);
+                    }
+                    if crate::main_menu::NEEDS_EDITOR.contains(&action.id.as_ref()) {
+                        return cx.propagate();
+                    }
+                    // The tool window keeps the focus.
+                    let focused = window.focused(cx);
+                    if this.editors.update(cx, |editors, cx| editors.close_in_all_groups(&action.id, window, cx)) {
+                        if let Some(focused) = focused {
+                            window.focus(&focused, cx);
+                        }
+                        return;
+                    }
                 }
                 // `OccurenceNavigatorActionBase.getNavigator`: from outside a tool window, the one
                 // shown last that steps through occurrences.

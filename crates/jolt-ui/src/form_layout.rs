@@ -542,6 +542,8 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
     }
 
     let mut placed: Vec<(AnyElement, f32, f32, f32, f32)> = Vec::new();
+    let mut lines = Vec::new();
+
     // The cells' leftmost and rightmost edges, their focus room included.
     let mut extents: (f32, f32) = (0., 0.);
     // The spotlight's holes around the options that answer the search, in order.
@@ -589,7 +591,6 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
         // A group's title (`TitledSeparator`): the label, and its line from 6 pixels after the
         // text to the edge.
         if let Some(title) = row.separator {
-            let theme = cx.theme();
             let indent = row.indent as f32 * INDENT;
             let label = Cell::label(title, window, cx);
             let line_x = indent + label.width + crate::titled_separator::SEPARATOR_LEFT_INSET;
@@ -599,10 +600,7 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
                 holes.push((hole, area.origin.x, area.origin.y, area.size.width, area.size.height));
             }
             placed.push((label.element, indent, y + COMPONENT_GAP, label.width, label.height));
-            let line_width = fill.map_or(0., |fill| (fill - line_x).max(0.));
-            let line = div().h(px(1.)).w(px(line_width)).bg(theme.color_or("Group.separatorColor", 0x33353B));
-            let line_y = y + COMPONENT_GAP + crate::titled_separator::TitledSeparator::line_offset(cx);
-            placed.push((line.into_any_element(), line_x, line_y, line_width, 1.));
+            lines.push((line_x, y + COMPONENT_GAP + crate::titled_separator::TitledSeparator::line_offset(cx)));
             width = width.max(indent + label.width);
             y += height;
             continue;
@@ -679,6 +677,12 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
             };
         }
         y += row_height;
+    }
+    // The titles' lines go to the panel's edge, which the widest row gives where it isn't given.
+    let color = cx.theme().color_or("Group.separatorColor", 0x33353B);
+    for (x, y) in lines {
+        let line_width = (fill.unwrap_or(width) - x).max(0.);
+        placed.push((div().size_full().bg(color).into_any_element(), x, y, line_width, 1.));
     }
 
     LayoutParts { placed, holes, width, height: y, extents }
