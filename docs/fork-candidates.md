@@ -2455,3 +2455,12 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`calendar_pane.rs`).
 - **Fork:** draw the arrows as SVG icons in the theme's icon color, which also makes them sharp (see "Raster icons scaled up by
   repeating pixels"), and give the weekdays the calendar's own background.
+
+### A balloon stays where it opened when what it points at scrolls away
+
+- **IntelliJ:** a balloon shown at a point of a component keeps that point of the window: `RelativePoint` turns it into one of the
+  root pane as soon as it is made, so `PositionTracker.Static` has nothing to follow. Scrolling neither moves nor hides the balloon,
+  and its pointer ends up at another row. Only a balloon with a tracker of its own follows its component.
+- **Jolt:** the same (`label_balloon.rs`), as for a postfix template that can't be duplicated, whose row is in a tree that scrolls.
+  A tool window's balloon asks for its place each time it is drawn (`BalloonTarget`).
+- **Fork:** the balloon follows what it points at, and goes once that is scrolled out of view.
