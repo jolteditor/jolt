@@ -2007,9 +2007,14 @@ impl Editor {
         self.close_link(cx);
         let delta = event.delta.pixel_delta(line_height);
         self.reveal_column = false;
+        let before = self.scroll;
         self.scroll.x -= delta.x;
         self.scroll.y -= delta.y;
         self.clamp_scroll(cx);
+        // One with nothing more to show leaves the wheel to the pane around it (`JBScrollPane`).
+        if self.scroll != before {
+            cx.stop_propagation();
+        }
         cx.notify();
     }
 

@@ -536,7 +536,15 @@ impl PushDialog {
         div()
             .relative()
             .size_full()
-            .child(div().id("push-commit-details").size_full().overflow_y_scroll().track_scroll(&self.details_scroll).child(panel))
+            .child(
+                div()
+                    .id("push-commit-details")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&self.details_scroll)
+                    .child(panel),
+            )
             .child(measure)
             .into_any_element()
     }

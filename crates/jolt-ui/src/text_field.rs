@@ -1076,10 +1076,15 @@ impl Render for TextField {
                         .on_mouse_move(cx.listener(Self::on_mouse_move))
                         .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
                             let row = this.layout.as_ref().map_or(px(16.), |layout| layout.line_height);
-                            if this.multiline {
-                                let delta = event.delta.pixel_delta(row);
-                                this.scroll_y -= delta.y;
-                                this.scroll_x -= delta.x;
+                            let Some([vertical, horizontal]) = this.bars.as_ref() else { return };
+                            let most = |bar: &Entity<Scrollbar>| bar.read(cx).range().get().max_offset();
+                            let most = point(most(horizontal), most(vertical));
+                            let delta = event.delta.pixel_delta(row);
+                            let x = (this.scroll_x - delta.x).clamp(px(0.), most.x);
+                            let y = (this.scroll_y - delta.y).clamp(px(0.), most.y);
+                            // One with nothing more to show leaves the wheel to the pane around it (`JBScrollPane`).
+                            if (x, y) != (this.scroll_x, this.scroll_y) {
+                                (this.scroll_x, this.scroll_y) = (x, y);
                                 cx.stop_propagation();
                                 cx.notify();
                             }

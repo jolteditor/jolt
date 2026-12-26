@@ -1316,6 +1316,7 @@ impl ListPopup {
             .id("list-popup-scroll")
             .size_full()
             .overflow_y_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
             .child(div().pt(px(self.top_inset())).pb(px(self.bottom_inset())).children(rows));
         let pane = if self.scrolls() {

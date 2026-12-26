@@ -720,6 +720,7 @@ impl Render for FontPage {
                             .bottom_0()
                             .w(px(options_width - 5. - bar_room))
                             .overflow_y_scroll()
+                            .restrict_scroll_to_axis()
                             .track_scroll(&self.scroll)
                             .child(options_content.h(px(content_height))),
                         &self.scroll,

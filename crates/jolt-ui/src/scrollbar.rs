@@ -1,6 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-api/src/com/intellij/ui/components/DefaultScrollBarUI.kt
+// - platform/platform-api/src/com/intellij/ui/components/JBScrollPane.java
 // - platform/platform-api/src/com/intellij/ui/components/MacScrollBarUI.kt
 // - platform/platform-api/src/com/intellij/ui/components/ScrollBarPainter.java
 // - platform/platform-api/src/com/intellij/ui/components/ScrollBarAnimationBehavior.kt
@@ -850,6 +851,40 @@ pub fn for_handle_horizontal(handle: &ScrollHandle, cx: &mut App) -> Entity<Scro
     })
 }
 
+/// `JBScrollPane.JBMouseWheelListener`: a pane that moves with the wheel keeps it, and one with nothing more to show that way
+/// leaves it to the pane around it, where gpui moves every pane under the pointer. To call before the pane's content is
+/// painted: listeners hear the wheel in the opposite order, so this one does after the content and the panes in it.
+pub(crate) fn keep_wheel(handle: &ScrollHandle, hitbox: gpui::Hitbox, window: &mut Window) {
+    let handle = handle.clone();
+    // gpui goes past the ends until the next frame.
+    let offset = move || {
+        let (offset, max) = (handle.offset(), handle.max_offset());
+        point(offset.x.clamp(-max.x, px(0.)), offset.y.clamp(-max.y, px(0.)))
+    };
+    let before = Cell::new(point(px(0.), px(0.)));
+    window.on_mouse_event(move |_: &gpui::ScrollEvent, phase, window, cx| match phase {
+        DispatchPhase::Capture => before.set(offset()),
+        DispatchPhase::Bubble => {
+            if hitbox.should_handle_scroll(window) && offset() != before.get() {
+                cx.stop_propagation();
+            }
+        }
+    });
+}
+
+/// [`keep_wheel`] as the first child of a pane, under its content.
+fn wheel_keeper(handle: &ScrollHandle) -> impl IntoElement {
+    let handle = handle.clone();
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+        move |_, hitbox, window, _| keep_wheel(&handle, hitbox, window),
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 /// A pane scrolled both ways (`JBScrollPane`, both bars as needed): `content`, scrolled by
 /// `handle` and filling a relatively positioned parent, with `vertical` at its right edge and
 /// `horizontal` at its bottom. An opaque bar takes its room from the viewport; the horizontal one
@@ -878,7 +913,20 @@ pub fn scroll_pane(
             bars.0.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
             bars.1.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
         })
-        .child(div().id(id).absolute().top_0().left_0().right(right).bottom(bottom).overflow_scroll().track_scroll(&handle).child(content))
+        .child(wheel_keeper(&handle))
+        .child(
+            div()
+                .id(id)
+                .absolute()
+                .top_0()
+                .left_0()
+                .right(right)
+                .bottom(bottom)
+                .overflow_scroll()
+                .restrict_scroll_to_axis()
+                .track_scroll(&handle)
+                .child(content),
+        )
         .child(
             canvas(
                 |_, _, _| {},
@@ -931,6 +979,7 @@ pub fn vertical_pane_over_corner(
     div()
         .relative()
         .on_mouse_move(move |_, _, cx| bar.update(cx, |bar, cx| bar.pane_mouse_moved(cx)))
+        .child(wheel_keeper(&handle))
         .child(content)
         .child(
             canvas(
@@ -993,6 +1042,69 @@ pub fn overlay(scrollbar: &Entity<Scrollbar>, axis: Axis, leave_corner: bool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
+
+    /// A page with a pane as wide as it in it, and under that a list of rows.
+    struct Nested {
+        page: (ScrollHandle, Entity<Scrollbar>),
+        pane: (ScrollHandle, Entity<Scrollbar>, Entity<Scrollbar>),
+        list: crate::uniform_list::UniformListScrollHandle,
+    }
+
+    impl Render for Nested {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let tall = |width: f32, height: f32| div().flex_none().w(px(width)).h(px(height));
+            let (handle, down, across) = &self.pane;
+            let pane = scroll_pane("pane", tall(500., 250.), handle, down, across, cx).flex_none().w(px(200.)).h(px(100.));
+            let rows = |rows: std::ops::Range<usize>, _: &mut Window, _: &mut App| rows.map(|_| div().h(px(20.))).collect();
+            let list = crate::uniform_list::uniform_list("list", 10, rows).track_scroll(&self.list).w(px(200.)).h(px(100.));
+            let content = div().flex().flex_col().child(pane).child(list).child(tall(200., 1000.));
+            let (handle, bar) = &self.page;
+            let page = div().id("page").size_full().overflow_y_scroll().restrict_scroll_to_axis().track_scroll(handle).child(content);
+            vertical_pane(page, handle, bar, cx).size_full()
+        }
+    }
+
+    #[gpui::test]
+    fn a_pane_keeps_the_wheel_that_scrolls_it(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let (page, pane) = (ScrollHandle::new(), ScrollHandle::new());
+            let (down, across) = (for_handle(&pane, cx), for_handle_horizontal(&pane, cx));
+            Nested { page: (page.clone(), for_handle(&page, cx)), pane: (pane, down, across), list: Default::default() }
+        });
+        cx.run_until_parked();
+        let turn = |y: f32, by: (f32, f32), cx: &mut VisualTestContext| {
+            let position = point(px(50.), px(y));
+            cx.simulate_mouse_move(position, None, gpui::Modifiers::default());
+            cx.simulate_event(ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(by.0), px(by.1))), ..Default::default() });
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| {
+                let list = view.list.0.borrow().base_handle.offset();
+                let whole = |offset: Point<Pixels>| (f32::from(offset.x) as i32, f32::from(offset.y) as i32);
+                (whole(view.page.0.offset()), whole(view.pane.0.offset()), whole(list))
+            })
+        };
+        assert_eq!(turn(50., (0., -100.), cx), ((0, 0), (0, -100), (0, 0)));
+        // Up to its end, then the page.
+        let (_, end, _) = turn(50., (0., -100.), cx);
+        let (page, pane, _) = turn(50., (0., -10.), cx);
+        assert_eq!((page, pane), ((0, -10), end));
+        // Sideways, where the page has nothing to show.
+        assert_eq!(turn(50., (-1000., 0.), cx).0, (0, -10));
+        let (page, _, _) = turn(50., (-30., 0.), cx);
+        assert_eq!(page, (0, -10));
+        // Back up, first the pane.
+        let (page, pane, _) = turn(50., (0., 1000.), cx);
+        assert_eq!((page, pane.1), ((0, -10), 0));
+        let (page, _, _) = turn(50., (0., 1000.), cx);
+        assert_eq!(page, (0, 0));
+        // The rows of a tree or a table, 100 below the view.
+        let (page, _, list) = turn(150., (0., -500.), cx);
+        assert_eq!((page, list), ((0, 0), (0, -100)));
+        let (page, _, list) = turn(150., (0., -20.), cx);
+        assert_eq!((page, list), ((0, -20), (0, -100)));
+    }
 
     fn bar(height: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(0.), px(0.)), size(THICKNESS, px(height)))

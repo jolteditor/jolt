@@ -1097,7 +1097,8 @@ impl PlacedPane {
         let paints = self.paints.iter().enumerate().filter(visible);
         let text = paints.map(|(index, (area, paint))| paint.render(index, area, open, window, cx));
         let text = div().relative().w_full().h(px(self.text_height)).children(text);
-        let view = div().id("documentation").size_full().overflow_y_scroll().track_scroll(&scroll.handle).child(text);
+        let view =
+            div().id("documentation").size_full().overflow_y_scroll().restrict_scroll_to_axis().track_scroll(&scroll.handle).child(text);
         // Its menu: the documentation tool window, the font size and other settings.
         let more = ActionButton::new("documentation-more", "expui/general/moreVertical.svg").size(px(MORE_BUTTON.1));
         let more = match menu.cloned() {

@@ -530,6 +530,7 @@ impl Render for ProcessPopup {
             .id("processes")
             .size_full()
             .overflow_y_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
             .child(div().flex().flex_col().pt(px(TOP)).pb(px(BOTTOM)).children(rows));
         let pane = jolt_ui::scrollbar::vertical_pane(content, &self.scroll, &self.scrollbar, cx).w_full().h(px(height)).children(empty);

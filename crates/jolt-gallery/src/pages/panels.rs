@@ -107,7 +107,8 @@ pub fn scroll_bars(_: &mut Window, cx: &mut App) -> Content {
         let line = current_theme::window::separator(cx.theme());
         let lines =
             |width: f32| div().w(px(width)).p(px(8.)).children((1..=40).map(|line| div().child(format!("Line {line} of a long text"))));
-        let content = div().id("lines").size_full().overflow_y_scroll().track_scroll(&vertical).child(lines(200.));
+        let content =
+            div().id("lines").size_full().overflow_y_scroll().restrict_scroll_to_axis().track_scroll(&vertical).child(lines(200.));
         let down = scrollbar::vertical_pane(content, &vertical, &vertical_bar, cx).size_full();
         let around = scrollbar::scroll_pane("both", lines(500.), &both, &bars.0, &bars.1, cx).size_full();
         let framed = |pane: gpui::Div| div().w(px(240.)).h(px(140.)).border_1().border_color(line).child(pane);

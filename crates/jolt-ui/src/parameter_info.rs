@@ -197,7 +197,7 @@ impl ParameterInfo {
         );
         let content = div()
             .relative()
-            .child(div().id("parameter-info").w(px(row_width)).h(px(shown)).overflow_y_scroll().child(rows))
+            .child(div().id("parameter-info").w(px(row_width)).h(px(shown)).overflow_y_scroll().restrict_scroll_to_axis().child(rows))
             .child(watch.absolute().size(px(0.)))
             .into_any_element();
         balloon::render(&style, &placement, 1., content, window, cx)

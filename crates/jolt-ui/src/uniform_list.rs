@@ -1,7 +1,8 @@
 // Copyright 2022 - 2025 Zed Industries, Inc. Licensed under the Apache License, Version 2.0.
 // Modified by the Jolt authors: copied from gpui 0.3.0's src/elements/uniform_list.rs, with the items
 // shown down to the bottom of the list's bounds: gpui shows only those that start above its bottom
-// padding, which leaves the rows over the padding blank until the list scrolls.
+// padding, which leaves the rows over the padding blank until the list scrolls. A list that moves with the
+// wheel keeps it from the panes around it, and moves along one axis at a time.
 
 //! A scrollable list of elements with uniform height, optimized for large lists.
 //! Rather than use the full taffy layout system, uniform_list simply measures
@@ -34,6 +35,7 @@ where
     let id = id.into();
     let mut base_style = StyleRefinement::default();
     base_style.overflow.y = Some(Overflow::Scroll);
+    base_style.restrict_scroll_to_axis = Some(true);
 
     let render_range = move |range: Range<usize>, window: &mut Window, cx: &mut App| {
         f(range, window, cx).into_iter().map(|component| component.into_any_element()).collect()
@@ -473,6 +475,9 @@ impl Element for UniformList {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let (Some(handle), Some(hitbox)) = (&self.scroll_handle, hitbox.as_ref()) {
+            crate::scrollbar::keep_wheel(&handle.0.borrow().base_handle, hitbox.clone(), window);
+        }
         self.interactivity.paint(global_id, inspector_id, bounds, hitbox.as_ref(), window, cx, |_, window, cx| {
             for item in &mut request_layout.items {
                 item.paint(window, cx);

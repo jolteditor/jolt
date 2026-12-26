@@ -144,7 +144,8 @@ impl Render for UpdateInfo {
             div().relative().flex_none().h(px(metrics.height as f32)).child(line.whitespace_nowrap().child(text.clone()))
         };
         let notes = MarkdownText::new(self.notes.clone(), width.max(0.), background);
-        let notes = div().id("update-notes").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(notes);
+        let notes =
+            div().id("update-notes").size_full().overflow_y_scroll().restrict_scroll_to_axis().track_scroll(&self.scroll).child(notes);
         let pane = scrollbar::vertical_pane(notes, &self.scroll, &self.scrollbar, cx).size_full();
         // The rows of the panel: each with its component gap, and the title's `BottomGap.SMALL`.
         let info = div()

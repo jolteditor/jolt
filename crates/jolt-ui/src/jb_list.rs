@@ -924,7 +924,13 @@ impl JbList {
         let focused = crate::popup_window::contains_focus(&self.focus_handle, window, cx);
         let rows = self.render_rows(focused, window, cx);
         let Some(horizontal) = self.horizontal_scrollbar.clone() else {
-            let content = div().id("jb-list-viewport").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(rows);
+            let content = div()
+                .id("jb-list-viewport")
+                .size_full()
+                .overflow_y_scroll()
+                .restrict_scroll_to_axis()
+                .track_scroll(&self.scroll)
+                .child(rows);
             return scrollbar::vertical_pane(content, &self.scroll, &self.scrollbar, cx).size_full().into_any_element();
         };
         self.measure_rows(window, cx);

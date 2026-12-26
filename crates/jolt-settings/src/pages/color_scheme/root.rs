@@ -78,8 +78,13 @@ impl Render for ColorSchemesPage {
         let open = move |id: &'static str, cx: &mut App| _ = this.update(cx, |_, cx| cx.emit(GoToPage(id)));
         let description = text(APPLICATION, DESCRIPTION, &[], cx);
         let list = crate::dialog::links_panel(Some(description), &self.pages, self.width, open, cx);
-        let list =
-            div().id("color-pages").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(div().pt(px(LIST_TOP)).child(list));
+        let list = div()
+            .id("color-pages")
+            .size_full()
+            .overflow_y_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(&self.scroll)
+            .child(div().pt(px(LIST_TOP)).child(list));
         div()
             .size_full()
             .pt(px(PAGE_TOP))

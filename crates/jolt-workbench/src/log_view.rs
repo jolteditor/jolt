@@ -3501,7 +3501,13 @@ impl GitLogView {
         let overflows = height > f32::from(size.height);
         let room = if overflows { f32::from(jolt_ui::scrollbar::THICKNESS) } else { 0. };
         let (panel, _) = if room > 0. { self.render_details_list(width - room, window, cx) } else { (panel, height) };
-        let content = div().id("log-commit-details").size_full().overflow_y_scroll().track_scroll(&self.details_scroll).child(panel);
+        let content = div()
+            .id("log-commit-details")
+            .size_full()
+            .overflow_y_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(&self.details_scroll)
+            .child(panel);
         jolt_ui::scrollbar::vertical_pane(content, &self.details_scroll, &self.details_scrollbar, cx).size_full().into_any_element()
     }
 

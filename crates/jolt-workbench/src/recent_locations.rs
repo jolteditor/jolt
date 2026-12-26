@@ -684,6 +684,7 @@ impl RecentLocations {
             .relative()
             .size_full()
             .overflow_y_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
             .when(!self.filter.shown().is_empty(), |content| content.py(px(LIST_INSET)))
             .children(rows)

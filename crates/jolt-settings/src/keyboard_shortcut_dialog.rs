@@ -234,6 +234,7 @@ impl ShortcutContent {
             .id("shortcut-conflicts")
             .size_full()
             .overflow_y_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
             .children(self.conflicts.iter().map(|action| div().flex_none().h(px(row)).overflow_hidden().child(action.cell(row, cx))));
         let content = div().relative().size_full().child(rows).child(scrollbar::gradient_edges(

@@ -303,6 +303,7 @@ impl Render for Gallery {
             .id("page")
             .size_full()
             .overflow_y_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
             .child(div().p(px(PADDING)).flex().flex_col().gap(px(24.)).child(title).children(sections).children(reference));
         let body = if self.page_alone {
@@ -410,6 +411,31 @@ mod tests {
         let extras = 3. + 2. + 3. * BUTTON + 2. * 4.;
         click(-(extras + 8. + BUTTON / 2.), cx);
         assert!(field(cx).bounds.size.height > height, "a second line");
+    }
+
+    #[gpui::test]
+    fn a_tree_keeps_the_wheel_from_the_page(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            crate::actions::init(cx);
+            cx.set_global(Specimens::recorded());
+        });
+        cx.update(|cx| open(Some("tree"), true, cx).detach());
+        cx.run_until_parked();
+        let window = cx.windows()[0].downcast::<Gallery>().expect("the gallery");
+        let mut turn = |name: &str, x: f32, y: f32| {
+            let placed = cx.update(|cx| cx.global::<Specimens>().placed().into_iter().find(|placed| placed.name == name));
+            let position = placed.expect("the tree").bounds.center();
+            let delta = gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y)));
+            VisualTestContext::from_window(window.into(), cx).simulate_event(gpui::ScrollEvent { position, delta, ..Default::default() });
+            cx.run_until_parked();
+            window.update(cx, |gallery, _, _| f32::from(gallery.scroll.offset().y)).expect("the window")
+        };
+        // Down and sideways: it has more rows than fit, and a name wider than it.
+        assert_eq!(turn("One selected", 0., -30.), 0.);
+        assert_eq!(turn("One selected", -30., 0.), 0.);
+        // Nothing to scroll.
+        assert_eq!(turn("Empty", 0., -30.), -30.);
     }
 
     /// Presses everything on the pages whose popups belong to a component, and looks where on the screen they open.

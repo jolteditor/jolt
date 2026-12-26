@@ -542,10 +542,15 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 - **Works:** overlay and legacy styles as the system prefers. The overlay thumb shows on layout and
   on scroll and hides 700 ms later; in a modal dialog the frame's thumbs wait for it to close (see
-  fork-candidates).
-- **Checked:** the Select Paths to Filter by dialog; a tree with both bars (the vertical one goes down to the corner, except
+  fork-candidates). A pane in another keeps the wheel until its end, then the outer one scrolls; content tabs always keep it.
+  A pane that only scrolls down stays where it is when swiped sideways.
+- **Checked:** the wheel over a list in a scrolled settings page: in it, at both ends, and where everything fits; the Select
+  Paths to Filter by dialog; a tree with both bars (the vertical one goes down to the corner, except
   where bars take room from the content).
-- **Missing:** unchecked on Linux and Windows.
+- **Missing:**
+  - A swipe keeps to one axis by gpui's rule, not `LatchingScroll`'s (the sum of the last 200 ms).
+  - With bars that take room, the wheel over an inner pane's bar scrolls the outer pane.
+  - Unchecked on Linux and Windows.
 
 #### Main toolbar
 

@@ -139,6 +139,8 @@ impl ContentTabStrip {
                     .items_center()
                     .overflow_x_scroll()
                     .track_scroll(&self.handle)
+                    // `TabContentLayout`'s own listener: the tabs keep the wheel, also with nothing to scroll.
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .on_hover(move |on, _, cx| {
                         hovered.borrow_mut().hovered = *on;
                         TabsScrollBar::toggle(&toggled, *on, cx);
