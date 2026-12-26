@@ -144,8 +144,11 @@ jobs:
           path: target/packages
           retention-days: 14
 
+      # Two more builds for a test of what few commits touch: this workflow's paths. So not for each canary. Whole updates
+      # with a stand-in for Jolt are among the usual tests, and a canary that doesn't start is replaced by the one before.
       # The version is in one crate, so only that is built again.
       - name: Build versions to update from and to
+        if: inputs.environment != 'canary'
         run: |
           for version in 0.0.1 0.0.2; do
             JOLT_VERSION=$version cargo build --locked --release -p jolt --features update-test
@@ -156,6 +159,7 @@ jobs:
           bash -e target/package.sh target/broken/jolt target/test
           cargo build --locked -p jolt-update --example serve
       - name: Install, update, and go back
+        if: inputs.environment != 'canary'
         run: |
           case $RUNNER_OS in
           macOS) platform=macos-aarch64.tar.gz python=python3 ;;
@@ -185,6 +189,16 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+      - name: Run the installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $folder = "$env:RUNNER_TEMP\installed"
+          $installer = (Get-ChildItem target/packages/*.exe).FullName
+          $process = Start-Process $installer "/S /D=$folder" -Wait -PassThru
+          if ($process.ExitCode) { throw "the installer ended with $($process.ExitCode)" }
+          $version = (& "$folder\jolt.exe" --version | Out-String).Trim()
+          if ($version -ne "Jolt $env:JOLT_VERSION") { throw "it installed '$version'" }
       - name: Open the disk image
         if: runner.os == 'macOS'
         run: |

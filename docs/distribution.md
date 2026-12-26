@@ -99,7 +99,8 @@ Linux arm64, Windows arm64 and Intel Macs follow once the first three work.
 | `icon/make.swift` | Draws the icon and writes the files in `icon`: lines of code that form a bolt. Sizes up to 64 px are fitted to whole pixels, and 16 and 20 px have five lines in place of seven |
 
 `.github/workflows/packages.yml` makes them all, tries them on each system and keeps them for two weeks. It publishes
-nothing.
+nothing. The test of a whole update needs two more builds of Jolt, so it runs for stable versions and when the packages or
+the updater change, but not for each canary.
 
 - **The version is in one crate** (`JOLT_VERSION` when building, or else the one in `Cargo.toml`), so another version
   of the same source only builds that crate again.
