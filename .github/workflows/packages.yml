@@ -148,7 +148,7 @@ jobs:
         with:
           name: Packages for ${{ matrix.name }}
           path: target/packages
-          retention-days: 14
+          retention-days: ${{ inputs.environment && 1 || 7 }}
 
       # Two more builds for a test of what few commits touch: this workflow's paths. So not for each canary. Whole updates
       # with a stand-in for Jolt are among the usual tests, and a canary that doesn't start is replaced by the one before.
@@ -192,7 +192,7 @@ jobs:
         with:
           name: Pictures of ${{ matrix.name }}
           path: target/pictures
-          retention-days: 14
+          retention-days: 7
           if-no-files-found: ignore
 
       - name: Run the installer

@@ -58,6 +58,7 @@ jobs:
     timeout-minutes: 30
     environment: canary
     permissions:
+      actions: write
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
@@ -106,3 +107,8 @@ jobs:
           id=$(gh api "repos/$GH_REPO/releases/tags/canary" --jq .id)
           gh api --paginate "repos/$GH_REPO/releases/$id/assets" --jq '.[].name' | packaging/old_canaries.sh 30 |
             while read -r name; do gh release delete-asset canary "$name" --yes; done
+      # They are in the release now. A day's canaries would be gigabytes of them.
+      - name: Delete the workflow's copies
+        run: |
+          gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].id' |
+            while read -r id; do gh api --method DELETE "repos/$GH_REPO/actions/artifacts/$id"; done

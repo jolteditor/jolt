@@ -98,7 +98,7 @@ Linux arm64, Windows arm64 and Intel Macs follow once the first three work.
 | `test_update.py` | Installs a version with the script from [jolteditor/updates](https://github.com/jolteditor/updates), lets it update itself, and offers it one that doesn't start. Only for CI |
 | `icon/make.swift` | Draws the icon and writes the files in `icon`: lines of code that form a bolt. Sizes up to 64 px are fitted to whole pixels, and 16 and 20 px have five lines in place of seven |
 
-`.github/workflows/packages.yml` makes them all, tries them on each system and keeps them for two weeks. It publishes
+`.github/workflows/packages.yml` makes them all, tries them on each system and keeps them for a week. It publishes
 nothing. The test of a whole update needs two more builds of Jolt, so it runs for stable versions and when the packages or
 the updater change, but not for each canary. Only what is released has the slow, optimized build. For trying the packages
 there is the profile `packaging`, which is much quicker to build.

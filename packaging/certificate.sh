@@ -55,7 +55,7 @@ import)
         security create-keychain -p "$password" "$keychain"
         # Not locked while the build goes on.
         security set-keychain-settings "$keychain"
-        security import "$work/p12" -k "$keychain" -P "$password" -T /usr/bin/codesign
+        security import "$work/p12" -f pkcs12 -k "$keychain" -P "$password" -T /usr/bin/codesign
         # Without this, codesign asks on the screen whether it may use the key.
         security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
         security list-keychains -d user -s "$keychain" login.keychain-db
