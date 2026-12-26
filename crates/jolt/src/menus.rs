@@ -248,7 +248,7 @@ fn install(cx: &mut App) {
         popup_entries(&groups, &groups.registry.menu_at(group, place))
     })));
     let strokes = keymap.clone();
-    cx.set_global(jolt_ui::popup_menu::ActionShortcuts(std::rc::Rc::new(move |id| shortcut_text(&keymap, id))));
+    cx.set_global(jolt_ui::popup_menu::ActionShortcuts(std::rc::Rc::new(move |id| shortcut_texts(&keymap, id).collect())));
     // Each one-stroke shortcut of an action in gpui's keystroke syntax, for a component's own
     // shortcuts (`registerCustomShortcutSet`).
     cx.set_global(jolt_ui::popup_menu::ActionKeystrokes(std::rc::Rc::new(move |id| {
@@ -354,7 +354,11 @@ fn all_actions(system: &ActionSystem) -> Vec<jolt_ui::popup_menu::CatalogAction>
 /// disabled until the menu's owner presents it.
 /// The first shortcut of the action `id`, as macOS shows it.
 fn shortcut_text(system: &ActionSystem, id: &str) -> Option<gpui::SharedString> {
-    system.keymap.shortcuts(id).first().map(|shortcut| {
+    shortcut_texts(system, id).next()
+}
+
+fn shortcut_texts(system: &ActionSystem, id: &str) -> impl Iterator<Item = gpui::SharedString> {
+    system.keymap.shortcuts(id).iter().map(|shortcut| {
         let strokes: Vec<_> = std::iter::once(&shortcut.first)
             .chain(shortcut.second.as_ref())
             .map(|stroke| (stroke.ctrl, stroke.alt, stroke.shift, stroke.meta, stroke.key.as_str()))

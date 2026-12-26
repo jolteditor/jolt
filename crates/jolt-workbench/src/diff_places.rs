@@ -37,6 +37,11 @@ impl DiffPlaces {
         }
     }
 
+    /// Whether the comparison there is now is of `request`.
+    pub fn shows(&self, request: &ChangeRequest) -> bool {
+        self.shown.as_ref().is_some_and(|shown| shown.is_same_change(request))
+    }
+
     fn keep(&mut self, request: ChangeRequest, positions: VisiblePositions) {
         self.left.retain(|(left, _)| !left.is_same_change(&request));
         self.left.push((request, positions));

@@ -2961,7 +2961,14 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - A side can show a part of a document (a change's range, the selection compared with the clipboard): edits go both ways,
     its lines have the file's numbers, Undo is the file's. Once its text is deleted it says "Invalid selection range".
   - Previous and Next Difference by the current side's caret, going on to the next file on a second
-    press, from its first or last change; the viewer opens at its first change.
+    press, from its first or last change, as a hint says after the first press. A setting turns that off: then both hide where
+    there is nothing to go to. The viewer opens at its first change.
+  - Keys: F7 and ⇧F7 for differences (F7 in the Commit window's trees opens the comparison), ⌃⇧→ and ⌃⇧← for files, F4 and ⌘↓ for Jump
+    to Source, ⌃⇧Tab to the other side, ⌃⌘→ and ⌃⌘← to copy the changes at the carets or in the selection. Appending them and
+    going to the other side at the same line have no key of their own, as in IntelliJ.
+  - The arrows' tooltips with the shortcut; with Control held they append the text instead of replacing it.
+  - Undo and Redo from the side that can't be edited, and the main menu's state for the focused side.
+  - Jump to Source from either side, also from a revision: the same line in the file as it is now, and the same column.
   - A file opens again where it was left, with the side that had the focus.
   - An added or deleted file shows alone, over the whole width (`SimpleOnesideDiffViewer`).
   - A changed file in the Commit window is compared within the ranges the gutter marks: a check box per range, and a bar along
@@ -2973,7 +2980,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Each comparison opens in a tab of its own after the current one, named by its request.
   - Diff previews (`EditorTabDiffPreview`) for the Commit view's changes and the log's changes:
     one tab ("Commit: file", "Repository Diff: file"), opened by double click, Enter or Show Diff,
-    following the tree's selection; Escape closes it and returns focus to the tree.
+    following the tree's selection; Escape closes it and returns focus to the tree. The tree follows Compare Previous/Next File,
+    and a refresh keeps the shown file and the selected ones.
   - Show Diff from the Commit window, staging area, Git log, Git submenu, and the Push and Rollback
     dialogs: there in a modal window over the dialog, which remembers its size and closes with Escape.
   - The side of a file on disk can be edited, whether or not the file is open in a tab.
@@ -2986,23 +2994,27 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   the previews (tab row, title, status bar, selection moves, both open, Escape). The Git submenu's
   Show Diff, light and dark: a changed, unchanged, renamed, wide and too big file; both banners, Hide
   and its tooltip; the banner going and coming back with an edit and its undoing. Parts: edited there and in the file,
-  undone, deleted. In Jolt only: the comparison with the clipboard. A chain of 16 files in light, one after the other: added,
+  undone, deleted. Every key in the main window, F7 and ⌃⇧Tab in the window over a dialog; the tooltips; appending; undo and its
+  names; the caret after five jumps from both sides, from the Commit window and the log; both hints; the tree through 16 files, and
+  after a refresh. In Jolt only: the comparison with the clipboard. A chain of 16 files in light, one after the other: added,
   deleted, renamed, moved, too big and with ranges in parts; stepping on and back by file and by difference.
 - **Not checked:** an added or deleted file that is empty, wide or scrolled, in the window over a dialog, in the staging area and
-  in dark; its Jump to Source.
+  in dark; the trees of the staging area and the log following the comparison; tooltips and hints in dark.
 - **Differs:** the divider's curves (antialiasing). A renamed file's first scroll was 11 points off once, later ones weren't; the
   cause isn't known.
 - **Missing:**
-  - Gutter arrows' tooltips and their Ctrl variant (append).
-  - The Commit view's inclusion check boxes (shown, marked).
+  - The staged side can't be edited, and has no arrows that stage a single change.
+  - The Commit view's inclusion check boxes (shown, marked), and the one for a single line under the mouse.
+  - The context menus of the sides and of their gutters; a click with ⌘ on a line number, which jumps to the source.
+  - Go to Line, Go to Declaration, usages, intentions, refactorings, live templates, Copy Path and the line separators for the
+    focused side; Git > Rollback and Add, and Stretch Editor.
+  - With two sides that can be edited, Undo takes back the focused side's last change; IntelliJ the last one of both.
   - Collapsing unchanged fragments.
   - Banners for texts that differ only in charset or line separators.
   - Binary files and images.
   - Go to Changed File popup, unified viewer, whitespace and highlighting options, settings.
-  - The "Press again" hint.
-  - Jump to Source from a revision (IntelliJ maps the line and keeps the column).
-  - Splitting a comparison tab into another group; emptying a preview with no changes left; the
-    tree following the preview's Compare Previous/Next File.
+  - Splitting a comparison tab into another group; emptying a preview with no changes left.
+  - Files of the Ignored node aren't in the staging area's chain.
   - The folder comparison is a list, not a diff panel.
   - Plain themes' header doesn't follow its height referent.
 
@@ -3107,9 +3119,9 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 #### Settings dialog
 
-- **Works:** 32 of 64 pages (the Color Scheme pages, Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code
+- **Works:** 33 of 64 pages (the Color Scheme pages, Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code
   Completion and its Popup, Smart Keys and its HTML/CSS, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
-  [Commit](#commit), Default Exclusions, Actions on Save); the rest are empty.
+  [Commit](#commit), Default Exclusions, Actions on Save, Diff & Merge); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.
   - Appearance: smooth scrolling and the two mnemonics options are saved but not applied; antialiasing not saved; Background
@@ -3132,6 +3144,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - System Settings: only the idle time, saving when switching applications, syncing in the background and when switching
     back work. "How it works" does nothing.
   - A page doesn't scroll to a control that Tab reaches out of sight.
+  - Diff & Merge: only "Go to the next file after reaching last change" works. The context lines, the history of comparisons and
+    the Merge options are marked.
 - **Appearance options:**
   - Keep popups open for toggles (`keep_popup.rs`): in menus and toolbar popups by click, Enter, Space, and Left and Right in lists;
     ⌘ click (Ctrl elsewhere) also with the option off. Entries that always close their menu in IntelliJ do so here.
@@ -3139,6 +3153,9 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     background for tool windows.
   - Checked against the reference: a menu, Search Everywhere's actions and the Keymap page without icons; the backgrounds, dark
     and light. The toggles and drags only in Jolt.
+- **Sliders** (`slider.rs`), so far only on the Diff & Merge page:
+  - Works: dragging, a click on the track, the wheel, arrows, Page Up/Down, Home and End, the focus ring.
+  - Checked against the reference, light: 15 states. Not checked: dark, disabled.
 - **Font page** (`pages/font.rs`, `font_sample.rs` in jolt-editor):
   - Works: the numbers step with ↑ and ↓; an invalid letter spacing has an outline and a tooltip; Restore defaults; each family
     keeps the variants chosen for it; the two links go to their pages.
@@ -3397,7 +3414,8 @@ Apache 2.0.
   - Changelists (also the dialog's Move to Another Changelist), the Merge Conflicts node, and grouping by repository.
   - In the trees' menus: patches, shelving, stashing files, comparing with a revision or branch, Show History, Local History.
   - Errors of rolling back don't have IntelliJ's tab in the Messages tool window.
-- **Differs:** after a fix in the message IntelliJ leaves the bulb there, though nothing is left to do.
+- **Differs:** after a fix in the message IntelliJ leaves the bulb there, though nothing is left to do. Rollback's tree opens up to
+  17 points further down when the chosen file is far down in it.
 - **To look into:**
   - At 1280×1000 in the default layout, the Commit tool window sits 5 px higher than the
     reference's.

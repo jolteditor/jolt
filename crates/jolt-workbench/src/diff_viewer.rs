@@ -10,7 +10,9 @@
 // - platform/diff-impl/src/com/intellij/diff/tools/util/SyncScrollSupport.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/BaseSyncScrollable.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/DiffNotifications.kt
+// - platform/diff-impl/src/com/intellij/diff/tools/util/KeyboardModifierListener.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/PrevNextDifferenceIterableBase.java
+// - platform/diff-impl/src/com/intellij/diff/actions/ProxyUndoRedoAction.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/base/DiffPanelBase.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/base/InitialScrollPositionSupport.java
 // - platform/diff-impl/src/com/intellij/diff/util/DiffDividerDrawUtil.java
@@ -31,14 +33,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, Focusable as _, Hsla, Pixels, Point, Subscription, Task, WeakEntity, Window, canvas, div, point,
-    prelude::*, px,
+    App, AppContext as _, Context, Entity, Focusable as _, Hsla, Pixels, Point, SharedString, Subscription, Task, WeakEntity, Window,
+    canvas, div, point, prelude::*, px,
 };
 use jolt_diff::{ComparisonPolicy, InnerFragmentsPolicy, Utf16Text};
 use jolt_editor::markup::{DiffGutterMarker, GutterIcon, LineSeparator, PaintMode, RangeHighlighter, SeparatorPlacement, TargetArea};
-use jolt_editor::{Document, Editor, EditorEvent, EditorKind, Inspected, LineNumbers, Position, RangeMarker};
+use jolt_editor::{Document, EditMenuState, Editor, EditorEvent, EditorKind, Inspected, LineNumbers, Position, RangeMarker};
+use jolt_ui::editor_hint::{EditorHint, GutterTooltip};
 use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
-use jolt_ui::popup_menu::ActionTexts;
+use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 use jolt_ui::{ActiveTheme as _, Theme};
 
 /// `HighlighterLayer.SELECTION` and `HighlighterLayer.ERROR`.
@@ -58,6 +61,9 @@ const CTRL_PROXIMITY_X: f32 = 0.3;
 /// `AllIcons.Diff.ArrowRight` and `Arrow` (`DiffUtil.getArrowIcon`), and the gutter check boxes.
 const ARROW_RIGHT: &str = "expui/diff/arrowRight@14x14.svg";
 const ARROW_LEFT: &str = "expui/diff/arrow@14x14.svg";
+/// `AllIcons.Diff.ArrowRightDown` and `ArrowLeftDown` (`DiffUtil.getArrowDownIcon`).
+const ARROW_RIGHT_DOWN: &str = "expui/diff/arrowRightDown@14x14.svg";
+const ARROW_LEFT_DOWN: &str = "expui/diff/arrowLeftDown@14x14.svg";
 const GUTTER_CHECK_BOX: &str = "expui/diff/gutterCheckBox@14x14.svg";
 const GUTTER_CHECK_BOX_SELECTED: &str = "expui/diff/gutterCheckBoxSelected@14x14.svg";
 /// The gutter icons' size.
@@ -131,6 +137,61 @@ impl DiffType {
         let mut line = RangeHighlighter::new(TargetArea::Lines { start_line: lines.start, end_line: lines.end }, DEFAULT_LAYER);
         line.background = Some(self.colors(theme).ignored);
         line
+    }
+}
+
+/// Whether the Control key is down, wherever the focus is (`KeyboardModifierListener`).
+struct ControlKey(bool);
+
+impl gpui::Global for ControlKey {}
+
+impl ControlKey {
+    fn is_down(cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|key| key.0)
+    }
+
+    fn set(is_down: bool, cx: &mut App) {
+        if Self::is_down(cx) != is_down {
+            cx.set_global(Self(is_down));
+        }
+    }
+}
+
+/// Has the comparisons follow the Control key: for the root of each window that can have one.
+pub fn follow_control_key(event: &gpui::ModifiersChangedEvent, _: &mut Window, cx: &mut App) {
+    ControlKey::set(event.modifiers.control, cx);
+}
+
+/// How changes are copied to the other side.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Copying {
+    /// The side they are copied from.
+    pub from: usize,
+    /// Whether they go after the other side's lines, and not in their place.
+    pub appends: bool,
+}
+
+impl Copying {
+    /// The actions that copy the changes selected on the current side.
+    const ACTIONS: [(&str, Self); 4] = [
+        ("Diff.ApplyLeftSide", Self { from: 0, appends: false }),
+        ("Diff.AppendLeftSide", Self { from: 0, appends: true }),
+        ("Diff.ApplyRightSide", Self { from: 1, appends: false }),
+        ("Diff.AppendRightSide", Self { from: 1, appends: true }),
+    ];
+
+    pub fn of_action(id: &str) -> Option<Self> {
+        Self::ACTIONS.iter().find(|(action, _)| *action == id).map(|(_, copying)| *copying)
+    }
+
+    /// `DiffUtil.getArrowIcon` or `getArrowDownIcon`.
+    fn icon(self) -> &'static str {
+        match (self.from, self.appends) {
+            (0, false) => ARROW_RIGHT,
+            (0, true) => ARROW_RIGHT_DOWN,
+            (_, false) => ARROW_LEFT,
+            (_, true) => ARROW_LEFT_DOWN,
+        }
     }
 }
 
@@ -367,6 +428,8 @@ pub struct SimpleDiffViewer {
     /// Whether the titles show a lock: the sides that couldn't be changed at first (`DiffUtil.createTextTitles`).
     locked: [bool; 2],
     editable: [bool; 2],
+    /// What taking the text of each side is called, where not Accept or Revert (`VCS_DIFF_ACCEPT_LEFT_ACTION_TEXT`).
+    accept_texts: [Option<SharedString>; 2],
     change_list: ChangeList,
     changes: Rc<Vec<Change>>,
     /// Whether the texts were too big to compare.
@@ -480,6 +543,12 @@ impl SimpleDiffViewer {
                 }));
             }
         }
+        subscriptions.push(cx.observe_global::<ControlKey>(|this: &mut Self, cx| {
+            if this.ready && this.only.is_none() {
+                this.install_highlighters(cx);
+            }
+        }));
+        subscriptions.push(cx.observe_window_activation(window, |_, _, cx| ControlKey::set(false, cx)));
         let mut this = Self {
             editors,
             only,
@@ -488,6 +557,7 @@ impl SimpleDiffViewer {
             titles,
             locked: editable.map(|editable| !editable),
             editable,
+            accept_texts: [None, None],
             change_list,
             changes: Rc::default(),
             too_big: false,
@@ -690,15 +760,27 @@ impl SimpleDiffViewer {
             // side can be changed (`createAcceptOperation`), on the change's first line here.
             if self.editable[1 - side] {
                 let weak = weak.clone();
+                let copying = Copying { from: side, appends: ControlKey::is_down(cx) && kind == DiffType::Modified };
+                let tooltip = match copying.appends {
+                    true => text("action.presentation.diff.append.text", cx).into(),
+                    false => {
+                        let action = if side == 0 { "Diff.ApplyLeftSide" } else { "Diff.ApplyRightSide" };
+                        GutterTooltip { text: self.accept_text(side, cx), appendix: ActionShortcuts::all(action, cx) }
+                    }
+                };
                 line.gutter_icon = Some(GutterIcon {
-                    path: if side == 0 { ARROW_RIGHT } else { ARROW_LEFT }.into(),
+                    path: copying.icon().into(),
                     size: GUTTER_ICON_SIZE,
-                    tooltip: None,
+                    tooltip: Some(tooltip),
                     on_click: Rc::new(move |_, cx| {
                         let Some(this) = weak.upgrade() else { return };
                         cx.defer(move |cx| {
                             cx.with_window(this.entity_id(), |window, cx| {
-                                this.update(cx, |this, cx| this.replace_change(index, side, window, cx));
+                                this.update(cx, |this, cx| {
+                                    // DiffBundle `message.replace.change.command` gets lost: the click already runs in the
+                                    // editor's command, which has no name (`EditorImpl.runMouseReleasedCommand`).
+                                    this.copy_changes(&[index], copying, None, window, cx);
+                                });
                             });
                         });
                     }),
@@ -744,25 +826,116 @@ impl SimpleDiffViewer {
         highlighters
     }
 
-    /// `SimpleDiffViewer.replaceChange`: the change's text on `from`'s side copied over the
-    /// other side's.
-    fn replace_change(&mut self, index: usize, from: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(change) = self.changes.get(index).cloned() else { return };
+    /// What taking the text of `side` is called (`SimpleDiffChangeUi.getApplyActionText`).
+    fn accept_text(&self, side: usize, cx: &App) -> SharedString {
+        if let Some(own) = &self.accept_texts[side] {
+            return own.clone();
+        }
+        // `isDiffForLocalChanges`.
+        let is_revert = side == 0 && matches!(self.change_list, ChangeList::Commit(_)) && self.editable == [false, true];
+        text(if is_revert { "action.presentation.diff.revert.text" } else { "action.presentation.diff.accept.text" }, cx)
+    }
+
+    /// Has taking the text of a side go by another name.
+    pub fn set_accept_texts(&mut self, texts: [Option<SharedString>; 2]) {
+        self.accept_texts = texts;
+    }
+
+    /// Copies the changes at `indices` to the other side as one command (`replaceChange`, `appendChange`).
+    fn copy_changes(
+        &mut self,
+        indices: &[usize],
+        copying: Copying,
+        name: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Copying { from, appends } = copying;
         let to = 1 - from;
         if !self.editable[to] {
             return;
         }
         let source = self.editors[from].read(cx).document().clone();
         let target = self.editors[to].read(cx).document().clone();
-        let Some((start, end, text)) = apply_modification(&target, change.lines[to].clone(), &source, change.lines[from].clone()) else {
+        let edit = |index: &usize| {
+            let change = self.changes.get(*index)?;
+            let (taken, mut place) = (change.lines[from].clone(), change.lines[to].clone());
+            if appends {
+                if taken.is_empty() {
+                    return None;
+                }
+                place = place.end..place.end;
+            }
+            let (start, end, text) = apply_modification(&target, place, &source, taken)?;
+            Some((start..end, text))
+        };
+        let edits: Vec<_> = indices.iter().filter_map(edit).collect();
+        if edits.is_empty() {
             return;
-        };
+        }
         // `DiffUtil.executeWriteCommand`.
-        let replace = move |editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>| {
-            let name = ActionTexts::message("messages.DiffBundle", "message.replace.change.command", &[], cx);
-            editor.in_named_command(name, |editor| editor.replace_text(start, end, &text, cx));
+        let copy = move |editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>| {
+            editor.in_named_command(name, |editor| editor.replace_differences(&edits, cx));
         };
-        self.editors[to].update(cx, |editor, cx| editor.change_with_access(replace, window, cx));
+        self.editors[to].update(cx, |editor, cx| editor.change_with_access(copy, window, cx));
+    }
+
+    /// Copies the changes in the lines of the current side's carets and selections (`ApplySelectedChangesActionBase`).
+    pub fn copy_selected(&mut self, copying: Copying, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.editors[self.current].read(cx).selected_lines();
+        // `DiffUtil.isSelectedByLine` for a `BitSet`.
+        let is_selected =
+            |lines: &Range<usize>| selected.iter().any(|own| own.start < lines.end.max(lines.start + 1) && lines.start < own.end);
+        let changes = self.changes().unwrap_or_default().iter().enumerate();
+        let indices: Vec<_> = changes.filter(|(_, change)| is_selected(&change.lines[self.current])).map(|(index, _)| index).collect();
+        // The action has no text yet when its shortcut performs it (`update` with `isFromShortcut`).
+        let name = ActionTexts::message("messages.DiffBundle", "message.use.selected.changes.command", &["null"], cx);
+        self.copy_changes(&indices, copying, name, window, cx);
+    }
+
+    /// Gives the other side the focus (`MyFocusOppositePaneAction`), its caret first put on the line beside this one's when it
+    /// `takes_caret`.
+    pub fn focus_opposite(&mut self, takes_caret: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let caret = self.editors[self.current].read(cx).caret();
+        let line = self.transfer_line(self.current, caret.line, cx);
+        self.current = 1 - self.current;
+        let editor = self.editors[self.current].clone();
+        editor.update(cx, |editor, cx| {
+            if takes_caret {
+                // `LineCol.toOffset`.
+                let document = editor.document();
+                let line = line.min(document.line_count().saturating_sub(1));
+                let column = caret.column.min(document.line_len(line));
+                editor.move_caret_to(Position { line, column }, cx);
+            }
+            editor.make_caret_visible(cx);
+        });
+        window.focus(&editor.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// The side where Undo and Redo are: the only one that can be changed, whichever has the focus (`ProxyUndoRedoAction`).
+    pub fn undo_side(&self) -> &Entity<Editor> {
+        let other = 1 - self.current;
+        let is_other = !self.is_one_sided() && self.editable[other] && !self.editable[self.current];
+        &self.editors[if is_other { other } else { self.current }]
+    }
+
+    /// Undoes or redoes there. Whether it isn't the current side, which does so itself.
+    pub fn undo_on_other_side(&self, redo: bool, cx: &mut App) -> bool {
+        let side = self.undo_side();
+        if side == self.current_editor() {
+            return false;
+        }
+        side.update(cx, |editor, cx| if redo { editor.redo(cx) } else { editor.undo(cx) });
+        true
+    }
+
+    /// What the Edit menu shows for the side with the focus.
+    pub fn edit_menu_state(&self, window: &Window, cx: &App) -> Option<EditMenuState> {
+        let state = self.current_editor().read(cx).edit_menu_state(window, cx)?;
+        let (undo, redo) = self.undo_side().read(cx).can_undo(cx);
+        Some(EditMenuState { in_comparison: true, undo, redo, ..state })
     }
 
     /// `InitialScrollHelper`: the first comparison scrolls to its first change once the editors
@@ -1038,6 +1211,28 @@ impl SimpleDiffViewer {
         self.editors[self.current].read(cx).caret().line
     }
 
+    /// Shows `hint` in the current editor at the middle of the viewer, above the change the caret is in or, for `next`, below
+    /// it (`DiffRequestProcessor.notifyMessage`); without a change it is the caret's line.
+    pub fn show_hint_at_change(&self, hint: EditorHint, next: bool, cx: &mut App) {
+        let caret = self.caret_line(cx);
+        let editor = &self.editors[self.current];
+        let lines = if self.is_one_sided() {
+            0..editor.read(cx).document().line_count()
+        } else {
+            let changes = self.changes().into_iter().flatten().map(|change| change.lines[self.current].clone());
+            // `DiffUtil.isSelectedByLine`.
+            let mut selected = changes.filter(|lines| lines.contains(&caret) || lines.is_empty() && lines.start == caret);
+            selected.next().unwrap_or(caret..caret + 1)
+        };
+        let [left, right] = self.editors.each_ref().map(|editor| editor.read(cx).painted_bounds());
+        let content = if self.is_one_sided() { editor.read(cx).painted_bounds() } else { left.union(&right) };
+        let middle = content.left() + (content.size.width / 2.).floor();
+        editor.update(cx, |editor, cx| {
+            let y = editor.line_y(if next { lines.end } else { lines.start }, true, cx);
+            editor.show_hint_in_view(hint, gpui::point(middle - editor.painted_bounds().left(), y), cx);
+        });
+    }
+
     /// `PrevNextDifferenceIterableBase.canGoNext` and `canGoPrev`, by the current side's caret.
     pub fn can_step(&self, next: bool, cx: &App) -> bool {
         let Some(changes) = self.changes() else { return false };
@@ -1086,19 +1281,41 @@ impl SimpleDiffViewer {
         self.current = self.only.unwrap_or(side);
     }
 
+    /// Whether one of its editors has the focus.
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.editors.iter().any(|editor| editor.focus_handle(cx).contains_focused(window, cx))
+    }
+
+    pub fn editors(&self) -> &[Entity<Editor>; 2] {
+        &self.editors
+    }
+
     /// The editor last focused.
     pub fn current_editor(&self) -> &Entity<Editor> {
         &self.editors[self.current]
     }
 
-    /// The current side's caret line, which Jump to Source opens on the right side's file
-    /// (`getNavigatable`): the right side's own, or the left's carried over.
-    pub fn source_line(&self, cx: &App) -> usize {
-        let line = self.caret_line(cx);
-        let line = if self.current == 1 { line } else { self.transfer_line(0, line, cx) };
+    /// What Jump to Source opens for the caret (`TwosideTextDiffViewer.getNavigatable`): the current side if it `has_file`, else
+    /// the caret's line carried over to the other one. The side, the place in its text, and that text unless it is the file's
+    /// own document.
+    pub fn source_place(&self, has_file: [bool; 2], cx: &App) -> Option<(usize, Position, Option<String>)> {
+        let mut side = self.current;
+        let mut place = self.editors[side].read(cx).caret();
+        if !has_file[side] {
+            place.line = self.transfer_line(side, place.line, cx);
+            side = 1 - side;
+        }
+        if !has_file[side] {
+            return None;
+        }
+        let Some(source) = self.sources[side].as_ref().and_then(WeakEntity::upgrade) else {
+            return Some((side, place, Some(self.editors[side].read(cx).document().contents())));
+        };
         // `DocumentFragmentContent.getNavigatable`.
-        let part = self.parts[1].as_ref().and_then(|part| part.range()).zip(self.sources[1].as_ref().and_then(WeakEntity::upgrade));
-        line + part.map_or(0, |(range, source)| source.read(cx).document().position_of(range.start).0)
+        if let Some(range) = self.parts[side].as_ref().and_then(|part| part.range()) {
+            place.line += source.read(cx).document().position_of(range.start).0;
+        }
+        Some((side, place, None))
     }
 
     /// The divider between the editors (`MyDividerPainter`): the left gutter's background, and a
@@ -1171,7 +1388,9 @@ impl SimpleDiffViewer {
         let revision_width = f32::from(jolt_ui::text_metrics::java_string_width(&title.revision, &font, size, window));
         let mut row = div().flex().items_center().h(px(TITLE_LABEL_HEIGHT)).whitespace_nowrap().overflow_hidden();
         // `ExcludeAllCheckboxPanel` for a local change: the check box over the gutter's.
+        let has_no_ranges = self.ready && !self.too_big && self.toggleable.is_empty();
         if side == 1
+            && !has_no_ranges
             && let Some(included) = self.change_list.included()
         {
             let gutter = self.editors[1].read(cx).gutter_icons_x(cx);
@@ -1427,6 +1646,11 @@ pub(super) fn apply_modification(
         let range = lines_range(target, lines);
         (range.start, range.end, content())
     })
+}
+
+/// A text of `DiffBundle`.
+fn text(key: &str, cx: &App) -> SharedString {
+    ActionTexts::message("messages.DiffBundle", key, &[], cx).unwrap_or_default()
 }
 
 impl Render for SimpleDiffViewer {

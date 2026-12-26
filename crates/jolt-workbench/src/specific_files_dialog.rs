@@ -75,7 +75,7 @@ impl SpecificFilesDialog {
                 show_dialog_menu(|this| &mut this.menu, *position, Self::menu_entries, |this, id, cx| this.perform(id, cx), cx)
             }
             // The toolbar follows the selection.
-            ChangesTreeEvent::SelectionChanged => cx.notify(),
+            ChangesTreeEvent::SelectionChanged { .. } => cx.notify(),
             _ => {}
         })
         .detach();

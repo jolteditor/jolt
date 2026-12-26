@@ -121,7 +121,10 @@ pub(crate) struct ChangesTreeOptions {
 pub(crate) enum ChangesTreeEvent {
     /// A double click or Enter (`setDoubleClickAndEnterKeyHandler`).
     Open,
-    SelectionChanged,
+    /// Whether the files read again changed it (`ChangesTree.isModelUpdateInProgress`), and not the user.
+    SelectionChanged {
+        from_refresh: bool,
+    },
     InclusionChanged,
     /// A right click, whose row is selected (`installPopupHandler`).
     ContextMenu(Point<Pixels>),
@@ -148,6 +151,8 @@ pub(crate) struct ChangesTree {
     texts: stage_tree::SearchTexts,
     /// Whether it is on the screen, which decides whether the changes are new to it (`ChangesViewTreeStateStrategy`).
     is_showing: bool,
+    /// Reading the files again changed the selection, which the tree is about to tell.
+    selection_rebuilt: bool,
     /// The view options' popup.
     popup: Option<PopupWindow>,
     options: ChangesTreeOptions,
@@ -163,8 +168,17 @@ impl Focusable for ChangesTree {
 
 /// Where the keymap's shortcuts of the owners' actions are bound that no menu bar entry has.
 pub(crate) const KEY_CONTEXT: &str = "ChangesTree";
-pub(crate) const ACTIONS: [&str; 6] =
-    ["Diff.ShowDiff", "Diff.ShowStandaloneDiff", "$Delete", "ChangesView.Revert", "ChangesView.AddUnversioned", GROUP_BY_MODULE];
+pub(crate) const ACTIONS: [&str; 7] = [
+    "Diff.ShowDiff",
+    OPEN_PREVIEW,
+    "Diff.ShowStandaloneDiff",
+    "$Delete",
+    "ChangesView.Revert",
+    "ChangesView.AddUnversioned",
+    GROUP_BY_MODULE,
+];
+/// `PreviewOnNextDiffAction`, by the action whose shortcut it has: the comparison opens as Show Diff does.
+pub(crate) const OPEN_PREVIEW: &str = "NextDiff";
 /// Those whose keys the tree takes for its own actions (on macOS Control+P moves the selection up).
 pub(crate) const ACTIONS_BELOW_THE_TREE: [&str; 1] = [GROUP_BY_DIRECTORY];
 
@@ -196,9 +210,12 @@ impl ChangesTree {
             tree.set_search_text(move |id: &NodeId| texts.borrow().get(id).cloned().unwrap_or_default());
             tree
         });
-        cx.subscribe(&tree, |_, _, event: &TreeEvent<NodeId>, cx| match event {
+        cx.subscribe(&tree, |this, _, event: &TreeEvent<NodeId>, cx| match event {
             TreeEvent::Activated(_) => cx.emit(ChangesTreeEvent::Open),
-            TreeEvent::SelectionChanged(_) => cx.emit(ChangesTreeEvent::SelectionChanged),
+            TreeEvent::SelectionChanged(_) => {
+                let from_refresh = std::mem::take(&mut this.selection_rebuilt);
+                cx.emit(ChangesTreeEvent::SelectionChanged { from_refresh });
+            }
             TreeEvent::ContextMenu { position, .. } => cx.emit(ChangesTreeEvent::ContextMenu(*position)),
             _ => {}
         })
@@ -212,6 +229,7 @@ impl ChangesTree {
             place: Place::default(),
             texts,
             is_showing: true,
+            selection_rebuilt: false,
             popup: None,
             options,
         }
@@ -302,7 +320,9 @@ impl ChangesTree {
         if is_commit && selected.is_empty() {
             selected.extend(self.nodes.iter().map(|node| node.id.clone()).find(|id| *id == NodeId::Kind(Kind::Changes)));
         }
+        let before = self.tree.read(cx).selection_order();
         self.tree.update(cx, |tree, cx| tree.set_state(roots, expanded, selected, cx));
+        self.selection_rebuilt = self.tree.read(cx).selection_order() != before;
     }
 
     /// Other nodes for the same files, of which the selected ones stay so (`KEEP_SELECTED_OBJECTS`): collapsed but for their folders.
@@ -427,6 +447,23 @@ impl ChangesTree {
         let all = self.all_files();
         let index = selected.first().and_then(|file| all.iter().position(|other| other == file)).unwrap_or(0);
         (all, index)
+    }
+
+    /// Selects the file `is_shown` holds for, as a preview that went on to it does (`ChangesTreeDiffPreviewHandler.selectChange`):
+    /// unless several are selected, among which it goes.
+    pub fn select_shown(&mut self, is_shown: impl Fn(&FileEntry) -> bool, cx: &mut Context<Self>) {
+        fn find(nodes: &[Node], is_shown: &impl Fn(&FileEntry) -> bool) -> Option<NodeId> {
+            nodes.iter().find_map(|node| match &node.file {
+                Some(file) if is_shown(file) => Some(node.id.clone()),
+                _ => find(&node.children, is_shown),
+            })
+        }
+        if self.selected_files(cx).len() > 1 {
+            return;
+        }
+        if let Some(id) = find(&self.nodes, &is_shown) {
+            self.tree.update(cx, |tree, cx| tree.reveal_path_nearby(id, cx));
+        }
     }
 
     /// Where a popup for the selection shows, in window coordinates.

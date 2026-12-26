@@ -39,11 +39,7 @@ fn line_with_text(document: &Document, text: &str, preferred: usize) -> Option<u
 
 /// `translateLineViaDiffStrict`: none for a line that was changed.
 fn line_after(line: usize, changes: &[LineStatusRange]) -> Option<usize> {
-    match changes.iter().rev().find(|change| change.vcs_line1 <= line) {
-        Some(change) if line < change.vcs_line2 => None,
-        Some(change) => Some(change.line2 + line - change.vcs_line2),
-        None => Some(line),
-    }
+    jolt_editor::line_status::translate_line(line, changes).ok()
 }
 
 impl LineBookmark {

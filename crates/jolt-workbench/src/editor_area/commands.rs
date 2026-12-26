@@ -644,7 +644,12 @@ impl EditorArea {
     pub(crate) fn command_to_undo(&self, redo: bool, in_editor: bool, cx: &App) -> Option<String> {
         let stack = if redo { &self.commands.redo } else { &self.commands.undo };
         let content = self.active.filter(|_| in_editor).and_then(|active| self.tabs.get(active)).map(|tab| &tab.content);
-        let command = if let Some(TabContent::Editor(editor)) = content {
+        let editor = match content {
+            Some(TabContent::Editor(editor)) => Some(editor),
+            Some(TabContent::Diff(diff)) => Some(diff.view.read(cx).viewer().read(cx).undo_side()),
+            Some(TabContent::Notice(_)) | None => None,
+        };
+        let command = if let Some(editor) = editor {
             let editor = editor.read(cx);
             let Some(id) = editor.last_command(redo) else { return editor.step_name(redo, cx).map(String::from) };
             stack.iter().find(|command| command.id == id)

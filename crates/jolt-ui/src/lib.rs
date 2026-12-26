@@ -92,6 +92,7 @@ pub mod segmented_button;
 pub mod shadow;
 pub mod shortcut_text;
 pub mod size_aware;
+pub mod slider;
 pub use size_aware::size_aware;
 pub mod speed_search;
 pub mod spinner;

@@ -16,7 +16,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, Window, div, point, px,
 };
 use jolt_ui::bookmark_icon::{BookmarkIcon, BookmarkIconSize};
-use jolt_ui::editor_hint;
+use jolt_ui::editor_hint::{self, GutterTooltip};
 use jolt_ui::ide_tooltip::IdeTooltips;
 
 use super::{Editor, EditorEvent, line_row};
@@ -70,7 +70,7 @@ struct PlacedIcon {
 pub(super) struct IconTooltips {
     tooltips: IdeTooltips,
     /// The texts asked for last, by their keys.
-    texts: Vec<(u64, SharedString)>,
+    texts: Vec<(u64, GutterTooltip)>,
     asked: u64,
 }
 
@@ -201,8 +201,16 @@ impl Editor {
             match icon {
                 Icon::Marker(icon) => {
                     let on_click = icon.on_click.clone();
+                    let on_control_click = icon.on_click.clone();
                     base.cursor_pointer()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        // It has no menu (`getPopupMenuActions`). A click with Control comes as one of the right button on macOS.
+                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_up(MouseButton::Right, move |_, window, cx| {
+                            if cfg!(target_os = "macos") && jolt_ui::popup_window::held_modifiers(window, cx).control {
+                                on_control_click(window, cx);
+                            }
+                        })
                         .on_click(move |event, window, cx| {
                             if event.standard_click() {
                                 on_click(window, cx);
@@ -291,7 +299,7 @@ impl Editor {
         }
         let tooltip = self.icon_under(at, cx).and_then(|(placed, middle, below)| match placed.icon {
             Icon::Marker(icon) => Some((icon.tooltip?, middle, below)),
-            Icon::Bookmark(bookmark) => Some((bookmark.tooltip, middle, below)),
+            Icon::Bookmark(bookmark) => Some((bookmark.tooltip.into(), middle, below)),
         });
         let Some((text, middle, below)) = tooltip.filter(|_| window.is_window_active()) else { return };
         let size = editor_hint::gutter_tooltip_size(&text, window, cx);

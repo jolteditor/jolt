@@ -10,7 +10,9 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+use gpui::{
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window, div,
+};
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::dialog::{DialogOptions, DialogWrapper};
 
@@ -62,17 +64,18 @@ impl DiffWindow {
                     let title = request.title();
                     DialogWrapper::set_title(title.clone(), window, cx);
                     let place = crate::clipboard_diff::ChainPlace {
-                        chain: Some((index, count)),
+                        chain: Some((index, count)).filter(|_| count > 1),
                         counter,
-                        source_path,
+                        source_paths: request.source_paths(),
                         change_list: request.change_list(),
+                        accept_texts: request.accept_texts(cx),
                         paths: request.title_paths(),
                     };
                     let titles = request.side_titles();
                     let diff = cx.new(|cx| ClipboardDiff::change(title, titles, texts, editor.as_ref(), place, window, cx));
                     this._subscriptions = vec![
                         cx.subscribe_in(&diff, window, |this, _, event: &GoToChange, window, cx| this.show(event.0, event.1, window, cx)),
-                        cx.subscribe(&diff, |this, _, event: &JumpToSource, cx| this.jump_to_source(event.0.clone(), event.1, cx)),
+                        cx.subscribe(&diff, |this, _, event: &JumpToSource, cx| this.jump_to_source(event.clone(), cx)),
                     ];
                     if let Some(left) = &this.diff {
                         this.places.leave(left, cx);
@@ -91,11 +94,11 @@ impl DiffWindow {
     }
 
     /// `OpenInEditorAction`: the file opens in the project's window, behind the dialog, which stays.
-    fn jump_to_source(&self, path: PathBuf, line: usize, cx: &mut Context<Self>) {
+    fn jump_to_source(&self, source: JumpToSource, cx: &mut Context<Self>) {
         let root = self.root.clone();
         cx.defer(move |cx| {
             let Some((window, editors)) = editors(&root, cx) else { return };
-            let opened = window.update(cx, |_, window, cx| editors.update(cx, |editors, cx| editors.open_at_line(path, line, window, cx)));
+            let opened = window.update(cx, |_, window, cx| editors.update(cx, |editors, cx| editors.open_source(source, window, cx)));
             if let Err(error) = opened {
                 log::error!("cannot open the file: {error}");
             }
@@ -111,6 +114,7 @@ impl Render for DiffWindow {
         let theme = cx.theme();
         div()
             .size_full()
+            .on_modifiers_changed(crate::diff_viewer::follow_control_key)
             .text_color(jolt_ui::current_theme::editor::foreground(theme))
             .bg(jolt_ui::current_theme::editor::background(theme))
             .children(self.diff.clone())

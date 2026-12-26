@@ -137,7 +137,7 @@ impl Editor {
         self.undo_or_go_back(false, cx);
     }
 
-    pub(super) fn redo(&mut self, cx: &mut Context<Self>) {
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
         self.undo_or_go_back(true, cx);
     }
 

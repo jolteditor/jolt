@@ -252,11 +252,7 @@ fn difference<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
 
 /// `DocumentLineDiff.translateLine`.
 fn line_after(line: usize, hunks: &[crate::line_status::LineStatusRange]) -> usize {
-    match hunks.iter().rev().find(|hunk| hunk.vcs_line1 <= line) {
-        Some(hunk) if line < hunk.vcs_line2 => (hunk.line1 + line - hunk.vcs_line1).min(hunk.line2),
-        Some(hunk) => hunk.line2 + line - hunk.vcs_line2,
-        None => line,
-    }
+    crate::line_status::translate_line(line, hunks).unwrap_or_else(|hunk| (hunk.line1 + line - hunk.vcs_line1).min(hunk.line2))
 }
 
 #[cfg(test)]

@@ -76,10 +76,18 @@ fn info_colors(cx: &App) -> (Hsla, Hsla, Hsla) {
     )
 }
 
+/// The insets around the text: the top, left, bottom and right ones. `HintHint.applyStatus`'s.
+const INSETS: (f32, f32, f32, f32) = (12., 12., 14., 12.);
+/// Those of a `HintHint` without a status: the balloon's own and `IdeTooltip.myComponentBorder`'s.
+const PLAIN_INSETS: (f32, f32, f32, f32) = (5. + 1., 8. + 3., 5. + 2., 8. + 3.);
+
 /// `EditorGutterComponentImpl.showToolTip`'s border insets, and those of the panel inside
 /// (`LineTooltipRenderer.createLayoutingPanel`): the top, left, bottom and right ones.
 const GUTTER_INSETS: (f32, f32, f32, f32) = (0., 2., 4., 0.);
 const GUTTER_PADDING: (f32, f32, f32, f32) = (10., 20., 10., 12.);
+/// The margin over a tooltip's second line (`DiffUtil.createTooltipText`): 5 px, which Swing's style sheets take as 1.3 points
+/// each. The line's `font-size:small` has no effect there.
+const APPENDIX_MARGIN: f32 = 5. * 1.3;
 
 fn gutter_tooltip(position: Position, cx: &App) -> TooltipLook {
     let (_, fill, border) = info_colors(cx);
@@ -97,31 +105,49 @@ pub fn gutter_tooltip_below(cx: &App) -> TooltipLook {
     gutter_tooltip(Position::Below, cx)
 }
 
-/// The text of a gutter icon's tooltip, as wide as it is or fits the frame, with the most it may take.
-fn gutter_tooltip_text(text: &SharedString, window: &Window, cx: &App) -> (Vec<Run>, f32, f32) {
+/// A gutter icon's tooltip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GutterTooltip {
+    pub text: SharedString,
+    /// A line under it, as a shortcut (`DiffUtil.createTooltipText`'s appendix).
+    pub appendix: Option<SharedString>,
+}
+
+impl From<SharedString> for GutterTooltip {
+    fn from(text: SharedString) -> Self {
+        Self { text, appendix: None }
+    }
+}
+
+/// The lines of a gutter icon's tooltip, as wide as they are or fit the frame.
+fn gutter_tooltip_lines(tooltip: &GutterTooltip, window: &Window, cx: &App) -> Lines {
     let theme = cx.theme();
     let font = crate::fonts::ui_font(&theme.ui_font_family);
-    let fit_width = (f32::from(window.viewport_size().width) * FIT_WIDTH).trunc();
-    let text = soft_breaks(&text.split_whitespace().collect::<Vec<_>>().join(" "));
-    let runs = vec![Run::new(text, font, info_colors(cx).0)];
-    let width = natural_width(&runs, theme.ui_font_size, window, cx).min(fit_width);
-    (runs, width, fit_width)
+    let run = |text: &SharedString| {
+        let text = soft_breaks(&text.split_whitespace().collect::<Vec<_>>().join(" "));
+        Run::new(text, font.clone(), info_colors(cx).0)
+    };
+    let mut lines = Lines::new(window, cx);
+    lines.add(vec![run(&tooltip.text)], None, window, cx);
+    if let Some(appendix) = &tooltip.appendix {
+        lines.height = (lines.height + APPENDIX_MARGIN).floor();
+        lines.add(vec![run(appendix)], None, window, cx);
+    }
+    lines
 }
 
 /// The size of a gutter icon's tooltip inside its balloon.
-pub fn gutter_tooltip_size(text: &SharedString, window: &Window, cx: &App) -> (f32, f32) {
-    let (runs, width, fit_width) = gutter_tooltip_text(text, window, cx);
+pub fn gutter_tooltip_size(tooltip: &GutterTooltip, window: &Window, cx: &App) -> (f32, f32) {
+    let Lines { width, height, .. } = gutter_tooltip_lines(tooltip, window, cx);
     let (top, left, bottom, right) = GUTTER_PADDING;
-    let text_height = height(&layout(&runs, fit_width, cx.theme().ui_font_size, false, window, cx));
-    (left + width + right, top + text_height + bottom)
+    (left + width + right, top + height + bottom)
 }
 
 /// What a gutter icon's tooltip shows in its balloon.
-pub fn gutter_tooltip_content(text: &SharedString, window: &Window, cx: &App) -> AnyElement {
-    let (runs, _, fit_width) = gutter_tooltip_text(text, window, cx);
+pub fn gutter_tooltip_content(tooltip: &GutterTooltip, window: &Window, cx: &App) -> AnyElement {
+    let Lines { width, height, element, .. } = gutter_tooltip_lines(tooltip, window, cx);
     let (top, left, ..) = GUTTER_PADDING;
-    // Laid out in the most it may take: at its own width, rounding could wrap a text that fits.
-    div().pt(px(top)).pl(px(left)).child(WrappedText::new(runs, fit_width, cx.theme().ui_font_size)).into_any_element()
+    div().pt(px(top)).pl(px(left)).child(element.w(px(width)).h(px(height))).into_any_element()
 }
 
 /// `HintManagerImpl.getHintPosition`: over or under the line at `line`, on its other side when the content doesn't fit there.
@@ -141,6 +167,11 @@ pub(crate) fn place(
         Position::Below | Position::AtLeft | Position::AtRight => (under, position),
     };
     balloon::place(style, content, (line.0, y), position, pane)
+}
+
+/// The size of `font-size: small` in an HTML text of `size`, as Swing has it.
+fn small_html_size(size: f32) -> f32 {
+    (size * 12. / 14.).floor()
 }
 
 /// A link on a line of its own under a hint's text.
@@ -164,6 +195,11 @@ struct Lines {
 }
 
 impl Lines {
+    fn new(window: &Window, cx: &App) -> Self {
+        let fit_width = (f32::from(window.viewport_size().width) * FIT_WIDTH).trunc();
+        Self { width: 0., height: 0., fit_width, size: cx.theme().ui_font_size, element: div().relative() }
+    }
+
     /// Adds `runs`, whose lines are `line_height` times as tall as the font.
     fn add(&mut self, runs: Vec<Run>, line_height: Option<f32>, window: &Window, cx: &App) {
         let lines = layout_spaced(&runs, self.fit_width, self.size, false, line_height, window, cx);
@@ -193,8 +229,10 @@ pub struct EditorHint {
     pub text: SharedString,
     pub position: Position,
     paragraph: Option<SharedString>,
+    remark: Option<SharedString>,
     link: Option<HintLink>,
     status: Status,
+    is_plain: bool,
     previous: Rc<Cell<Option<(f32, f32)>>>,
     hide_request: Rc<Cell<u64>>,
 }
@@ -205,8 +243,10 @@ impl EditorHint {
             text: text.into(),
             position,
             paragraph: None,
+            remark: None,
             link: None,
             status: Status::Info,
+            is_plain: false,
             previous: Default::default(),
             hide_request: Default::default(),
         }
@@ -215,6 +255,11 @@ impl EditorHint {
     /// A paragraph after the text.
     pub fn paragraph(self, text: Option<impl Into<SharedString>>) -> Self {
         Self { paragraph: text.map(Into::into), ..self }
+    }
+
+    /// A small gray line under the text (`DiffUtil.createNotificationText`'s appendix).
+    pub fn remark(self, text: impl Into<SharedString>) -> Self {
+        Self { remark: Some(text.into()), ..self }
     }
 
     /// A link on the last line, which hides the hint.
@@ -230,6 +275,12 @@ impl EditorHint {
     /// `HintHint.Status.Warning`.
     pub fn warning(self) -> Self {
         Self { status: Status::Warning, ..self }
+    }
+
+    /// With a `HintHint` that takes no style from the hint's label (`initStyleFrom`): closer around its text, and right at its
+    /// place, not at a line.
+    pub fn plain(self) -> Self {
+        Self { is_plain: true, ..self }
     }
 
     /// The balloon in the frame. `line` is the top of the line it is for, at the hint's place in the window; `on_hide`
@@ -254,16 +305,20 @@ impl EditorHint {
             Status::Warning => theme.color_or("Editor.ToolTip.warningBorder", 0),
             Status::Info => info_border,
         };
-        // `HintHint.applyStatus`.
-        let style = style(fill, border, (12., 12., 14., 12.), line_height, cx);
+        let (insets, line_height) = if self.is_plain { (PLAIN_INSETS, 0.) } else { (INSETS, line_height) };
+        let style = style(fill, border, insets, line_height, cx);
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let size = theme.ui_font_size;
         let viewport = window.viewport_size();
         let pane = (f32::from(viewport.width), f32::from(viewport.height));
-        let fit_width = (pane.0 * FIT_WIDTH).trunc();
         let on_hide: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(on_hide);
-        let mut text = Lines { width: 0., height: 0., fit_width, size, element: div().relative() };
+        let mut text = Lines::new(window, cx);
         text.add(vec![Run::new(soft_breaks(&self.text), font.clone(), foreground)], None, window, cx);
+        if let Some(remark) = &self.remark {
+            let mut run = Run::new(soft_breaks(remark), font.clone(), crate::color_util::gray());
+            run.size = Some(px(small_html_size(size.into())));
+            text.add(vec![run], None, window, cx);
+        }
         if let Some(paragraph) = &self.paragraph {
             text.height += PARAGRAPH_MARGIN + PARAGRAPH_PADDING;
             text.add(vec![Run::new(soft_breaks(paragraph), font.clone(), foreground)], Some(PARAGRAPH_LINE_HEIGHT), window, cx);

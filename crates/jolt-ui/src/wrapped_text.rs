@@ -505,12 +505,12 @@ impl WrappedText {
 impl RenderOnce for WrappedText {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let lines = layout_spaced(&self.runs, self.width, self.size, self.break_words, self.line_height, window, cx);
-        let size = self.size;
-        let mut text = div().relative().w(px(self.width)).h(px(height(&lines))).text_size(size);
+        let mut text = div().relative().w(px(self.width)).h(px(height(&lines))).text_size(self.size);
         for line in &lines {
             for (piece, place) in line.pieces.iter().cloned().zip(1..) {
                 let baseline = (line.top + line.ascent) as i32;
                 let (run, width) = (piece.run, piece.width);
+                let size = self.runs[run].size.unwrap_or(self.size);
                 let line_under = underline_at(&piece.font, piece.color, size, width, window, cx);
                 let content = text_at(piece.text, piece.font, piece.color, size, piece.x, baseline, cx);
                 let link = self.links.get(run).cloned().flatten().zip(self.open.clone());

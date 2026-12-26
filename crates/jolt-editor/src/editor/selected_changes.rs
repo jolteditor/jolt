@@ -11,7 +11,7 @@ use crate::line_status::{LineStatusRange, is_selected_by_line, ranges_for_lines}
 
 impl Editor {
     /// The lines of the selections, and those shown in the carets' rows; past the last line at the end of the text.
-    fn selected_lines(&self) -> Vec<std::ops::Range<usize>> {
+    pub fn selected_lines(&self) -> Vec<std::ops::Range<usize>> {
         let (lines, end) = (self.document.line_count(), self.document.len_chars());
         let mut selected = Vec::new();
         for own in self.carets() {

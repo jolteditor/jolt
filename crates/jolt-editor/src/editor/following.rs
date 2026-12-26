@@ -260,6 +260,14 @@ mod tests {
             editor.redo(cx);
             assert_eq!(editor.caret_offset(), 27);
         });
+        with_editor(cx, "a\nb\nc\nd\n", |editor, cx| {
+            editor.replace_differences(&[(2..4, String::new()), (4..4, "x\n".into()), (6..8, "y\n".into())], cx);
+            assert_eq!(editor.text(), "a\nx\nc\ny\n");
+            editor.undo(cx);
+            assert_eq!(editor.text(), "a\nb\nc\nd\n");
+            editor.redo(cx);
+            assert_eq!(editor.text(), "a\nx\nc\ny\n");
+        });
     }
 
     #[gpui::test]

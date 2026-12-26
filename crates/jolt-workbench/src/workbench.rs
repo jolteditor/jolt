@@ -437,8 +437,7 @@ impl Workbench {
             this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, DiffSource::Commit, window, cx));
         });
         let commit_preview = cx.subscribe_in(&commit_view, window, |this, _, event: &crate::commit_view::PreviewChange, window, cx| {
-            let (chain, index) = (event.0.clone(), event.1);
-            this.editors.update(cx, |editors, cx| editors.update_preview(chain, index, DiffSource::Commit, window, cx));
+            this.editors.update(cx, |editors, cx| editors.update_preview(event, DiffSource::Commit, window, cx));
         });
         let commit_rollback = cx.subscribe_in(&commit_view, window, |this, _, event: &crate::commit_view::Rollback, window, cx| {
             let repository = jolt_git::Repository::discover(&this.root);
@@ -551,8 +550,7 @@ impl Workbench {
             this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, DiffSource::Log, window, cx));
         });
         let log_preview = cx.subscribe_in(&log_view, window, |this, _, event: &crate::commit_view::PreviewChange, window, cx| {
-            let (chain, index) = (event.0.clone(), event.1);
-            this.editors.update(cx, |editors, cx| editors.update_preview(chain, index, DiffSource::Log, window, cx));
+            this.editors.update(cx, |editors, cx| editors.update_preview(event, DiffSource::Log, window, cx));
         });
         let tab_menu = cx.subscribe_in(&editors, window, |this, _, event: &crate::editor_area::EditorAreaEvent, window, cx| match event {
             crate::editor_area::EditorAreaEvent::VcsChanged => this.refresh_vcs(cx),
@@ -607,6 +605,11 @@ impl Workbench {
             // `ChangesViewEditorDiffPreview.returnFocusToComponent` activates the Commit tool
             // window; `VcsLogEditorDiffPreview.returnFocusToTree` gives the focus back to the
             // changes it came from.
+            crate::editor_area::EditorAreaEvent::PreviewShows(source, request) => match source {
+                DiffSource::Commit => this.commit_view.update(cx, |view, cx| view.select_shown(request, cx)),
+                DiffSource::Log => this.log_view.update(cx, |view, cx| view.select_shown(request, cx)),
+                DiffSource::Chain => {}
+            },
             crate::editor_area::EditorAreaEvent::PreviewClosed(source) => match source {
                 DiffSource::Commit => this.activate("Commit", window, cx),
                 DiffSource::Log => this.log_view.update(cx, |view, cx| view.focus_changes(window, cx)),
@@ -4561,6 +4564,7 @@ impl Render for Workbench {
                     cx.stop_propagation();
                 }
             }))
+            .on_modifiers_changed(crate::diff_viewer::follow_control_key)
             .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
                 if this.modal_progress.is_some() {
                     return;

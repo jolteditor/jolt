@@ -260,7 +260,7 @@ impl PushDialog {
         changes_tree.update(cx, |tree, cx| tree.set_empty_text(Some("No commits selected".into()), cx));
         cx.subscribe(&changes_tree, |this: &mut Self, _, event: &ChangesTreeEvent, cx| match event {
             ChangesTreeEvent::Open | ChangesTreeEvent::Perform(_) => this.show_diff(cx),
-            ChangesTreeEvent::SelectionChanged => cx.notify(),
+            ChangesTreeEvent::SelectionChanged { .. } => cx.notify(),
             ChangesTreeEvent::ContextMenu(position) => {
                 show_browser_menu(|this| &mut this.menu, *position, !this.shown_changes.is_empty(), Self::show_diff, cx)
             }

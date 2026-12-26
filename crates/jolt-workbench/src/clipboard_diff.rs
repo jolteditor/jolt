@@ -3,6 +3,11 @@
 // - platform/diff-impl/src/com/intellij/diff/actions/CompareClipboardWithSelectionAction.java
 // - platform/diff-impl/src/com/intellij/diff/tools/simple/SimpleDiffViewer.java
 // - platform/diff-impl/src/com/intellij/diff/impl/DiffRequestProcessor.java
+// - platform/diff-impl/src/com/intellij/diff/actions/impl/DiffDifferenceNavigationAction.kt
+// - platform/diff-impl/src/com/intellij/diff/actions/impl/DiffFileNavigationAction.kt
+// - platform/diff-impl/src/com/intellij/diff/actions/impl/OpenInEditorAction.kt
+// - platform/diff-impl/src/com/intellij/diff/actions/impl/FocusOppositePaneAction.java
+// - platform/diff-impl/src/com/intellij/diff/contents/DocumentContentBase.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/base/DiffViewerBase.java
 // - platform/diff-impl/src/com/intellij/diff/util/DiffUtil.java (getStatusText)
 // - platform/diff-impl/src/com/intellij/diff/impl/ui/DiffHeaderToolbarUtil.kt
@@ -11,11 +16,17 @@
 
 //! A comparison's panel (`DiffRequestProcessor`): the header with its toolbars and status, and
 //! the side-by-side viewer under it.
-use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
-use jolt_ui::action_toolbar::{ActionToolbar, BUTTON_HEIGHT};
-use jolt_ui::{ActionButton, ActiveTheme, popup_menu::ActionTexts};
+use std::path::PathBuf;
 
-use crate::diff_viewer::{ChangeList, DiffSide, DiffTitle, SimpleDiffViewer, Start};
+use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
+use jolt_editor::Position;
+use jolt_settings::DiffSettings;
+use jolt_ui::action_toolbar::{ActionToolbar, BUTTON_HEIGHT};
+use jolt_ui::balloon;
+use jolt_ui::editor_hint::EditorHint;
+use jolt_ui::{ActionButton, ActiveTheme, PerformAction, popup_menu::ActionTexts};
+
+use crate::diff_viewer::{ChangeList, Copying, DiffSide, DiffTitle, SimpleDiffViewer, Start};
 
 /// Emitted to show another change of the comparison's chain (`Diff.PrevChange`, `Diff.NextChange`), from its first or last
 /// difference when Next or Previous Difference goes there (`DiffRequestProcessor.runWithScrollPolicy`).
@@ -29,16 +40,24 @@ pub(super) struct ChainPlace {
     pub chain: Option<(usize, usize)>,
     /// The files counter's place and count (`change_diff::counter`).
     pub counter: (usize, usize),
-    /// The right side's file in the work tree, which Jump to Source opens.
-    pub source_path: Option<std::path::PathBuf>,
+    /// Each side's file, which Jump to Source opens.
+    pub source_paths: [Option<PathBuf>; 2],
     /// The change's change list, if it is of one.
     pub change_list: ChangeList,
+    /// What taking a side's text is called there (`ChangeRequest::accept_texts`).
+    pub accept_texts: [Option<SharedString>; 2],
     /// Each side's file path as its title shows it (`DiffTitleWithDetailsCustomizers`).
     pub paths: [Option<String>; 2],
 }
 
-/// Emitted to open the right side's file at a line (`Diff.OpenInEditor`).
-pub(super) struct JumpToSource(pub std::path::PathBuf, pub usize);
+/// Emitted to open a side's file (`Diff.OpenInEditor`).
+#[derive(Clone)]
+pub(super) struct JumpToSource {
+    pub path: PathBuf,
+    /// The place in the file, or in `text` if the side shows another one, which the file's present text is then compared with.
+    pub place: Position,
+    pub text: Option<String>,
+}
 
 impl gpui::EventEmitter<JumpToSource> for ClipboardDiff {}
 
@@ -47,9 +66,8 @@ pub(super) struct ClipboardDiff {
     /// The shown change's place in its chain and the chain's length (`DiffRequestChain`).
     chain: Option<(usize, usize)>,
     viewer: Entity<SimpleDiffViewer>,
-    /// The right side's file, which Jump to Source opens (its content's navigatable); none for a
-    /// revision.
-    source_path: Option<std::path::PathBuf>,
+    /// Each side's file, which Jump to Source opens (its content's navigatable), if it has one.
+    source_paths: [Option<PathBuf>; 2],
     change_list: ChangeList,
     /// The files counter's place and count: the shown change's group in the chain.
     counter: Option<(usize, usize)>,
@@ -69,7 +87,7 @@ impl ClipboardDiff {
     ) -> Self {
         let viewer = cx.new(|cx| SimpleDiffViewer::new(sides, change_list, window, cx));
         let subscription = cx.observe(&viewer, |_, _, cx| cx.notify());
-        Self { title, chain: None, viewer, source_path: None, change_list, counter: None, crossing: None, _viewer: subscription }
+        Self { title, chain: None, viewer, source_paths: [None, None], change_list, counter: None, crossing: None, _viewer: subscription }
     }
 
     /// `CompareClipboardWithSelectionAction`: the clipboard's text, which can be changed, against
@@ -92,7 +110,7 @@ impl ClipboardDiff {
         };
         let left = DiffSide::text(clipboard, true, DiffTitle { revision: "From clipboard".into(), path: None });
         let mut diff = Self::with_viewer(format!("Clipboard vs {name}").into(), [left, right], ChangeList::None, window, cx);
-        diff.source_path = Some(path.to_path_buf());
+        diff.source_paths[1] = Some(path.to_path_buf());
         diff.viewer.update(cx, |viewer, cx| viewer.set_language(path, cx));
         let line = editor.read(cx).caret().line;
         diff.viewer.update(cx, |viewer, _| viewer.start_at(Start::Line(1, line)));
@@ -114,7 +132,7 @@ impl ClipboardDiff {
         let right = DiffSide::document(editor, DiffTitle { revision: right_title, path: None });
         let title = format!("{} vs {}", name(other), name(path));
         let mut diff = Self::with_viewer(title.into(), [left, right], ChangeList::None, window, cx);
-        diff.source_path = Some(path.to_path_buf());
+        diff.source_paths = [other, path].map(|path| Some(path.to_path_buf()));
         diff
     }
 
@@ -154,7 +172,7 @@ impl ClipboardDiff {
         let part = crate::diff_viewer::lines_range(&document, range.line1..range.line2);
         let right = DiffSide::part_of(editor, part, right_title);
         let mut diff = Self::with_viewer(title, [left, right], ChangeList::None, window, cx);
-        diff.source_path = Some(path.to_path_buf());
+        diff.source_paths[1] = Some(path.to_path_buf());
         diff
     }
 
@@ -170,7 +188,7 @@ impl ClipboardDiff {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let ChainPlace { chain, counter, source_path, change_list, paths: [left_path, right_path] } = place;
+        let ChainPlace { chain, counter, source_paths, change_list, accept_texts, paths: [left_path, right_path] } = place;
         let side = |text: Option<String>, title: DiffTitle| match text {
             Some(text) => DiffSide::text(text, false, title),
             None => DiffSide::missing(title),
@@ -184,11 +202,18 @@ impl ClipboardDiff {
         let mut diff = Self::with_viewer(crate::change_diff::tab_title(&title).into(), [left, right], change_list, window, cx);
         diff.chain = chain;
         diff.counter = Some(counter);
-        if let Some(path) = source_path.as_ref().filter(|_| editor.is_none()) {
+        diff.viewer.update(cx, |viewer, _| viewer.set_accept_texts(accept_texts));
+        if let Some(path) = source_paths[1].as_ref().filter(|_| editor.is_none()) {
             diff.viewer.update(cx, |viewer, cx| viewer.set_language(path, cx));
         }
-        diff.source_path = source_path;
+        diff.source_paths = source_paths;
         diff
+    }
+
+    /// Its place among the changes it moves between, and the files counter's.
+    pub(crate) fn set_place(&mut self, chain: (usize, usize), counter: (usize, usize), cx: &mut Context<Self>) {
+        (self.chain, self.counter) = (Some(chain), Some(counter));
+        cx.notify();
     }
 
     pub(crate) fn viewer(&self) -> &Entity<SimpleDiffViewer> {
@@ -211,21 +236,34 @@ impl ClipboardDiff {
         self.viewer.read(cx).can_step(next, cx)
     }
 
-    /// The chain's previous or next file (`PREV_NEXT_FILE_ITERABLE`), which Previous and Next
-    /// Difference move to past the file's last change (`isGoToNextFileOnNextDifference`, on by
-    /// default).
-    fn can_step_file(&self, next: bool) -> bool {
-        self.chain.is_some_and(|(index, count)| if next { index + 1 < count } else { index > 0 })
+    /// The place of the chain's previous or next file (`PREV_NEXT_FILE_ITERABLE`).
+    fn next_file(&self, next: bool) -> Option<usize> {
+        let (index, count) = self.chain?;
+        if next { Some(index + 1).filter(|index| *index < count) } else { index.checked_sub(1) }
+    }
+
+    /// Whether Previous and Next Difference go on to other files (`isGoToNextFileOnNextDifference`).
+    fn crosses_files(&self, cx: &gpui::App) -> bool {
+        self.chain.is_some() && DiffSettings::get(cx).go_to_next_file
+    }
+
+    fn can_step_file(&self, next: bool, cx: &gpui::App) -> bool {
+        self.crosses_files(cx) && self.next_file(next).is_some()
+    }
+
+    /// `DiffDifferenceNavigationAction.isAvailable`: a file with one side has no differences to go to.
+    fn has_differences(&self, cx: &gpui::App) -> bool {
+        !self.viewer.read(cx).is_one_sided() || self.crosses_files(cx)
     }
 
     /// `DiffDifferenceNavigationAction.update`.
     fn can_step(&self, next: bool, cx: &gpui::App) -> bool {
-        self.can_step_in_file(next, cx) || self.can_step_file(next)
+        self.can_step_in_file(next, cx) || self.can_step_file(next, cx)
     }
 
     /// `DiffDifferenceNavigationAction.actionPerformed`: to the next or previous change; past the
-    /// last one, the first press only arms the move to the next file (`prepareGoNext`, whose
-    /// "Press again" hint isn't ported) and the second makes it.
+    /// last one, the first press only arms the move to the next file (`prepareGoNext`) and the
+    /// second makes it.
     fn step(&mut self, next: bool, cx: &mut Context<Self>) {
         if self.can_step_in_file(next, cx) {
             self.viewer.update(cx, |viewer, cx| viewer.step(next, cx));
@@ -233,15 +271,93 @@ impl ClipboardDiff {
             cx.notify();
             return;
         }
-        let Some((index, _)) = self.chain.filter(|_| self.can_step_file(next)) else { return };
+        let Some(index) = self.next_file(next).filter(|_| self.crosses_files(cx)) else { return };
         if self.crossing == Some(next) {
             self.crossing = None;
-            let (index, start) = if next { (index + 1, Start::FirstChange) } else { (index - 1, Start::LastChange) };
-            cx.emit(GoToChange(index, Some(start)));
+            cx.emit(GoToChange(index, Some(if next { Start::FirstChange } else { Start::LastChange })));
         } else {
             self.crossing = Some(next);
+            let hint = press_again_hint(next, cx);
+            self.viewer.update(cx, |viewer, cx| viewer.show_hint_at_change(hint, next, cx));
         }
     }
+}
+
+/// The key context of a comparison (`DiffRequestProcessor`'s main panel).
+pub(crate) const KEY_CONTEXT: &str = "DiffPanel";
+/// The actions whose shortcuts work there: the toolbar's, and the viewer's own.
+pub(crate) const ACTIONS: [&str; 11] = [
+    "PreviousDiff",
+    "NextDiff",
+    "Diff.PrevChange",
+    "Diff.NextChange",
+    "EditSource",
+    "Diff.FocusOppositePane",
+    "Diff.FocusOppositePaneAndScroll",
+    "Diff.ApplyLeftSide",
+    "Diff.AppendLeftSide",
+    "Diff.ApplyRightSide",
+    "Diff.AppendRightSide",
+];
+
+impl ClipboardDiff {
+    /// Performs one of [`ACTIONS`], and whether it is there: one that has nothing to do keeps its shortcut from others
+    /// (`ActionPromoter.suppress`).
+    fn perform(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match id {
+            "PreviousDiff" | "NextDiff" => {
+                if !self.has_differences(cx) {
+                    return false;
+                }
+                self.step(id == "NextDiff", cx);
+            }
+            "Diff.PrevChange" | "Diff.NextChange" => {
+                if self.chain.is_none() {
+                    return false;
+                }
+                if let Some(index) = self.next_file(id == "Diff.NextChange") {
+                    cx.emit(GoToChange(index, None));
+                }
+            }
+            "EditSource" => self.jump_to_source(cx),
+            _ if self.viewer.read(cx).is_one_sided() => return false,
+            "Diff.FocusOppositePane" | "Diff.FocusOppositePaneAndScroll" => {
+                let takes_caret = id == "Diff.FocusOppositePaneAndScroll";
+                self.viewer.update(cx, |viewer, cx| viewer.focus_opposite(takes_caret, window, cx));
+            }
+            _ => {
+                let Some(copying) = Copying::of_action(id) else { return false };
+                self.viewer.update(cx, |viewer, cx| viewer.copy_selected(copying, window, cx));
+            }
+        }
+        true
+    }
+
+    /// `OpenInEditorAction`.
+    fn jump_to_source(&self, cx: &mut Context<Self>) {
+        let place = self.viewer.read(cx).source_place(self.source_paths.each_ref().map(Option::is_some), cx);
+        if let Some((side, place, text)) = place
+            && let Some(path) = self.source_paths[side].clone()
+        {
+            cx.emit(JumpToSource { path, place, text });
+        }
+    }
+}
+
+/// The hint that another press goes to the next or the previous file (`DiffRequestProcessor.notifyMessage`), below the change
+/// or above it.
+fn press_again_hint(next: bool, cx: &gpui::App) -> EditorHint {
+    let text = |key: &str, args: &[&str]| {
+        // A backslash keeps a "&" from marking a mnemonic.
+        ActionTexts::message("messages.DiffBundle", key, args, cx).unwrap_or_default().replace("\\&", "&")
+    };
+    let (key, position) = match next {
+        true => ("press.again.to.go.to.the.next.file", balloon::Position::Below),
+        false => ("press.again.to.go.to.the.previous.file", balloon::Position::Above),
+    };
+    // `DiffUtil.getSettingsConfigurablePath`.
+    let path = text(if cfg!(target_os = "macos") { "label.diff.settings.path.macos" } else { "label.diff.settings.path" }, &[]);
+    EditorHint::new(text(key, &[]), position).plain().remark(text("notification.you.can.disable.this.feature.in.0", &[&path]))
 }
 
 /// `DiffHeaderToolbarUtil.createLayoutPanel`'s gap between cells (`horizontalDefaultGap`).
@@ -255,12 +371,6 @@ const ISLAND_ARC_RADIUS: f32 = 6.;
 const STATUS_INSET: f32 = 2. + 2.;
 
 impl ClipboardDiff {
-    /// The right side's line Jump to Source opens: the current editor's caret line, on the
-    /// right side's file.
-    fn source_line(&self, cx: &gpui::App) -> usize {
-        self.viewer.read(cx).source_line(cx)
-    }
-
     /// `SimpleDiffViewer.getStatusTextMessage`: `DiffUtil.getStatusText`, or for a local change
     /// with commit inclusion `LocalTrackerDiffUtil.getStatusText`, which adds how many are
     /// included when not all are. A file with one side has none (`SimpleOnesideDiffViewer`).
@@ -300,35 +410,35 @@ impl ClipboardDiff {
         let text = |key: &str| jolt_ui::popup_menu::ActionTexts::message("messages.DiffBundle", key, &[], cx).unwrap_or_default();
 
         // `DiffRequestProcessor.getNavigationActions`, then the viewer's actions.
-        let mut toolbar = ActionToolbar::new("diff-nav")
-            .button(
-                ActionButton::new("previous", "expui/general/up.svg")
-                    .action("PreviousDiff", None)
-                    .disabled(!self.can_step(false, cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
-            )
-            .button(
-                ActionButton::new("next", "expui/general/down.svg")
-                    .action("NextDiff", None)
-                    .disabled(!self.can_step(true, cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
-            )
-            .separator();
+        let mut toolbar = ActionToolbar::new("diff-nav");
+        if self.has_differences(cx) {
+            toolbar = toolbar
+                .button(
+                    ActionButton::new("previous", "expui/general/up.svg")
+                        .action("PreviousDiff", None)
+                        .disabled(!self.can_step(false, cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
+                )
+                .button(
+                    ActionButton::new("next", "expui/general/down.svg")
+                        .action("NextDiff", None)
+                        .disabled(!self.can_step(true, cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
+                )
+                .separator();
+        }
         // `OpenInEditorAction`: the text, icon and shortcut of Jump to Source (`EditSource`);
         // shown but disabled with nothing to navigate to.
         let jump = jolt_icons::action_icon("AllIcons.Actions.EditSource").unwrap_or("expui/general/edit.svg");
-        let source = self.source_path.clone();
         toolbar = toolbar
-            .button(ActionButton::new("open-in-editor", jump).action("EditSource", None).disabled(source.is_none()).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    if let Some(path) = source.clone() {
-                        let line = this.source_line(cx);
-                        cx.emit(JumpToSource(path, line));
-                    }
-                },
-            )))
+            .button(
+                ActionButton::new("open-in-editor", jump)
+                    .action("EditSource", None)
+                    .disabled(self.source_paths.iter().all(Option::is_none))
+                    .on_click(cx.listener(|this, _, _, cx| this.jump_to_source(cx))),
+            )
             .separator();
-        // Compare Previous File, the Go to Changed File link (`PresentableGoToChangePopupAction`)
+        // Compare Previous File, which a chain with one file hasn't unless it can get others, the Go to Changed File link (`PresentableGoToChangePopupAction`)
         // and Compare Next File, for a chain of changes. The link counts the change's group and
         // is enabled when it holds several files; its popup isn't ported.
         if let Some((index, count)) = self.chain {
@@ -508,6 +618,25 @@ impl Render for ClipboardDiff {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let header = self.header(window, cx);
         let background = jolt_ui::current_theme::editor::background(cx.theme());
-        div().size_full().flex().flex_col().bg(background).child(header).child(div().flex_1().min_h_0().child(self.viewer.clone()))
+        div()
+            .key_context(KEY_CONTEXT)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(background)
+            .capture_action(cx.listener(|this, action: &PerformAction, _, cx| {
+                if matches!(&*action.id, "$Undo" | "$Redo")
+                    && this.viewer.update(cx, |viewer, cx| viewer.undo_on_other_side(action.id == "$Redo", cx))
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_action(cx.listener(|this, action: &PerformAction, window, cx| {
+                if !this.perform(&action.id, window, cx) {
+                    cx.propagate();
+                }
+            }))
+            .child(header)
+            .child(div().flex_1().min_h_0().child(self.viewer.clone()))
     }
 }

@@ -381,6 +381,8 @@ pub struct Position {
 /// blink or a move within a selection must not rebuild the native menu bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EditMenuState {
+    /// Whether it is a side of a comparison, and not a file's own editor.
+    pub in_comparison: bool,
     /// Whether there is a change after the caret and one before it, in a file whose changes are known.
     pub changes: Option<(bool, bool)>,
     /// Whether the caret or the selection is at a change (`LineStatusActionBase.isSomeChangeSelected`).
@@ -524,7 +526,6 @@ impl EditorKind {
     }
 }
 
-/// The hint showing.
 /// What a hint points at.
 #[derive(Clone, Copy)]
 enum HintPlace {
@@ -534,8 +535,11 @@ enum HintPlace {
     InLine { offset: usize, x: f32 },
     /// A place in the text, which is a line's top for a hint below that line.
     Point(f32, f32),
+    /// A place in the editor, from its top left, whatever shows there.
+    View(Point<Pixels>),
 }
 
+/// The hint showing.
 struct ShownHint {
     hint: EditorHint,
     place: HintPlace,
@@ -646,6 +650,8 @@ pub struct Editor {
     drag_scroll: scrolling::DragScroll,
     /// The view is to scroll sideways to the caret with the next frame.
     reveal_column: bool,
+    /// That scroll is one that shows the text's start if it can (`ScrollType.MAKE_VISIBLE`).
+    reveal_from_start: bool,
     gliding: glide::Gliding,
     /// Text being composed by an input method, as character indexes.
     marked: Option<(usize, usize)>,
@@ -1555,6 +1561,7 @@ impl Editor {
             clicked_selection: None,
             drag_scroll: Default::default(),
             reveal_column: false,
+            reveal_from_start: false,
             gliding: Default::default(),
             marked: None,
             apart: Vec::new(),
@@ -2591,6 +2598,7 @@ impl Editor {
         }
         let selection = self.selection();
         Some(EditMenuState {
+            in_comparison: false,
             problem: self.problem_at(self.caret_offset(), cx).is_some(),
             changes: self.line_status.as_ref().map(|ranges| {
                 let (line, ranges) = (self.caret.line, ranges.iter().map(|marked| marked.range).collect::<Vec<_>>());
@@ -2604,8 +2612,8 @@ impl Editor {
             in_search_field,
             selection: self.has_selection(),
             rich_copy: crate::GeneralSettings::get(cx).rich_copy,
-            undo: self.original().map_or(!self.undo.is_empty(), |original| !original.read(cx).undo.is_empty()),
-            redo: self.original().map_or(!self.redo.is_empty(), |original| !original.read(cx).redo.is_empty()),
+            undo: self.can_undo(cx).0,
+            redo: self.can_undo(cx).1,
             can_fill: self.document.syntax().is_none(),
             can_auto_indent: crate::auto_indent::is_supported(&self.document),
             can_fold_blocks: self.can_fold_blocks(),
@@ -2621,6 +2629,14 @@ impl Editor {
             documentation: self.documentation_provider().is_some(),
             parameters: self.has_parameter_info(cx),
         })
+    }
+
+    /// Whether there is anything to undo, and to redo (`UndoManager.isUndoAvailable`, `isRedoAvailable`).
+    pub fn can_undo(&self, cx: &App) -> (bool, bool) {
+        match self.original() {
+            Some(original) => original.read(cx).can_undo(cx),
+            None => (!self.undo.is_empty(), !self.redo.is_empty()),
+        }
     }
 
     pub fn column_mode(&self) -> bool {
@@ -2718,6 +2734,11 @@ impl Editor {
         self.show_hint_at(hint, HintPlace::Point(middle, y), cx);
     }
 
+    /// `HintManagerImpl.showEditorHint` at a place of the editor's own, from its top left.
+    pub fn show_hint_in_view(&mut self, hint: EditorHint, place: Point<Pixels>, cx: &mut Context<Self>) {
+        self.show_hint_at(hint, HintPlace::View(place), cx);
+    }
+
     fn show_hint_at(&mut self, hint: EditorHint, place: HintPlace, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let keys = cx.intercept_keystrokes(move |_, _, cx| {
@@ -2756,16 +2777,19 @@ impl Editor {
     fn render_hint(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let ShownHint { hint, place, .. } = self.hint.as_ref()?;
         let hint = hint.clone();
-        let (x, y) = match *place {
-            HintPlace::Character(offset) => self.hint_place(offset, cx),
-            HintPlace::InLine { offset, x } => (x, self.hint_place(offset, cx).1),
-            HintPlace::Point(x, y) => (x, y),
+        let text = point(px(self.gutter(cx).width), px(0.)) - self.scroll;
+        let in_text = |(x, y): (f32, f32)| text + point(px(x), px(y));
+        let place = match *place {
+            HintPlace::Character(offset) => in_text(self.hint_place(offset, cx)),
+            HintPlace::InLine { offset, x } => in_text((x, self.hint_place(offset, cx).1)),
+            HintPlace::Point(x, y) => in_text((x, y)),
+            HintPlace::View(place) => place,
         };
-        let (gutter, scroll, line_height) = (px(self.gutter(cx).width), self.scroll, self.metrics(cx).line_height as f32);
+        let line_height = self.metrics(cx).line_height as f32;
         let this = cx.weak_entity();
         Some(jolt_ui::size_aware::with_allocation(move |bounds, window, cx| {
-            let origin = bounds.origin + point(gutter, px(0.)) - scroll;
-            let line = (f32::from(origin.x) + x, f32::from(origin.y) + y);
+            let line = bounds.origin + place;
+            let line = (f32::from(line.x), f32::from(line.y));
             let hide = move |_: &mut Window, cx: &mut App| {
                 this.update(cx, |this, cx| this.hide_hint(cx)).ok();
             };

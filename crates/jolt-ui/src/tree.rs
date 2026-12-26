@@ -102,6 +102,8 @@ const SEPARATOR_INSET: f32 = 8.;
 
 /// `DefaultTreeUI.HORIZONTAL_SELECTION_OFFSET`.
 pub const HORIZONTAL_SELECTION_OFFSET: f32 = 12.;
+/// `ScrollingUtil.ROW_PADDING`: the rows kept in view around a selected path.
+const ROW_PADDING: usize = 2;
 /// The width of a row's control as `TreeUtil.internalScroll` has it.
 const CONTROL_ROOM: f32 = 20.;
 
@@ -943,6 +945,12 @@ impl<T: TreeId> Tree<T> {
         self.select_path(id, cx);
     }
 
+    /// The same without a jump to the middle when the row doesn't show (`TreeUtil.selectPath` with `center` off).
+    pub fn reveal_path_nearby(&mut self, id: T, cx: &mut Context<Self>) {
+        self.expand_to(&id, cx);
+        self.select_path_nearby(id, false, cx);
+    }
+
     /// Expands the nodes that `id` is in.
     fn expand_to(&mut self, id: &T, cx: &mut Context<Self>) {
         let mut found = Vec::new();
@@ -1247,8 +1255,12 @@ impl<T: TreeId> Tree<T> {
     }
 
     /// `TreeUtil.selectPath`: selects a node, in the middle of the view if none of it showed, else
-    /// with the row before and the one after it (`ScrollingUtil.ROW_PADDING`) in view.
+    /// with [`ROW_PADDING`] rows before and after it in view.
     pub fn select_path(&mut self, id: T, cx: &mut Context<Self>) {
+        self.select_path_nearby(id, true, cx);
+    }
+
+    fn select_path_nearby(&mut self, id: T, center: bool, cx: &mut Context<Self>) {
         self.set_selected(Some(id), false, cx);
         let Some(index) = self.selected_index() else { return };
         let row_height = f32::from(self.layout.row_height);
@@ -1256,12 +1268,12 @@ impl<T: TreeId> Tree<T> {
         let (top, height) = (-f32::from(handle.offset().y), f32::from(handle.bounds().size.height));
         let row_top = self.layout.inset_top + index as f32 * row_height;
         let row_bottom = row_top + row_height;
-        if height <= 0. || row_bottom <= top || row_top >= top + height {
+        if center && (height <= 0. || row_bottom <= top || row_top >= top + height) {
             self.center_row = Some(index);
-        } else if row_top - row_height < top {
-            self.scroll_handle.scroll_to_item(index.saturating_sub(1), ScrollStrategy::Nearest);
+        } else if row_top - ROW_PADDING as f32 * row_height < top {
+            self.scroll_handle.scroll_to_item(index.saturating_sub(ROW_PADDING), ScrollStrategy::Nearest);
         } else {
-            self.scroll_handle.scroll_to_item((index + 1).min(self.rows.len() - 1), ScrollStrategy::Nearest);
+            self.scroll_handle.scroll_to_item((index + ROW_PADDING).min(self.rows.len() - 1), ScrollStrategy::Nearest);
         }
     }
 

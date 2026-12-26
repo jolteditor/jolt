@@ -566,12 +566,35 @@ fn present_action(
     })
 }
 
+/// What works in the editor of a file only, and not yet in a comparison's sides.
+const NOT_IN_COMPARISONS: [&str; 18] = [
+    "CompareClipboardWithSelection",
+    "CopyReference",
+    "ShowIntentionActions",
+    "Generate",
+    "GotoLine",
+    "GotoDeclaration",
+    "GotoImplementation",
+    "GotoTypeDeclaration",
+    "GotoRelated",
+    "FindUsages",
+    "ShowUsages",
+    "ShowSettingsAndFindUsages",
+    "InsertLiveTemplate",
+    crate::file_structure_popup::ACTION,
+    crate::quick_definition::ACTION,
+    crate::quick_definition::TYPE_ACTION,
+    crate::workbench::SAVE_AS_TEMPLATE,
+    crate::refactor_this::ACTION,
+];
+
 fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -> Option<MenuPresentation> {
     if editor.in_search_field && !matches!(id, "Find" | "Replace" | "FindNext" | "FindPrevious" | "$Paste" | "$SelectAll") {
         return None;
     }
     let mut item = MenuPresentation { checked: false, visible: true, enabled: true, text: text.to_owned(), unported: false };
     match id {
+        id if editor.in_comparison && NOT_IN_COMPARISONS.contains(&id) => item.enabled = false,
         "MoveLineUp"
         | "MoveLineDown"
         | "MoveStatementUp"
@@ -875,6 +898,7 @@ mod tests {
             column_mode: false,
             selection: false,
             rich_copy: true,
+            in_comparison: false,
             undo: false,
             redo: true,
             multiple_lines: true,

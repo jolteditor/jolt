@@ -11,6 +11,7 @@ mod editor_appearance;
 mod editor_general;
 mod tabs;
 pub use tabs::{TabOptions, TabsPage};
+mod diff;
 mod folding;
 mod font;
 mod general;
@@ -34,6 +35,7 @@ pub use code_editing::CodeEditingPage;
 pub use commit::CommitPage;
 pub use completion::{CompletionPage, CompletionPopupPage, GoToPage};
 pub use default_exclusions::{DefaultExclusionsPage, ID as DEFAULT_EXCLUSIONS};
+pub use diff::{DiffPage, DiffSettings};
 pub use editor_appearance::{EditorAppearanceOptions, EditorAppearancePage, set_shows_intention_preview, shows_intention_preview};
 pub use editor_general::EditorGeneralPage;
 pub use folding::CodeFoldingPage;
@@ -238,6 +240,7 @@ settings_page!(CodeFoldingPage, Dsl { set_width preferred_width });
 settings_page!(EditorGeneralPage, Dsl { set_width preferred_width });
 settings_page!(CodeEditingPage, Dsl { set_width preferred_width });
 settings_page!(GeneralPage, Dsl { set_width preferred_width });
+settings_page!(DiffPage, Dsl { set_width preferred_width });
 settings_page!(UpdatesPage, Dsl { set_width preferred_width });
 settings_page!(GitPage, Dsl { set_width preferred_width });
 settings_page!(CommitPage, Dsl { set_width preferred_width });
@@ -342,7 +345,7 @@ fn create<P: SettingsPage>(new: impl FnOnce(&mut Context<P>) -> P, cx: &mut App)
 }
 
 /// The pages Jolt has ported, but for those of the color scheme ([`color_scheme::PAGES`]).
-const PORTED: [PortedPage; 22] = {
+const PORTED: [PortedPage; 23] = {
     macro_rules! page {
         ($id:expr, $new:expr $(, $hits:expr)?) => {
             PortedPage { id: $id, create: |cx| create($new, cx), search_hits: page!(@ $($hits)?) }
@@ -366,6 +369,7 @@ const PORTED: [PortedPage; 22] = {
         page!(completion::ID, |_| CompletionPage, completion::search_hits),
         page!(completion::POPUP_ID, CompletionPopupPage::new, completion::popup_search_hits),
         page!(general::ID, GeneralPage::new, general::search_hits),
+        page!(diff::ID, DiffPage::new, diff::search_hits),
         page!(updates::ID, UpdatesPage::new, updates::search_hits),
         page!(smart_keys::ID, SmartKeysPage::new, smart_keys::search_hits),
         page!(web_smart_keys::ID, WebSmartKeysPage::new, web_smart_keys::search_hits),

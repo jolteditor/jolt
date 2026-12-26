@@ -165,6 +165,7 @@ pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
         (jolt_editor::SEARCH_BAR_FIELD_KEY_CONTEXT, jolt_editor::SEARCH_BAR_ACTIONS.to_vec()),
         // Bound at the tree itself: gpui takes a shortcut without a context, as the menus' are, for the innermost one's.
         ("ChangesTree > Tree", changes_tree::ACTIONS.to_vec()),
+        ("DiffPanel > Editor", clipboard_diff::ACTIONS.to_vec()),
         (log_view::TABLE_KEY_CONTEXT, log_view::TABLE_ACTIONS.to_vec()),
         (log_view::FILTER_POPUP_KEY_CONTEXT, log_view::FILTER_POPUP_ACTIONS.to_vec()),
         (jolt_settings::PATTERNS_LIST_KEY_CONTEXT, jolt_settings::PATTERNS_LIST_ACTIONS.to_vec()),

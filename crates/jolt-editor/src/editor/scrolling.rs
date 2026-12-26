@@ -62,25 +62,41 @@ impl Vertical {
         }
     }
 
+    /// `ScrollType.MAKE_VISIBLE`.
+    fn visible(self, top: i32) -> i32 {
+        match self.stays(top) {
+            true => self.relative(top),
+            false if self.is_hidden(top) => self.center(),
+            false => top,
+        }
+    }
+
+    /// Whether the caret's line, or what is to show around it, is out of a view at `top`.
+    fn is_hidden(self, top: i32) -> bool {
+        top > self.bounds.0 || top + self.height < self.bounds.1
+    }
+
     /// `ScrollType.CENTER_DOWN`, or `CENTER_UP`: centered unless it is in view past the center.
     fn toward(self, top: i32, down: bool) -> i32 {
         if self.stays(top) {
             return self.relative(top);
         }
         let center = self.center();
-        let hidden = top > self.bounds.0 || top + self.height < self.bounds.1;
-        if hidden || if down { top < center } else { top > center } { center } else { top }
+        if self.is_hidden(top) || if down { top < center } else { top > center } { center } else { top }
     }
 }
 
-/// `getHorizontalOffset`: a view's left, for the caret at `x`.
-fn horizontal_offset(x: i32, left: i32, width: i32, space: i32, settings: ScrollSettings) -> i32 {
+/// `getHorizontalOffset`: a view's left, for the caret at `x`; the text's start when a scroll that is to show it `from_start`
+/// can.
+fn horizontal_offset(x: i32, left: i32, width: i32, space: i32, from_start: bool, settings: ScrollSettings) -> i32 {
     let margin = settings.horizontal_offset as i32 * space;
     let jump = settings.horizontal_jump as i32 * space;
     if 2 * margin > width {
         x - width / 2
     } else if x + margin > left + width {
         (x + margin).max((x + width - margin).min(left + width + jump)) - width
+    } else if x - margin < left && from_start && x + margin < width {
+        0
     } else if x - margin < left {
         (x - margin).min((x - width + margin).max(left - jump))
     } else {
@@ -161,6 +177,17 @@ impl Editor {
         self.clamp_scroll(cx);
     }
 
+    /// `scrollToCaret(ScrollType.MAKE_VISIBLE)`: to the center unless the caret is in view.
+    pub fn make_caret_visible(&mut self, cx: &mut Context<Self>) {
+        self.begin_scroll();
+        (self.reveal_column, self.reveal_from_start) = (true, true);
+        if self.painted.get().0.size.height > px(0.) {
+            self.scroll.y = px(self.vertical(self.caret, cx).visible(f32::from(self.scroll.y) as i32) as f32);
+        }
+        self.clamp_scroll(cx);
+        cx.notify();
+    }
+
     /// Whether the top left of the character at `offset` is in view.
     pub(super) fn is_in_view(&self, offset: usize, cx: &App) -> bool {
         let (x, y) = self.hint_place(offset, cx);
@@ -220,6 +247,7 @@ impl Editor {
             return;
         }
         self.reveal_column = false;
+        let from_start = std::mem::take(&mut self.reveal_from_start);
         // Wrapped rows fit: only a caret past their ends can be out of view.
         if self.soft_wraps() && self.far_caret.get() == px(0.) {
             return;
@@ -235,7 +263,14 @@ impl Editor {
         let space = crate::gutter::string_width(self.metrics(cx).space_width) as i32;
         let left = f32::from(self.scroll.x);
         let settings = cx.try_global::<crate::GeneralSettings>().map(|settings| settings.scrolling).unwrap_or_default();
-        let offset = horizontal_offset(f32::from(x(caret.column) + in_tab) as i32, left as i32, f32::from(width) as i32, space, settings);
+        let offset = horizontal_offset(
+            f32::from(x(caret.column) + in_tab) as i32,
+            left as i32,
+            f32::from(width) as i32,
+            space,
+            from_start,
+            settings,
+        );
         if offset != left as i32 {
             self.scroll.x = px(offset as f32);
             self.clamp_scroll(cx);
@@ -371,6 +406,7 @@ mod tests {
         assert_eq!(line.toward(0, true), 534);
         assert_eq!(line.toward(560, true), 560);
         assert_eq!(line.toward(560, false), 534);
+        assert_eq!([0, 500, 700].map(|top| line.visible(top)), [534, 500, 534]);
         // What is in view stays there with "minimize editor scrolling".
         let line = Vertical { settings: ScrollSettings { refrain: true, ..Default::default() }, ..line };
         assert_eq!(line.toward(560, false), 560);
@@ -390,17 +426,20 @@ mod tests {
         let far = |line: Vertical| Vertical { settings: ScrollSettings { vertical_jump: 50, ..settings }, ..line };
         assert_eq!(far(line(9)).relative(0), 160);
         assert_eq!(far(line(9)).relative(200), 20);
-        assert_eq!(horizontal_offset(377, 0, 400, 8, settings), 40);
-        assert_eq!(horizontal_offset(100, 80, 400, 8, settings), 40);
+        assert_eq!(horizontal_offset(377, 0, 400, 8, false, settings), 40);
+        assert_eq!(horizontal_offset(100, 80, 400, 8, false, settings), 40);
     }
 
     #[test]
     fn scrolls_sideways_with_three_columns_around_the_caret() {
-        assert_eq!(horizontal_offset(100, 0, 400, 8, Default::default()), 0);
-        assert_eq!(horizontal_offset(376, 0, 400, 8, Default::default()), 0);
-        assert_eq!(horizontal_offset(377, 0, 400, 8, Default::default()), 1);
-        assert_eq!(horizontal_offset(100, 200, 400, 8, Default::default()), 76);
-        assert_eq!(horizontal_offset(100, 0, 40, 8, Default::default()), 80);
+        assert_eq!(horizontal_offset(100, 0, 400, 8, false, Default::default()), 0);
+        assert_eq!(horizontal_offset(376, 0, 400, 8, false, Default::default()), 0);
+        assert_eq!(horizontal_offset(377, 0, 400, 8, false, Default::default()), 1);
+        assert_eq!(horizontal_offset(100, 200, 400, 8, false, Default::default()), 76);
+        assert_eq!(horizontal_offset(100, 0, 40, 8, false, Default::default()), 80);
+        // One that is to show the text's start does if the caret shows there.
+        assert_eq!(horizontal_offset(100, 200, 400, 8, true, Default::default()), 0);
+        assert_eq!(horizontal_offset(500, 600, 400, 8, true, Default::default()), 476);
     }
 
     #[test]

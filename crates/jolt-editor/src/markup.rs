@@ -13,6 +13,7 @@
 
 use gpui::{App, Hsla, SharedString, Window};
 use jolt_ui::ActiveTheme as _;
+use jolt_ui::editor_hint::GutterTooltip;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -91,7 +92,7 @@ pub struct GutterIcon {
     /// The icon's path and its width and height.
     pub path: SharedString,
     pub size: f32,
-    pub tooltip: Option<SharedString>,
+    pub tooltip: Option<GutterTooltip>,
     pub on_click: GutterIconAction,
     /// Shown but not working yet: marked so.
     pub unported: bool,

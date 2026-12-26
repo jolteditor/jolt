@@ -10,6 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
+use jolt_ui::popup_menu::ActionTexts;
+
 use crate::diff_viewer::ChangeList;
 
 /// Where one side of a change comes from (`ContentRevision`).
@@ -58,16 +60,42 @@ impl ChangeRequest {
         (&self.before, &self.after, self.staging) == (&other.before, &other.after, other.staging)
     }
 
-    /// The changed file's name (`ChangesUtil.getFilePath`'s name: the file after the change, or
-    /// before it when it is gone).
-    pub(crate) fn file_name(&self) -> String {
-        let path = self.after.as_ref().or(self.before.as_ref()).map(|(_, path)| path.as_path());
-        path.and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+    /// Whether a comparison of one is a comparison of the other: they may count in different groups.
+    pub(crate) fn shows_the_same(&self, other: &Self) -> bool {
+        *self == Self { group: self.group, ..other.clone() }
     }
 
-    /// The file in the work tree the change's right side shows, which Jump to Source opens.
+    /// What taking the text of the left or the right side is called in the staging area (`GitStageDiffUtil`).
+    pub(crate) fn accept_texts(&self, cx: &gpui::App) -> [Option<gpui::SharedString>; 2] {
+        let text = |bundle, key| ActionTexts::message(bundle, key, &[], cx);
+        match (&self.before, &self.after) {
+            (Some((Revision::Staged, _)), Some((Revision::Local, _))) if self.staging => [
+                text("messages.DiffBundle", "action.presentation.diff.revert.text"),
+                text("messages.GitBundle", "action.label.add.unstaged.range"),
+            ],
+            (Some(_), Some((Revision::Staged, _))) if self.staging => [text("messages.GitBundle", "action.label.reset.staged.range"), None],
+            _ => [None, None],
+        }
+    }
+
+    /// The changed file (`ChangesUtil.getFilePath`): after the change, or before it when it is gone.
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.after.as_ref().or(self.before.as_ref()).map(|(_, path)| path.as_path())
+    }
+
+    /// The changed file's name.
+    pub(crate) fn file_name(&self) -> String {
+        self.path().and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    /// The file in the work tree the change's right side shows.
     pub(crate) fn local_path(&self) -> Option<&Path> {
         self.after.as_ref().filter(|(revision, _)| *revision == Revision::Local).map(|(_, path)| path.as_path())
+    }
+
+    /// Each side's file in the work tree (`FileContextByPath`), if there is one at its path: Jump to Source opens it.
+    pub(crate) fn source_paths(&self) -> [Option<PathBuf>; 2] {
+        [&self.before, &self.after].map(|side| side.as_ref().map(|(_, path)| path.clone()).filter(|path| path.is_file()))
     }
 
     /// Each side's path as its title shows it (`DiffTitleWithDetailsCustomizers.getTitleCustomizers`):

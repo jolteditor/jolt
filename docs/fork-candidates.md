@@ -707,6 +707,15 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `take_carets_back` in `crates/jolt-editor/src/editor/undoing.rs`.
 - **Fork:** only if the change is out of view.
 
+### Undo's name after copying a change in a comparison
+
+- **IntelliJ:** after the shortcut that copies the selected changes, the Edit menu says "Undo null selected changes": the action has
+  no text yet when its shortcut performs it (`SimpleDiffViewer.ApplySelectedChangesActionBase`). After a click on the arrow it is
+  only "Undo": the click runs in the editor's own unnamed command, which "Replace change" gets lost in
+  (`EditorImpl.runMouseReleasedCommand`).
+- **Jolt:** the same (`copy_selected` and the arrows in `crates/jolt-workbench/src/diff_viewer.rs`).
+- **Fork:** "Undo Revert Change" for both, or whatever the arrow's tooltip says.
+
 ### Moving a last line without a line break adds one
 
 - **IntelliJ:** Move Line Up on the text's last line first gives it a line break (`insertLineBreakInTheEndIfMissing`), and keeps it.

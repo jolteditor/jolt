@@ -467,7 +467,7 @@ impl GitLogView {
             ChangesTreeEvent::Open => this.show_diff(cx),
             ChangesTreeEvent::Perform(id) => this.perform_on_changes(id, cx),
             // The toolbar's actions follow the selection, too.
-            ChangesTreeEvent::SelectionChanged => {
+            ChangesTreeEvent::SelectionChanged { .. } => {
                 this.update_preview(cx);
                 cx.notify();
             }
@@ -3566,8 +3566,17 @@ impl GitLogView {
     /// (`VcsLogEditorDiffPreview`'s tracker), if it is open.
     fn update_preview(&mut self, cx: &mut Context<Self>) {
         if let Some((chain, index)) = self.diff_chain(cx) {
-            cx.emit(crate::commit_view::PreviewChange(chain, index));
+            let has_one_selected = self.changes_tree.read(cx).selected_files(cx).len() == 1;
+            cx.emit(crate::commit_view::PreviewChange { chain, index, has_one_selected, from_refresh: false });
         }
+    }
+
+    /// The diff preview shows `request` now, which the changes' selection follows (`VcsLogDiffPreviewHandler.selectChange`).
+    pub(crate) fn select_shown(&mut self, request: &crate::change_diff::ChangeRequest, cx: &mut Context<Self>) {
+        let Some(path) = self.repository.as_ref().and_then(|repository| request.path()?.strip_prefix(repository.root()).ok()) else {
+            return;
+        };
+        self.changes_tree.update(cx, |tree, cx| tree.select_shown(|file| file.path == path, cx));
     }
 
     /// The chain Show Diff opens.

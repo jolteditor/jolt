@@ -195,17 +195,23 @@ impl ActionAvailability {
     }
 }
 
-/// The keymap's first shortcut of an action as popups show it on macOS
-/// (`KeymapUtil.getFirstKeyboardShortcutText`), for lists built outside the action groups.
+/// The keymap's shortcuts of an action as popups show them on macOS, for lists built outside the action groups.
 #[derive(Clone)]
-pub struct ActionShortcuts(pub std::rc::Rc<dyn Fn(&str) -> Option<SharedString>>);
+pub struct ActionShortcuts(pub std::rc::Rc<dyn Fn(&str) -> Vec<SharedString>>);
 
 impl gpui::Global for ActionShortcuts {}
 
 impl ActionShortcuts {
-    /// The shortcut of the action `id`, if it has one and the app has set the keymap.
+    /// The first shortcut of the action `id` (`KeymapUtil.getFirstKeyboardShortcutText`), if it has one and the app has set the
+    /// keymap.
     pub fn text(id: &str, cx: &App) -> Option<SharedString> {
-        cx.try_global::<Self>().and_then(|shortcuts| (shortcuts.0)(id))
+        cx.try_global::<Self>().and_then(|shortcuts| (shortcuts.0)(id).into_iter().next())
+    }
+
+    /// All its shortcuts in one text (`KeymapUtil.getShortcutsText`), if it has any.
+    pub fn all(id: &str, cx: &App) -> Option<SharedString> {
+        let texts = cx.try_global::<Self>().map(|shortcuts| (shortcuts.0)(id))?;
+        (!texts.is_empty()).then(|| texts.join(" ").into())
     }
 }
 

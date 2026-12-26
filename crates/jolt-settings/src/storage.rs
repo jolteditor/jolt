@@ -31,7 +31,7 @@ use jolt_ui::color_picker::ColorPickerSettings;
 use jolt_ui::lookup_popup::LookupLimits;
 use jolt_ui::name_matcher::MatchingMode;
 
-use crate::pages::{AppearanceOptions, EditorAppearanceOptions, GeneralOptions, GitOptions, UpdateOptions};
+use crate::pages::{AppearanceOptions, DiffSettings, EditorAppearanceOptions, GeneralOptions, GitOptions, UpdateOptions};
 use crate::theme_sync::ThemeSync;
 
 /// UISettings.showInplaceComments and the application-level suffix pairs
@@ -330,6 +330,9 @@ pub fn load(cx: &mut App) {
     }
     if let Some(Value::Object(editing)) = options.get("codeEditing") {
         cx.set_global(code_editing(editing));
+    }
+    if let Some(go_to_next_file) = options.get("diff").and_then(|saved| saved.get("goToNextFile")).and_then(Value::as_bool) {
+        cx.set_global(DiffSettings { go_to_next_file });
     }
     if let Some(Value::Object(git)) = options.get("git") {
         cx.set_global(GitOptions::from_json(git));
@@ -923,6 +926,10 @@ pub fn save(cx: &App) {
     let editing = CodeEditingSettings::get(cx);
     if editing != CodeEditingSettings::default() {
         options.insert("codeEditing".into(), Value::Object(code_editing_json(editing)));
+    }
+    let diff = DiffSettings::get(cx);
+    if diff != DiffSettings::default() {
+        options.insert("diff".into(), json!({ "goToNextFile": diff.go_to_next_file }));
     }
     if let Some(git) = cx.try_global::<GitOptions>() {
         options.insert("git".into(), Value::Object(git.to_json()));

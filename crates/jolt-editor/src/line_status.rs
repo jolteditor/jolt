@@ -7,6 +7,7 @@
 // - platform/diff-impl/src/com/intellij/openapi/vcs/ex/VisibleRangeMerger.java
 // - platform/diff-impl/src/com/intellij/openapi/diff/LineStatusMarkerDrawUtil.java
 // - platform/diff-impl/src/com/intellij/openapi/diff/LineStatusMarkerColorScheme.kt
+// - platform/util/diff/src/com/intellij/util/diff/Diff.kt (translateLine)
 
 //! The lines a document changed against its VCS base (`LineStatusTracker`'s ranges), and how
 //! the gutter marks them in the New UI: rounded bars beside the folding outline.
@@ -286,6 +287,22 @@ pub fn compute(base: &str, current: &str) -> Vec<LineStatusRange> {
     jolt_diff::line_status_ranges(&normalized(current), &normalized(base)).into_iter().map(of_change).collect()
 }
 
+/// Where a line of the base is in the document, or the change that it went in (`Diff.translateLine`).
+pub fn translate_line(line: usize, changes: &[LineStatusRange]) -> Result<usize, LineStatusRange> {
+    match changes.iter().rev().find(|change| change.vcs_line1 <= line) {
+        Some(change) if line < change.vcs_line2 => Err(*change),
+        Some(change) => Ok(change.line2 + line - change.vcs_line2),
+        None => Ok(line),
+    }
+}
+
+/// Where a line of one text is in another, whatever white space is around the lines; a changed one is where its change starts
+/// (`Diff.translateLine` with `approximate`).
+pub fn approximate_line(before: &str, after: &str, line: usize) -> usize {
+    let trimmed = |text: &str| text.lines().map(|line| line.trim_matches(|char| char <= ' ')).collect::<Vec<_>>().join("\n");
+    translate_line(line, &compute(&trimmed(before), &trimmed(after))).unwrap_or_else(|change| change.line1)
+}
+
 /// The ranges for the gutter, with the parts of the modified ones (`isDetectWhitespaceChangedLines`, on by default).
 pub fn compute_marked(base: &str, current: &str) -> Vec<MarkedRange> {
     let (base, current) = (normalized(base), normalized(current));
@@ -326,6 +343,14 @@ pub const HOVERED_MARKER_EXTRA_WIDTH: f32 = 3.;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lines_in_another_text() {
+        let (before, after) = ("a\nb\nc\nd\n", "x\n  a\nB\nB2\nc \nd\n");
+        assert_eq!([0, 1, 2, 3].map(|line| approximate_line(before, after, line)), [1, 2, 4, 5]);
+        let changes = compute(before, "a\nc\nd\n");
+        assert_eq!([0, 1, 2].map(|line| translate_line(line, &changes).ok()), [Some(0), None, Some(1)]);
+    }
 
     #[test]
     fn touching_changes_are_one_block() {

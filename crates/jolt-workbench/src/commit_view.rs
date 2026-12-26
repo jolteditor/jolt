@@ -54,15 +54,22 @@ use crate::context_menus::{ChangesSelection, Lead};
 use crate::editor_area::EditorArea;
 use crate::message_history::{self, FieldBounds};
 use crate::project_view::{OpenFile, file_icon_for};
-use crate::stage_tree::{self, Kind, NodeId, Operation, Place};
+use crate::stage_tree::{self, FileEntry, Kind, NodeId, Operation, Place};
 use message_policy::MessagePolicy;
 use progress_panel::ProgressPanel;
 
 /// What the trees' selections can have done to them from the keyboard: the actions of `ChangesViewPopupMenu` and `Git.Stage.Tree.Menu`
 /// that work.
-const CHANGES_ACTIONS: [&str; 6] =
-    ["ChangesView.Revert", "Diff.ShowDiff", "Diff.ShowStandaloneDiff", "EditSource", "$Delete", "ChangesView.AddUnversioned"];
-const STAGE_ACTIONS: [&str; 4] = ["Diff.ShowDiff", "Diff.ShowStandaloneDiff", "EditSource", "$Delete"];
+const CHANGES_ACTIONS: [&str; 7] = [
+    crate::changes_tree::OPEN_PREVIEW,
+    "ChangesView.Revert",
+    "Diff.ShowDiff",
+    "Diff.ShowStandaloneDiff",
+    "EditSource",
+    "$Delete",
+    "ChangesView.AddUnversioned",
+];
+const STAGE_ACTIONS: [&str; 5] = [crate::changes_tree::OPEN_PREVIEW, "Diff.ShowDiff", "Diff.ShowStandaloneDiff", "EditSource", "$Delete"];
 
 /// `ChangesViewCommitPanelSplitter`: the changes take this much of the height.
 const PROPORTION: f32 = 0.6;
@@ -209,7 +216,15 @@ impl EventEmitter<ShowDiff> for CommitView {}
 /// Emitted as the tree's selection or changes change, for its diff preview to follow while it is
 /// open (`TreeHandlerDiffRequestProcessor`'s `ON_SELECTION_CHANGE` and `ON_MODEL_CHANGE`): the
 /// chain and the change to show, as Show Diff would.
-pub struct PreviewChange(pub Vec<crate::change_diff::ChangeRequest>, pub usize);
+pub struct PreviewChange {
+    pub(crate) chain: Vec<crate::change_diff::ChangeRequest>,
+    pub(crate) index: usize,
+    /// Whether one file is selected, the one at `index`: the chain is every file. Else the chain is what is selected, any of
+    /// which may show.
+    pub(crate) has_one_selected: bool,
+    /// The files were read again, nothing was selected.
+    pub(crate) from_refresh: bool,
+}
 
 impl EventEmitter<PreviewChange> for CommitView {}
 
@@ -267,8 +282,8 @@ impl CommitView {
             // `CommitChangesViewWithToolbarPanel.handleEnterOrDoubleClick` with `SHOW_EDITOR_PREVIEW_ON_DOUBLE_CLICK`, on by
             // default.
             ChangesTreeEvent::Open => this.show_diff(cx),
-            ChangesTreeEvent::SelectionChanged => {
-                this.update_preview(cx);
+            ChangesTreeEvent::SelectionChanged { from_refresh } => {
+                this.update_preview(*from_refresh, cx);
                 cx.notify();
             }
             ChangesTreeEvent::InclusionChanged => {
@@ -277,6 +292,7 @@ impl CommitView {
             }
             ChangesTreeEvent::ContextMenu(position) => cx.emit(ShowChangesMenu { position: *position }),
             ChangesTreeEvent::Operation(..) => {}
+            ChangesTreeEvent::Perform(id) if id == crate::changes_tree::OPEN_PREVIEW => this.show_diff(cx),
             ChangesTreeEvent::Perform(id) => cx.emit(PerformOnSelection(id.clone())),
             ChangesTreeEvent::ShowIgnored => this.refresh(cx),
             ChangesTreeEvent::Browse(kind) => cx.emit(BrowseFiles(*kind)),
@@ -293,10 +309,11 @@ impl CommitView {
         cx.subscribe(&stage_tree, |this, _, event: &ChangesTreeEvent, cx| match event {
             // `GitStageEditorDiffPreview.isPreviewOnDoubleClick` and `isPreviewOnEnter`.
             ChangesTreeEvent::Open => this.show_diff(cx),
-            ChangesTreeEvent::SelectionChanged => this.update_preview(cx),
+            ChangesTreeEvent::SelectionChanged { from_refresh } => this.update_preview(*from_refresh, cx),
             ChangesTreeEvent::InclusionChanged => {}
             ChangesTreeEvent::ContextMenu(position) => cx.emit(ShowStageMenu { position: *position }),
             ChangesTreeEvent::Operation(operation, paths) => this.perform(*operation, paths.clone(), cx),
+            ChangesTreeEvent::Perform(id) if id == crate::changes_tree::OPEN_PREVIEW => this.show_diff(cx),
             ChangesTreeEvent::Perform(id) => cx.emit(PerformOnSelection(id.clone())),
             ChangesTreeEvent::ShowIgnored => this.refresh(cx),
             ChangesTreeEvent::Browse(kind) => cx.emit(BrowseFiles(*kind)),
@@ -422,7 +439,7 @@ impl CommitView {
                     Err(error) => this.error = Some(error.to_string().into()),
                 }
                 this.rebuild_trees(cx);
-                this.update_preview(cx);
+                this.update_preview(true, cx);
                 cx.notify();
             })
             .ok();
@@ -431,20 +448,41 @@ impl CommitView {
     }
 
     /// The chain the diff preview shows: the changes tree's (`diff_chain`) or the staging tree's
-    /// selected files.
+    /// (`GitStageDiffPreviewHandler`), of whose files those shown as a three-way merge are left out.
     fn preview_chain(&self, cx: &App) -> (Vec<crate::change_diff::ChangeRequest>, usize) {
-        if self.staging {
-            let chain =
-                self.stage_selection(cx).iter().filter_map(|(kind, status, path)| self.stage_request(*kind, *status, path)).collect();
-            return (chain, 0);
+        if !self.staging {
+            return self.diff_chain(cx);
         }
-        self.diff_chain(cx)
+        let (files, index) = self.stage_tree.read(cx).selection_or_all(cx);
+        let request = |file: &&FileEntry| self.stage_request(file.kind, file.status, &file.path);
+        let before = files[..index].iter().filter_map(request).count();
+        (files.iter().filter_map(request).collect(), before)
     }
 
-    /// Lets the diff preview follow the tree, if it is open.
-    fn update_preview(&mut self, cx: &mut Context<Self>) {
+    /// Lets the diff preview follow the tree, if it is open: its selection, or its files read again (`from_refresh`).
+    fn update_preview(&mut self, from_refresh: bool, cx: &mut Context<Self>) {
         let (chain, index) = self.preview_chain(cx);
-        cx.emit(PreviewChange(chain, index));
+        let tree = if self.staging { &self.stage_tree } else { &self.changes_tree };
+        let has_one_selected = tree.read(cx).selected_files(cx).len() == 1;
+        cx.emit(PreviewChange { chain, index, has_one_selected, from_refresh });
+    }
+
+    /// The diff preview shows `request` now, which the tree's selection follows (`selectChange`).
+    pub(crate) fn select_shown(&mut self, request: &crate::change_diff::ChangeRequest, cx: &mut Context<Self>) {
+        let root = self.absolute(Path::new(""));
+        let Some(path) = request.path().and_then(|path| path.strip_prefix(&root).ok()) else { return };
+        let tree = if self.staging { self.stage_tree.clone() } else { self.changes_tree.clone() };
+        let files: Vec<FileEntry> = tree.read(cx).all_files().into_iter().filter(|file| file.path == path).cloned().collect();
+        let shown = files.into_iter().find(|file| {
+            let of_file = match self.staging {
+                true => self.stage_request(file.kind, file.status, &file.path),
+                false => self.change_request(&file.path),
+            };
+            of_file.is_some_and(|of_file| of_file.is_same_change(request))
+        });
+        if let Some(shown) = shown {
+            tree.update(cx, |tree, cx| tree.select_shown(|file| *file == shown, cx));
+        }
     }
 
     /// A path from the repository root as an absolute path.
