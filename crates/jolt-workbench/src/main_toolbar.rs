@@ -29,7 +29,7 @@ use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, window_header};
 use crate::branch_widget::BranchWidget;
 
 /// `CompactHeaderView`: the window's title (`SimpleCustomDecorationPath`) in a narrow header, in place of the toolbar.
-pub fn render_compact(title: &str, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+pub fn render_compact(title: &str, on_click: WidgetClick, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     /// `SimpleCustomDecorationPath.insets`.
     const TOP_INSET: i32 = 2;
     let theme = cx.theme();
@@ -37,8 +37,11 @@ pub fn render_compact(title: &str, window: &mut Window, cx: &mut App) -> impl In
     let label = jolt_ui::gui_form::label_size(title, window, cx);
     let height = main_toolbar::COMPACT_HEADER_HEIGHT;
     let background = main_toolbar::background(theme, active);
-    // A header of the app's own has the title between the icon and the buttons.
-    let room = window_header::frame_room(window, cx).unwrap_or_default();
+    // A header of the app's own has the title between the menu's button and the window's.
+    let button = menu_button(height, false, &on_click, window, cx);
+    let theme = cx.theme();
+    let mut room = window_header::frame_room(window, cx).unwrap_or_default();
+    room.left += px(menu_button_width(window, cx));
     let width = f32::from(window.viewport_size().width - room.left - room.right - room.border * 2.) as i32;
     // `GridBagLayout` has the label's cell in the middle, at whole pixels, also one wider than the window.
     let left = (width - label.width) / 2 + f32::from(room.left) as i32;
@@ -54,7 +57,69 @@ pub fn render_compact(title: &str, window: &mut Window, cx: &mut App) -> impl In
         .bg(background)
         .child(window_header::drag_area().absolute().top_0().bottom_0().left(room.left).right(room.right))
         .children(label)
+        .children(button)
         .children(controls)
+}
+
+/// What the main menu unfolds over, its button at the left (`ExpandableMenu`'s `headerContent`): the header between the
+/// window's icon and its buttons, or the whole main toolbar (`MenuButtonInToolbarMainToolbarFlavor`). None where the system has
+/// a menu bar.
+fn menu_bounds(height: Pixels, window: &Window, cx: &App) -> Option<gpui::Bounds<Pixels>> {
+    let toolbar = || gpui::Bounds::new(gpui::Point::default(), gpui::size(window.viewport_size().width, height));
+    window_header::frame_content(height, window, cx).or_else(|| window_header::is_menu_in_toolbar(window, cx).then(toolbar))
+}
+
+/// The menu button's width, where the window has one.
+fn menu_button_width(window: &Window, cx: &App) -> f32 {
+    menu_bounds(px(0.), window, cx).map_or(0., |_| main_toolbar::button_size(cx.theme()).into())
+}
+
+/// `MainMenuButton`: as high as the header, its look inset by an eighth of that.
+fn menu_button(height: Pixels, gradient: bool, on_click: &WidgetClick, window: &Window, cx: &App) -> Option<Div> {
+    /// `JBUI.CurrentTheme.Toolbar.burgerMenuButtonIconSize`.
+    const ICON_SIZE: f32 = 20.;
+    let content = menu_bounds(height, window, cx)?;
+    let border = window_header::border_width(window, cx);
+    let theme = cx.theme();
+    let inset = (height / 8.).floor();
+    let width = px(menu_button_width(window, cx));
+    let help = HelpTooltip::new(bundle("IdeBundle", "main.toolbar.menu.button", &[], cx))
+        .shortcut(ActionShortcuts::text(crate::main_menu::SHOW_MENU, cx));
+    let button = ActionButton::new("main-menu", general::WINDOWS_MENU_20)
+        .dark_icon(is_dark_on_light(theme))
+        .help(help)
+        .area(gpui::size(width, height - inset * 2.))
+        .icon_size(px(ICON_SIZE))
+        .radius(main_toolbar::button_radius(theme))
+        .hover_background(main_toolbar::icon_hover_background(theme, gradient))
+        .pressed_background(main_toolbar::icon_pressed_background(theme, gradient));
+    let button = clickable(div().child(button), ToolbarWidget::MainMenu, on_click);
+    Some(div().absolute().left(content.left() - border).top(inset).child(button))
+}
+
+/// The main menu's part of the header, with the project's gradient unless it is the narrow one (`ExpandableMenu`).
+pub fn menu_header(
+    model: &MainToolbarModel,
+    frame: Option<FrameGradient>,
+    height: Pixels,
+    compact: bool,
+    window: &Window,
+    cx: &App,
+) -> Option<jolt_ui::menu_bar::Header> {
+    let bounds = menu_bounds(height, window, cx)?;
+    let border = window_header::border_width(window, cx);
+    let theme = cx.theme();
+    let background = main_toolbar::background(theme, jolt_ui::popup_window::is_active(window, cx));
+    let (color, left) = (model.color_index(), toolbar_left(window, cx));
+    let gradient = (model.gradient && !compact).then(|| -> jolt_ui::menu_bar::Backdrop {
+        std::rc::Rc::new(move |_, cx| {
+            let theme = cx.theme();
+            let gradient =
+                if theme.is_islands() { frame.map(FrameGradient::render) } else { header_gradient(color, left, background, theme) };
+            div().absolute().left(border).top(border).size_full().children(gradient).into_any_element()
+        })
+    });
+    Some(jolt_ui::menu_bar::Header { bounds, background, gradient })
 }
 
 /// Width kept free for the macOS window buttons (`macWindowButtonsGap`), which stay 52 wide whatever the UI's scale, with a gap
@@ -63,9 +128,15 @@ pub(crate) fn mac_window_buttons_gap() -> f32 {
     if cfg!(target_os = "macos") { 26. + 52. / jolt_ui::ide_scale::factor() } else { 0. }
 }
 
-/// Where the toolbar starts in the header: after the window buttons, or the window's icon.
+/// Where the toolbar starts in the header: after the window buttons, or the window's icon and the menu's button.
 pub fn toolbar_left(window: &Window, cx: &App) -> f32 {
-    window_header::frame_room(window, cx).map_or_else(mac_window_buttons_gap, |room| room.left.into())
+    let menu = menu_button_width(window, cx);
+    match window_header::frame_room(window, cx) {
+        Some(room) => f32::from(room.left) + menu,
+        // The first of the toolbar's widgets.
+        None if menu > 0. => menu + LAYOUT_GAP as f32,
+        None => mac_window_buttons_gap(),
+    }
 }
 
 /// `MainToolbar`'s `layoutGap`: its `HorizontalLayout` gap, of which it keeps four out of the width
@@ -145,6 +216,8 @@ pub fn stored_color_index(root: &std::path::Path) -> Option<usize> {
 /// The main toolbar's widgets and buttons that open something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolbarWidget {
+    /// `MainMenuButton`.
+    MainMenu,
     /// `ProjectToolbarWidgetAction`.
     Project,
     /// The VCS widget (`GitToolbarWidgetAction`).
@@ -184,6 +257,7 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &mut Wind
     // `LinuxFrameButton.updateUI`: the icons are for the active window's background.
     let controls = window_header::frame_controls(height, main_toolbar::background(cx.theme(), true), window, cx);
     let header = window_header::moves_window(div().id("main-toolbar"), window, cx);
+    let menu = menu_button(height, model.gradient, &on_click, window, cx);
     let on_dark = is_dark_on_light(cx.theme());
     let click = on_click.clone();
     let update =
@@ -283,13 +357,14 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &mut Wind
         // With Islands the frame gradient shows through the toolbar.
         .when(!theme.is_islands(), |d| {
             let background = main_toolbar::background(theme, active);
-            d.bg(background).children(model.gradient.then(|| header_gradient(model, left, background, theme)).flatten())
+            d.bg(background).children(model.gradient.then(|| header_gradient(model.color_index(), left, background, theme)).flatten())
         })
         .text_color(main_toolbar::foreground(theme))
         .text_size(main_toolbar::font_size(theme))
         // The header leaves `macWindowButtonsGap` free, or the room for the window's own icon and buttons.
         .child(div().w(px(left)).flex_none())
         .child(toolbar)
+        .children(menu)
         .child(div().w(right).flex_none())
         .children(controls)
 }
@@ -453,10 +528,10 @@ impl FrameGradient {
 
 /// The gradient of the themes without islands (`ProjectWindowCustomizerService.paint`): the header's background turns into
 /// the project's color toward the project icon and back within `ide.colorful.toolbar.gradient.radius` of it.
-fn header_gradient(model: &MainToolbarModel, left: f32, background: gpui::Hsla, theme: &Theme) -> Option<AnyElement> {
+fn header_gradient(color: usize, left: f32, background: gpui::Hsla, theme: &Theme) -> Option<AnyElement> {
     const RADIUS: f32 = 300.;
     const SATURATION: f64 = 0.85;
-    let color = theme.color_opt(&format!("RecentProject.Color{}.MainToolbarGradientStart", model.color_index()))?;
+    let color = theme.color_opt(&format!("RecentProject.Color{color}.MainToolbarGradientStart"))?;
     let blended = jolt_ui::color_util::blend_colors_in_rgb(background, color, SATURATION * f64::from(color.a));
     let offset = f32::from(project_icon_center(left, theme));
     let left = (offset - RADIUS).max(0.).trunc();

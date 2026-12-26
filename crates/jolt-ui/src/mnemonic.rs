@@ -9,6 +9,8 @@
 //! button's text, and `DialogUtil.setTextWithMnemonic` (once the button is in a window,
 //! `MnemonicHelper`) into the text the button shows.
 
+use gpui::{Pixels, SharedString, Window};
+
 /// `BundleBase.MNEMONIC`: the character the mnemonic's letter follows.
 pub const MNEMONIC: char = '\u{1B}';
 
@@ -91,6 +93,39 @@ pub fn dialog_button_text(option: &str) -> String {
 /// The text the dialog button shows once `MnemonicHelper` has taken its marker out.
 pub fn dialog_button_label(option: &str) -> String {
     without_marker(&dialog_button_text(option))
+}
+
+/// The mnemonic of a menu's text (`TextWithMnemonic`): the text, and which of its characters it is. An item whose owner
+/// gives it another text has none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mnemonic {
+    text: SharedString,
+    index: usize,
+}
+
+impl Mnemonic {
+    pub fn new(text: impl Into<SharedString>, index: usize) -> Self {
+        Self { text: text.into(), index }
+    }
+
+    /// The character's place in `text`, if the mnemonic is of that text.
+    pub fn index_in(&self, text: &str) -> Option<usize> {
+        (self.text.as_ref() == text).then_some(self.index)
+    }
+
+    /// Its letter, in lower case.
+    pub fn letter(&self) -> Option<char> {
+        self.text.chars().nth(self.index)?.to_lowercase().next()
+    }
+}
+
+/// Where the line under the character at `index` starts and how wide it is
+/// (`BasicGraphicsUtils.drawStringUnderlineCharAt`, which puts it a pixel under the baseline).
+pub fn underline(text: &str, index: usize, font: &gpui::Font, size: Pixels, window: &Window) -> Option<(f32, f32)> {
+    let before: String = text.chars().take(index).collect();
+    let letter = text.chars().nth(index)?.to_string();
+    let width = |text: &str| f32::from(crate::text_metrics::java_string_width(text, font, size, window));
+    Some((width(&before), width(&letter)))
 }
 
 #[cfg(test)]

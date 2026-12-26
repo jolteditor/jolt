@@ -210,6 +210,42 @@ pub mod main_toolbar {
     }
 }
 
+/// The items of a menu bar (`IdeaMenuUI`, `DarculaMenuItemBorder`, `JBUI.CurrentTheme.MainMenu`).
+pub mod main_menu {
+    use super::*;
+
+    pub fn foreground(t: &Theme) -> Hsla {
+        t.color_chain(&["MainMenu.foreground", "Menu.foreground"], 0xD1D3D9)
+    }
+
+    pub fn selection_foreground(t: &Theme) -> Hsla {
+        t.color_chain(&["MainMenu.selectionForeground", "Menu.selectionForeground"], 0xD1D3D9)
+    }
+
+    /// `UIUtil.getMenuItemDisabledForeground`.
+    pub fn disabled_foreground(t: &Theme) -> Hsla {
+        t.color_or("MenuItem.disabledForeground", 0x4C4F56)
+    }
+
+    /// `IdeMenuHelper.updateUI`: another one where the project's gradient is behind the menu.
+    pub fn selection_background(t: &Theme, gradient: bool) -> Hsla {
+        let key = if gradient { "MainMenu.transparentSelectionBackground" } else { "MainMenu.selectionBackground" };
+        t.color_chain(&[key, "Menu.selectionBackground"], 0x2A4371)
+    }
+
+    /// How far the selection stays from an item's edges.
+    pub fn selection_insets(t: &Theme, full_screen: bool) -> Edges<Pixels> {
+        if full_screen {
+            return t.insets("MainMenu.Selection.fullScreenOuterInsets", Insets::new(2, 0, 2, 0));
+        }
+        t.insets("MainMenu.Selection.outerInsets", Insets::new(5, 0, 5, 0))
+    }
+
+    pub fn selection_radius(t: &Theme, full_screen: bool) -> Pixels {
+        if full_screen { radius(t.int("MainToolbar.Selection.fullScreenArc", 8)) } else { main_toolbar::dropdown::radius(t) }
+    }
+}
+
 pub mod run_widget {
     use super::*;
 

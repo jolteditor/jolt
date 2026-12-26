@@ -82,7 +82,7 @@ pub const PAGES: &[Page] = &[
     page!("list", "List", LISTS, ["jb_list", "list_filter", "elements_chooser"], lists::list),
     page!("table", "Table", LISTS, ["table", "table_header"], lists::table),
     page!("editable-table", "Editable table", LISTS, ["editable_table"], lists::editable_table),
-    page!("menus", "Menus", POPUPS, ["popup_menu"], popups::menus),
+    page!("menus", "Menus", POPUPS, ["popup_menu", "menu_bar"], popups::menus),
     page!("list-popups", "List popups", POPUPS, ["list_popup", "popup_window"], popups::list_popups),
     page!("completion", "Completion", POPUPS, ["lookup_popup"], completion::completion),
     page!("documentation", "Documentation", POPUPS, ["highlight_hover_popup", "documentation_pane"], documentation::documentation),

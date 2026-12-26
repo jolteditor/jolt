@@ -2402,6 +2402,12 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`crates/jolt-ui/src/window_header.rs`), but dialogs draw their own where the window manager has none.
 - **Fork:** the same header everywhere, with the desktop theme's icons.
 
+### The app's icon in a window's header is larger than IntelliJ's
+
+- **IntelliJ:** 16 px (`CustomHeader`, `loadSmallApplicationIcon`).
+- **Jolt:** already different: 24 px, in the middle of the same room, so nothing else moves. The logo has seven lines, which
+  are only a pixel high in 16 px (`crates/jolt-ui/src/window_header.rs`).
+
 ### A color field cuts off the digits of a color with opacity
 
 - **IntelliJ:** `ColorPanel`'s field is nine characters wide, but the width leaves out the field's margins (9 and 6). Six digits

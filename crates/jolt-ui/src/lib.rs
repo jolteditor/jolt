@@ -75,6 +75,7 @@ pub mod list_filter;
 pub mod list_popup;
 pub mod list_selection;
 pub mod lookup_popup;
+pub mod menu_bar;
 pub mod mnemonic;
 pub mod name_matcher;
 pub mod notification_balloon;

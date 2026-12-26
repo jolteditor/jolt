@@ -180,8 +180,15 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 - **Works:**
   - Menus come from IntelliJ's action groups, with per-place texts (`<override-text>`).
-  - Native macOS menu bar. Its entries hide, disable and name themselves by the focused editor, tool window, file and
+  - macOS: the system's menu bar. Its entries hide, disable and name themselves by the focused editor, tool window, file and
     repository; compact menus (View, Tools) leave out what is disabled.
+  - Windows and Linux: the menu button in the window's header, or in the main toolbar where the system keeps its title bar
+    (tiling window managers). It unfolds the menu bar over the header with its first menu open.
+    - Mouse: a click opens and closes a menu, moving to another name opens that one, a click elsewhere closes it.
+    - Keys: Alt with a menu's letter or Alt+\ (`MainMenuButton.ShowMenu`), the arrows, Enter, Space, Escape, letters in the open
+      menu. On Windows Alt alone selects the first name, or closes the menu that is open, a context menu too.
+    - Settings…, Check for Updates…, About and Exit are in File and Help, as macOS has them in the application's menu.
+  - Menus underline their letters, but on macOS only if the option is on.
   - Recent Projects, the open projects in the Window menu, Close (All, Other) Projects, Next and Previous Project Window.
   - File Properties: read-only, BOM and line separators, for the open file or files and folders of the Project view.
   - Actions that name themselves in code have their names (`scripts/action-texts.py`), so Find Action and the keymap list them.
@@ -192,6 +199,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     tab.
 - **Checked:** the main menu's entries, texts and states with a Java file, a text file and the Project view
   focused. The Copy popup from the main menu, its place and texts.
+- **Checked:** on Windows, the unfolded menu bar and the File, Edit and Build menus against the reference: the bar, the
+  popups' and a submenu's places, the names, the rows and the keys. Only the text's smoothing differs. Not the light theme, other
+  scales or Linux.
 - **Checked:** the Project view, editor, editor tab, gutter, Commit tree, Git log, tool window
   (gear, header, tab) and stripe menus list the reference's entries, apart from plugins Jolt
   replaces (Java's Analyze and Copy Classes, Kotlin Script).
@@ -202,7 +212,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Repair IDE on File in the Project view menu.
   - Titled separators (Configure Local Changes' "Display as") show as plain lines.
   - Mark Directory As's source roots and Checkout Revision are listed but marked.
-  - Main menu: not there on Windows and Linux.
+  - Main menu on Windows and Linux: always under the menu button (`MainMenuDisplayMode`'s other two ways are missing); none in
+    full screen but by its keys' actions; the button can't be focused; a toggle with an icon has a check mark in place of a
+    framed icon; pressing on a menu, moving to an entry and letting go doesn't choose it.
+  - Actions and groups that name themselves in code, as they show, have no letter underlined.
   - Main menu: File > New has no Project…, Get from Version Control… or file templates.
   - Main menu: 190 of 381 items are enabled with a text file open (none in Help, Run, Tools).
   - Main menu: actions on files use those of the Project view, the navigation bar, the Commit and Structure tool windows
@@ -213,7 +226,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - File Properties: Associate with File Type; line separators skip IntelliJ's ignored files only by name.
   - Close Project quits after the last one: there is no welcome screen. Merge All Project Windows, grouped
     recent projects and Manage Projects….
-  - No menu button on Linux and Windows.
   - The Keymap page's gaps are under [Keymap page](#keymap-page).
   - Shortcuts with Shift and a digit or sign work on a US keyboard layout only.
 - **Differs:**

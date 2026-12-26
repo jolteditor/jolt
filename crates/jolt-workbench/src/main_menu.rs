@@ -36,6 +36,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{App, AppContext as _, Global};
+use jolt_ui::menu_bar::BarMenu;
+use jolt_ui::mnemonic::Mnemonic;
 use jolt_ui::popup_menu::{ActionTexts, MenuEntry, MenuIcon, MenuItem};
 
 use crate::context_menus::FileContext;
@@ -257,8 +259,6 @@ const NEVER_APPLY: &[&str] = &[
     "SendFeedback",
     // Windows.
     "ResetWindowsDefenderNotification",
-    // In the application's menu instead (`ActionPlaces.isMacSystemMenuAction`).
-    "CheckForUpdate",
 ];
 
 /// Actions that hide without an editor.
@@ -274,12 +274,33 @@ const NAMED: [(&str, &str, &str); 6] = [
     ("ImportTestsFromFile", "messages.SmRunnerBundle", "sm.test.runner.import.test"),
 ];
 
-/// The text of an action that names itself in its code.
-pub fn own_text(id: &str, cx: &App) -> Option<String> {
-    if let Some((_, bundle, key)) = NAMED.iter().find(|(named, ..)| *named == id) {
-        return Some(message(bundle, key, &[], cx));
+/// A text and the mnemonic in it (`TextWithMnemonic`).
+pub struct MarkedText {
+    pub text: String,
+    pub mnemonic: Option<Mnemonic>,
+}
+
+impl MarkedText {
+    /// A text with the mnemonic's marker still in it.
+    fn new(text: &str) -> Self {
+        let (text, index) = jolt_actions::split_mnemonic(text);
+        Self { mnemonic: index.map(|index| Mnemonic::new(text.clone(), index)), text }
     }
-    Some(match id {
+
+    fn message(bundle: &str, key: &str, args: &[&str], cx: &App) -> Self {
+        Self::new(&ActionTexts::message(bundle, key, args, cx).unwrap_or_default())
+    }
+}
+
+/// The text of an action that names itself in its code.
+pub fn own_text(id: &str, cx: &App) -> Option<MarkedText> {
+    let marked = |bundle: &str, key: &str, args: &[&str]| Some(MarkedText::message(bundle, key, args, cx));
+    if let Some((_, bundle, key)) = NAMED.iter().find(|(named, ..)| *named == id) {
+        return marked(bundle, key, &[]);
+    }
+    let text = match id {
+        // `CommonBundle.settingsAction`, `action.settings`; the application's menu has it on macOS.
+        "ShowSettings" => "Se_ttings…".to_owned(),
         // `addTextOverride(ActionPlaces.MAIN_MENU)`: `GotoClassPresentationUpdater.getActionTitle`.
         "GotoClass" => {
             let kind = message("messages.IdeBundle", "go.to.class.kind.text", &[], cx);
@@ -290,17 +311,21 @@ pub fn own_text(id: &str, cx: &App) -> Option<String> {
         // `SwitchIdeScaleAction.update`.
         "SwitchIdeScaleAction" => {
             let scale = jolt_ui::ide_scale::IdeScale::get(cx).current().to_string();
-            message("messages.UIBundle", "switch.ide.scale.action.format", &[&scale], cx)
+            return marked("messages.UIBundle", "switch.ide.scale.action.format", &[&scale]);
         }
-        "Vcs.Show.Log" => message("messages.VcsLogBundle", "action.Vcs.Show.Log.text.template", &["Git"], cx),
+        "Vcs.Show.Log" => return marked("messages.VcsLogBundle", "action.Vcs.Show.Log.text.template", &["Git"]),
         // `MaximizeEditorInSplitAction`'s constructor.
         "MaximizeEditorInSplit" => {
             let text = |key: &str| message("messages.IdeBundle", key, &[], cx);
             format!("{}/{}", text("action.maximize.editor"), text("action.normalize.splits"))
         }
-        "ShowLog" => message("messages.ActionsBundle", "show.log.in.action.text", &[crate::context_menus::file_manager_name()], cx),
+        "ShowLog" => {
+            let manager = crate::context_menus::file_manager_name();
+            return marked("messages.ActionsBundle", "show.log.in.action.text", &[manager]);
+        }
         _ => return None,
-    })
+    };
+    Some(MarkedText::new(&text))
 }
 
 impl Global for MainMenuContext {}
@@ -335,9 +360,11 @@ pub fn shows_group(id: &str, cx: &App) -> bool {
 }
 
 /// `VcsGroupsActionGroup.update`: the version control's name, or what they are called without one.
-pub fn vcs_menu_text(cx: &App) -> String {
-    let in_git = shows_group("Git.MainMenu", cx);
-    if in_git { "Git".into() } else { message("messages.VcsBundle", "vcs.generic.name.with.mnemonic", &[], cx) }
+pub fn vcs_menu_text(cx: &App) -> MarkedText {
+    if shows_group("Git.MainMenu", cx) {
+        return MarkedText::message("messages.GitBundle", "git4idea.vcs.name.with.mnemonic", &[], cx);
+    }
+    MarkedText::message("messages.VcsBundle", "vcs.generic.name.with.mnemonic", &[], cx)
 }
 
 /// The item of a group that shows as one; none for another. It is missing where the group hides.
@@ -399,6 +426,21 @@ pub fn inline_entries(id: &str, cx: &App) -> Option<Vec<MenuEntry>> {
     (id == "CustomLayoutsGroup").then(|| crate::workbench::layouts_menu(cx))
 }
 
+/// The action of the menu button in a window's header (`MainMenuButton`).
+pub const SHOW_MENU: &str = "MainMenuButton.ShowMenu";
+
+/// The main menu's menus and what they show now, for the windows that show it themselves (`IdeJMenuBar`).
+pub struct MainMenus(pub Rc<dyn Fn(&App) -> Vec<BarMenu>>);
+
+impl Global for MainMenus {}
+
+impl MainMenus {
+    pub(crate) fn current(cx: &App) -> Vec<BarMenu> {
+        let Some(menus) = cx.try_global::<Self>().map(|menus| menus.0.clone()) else { return Vec::new() };
+        menus(cx)
+    }
+}
+
 /// How the app rebuilds its menu bar once the context changes.
 pub struct RefreshMenus(pub Rc<dyn Fn(&mut App)>);
 
@@ -431,7 +473,7 @@ pub fn present_main_menu(id: &str, text: &str, cx: &App) -> Option<MenuPresentat
         return Some(MenuPresentation::hidden());
     }
     let own = own_text(id, cx);
-    present_action(id, own.as_deref().unwrap_or(text), state.editor, state, cx)
+    present_action(id, own.as_ref().map_or(text, |own| &own.text), state.editor, state, cx)
 }
 
 /// The same for Search Everywhere's list of actions, in the window it is shown over.
@@ -547,15 +589,7 @@ fn present_action(
         return Some(MenuPresentation { visible, checked: false, enabled: false, text, unported: false });
     }
     let context = state.context.as_ref()?;
-    let mut item = MenuItem {
-        id: id.to_owned().into(),
-        text: text.to_owned().into(),
-        shortcut: None,
-        enabled: false,
-        icon: MenuIcon::None,
-        submenu: None,
-        unported: true,
-    };
+    let mut item = MenuItem { enabled: false, unported: true, ..MenuItem::new(id.to_owned(), text.to_owned()) };
     let visible = crate::context_menus::present_main_menu(&mut item, context)?;
     Some(MenuPresentation {
         checked: item.icon == MenuIcon::Checked,

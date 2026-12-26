@@ -151,7 +151,7 @@ mod tests {
 
     fn item(id: &str, submenu: Option<Vec<MenuEntry>>) -> MenuEntry {
         let (id, icon) = (SharedString::from(id.to_owned()), jolt_ui::popup_menu::MenuIcon::None);
-        MenuEntry::Item(MenuItem { text: id.clone(), id, shortcut: None, enabled: true, icon, submenu, unported: false })
+        MenuEntry::Item(MenuItem { icon, submenu, ..MenuItem::new(id.clone(), id) })
     }
 
     fn ids(entries: &[MenuEntry]) -> Vec<&str> {

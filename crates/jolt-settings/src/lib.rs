@@ -91,6 +91,7 @@ pub fn init(cx: &mut App) {
         cx.set_global(jolt_ui::UiSettings {
             keep_popups_for_toggles: options.keep_popups_for_toggles,
             icons_in_menus: options.icons_in_menus,
+            mnemonics_in_menus: options.mnemonics_in_menu,
             drag_with_alt: options.dnd_with_alt,
         });
     }

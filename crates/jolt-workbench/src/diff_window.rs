@@ -121,6 +121,7 @@ impl Render for DiffWindow {
         div()
             .size_full()
             .on_modifiers_changed(crate::diff_viewer::follow_control_key)
+            .on_modifiers_changed(|_, _, cx| _ = jolt_ui::menu_bar::alt_alone(cx))
             .text_color(jolt_ui::current_theme::editor::foreground(theme))
             .bg(jolt_ui::current_theme::editor::background(theme))
             .children(self.diff.clone())

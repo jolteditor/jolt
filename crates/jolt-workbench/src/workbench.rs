@@ -77,6 +77,7 @@ mod frame_options;
 mod hierarchy;
 mod ide_zoom;
 mod ignoring;
+mod menu;
 pub(crate) mod modal_progress;
 mod navigation_bar;
 use navigation_bar::{choose_nav_bar_option, nav_bar_option};
@@ -172,6 +173,8 @@ pub struct Workbench {
     quick_definition: Option<gpui::Task<()>>,
     /// Double Shift, which opens Search Everywhere.
     double_shift: crate::search_everywhere::DoubleShift,
+    /// The main menu, where the window shows it itself.
+    menu_bar: Entity<jolt_ui::menu_bar::MenuBar>,
     /// The tool window under the mouse, whose header toolbar shows (`isWindowHovered`).
     hovered_tool_window: Option<&'static str>,
     /// The project frame's window, where docking runs even when a floating tool window asks.
@@ -686,6 +689,7 @@ impl Workbench {
         cx.observe(&bookmarks_view, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&bookmarks_view, window, Self::bookmarks_view_event).detach();
         let nav_bar = Self::new_nav_bar(&root, &language_servers, window, cx);
+        let menu_bar = Self::new_menu_bar(window, cx);
 
         let mut workbench = Self {
             floating: Default::default(),
@@ -742,6 +746,7 @@ impl Workbench {
             quick_documentation: None,
             quick_definition: None,
             double_shift: Default::default(),
+            menu_bar,
             hovered_tool_window: None,
             main_window: window.window_handle(),
             docked_sizes: Default::default(),
@@ -1029,6 +1034,7 @@ impl Workbench {
         match widget {
             // `GitToolbarWidgetAction`: the Branches popup.
             ToolbarWidget::Vcs => self.show_branches_popup_under(bounds, window, cx),
+            ToolbarWidget::MainMenu => self.menu_bar.update(cx, |menu, cx| menu.toggle(window, cx)),
             ToolbarWidget::Settings => self.show_settings_entry_point(bounds, window, cx),
             ToolbarWidget::RunConfiguration => self.show_run_configurations(bounds, window, cx),
             ToolbarWidget::RunMore => self.show_run_more(bounds, window, cx),
@@ -4516,10 +4522,20 @@ impl Render for Workbench {
         let compact_header = has_compact_header(cx);
         let toolbar = if compact_header {
             let title = self.frame_title.as_ref().map_or("", |(_, title)| title);
-            main_toolbar::render_compact(title, window, cx).into_any_element()
+            main_toolbar::render_compact(title, on_widget, window, cx).into_any_element()
         } else {
             main_toolbar::render(&self.toolbar, on_widget, window, cx).into_any_element()
         };
+        // `isIslandsGradientEnabled`.
+        let opacity = self.frame_opacity(window, cx);
+        let shows_gradient = cx.theme().is_islands() && self.toolbar.gradient && !compact_header;
+        let gradient = shows_gradient
+            .then(|| main_toolbar::FrameGradient::new(&self.toolbar, main_toolbar::toolbar_left(window, cx), opacity, cx.theme()))
+            .flatten();
+        let menu_header = view_modes::has_header(window, cx)
+            .then(|| main_toolbar::menu_header(&self.toolbar, gradient, header_height(cx), compact_header, window, cx))
+            .flatten();
+        self.menu_bar.update(cx, |menu, _| menu.set_header(menu_header));
         let cx: &Context<Self> = cx;
         let theme = cx.theme();
         let background = window_theme::background(theme);
@@ -4530,12 +4546,6 @@ impl Render for Workbench {
         let left = self.render_docked(Anchor::Left, window, cx);
         let right = self.render_docked(Anchor::Right, window, cx);
         let bottom = self.render_docked(Anchor::Bottom, window, cx);
-        // `isIslandsGradientEnabled`.
-        let opacity = self.frame_opacity(window, cx);
-        let shows_gradient = theme.is_islands() && self.toolbar.gradient && !compact_header;
-        let gradient = shows_gradient
-            .then(|| main_toolbar::FrameGradient::new(&self.toolbar, main_toolbar::toolbar_left(window, cx), opacity, theme))
-            .flatten();
         // The island paints the editor's background: gpui clips children to a rectangle, so a
         // background painted inside would cover the island's corners.
         // Stretched by its row: a full height plus the island's margins would overflow the row and
@@ -4628,16 +4638,19 @@ impl Render for Workbench {
                     this.show_search_everywhere("AllTab", window, cx);
                 }
                 this.stripe_keys_changed(event.modifiers, this.stripe_press.is_some(), cx);
+                this.menu_keys_changed(window, cx);
             }))
+            .capture_any_mouse_down(|_, _, _| jolt_ui::menu_bar::other_pressed())
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 this.double_shift.key_pressed();
+                jolt_ui::menu_bar::other_pressed();
                 // `dispatchKeyEvent`: a key without modifiers.
                 if !event.keystroke.modifiers.modified() && this.stripe_keys.reset() {
                     cx.notify();
                 }
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if this.key_left_over(&event.keystroke, window, cx) {
+                if this.key_left_over(&event.keystroke, window, cx) || this.open_menu_by_letter(&event.keystroke, window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -4717,6 +4730,7 @@ impl Render for Workbench {
                     return;
                 }
                 match action.id.as_ref() {
+                    crate::main_menu::SHOW_MENU => this.menu_bar.update(cx, |menu, cx| menu.toggle(window, cx)),
                     "FindInPath" | "ReplaceInPath" => {
                         let focused = this.project_view.focus_handle(cx).contains_focused(window, cx);
                         let context = focused.then(|| this.project_view.read(cx).selected(cx).map(std::path::Path::to_path_buf)).flatten();
@@ -4816,6 +4830,7 @@ impl Render for Workbench {
             .child(self.process_balloons.clone())
             .child(self.scale_indicator.clone())
             .children(self.context_menu.render(window))
+            .child(self.menu_bar.clone())
             .children(self.modal_progress.clone())
             .children(blocker)
             .when_some(frame_border, |frame, border| frame.border_1().border_color(border))

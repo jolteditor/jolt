@@ -1,6 +1,6 @@
 //! A control port for development and testing, built with the `debug-port` feature and enabled by
-//! setting `JOLT_DEBUG_SOCKET` to a socket path. Each connection sends lines and gets one reply
-//! line per command (`ok`, a value, or `error: ...`). Coordinates are window points.
+//! setting `JOLT_DEBUG_SOCKET` to a socket path, on Windows to a port of the computer itself. Each connection sends lines and
+//! gets one reply line per command (`ok`, a value, or `error: ...`). Coordinates are window points.
 //!
 //! - `move X Y`, `down X Y [N]`, `up X Y [N]`, `click X Y [N]`: mouse input, N the click count;
 //!   `move` while the button is down drags. `rclick X Y` opens a context menu.
@@ -17,7 +17,8 @@
 //! - `update`: updates Jolt from the feed at `JOLT_UPDATE_FEED`, signed with `JOLT_UPDATE_KEY`, and restarts it.
 //! - `unsaved`: the files with unsaved changes in the window's editors.
 //! - `open PATH`: opens a file in the window's editor area.
-//! - `mainmenu PATH`: writes the menu bar's menus in the same form as `menu`.
+//! - `mainmenu PATH`: writes the menu bar's menus in the same form as `menu`; where the system has no menu bar, those of the
+//!   window's own.
 //! - `menu PATH`: writes the entries of the popup menus and list popups alive, newest first, as
 //!   the reference build's `menutree` writes a group's.
 //! - `scroll X Y DX DY`: a precise (pixel) scroll at a point.
@@ -50,7 +51,6 @@
 mod trace;
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -60,6 +60,18 @@ use gpui::{
 };
 
 type Request = (String, mpsc::Sender<String>);
+
+#[cfg(unix)]
+fn listen(path: &str) -> std::io::Result<std::os::unix::net::UnixListener> {
+    let _ = std::fs::remove_file(path);
+    std::os::unix::net::UnixListener::bind(path)
+}
+
+#[cfg(windows)]
+fn listen(port: &str) -> std::io::Result<std::net::TcpListener> {
+    let port: u16 = port.parse().map_err(std::io::Error::other)?;
+    std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+}
 
 /// Has macOS show and close windows at once, for test instances. Each animation takes a thread until it ends, and none ends while
 /// the display is asleep: after 64 windows no background work would run any more.
@@ -82,8 +94,7 @@ fn stop_window_animations() {
 
 pub fn start(cx: &mut App) {
     let Ok(path) = std::env::var("JOLT_DEBUG_SOCKET") else { return };
-    let _ = std::fs::remove_file(&path);
-    let listener = match UnixListener::bind(&path) {
+    let listener = match listen(&path) {
         Ok(listener) => listener,
         Err(error) => {
             log::error!("debug port: cannot listen on {path}: {error}");
@@ -93,7 +104,8 @@ pub fn start(cx: &mut App) {
     log::info!("debug port listening on {path}");
     if crate::platform::is_test_instance() {
         jolt_ui::clipboard::keep_private(None, cx);
-        jolt_workbench::use_test_trash(std::path::PathBuf::from(format!("{path}.trash")));
+        let trash = if cfg!(windows) { std::env::temp_dir().join(format!("jolt-{path}")) } else { path.clone().into() };
+        jolt_workbench::use_test_trash(trash.with_added_extension("trash"));
     }
     #[cfg(target_os = "macos")]
     if std::env::var("JOLT_WINDOW_ANIMATIONS").is_ok_and(|value| value == "0") {
@@ -247,7 +259,7 @@ impl State {
                     }
                 }
                 let Some(path) = args.first() else { return "error: expected PATH".into() };
-                let mut out = String::new();
+                let mut out = crate::menus::describe(cx).unwrap_or_default();
                 for menu in cx.get_menus().unwrap_or_default() {
                     out.push_str(&format!("{} >\t#{}\n", menu.name, menu.name));
                     list(&menu.items, &[menu.name.as_ref()], &mut out);

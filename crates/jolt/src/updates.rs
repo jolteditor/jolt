@@ -46,12 +46,12 @@ struct SelfUpdates {
 #[cfg(any(feature = "debug-port", feature = "update-test"))]
 impl Global for SelfUpdates {}
 
-/// The app's icon in its windows' headers, 16 and 32 pixels wide.
+/// The app's icon in its windows' headers, 24 and 48 pixels wide.
 pub fn window_icons() -> [&'static [u8]; 2] {
     if is_canary() {
-        [include_bytes!("../../../packaging/icon/jolt-canary-16.png"), include_bytes!("../../../packaging/icon/jolt-canary-32.png")]
+        [include_bytes!("../../../packaging/icon/jolt-canary-24.png"), include_bytes!("../../../packaging/icon/jolt-canary-48.png")]
     } else {
-        [include_bytes!("../../../packaging/icon/jolt-16.png"), include_bytes!("../../../packaging/icon/jolt-32.png")]
+        [include_bytes!("../../../packaging/icon/jolt-24.png"), include_bytes!("../../../packaging/icon/jolt-48.png")]
     }
 }
 

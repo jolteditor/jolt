@@ -1,30 +1,65 @@
 //! What opens in a window of its own.
 
+use std::rc::Rc;
+
 use gpui::{
-    App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
+    App, AppContext as _, Bounds, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Window, div, point, px, size,
 };
+use jolt_ui::ActiveTheme as _;
 use jolt_ui::button::Button;
+use jolt_ui::current_theme::main_toolbar;
 use jolt_ui::form::{BorderedField, FIELD_INSETS, Outline, context_help_for};
 use jolt_ui::help_tooltip::{HelpTooltip, TipPanel};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, Numbering};
+use jolt_ui::menu_bar::{BarMenu, Header, MenuBar, MenuBarEvent};
+use jolt_ui::mnemonic::Mnemonic;
 use jolt_ui::popup_menu::{ContextMenu, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::text_field::TextField;
 use jolt_ui::validation_popup::ValidationTooltip;
 
 use super::{open_list, say_choice, text_field};
-use crate::gallery::Content;
+use crate::gallery::{Content, say};
 use crate::specimen::{Specimen, opened, opens, rested, section, still};
 
-/// Has the menu that the page shows, and draws it over the window.
-#[derive(Default)]
+/// Has the menus that the page shows, and draws them over the window.
 struct MenuHost {
     menu: ContextMenu,
+    bar: Entity<MenuBar>,
+}
+
+impl MenuHost {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let bar = cx.new(|_| MenuBar::new(Rc::new(|_| bar_menus())));
+        cx.subscribe(&bar, |_, _, MenuBarEvent::Chosen(id), cx| say(id.clone(), cx)).detach();
+        Self { menu: Default::default(), bar }
+    }
 }
 
 impl Render for MenuHost {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().children(self.menu.render(window))
+        div().children(self.menu.render(window)).child(self.bar.clone())
     }
+}
+
+fn bar_menus() -> Vec<BarMenu> {
+    let menu = |text: &'static str, letter: usize, entries: &[(&'static str, &'static str, usize)]| BarMenu {
+        id: text.into(),
+        text: text.into(),
+        mnemonic: Some(Mnemonic::new(text, letter)),
+        entries: entries
+            .iter()
+            .map(|&(text, shortcut, letter)| {
+                let mnemonic = Some(Mnemonic::new(text, letter));
+                MenuEntry::Item(MenuItem { mnemonic, ..menu_item(text, shortcut, MenuIcon::None) })
+            })
+            .collect(),
+    };
+    vec![
+        menu("File", 0, &[("Open…", "Ctrl+O", 0), ("Save All", "Ctrl+S", 0), ("Exit", "", 1)]),
+        menu("Edit", 0, &[("Undo", "Ctrl+Z", 0), ("Redo", "Ctrl+Shift+Z", 0)]),
+        menu("Help", 0, &[("About", "", 0)]),
+    ]
 }
 
 fn menu_item(text: &'static str, shortcut: &'static str, icon: MenuIcon) -> MenuItem {
@@ -55,7 +90,7 @@ pub fn menus(_: &mut Window, cx: &mut App) -> Content {
             item(MenuItem { unported: true, ..menu_item("Move…", "F6", MenuIcon::None) }),
         ]
     }
-    let host = cx.new(|_| MenuHost::default());
+    let host = cx.new(MenuHost::new);
     let shown = host.clone();
     Content::new(move |_, _| {
         let menu = |name: &'static str, toggles: bool| {
@@ -67,7 +102,22 @@ pub fn menus(_: &mut Window, cx: &mut App) -> Content {
                 });
             })
         };
-        vec![section("Menus", vec![menu("Icons, shortcuts and a submenu", false), menu("Toggles", true)])]
+        let host = shown.clone();
+        // Over its button, as in a window's header.
+        let bar = opened("Over a window's header", move |bounds, window, cx| {
+            let height = main_toolbar::COMPACT_HEADER_HEIGHT;
+            let place = Bounds::new(point(bounds.left(), bounds.bottom() - height), size(px(400.), height));
+            let background = main_toolbar::background(cx.theme(), true);
+            let bar = host.read(cx).bar.clone();
+            bar.update(cx, |bar, cx| {
+                bar.set_header(Some(Header { bounds: place, background, gradient: None }));
+                bar.toggle(window, cx);
+            });
+        });
+        vec![
+            section("Menus", vec![menu("Icons, shortcuts and a submenu", false), menu("Toggles", true)]),
+            section("Menu bar", vec![bar]).note("Shown by the menu button on Windows and Linux."),
+        ]
     })
     .over(host)
 }

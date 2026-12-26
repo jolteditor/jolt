@@ -1005,6 +1005,7 @@ impl Render for DialogWrapper {
             .on_action(cx.listener(Self::confirm))
             .on_action(|_: &FocusNextComponent, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPreviousComponent, window, cx| window.focus_prev(cx))
+            .on_modifiers_changed(|_, _, cx| _ = crate::menu_bar::alt_alone(cx))
             .size_full()
             .flex()
             .flex_col()

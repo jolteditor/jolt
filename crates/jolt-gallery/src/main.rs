@@ -83,7 +83,7 @@ fn main() -> ExitCode {
         }
         // For the headers of dialogs on Windows and Linux.
         let icons: [&[u8]; 2] =
-            [include_bytes!("../../../packaging/icon/jolt-16.png"), include_bytes!("../../../packaging/icon/jolt-32.png")];
+            [include_bytes!("../../../packaging/icon/jolt-24.png"), include_bytes!("../../../packaging/icon/jolt-48.png")];
         jolt_ui::window_header::init(icons, cx);
         for bind_keys in [
             jolt_ui::text_field::bind_keys,

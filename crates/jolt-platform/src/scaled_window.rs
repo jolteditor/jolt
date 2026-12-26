@@ -258,7 +258,12 @@ impl PlatformWindow for ScaledWindow {
     }
 
     fn on_input(&self, mut callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
-        self.inner.on_input(Box::new(move |input| callback(unscaled_input(input))))
+        self.inner.on_input(Box::new(move |input| {
+            if let PlatformInput::ModifiersChanged(event) = &input {
+                jolt_ui::menu_bar::modifiers_changed(event.modifiers);
+            }
+            callback(unscaled_input(input))
+        }))
     }
 
     fn on_resize(&self, callback: Resized) {
@@ -284,6 +289,7 @@ impl PlatformWindow for ScaledWindow {
         self.inner.on_active_status_change(Box::new(move |active| {
             let active = always || active;
             set(active);
+            jolt_ui::menu_bar::activation_changed();
             callback(active);
         }))
     }
@@ -309,6 +315,11 @@ impl PlatformWindow for ScaledWindow {
         if let Some(cloak) = &self.cloak {
             cloak.take_off();
         }
+    }
+
+    fn activate(&self) {
+        jolt_ui::menu_bar::window_comes_to_front();
+        self.inner.activate();
     }
 
     fn set_title(&mut self, title: &str) {
@@ -354,7 +365,6 @@ impl PlatformWindow for ScaledWindow {
         fn modifiers(&self) -> Modifiers;
         fn capslock(&self) -> Capslock;
         fn prompt(&self, level: PromptLevel, message: &str, detail: Option<&str>, answers: &[PromptButton]) -> Option<oneshot::Receiver<usize>>;
-        fn activate(&self);
         fn request_attention(&self);
         fn visibility(&self) -> WindowVisibility;
         fn is_hovered(&self) -> bool;

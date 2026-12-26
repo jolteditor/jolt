@@ -499,52 +499,45 @@ impl ActionButtonWithText {
         let label_width = gap + text_width;
         let text_x = view_x + ((view_width - label_width) as i32 / 2) as f32 + gap;
         let text_y = view_y + ((view_height as i32) / 2 - metrics.height / 2) as f32;
-        let underline = self.mnemonic.and_then(|index| {
-            let before: String = self.text.chars().take(index).collect();
-            let ch: String = self.text.chars().nth(index)?.to_string();
-            let x = text_x + f32::from(crate::text_metrics::java_string_width(&before, &font, size, window));
-            let w = f32::from(crate::text_metrics::java_string_width(&ch, &font, size, window));
-            Some((x, w))
-        });
+        let underline = self.mnemonic.and_then(|index| crate::mnemonic::underline(&self.text, index, &font, size, window));
         let foreground = toggle.foreground.unwrap_or_else(|| theme.color_or("Label.foreground", 0xD1D3D9));
         let group = SharedString::from(format!("action-button-text-{}", self.id));
         let hover = action_button::hover_background(theme);
         let pressed = crate::current_theme::action_button::pressed_background(theme);
         let radius = action_button::radius(theme);
-        let mut button =
-            div()
-                .id(self.id)
-                .group(group.clone())
-                .relative()
-                .flex_none()
-                .w(px(width))
-                .h(px(height))
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(bl))
-                        .right(px(br))
-                        .top(px(bt))
-                        .bottom(px(bb))
-                        .rounded(radius)
-                        .when(toggle.selected, |d| d.bg(pressed))
-                        .when(!toggle.selected, |d| d.group_hover(group.clone(), move |s| s.bg(hover))),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(text_x))
-                        .top(px(text_y) + metrics.top_for_baseline(metrics.ascent))
-                        .line_height(metrics.line_height())
-                        .whitespace_nowrap()
-                        .font(crate::fonts::painter_font(&theme.ui_font_family))
-                        .text_size(size)
-                        .text_color(foreground)
-                        .child(self.text.clone()),
-                )
-                .children(underline.map(|(x, w)| {
-                    div().absolute().left(px(x)).top(px(text_y + metrics.ascent as f32 + 1.)).w(px(w)).h(px(1.)).bg(foreground)
-                }));
+        let mut button = div()
+            .id(self.id)
+            .group(group.clone())
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h(px(height))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(bl))
+                    .right(px(br))
+                    .top(px(bt))
+                    .bottom(px(bb))
+                    .rounded(radius)
+                    .when(toggle.selected, |d| d.bg(pressed))
+                    .when(!toggle.selected, |d| d.group_hover(group.clone(), move |s| s.bg(hover))),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(text_x))
+                    .top(px(text_y) + metrics.top_for_baseline(metrics.ascent))
+                    .line_height(metrics.line_height())
+                    .whitespace_nowrap()
+                    .font(crate::fonts::painter_font(&theme.ui_font_family))
+                    .text_size(size)
+                    .text_color(foreground)
+                    .child(self.text.clone()),
+            )
+            .children(underline.map(|(x, w)| {
+                div().absolute().left(px(text_x + x)).top(px(text_y + metrics.ascent as f32 + 1.)).w(px(w)).h(px(1.)).bg(foreground)
+            }));
         if let Some(handler) = self.on_click {
             button = button
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -597,53 +590,44 @@ impl RenderOnce for ActionButtonWithText {
         let text_y = inset_y + ((view_height as i32) / 2 - metrics.height / 2) as f32;
         let arrow_x = text_x + text_width + TEXT_ARROW_SPACE;
         let arrow_y = text_y + ((metrics.height - DOWN_ARROW_SIZE as i32) / 2) as f32 + 1.;
-        // `BasicGraphicsUtils.drawStringUnderlineCharAt`: the mnemonic's line a pixel under the
-        // baseline, as wide as its character.
-        let underline = self.mnemonic.and_then(|index| {
-            let before: String = self.text.chars().take(index).collect();
-            let ch: String = self.text.chars().nth(index)?.to_string();
-            let x = text_x + f32::from(crate::text_metrics::java_string_width(&before, &font, size, window));
-            let w = f32::from(crate::text_metrics::java_string_width(&ch, &font, size, window));
-            Some((x, w))
-        });
+        let underline = self.mnemonic.and_then(|index| crate::mnemonic::underline(&self.text, index, &font, size, window));
         let foreground = theme.color_or("Label.foreground", 0xD1D3D9);
         let group = SharedString::from(format!("action-button-text-{}", self.id));
         let hover = action_button::hover_background(theme);
         let radius = action_button::radius(theme);
-        let mut button =
-            div()
-                .id(self.id)
-                .group(group.clone())
-                .relative()
-                .flex_none()
-                .w(px(width))
-                .h(px(height))
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(inset_x))
-                        .right(px(inset_x))
-                        .top(px(inset_y))
-                        .bottom(px(inset_y))
-                        .rounded(radius)
-                        .group_hover(group.clone(), move |s| s.bg(hover)),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(text_x))
-                        .top(px(text_y) + metrics.top_for_baseline(metrics.ascent))
-                        .line_height(metrics.line_height())
-                        .whitespace_nowrap()
-                        // `paintComponent` sets up the antialiasing itself (`UISettings.setupAntialiasing`).
-                        .font(crate::fonts::painter_font(&theme.ui_font_family))
-                        .text_color(foreground)
-                        .child(self.text.clone()),
-                )
-                .children(underline.map(|(x, w)| {
-                    div().absolute().left(px(x)).top(px(text_y + metrics.ascent as f32 + 1.)).w(px(w)).h(px(1.)).bg(foreground)
-                }))
-                .child(div().absolute().left(px(arrow_x)).top(px(arrow_y)).child(icon(DOWN_ARROW)));
+        let mut button = div()
+            .id(self.id)
+            .group(group.clone())
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h(px(height))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(inset_x))
+                    .right(px(inset_x))
+                    .top(px(inset_y))
+                    .bottom(px(inset_y))
+                    .rounded(radius)
+                    .group_hover(group.clone(), move |s| s.bg(hover)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(text_x))
+                    .top(px(text_y) + metrics.top_for_baseline(metrics.ascent))
+                    .line_height(metrics.line_height())
+                    .whitespace_nowrap()
+                    // `paintComponent` sets up the antialiasing itself (`UISettings.setupAntialiasing`).
+                    .font(crate::fonts::painter_font(&theme.ui_font_family))
+                    .text_color(foreground)
+                    .child(self.text.clone()),
+            )
+            .children(underline.map(|(x, w)| {
+                div().absolute().left(px(text_x + x)).top(px(text_y + metrics.ascent as f32 + 1.)).w(px(w)).h(px(1.)).bg(foreground)
+            }))
+            .child(div().absolute().left(px(arrow_x)).top(px(arrow_y)).child(icon(DOWN_ARROW)));
         if let Some(handler) = self.on_click {
             button = button
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())

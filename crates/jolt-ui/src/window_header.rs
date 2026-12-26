@@ -46,8 +46,14 @@ use crate::{ActiveTheme, Theme, icon};
 
 /// `CustomHeader.H`.
 const H: f32 = 12.;
-/// `loadSmallApplicationIcon(size = 16)`.
-const PRODUCT_ICON: f32 = 16.;
+/// `loadSmallApplicationIcon(size = 16)`: the room that IntelliJ's icon takes.
+const ICON_ROOM: f32 = 16.;
+/// Jolt's is larger, in the middle of the same room: at 16 pixels the logo's lines are only a pixel high.
+const PRODUCT_ICON: f32 = 24.;
+/// How far it reaches over that room at each side.
+const ICON_OVERHANG: f32 = (PRODUCT_ICON - ICON_ROOM) / 2.;
+/// `CustomHeader.V`: the border above and below the icon in its label, except in dialogs.
+const V: f32 = 5.;
 /// `ToolbarFrameHeader.updateHeaderContentBorder`: before the content, with the buttons at its right and at its left.
 const CONTENT_LEFT: (f32, f32) = (16., 4.);
 /// The sides of `ToolbarFrameHeader.createToolbarPlaceholder`.
@@ -135,7 +141,7 @@ struct Headers {
     /// What closing a window asks first.
     closers: HashMap<WindowId, Closer>,
     /// Another system's header, to look at while developing.
-    imitated: Option<(Look, Buttons)>,
+    imitated: Option<(Option<Look>, Buttons)>,
 }
 
 impl Global for Headers {}
@@ -144,7 +150,7 @@ fn headers(cx: &App) -> Option<&Headers> {
     cx.try_global::<Headers>()
 }
 
-/// Takes the app's icon as PNGs of 16 and 32 pixels, and starts to read the desktop's settings.
+/// Takes the app's icon as PNGs of 24 and 48 pixels, and starts to read the desktop's settings.
 pub fn init(icons: [&[u8]; 2], cx: &mut App) {
     let [Some(small), Some(large)] = icons.map(crate::icon::png_image) else { return log::error!("cannot read the app's icon") };
     cx.default_global::<Headers>().icon = Some([small, large]);
@@ -155,8 +161,8 @@ pub fn init(icons: [&[u8]; 2], cx: &mut App) {
     }
 }
 
-/// Has all windows show the header of another system.
-pub fn imitate(look: Look, buttons: Buttons, cx: &mut App) {
+/// Has all windows show the header of another system; none is a Linux desktop whose windows keep the title bar they get.
+pub fn imitate(look: Option<Look>, buttons: Buttons, cx: &mut App) {
     cx.default_global::<Headers>().imitated = Some((look, buttons));
 }
 
@@ -286,13 +292,22 @@ fn look(window: &Window, cx: &App) -> Option<Look> {
         return None;
     }
     if let Some((look, _)) = headers(cx).and_then(|headers| headers.imitated.as_ref()) {
-        return Some(*look);
+        return *look;
     }
     if cfg!(target_os = "windows") {
         return Some(Look::Windows);
     }
     let is_own = cfg!(any(target_os = "linux", target_os = "freebsd")) && matches!(window.window_decorations(), Decorations::Client { .. });
     is_own.then(|| icon_pack(headers(cx).and_then(|headers| headers.desktop.icon_theme.as_deref()), DesktopEnv::current()))
+}
+
+/// `CustomWindowHeaderUtil.isMenuButtonInToolbar`: whether the main toolbar has the menu's button in it, as the window has the
+/// system's title bar but no menu bar.
+pub fn is_menu_in_toolbar(window: &Window, cx: &App) -> bool {
+    match headers(cx).and_then(|headers| headers.imitated.as_ref()) {
+        Some((look, _)) => look.is_none(),
+        None => cfg!(any(target_os = "linux", target_os = "freebsd")) && matches!(window.window_decorations(), Decorations::Server),
+    }
 }
 
 /// Whether the window has a header of its own.
@@ -367,6 +382,16 @@ pub struct Room {
     pub border: Pixels,
 }
 
+/// Where the header's content is in the window (`ToolbarFrameHeader`'s `headerContent` within its border), between the window's
+/// icon and its buttons, as high as the header; none without a header of its own.
+pub fn frame_content(height: Pixels, window: &Window, cx: &App) -> Option<gpui::Bounds<Pixels>> {
+    let room = frame_room(window, cx)?;
+    let side = px(PLACEHOLDER_SIDE);
+    let left = room.border + room.left - side;
+    let right = window.viewport_size().width - room.border - (room.right - side);
+    Some(gpui::Bounds::new(gpui::point(left, room.border), gpui::size((right - left).max(px(0.)), height)))
+}
+
 /// `ToolbarFrameHeader.fillContent`: what a frame's header keeps free; none without a header of its own.
 pub fn frame_room(window: &Window, cx: &App) -> Option<Room> {
     let look = look(window, cx)?;
@@ -375,7 +400,7 @@ pub fn frame_room(window: &Window, cx: &App) -> Option<Room> {
     let border = border_width(window, cx);
     let side = px(PLACEHOLDER_SIDE);
     Some(match buttons.right {
-        true => Room { left: px(H + PRODUCT_ICON + CONTENT_LEFT.0) + side, right: side + width, border },
+        true => Room { left: px(H + ICON_ROOM + CONTENT_LEFT.0) + side, right: side + width, border },
         false => Room { left: width + px(CONTENT_LEFT.1) + side, right: side, border },
     })
 }
@@ -386,9 +411,9 @@ pub fn frame_controls(height: Pixels, background: Hsla, window: &mut Window, cx:
     let buttons = frame_buttons(look, cx);
     let controls = div().absolute().inset_0().flex().items_center().when(buttons.right, |controls| {
         controls
-            .child(drag_area().h_full().w(px(H)))
-            .child(product_icon(true, window, cx))
-            .child(drag_area().h_full().w(px(CONTENT_LEFT.0)))
+            .child(drag_area().h_full().w(px(H - ICON_OVERHANG)))
+            .child(product_icon(IconLabel::Toolbar, window, cx))
+            .child(drag_area().h_full().w(px(CONTENT_LEFT.0 - ICON_OVERHANG)))
     });
     let spacer = buttons.right.then(|| div().flex_1());
     let row = button_row(look, &buttons.buttons, height, background, window, cx);
@@ -409,7 +434,7 @@ pub fn titled(title: SharedString, is_frame: bool, window: &mut Window, cx: &mut
         false => theme.color_or("Label.disabledForeground", 0x5A5D63),
     };
     let row = button_row(look, &buttons, height, background, window, cx);
-    let icon = product_icon(is_frame, window, cx);
+    let icon = product_icon(if is_frame { IconLabel::Frame } else { IconLabel::Dialog }, window, cx);
     let header = moves_window(div().id("window-header"), window, cx)
         .relative()
         .w_full()
@@ -418,14 +443,12 @@ pub fn titled(title: SharedString, is_frame: bool, window: &mut Window, cx: &mut
         .flex()
         .items_center()
         .bg(background)
-        .child(drag_area().h_full().w(px(H)))
         .child(icon)
         .child(
             drag_area()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .pl(px(H))
                 .flex()
                 .items_center()
                 .overflow_hidden()
@@ -712,11 +735,33 @@ fn windows_button(button: WindowButton, height: Pixels, dark: bool, window: &Win
 /// `CustomHeader.createProductIcon`: the app's icon, with the window's menu below it.
 struct ProductIcon {
     menu: ContextMenu,
-    is_frame: bool,
+    label: IconLabel,
 }
 
-fn product_icon(is_frame: bool, window: &mut Window, cx: &mut App) -> Entity<ProductIcon> {
-    window.use_keyed_state("window-product-icon", cx, |_, _| ProductIcon { menu: ContextMenu::default(), is_frame })
+/// The header that the icon is in, which gives its label a border. The label takes the mouse there too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IconLabel {
+    /// `ToolbarFrameHeader`
+    Toolbar,
+    /// `DefaultFrameHeader`
+    Frame,
+    /// `DialogHeader`
+    Dialog,
+}
+
+impl IconLabel {
+    fn size(self) -> gpui::Size<Pixels> {
+        let (side, above) = match self {
+            Self::Toolbar => (ICON_OVERHANG, V),
+            Self::Frame => (H, V),
+            Self::Dialog => (H, ICON_OVERHANG),
+        };
+        gpui::size(px(ICON_ROOM + 2. * side), px(ICON_ROOM + 2. * above))
+    }
+}
+
+fn product_icon(label: IconLabel, window: &mut Window, cx: &mut App) -> Entity<ProductIcon> {
+    window.use_keyed_state("window-product-icon", cx, |_, _| ProductIcon { menu: ContextMenu::default(), label })
 }
 
 impl ProductIcon {
@@ -731,7 +776,7 @@ impl ProductIcon {
             MenuEntry::Item(item)
         };
         let close = item("close", message("IdeBundle", "window.titleButton.close"), true);
-        if !self.is_frame {
+        if self.label == IconLabel::Dialog {
             return vec![close];
         }
         let maximized = window.is_maximized();
@@ -775,8 +820,12 @@ impl Render for ProductIcon {
             .flex_none()
             .child(
                 area.on_any_mouse_down(pressed)
-                    .size(px(PRODUCT_ICON))
-                    .children(image.map(|image| gpui::img(gpui::ImageSource::Render(image)).size_full())),
+                    .w(self.label.size().width)
+                    .h(self.label.size().height)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(image.map(|image| gpui::img(gpui::ImageSource::Render(image)).size(px(PRODUCT_ICON)))),
             )
             .children(self.menu.render(window))
     }

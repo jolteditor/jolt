@@ -1,17 +1,23 @@
-//! The macOS menu bar, built from IntelliJ's `MainMenu` action group with the macOS keymap's
-//! shortcuts. Actions are not ported yet, so most items show disabled.
+//! The main menu, built from IntelliJ's `MainMenu` action group: macOS's menu bar, and the menus each window shows itself
+//! elsewhere. Items of actions that are not ported yet show disabled.
 
 use std::collections::HashSet;
 
-use gpui::{App, Global, KeyBinding, Menu, MenuItem, SystemMenuType, actions};
+use gpui::{App, Global, KeyBinding, Menu, SystemMenuType, actions};
 use jolt_actions::{ActionSystem, MAIN_MENU, MenuEntry};
+use jolt_ui::menu_bar::BarMenu;
+use jolt_ui::mnemonic::Mnemonic;
+use jolt_ui::popup_menu::{MenuEntry as Entry, MenuIcon, MenuItem};
 
 actions!(jolt, [Quit, Hide, HideOthers, ShowAll]);
 
 pub use jolt_ui::PerformAction;
 
-/// Actions the macOS application menu provides instead of the main menu.
-const APP_MENU_ACTIONS: &[&str] = &["Exit", "About"];
+/// `ActionPlaces.MAIN_MENU`: the texts actions override there.
+const PLACE: &str = "MainMenu";
+
+/// Actions that hide in the main menu on macOS, whose application menu has them (`ActionPlaces.isMacSystemMenuAction`).
+const IN_APP_MENU: &[&str] = if cfg!(target_os = "macos") { &["Exit", "About", "ShowSettings", "CheckForUpdate"] } else { &[] };
 
 /// Actions Jolt can run so far.
 const IMPLEMENTED: &[&str] = &[
@@ -117,8 +123,15 @@ pub fn init(cx: &mut App) {
 }
 
 /// The actions that work wherever the focus is and are in no menu of the menu bar.
-const IN_NO_MENU: [&str; 6] =
-    ["Switcher", "SurroundWithLiveTemplate", "NewScratchFile", "ZoomInIdeAction", "ZoomOutIdeAction", "ResetIdeScaleAction"];
+const IN_NO_MENU: [&str; 7] = [
+    jolt_workbench::main_menu::SHOW_MENU,
+    "Switcher",
+    "SurroundWithLiveTemplate",
+    "NewScratchFile",
+    "ZoomInIdeAction",
+    "ZoomOutIdeAction",
+    "ResetIdeScaleAction",
+];
 
 /// Whether a shortcut starts with a modifier or a function key.
 fn has_modifier(shortcut: &jolt_actions::Shortcut) -> bool {
@@ -245,7 +258,7 @@ fn install(cx: &mut App) {
     let keymap_system = groups.clone();
     let popup_texts = groups.clone();
     cx.set_global(jolt_ui::popup_menu::ActionGroups(std::rc::Rc::new(move |group, place| {
-        popup_entries(&groups, &groups.registry.menu_at(group, place))
+        popup_entries(&groups, &groups.registry.menu_at(group, place), place)
     })));
     let strokes = keymap.clone();
     cx.set_global(jolt_ui::popup_menu::ActionShortcuts(std::rc::Rc::new(move |id| shortcut_texts(&keymap, id).collect())));
@@ -317,6 +330,7 @@ fn install(cx: &mut App) {
     cx.set_global(Actions(system));
     // The workbench has the menu bar rebuilt when what its actions see changes.
     cx.set_global(jolt_workbench::main_menu::RefreshMenus(std::rc::Rc::new(set_menus)));
+    cx.set_global(jolt_workbench::main_menu::MainMenus(std::rc::Rc::new(|cx| main_menus(cx))));
     set_menus(cx);
 }
 
@@ -367,45 +381,33 @@ fn shortcut_texts(system: &ActionSystem, id: &str) -> impl Iterator<Item = gpui:
 
 /// A group's entries for a popup menu: each action's text and first shortcut, disabled until the
 /// menu's owner presents it.
-fn popup_entries(system: &ActionSystem, entries: &[MenuEntry]) -> Vec<jolt_ui::popup_menu::MenuEntry> {
-    use jolt_ui::popup_menu::{MenuEntry as Entry, MenuIcon, MenuItem};
+fn popup_entries(system: &ActionSystem, entries: &[MenuEntry], place: Option<&str>) -> Vec<Entry> {
     entries
         .iter()
         .map(|entry| match entry {
             MenuEntry::Separator => Entry::Separator,
             MenuEntry::Action { id, text } => {
                 let shortcut = shortcut_text(system, id);
-                // `ActionMenuItem.updateIcon`: the action's icon, in the menu's icon gutter.
-                let icon = system
-                    .registry
-                    .get(id)
-                    .and_then(|def| def.icon.as_deref())
-                    .and_then(jolt_icons::action_icon)
-                    .map_or(MenuIcon::None, |path| MenuIcon::Path(path.into()));
                 Entry::Item(MenuItem {
                     id: id.clone().into(),
                     text: text.clone().into(),
                     shortcut,
                     enabled: false,
-                    icon,
+                    icon: action_icon(system, id),
                     submenu: None,
+                    mnemonic: mnemonic_at(system, id, place),
                     unported: true,
                 })
             }
-            // `ActionMenu.updateIcon`: a group's own icon, where it has one.
             MenuEntry::Submenu { id, text, children } => Entry::Item(MenuItem {
                 unported: true,
                 id: id.clone().into(),
                 text: text.clone().into(),
                 shortcut: None,
                 enabled: false,
-                icon: system
-                    .registry
-                    .get(id)
-                    .and_then(|def| def.icon.as_deref())
-                    .and_then(jolt_icons::action_icon)
-                    .map_or(MenuIcon::None, |path| MenuIcon::Path(path.into())),
-                submenu: Some(popup_entries(system, children)),
+                icon: action_icon(system, id),
+                submenu: Some(popup_entries(system, children, place)),
+                mnemonic: mnemonic_at(system, id, place),
             }),
         })
         .collect()
@@ -495,53 +497,68 @@ fn collect_ids(entries: &[MenuEntry], ids: &mut HashSet<String>) {
 
 /// The items of a group. In a `compact` one those that are disabled hide (`ActionUpdater`'s `hideDisabled`), as do submenus
 /// without items; what isn't ported yet stays.
-fn menu_items(entries: &[MenuEntry], compact: bool, cx: &App) -> Vec<MenuItem> {
+fn menu_entries(system: &ActionSystem, entries: &[MenuEntry], compact: bool, cx: &App) -> Vec<Entry> {
     use jolt_workbench::main_menu;
     let mut items = Vec::new();
     for entry in entries {
         match entry {
-            MenuEntry::Separator => items.push(MenuItem::separator()),
+            MenuEntry::Separator => items.push(Entry::Separator),
             MenuEntry::Action { id, text } => {
-                if APP_MENU_ACTIONS.contains(&id.as_str()) {
+                if IN_APP_MENU.contains(&id.as_str()) {
                     continue;
                 }
-                let action = PerformAction { id: id.clone().into() };
+                let own = main_menu::own_text(id, cx);
+                let mnemonic = own.as_ref().map_or_else(|| mnemonic(system, id), |own| own.mnemonic.clone());
+                let own = own.map(|own| own.text);
                 // The workbench's actions present themselves for the active project.
-                match main_menu::present_main_menu(id, text, cx) {
-                    Some(presentation) if !presentation.visible || presentation.text.is_empty() => {}
-                    Some(presentation) if compact && !presentation.enabled && !presentation.unported => {}
-                    Some(presentation) => items.push(
-                        MenuItem::action(label(presentation.text, presentation.unported), action)
-                            .checked(presentation.checked)
-                            .disabled(!presentation.enabled),
-                    ),
+                let presentation = main_menu::present_main_menu(id, text, cx);
+                let (text, enabled, checked, unported) = match presentation {
+                    Some(presentation) if !presentation.visible || presentation.text.is_empty() => continue,
+                    Some(presentation) if compact && !presentation.enabled && !presentation.unported => continue,
+                    Some(shown) => (shown.text, shown.enabled, shown.checked, shown.unported),
                     None => {
-                        let text = main_menu::own_text(id, cx).unwrap_or_else(|| text.clone());
+                        let text = own.unwrap_or_else(|| text.clone());
                         // An action that names itself when it shows, not ported.
                         if text.is_empty() {
                             continue;
                         }
                         let implemented = IMPLEMENTED.contains(&id.as_str());
-                        items.push(MenuItem::action(label(text, !implemented), action).checked(is_on(id, cx)).disabled(!implemented));
+                        (text, implemented, is_on(id, cx), !implemented)
                     }
-                }
+                };
+                let enabled = enabled && (id != "CheckForUpdate" || jolt_workbench::updates_itself(cx));
+                let icon = match checked {
+                    true => MenuIcon::Checked,
+                    false if system.is_toggle(id) => MenuIcon::Unchecked,
+                    false => action_icon(system, id),
+                };
+                items.push(Entry::Item(MenuItem {
+                    id: id.clone().into(),
+                    text: text.into(),
+                    shortcut: shortcut_text(system, id),
+                    enabled,
+                    icon,
+                    submenu: None,
+                    mnemonic,
+                    unported,
+                }));
             }
             MenuEntry::Submenu { id, text, children } => {
                 if let Some(item) = main_menu::performing_group(id, text, cx) {
-                    items.extend(item.map(|item| computed_items(&[item])).into_iter().flatten());
+                    items.extend(item);
                     continue;
                 }
                 if let Some(entries) = main_menu::inline_entries(id, cx) {
-                    items.extend(computed_items(&entries));
+                    items.extend(entries);
                     continue;
                 }
-                let computed = main_menu::group_entries(id, cx).map(|entries| computed_items(&entries));
+                let computed = main_menu::group_entries(id, cx);
                 // A group that computes its children when it shows; one that isn't ported is left out.
                 if children.is_empty() && computed.is_none() {
                     continue;
                 }
                 let compact = compact || is_compact(id, cx);
-                let submenu = computed.unwrap_or_else(|| menu_items(children, compact, cx));
+                let submenu = computed.unwrap_or_else(|| menu_entries(system, children, compact, cx));
                 // A submenu whose items all hide shows disabled (`Utils.expandActionGroup`,
                 // `Presentation.isDisableGroupIfEmpty`).
                 let empty = submenu.is_empty();
@@ -549,19 +566,41 @@ fn menu_items(entries: &[MenuEntry], compact: bool, cx: &App) -> Vec<MenuItem> {
                     continue;
                 }
                 let text = if text.is_empty() { main_menu::group_text(id, cx) } else { text.clone() };
-                items.push(MenuItem::submenu(Menu::new(text).items(submenu).disabled(empty)));
+                items.push(Entry::Item(MenuItem {
+                    enabled: !empty,
+                    icon: action_icon(system, id),
+                    submenu: Some(submenu),
+                    mnemonic: mnemonic(system, id),
+                    ..MenuItem::new(id.clone(), text)
+                }));
             }
         }
     }
     // `Utils.expandActionGroup`: one line between items, though what was between two is hidden.
-    items.dedup_by(|next, item| matches!((next, item), (MenuItem::Separator, MenuItem::Separator)));
-    if matches!(items.first(), Some(MenuItem::Separator)) {
+    items.dedup_by(|next, item| matches!((next, item), (Entry::Separator, Entry::Separator)));
+    if matches!(items.first(), Some(Entry::Separator)) {
         items.remove(0);
     }
-    if matches!(items.last(), Some(MenuItem::Separator)) {
+    if matches!(items.last(), Some(Entry::Separator)) {
         items.pop();
     }
     items
+}
+
+/// The mnemonic of an action's or a group's text in the main menu.
+fn mnemonic(system: &ActionSystem, id: &str) -> Option<Mnemonic> {
+    mnemonic_at(system, id, Some(PLACE))
+}
+
+fn mnemonic_at(system: &ActionSystem, id: &str, place: Option<&str>) -> Option<Mnemonic> {
+    let (text, index) = jolt_actions::split_mnemonic(system.registry.get(id)?.text_at(place)?);
+    Some(Mnemonic::new(text, index?))
+}
+
+/// `ActionMenuItem.updateIcon`: an action's or a group's icon, where it has one.
+fn action_icon(system: &ActionSystem, id: &str) -> MenuIcon {
+    let icon = system.registry.get(id).and_then(|def| def.icon.as_deref()).and_then(jolt_icons::action_icon);
+    icon.map_or(MenuIcon::None, |path| MenuIcon::Path(path.into()))
 }
 
 /// An item's text. The menu bar is native, so an unported item says so in its text rather than with
@@ -570,17 +609,15 @@ fn label(text: String, unported: bool) -> String {
     if unported && jolt_ui::unported::enabled() { format!("{text} (unported)") } else { text }
 }
 
-/// The items of a group that computed its entries.
-fn computed_items(entries: &[jolt_ui::popup_menu::MenuEntry]) -> Vec<MenuItem> {
-    use jolt_ui::popup_menu::{MenuEntry as Entry, MenuIcon};
+/// The entries in macOS's menu bar.
+fn native_items(entries: &[Entry]) -> Vec<gpui::MenuItem> {
+    use gpui::MenuItem;
     entries
         .iter()
         .map(|entry| match entry {
             Entry::Separator | Entry::Header(_) => MenuItem::separator(),
             Entry::Item(item) => match &item.submenu {
-                Some(entries) => {
-                    MenuItem::submenu(Menu::new(item.text.clone()).items(computed_items(entries)).disabled(entries.is_empty()))
-                }
+                Some(entries) => MenuItem::submenu(Menu::new(item.text.clone()).items(native_items(entries)).disabled(entries.is_empty())),
                 None => MenuItem::action(label(item.text.to_string(), item.unported), PerformAction { id: item.id.clone() })
                     .checked(item.icon == MenuIcon::Checked)
                     .disabled(!item.enabled),
@@ -599,11 +636,58 @@ pub fn refresh(cx: &mut App) {
     set_menus(cx);
 }
 
-fn set_menus(cx: &mut App) {
-    // `ActionPlaces.MAIN_MENU`: the texts actions override there.
+/// The main menu's groups.
+fn main_menu_groups(cx: &App) -> Vec<MenuEntry> {
     let shows = |id: &str| jolt_workbench::main_menu::shows_group(id, cx);
-    let main_menu = cx.global::<Actions>().0.registry.menu_showing(MAIN_MENU, Some("MainMenu"), &shows);
+    cx.global::<Actions>().0.registry.menu_showing(MAIN_MENU, Some(PLACE), &shows)
+}
 
+/// The main menu's menus, and what they show now.
+fn main_menus(cx: &App) -> Vec<BarMenu> {
+    use jolt_workbench::main_menu;
+    let system = cx.global::<Actions>().0.clone();
+    let mut menus = Vec::new();
+    for entry in &main_menu_groups(cx) {
+        let MenuEntry::Submenu { id, text, children } = entry else { continue };
+        let mut entries = menu_entries(&system, children, is_compact(id, cx), cx);
+        let (mut text, mut mnemonic) = (text.clone(), mnemonic(&system, id));
+        match id.as_str() {
+            "VcsGroups" => {
+                let shown = main_menu::vcs_menu_text(cx);
+                (text, mnemonic) = (shown.text, shown.mnemonic);
+            }
+            // The open projects are the last of its groups (`OpenProjectWindows`).
+            "WindowMenu" => {
+                entries.push(Entry::Separator);
+                entries.extend(main_menu::project_windows(cx));
+            }
+            _ => {}
+        }
+        menus.push(BarMenu { id: id.clone().into(), text: text.into(), mnemonic, entries });
+    }
+    menus
+}
+
+/// The main menu's lines for the debug port, where the system has no menu bar that has them.
+#[cfg(feature = "debug-port")]
+pub fn describe(cx: &App) -> Option<String> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
+    let mut out = String::new();
+    for menu in main_menus(cx) {
+        out.push_str(&format!("{} >\t#{}\n", menu.text, menu.id));
+        jolt_ui::popup_menu::describe(&menu.entries, 1, &mut out);
+    }
+    Some(out)
+}
+
+/// Sets macOS's menu bar. Elsewhere each window has a menu of its own, which looks at what it shows as it opens.
+fn set_menus(cx: &mut App) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    use gpui::MenuItem;
     let mut menus = vec![
         Menu::new("Jolt").items([
             MenuItem::action(
@@ -625,23 +709,9 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Quit Jolt", Quit),
         ]),
     ];
-    for entry in &main_menu {
-        let MenuEntry::Submenu { id, text, children } = entry else { continue };
-        let mut items = menu_items(children, is_compact(id, cx), cx);
-        let text = match id.as_str() {
-            "VcsGroups" => jolt_workbench::main_menu::vcs_menu_text(cx),
-            // The open projects are the last of its groups (`OpenProjectWindows`).
-            "WindowMenu" => {
-                items.push(MenuItem::separator());
-                items.extend(computed_items(&jolt_workbench::main_menu::project_windows(cx)));
-                text.clone()
-            }
-            _ => text.clone(),
-        };
-        menus.push(Menu::new(text).items(items));
-    }
+    menus.extend(main_menus(cx).into_iter().map(|menu| Menu::new(menu.text).items(native_items(&menu.entries))));
     cx.set_menus(menus);
-    check_active_layout(&main_menu, cx);
+    check_active_layout(&main_menu_groups(cx), cx);
 }
 
 /// The active layout's submenu of Window | Layouts is checked (`CustomLayoutActionGroup` is a `Toggleable`).

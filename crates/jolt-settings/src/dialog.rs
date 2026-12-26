@@ -845,6 +845,7 @@ impl Render for SettingsDialog {
         div()
             .id("settings")
             .key_context("SettingsDialog")
+            .on_modifiers_changed(|_, _, cx| _ = jolt_ui::menu_bar::alt_alone(cx))
             .track_focus(&self.focus_handle)
             .on_any_mouse_down(jolt_ui::dialog::keep_focus(&self.focus_handle))
             .on_action(cx.listener(Self::cancel))

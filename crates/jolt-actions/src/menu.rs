@@ -117,21 +117,28 @@ fn tidy_separators(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
 /// `TextWithMnemonic.parse`): `_` or `&` before the mnemonic letter; `__`, `&&` or, in a message,
 /// `\&` for the sign itself.
 pub fn strip_mnemonic(text: &str) -> String {
+    split_mnemonic(text).0
+}
+
+/// The text without its marker, and which of its characters is the mnemonic (`TextWithMnemonic.getMnemonicIndex`).
+pub fn split_mnemonic(text: &str) -> (String, Option<usize>) {
     let text = text.replace("\\&", "&");
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
-    let mut marked = false;
+    let mut mnemonic = None;
     while let Some(c) = chars.next() {
-        if marked || !matches!(c, '_' | '&') {
+        if mnemonic.is_some() || !matches!(c, '_' | '&') {
             out.push(c);
             continue;
         }
         // The sign after a marker is the text's own; any other character is the mnemonic.
         let Some(next) = chars.next() else { break };
-        marked = !matches!(next, '_' | '&');
+        if !matches!(next, '_' | '&') {
+            mnemonic = Some(out.chars().count());
+        }
         out.push(next);
     }
-    out
+    (out, mnemonic)
 }
 
 #[cfg(test)]
@@ -145,5 +152,14 @@ mod tests {
         assert_eq!(strip_mnemonic("snake__case"), "snake_case");
         assert_eq!(strip_mnemonic("Commit and &Push"), "Commit and Push");
         assert_eq!(strip_mnemonic(r"Diff \&\& Merge"), "Diff & Merge");
+    }
+
+    #[test]
+    fn finds_the_mnemonic() {
+        assert_eq!(split_mnemonic("_File"), ("File".into(), Some(0)));
+        assert_eq!(split_mnemonic("Save _All"), ("Save All".into(), Some(5)));
+        assert_eq!(split_mnemonic("R_un"), ("Run".into(), Some(1)));
+        assert_eq!(split_mnemonic("snake__case _x"), ("snake_case x".into(), Some(11)));
+        assert_eq!(split_mnemonic("Window"), ("Window".into(), None));
     }
 }

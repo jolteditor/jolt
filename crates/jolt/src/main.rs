@@ -145,16 +145,17 @@ fn sync_vcs_settings(cx: &mut App) {
 }
 
 /// `JOLT_WINDOW_BUTTONS`: shows the window buttons of another system, `windows`, `gnome` or `kde`, for the last two also with
-/// GNOME's setting for them (`gnome:close,minimize:`).
+/// GNOME's setting for them (`gnome:close,minimize:`); with `none` the windows are those of a tiling window manager.
 #[cfg(feature = "debug-port")]
 fn imitate_window_buttons(cx: &mut App) {
     use jolt_ui::window_header::{Buttons, Look};
     let Ok(wanted) = std::env::var("JOLT_WINDOW_BUTTONS") else { return };
     let (look, setting) = wanted.split_once(':').unwrap_or((&wanted, ""));
     let look = match look {
-        "windows" => Look::Windows,
-        "kde" => Look::Kde,
-        _ => Look::Gnome,
+        "none" => None,
+        "windows" => Some(Look::Windows),
+        "kde" => Some(Look::Kde),
+        _ => Some(Look::Gnome),
     };
     jolt_ui::window_header::imitate(look, Buttons::parse(setting).unwrap_or_default(), cx);
 }
