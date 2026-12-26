@@ -24,7 +24,7 @@ use jolt_ui::{ActionButton, ActiveTheme as _};
 
 use super::{kept, open_list, set, text_field};
 use crate::gallery::Content;
-use crate::specimen::{control, focusable, opens, section, still};
+use crate::specimen::{control, focusable, opens, rested, section, still};
 
 const WIDTH: f32 = 200.;
 
@@ -38,13 +38,13 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
     texts[1].update(cx, |field, _| field.set_read_only(true));
     texts[2].update(cx, |field, cx| field.set_enabled(false, cx));
     let extended = text_field("/usr/local/bin/git", cx);
-    let numbers = ["15", "900", "4"].map(|text| text_field(text, cx));
+    let numbers = ["15", "900", "4", "900"].map(|text| text_field(text, cx));
     numbers[2].update(cx, |field, cx| field.set_enabled(false, cx));
     let spinners = ["4", "0.5", "4"].map(|text| text_field(text, cx));
     Content::new(move |window, cx| {
         let [regular, read_only, disabled, warning, error] = texts.clone();
         let field = |field: Entity<TextField>| BorderedField::new(field, WIDTH);
-        let [minutes, wrong, stopped] = numbers.clone();
+        let [minutes, wrong, stopped, told] = numbers.clone();
         let number = |field: Entity<TextField>| IntTextField::new(field, 80.).range(1..=60);
         let [whole, decimal, off] = spinners.clone();
         let spinner = |spinner: Spinner| div().w(px(Spinner::width(100, window, cx))).h(px(form::field_height(cx))).child(spinner);
@@ -67,6 +67,7 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
                     focusable("From 1 to 60", number(minutes)),
                     focusable("Out of range", number(wrong)),
                     focusable("Disabled", number(stopped).enabled(false)),
+                    rested("Out of range, with the message", number(told)),
                 ],
             ),
             section(

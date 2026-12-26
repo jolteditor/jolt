@@ -2308,3 +2308,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Fork:** a selected button gets a little stronger under the mouse and stronger again while pressed, and an ordinary button's fill
   gets a little darker while pressed. The shades come from the theme's own colors, so that every theme has them.
   `ActionButton::selected_states` takes such a pair already.
+
+### A narrow field's error message seems to belong to its neighbor
+
+- **IntelliJ:** the message about a wrong value starts 40 pixels in from the field's left edge, however wide the field is
+  (`ComponentValidator.showPopup`). Over a number field, 80 wide or less, it starts at the middle or past the end, and hangs over
+  what is to the right.
+- **Jolt:** the same (`validation_popup.rs`), except for the New File popup's, which is level with the field in IntelliJ too.
+- **Fork:** level with the field's left edge everywhere (`ValidationTooltip::at_left`).
