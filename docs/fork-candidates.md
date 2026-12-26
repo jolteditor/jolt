@@ -2296,3 +2296,15 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   opacity, shows even fewer.
 - **Jolt:** the same (`color_panel.rs`, `color_picker/layout.rs`).
 - **Fork:** add the margins to the width, and give the picker's Hex field the room of eight digits.
+
+### Pressing a selected button shows nothing
+
+- **IntelliJ:** a toolbar button that is on has the look of one held down (`ActionButton.getPopState` gives `PUSHED` for both), so
+  neither the mouse over it nor pressing it changes anything. The tool window buttons are the same while their tool window shows
+  (`SquareStripeButtonLook.getState`). Only the options in search fields react, with
+  `SearchOption.selectedHoveredBackground` and `selectedPressedBackground` (`FieldInplaceActionButtonLook`). Ordinary buttons
+  (`DarculaButtonUI`) have no pressed look at all.
+- **Jolt:** the same (`action_button.rs`, `workbench/stripes.rs`, `button.rs`).
+- **Fork:** a selected button gets a little stronger under the mouse and stronger again while pressed, and an ordinary button's fill
+  gets a little darker while pressed. The shades come from the theme's own colors, so that every theme has them.
+  `ActionButton::selected_states` takes such a pair already.
