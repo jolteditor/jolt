@@ -188,7 +188,7 @@ impl Workbench {
     }
 
     /// `OpenInEditorAction.openEditor`: the files in the editor, the first one last to be selected.
-    fn edit_files(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn edit_files(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         for file in files.iter().filter(|file| file.is_file()) {
             self.editors.update(cx, |editors, cx| editors.open(file.clone(), window, cx));
         }

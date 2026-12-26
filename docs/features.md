@@ -3660,12 +3660,15 @@ Apache 2.0.
   - Changes: multiple selection; Diff shows the selected ones; a double click, Enter or Diff opens
     the diff preview (see Diff).
   - Open Repository Version opens the selected files as the commit left them ([Files at a revision](#files-at-a-revision)).
+  - Compare with Local and Compare Before with Local compare the files after or before the commit with those on the disk, a renamed one
+    with its new name; Edit Source (Cmd+Down) opens those that are there.
   - Presentation settings (the eye): Group By Directory and Module (Ctrl+P, Ctrl+M) keeping the
     selection, and Show Details. Both kept per project.
-- **Checked:** stacked details, overflow label, copied text, each grouping and hidden details.
+- **Checked:** stacked details, overflow label, copied text, each grouping and hidden details; the menu's entries with one and with
+  several commits; comparisons with the local files of a changed, a renamed and a missing file, and among two.
 - **Missing:**
-  - Show Diff Preview, Revert Selected Changes and Show History for Revision are marked, as are the menu's Edit Source, Compare with
-    Local, Cherry-Pick and Extract Selected Changes, Create Patch, Get from Revision and Show Changes to Parents.
+  - Show Diff Preview, Revert Selected Changes and Show History for Revision are marked, as are the menu's
+    Cherry-Pick, Extract and Drop Selected Changes, Create Patch, Get from Revision and Show Changes to Parents.
 
 **Graph**
 

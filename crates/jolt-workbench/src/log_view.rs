@@ -13,6 +13,8 @@
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/impl/SimpleRefGroup.kt
 // - plugins/git4idea/backend/src/log/GitRefManager.kt (groupForTable)
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/highlighters/MergeCommitsHighlighter.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/committed/EditSourceFromChangesBrowserAction.kt
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/ShowDiffWithLocalAction.java
 
 //! The Git tool window's Log tab (`MainFrame`): the branches at the left, the commits with their
 //! graph in the middle, and the selected commit's changes and details at the right.
@@ -253,6 +255,8 @@ pub enum LogRequest {
     StandaloneDiff(Vec<crate::change_diff::ChangeRequest>, usize),
     /// `OpenRepositoryVersionAction`: files as commits have them.
     OpenVersions(Vec<crate::change_diff::ChangeRequest>),
+    /// Files to edit.
+    EditFiles(Vec<PathBuf>),
     /// The filters changed, and with them the log's tab name (`onDisplayNameChange`).
     DisplayNameChanged,
     /// The log doesn't show a commit it was to go to: the filters leave it out, or it isn't there (`handleCommitNotFound`).
@@ -453,8 +457,8 @@ impl GitLogView {
             project: root.clone(),
             icon: commit_file_icon,
             inclusion: None,
-            // `ChangesBrowserBase` registers Show Diff's shortcut on itself.
-            actions: &["Diff.ShowDiff", "Diff.ShowStandaloneDiff"],
+            // `ChangesBrowserBase` registers Show Diff's shortcut on itself, and Edit Source has its own in its menu.
+            actions: &["Diff.ShowDiff", "Diff.ShowStandaloneDiff", "EditSource"],
         };
         let changes_tree = cx.new(|cx| ChangesTree::new(options, cx));
         changes_tree.update(cx, |tree, cx| tree.set_empty_text(Some("Select commit to view changes".into()), cx));
@@ -3657,19 +3661,51 @@ impl GitLogView {
         (!chain.is_empty()).then_some((chain, index))
     }
 
-    /// The selected changes that leave a file.
-    fn versions(&self, cx: &App) -> Vec<crate::change_diff::ChangeRequest> {
+    /// The selected changes.
+    fn selected_changes(&self, cx: &App) -> Vec<crate::change_diff::ChangeRequest> {
         let Some(repository) = &self.repository else { return Vec::new() };
         let selected = self.changes_tree.read(cx).selected_files(cx);
         let selected: std::collections::HashSet<_> = selected.into_iter().map(|file| &file.path).collect();
         let changes = self.commit_changes.iter().filter(|change| selected.contains(&change.as_change().path));
-        let requests = changes.map(|change| crate::change_diff::ChangeRequest::revisions(repository.root(), change));
-        requests.filter(|request| request.after.is_some()).collect()
+        changes.map(|change| crate::change_diff::ChangeRequest::revisions(repository.root(), change)).collect()
     }
 
-    /// `OpenRepositoryVersionAction.hasValidChanges`.
-    pub(crate) fn can_open_versions(&self, cx: &App) -> bool {
-        !self.versions(cx).is_empty()
+    /// Those that leave a file (`OpenRepositoryVersionAction.hasValidChanges`).
+    fn versions(&self, cx: &App) -> Vec<crate::change_diff::ChangeRequest> {
+        self.selected_changes(cx).into_iter().filter(|request| request.after.is_some()).collect()
+    }
+
+    /// The selected changes' files that are there now (`ChangesUtil.iterateFiles`).
+    fn files_to_edit(&self, cx: &App) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        for (_, path) in self.selected_changes(cx).into_iter().flat_map(|request| [request.before, request.after]).flatten() {
+            if path.is_file() && !files.contains(&path) {
+                files.push(path);
+            }
+        }
+        files
+    }
+
+    /// The chain of `ShowDiffWithLocalAction`, or `ShowDiffBeforeWithLocalAction` (`before`).
+    fn chain_with_local(&self, before: bool, cx: &App) -> Option<(Vec<crate::change_diff::ChangeRequest>, usize)> {
+        let (chain, index) = self.diff_chain(cx)?;
+        let compared: Vec<_> = chain.into_iter().map(|request| request.with_local(before)).collect();
+        // `ListSelection.map`.
+        let index = compared[..index].iter().flatten().count();
+        let chain: Vec<_> = compared.into_iter().flatten().collect();
+        (!chain.is_empty()).then(|| (chain, index))
+    }
+
+    /// Which of the changes' actions can run.
+    pub(crate) fn can_perform_on_changes(&self, id: &str, cx: &App) -> bool {
+        match id {
+            "Diff.ShowDiff" => self.can_show_diff(),
+            "Vcs.OpenRepositoryVersion" => !self.versions(cx).is_empty(),
+            "Vcs.EditSource" => !self.files_to_edit(cx).is_empty(),
+            "Vcs.ShowDiffWithLocal" => self.chain_with_local(false, cx).is_some(),
+            "Vcs.ShowDiffWithLocal.Before" => self.chain_with_local(true, cx).is_some(),
+            _ => false,
+        }
     }
 
     /// Whether Show Diff has something to show (`ChangesBrowserBase.canShowDiff`).
@@ -3686,6 +3722,12 @@ impl GitLogView {
                     cx.emit(LogRequest::StandaloneDiff(chain, index));
                 }
             }
+            "Vcs.ShowDiffWithLocal" | "Vcs.ShowDiffWithLocal.Before" => {
+                if let Some((chain, index)) = self.chain_with_local(id == "Vcs.ShowDiffWithLocal.Before", cx) {
+                    cx.emit(LogRequest::StandaloneDiff(chain, index));
+                }
+            }
+            "Vcs.EditSource" | "EditSource" => cx.emit(LogRequest::EditFiles(self.files_to_edit(cx))),
             "Vcs.OpenRepositoryVersion" => cx.emit(LogRequest::OpenVersions(self.versions(cx))),
             _ => log::info!("action {id} is not ported yet"),
         }

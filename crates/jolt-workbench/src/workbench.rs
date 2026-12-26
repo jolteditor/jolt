@@ -493,7 +493,8 @@ impl Workbench {
             }
             crate::log_view::LogRequest::ChangesMenu { selected, position } => {
                 let log = this.log_view.read(cx);
-                let entries = log_changes_menu(*selected, log.can_show_diff(), log.can_open_versions(cx), cx);
+                let is_one_commit = log.action_commits().len() == 1;
+                let entries = log_changes_menu(*selected, is_one_commit, &|id| log.can_perform_on_changes(id, cx), cx);
                 jolt_ui::popup_menu::ContextMenu::show(
                     this,
                     |this| &mut this.context_menu,
@@ -507,6 +508,10 @@ impl Workbench {
             crate::log_view::LogRequest::OpenVersions(changes) => {
                 let changes = changes.clone();
                 this.editors.update(cx, |editors, cx| editors.open_repository_versions(changes, window, cx));
+            }
+            crate::log_view::LogRequest::EditFiles(files) => {
+                let files = files.clone();
+                this.edit_files(&files, window, cx);
             }
             crate::log_view::LogRequest::StandaloneDiff(chain, index) => {
                 let (chain, index) = (chain.clone(), *index);
@@ -4341,9 +4346,14 @@ impl Workbench {
 
 /// The log's changes browser popup (`VcsLogChangesBrowser`: its Show Diff, then
 /// `Vcs.Log.ChangesBrowser.Popup`), for the selected changes; none of it works yet.
-fn log_changes_menu(selected: bool, can_show_diff: bool, can_open: bool, cx: &App) -> Vec<jolt_ui::popup_menu::MenuEntry> {
+fn log_changes_menu(
+    selected: bool,
+    is_one_commit: bool,
+    can_perform: &dyn Fn(&str) -> bool,
+    cx: &App,
+) -> Vec<jolt_ui::popup_menu::MenuEntry> {
     use jolt_ui::popup_menu::ActionGroups;
-    let mut entries = vec![context_menus::diff_item("Diff.ShowDiff", can_show_diff, cx)];
+    let mut entries = vec![context_menus::diff_item("Diff.ShowDiff", can_perform("Diff.ShowDiff"), cx)];
     entries.extend(jolt_ui::popup_menu::present(
         ActionGroups::entries_at("Vcs.Log.ChangesBrowser.Popup", "Vcs.Log.ChangesBrowser.Popup", cx),
         &|item| match item.id.as_ref() {
@@ -4355,15 +4365,26 @@ fn log_changes_menu(selected: bool, can_show_diff: bool, can_open: bool, cx: &Ap
             // `OpenRepositoryVersionAction`'s text (VcsBundle `open.repository.version.text`).
             "Vcs.OpenRepositoryVersion" => {
                 item.text = "Open Repository Version".into();
-                item.set_enabled(can_open);
+                item.set_enabled(can_perform(&item.id));
                 true
             }
-            // Shown for selected changes only, as the reference build shows them.
-            "Vcs.EditSource"
-            | "Git.InMemory.Extract.Selected.Changes"
-            | "Git.Drop.Selected.Changes"
-            | "Vcs.GetVersion"
-            | "Vcs.ShowHistoryForRevision" => selected,
+            "Vcs.ShowDiffWithLocal" | "Vcs.ShowDiffWithLocal.Before" => {
+                item.set_enabled(can_perform(&item.id));
+                true
+            }
+            "Vcs.EditSource" => {
+                item.set_enabled(can_perform(&item.id));
+                item.enabled
+            }
+            // `GetVersionFromRepositoryActionProvider`.
+            "Vcs.GetVersion" => {
+                item.text = "Get from Revision".into();
+                selected
+            }
+            // `GitSingleCommitEditingAction`s.
+            "Git.InMemory.Extract.Selected.Changes" | "Git.Drop.Selected.Changes" => selected && is_one_commit,
+            // Shown for selected changes only, as the reference build shows it.
+            "Vcs.ShowHistoryForRevision" => selected,
             _ => true,
         },
     ));

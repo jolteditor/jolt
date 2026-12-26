@@ -5,6 +5,7 @@
 // - platform/diff-impl/src/com/intellij/diff/editor/DiffEditorTabTitleProvider.kt
 // - plugins/git4idea/backend/src/index/GitStageDiffUtil.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/DiffActionExecutor.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/ShowDiffWithLocalAction.java
 
 //! A change's two revisions, compared in an editor tab (`ChangeDiffRequestProducer`).
 
@@ -44,6 +45,8 @@ pub(crate) struct ChangeRequest {
     /// The group the change counts in for the files counter: the run of the chain's requests
     /// with the same group around the shown one.
     pub group: usize,
+    /// Whether it compares a commit's file with the one on the disk, which isn't a change in the change list.
+    pub is_with_local: bool,
 }
 
 /// The files counter's place and count for `chain[index]`: its position in the run of requests
@@ -134,7 +137,7 @@ impl ChangeRequest {
             .filter(|_| change.status != jolt_git::FileStatus::Added)
             .map(|head| (Revision::Commit(head.to_owned()), root.join(change.old_path.as_ref().unwrap_or(&change.path))));
         let after = (change.status != jolt_git::FileStatus::Deleted).then(|| (Revision::Local, root.join(&change.path)));
-        Self { root: root.to_path_buf(), before, after, staging: false, titles: None, included: None, group: 0 }
+        Self { root: root.to_path_buf(), before, after, staging: false, titles: None, included: None, group: 0, is_with_local: false }
     }
 
     /// An unversioned file (`UnversionedDiffRequestProducer`): nothing before it.
@@ -147,6 +150,7 @@ impl ChangeRequest {
             titles: None,
             included: None,
             group: 0,
+            is_with_local: false,
         }
     }
 
@@ -160,7 +164,7 @@ impl ChangeRequest {
         } else {
             (side(ContentVersion::Staged, Revision::Staged), side(ContentVersion::Local, Revision::Local))
         };
-        Self { root: root.to_path_buf(), before, after, staging: true, titles: None, included: None, group: 0 }
+        Self { root: root.to_path_buf(), before, after, staging: true, titles: None, included: None, group: 0, is_with_local: false }
     }
 
     /// A file against the last commit that changed it (`DiffActionExecutor.CompareToCurrentExecutor`,
@@ -179,6 +183,7 @@ impl ChangeRequest {
             titles: Some([revision, local]),
             included: None,
             group: 0,
+            is_with_local: false,
         })
     }
 
@@ -188,7 +193,7 @@ impl ChangeRequest {
             .filter(|_| change.status != jolt_git::FileStatus::Added)
             .map(|parent| (Revision::Commit(parent.to_owned()), root.join(change.old_path.as_ref().unwrap_or(&change.path))));
         let after = (change.status != jolt_git::FileStatus::Deleted).then(|| (Revision::Commit(hash.to_owned()), root.join(&change.path)));
-        Self { root: root.to_path_buf(), before, after, staging: false, titles: None, included: None, group: 0 }
+        Self { root: root.to_path_buf(), before, after, staging: false, titles: None, included: None, group: 0, is_with_local: false }
     }
 
     /// A change between two commits' files (`Change` with two `GitContentRevision`s), as the log's
@@ -205,7 +210,17 @@ impl ChangeRequest {
             titles: None,
             included: None,
             group: 0,
+            is_with_local: false,
         }
+    }
+
+    /// The change's file after it, or `before` it, against the one on the disk (`ShowDiffWithLocalAction.getChangeWithLocal`).
+    pub(crate) fn with_local(self, before: bool) -> Option<Self> {
+        let (revision, other) = if before { (self.before, self.after) } else { (self.after, self.before) };
+        let local = [&revision, &other].into_iter().flatten().find(|(_, path)| path.is_file());
+        let local = local.map(|(_, path)| (Revision::Local, path.clone()));
+        let is_empty = revision.is_none() && local.is_none();
+        (!is_empty).then_some(Self { before: revision, after: local, is_with_local: true, ..self })
     }
 
     /// `ChangeDiffRequestProducer.getRequestTitle`: `DiffRequestFactoryImpl.getTitleForModification`.
@@ -223,7 +238,7 @@ impl ChangeRequest {
 
     /// `ChangeDiffRequestProducer.createLocalChangeListRequest`: a file changed in the work tree, not one added or deleted.
     pub(crate) fn change_list(&self) -> ChangeList {
-        if self.staging || self.titles.is_some() || self.before.is_none() || self.local_path().is_none() {
+        if self.is_with_local || self.staging || self.titles.is_some() || self.before.is_none() || self.local_path().is_none() {
             return ChangeList::None;
         }
         self.included.map_or(ChangeList::Plain, ChangeList::Commit)
@@ -332,6 +347,27 @@ mod tests {
         assert_eq!(tab_title("a.rs (/p/src)"), "a.rs (/p/src)");
         assert_eq!(tab_title("main.rs (/Users/someone/Projects/x/src)"), "main.rs ");
         assert_eq!(short_hash("0123456789abcdef"), "01234567");
+    }
+
+    #[test]
+    fn a_change_compares_with_the_file_there_is_now() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = |name: &str| folder.path().join(name);
+        std::fs::write(file("new.rs"), "now").unwrap();
+        let commit = |hash: &str, name: &str| Some((Revision::Commit(hash.into()), file(name)));
+        let change = |before, after| ChangeRequest { before, after, ..Default::default() };
+        let local = Some((Revision::Local, file("new.rs")));
+        // A renamed file, from before it was renamed.
+        let compared = change(commit("1", "old.rs"), commit("2", "new.rs")).with_local(true).unwrap();
+        assert_eq!((&compared.before, &compared.after), (&commit("1", "old.rs"), &local));
+        assert_eq!(compared.change_list(), ChangeList::None);
+        // One that was added, before it was there.
+        let compared = change(None, commit("2", "new.rs")).with_local(true).unwrap();
+        assert_eq!((compared.before, compared.after), (None, local));
+        // One that isn't there any more, after and before it was deleted.
+        let deleted = change(commit("1", "gone.rs"), None);
+        assert_eq!(deleted.clone().with_local(false), None);
+        assert_eq!(deleted.with_local(true).unwrap().after, None);
     }
 
     #[test]
