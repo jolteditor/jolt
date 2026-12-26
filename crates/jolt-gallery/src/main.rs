@@ -80,6 +80,10 @@ fn main() -> ExitCode {
             eprintln!("cannot load theme {theme:?}: {error}");
             jolt_ui::init(jolt_theme::default_theme_id(true), cx).expect("the default theme loads");
         }
+        // For the headers of dialogs on Windows and Linux.
+        let icons: [&[u8]; 2] =
+            [include_bytes!("../../../packaging/icon/jolt-16.png"), include_bytes!("../../../packaging/icon/jolt-32.png")];
+        jolt_ui::window_header::init(icons, cx);
         for bind_keys in [
             jolt_ui::text_field::bind_keys,
             jolt_ui::tree::bind_keys,

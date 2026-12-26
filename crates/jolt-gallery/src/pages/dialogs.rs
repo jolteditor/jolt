@@ -30,8 +30,20 @@ impl Render for Message {
     }
 }
 
-pub fn dialogs(_: &mut Window, _: &mut App) -> Content {
-    Content::new(|_, _| {
+pub fn dialogs(_: &mut Window, cx: &mut App) -> Content {
+    let host = cx.new(|_| ProgressHost::default());
+    let shown = host.clone();
+    Content::new(move |_, _| {
+        let host = shown.clone();
+        let progress = opened("Dialog", move |_, window, cx| {
+            let closing = host.clone();
+            let dialog = ProgressDialog::open("Formatting", move |cx| closing.update(cx, |host, cx| host.close(cx)), window, cx);
+            dialog.update(cx, |dialog, cx| dialog.update("src/main.rs", "12 of 40 files", Some(0.3), cx));
+            host.update(cx, |host, cx| {
+                host.dialog = Some(dialog);
+                cx.notify();
+            });
+        });
         let dialog = |name: &'static str, error: bool| {
             opened(name, move |_, window, cx| {
                 let content = cx.new(|_| Message("The dialog's content, which its owner draws."));
@@ -77,8 +89,10 @@ pub fn dialogs(_: &mut Window, _: &mut App) -> Content {
                 ],
             ),
             section("Input", vec![input]),
+            section("Progress, over the window", vec![progress]).note("Until it ends, nothing else in the window can be used."),
         ]
     })
+    .over(host)
 }
 
 pub fn input_popup(_: &mut Window, _: &mut App) -> Content {
@@ -160,27 +174,13 @@ pub fn progress(_: &mut Window, cx: &mut App) -> Content {
     let bars = [("At the start", Some(0)), ("Under way", Some(40)), ("Done", Some(100)), ("Unknown", None)]
         .map(|(name, value)| (name, bar(value)));
     let spinning = cx.new(|_| SpinningIcon::default());
-    let host = cx.new(|_| ProgressHost::default());
-    let shown = host.clone();
     Content::new(move |_, _| {
         let bars = bars.iter().map(|(name, bar)| still(*name, div().w(px(progress_bar::PREFERRED_WIDTH)).child(bar.clone()))).collect();
-        let host = shown.clone();
-        let dialog = opened("Dialog", move |_, window, cx| {
-            let closing = host.clone();
-            let dialog = ProgressDialog::open("Formatting", move |cx| closing.update(cx, |host, cx| host.close(cx)), window, cx);
-            dialog.update(cx, |dialog, cx| dialog.update("src/main.rs", "12 of 40 files", Some(0.3), cx));
-            host.update(cx, |host, cx| {
-                host.dialog = Some(dialog);
-                cx.notify();
-            });
-        });
         vec![
             section("Progress bars", bars),
             section("Spinning icon", vec![still("Work going on", div().w(px(16.)).h(px(16.)).child(spinning.clone()))]),
-            section("Over the window", vec![dialog]).note("Until it ends, nothing else in the window can be used."),
         ]
     })
-    .over(host)
 }
 
 #[derive(Default)]
