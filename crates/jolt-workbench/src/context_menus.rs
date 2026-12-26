@@ -906,7 +906,7 @@ pub(crate) fn is_ignore_action(id: &str) -> bool {
 /// `.gitignore` files that cover them all (named from the project's folder), or else a new one in the
 /// repository's root, and `.git/info/exclude` (`AddToGitExcludeAction`). One action shows as
 /// itself (`isPerformGroup`), more as a submenu.
-fn present_ignore_group(item: &mut MenuItem, files: &[PathBuf], root: &Path) -> bool {
+pub(crate) fn present_ignore_group(item: &mut MenuItem, files: &[PathBuf], root: &Path) -> bool {
     // `findSuitableIgnoreFiles`: those in a file's folder or a folder above it, for every file.
     let suitable = |path: &Path| {
         let mut found = Vec::new();
@@ -965,6 +965,8 @@ pub(crate) struct ChangesSelection {
     /// The changed files under the selected nodes (`CHANGES`), and the unversioned ones (`UNVERSIONED_FILE_PATHS_DATA_KEY`).
     pub changes: Vec<PathBuf>,
     pub unversioned: Vec<PathBuf>,
+    /// Whether there are ignored ones among them (`IGNORED_FILE_PATHS_DATA_KEY`).
+    pub has_ignored: bool,
     /// Those of them that are on disk (`VIRTUAL_FILE_ARRAY`).
     pub on_disk: Vec<PathBuf>,
     /// The unversioned files selected themselves (`EXACTLY_SELECTED_FILES_DATA_KEY`: a change isn't mapped to its file).
@@ -1017,7 +1019,7 @@ pub(crate) fn changes_view_menu(context: &ChangesContext, cx: &App) -> Vec<MenuE
 }
 
 fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group: &[MenuEntry]) -> bool {
-    let ChangesSelection { changelist, has_changes, changes, unversioned, on_disk, lead, .. } = &context.selection;
+    let ChangesSelection { changelist, has_changes, changes, unversioned, has_ignored, on_disk, lead, .. } = &context.selection;
     let count = changes.len() + unversioned.len();
     let single = count == 1;
     let in_changelist = *changelist || !changes.is_empty();
@@ -1078,7 +1080,7 @@ fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group
         }
         "Git.RemoveFromVcs" => {
             item.set_enabled(true);
-            return unversioned.is_empty() && !on_disk.is_empty();
+            return unversioned.is_empty() && !has_ignored && !on_disk.is_empty();
         }
         "VcsFileGroupPopup" => {
             if on_disk.is_empty() || context.file.vcs.is_none() {

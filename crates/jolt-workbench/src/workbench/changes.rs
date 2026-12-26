@@ -5,6 +5,7 @@
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/ChangesViewPopupJumpToSource.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/ScheduleForAdditionAction.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileChooser/actions/VirtualFileDeleteProvider.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/SpecificFilesViewDialog.java
 
 //! What the Commit tool window's trees can have done to their selection, from their popup menus and the keyboard.
 
@@ -100,7 +101,7 @@ impl Workbench {
             }
             "EditSource" | "ChangesView.EditSource" => self.edit_files(&context.selection.on_disk, window, cx),
             "$Delete" => self.delete_to_trash(context.selection.on_disk.clone(), window, cx),
-            "ChangesView.AddUnversioned" | "Git.Add" => self.add_to_vcs(context, window, cx),
+            "ChangesView.AddUnversioned" | "Git.Add" => self.add_to_vcs(&context.selection.files(), window, cx),
             "Annotate" => {
                 if let Some(lead) = &context.selection.lead {
                     self.annotate(lead.path.clone(), window, cx);
@@ -147,10 +148,9 @@ impl Workbench {
     }
 
     /// `ScheduleForAdditionAction.Manager.addUnversionedFilesToVcsInBackground`: `git add` of the selected files.
-    fn add_to_vcs(&mut self, context: &ChangesContext, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = context.file.vcs.as_ref().map(|vcs| vcs.repository.clone()) else { return };
+    fn add_to_vcs(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.commit_view.read(cx).repository().cloned() else { return };
         let root = repository.root().to_path_buf();
-        let files = context.selection.files();
         let paths: Vec<PathBuf> = files.iter().filter_map(|file| Some(file.strip_prefix(&root).ok()?.to_path_buf())).collect();
         if paths.is_empty() {
             return;
@@ -228,6 +228,70 @@ impl Workbench {
             }
         };
         jolt_ui::alert_dialog::AlertDialog::show(options, window, answered, cx);
+    }
+
+    /// The dialog with the files of a kind that are too many for the tree (`SpecificFilesViewDialog`).
+    pub(super) fn browse_files(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::specific_files_dialog::{SpecificFilesDialog, SpecificFilesEvent};
+        use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
+        let (view, project) = (self.commit_view.read(cx), self.root.clone());
+        let (root, files) = (view.absolute_path(Path::new("")), view.other_files(kind));
+        let content = cx.new(|cx| SpecificFilesDialog::new(kind, root, project, files, cx));
+        // `ChangeListAdapter.changeListUpdateDone`.
+        let shown = content.downgrade();
+        let updates = cx.observe(&self.commit_view, move |_, view, cx| {
+            let files = view.read(cx).other_files(kind);
+            shown.update(cx, |dialog, cx| dialog.set_files(files, cx)).ok();
+        });
+        let (main, workbench) = (window.window_handle(), cx.weak_entity());
+        let requests = cx.subscribe(&content, move |_, content, event: &SpecificFilesEvent, cx| {
+            let Some(dialog) = DialogWrapper::window_of(content.entity_id(), cx) else { return };
+            let workbench = workbench.clone();
+            // `window` is the one its questions are over.
+            let (window, perform): (_, Box<dyn FnOnce(&mut Self, &mut Window, &mut Context<Self>)>) = match event {
+                SpecificFilesEvent::Open(files) => {
+                    let files = files.clone();
+                    cx.defer(move |cx| {
+                        dialog.update(cx, |_, window, cx| DialogWrapper::close_window(DialogResult::Button(0), window, cx)).ok();
+                    });
+                    (main, Box::new(move |this, window, cx| this.edit_files(&files, window, cx)))
+                }
+                SpecificFilesEvent::Add(files) => {
+                    let files = files.clone();
+                    (main, Box::new(move |this, window, cx| this.add_to_vcs(&files, window, cx)))
+                }
+                SpecificFilesEvent::Delete(files) => {
+                    let files = files.clone();
+                    (dialog, Box::new(move |this, window, cx| this.delete_to_trash(files, window, cx)))
+                }
+                SpecificFilesEvent::Ignore(id, files) => {
+                    let (id, files) = (id.clone(), files.clone());
+                    // Making a file asks first; the others open the file they write.
+                    let window = if id == "CreateNewIgnoreFileAction" { dialog } else { main };
+                    let perform = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                        if let Some(repository) = this.commit_view.read(cx).repository().cloned() {
+                            this.perform_ignoring(&id, &repository, &files, window, cx);
+                        }
+                    };
+                    (window, Box::new(perform))
+                }
+            };
+            cx.defer(move |cx| {
+                window.update(cx, |_, window, cx| workbench.update(cx, |this, cx| perform(this, window, cx))).ok();
+            });
+        });
+        let options = DialogOptions {
+            buttons: vec![DialogButton::default("Close")],
+            focus: Some(content.read(cx).tree_focus(cx)),
+            place: Some(jolt_settings::window_state::dialog_place(
+                &self.root,
+                "com.intellij.openapi.vcs.changes.SpecificFilesViewDialog",
+                window,
+                cx,
+            )),
+            ..DialogOptions::new(content.read(cx).title(), content, SpecificFilesDialog::preferred_size(cx))
+        };
+        DialogWrapper::open(options, window, move |_, _| drop((updates, requests)), cx);
     }
 
     fn stage_context(&self, files: &StageFiles, cx: &App) -> StageContext {

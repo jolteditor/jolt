@@ -40,9 +40,9 @@ use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow, T
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics};
 
 use crate::change_diff::ChangeRequest;
-use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, show_browser_menu};
+use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, TreeKind, show_browser_menu, with_view_options};
 use crate::commit_details;
-use crate::stage_tree;
+use crate::stage_tree::{self, Place};
 
 /// `PushLog`'s preferred size (`setPreferredSize(new JBDimension(800, 450))`).
 const LOG_WIDTH: f32 = 800.;
@@ -156,8 +156,6 @@ enum PushNode {
 pub(crate) struct PushDialog {
     repository: Repository,
     root: PathBuf,
-    module: PathBuf,
-    root_name: String,
     source: Option<String>,
     /// Whether `source` is the current branch.
     current_source: bool,
@@ -198,7 +196,6 @@ impl PushDialog {
     /// The dialog pushing `source`, or the current branch (`GitPushSource.create`).
     pub fn new(repository: Repository, root: PathBuf, source: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let root_name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let module = root.strip_prefix(repository.root()).map(PathBuf::from).unwrap_or_default();
         let current = repository.current_branch();
         let current_source = source.is_none() || source == current;
         let source = source.or(current);
@@ -236,7 +233,7 @@ impl PushDialog {
             // commit's short hash and subject, and the "..." link's node, which has none of its own,
             // by its component's class (`Object.toString`). Its renderer (`CheckboxTreeCellRenderer`)
             // appends the text after the highlighting has run, so no match is marked.
-            let (texts, name) = (commit_search_texts.clone(), root_name.clone());
+            let (texts, name) = (commit_search_texts.clone(), root_name);
             tree.set_search_text(move |node: &PushNode| match node {
                 PushNode::Repository => name.clone(),
                 PushNode::Commit(index) => texts.borrow().get(*index).cloned().unwrap_or_default(),
@@ -252,14 +249,14 @@ impl PushDialog {
         .detach();
         // `PushLogChangesBrowser`'s tree, empty until commits are selected.
         let options = ChangesTreeOptions {
+            kind: TreeKind::Browser,
+            project: root.clone(),
             icon: crate::log_view::commit_file_icon,
             inclusion: None,
-            folds: false,
-            hover_operations: false,
             // `ChangesBrowserBase` registers Show Diff's shortcut on itself.
             actions: &["Diff.ShowDiff", "Diff.ShowStandaloneDiff"],
         };
-        let changes_tree = cx.new(|cx| ChangesTree::new(options, |tree| tree, cx));
+        let changes_tree = cx.new(|cx| ChangesTree::new(options, cx));
         changes_tree.update(cx, |tree, cx| tree.set_empty_text(Some("No commits selected".into()), cx));
         cx.subscribe(&changes_tree, |this: &mut Self, _, event: &ChangesTreeEvent, cx| match event {
             ChangesTreeEvent::Open | ChangesTreeEvent::Perform(_) => this.show_diff(cx),
@@ -267,7 +264,7 @@ impl PushDialog {
             ChangesTreeEvent::ContextMenu(position) => {
                 show_browser_menu(|this| &mut this.menu, *position, !this.shown_changes.is_empty(), Self::show_diff, cx)
             }
-            ChangesTreeEvent::InclusionChanged | ChangesTreeEvent::Operation(..) => {}
+            _ => {}
         })
         .detach();
         // `GitPushOptionsPanel`: the saved tag mode checks the box and picks the mode.
@@ -286,8 +283,6 @@ impl PushDialog {
         let mut dialog = Self {
             repository,
             root,
-            module,
-            root_name,
             source,
             current_source,
             target,
@@ -567,9 +562,10 @@ impl PushDialog {
     fn show_changes(&mut self, changes: Option<Vec<Change>>, cx: &mut Context<Self>) {
         let empty: SharedString = if changes.is_some() { "No differences".into() } else { "No commits selected".into() };
         self.shown_changes = changes.unwrap_or_default();
-        let nodes = stage_tree::commit_changes(&self.shown_changes, &self.module, &self.root_name, Default::default());
+        let shown = self.shown_changes.clone();
+        let build = move |place: &Place, grouping| stage_tree::commit_changes(&shown, place, grouping);
         self.changes_tree.update(cx, |tree, cx| {
-            tree.set_nodes(nodes, self.repository.root(), &self.module, cx);
+            tree.set_nodes(Place::new(self.repository.root(), &self.root), build, cx);
             tree.expand_all(cx);
             tree.set_empty_text(Some(empty), cx);
         });
@@ -711,10 +707,10 @@ impl PushDialog {
                     .on_click(cx.listener(|this, _, _, cx| this.show_diff(cx))),
             )
             .separator()
-            // `ChangesView.GroupBy`, a popup group.
-            .button(
-                ActionButton::new("push-group-by", "expui/general/show.svg").action("ChangesView.GroupBy", None).dropdown(true).unported(),
-            )
+            .button(with_view_options(
+                ActionButton::new("push-group-by", "expui/general/show.svg").action("ChangesView.GroupBy", None),
+                &self.changes_tree,
+            ))
             .button(
                 ActionButton::new("push-edit-source", "expui/general/edit.svg")
                     .action("EditSource", None)

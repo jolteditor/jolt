@@ -47,14 +47,14 @@ use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use crate::amend_commit::AmendData;
 use crate::background_processes::BackgroundProcesses;
-use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, Inclusion};
+use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, Inclusion, TreeKind, with_view_options};
 use crate::commit_input_border::{self, commit_input_border};
 use crate::commit_message::{CommitMessage, message_text, set_message};
 use crate::context_menus::{ChangesSelection, Lead};
 use crate::editor_area::EditorArea;
 use crate::message_history::{self, FieldBounds};
 use crate::project_view::{OpenFile, file_icon_for};
-use crate::stage_tree::{self, Kind, NodeId, Operation};
+use crate::stage_tree::{self, Kind, NodeId, Operation, Place};
 use message_policy::MessagePolicy;
 use progress_panel::ProgressPanel;
 
@@ -176,6 +176,11 @@ pub struct CommitView {
 
 impl EventEmitter<OpenFile> for CommitView {}
 
+/// Emitted for the link to the files of a kind, too many to list in the tree.
+pub(crate) struct BrowseFiles(pub Kind);
+
+impl EventEmitter<BrowseFiles> for CommitView {}
+
 /// Emitted for a right click on a node of the changes tree, which selected it.
 pub struct ShowChangesMenu {
     pub position: gpui::Point<gpui::Pixels>,
@@ -251,14 +256,13 @@ impl CommitView {
         set_message(&message, &text, cx);
         let included = Inclusion::default();
         let options = ChangesTreeOptions {
+            kind: TreeKind::Commit,
+            project: root.clone(),
             icon: file_icon_for,
             inclusion: Some(included.clone()),
-            folds: true,
-            hover_operations: false,
             actions: &CHANGES_ACTIONS,
         };
-        let changes_tree = cx.new(|cx| ChangesTree::new(options, |tree| tree, cx));
-        changes_tree.update(cx, |changes, cx| changes.tree().update(cx, |tree, cx| tree.expand_all_of([NodeId::Kind(Kind::Changes)], cx)));
+        let changes_tree = cx.new(|cx| ChangesTree::new(options, cx));
         cx.subscribe(&changes_tree, |this, _, event: &ChangesTreeEvent, cx| match event {
             // `CommitChangesViewWithToolbarPanel.handleEnterOrDoubleClick` with `SHOW_EDITOR_PREVIEW_ON_DOUBLE_CLICK`, on by
             // default.
@@ -274,11 +278,18 @@ impl CommitView {
             ChangesTreeEvent::ContextMenu(position) => cx.emit(ShowChangesMenu { position: *position }),
             ChangesTreeEvent::Operation(..) => {}
             ChangesTreeEvent::Perform(id) => cx.emit(PerformOnSelection(id.clone())),
+            ChangesTreeEvent::ShowIgnored => this.refresh(cx),
+            ChangesTreeEvent::Browse(kind) => cx.emit(BrowseFiles(*kind)),
         })
         .detach();
-        let options =
-            ChangesTreeOptions { icon: file_icon_for, inclusion: None, folds: true, hover_operations: true, actions: &STAGE_ACTIONS };
-        let stage_tree = cx.new(|cx| ChangesTree::new(options, |tree| tree.smart_expander(true), cx));
+        let options = ChangesTreeOptions {
+            kind: TreeKind::Staging,
+            project: root.clone(),
+            icon: file_icon_for,
+            inclusion: None,
+            actions: &STAGE_ACTIONS,
+        };
+        let stage_tree = cx.new(|cx| ChangesTree::new(options, cx));
         cx.subscribe(&stage_tree, |this, _, event: &ChangesTreeEvent, cx| match event {
             // `GitStageEditorDiffPreview.isPreviewOnDoubleClick` and `isPreviewOnEnter`.
             ChangesTreeEvent::Open => this.show_diff(cx),
@@ -287,6 +298,8 @@ impl CommitView {
             ChangesTreeEvent::ContextMenu(position) => cx.emit(ShowStageMenu { position: *position }),
             ChangesTreeEvent::Operation(operation, paths) => this.perform(*operation, paths.clone(), cx),
             ChangesTreeEvent::Perform(id) => cx.emit(PerformOnSelection(id.clone())),
+            ChangesTreeEvent::ShowIgnored => this.refresh(cx),
+            ChangesTreeEvent::Browse(kind) => cx.emit(BrowseFiles(*kind)),
         })
         .detach();
         // `DefaultCommitAction` with `DEFAULT_COMMIT_ACTION_SHORTCUT`, registered on the view: a component's custom shortcuts
@@ -311,7 +324,8 @@ impl CommitView {
             }
         });
         let history = message_history::on_shortcut(cx, |this: &mut Self, window, cx| {
-            let is_here = this.scope.contains_focused(window, cx);
+            // The trees' own shortcut on the same keys (Group By Module) is nearer to the focus.
+            let is_here = this.scope.contains_focused(window, cx) && !this.focus_handle(cx).contains_focused(window, cx);
             if is_here {
                 this.show_message_history(window, cx);
             }
@@ -355,10 +369,14 @@ impl CommitView {
         self.repository = self.repository.take().or_else(|| Repository::discover(&self.root));
         let Some(repository) = self.repository.clone() else { return };
         let staging = self.staging;
+        let with_ignored = if staging { &self.stage_tree } else { &self.changes_tree }.read(cx).shows_ignored();
         let task = cx.background_spawn(async move {
             let messages = (repository.prepared_message(), repository.commit_template());
-            let result =
-                if staging { repository.status_records().map(Refreshed::Records) } else { repository.status().map(Refreshed::Status) };
+            let result = if staging {
+                repository.status_records(with_ignored).map(Refreshed::Records)
+            } else {
+                repository.status(with_ignored).map(Refreshed::Status)
+            };
             (result, messages)
         });
         cx.spawn(async move |this, cx| {
@@ -376,7 +394,7 @@ impl CommitView {
                         cx.set_global(FileStatuses(changed.chain(unversioned).collect()));
                     }
                     Ok(Refreshed::Records(records)) => {
-                        let statuses = records.iter().map(|record| {
+                        let statuses = records.iter().filter(|record| !record.is_ignored()).map(|record| {
                             let status = if record.is_untracked() { None } else { record.staged_status().or(record.unstaged_status()) };
                             (root.join(&record.path), status)
                         });
@@ -431,6 +449,11 @@ impl CommitView {
 
     /// A path from the repository root as an absolute path.
     /// Tells the view the last active editor's file.
+    /// Whether the tool window shows, and so the tree that is in use.
+    pub fn set_showing(&mut self, is_showing: bool, cx: &mut Context<Self>) {
+        self.changes_tree.update(cx, |tree, _| tree.set_showing(is_showing && !self.staging));
+    }
+
     pub fn set_last_active_file(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.last_active_file != file {
             self.last_active_file = file;
@@ -462,13 +485,6 @@ impl CommitView {
         }
     }
 
-    /// The project's folder in the repository, and its name.
-    fn module(&self) -> (PathBuf, String) {
-        let folder = self.repository.as_ref().and_then(|repository| self.root.strip_prefix(repository.root()).ok());
-        let name = self.root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        (folder.map(Path::to_path_buf).unwrap_or_default(), name)
-    }
-
     fn set_records(&mut self, records: Vec<StatusRecord>, cx: &mut Context<Self>) {
         // `InclusionState.isInclusionChangedFrom`.
         let staged = |records: &[StatusRecord]| {
@@ -490,33 +506,22 @@ impl CommitView {
             None if self.staging => "Nothing to commit, working tree is clean".into(),
             None => "No changes".into(),
         };
-        let (root, (module, name)) = (self.absolute(Path::new("")), self.module());
-        // `GitStageTree.rebuildTree`: a kind that gets files expands (`GitStageTreeStateStrategy`), with the tree's
-        // `SmartExpander`; the rest keeps its state.
-        let records = &self.stage.records;
+        let place = Place::new(&self.absolute(Path::new("")), &self.root);
+        let records = self.stage.records.clone();
         self.stage_tree.update(cx, |changes, cx| {
-            let with_files = |nodes: &[stage_tree::Node]| -> HashSet<NodeId> {
-                nodes.iter().filter(|node| !node.is_leaf()).map(|node| node.id.clone()).collect()
-            };
-            let before = with_files(changes.nodes());
-            changes.set_nodes(stage_tree::build(records, &module, &name), &root, &module, cx);
-            let new: Vec<NodeId> = with_files(changes.nodes()).difference(&before).cloned().collect();
-            changes.tree().update(cx, |tree, cx| {
-                for id in new {
-                    tree.set_expanded(id, true, cx);
-                }
-            });
+            changes.set_nodes(place.clone(), move |place, grouping| stage_tree::build(&records, place, grouping), cx);
             changes.set_empty_text(Some(empty_text.clone()), cx);
         });
-        // `TreeModelBuilder.setChangeLists`: the default changelist's node shows even with no changes in it.
-        let flat = stage_tree::Grouping { directory: false, module: false };
-        let mut nodes = Vec::new();
-        if self.repository.is_some() {
-            nodes = stage_tree::local_changes(&self.status.changes, &module, &name, flat);
-        }
-        nodes.extend(stage_tree::unversioned(&self.status.unversioned, &module, &name, flat));
+        let (status, is_versioned) = (self.status.clone(), self.repository.is_some());
+        let build = move |place: &Place, grouping| {
+            // `TreeModelBuilder.setChangeLists`: the default changelist's node shows even with no changes in it.
+            let mut nodes = if is_versioned { stage_tree::local_changes(&status.changes, place, grouping) } else { Vec::new() };
+            nodes.extend(stage_tree::other_files(Kind::Unversioned, &status.unversioned, place, grouping));
+            nodes.extend(stage_tree::other_files(Kind::IgnoredFiles, &status.ignored, place, grouping));
+            nodes
+        };
         self.changes_tree.update(cx, |changes, cx| {
-            changes.set_nodes(nodes, &root, &module, cx);
+            changes.set_nodes(place, build, cx);
             changes.set_empty_text(Some(empty_text), cx);
         });
     }
@@ -602,11 +607,14 @@ impl CommitView {
             if file.status != Some(FileStatus::Deleted) {
                 selection.on_disk.push(path.clone());
             }
-            let list = if file.kind == Kind::Unversioned { &mut selection.unversioned } else { &mut selection.changes };
-            list.push(path);
+            match file.kind {
+                Kind::Unversioned => selection.unversioned.push(path),
+                Kind::IgnoredFiles => selection.has_ignored = true,
+                _ => selection.changes.push(path),
+            }
         }
         let exact = nodes.iter().filter_map(|node| match &node.id {
-            NodeId::File(Kind::Unversioned, _, path) => Some(self.absolute(path)),
+            NodeId::File(Kind::Unversioned | Kind::IgnoredFiles, _, path) => Some(self.absolute(path)),
             _ => None,
         });
         selection.exact = exact.collect();
@@ -618,6 +626,15 @@ impl CommitView {
             }
         }
         selection
+    }
+
+    /// The files that aren't under version control, or the ignored ones, by path from the repository root.
+    pub(crate) fn other_files(&self, kind: Kind) -> Vec<PathBuf> {
+        if self.staging {
+            let is_shown = |record: &&StatusRecord| if kind.is_ignored() { record.is_ignored() } else { record.is_untracked() };
+            return self.stage.records.iter().filter(is_shown).map(|record| record.path.clone()).collect();
+        }
+        if kind.is_ignored() { self.status.ignored.clone() } else { self.status.unversioned.clone() }
     }
 
     /// The staging tree's selection for the actions on it: the files under the selected nodes, each
@@ -773,13 +790,10 @@ impl CommitView {
                     .disabled(!has_changes)
                     .on_click(action(|view, cx| view.stash(cx))),
             )
-            // `Git.Stage.Ui.Settings`, a popup group: its button has the dropdown mark.
-            .button(
-                ActionButton::new("stage-view-options", "expui/general/show.svg")
-                    .action("Git.Stage.Ui.Settings", STAGE_TOOLBAR)
-                    .dropdown(true)
-                    .unported(),
-            )
+            .button(with_view_options(
+                ActionButton::new("stage-view-options", "expui/general/show.svg").action("Git.Stage.Ui.Settings", STAGE_TOOLBAR),
+                &self.stage_tree,
+            ))
             .button(ActionButton::new("stage-expand", general::EXPAND_ALL).action("ExpandAll", STAGE_TOOLBAR).on_click(action(
                 |view, cx| {
                     view.stage_tree.update(cx, |changes, cx| changes.expand_all(cx));
@@ -806,7 +820,7 @@ impl CommitView {
         let (has_selected_files, has_selected_changes) = {
             let tree = self.changes_tree.read(cx);
             let files = if tree.tree().read(cx).selected().is_some() { tree.selected_files(cx) } else { tree.all_files() };
-            (!files.is_empty(), files.iter().any(|file| file.kind == Kind::Changes))
+            (files.iter().any(|file| !file.kind.is_ignored()), files.iter().any(|file| file.kind == Kind::Changes))
         };
         ActionToolbar::new("changes-toolbar")
             .button(
@@ -834,13 +848,10 @@ impl CommitView {
                     .disabled(!has_selected_changes)
                     .unported(),
             )
-            // `ChangesView.ViewOptions`, a popup group: its button has the dropdown mark.
-            .button(
-                ActionButton::new("changes-view-options", "expui/general/show.svg")
-                    .action("ChangesView.ViewOptions", CHANGES_VIEW_TOOLBAR)
-                    .dropdown(true)
-                    .unported(),
-            )
+            .button(with_view_options(
+                ActionButton::new("changes-view-options", "expui/general/show.svg").action("ChangesView.ViewOptions", CHANGES_VIEW_TOOLBAR),
+                &self.changes_tree,
+            ))
             .separator()
             // `SelectInChangesViewAction`: the last active editor's file, when the tree has it.
             .button(

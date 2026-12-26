@@ -25,10 +25,10 @@ use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics};
 
 use crate::change_diff::ChangeRequest;
-use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, Inclusion, show_browser_menu};
+use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, Inclusion, TreeKind, show_browser_menu, with_view_options};
 use crate::changes_ui::{LegendCounts, legend_fragments};
 use crate::project_view::file_icon_for;
-use crate::stage_tree::{self, Grouping};
+use crate::stage_tree::{self, Place};
 
 /// The DSL panel's layout (`createCenterPanel`): the browser 4 pixels in (its visual padding), the legend, whose
 /// `SimpleColoredComponent` is 21 tall, and the check box, each with its own gap above and below (`verticalComponentGap`, less the
@@ -76,32 +76,31 @@ impl RollbackDialog {
 
     /// The dialog over the repository's changes, `include` checked (`setIncludedChangesBy`).
     pub fn new(repository: Repository, project_root: &Path, include: &[PathBuf], cx: &mut Context<Self>) -> Self {
-        let changes = repository.status().map(|status| status.changes).unwrap_or_default();
-        let module = project_root.strip_prefix(repository.root()).map(Path::to_path_buf).unwrap_or_default();
-        let name = project_root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let nodes = stage_tree::local_changes(&changes, &module, &name, Grouping::default());
+        let changes = repository.status(false).map(|status| status.changes).unwrap_or_default();
         let included: Inclusion = Default::default();
         included.borrow_mut().extend(changes.iter().filter(|change| include.contains(&change.path)).map(|change| change.path.clone()));
         let options = ChangesTreeOptions {
+            kind: TreeKind::Browser,
+            project: project_root.to_owned(),
             icon: file_icon_for,
             inclusion: Some(included.clone()),
-            folds: false,
-            hover_operations: false,
             // `ChangesBrowserBase` registers Show Diff's shortcut on itself.
             actions: &["Diff.ShowDiff", "Diff.ShowStandaloneDiff"],
         };
-        let tree = cx.new(|cx| ChangesTree::new(options, |tree| tree, cx));
+        let tree = cx.new(|cx| ChangesTree::new(options, cx));
         cx.subscribe(&tree, |this, _, event: &ChangesTreeEvent, cx| match event {
             ChangesTreeEvent::Open | ChangesTreeEvent::Perform(_) => this.show_diff(cx),
             ChangesTreeEvent::InclusionChanged => cx.notify(),
             ChangesTreeEvent::ContextMenu(position) => {
                 show_browser_menu(|this| &mut this.menu, *position, !this.changes.is_empty(), Self::show_diff, cx)
             }
-            ChangesTreeEvent::SelectionChanged | ChangesTreeEvent::Operation(..) => {}
+            _ => {}
         })
         .detach();
         tree.update(cx, |tree, cx| {
-            tree.set_nodes(nodes, repository.root(), &module, cx);
+            let shown = changes.clone();
+            let build = move |place: &Place, grouping| stage_tree::local_changes(&shown, place, grouping);
+            tree.set_nodes(Place::new(repository.root(), project_root), build, cx);
             tree.reset_state(cx);
         });
         let delete_added = AppProperties::get(DELETE_ADDED_KEY).and_then(|value| value.as_bool()).unwrap_or(false);
@@ -169,12 +168,10 @@ impl Render for RollbackDialog {
                     .on_click(cx.listener(|this, _, _, cx| this.show_diff(cx))),
             )
             .separator()
-            .button(
-                ActionButton::new("rollback-view-options", "expui/general/show.svg")
-                    .action("ChangesView.GroupBy", None)
-                    .dropdown(true)
-                    .unported(),
-            )
+            .button(with_view_options(
+                ActionButton::new("rollback-view-options", "expui/general/show.svg").action("ChangesView.GroupBy", None),
+                &self.tree,
+            ))
             .spacer()
             .button(ActionButton::new("rollback-expand", general::EXPAND_ALL).action("ExpandAll", None).disabled(!has_rows).on_click(
                 move |_, _, cx| {
