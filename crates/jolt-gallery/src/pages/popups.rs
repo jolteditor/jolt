@@ -9,6 +9,7 @@ use gpui::{
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::button::Button;
 use jolt_ui::documentation_pane::{self, Documentation, MarkdownText};
+use jolt_ui::form::context_help_for;
 use jolt_ui::help_tooltip::{HelpTooltip, TipPanel};
 use jolt_ui::highlight_hover_popup::{self, Contents, Fix, Place, ShownPopup};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, Numbering};
@@ -246,6 +247,8 @@ pub fn tooltips(_: &mut Window, cx: &mut App) -> Content {
                 ],
             )
             .note("They show once the mouse rests."),
+            section("Context help", vec![rested("Icon", context_help_for("context-help", text, window, cx))])
+                .note("It goes beside a setting that needs explaining."),
             section("Contents", vec![still("Title alone", div().w(tip.width).h(tip.height).child(panel.clone()))]),
             section("Validation", vec![field(0, "Branch name contains ..", false), field(1, "Another branch differs only in case", true)]),
         ]

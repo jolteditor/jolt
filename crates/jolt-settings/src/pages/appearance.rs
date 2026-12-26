@@ -16,7 +16,7 @@ use gpui::{
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::{self, ComboBox, ComboBoxEvent};
-use jolt_ui::form::context_help;
+use jolt_ui::form::context_help_for;
 use jolt_ui::ide_scale::IdeScale;
 use jolt_ui::list_popup::{ListEntry, ListItem};
 use jolt_ui::validation_popup::ValidationTooltip;
@@ -634,6 +634,8 @@ impl Render for AppearancePage {
 
         // The theme row, in its own panel.
         let sync = message(IDE, "preferred.theme.autodetect.selector", cx);
+        let smooth_help = message(IDE, "checkbox.smooth.scrolling.description", cx);
+        let wide_help = message(IDE, "checkbox.widescreen.tool.window.layout.description", cx);
         let sync_width = CheckBox::width(&sync, window, cx);
         let theme_width = self.theme.read(cx).preferred_width(window, cx);
         // `FontComboBox`: eight times its height wide.
@@ -789,7 +791,7 @@ impl Render for AppearancePage {
                         cx,
                     )
                     .gap(SMALL_GAP),
-                    Cell::icon(context_help()),
+                    Cell::icon(context_help_for("tw-wide-help", wide_help, window, cx)),
                 ]),
                 Row::new(vec![self.checkbox(
                     "tw-sizes",
@@ -807,7 +809,7 @@ impl Render for AppearancePage {
                 Row::new(vec![
                     self.checkbox("smooth", "checkbox.smooth.scrolling", o.smooth_scrolling, |o, v| o.smooth_scrolling = v, window, cx)
                         .gap(SMALL_GAP),
-                    Cell::icon(context_help()),
+                    Cell::icon(context_help_for("smooth-help", smooth_help, window, cx)),
                 ]),
                 Row::new(vec![self.checkbox(
                     "mnemonics-controls",

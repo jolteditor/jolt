@@ -24,7 +24,7 @@ use jolt_ui::{ActionButton, ActiveTheme as _};
 
 use super::{kept, open_list, set, text_field};
 use crate::gallery::Content;
-use crate::specimen::{control, focusable, opens, rested, section, still};
+use crate::specimen::{control, focusable, opens, rested, section};
 
 const WIDTH: f32 = 200.;
 
@@ -78,7 +78,6 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
                     focusable("Disabled", spinner(Spinner::new(off, 1, 100).enabled(false))),
                 ],
             ),
-            section("Context help", vec![still("Icon", form::context_help())]),
         ]
     })
 }

@@ -264,19 +264,33 @@ pub fn layout_spaced(
         let new = parts.iter().filter(|part| last.replace(part.run) != Some(part.run));
         new.map(|part| 2. * runs[part.run].padding.0).sum::<f32>()
     };
-    // How far a unit goes on a line. The part that continues a run's text is measured together with
-    // it, as `place` does: widths rounded one by one can add up to more than the whole's.
+    let exact = |text: &str, run: &Run| match run.icon {
+        Some(width) => width,
+        None if text == TAB => 0.,
+        None => f32::from(java_advances_width(text, &run.font, run.size.unwrap_or(size), window)),
+    };
+    // How far a unit goes on a line, with its text's width rounded and exact. The part that continues a run's text is measured
+    // together with it, as `place` does: widths rounded one by one can add up to more than the whole's.
     let end = |unit: &Unit, x: f32, pieces: &[Piece]| {
         let joined = pieces.last().zip(unit.parts.first()).filter(|(last, part)| last.run == part.run && last.text != TAB && !last.ends);
         let more = joined.map_or(0., |(last, part)| {
             let run = &runs[part.run];
             measure(&format!("{}{}", last.text, part.text), run) - measure(&last.text, run) - measure(&part.text, run)
         });
-        x + unit.width + more + padding(&unit.parts, pieces)
+        let rounding = unit.parts.last().map_or(0., |part| {
+            let run = &runs[part.run];
+            let before = joined.filter(|_| unit.parts.len() == 1).map_or("", |(last, _)| last.text.as_ref());
+            let text = format!("{before}{}", part.text);
+            measure(&text, run) - exact(&text, run)
+        });
+        let rounded = x + unit.width + more + padding(&unit.parts, pieces);
+        (rounded, rounded - rounding)
     };
-    for unit in units {
-        // The soft breaks before it don't count (`FlowView.FlowStrategy.layoutRow` takes whole pixels).
-        if x > 0. && end(&unit, x, &pieces).floor() > width {
+    let mut units = units.into_iter().peekable();
+    while let Some(unit) = units.next() {
+        let next = units.peek().and_then(|next| next.parts.first()).map(|part| part.run);
+        let goes_on = !unit.ends && !unit.breaks && next.is_some() && next == unit.parts.last().map(|part| part.run);
+        if x > 0. && !fits(end(&unit, x, &pieces), goes_on, width) {
             finish(&mut pieces, &mut x, &mut lines);
         }
         if x == 0. && unit.width + padding(&unit.parts, &pieces) > width && break_words {
@@ -320,6 +334,13 @@ pub fn layout_spaced(
         finish(&mut pieces, &mut x, &mut lines);
     }
     lines
+}
+
+/// Whether text that ends at `rounded`, or at `exact` before its width is rounded, fits in `width`. Swing measures a run rounded
+/// only as a whole (`GlyphPainter1.getSpan`), in whole pixels, so that the soft breaks before it don't count
+/// (`FlowView.FlowStrategy.layoutRow`). Where the run goes on, the exact width has to fit (`GlyphPainter1.getBoundedPosition`).
+fn fits((rounded, exact): (f32, f32), goes_on: bool, width: f32) -> bool {
+    if goes_on { exact <= width } else { rounded.floor() <= width }
 }
 
 /// Characters that hold the text on either side together: no-break spaces and the like.
@@ -571,7 +592,7 @@ pub fn text_at(text: SharedString, font: Font, color: Hsla, size: Pixels, x: f32
 
 #[cfg(test)]
 mod tests {
-    use super::{ICON, breaks_between, is_wide, soft_breaks};
+    use super::{ICON, breaks_between, fits, is_wide, soft_breaks};
 
     fn breaks_in(text: &str, wide: bool) -> Vec<usize> {
         let chars: Vec<char> = text.chars().collect();
@@ -595,6 +616,14 @@ mod tests {
         assert_eq!(breaks("17/12/2026 1.5"), vec![11]);
         assert_eq!(breaks("aaa(bbb) don't"), vec![3, 9]);
         assert_eq!(breaks("well-known"), vec![5]);
+    }
+
+    #[test]
+    fn only_a_whole_text_may_be_rounded_down_to_fit() {
+        // "When using the mouse wheel/touchpad, " in 13 pixel Inter.
+        assert!(!fits((250., 250.453), true, 250.));
+        assert!(fits((250., 250.453), false, 250.));
+        assert!(fits((250.02, 249.9), false, 250.) && !fits((251., 250.6), false, 250.));
     }
 
     #[test]

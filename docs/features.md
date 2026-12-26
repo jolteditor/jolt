@@ -416,13 +416,14 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Delays: 500 ms (at once on stripe buttons), hidden 150 ms after leaving or after 10 s.
   - Placement beside the owner or below the pointer, fitted to the screen.
   - Title, shortcut and description, wrapped at `HelpTooltip.maxWidth`.
+  - The question marks beside settings (`ContextHelpLabel`): `form::context_help_for`.
   - A window of its own with the system's outline and shadow.
   - Links below the description keep the tooltip up while hovered.
   - Plain tooltip texts (`setToolTipText`), also by the place in their owner (`HelpTooltip::by_place`).
 - **Checked:** position and pixels on the Project header, Commit view, Git log, Git tool window
   header, main toolbar, stripes, editor tabs, status bar, Search Everywhere header, branches popup,
-  Find in Files field, line status popup, diff toolbar, find bar, and the Rollback, Push and Stash
-  dialogs.
+  Find in Files field, line status popup, diff toolbar, find bar, the Rollback, Push and Stash
+  dialogs, and the question marks in Settings | Appearance.
 - **Missing:**
   - Diff gutter arrows and other gutter icons have none.
   - The Regex option's help popup.

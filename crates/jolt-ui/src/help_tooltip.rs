@@ -9,6 +9,7 @@
 //! link, in a window of its own.
 
 use crate::popup_window::PopupCornerType;
+use crate::wrapped_text::{self, Run};
 use crate::{ActiveTheme, Insets};
 use gpui::{
     App, AppContext as _, Bounds, Context, ElementId, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, Pixels, Point,
@@ -710,23 +711,6 @@ fn html_lines(html: &str) -> Vec<String> {
         .collect()
 }
 
-/// Breaks `text` into lines at most `max` wide at its spaces, as an HTML label in a `<div
-/// width=max>` does; non-breaking spaces hold words together. A
-/// word wider than `max` keeps a line of its own.
-fn wrap(text: &str, max: Pixels, measure: &impl Fn(&str) -> Pixels) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for word in text.split(' ').filter(|word| !word.is_empty()) {
-        match lines.last_mut() {
-            Some(line) if measure(&format!("{line} {word}")) <= max => {
-                line.push(' ');
-                line.push_str(word);
-            }
-            _ => lines.push(word.to_owned()),
-        }
-    }
-    lines
-}
-
 impl TipLayout {
     fn new(
         title: &SharedString,
@@ -773,6 +757,7 @@ impl TipLayout {
                 px(start + text.strip_suffix(key).map_or_else(|| run(text), |title| run(title) + run(key)))
             };
             let mut wrapped = Vec::new();
+            let wide = lines.iter().any(|line| wrapped_text::is_wide(line));
             for line in lines {
                 if measure(&line) > max_width {
                     multiline = true;
@@ -784,7 +769,19 @@ impl TipLayout {
                     let least = longest(start, &slanted_run) + longest(middle, &run) + longest(end, &run);
                     let room = max_width.max(px(least));
                     width = width.max(room);
-                    wrapped.extend(wrap(&line, room, &measure));
+                    // HTML shows spaces in a row as one.
+                    let mut middle = middle.to_owned();
+                    while middle.contains("  ") {
+                        middle = middle.replace("  ", " ");
+                    }
+                    let runs =
+                        [(start, &slanted_font), (middle.as_str(), &font), (end, &font)].into_iter().filter(|(text, _)| !text.is_empty());
+                    let runs: Vec<Run> = runs.map(|(text, font)| Run { wide, ..Run::new(text.to_owned(), font.clone(), color) }).collect();
+                    let laid_out = wrapped_text::layout(&runs, room.into(), font_size, false, window, cx);
+                    wrapped.extend(laid_out.iter().map(|line| {
+                        let text: String = line.pieces.iter().map(|piece| piece.text.as_ref()).collect();
+                        text.trim_end_matches(' ').to_owned()
+                    }));
                 } else {
                     width = width.max(measure(&line));
                     wrapped.push(line);
@@ -972,4 +969,35 @@ pub fn with_help<E: StatefulInteractiveElement + ParentElement>(
     cx: &mut App,
 ) -> E {
     HelpTooltip::new(text).install_on(element, id, window, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    fn a_word_fits_with_the_space_after_it(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let cx = cx.add_empty_window();
+        let lines = |text: String, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let layout = TipLayout::new(&"".into(), None, Some(&text.into()), None, window, cx);
+                layout.rows.into_iter().map(|row| row.text.to_string()).collect::<Vec<_>>()
+            })
+        };
+        // As many letters as a line takes, each as wide as a space here.
+        let letters = cx.update(|window, cx| {
+            let theme = cx.theme();
+            let font = crate::fonts::ui_font(&theme.ui_font_family);
+            let widths = ["a", " "].map(|text| crate::text_metrics::java_text_width(text, &font, theme.ui_font_size, window));
+            assert_eq!(widths[0], widths[1]);
+            (250. / widths[0]) as usize
+        });
+        let start = "a".repeat(letters - 5);
+        assert_eq!(lines(format!("{start} bbbb cc"), cx), [start.clone(), "bbbb cc".to_owned()]);
+        assert_eq!(lines(format!("{start}  bbb cc"), cx), [format!("{start} bbb"), "cc".to_owned()]);
+        assert_eq!(lines(format!("cc {start} bbb"), cx), ["cc".to_owned() + " " + &start, "bbb".to_owned()]);
+    }
 }
