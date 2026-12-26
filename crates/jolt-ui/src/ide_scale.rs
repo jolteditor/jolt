@@ -177,12 +177,14 @@ pub fn area_from_screen(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
     bounds.map(|value| value / factor())
 }
 
-/// The whole units of the system's that `bounds` touch, which is what a window can take.
+/// The whole units of the system's that `bounds` touch, which is what a window can take. It is as high wherever it is: what
+/// scrolls stops between units too.
 pub fn whole_units(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
     let on_screen = area_to_screen(bounds);
     // Not a unit more for what the scaling leaves of a whole one.
     let (start, end) = (|value: Pixels| (value + px(0.01)).floor(), |value: Pixels| (value - px(0.01)).ceil());
-    let (from, to) = (on_screen.origin.map(start), on_screen.bottom_right().map(end));
+    let from = on_screen.origin.map(start);
+    let to = gpui::point(end(on_screen.right()), from.y + end(on_screen.size.height));
     area_from_screen(Bounds::from_corners(from, to))
 }
 

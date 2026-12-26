@@ -421,6 +421,16 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `TreeLayout::additional_height` and the Settings tree's minimum width.
 - **Fork:** add the empty row only when the rows already overflow, or let it shrink to fit.
 
+### The hint of a cut-off row has the scroll bar in its text, and stays with a row the mouse has left
+
+- **IntelliJ:** the hint starts at the view's right edge (`AbstractExpandableItemsHandler.getVisibleRect`), where the overlay
+  scroll bar shows while the view scrolls: the bar covers a letter or two in the middle of the row's text. The hint goes along
+  with its row as that scrolls (`updateCurrentSelectionOnMoveOrResize`) and not to the row that is under the mouse then,
+  which only a move of the mouse gives it (`handleMouseEvent`).
+- **Jolt:** `jolt_ui::expandable_items`, `ExpandableItemsHandler::follow_owner` and `hover_key`.
+- **Fork:** hide the hint while the view scrolls and show the one of the row under the mouse once it stops, or start it left of
+  the bar.
+
 ### A tree's width follows its scrolling
 
 - **IntelliJ:** a tree is as wide as the rows in view, at least 20 from the first one on

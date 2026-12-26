@@ -11,11 +11,12 @@
 //! item itself paints expanded meanwhile (`ExpandedItemRendererComponentWrapper`). Mouse input
 //! over the hint goes to the component under it (`MouseEventAdapter.redispatch`).
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, Styled,
-    Window, WindowHandle, canvas, div, point, px, size,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render,
+    Styled, Window, WindowHandle, canvas, div, point, px, size,
 };
 
 use crate::ActiveTheme;
@@ -65,8 +66,6 @@ struct Hint {
     owner: gpui::AnyWindowHandle,
     /// The hint's origin in the owner window, to translate positions.
     origin_in_owner: Point<Pixels>,
-    /// Closes the hint with its owner, as a `JWindow` goes with the window that owns it.
-    _owner_closed: gpui::Subscription,
 }
 
 impl Render for Hint {
@@ -192,20 +191,31 @@ fn shape_right(y: f32, width: f32, height: f32, arc: f32, inset: f32) -> f32 {
     (edge - 0.5).ceil().max(0.)
 }
 
-/// Where the hint's window lands once open.
-type HintSlot = Rc<std::cell::Cell<Option<WindowHandle<Hint>>>>;
+/// The hint's window (`MovablePopup`), which opens a little after it is asked for.
+struct HintWindow {
+    window: Option<WindowHandle<Hint>>,
+    /// Where on the screen it should be, and where it was put.
+    bounds: Bounds<Pixels>,
+    placed: Bounds<Pixels>,
+    closed: bool,
+}
+
+struct Shown {
+    window: Rc<RefCell<HintWindow>>,
+    hint: Entity<Hint>,
+    item: ExpandedItem,
+}
 
 /// The hint, shown for one item at a time.
 #[derive(Default)]
 pub struct ExpandableItems {
-    /// The hint's window, once open, and its item.
-    window: Option<(HintSlot, ExpandedItem)>,
+    shown: Option<Shown>,
 }
 
 impl ExpandableItems {
     /// Whether the hint shows `item`.
     pub fn shows(&self, item: &ExpandedItem) -> bool {
-        self.window.as_ref().is_some_and(|(_, shown)| shown == item)
+        self.shown.as_ref().is_some_and(|shown| &shown.item == item)
     }
 
     /// `doHandleSelectionChange` and `calcToolTipDetails`: the hint for `item` in `owner`, drawn by
@@ -214,20 +224,16 @@ impl ExpandableItems {
     pub fn show(&mut self, item: ExpandedItem, background: Hsla, painter: ItemPainter, owner: &Window, cx: &mut App) {
         // The hint showing for the same item is drawn afresh (`createPopupContent` makes a new
         // image), with the background the item has now, such as once its row is selected.
-        if self.shows(&item) {
-            if let Some(handle) = self.window.as_ref().and_then(|(slot, _)| slot.get()) {
-                handle
-                    .update(cx, |hint, _, cx| {
-                        hint.background = background;
-                        hint.painter = painter;
-                        cx.notify();
-                    })
-                    .ok();
-            }
+        if let Some(shown) = self.shown.as_ref().filter(|shown| shown.item == item) {
+            shown.hint.update(cx, |hint, cx| {
+                hint.background = background;
+                hint.painter = painter;
+                cx.notify();
+            });
             return;
         }
-        self.hide(cx);
         if !item.is_cut_off() {
+            self.hide(cx);
             return;
         }
         let cell = item.cell;
@@ -236,12 +242,33 @@ impl ExpandableItems {
         let width = cell.right() - px(item.inset_right) - item.visible_right + px(item.border);
         let height = cell.size.height + px(2. * item.border);
         let owner_origin = owner.bounds().origin;
-        let hint = Bounds::new(owner_origin + point(item.visible_right, cell.origin.y - px(item.border)), size(width, height));
-        let hint = crate::ide_scale::whole_units(hint);
-        let origin_in_owner = hint.origin - owner_origin;
-        let shift = cell.origin - origin_in_owner;
+        let bounds = Bounds::new(owner_origin + point(item.visible_right, cell.origin.y - px(item.border)), size(width, height));
+        let bounds = crate::ide_scale::whole_units(bounds);
+        let origin_in_owner = bounds.origin - owner_origin;
+        let hint = Hint {
+            painter,
+            shift: cell.origin - origin_in_owner,
+            item_size: cell.size,
+            background,
+            arc: item.arc,
+            line: item.border,
+            owner: owner.window_handle(),
+            origin_in_owner,
+        };
+        // `MovablePopup.setBounds`: an open window moves with its item.
+        if let Some(shown) = self.shown.as_mut().filter(|shown| can_move() && (shown.item.arc > 0.) == (item.arc > 0.)) {
+            shown.item = item;
+            shown.hint.update(cx, |shown, cx| {
+                *shown = hint;
+                cx.notify();
+            });
+            shown.window.borrow_mut().bounds = bounds;
+            place(&shown.window, cx);
+            return;
+        }
+        self.hide(cx);
         let options = gpui::WindowOptions {
-            window_bounds: Some(gpui::WindowBounds::Windowed(hint)),
+            window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
             titlebar: None,
             focus: false,
             show: true,
@@ -257,8 +284,9 @@ impl ExpandableItems {
             },
             ..Default::default()
         };
-        let owner_handle = owner.window_handle();
-        let item_size = cell.size;
+        let owner_id = hint.owner.window_id();
+        let hint = cx.new(|_| hint);
+        let content = hint.clone();
         let task = cx.open_window(options, move |window, cx| {
             // `MovablePopup`'s heavyweight `JWindow`: borderless and without a shadow
             // (`myWindowShadow` stays false, so `Window.shadow` is false), which on macOS also
@@ -267,58 +295,65 @@ impl ExpandableItems {
             crate::drag_image::make_popup(window, None, false, false, cx);
             // `MovablePopup`'s window isn't focusable: a click on the hint leaves the owner active.
             crate::drag_image::make_unfocusable(window);
-            let arc = item.arc;
+            // Closes with its owner, as a `JWindow` goes with the window that owns it.
             let own = window.window_handle();
             let owner_closed = cx.on_window_closed(move |cx, closed| {
-                if closed == owner_handle.window_id() {
+                if closed == owner_id {
                     cx.defer(move |cx| {
                         own.update(cx, |_, window, _| window.remove_window()).ok();
                     });
                 }
             });
-            cx.new(|_| Hint {
-                painter,
-                shift,
-                item_size,
-                background,
-                arc,
-                line: item.border,
-                owner: owner_handle,
-                origin_in_owner,
-                _owner_closed: owner_closed,
-            })
+            cx.observe_release(&content, move |_, _| drop(owner_closed)).detach();
+            content
         });
-        let slot: HintSlot = Rc::default();
-        let opened = slot.clone();
+        let state = Rc::new(RefCell::new(HintWindow { window: None, bounds, placed: bounds, closed: false }));
+        let opened = state.clone();
         cx.spawn(async move |cx| {
             let Ok(handle) = task.await else { return };
-            // Hidden before it opened: closed at once.
-            if Rc::strong_count(&opened) == 1 {
-                cx.update(|cx| handle.update(cx, |_, window, _| window.remove_window()).ok());
-            } else {
-                opened.set(Some(handle));
-            }
+            opened.borrow_mut().window = Some(handle);
+            // Hidden or moved before it opened.
+            cx.update(|cx| if opened.borrow().closed { close(&opened, cx) } else { place(&opened, cx) });
         })
         .detach();
-        self.window = Some((slot, item));
+        self.shown = Some(Shown { window: state, hint, item });
     }
 
     /// `hideHint`.
     pub fn hide(&mut self, cx: &mut App) {
-        if let Some((slot, _)) = self.window.take()
-            && let Some(handle) = slot.take()
-        {
-            cx.defer(move |cx| {
-                handle.update(cx, |_, window, _| window.remove_window()).ok();
-            });
+        if let Some(shown) = self.shown.take() {
+            close(&shown.window, cx);
         }
     }
 
     /// Redraws the hint, its item having changed.
     pub fn refresh(&self, cx: &mut App) {
-        if let Some(handle) = self.window.as_ref().and_then(|(slot, _)| slot.get()) {
+        if let Some(handle) = self.shown.as_ref().and_then(|shown| shown.window.borrow().window) {
             handle.update(cx, |_, window, _| window.refresh()).ok();
         }
+    }
+}
+
+/// Whether [`crate::window_mouse::move_window`] moves windows here. Elsewhere another one opens.
+fn can_move() -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows"))
+}
+
+/// Puts the window where it should be.
+fn place(state: &RefCell<HintWindow>, cx: &mut App) {
+    let mut state = state.borrow_mut();
+    let (from, to) = (state.placed, state.bounds);
+    let Some(window) = state.window.filter(|_| from != to) else { return };
+    state.placed = to;
+    // The window may be what asks for it.
+    cx.defer(move |cx| drop(window.update(cx, |_, window, cx| crate::window_mouse::move_window(window, from, to, cx))));
+}
+
+fn close(state: &RefCell<HintWindow>, cx: &mut App) {
+    let mut state = state.borrow_mut();
+    state.closed = true;
+    if let Some(window) = state.window.take() {
+        cx.defer(move |cx| drop(window.update(cx, |_, window, _| window.remove_window())));
     }
 }
 
@@ -345,9 +380,15 @@ pub type DetailsOf<V, K> = fn(&mut V, &K, Bounds<Pixels>, &mut Window, &mut Cont
 pub struct ExpandableItemsHandler<K> {
     hint: ExpandableItems,
     key: Option<K>,
-    /// The key item's bounds at its last paint, with the key they belong to: until a new key's
-    /// item paints, the bounds are the one before's.
-    bounds: Rc<std::cell::RefCell<Option<(K, Bounds<Pixels>)>>>,
+    /// Where the key's item is in the last frame, if that shows it. Until a new key's item is
+    /// drawn, it is the one before's.
+    seen: Rc<RefCell<Option<(K, Place)>>>,
+    /// The key as the owner was last drawn.
+    drawn_key: Option<K>,
+    /// Where the mouse was when it last chose the key.
+    mouse: Option<Point<Pixels>>,
+    /// Where the owner's window and the item were as the hint was put beside it.
+    placed: Option<(Point<Pixels>, Place)>,
     /// The key whose hint shows (`getExpandedItems`).
     expanded: Option<K>,
     enabled: bool,
@@ -358,6 +399,22 @@ pub struct ExpandableItemsHandler<K> {
     drawn: Option<(gpui::EntityId, gpui::Subscription)>,
 }
 
+/// Where an item is in its window, and the part of the window that its owner's view shows
+/// (`getVisibleRect`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    item: Bounds<Pixels>,
+    view: Bounds<Pixels>,
+}
+
+impl Place {
+    /// Whether the item sticks out of the view above or below, where it gets no hint (`calcToolTipDetails`).
+    fn sticks_out(&self) -> bool {
+        // Swing scrolls by whole units.
+        self.item.top().round() < self.view.top().round() || self.item.bottom().round() > self.view.bottom().round()
+    }
+}
+
 /// A state of the owner's, which goes with the first frame without the owner.
 struct Drawn;
 
@@ -366,7 +423,10 @@ impl<K> Default for ExpandableItemsHandler<K> {
         Self {
             hint: ExpandableItems::default(),
             key: None,
-            bounds: Rc::default(),
+            seen: Rc::default(),
+            drawn_key: None,
+            mouse: None,
+            placed: None,
             expanded: None,
             enabled: true,
             was_focused: false,
@@ -416,13 +476,11 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
     /// (filling it), or none for another item.
     pub fn bounds_recorder(&self, key: &K) -> Option<gpui::AnyElement> {
         (self.key.as_ref() == Some(key)).then(|| {
-            let (bounds, key) = (self.bounds.clone(), key.clone());
-            canvas(move |area, _, _| *bounds.borrow_mut() = Some((key.clone(), area)), |_, _, _, _| {})
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .into_any_element()
+            let (seen, key) = (self.seen.clone(), key.clone());
+            let record = move |item, window: &mut Window, _: &mut App| {
+                *seen.borrow_mut() = Some((key.clone(), Place { item, view: window.content_mask().bounds }));
+            };
+            canvas(record, |_, _, _, _| {}).absolute().top_0().left_0().size_full().into_any_element()
         })
     }
 
@@ -437,8 +495,25 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
+        self.mouse = Some(window.mouse_position());
         if key != self.key {
             self.selection_change(key, true, focused, handler, details, window, cx);
+        }
+    }
+
+    /// [`Self::mouse_key`] as another item gets under the mouse, or none. If the items moved and not the mouse, as they do when
+    /// they scroll, the key stays: Swing sends no mouse event then.
+    pub fn hover_key<V: 'static>(
+        &mut self,
+        key: Option<K>,
+        focused: bool,
+        handler: HandlerOf<V, K>,
+        details: DetailsOf<V, K>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        if self.mouse != Some(window.mouse_position()) {
+            self.mouse_key(key, focused, handler, details, window, cx);
         }
     }
 
@@ -488,7 +563,7 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
-        self.hide_with_owner(handler, window, cx);
+        self.follow_owner(handler, details, window, cx);
         if focused == std::mem::replace(&mut self.was_focused, focused) {
             return;
         }
@@ -500,12 +575,32 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
     }
 
     /// The owner's component and hierarchy listeners: hidden, it takes the hint with it (`componentHidden`,
-    /// `hierarchyChanged`). For each render of an owner that doesn't call [`Self::focus_changed`].
-    pub fn hide_with_owner<V: 'static>(&mut self, handler: HandlerOf<V, K>, window: &mut Window, cx: &mut Context<V>) {
+    /// `hierarchyChanged`); scrolled, moved or resized, the hint goes along with its item
+    /// (`updateCurrentSelectionOnMoveOrResize`). For each render of an owner that doesn't call [`Self::focus_changed`].
+    pub fn follow_owner<V: 'static>(
+        &mut self,
+        handler: HandlerOf<V, K>,
+        details: DetailsOf<V, K>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
         let drawn = window.use_keyed_state("expandable-items", cx, |_, _| Drawn);
         if self.drawn.as_ref().is_none_or(|(id, _)| *id != drawn.entity_id()) {
             let released = cx.observe_release(&drawn, move |view, _, cx| handler(view).hide_hint(cx));
             self.drawn = Some((drawn.entity_id(), released));
+        }
+        self.drawn_key = self.key.clone();
+        *self.seen.borrow_mut() = None;
+        if self.expanded.is_some() {
+            // Once this frame has put the items where they are. IntelliJ waits 10 ms after the last move, and so leaves the
+            // hint behind for as long as it scrolls faster than that.
+            cx.defer_in(window, move |view, window, cx| {
+                let this = handler(view);
+                let place = this.seen.borrow().as_ref().map(|(_, place)| (window.bounds().origin, *place));
+                if this.expanded.is_some() && place != this.placed {
+                    Self::show(view, handler, details, window, cx);
+                }
+            });
         }
     }
 
@@ -517,9 +612,14 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
         if !this.enabled {
             return;
         }
-        let recorded = this.bounds.borrow().clone();
-        let bounds = match recorded {
-            Some((recorded, bounds)) if recorded == key => bounds,
+        let seen = this.seen.borrow().clone();
+        let place = match seen {
+            Some((seen, place)) if seen == key => place,
+            // `isHandleSelectionEnabled`: the item isn't in the view.
+            _ if this.drawn_key.as_ref() == Some(&key) => {
+                this.hide_hint(cx);
+                return;
+            }
             _ => {
                 cx.on_next_frame(window, move |view, window, cx| {
                     if handler(view).key.as_ref() == Some(&key) {
@@ -532,11 +632,12 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
         };
         // `MovablePopup`'s window focus listener: the owner's window inactive, the hint hides and
         // the key goes (`onAncestorFocusLost`).
-        if !window.is_window_active() && !this.ignores_focus {
+        if place.sticks_out() || !window.is_window_active() && !this.ignores_focus {
             this.hide_hint(cx);
             return;
         }
-        let shown = details(view, &key, bounds, window, cx).filter(|details| details.item.is_cut_off());
+        this.placed = Some((window.bounds().origin, place));
+        let shown = details(view, &key, place.item, window, cx).filter(|details| details.item.is_cut_off());
         let this = handler(view);
         match shown {
             Some(details) => {
@@ -552,5 +653,105 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{ScrollDelta, ScrollEvent, ScrollHandle, StatefulInteractiveElement as _, TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    const ROW: f32 = 20.;
+
+    /// Rows 300 wide in a view 100 by 100.
+    struct Rows {
+        scroll: ScrollHandle,
+        width: f32,
+        expandable: ExpandableItemsHandler<usize>,
+    }
+
+    impl Rows {
+        fn details(&mut self, _: &usize, bounds: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<ExpandableDetails> {
+            let item = ExpandedItem { cell: bounds, visible_right: px(self.width), arc: 0., inset_right: 0., border: BORDER };
+            Some(ExpandableDetails { item, background: gpui::black(), painter: Rc::new(|_, _| div().into_any_element()) })
+        }
+    }
+
+    impl Render for Rows {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.expandable.focus_changed(false, |this| &mut this.expandable, Self::details, window, cx);
+            let rows = (0..50usize).map(|row| {
+                let hovered = move |this: &mut Self, _: &gpui::MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>| {
+                    this.expandable.mouse_key(Some(row), false, |this| &mut this.expandable, Self::details, window, cx);
+                };
+                let recorder = self.expandable.bounds_recorder(&row);
+                div().relative().w(px(300.)).h(px(ROW)).children(recorder).on_mouse_move(cx.listener(hovered))
+            });
+            div().id("rows").w(px(self.width)).h(px(100.)).overflow_y_scroll().track_scroll(&self.scroll).children(rows)
+        }
+    }
+
+    #[gpui::test]
+    fn the_hint_goes_along_with_its_item(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let rows =
+            |_: &mut Window, _: &mut Context<Rows>| Rows { scroll: ScrollHandle::new(), width: 100., expandable: Default::default() };
+        let (rows, cx) = cx.add_window_view(rows);
+        cx.update(|window, _| window.activate_window());
+        // In the third row.
+        let position = point(px(50.), px(50.));
+        let hover = |cx: &mut VisualTestContext| {
+            cx.simulate_mouse_move(position, None, gpui::Modifiers::default());
+            cx.executor().advance_clock(SHOW_DELAY);
+            cx.run_until_parked();
+            // For the new key's item to be drawn.
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        };
+        let turn = |y: f32, cx: &mut VisualTestContext| {
+            cx.simulate_event(ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(0.), px(y))), ..Default::default() });
+            cx.run_until_parked();
+        };
+        let origin = cx.update(|window, _| window.bounds().origin);
+        // Its key and its left top corner in the owner's window.
+        let hint = |cx: &mut VisualTestContext| {
+            rows.read_with(cx, |rows, _| {
+                let shown = rows.expandable.hint.shown.as_ref()?;
+                let corner = shown.window.borrow().bounds.origin - origin;
+                Some((rows.expandable.key?, f32::from(corner.x), f32::from(corner.y)))
+            })
+        };
+        hover(cx);
+        assert_eq!(hint(cx), Some((2, 100., 2. * ROW - BORDER)));
+        let first = cx.update(|_, cx| cx.windows().len());
+        assert_eq!(first, 2);
+        // The same window, with no wait, and as high between two pixels.
+        let height = |cx: &mut VisualTestContext| {
+            rows.read_with(cx, |rows, _| rows.expandable.hint.shown.as_ref().map(|shown| shown.window.borrow().bounds.size.height))
+        };
+        turn(-12.5, cx);
+        assert_eq!(height(cx), Some(px(ROW + 2. * BORDER)));
+        turn(-17.5, cx);
+        assert_eq!(height(cx), Some(px(ROW + 2. * BORDER)));
+        assert_eq!(hint(cx), Some((2, 100., 2. * ROW - 30. - BORDER)));
+        rows.update(cx, |rows, cx| {
+            rows.width = 90.;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(hint(cx), Some((2, 90., 2. * ROW - 30. - BORDER)));
+        // Its row partly out of the view.
+        turn(-15., cx);
+        assert_eq!(hint(cx), None);
+        assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+        // Back in the view, it waits for the mouse, which is in another row now.
+        turn(15., cx);
+        assert_eq!(hint(cx), None);
+        hover(cx);
+        assert_eq!(hint(cx), Some((4, 90., 4. * ROW - 30. - BORDER)));
+        // Out of the view at once.
+        turn(-300., cx);
+        assert_eq!(hint(cx), None);
     }
 }

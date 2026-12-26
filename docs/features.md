@@ -461,6 +461,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - No shadow (`MovablePopup`), so no macOS rim line through the text.
   - Can't become the key window: a click on it leaves the frame active.
   - Mouse input over it goes to the view.
+  - Goes along with its item as the view scrolls, resizes or moves with its window, and closes once the item sticks out of the
+    view above or below. The next move of the mouse gives it to the item under the mouse.
   - Follows the selection: arrow keys bring it to a cut-off row of a focused view; a click redraws
     it in the selection's colors; losing focus hides it.
   - A key press leaves the hover.
@@ -479,12 +481,17 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   dialog's URL cell at 400 wide (hover, click) and its Name header at the dialog's least width,
   the hint's edges on screen; the search history's list (hover, arrow keys), the only list popup
   that cuts its rows off (its hint's rounded end wasn't compared).
-- **Unchecked:** hiding when the window deactivates (the test window's activity is faked).
+- **Checked** too: the Project view scrolled by 10 pixels at a time, then fast, and by parts of a pixel; the mouse moved after.
+  The same in the Git log, by whole pixels and without the reference beside it.
+- **Unchecked:** hiding when the window deactivates (the test window's activity is faked); scrolling on Linux and Windows.
 - **Differs:**
+  - It goes along at once; IntelliJ waits 10 ms after the last move, and so leaves it behind while it scrolls faster.
+  - On Linux, another window opens for each move.
   - One corner pixel (Java2D flattens the rounded clip a pixel narrower at its top).
   - IntelliJ draws an HTML label's text in the hint a device pixel lower than in its row; Jolt
     keeps the row's place.
 - **Missing:**
+  - The mouse going onto it from a tree closes it; in IntelliJ it stays.
   - Lists other than `JbList` (the Unstash dialog's list has it).
   - Search Everywhere, Find in Files results.
   - Trees without row widths.

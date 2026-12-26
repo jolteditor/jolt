@@ -1787,7 +1787,7 @@ impl<T: TreeId> Tree<T> {
     /// `AbstractExpandableItemsHandler.handleMouseEvent`: the hovered row becomes the key.
     fn row_hovered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.focus_handle.is_focused(window);
-        self.expandable.mouse_key(self.hovered.clone(), focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
+        self.expandable.hover_key(self.hovered.clone(), focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
     }
 
     /// `TreeExpandableItemsHandler`'s listeners: a change of the selection or of the rows makes

@@ -989,6 +989,7 @@ impl LookupView {
 
     /// `CompletionExtender`: the selected row shows whole, wherever the mouse is.
     fn expand_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.expandable.follow_owner(|this| &mut this.expandable, Self::expanded_details, window, cx);
         let offset = self.scroll.0.borrow().base_handle.offset().y;
         let seen = Seen { contents: self.contents.clone(), offset, bounds: window.bounds(), beside: self.beside };
         if self.seen.as_ref() == Some(&seen) {

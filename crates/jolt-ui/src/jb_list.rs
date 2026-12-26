@@ -776,7 +776,7 @@ impl JbList {
                 };
                 this.hovered = next;
                 let focused = this.focus_handle.is_focused(window);
-                this.expandable.mouse_key(next, focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
+                this.expandable.hover_key(next, focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
             }))
             // `handleMouseEvent` on each move: a key the hint dropped comes back.
             .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, window, cx| {

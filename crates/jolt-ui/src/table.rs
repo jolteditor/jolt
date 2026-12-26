@@ -468,7 +468,7 @@ impl Table {
     fn expandable_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.focus_handle.is_focused(window) && window.is_window_active();
         self.expandable.focus_changed(focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
-        self.header_expandable.hide_with_owner(|this| &mut this.header_expandable, window, cx);
+        self.header_expandable.follow_owner(|this| &mut this.header_expandable, Self::header_details, window, cx);
         let selected = self.selection.single_row();
         let seen = (selected, self.selected_column, self.row_count);
         if seen != self.expandable_seen {
@@ -892,7 +892,7 @@ impl Table {
                         } else {
                             return;
                         };
-                        this.header_expandable.mouse_key(key, false, |this| &mut this.header_expandable, Self::header_details, window, cx);
+                        this.header_expandable.hover_key(key, false, |this| &mut this.header_expandable, Self::header_details, window, cx);
                     }))
                     .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, window, cx| {
                         this.header_expandable.mouse_key(
@@ -995,7 +995,7 @@ impl Table {
                         };
                         this.hovered_cell = next;
                         let focused = this.focus_handle.is_focused(window);
-                        this.expandable.mouse_key(next, focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
+                        this.expandable.hover_key(next, focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
                     }))
                     .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, window, cx| {
                         let focused = this.focus_handle.is_focused(window);

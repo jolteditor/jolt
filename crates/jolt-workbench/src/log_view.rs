@@ -304,6 +304,8 @@ pub struct GitLogView {
     hovered_row: Option<usize>,
     /// The cell under the mouse (its row and view column).
     hovered_cell: Option<(usize, usize)>,
+    /// The cell a mouse move is in, for the table's handler of it, which runs after the cell's.
+    moved_over: Option<(usize, usize)>,
     /// The hint showing the rest of a cell cut off at its column's edge
     /// (`TableExpandableItemsHandler`), keyed by the cell: the cell under the mouse, or the
     /// selected cell when the selection changes; and the expanded cell's preferred width.
@@ -547,6 +549,7 @@ impl GitLogView {
             selecting: None,
             hovered_row: None,
             hovered_cell: None,
+            moved_over: None,
             expandable: Default::default(),
             expanded_width: 0.,
             selected_column: None,
@@ -2527,7 +2530,7 @@ impl GitLogView {
         };
         self.hovered_cell = next;
         let focused = self.table_focus.is_focused(window);
-        self.expandable.mouse_key(next, focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
+        self.expandable.hover_key(next, focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
     }
 
     /// `TableExpandableItemsHandler`'s selection listener (`updateSelection`): the selected cell,
@@ -3147,6 +3150,7 @@ impl GitLogView {
                         // the cell under it its key.
                         .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
                         .on_hover(cx.listener(move |this, hovered: &bool, window, cx| this.cell_hovered(index, view, *hovered, window, cx)))
+                        .on_mouse_move(cx.listener(move |this, _, _, _| this.moved_over = Some((index, view))))
                         // Where the hovered cell is, for its hint.
                         .children(self.expandable.bounds_recorder(&(index, view)));
                     let cell_div = if columns[view] == LogColumn::Commit && !resizing {
@@ -3413,9 +3417,9 @@ impl GitLogView {
                     this.graph_mouse_move(event.position, window, cx);
                 }
                 // `handleMouseEvent` on each move: a key the hint dropped comes back.
+                let hovered = this.moved_over.take();
                 if this.expandable.is_enabled() {
                     let focused = this.table_focus.is_focused(window);
-                    let hovered = this.hovered_cell;
                     this.expandable.mouse_key(hovered, focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
                 }
             }))
