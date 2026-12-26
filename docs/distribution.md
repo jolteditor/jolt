@@ -54,7 +54,8 @@ needs our signature.
   [doesn't get the domain's HTTP settings](https://developers.cloudflare.com/pages/configuration/custom-domains/).
 - **Downloads stay on GitHub Releases.** Pages takes files of up to 25 MiB. If they have to move, Cloudflare R2 charges
   nothing for traffic.
-- **The apt and dnf repositories** get their own subdomain later, `packages.jolteditor.com`.
+- **The apt and dnf repository** has a subdomain and a repository of its own too: packages.jolteditor.com, made by
+  [jolteditor/packages](https://github.com/jolteditor/packages) ([below](#apt-and-dnf)).
 
 Cloudflare suggests Workers over Pages for new sites. Pages is simpler here because of the DNS-only record, and as the
 address is ours, moving later changes nothing for installed copies.
@@ -171,14 +172,17 @@ package manager can turn the check off in Settings, and `brew upgrade` and `wing
   then compares the version of the installed app: it skips an app that is as new as the cask, and
   upgrades one that is older ([FAQ](https://docs.brew.sh/FAQ)). The version in `Info.plist` therefore
   has to be right.
-- **The tap updates itself** with a workflow of its own, which looks at `stable.json` now and then. This repository then
-  needs no access to it, and a cask that is some hours late does no harm.
+- **The tap updates itself** with a workflow of its own, which looks at the releases every 20 minutes. This repository then
+  needs no access to it, and a cask that is late does no harm.
+- **Both apps are in the one tap**, as the casks `jolt` and `jolt-canary`. The one for `jolt` comes with the first stable
+  version, as a cask needs a file to install.
+- **The full name is enough:** `brew install --cask jolteditor/tap/jolt-canary` adds the tap and
+  [trusts this one cask](https://docs.brew.sh/Tap-Trust).
 - **The app can't tell that Homebrew installed it.** Homebrew moves it to `/Applications`, so it is
   the same app in the same place as from the `.dmg`. IntelliJ looks for `/homebrew/` in the path,
   which doesn't match there. With `auto_updates` it makes no difference: both update themselves.
 - **It has to be our own tap** (`jolteditor/homebrew-tap`). The official one takes only apps that
-  [pass Gatekeeper](https://docs.brew.sh/Acceptable-Casks), which needs a paid certificate. Since
-  Homebrew 6, people also have to trust a tap that isn't official.
+  [pass Gatekeeper](https://docs.brew.sh/Acceptable-Casks), which needs a paid certificate.
 - **Homebrew marks downloads as quarantined**, so the first launch needs the same approval as the
   `.dmg`. After `brew upgrade` it carries the approval over only if the new version meets the old one's
   signing requirement (`cask/upgrade.rb`, `quarantine_release_decision`). An ad-hoc signature's
@@ -201,10 +205,18 @@ package manager can turn the check off in Settings, and `brew upgrade` and `wing
 ### apt and dnf
 
 - **Never self-update.** The files belong to root and the package database.
-- **Publish packages only with a repository.** A `.deb` downloaded on its own would never be updated.
-- **A repository costs nothing**: it is static files signed with an OpenPGP key of our own. Follow
-  [Debian's guide](https://wiki.debian.org/DebianRepository/UseThirdParty): the key goes in
-  `/etc/apt/keyrings`, and the source names it with `signed-by`.
+- **One repository for all of the organization's projects**, made by [jolteditor/packages](https://github.com/jolteditor/packages),
+  whose README tells how. People add it once, and later projects such as Hangar are in it for them too. So it isn't part of
+  Jolt's releases.
+- **Two lists, stable and canary**, both in the one file that people add. A canary never changes the list that stable users
+  depend on.
+- **It takes the packages from the releases on GitHub**, every 20 minutes. So Jolt may tell of a version that apt and dnf
+  don't have yet.
+- **Fedora refuses packages without a signature** of their own
+  ([change](https://fedoraproject.org/wiki/Changes/Enforcing_signature_checking_by_default)), so dnf gets copies that the
+  repository has signed. For apt the list is signed.
+- **A repository costs nothing**: it is static files signed with an OpenPGP key of our own. The key is inside the file that
+  people add (`Signed-By`), which apt knows since Debian 12 and Ubuntu 22.04.
 
 ### AUR and other packagers
 
@@ -336,7 +348,8 @@ Still to check: that access to folders and Homebrew's approval do carry over in 
 A version that turns out bad is followed by a newer one: the updater takes no older version. Until then, marking it as a
 pre-release on GitHub stops offering it, and the one before it is the latest again.
 
-The `.deb` and `.rpm` aren't in the release as long as there is no repository for them.
+The `.deb` and `.rpm` are in the release for [jolteditor/packages](https://github.com/jolteditor/packages), which takes them from
+there. Someone who installs one by hand gets no updates.
 
 ### Canary
 

@@ -61,8 +61,6 @@ jobs:
         env:
           JOLT_FEED_KEY: ${{ secrets.STABLE_FEED_KEY }}
         run: |
-          # Someone who installs one of these by hand gets no updates: they wait for a repository.
-          rm packages/*.deb packages/*.rpm
           packaging/changes.sh "${TAG#v}" > changes.md
           mkdir feed
           # What is offered now, which must not be newer. There is none for the first release.

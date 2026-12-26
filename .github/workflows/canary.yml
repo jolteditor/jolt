@@ -86,7 +86,6 @@ jobs:
         env:
           JOLT_FEED_KEY: ${{ secrets.CANARY_FEED_KEY }}
         run: |
-          rm packages/*.deb packages/*.rpm
           mkdir feed
           # What is offered now, which must not be newer. There is none for the first canary.
           gh release download canary --pattern canary.json --dir feed || true

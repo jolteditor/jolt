@@ -77,11 +77,13 @@ Description: $summary
  Jolt is a port of the open-source IntelliJ Platform to Rust. Not affiliated
  with or endorsed by JetBrains.
 END
-deb="$out/${command}_${package_version}_$architecture.deb"
+# With the other files' names, as GitHub makes a dot of the `~` in the usual ones, and old_canaries.sh looks for the version.
+deb="$out/jolt-$version-linux-$machine.deb"
 dpkg-deb --root-owner-group -Zxz --build "$root" "$deb" > /dev/null
 echo "$deb"
 
-lay_out dnf "sudo dnf upgrade $command"
+# dnf may take an hour to look for new versions by itself.
+lay_out dnf "sudo dnf upgrade --refresh $command"
 cat > "$work/jolt.spec" <<END
 %global debug_package %{nil}
 %global _build_id_links none
@@ -111,5 +113,6 @@ cp -a $root/usr %{buildroot}
 %doc /usr/share/doc/$command
 END
 rpmbuild -bb --quiet --define "_topdir $work/rpm" --define "_rpmdir $work/rpms" "$work/jolt.spec"
-cp "$work/rpms/$machine/"*.rpm "$out"
-echo "$out/$command-$package_version-1.$machine.rpm"
+rpm="$out/jolt-$version-linux-$machine.rpm"
+cp "$work/rpms/$machine/"*.rpm "$rpm"
+echo "$rpm"
