@@ -851,6 +851,7 @@ fn results_table(
         list_inset: 0.,
         selectable: true,
         hover_selects: false,
+        ..Default::default()
     });
     // The table sits in `scrollContent`, a panel with the load-more row, not straight in the
     // viewport, so `TableExpandableItemsHandler.isEnabled` is false: no hints for cut-off usages.
@@ -1099,7 +1100,9 @@ impl FindFiles {
                 }
             }
             jolt_ui::table::TableEvent::DoubleClicked(_) => this.open(cx),
-            jolt_ui::table::TableEvent::Clicked { .. } | jolt_ui::table::TableEvent::CellPressed(..) => {}
+            jolt_ui::table::TableEvent::Clicked { .. }
+            | jolt_ui::table::TableEvent::CellPressed(..)
+            | jolt_ui::table::TableEvent::ColumnsChanged => {}
             // `transferFocus`: the table is not in the order (`ListFocusTraversalPolicy`), so the
             // focus goes to the default component, the first: the search field.
             jolt_ui::table::TableEvent::ViewChanged => this.results_view_changed(cx),

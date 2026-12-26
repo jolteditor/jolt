@@ -29,6 +29,7 @@ use crate::list_selection::{self, ListSelection, TableKey};
 use crate::name_matcher::MinusculeMatcher;
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use crate::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
+use crate::table_header::{self, Change, ColumnSpec, HeaderDrag};
 use crate::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 use crate::{ActiveTheme, FontMetrics};
 
@@ -125,6 +126,9 @@ pub enum TableEvent {
     /// A press on a table that isn't focusable, for a listener that passes the focus on
     /// (`transferFocus`).
     Pressed,
+    /// A drag in the header moved or resized a column (`columnMoved`, `columnMarginChanged`), which
+    /// ends the editing of a cell.
+    ColumnsChanged,
     /// The menu of [`Table::set_popup_menu`] was asked for, at a window position.
     ContextMenu(gpui::Point<gpui::Pixels>),
     /// The rows were scrolled, or their number or the view's size changed (an `AdjustmentListener`
@@ -145,9 +149,16 @@ type SearchText = dyn Fn(usize, &App) -> Option<String>;
 
 pub struct Table {
     columns: Vec<TableColumn>,
+    /// The columns from left to right, each by its place in `columns` (`convertColumnIndexToModel`).
+    /// Everything else tells a column by that place, wherever it has been moved.
+    order: Vec<usize>,
+    /// The column that a drag in the header moves or resizes, and whether the drag has gone
+    /// anywhere yet.
+    header_drag: HeaderDrag,
+    header_dragged: bool,
+    header_bounds: Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     enabled: bool,
-    fixed_first: Option<f32>,
-    /// The columns' widths at the last layout.
+    /// The columns' widths from left to right at the last layout.
     widths: Vec<f32>,
     row_count: usize,
     selection: ListSelection,
@@ -225,6 +236,10 @@ pub struct TableLook {
     pub selectable: bool,
     /// The lines after the rows and the columns (`setShowGrid`, a `JTable`'s default).
     pub grid: bool,
+    /// Whether dragging in the header moves and resizes the columns (`JTableHeader`'s
+    /// `setReorderingAllowed` and `setResizingAllowed`).
+    pub reorderable: bool,
+    pub resizable: bool,
 }
 
 impl Default for TableLook {
@@ -243,6 +258,8 @@ impl Default for TableLook {
             hover_selects: false,
             selectable: true,
             grid: false,
+            reorderable: true,
+            resizable: true,
         }
     }
 }
@@ -278,9 +295,12 @@ impl Table {
         };
         let viewport_width = columns.iter().map(|column| column.preferred_width).sum();
         Self {
+            order: (0..columns.len()).collect(),
             columns,
+            header_drag: HeaderDrag::default(),
+            header_dragged: false,
+            header_bounds: Default::default(),
             enabled: true,
-            fixed_first: None,
             widths: Vec::new(),
             row_count: 0,
             selection: ListSelection::new(),
@@ -435,10 +455,8 @@ impl Table {
         cx: &mut Context<Self>,
     ) -> Option<crate::expandable_items::ExpandableDetails> {
         let name = self.columns.get(*column)?.name.clone();
+        let width = self.header_cell_width(*column, window, cx) + HEADER_HINT_EXTRA;
         let theme = cx.theme();
-        let font = crate::fonts::ui_font(&theme.ui_font_family);
-        let text_width = crate::text_metrics::java_string_width(&name, &font, theme.ui_font_size, window);
-        let width = f32::from(text_width) + 2. * HEADER_TEXT_INSET + HEADER_HINT_EXTRA;
         let item = crate::expandable_items::ExpandedItem {
             cell: gpui::Bounds::new(bounds.origin, gpui::size(px(width), bounds.size.height)),
             visible_right: bounds.right(),
@@ -447,7 +465,7 @@ impl Table {
             border: crate::expandable_items::BORDER,
         };
         let background = table::header_background(theme);
-        let (foreground, top) = (table::header_foreground(theme), header_text_top(cx));
+        let (foreground, top) = (table::header_foreground(theme), header_text_top(Self::header_height(cx) as i32 - 1, cx));
         let line_height = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx).line_height();
         let painter: crate::tree::CellPainter = Rc::new(move |_, _| {
             div()
@@ -555,6 +573,8 @@ impl Table {
     }
 
     pub fn set_columns(&mut self, columns: Vec<TableColumn>, cx: &mut Context<Self>) {
+        self.order = (0..columns.len()).collect();
+        self.header_drag.release();
         self.columns = columns;
         cx.notify();
     }
@@ -570,13 +590,15 @@ impl Table {
     /// TableView adds Table.cellNoFocusBorder to ColumnInfo.getWidth.
     pub fn fixed_first_column(&mut self, width: f32) {
         // TableView also includes two pixels for vertical grid lines.
-        self.fixed_first = Some(width + 2. * CELL_INSET + 2.);
+        self.set_first_column_width(width + 2. * CELL_INSET + 2.);
     }
 
-    /// A first column of a set width (`TableColumn.setMinWidth` and `setMaxWidth`), the second
+    /// A first column of a set width (`TableColumn.setMinWidth` and `setMaxWidth`), the others
     /// taking the rest.
     pub fn set_first_column_width(&mut self, width: f32) {
-        self.fixed_first = Some(width);
+        if let Some(first) = self.columns.first_mut() {
+            *first = TableColumn::new(first.name.clone(), width).limits(width, width);
+        }
     }
 
     /// `setEnabled`: a disabled table takes no input, its text and its header's grey.
@@ -587,7 +609,17 @@ impl Table {
 
     /// A column's width at the last layout.
     pub fn column_width(&self, column: usize) -> f32 {
-        self.widths.get(column).copied().unwrap_or_default()
+        self.widths.get(self.column_place(column)).copied().unwrap_or_default()
+    }
+
+    /// How many columns are left of a column (`convertColumnIndexToView`).
+    pub fn column_place(&self, column: usize) -> usize {
+        self.order.iter().position(|shown| *shown == column).unwrap_or(column)
+    }
+
+    /// The column with `place` others left of it (`convertColumnIndexToModel`).
+    pub fn column_at_place(&self, place: usize) -> usize {
+        self.order.get(place).copied().unwrap_or(place)
     }
 
     /// The rows `spanning` tells are one cell, the first column's, across the table.
@@ -758,17 +790,108 @@ impl Table {
         gpui::size(width, height)
     }
 
-    /// The columns' widths in a table `width` wide (`JTable.doLayout` with
+    /// The columns' widths from left to right in a table `width` wide (`JTable.doLayout` with
     /// `AUTO_RESIZE_SUBSEQUENT_COLUMNS` and no column resized).
     fn column_widths(&self, width: f32) -> Vec<f32> {
-        if let Some(first) = self.fixed_first
-            && self.columns.len() == 2
-        {
-            return vec![first, (width - first).max(0.)];
-        }
-        let widths: Vec<_> =
-            self.columns.iter().map(|column| (column.preferred_width as i64, column.min_width as i64..=column.max_width as i64)).collect();
+        let widths: Vec<_> = self
+            .order
+            .iter()
+            .map(|&column| &self.columns[column])
+            .map(|column| (column.preferred_width as i64, column.min_width as i64..=column.max_width as i64))
+            .collect();
         resize_columns(&widths, width as i64).into_iter().map(|width| width as f32).collect()
+    }
+
+    /// The columns as a drag in the header sees them.
+    fn column_specs(&self) -> Vec<ColumnSpec> {
+        let limits = self.order.iter().map(|&column| (self.columns[column].min_width, self.columns[column].max_width));
+        self.widths.iter().zip(limits).map(|(&width, limits)| ColumnSpec { limits, ..ColumnSpec::new(width) }).collect()
+    }
+
+    /// How far from the header's left a point is, in whole pixels as a `MouseEvent` has it.
+    fn header_x(&self, position: gpui::Point<gpui::Pixels>) -> f32 {
+        f32::from(position.x - self.header_bounds.get().left()).floor()
+    }
+
+    fn header_pressed(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let x = self.header_x(event.position);
+        self.header_drag.press_header(&self.column_specs(), (self.look.reorderable, self.look.resizable), x);
+        self.header_dragged = false;
+        cx.notify();
+    }
+
+    fn header_dragged(&mut self, event: &gpui::MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.header_drag.gesture().is_none() {
+            return;
+        }
+        self.header_dragged = true;
+        let x = self.header_x(event.position);
+        match self.header_drag.drag(&self.column_specs(), self.widths.iter().sum(), x, 0.) {
+            Some(Change::Widths(widths)) => self.set_widths(widths),
+            Some(Change::Moved { from, to }) => {
+                let column = self.order.remove(from);
+                self.order.insert(to, column);
+                // `DefaultTableColumnModel.moveColumn` takes the column's selection away or gives
+                // it again, which both put the lead there.
+                self.selected_column = Some(column);
+                // Until the next layout.
+                let width = self.widths.remove(from);
+                self.widths.insert(to, width);
+            }
+            None => {}
+        }
+        cx.emit(TableEvent::ColumnsChanged);
+        cx.notify();
+    }
+
+    fn header_released(&mut self, event: &gpui::MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.header_drag.gesture().is_none() {
+            return;
+        }
+        self.header_drag.release();
+        // `AbstractExpandableItemsHandler`: the release tells which column the pointer is over now.
+        let header = self.header_bounds.get().contains(&event.position);
+        let under = table_header::column_at(&self.column_specs(), self.header_x(event.position)).filter(|_| header);
+        let under = under.map(|place| self.order[place]);
+        self.header_expandable.mouse_key(under, false, |this| &mut this.header_expandable, Self::header_details, window, cx);
+        // `JBTableHeader.processMouseEvent`: every second click on an edge.
+        if !self.header_dragged && event.click_count % 2 == 0 && self.look.resizable {
+            let specs = self.column_specs();
+            if let Some(place) = table_header::column_to_pack(&specs, self.header_x(event.position)) {
+                let width = self.packed_width(place, window, cx);
+                self.set_widths(table_header::resize_subsequent(&specs, place, width));
+                cx.emit(TableEvent::ColumnsChanged);
+            }
+        }
+        cx.notify();
+    }
+
+    /// `JBTableHeader.packColumn`: the width of the widest cell or the name, or of the name alone
+    /// when the column has that already.
+    fn packed_width(&self, place: usize, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+        let column = self.order[place];
+        let name = self.header_cell_width(column, window, cx);
+        let width = self.cell_width.clone();
+        let cells = (0..self.row_count).filter_map(|row| width.as_ref().map(|width| width(row, column, window, cx)));
+        let expanded = cells.fold(name, f32::max).ceil();
+        self.spacing() + if self.widths[place] >= expanded { name } else { expanded }
+    }
+
+    /// A column's name's renderer's preferred width (`getPreferredHeaderWidth`).
+    fn header_cell_width(&self, column: usize, window: &Window, cx: &App) -> f32 {
+        let theme = cx.theme();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let text = crate::text_metrics::java_string_width(&self.columns[column].name, &font, theme.ui_font_size, window);
+        f32::from(text) + 2. * HEADER_TEXT_INSET
+    }
+
+    /// The widths that a drag gave the columns, which they prefer from then on
+    /// (`JTable.setWidthsFromPreferredWidths`, inversely).
+    fn set_widths(&mut self, widths: Vec<f32>) {
+        for (&column, &width) in self.order.iter().zip(&widths) {
+            self.columns[column].preferred_width = width;
+        }
+        self.widths = widths;
     }
 
     fn select_previous_row(&mut self, _: &SelectPreviousRow, _: &mut Window, cx: &mut Context<Self>) {
@@ -846,21 +969,23 @@ impl Table {
         let separator = table::header_separator(theme);
         // The cells are laid out a pixel shorter, above the bottom separator.
         let cell_height = height as i32 - 1;
-        let top = header_text_top(cx);
+        let top = header_text_top(cell_height, cx);
         let mut x = 0.;
         let mut cells = Vec::new();
+        let mut dragged = Vec::new();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
-        for (index, (column, width)) in self.columns.iter().zip(widths).enumerate() {
+        for (place, (&index, width)) in self.order.iter().zip(widths).enumerate() {
+            let column = &self.columns[index];
             // Each column but the first starts with a separator, a pixel in from the top and
             // bottom of the cell.
-            if index > 0 {
+            if place > 0 {
                 cells.push(
                     div().absolute().left(px(x)).top(px(1.)).w(px(1.)).h(px((cell_height - 2) as f32)).bg(separator).into_any_element(),
                 );
             }
             let room = (width - 2. * HEADER_TEXT_INSET).max(0.);
             let name = crate::text_metrics::clip_string(&column.name, room, &font, theme.ui_font_size, window);
-            cells.push(
+            let name = |x: f32, top: gpui::Pixels| {
                 div()
                     .absolute()
                     .left(px(x + HEADER_TEXT_INSET))
@@ -870,8 +995,18 @@ impl Table {
                     .line_height(metrics.line_height())
                     .whitespace_nowrap()
                     .child(name)
-                    .into_any_element(),
-            );
+            };
+            match self.header_drag.moving().filter(|(moving, _)| *moving == place) {
+                // Its place in the viewport's background, which is the header's, over the separator
+                // that it starts with; and its name where the pointer has it, over the others. Both
+                // are as high as the header, so they hide its bottom separator.
+                Some((_, distance)) => {
+                    let area =
+                        |x: f32| div().absolute().left(px(x)).top_0().w(px(*width)).h(px(height)).bg(table::header_background(theme));
+                    dragged.extend([area(x), area(x + distance), name(x + distance, header_text_top(height as i32, cx))]);
+                }
+                None => cells.push(name(x, top).into_any_element()),
+            }
             // The column's bounds for the header's hint (`TableUtil.getColumnBounds`, a pixel
             // shorter), and the mouse over them (`handleMouseEvent`).
             let column_index = index;
@@ -909,15 +1044,54 @@ impl Table {
             );
             x += width;
         }
+        // `BasicTableHeaderUI.mouseMoved`: the cursor within `RESIZE_AREA` of an edge, and as long
+        // as a drag resizes.
+        let mut right = 0.;
+        let edges: Vec<_> = widths
+            .iter()
+            .filter(|_| self.look.resizable && self.header_drag.gesture().is_none())
+            .enumerate()
+            .map(|(place, width)| {
+                right += width;
+                let reach = if place + 1 == widths.len() { 1. } else { 2. };
+                div()
+                    .id(("table-header-edge", place))
+                    .absolute()
+                    .top_0()
+                    .h(px(height))
+                    .left(px(right - table_header::RESIZE_AREA))
+                    .w(px(reach * table_header::RESIZE_AREA))
+                    .cursor(gpui::CursorStyle::ResizeLeftRight)
+            })
+            .collect();
+        let bounds = self.header_bounds.clone();
         div()
             .relative()
             .flex_none()
             .h(px(height))
             .w_full()
+            .overflow_hidden()
+            .when(self.header_drag.resizing(), |header| header.cursor(gpui::CursorStyle::ResizeLeftRight))
+            // A press in the header leaves the focus and the cell being edited.
+            .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                if event.button == MouseButton::Left {
+                    this.header_pressed(event, cx);
+                }
+            }))
             .text_color(if self.enabled { table::header_foreground(theme) } else { table::header_disabled_foreground(theme) })
             .child(div().absolute().top_0().left_0().w(px(total)).h(px(height)).bg(table::header_background(theme)))
             .child(div().absolute().left_0().top(px(height - 1.)).w(px(total)).h(px(1.)).bg(table::header_bottom_separator(theme)))
             .children(cells)
+            .children(dragged)
+            .children(edges)
+            .child(canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {}).absolute().size_full())
+            .child(table_header::track_drag(
+                cx.entity(),
+                |this: &mut Self, event, _, cx| this.header_dragged(event, cx),
+                |this, event, window, cx| this.header_released(event, window, cx),
+            ))
             .into_any_element()
     }
 
@@ -955,9 +1129,15 @@ impl Table {
         let (renderer, preferred, spacing) = (self.renderer.clone(), self.cell_width.clone(), self.spacing());
         let mut x = 0.;
         let mut cells = Vec::new();
-        let whole = [widths.iter().sum()];
+        let mut dragged = Vec::new();
         let spans = self.spanning.as_ref().is_some_and(|spanning| spanning(index));
-        for (column, width) in if spans { &whole } else { widths }.iter().enumerate() {
+        let shown = if spans { vec![(0, widths.iter().sum())] } else { self.order.iter().copied().zip(widths.iter().copied()).collect() };
+        let moving = self.header_drag.moving().filter(|_| !spans);
+        let grid = self.look.grid.then(|| table::grid(theme));
+        let cell_background = self.row_background(index, focused, cx);
+        for (place, (column, width)) in shown.into_iter().enumerate() {
+            let distance = moving.filter(|(moving, _)| *moving == place).map(|(_, distance)| distance);
+            let left = x + distance.unwrap_or_default();
             let key = (index, column);
             let area = gpui::size(width - spacing, height - spacing);
             // `ExpandedItemRendererComponentWrapper`: an expanded cell is laid out at its preferred width.
@@ -965,60 +1145,71 @@ impl Table {
             let cell_width = expanded.map_or(area.width, |preferred| preferred(index, column, window, cx).max(area.width));
             let state = CellState { width: cell_width, has_focus: self.is_focused_cell(index, column, window), ..state.clone() };
             let cell = renderer(index, column, state, window, cx)(window, cx);
-            cells.push(
-                div()
-                    .id(("table-cell", index * 64 + column))
-                    .absolute()
-                    .top_0()
-                    .left(px(x))
-                    .w(px(*width))
-                    .h(px(height))
-                    .child(
-                        div()
-                            .relative()
-                            .w(px(area.width))
-                            .h(px(area.height))
-                            .overflow_hidden()
-                            .child(div().w(px(cell_width)).h_full().child(cell))
-                            .children(self.expandable.bounds_recorder(&key)),
-                    )
-                    // `handleMouseEvent`: the cell under the mouse is the hint's key, on each move
-                    // too; a key press leaves it.
-                    .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
-                    .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
-                        let next = if *hovered {
-                            Some(key)
-                        } else if this.hovered_cell == Some(key) {
-                            None
-                        } else {
-                            return;
-                        };
-                        this.hovered_cell = next;
-                        let focused = this.focus_handle.is_focused(window);
-                        this.expandable.hover_key(next, focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
-                    }))
-                    .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, window, cx| {
-                        let focused = this.focus_handle.is_focused(window);
-                        this.expandable.mouse_key(Some(key), focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
-                    }))
-                    // `changeSelection` also selects the pressed column.
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, _, _| this.selected_column = Some(column)),
-                    )
-                    .into_any_element(),
-            );
+            let cell = div()
+                .id(("table-cell", index * 64 + column))
+                .absolute()
+                .top_0()
+                .left(px(left))
+                .w(px(width))
+                .h(px(height))
+                .child(
+                    div()
+                        .relative()
+                        .w(px(area.width))
+                        .h(px(area.height))
+                        .overflow_hidden()
+                        .child(div().w(px(cell_width)).h_full().child(cell))
+                        .children(self.expandable.bounds_recorder(&key)),
+                )
+                // `handleMouseEvent`: the cell under the mouse is the hint's key, on each move
+                // too; a key press leaves it.
+                .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
+                .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                    let next = if *hovered {
+                        Some(key)
+                    } else if this.hovered_cell == Some(key) {
+                        None
+                    } else {
+                        return;
+                    };
+                    this.hovered_cell = next;
+                    let focused = this.focus_handle.is_focused(window);
+                    this.expandable.hover_key(next, focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
+                }))
+                .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, window, cx| {
+                    let focused = this.focus_handle.is_focused(window);
+                    this.expandable.mouse_key(Some(key), focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
+                }))
+                // `changeSelection` also selects the pressed column.
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, _| this.selected_column = Some(column)));
+            let area = |x: f32, width: f32| div().absolute().top_0().left(px(x)).w(px(width)).h(px(height));
+            if distance.is_some() {
+                // `BasicTableUI.paintDraggedArea`: the column's place in the viewport's
+                // background, which is the table's, and the column where the pointer has it, with
+                // the grid's lines on both sides and its cells' own background.
+                let table_background = self.look.background.unwrap_or_else(|| table::background(cx.theme()));
+                dragged.push(area(x, width).bg(table_background).into_any_element());
+                dragged.push(area(left, width).bg(cell_background).into_any_element());
+                dragged.push(cell.into_any_element());
+                if let Some(grid) = grid {
+                    dragged.push(area(left - 1., 1.).bg(grid).into_any_element());
+                    dragged.push(area(left + width - 1., 1.).bg(grid).into_any_element());
+                    dragged.push(area(left, width).top(px(height - 1.)).h(px(1.)).bg(grid).into_any_element());
+                }
+            } else {
+                cells.push(cell.into_any_element());
+            }
             x += width;
             // `BasicTableUI.paintGrid`.
-            if self.look.grid {
-                let line = div().absolute().left(px(x - 1.)).top_0().w(px(1.)).h(px(height)).bg(table::grid(cx.theme()));
-                cells.push(line.into_any_element());
+            if let Some(grid) = grid {
+                cells.push(area(x - 1., 1.).bg(grid).into_any_element());
             }
         }
-        if self.look.grid {
-            let line = div().absolute().left_0().top(px(height - 1.)).w(px(x)).h(px(1.)).bg(table::grid(cx.theme()));
+        if let Some(grid) = grid {
+            let line = div().absolute().left_0().top(px(height - 1.)).w(px(x)).h(px(1.)).bg(grid);
             cells.push(line.into_any_element());
         }
+        cells.extend(dragged);
         div()
             .id(("table-row", index))
             .relative()
@@ -1078,12 +1269,11 @@ impl Table {
     }
 }
 
-/// Where a column name's text sits in the header's cell, a pixel shorter than the header
-/// (`DarculaTableHeaderUI`'s label, centered on its baseline).
-fn header_text_top(cx: &App) -> gpui::Pixels {
+/// Where a column name's text sits in a header's cell (`DarculaTableHeaderUI`'s label, centered on
+/// its baseline), which is a pixel shorter than the header unless it is dragged.
+fn header_text_top(cell_height: i32, cx: &App) -> gpui::Pixels {
     let theme = cx.theme();
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-    let cell_height = Table::header_height(cx) as i32 - 1;
     metrics.top_for_baseline(metrics.label_baseline(0, cell_height))
 }
 
@@ -1291,6 +1481,128 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
+
+    /// A 400 wide table: Subject 200, Author 100 and Date 100.
+    fn shown(change: impl FnOnce(&mut TableLook), cx: &mut TestAppContext) -> (Entity<Table>, &mut VisualTestContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let mut look = TableLook::default();
+        change(&mut look);
+        let (table, cx) = cx.add_window_view(|_, cx| {
+            let columns = [("Subject", 200.), ("Author", 100.), ("Date", 100.)].map(|(name, width)| TableColumn::new(name, width));
+            let mut table = Table::new(columns.to_vec(), |_, _, _, _, _| crate::tree::paint_nothing(), cx);
+            table.set_look(look);
+            table.set_cell_width(|_, column, _, _| [150., 90., 80.][column]);
+            table.set_row_count(3, cx);
+            table
+        });
+        cx.simulate_resize(gpui::size(px(400.), px(200.)));
+        (table, cx)
+    }
+
+    fn at(x: f32) -> gpui::Point<gpui::Pixels> {
+        point(px(x), px(10.))
+    }
+
+    fn press(x: f32, click_count: usize, cx: &mut VisualTestContext) {
+        let button = MouseButton::Left;
+        cx.simulate_event(MouseDownEvent { position: at(x), button, click_count, modifiers: Modifiers::none(), first_mouse: false });
+    }
+
+    fn release(x: f32, click_count: usize, cx: &mut VisualTestContext) {
+        cx.simulate_event(gpui::MouseUpEvent { position: at(x), button: MouseButton::Left, click_count, modifiers: Modifiers::none() });
+    }
+
+    fn drag(from: f32, to: &[f32], cx: &mut VisualTestContext) {
+        press(from, 1, cx);
+        for x in to {
+            cx.simulate_mouse_move(at(*x), MouseButton::Left, Modifiers::none());
+        }
+        release(*to.last().unwrap_or(&from), 1, cx);
+    }
+
+    fn columns(table: &Entity<Table>, cx: &VisualTestContext) -> (Vec<usize>, Vec<f32>) {
+        table.read_with(cx, |table, _| (table.order.clone(), table.widths.clone()))
+    }
+
+    #[gpui::test]
+    fn the_header_moves_and_resizes_the_columns(cx: &mut TestAppContext) {
+        let (table, cx) = shown(|_| {}, cx);
+        assert_eq!(columns(&table, cx), (vec![0, 1, 2], vec![200., 100., 100.]));
+        drag(199., &[205., 219.], cx);
+        assert_eq!(columns(&table, cx), (vec![0, 1, 2], vec![220., 90., 90.]));
+        // Not past half of the next column, then past it, and below the header too.
+        drag(250., &[260., 294.], cx);
+        assert_eq!(columns(&table, cx).0, [0, 1, 2]);
+        drag(250., &[260., 296.], cx);
+        assert_eq!(columns(&table, cx).0, [0, 2, 1]);
+        drag(10., &[150., 260., 390.], cx);
+        assert_eq!(columns(&table, cx), (vec![2, 1, 0], vec![90., 90., 220.]));
+        // A wider table shares its room by the widths that the drag left.
+        cx.simulate_resize(gpui::size(px(430.), px(200.)));
+        assert_eq!(columns(&table, cx).1, [100., 100., 230.]);
+        table.read_with(cx, |table, _| assert_eq!((table.column_width(0), table.column_place(0), table.column_at_place(0)), (230., 2, 2)));
+    }
+
+    #[gpui::test]
+    fn a_release_tells_the_hint_where_the_pointer_is(cx: &mut TestAppContext) {
+        let (table, cx) = shown(|_| {}, cx);
+        let key = |cx: &VisualTestContext| table.read_with(cx, |table, _| table.header_expandable.key().copied());
+        press(250., 1, cx);
+        // The columns change places, and the pointer is over the other one.
+        cx.simulate_mouse_move(at(305.), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(at(301.), MouseButton::Left, Modifiers::none());
+        release(299., 1, cx);
+        assert_eq!((columns(&table, cx).0, key(cx)), (vec![0, 2, 1], Some(2)));
+        press(250., 1, cx);
+        cx.simulate_mouse_move(at(260.), MouseButton::Left, Modifiers::none());
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: point(px(260.), px(100.)),
+            button: MouseButton::Left,
+            click_count: 1,
+            modifiers: Modifiers::none(),
+        });
+        assert_eq!(key(cx), None);
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_an_edge_fits_the_column(cx: &mut TestAppContext) {
+        let (table, cx) = shown(|_| {}, cx);
+        let double = |x: f32, cx: &mut VisualTestContext| {
+            for count in 1..=2 {
+                press(x, count, cx);
+                release(x, count, cx);
+            }
+        };
+        // Wider than its cells need: as wide as its name, then as its widest cell.
+        double(199., cx);
+        let (_, widths) = columns(&table, cx);
+        assert!(widths[0] > 2. * HEADER_TEXT_INSET && widths[0] < 100., "{widths:?}");
+        assert_eq!(widths.iter().sum::<f32>(), 400.);
+        double(widths[0] - 1., cx);
+        assert_eq!(columns(&table, cx).1, [150., 125., 125.]);
+        // A column's middle does nothing.
+        double(200., cx);
+        assert_eq!(columns(&table, cx).1, [150., 125., 125.]);
+    }
+
+    #[gpui::test]
+    fn a_header_may_keep_its_columns(cx: &mut TestAppContext) {
+        let (table, cx) = shown(|look| (look.reorderable, look.resizable) = (false, false), cx);
+        drag(199., &[219., 250.], cx);
+        drag(250., &[296., 390.], cx);
+        assert_eq!(columns(&table, cx), (vec![0, 1, 2], vec![200., 100., 100.]));
+    }
+
+    #[gpui::test]
+    fn a_press_in_the_header_leaves_the_focus(cx: &mut TestAppContext) {
+        let (table, cx) = shown(|_| {}, cx);
+        let focused = |cx: &mut VisualTestContext| table.update_in(cx, |table, window, _| table.focus_handle.is_focused(window));
+        drag(250., &[], cx);
+        assert!(!focused(cx));
+        cx.simulate_click(point(px(50.), px(40.)), Modifiers::none());
+        assert!(focused(cx));
+    }
 
     #[test]
     fn growing_shares_evenly() {

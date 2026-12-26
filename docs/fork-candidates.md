@@ -1235,6 +1235,28 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`compare_nodes` in `crates/jolt-workbench/src/stage_tree.rs`).
 - **Fork:** sort the folders together by name.
 
+### Header edges promise more and less than they do
+
+- **IntelliJ:** a `JTableHeader`'s last edge shows the resize cursor, but nothing is after its column to share the difference, so
+  a drag there does nothing. The first column's left edge shows no such cursor, but a double click there fits the column
+  (`JBTableHeader.getColumnToPack`). Fitting a column that already is as wide as its widest cell cuts it down to its name
+  (`packColumn`), so a second double click undoes the first.
+- **Jolt** does the same (`jolt_ui::table_header`).
+- **Fork** could leave the resize cursor off the last edge, and always fit a column to its content.
+
+### A moved column takes the keyboard's cell with it
+
+- **IntelliJ:** `DefaultTableColumnModel.moveColumn` ends with a change to the moved column's selection, which puts the lead there.
+  The keys then go on from the moved column, not from the cell that was selected.
+- **Jolt** does the same (`Table::header_dragged`).
+- **Fork** could leave the lead on its cell.
+
+### Columns come back as they were
+
+- **IntelliJ:** most tables forget the order and widths that their columns were given once the dialog closes.
+- **Jolt** does the same.
+- **Fork** could keep them for each table, as the Git log does.
+
 ### A row's button leaves room for a scroll bar that is wider than the bar
 
 - **IntelliJ:** `HoverChangesTree` keeps the button at the end of a row clear of the overlay scroll bar by `UIManager`'s

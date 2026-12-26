@@ -121,7 +121,10 @@ pub fn table(_: &mut Window, cx: &mut App) -> Content {
                     focusable("Empty", sized(400., 170., &empty)),
                 ],
             )
-            .note("The header's columns can be moved and resized. Typing searches the rows."),
+            .note(
+                "Drag a name in a header to move its column and an edge to resize it. A double click on an edge fits the column. \
+                 Typing searches the rows.",
+            ),
         ]
     })
 }

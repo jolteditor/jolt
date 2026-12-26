@@ -183,7 +183,22 @@ impl EditableTable {
             table.set_row_count(rows, cx);
             table
         });
-        cx.subscribe(&table, |_, _, event: &TableEvent, cx| {
+        cx.subscribe(&table, |this, _, event: &TableEvent, cx| {
+            // `JTable.columnMoved` and `columnMarginChanged`, and `removeEditor`, which hands the
+            // editor's focus to the table.
+            if matches!(event, TableEvent::ColumnsChanged) && this.editing.borrow().is_some() {
+                let field = this.editing.borrow().as_ref().and_then(|editing| editing.editor.field(cx));
+                this.stop(true, cx);
+                let table = this.table.focus_handle(cx);
+                cx.defer(move |cx| {
+                    let Some(field) = field else { return };
+                    cx.with_window(field.entity_id(), |window, cx| {
+                        if field.read(cx).is_focused(window) {
+                            window.focus(&table, cx);
+                        }
+                    });
+                });
+            }
             if let TableEvent::CellPressed(row, column) = *event {
                 let this = cx.entity();
                 cx.defer(move |cx| {
@@ -347,17 +362,19 @@ impl EditableTable {
             return false;
         }
         let selected = (self.table.read(cx).selected().unwrap_or(0), self.table.read(cx).selected_column());
-        let (row, column) = editing.unwrap_or((selected.0, selected.1.unwrap_or(0)));
+        let (row, column) = editing.unwrap_or((selected.0, selected.1.unwrap_or_else(|| self.table.read(cx).column_at_place(0))));
         let last = self.columns - 1;
+        // The keys go through the columns as they are shown.
+        let place = self.table.read(cx).column_place(column);
         let next = match keystroke.key.as_str() {
             // The editor's: it ends (`JTextField.notifyAction`). A table leaves the key to the dialog.
-            "enter" if editing.is_some() && !modifiers.shift => (row, column),
-            "enter" if modifiers.shift => cell_above(row, column, (rows, self.columns)),
-            "tab" => cell_after(row, column, (rows, self.columns), if modifiers.shift { -1 } else { 1 }),
-            "up" => (row.saturating_sub(1), column),
-            "down" => ((row + 1).min(rows - 1), column),
-            "left" if is_table => (row, column.saturating_sub(1)),
-            "right" if is_table => (row, (column + 1).min(last)),
+            "enter" if editing.is_some() && !modifiers.shift => (row, place),
+            "enter" if modifiers.shift => cell_above(row, place, (rows, self.columns)),
+            "tab" => cell_after(row, place, (rows, self.columns), if modifiers.shift { -1 } else { 1 }),
+            "up" => (row.saturating_sub(1), place),
+            "down" => ((row + 1).min(rows - 1), place),
+            "left" if is_table => (row, place.saturating_sub(1)),
+            "right" if is_table => (row, (place + 1).min(last)),
             "home" if is_table => (row, 0),
             "end" if is_table => (row, last),
             "escape" if editing.is_some() => {
@@ -385,6 +402,7 @@ impl EditableTable {
             }
         };
         self.stop(true, cx);
+        let next = (next.0, self.table.read(cx).column_at_place(next.1));
         self.select(next, window, cx);
         true
     }
@@ -395,8 +413,9 @@ impl EditableTable {
         self.model.borrow_mut().add_row();
         let rows = self.model.borrow().row_count();
         self.table.update(cx, |table, cx| table.set_row_count(rows, cx));
-        self.select((rows.saturating_sub(1), 0), window, cx);
-        self.edit(rows.saturating_sub(1), 0, None, window, cx);
+        let first = self.table.read(cx).column_at_place(0);
+        self.select((rows.saturating_sub(1), first), window, cx);
+        self.edit(rows.saturating_sub(1), first, None, window, cx);
     }
 
     /// The Remove button (`doRemoveSelectedItems`): the row after the removed one is selected, or the last.
@@ -478,6 +497,72 @@ impl Render for EditableTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Modifiers, TestAppContext, point};
+
+    struct Names([[String; 2]; 2]);
+
+    impl EditableModel for Names {
+        fn row_count(&self) -> usize {
+            2
+        }
+
+        fn kind(&self, _: usize) -> CellKind {
+            CellKind::Text
+        }
+
+        fn text(&self, row: usize, column: usize) -> String {
+            self.0[row][column].clone()
+        }
+
+        fn set_text(&mut self, row: usize, column: usize, text: String) {
+            self.0[row][column] = text;
+        }
+    }
+
+    #[gpui::test]
+    fn moving_a_column_ends_the_editing(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            crate::table::bind_keys(cx);
+        });
+        let model = Rc::new(RefCell::new(Names([["a", "b"], ["c", "d"]].map(|row| row.map(str::to_owned)))));
+        let shown = model.clone();
+        let (editable, cx) = cx.add_window_view(|_, cx| {
+            EditableTable::new(["First", "Second"].map(|name| TableColumn::new(name, 100.)).to_vec(), shown, 25., cx)
+        });
+        cx.simulate_resize(size(px(200.), px(200.)));
+        let state = |cx: &gpui::VisualTestContext| {
+            editable.read_with(cx, |editable, cx| {
+                let table = editable.table.read(cx);
+                (editable.editing.borrow().is_some(), table.selected(), table.selected_column())
+            })
+        };
+        // The second cell of the first row.
+        cx.simulate_click(point(px(150.), px(35.)), Modifiers::none());
+        assert_eq!(state(cx), (true, Some(0), Some(1)));
+        editable.update(cx, |editable, cx| {
+            let field = editable.editing.borrow().as_ref().and_then(|editing| editing.editor.field(cx)).expect("a field");
+            field.update(cx, |field, cx| field.set_text("changed", cx));
+        });
+        let header = |x: f32| point(px(x), px(10.));
+        cx.simulate_mouse_down(header(150.), MouseButton::Left, Modifiers::none());
+        assert!(state(cx).0, "a press alone leaves it");
+        cx.simulate_mouse_move(header(90.), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(header(90.), MouseButton::Left, Modifiers::none());
+        assert_eq!(state(cx), (false, Some(0), Some(1)));
+        assert_eq!(model.borrow().0[0], ["a", "changed"]);
+        // The table has the focus, and the second column is the first now: Right goes on to the
+        // other one.
+        cx.simulate_keystrokes("right");
+        assert_eq!(state(cx), (false, Some(0), Some(0)));
+        cx.simulate_keystrokes("home");
+        assert_eq!(state(cx), (false, Some(0), Some(1)));
+        // A moved column takes the lead.
+        cx.simulate_mouse_down(header(150.), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(header(90.), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(header(90.), MouseButton::Left, Modifiers::none());
+        assert_eq!(state(cx), (false, Some(0), Some(0)));
+    }
 
     #[test]
     fn the_selection_goes_round() {

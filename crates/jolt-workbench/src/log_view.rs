@@ -2475,7 +2475,10 @@ impl GitLogView {
         let specs = self
             .view_widths(width, window, cx)
             .into_iter()
-            .map(|width| jolt_ui::table_header::ColumnSpec { width, movable: !self.commits.is_empty() })
+            .map(|width| jolt_ui::table_header::ColumnSpec {
+                movable: !self.commits.is_empty(),
+                ..jolt_ui::table_header::ColumnSpec::new(width)
+            })
             .collect();
         (specs, width)
     }
@@ -3515,32 +3518,12 @@ impl GitLogView {
                     .w(px(2. * jolt_ui::table_header::RESIZE_AREA))
                     .cursor(gpui::CursorStyle::ResizeLeftRight)
             }))
-            // A column's drag follows the pointer past the table too. Listened for whenever the
-            // table draws, not only once a frame has drawn with a drag under way: a quick click
-            // (a trackpad tap) releases before the next frame, and the drag would never end.
-            .map(|table| {
-                table.child(
-                    gpui::canvas(
-                        |_, _, _| {},
-                        move |_, _, window, _| {
-                            let moved = view.clone();
-                            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
-                                if phase == gpui::DispatchPhase::Bubble && event.pressed_button == Some(gpui::MouseButton::Left) {
-                                    moved.update(cx, |this, cx| this.table_mouse_drag(event.position, window, cx));
-                                }
-                            });
-                            let released = view.clone();
-                            window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _, cx| {
-                                if phase == gpui::DispatchPhase::Bubble {
-                                    released.update(cx, |this, cx| this.table_mouse_up(cx));
-                                }
-                            });
-                        },
-                    )
-                    .absolute()
-                    .size_full(),
-                )
-            });
+            // A column's drag follows the pointer past the table too.
+            .child(jolt_ui::table_header::track_drag(
+                view,
+                |this: &mut Self, event, window, cx| this.table_mouse_drag(event.position, window, cx),
+                |this, _, _, cx| this.table_mouse_up(cx),
+            ));
         let table = div()
             .key_context(list_selection::TABLE_KEY_CONTEXT)
             .size_full()

@@ -14,6 +14,7 @@ use crate::specimen::{section, still};
 
 /// A swatch's size.
 const SWATCH: f32 = 14.;
+const SWATCH_LEFT: f32 = 4.;
 
 pub fn colors(_: &mut Window, cx: &mut App) -> Content {
     let mut keys: Vec<(String, Color)> = cx
@@ -39,11 +40,17 @@ pub fn colors(_: &mut Window, cx: &mut App) -> Content {
             let cell = ColoredCell::new(height).append(Fragment::new(format!("#{}", color.to_hex(color.a != 0xFF)), state.foreground));
             Rc::new(move |_: &mut Window, _: &mut App| {
                 let swatch = div().flex_none().w(px(SWATCH)).h(px(SWATCH)).rounded(px(3.)).border_1().border_color(line).bg(hsla(color));
-                div().flex().items_center().h(px(height)).pl(px(4.)).child(swatch).child(cell.clone()).into_any_element()
+                div().flex().items_center().h(px(height)).pl(px(SWATCH_LEFT)).child(swatch).child(cell.clone()).into_any_element()
             })
         };
         let mut table = Table::new(columns, render, cx);
-        let searched = keys.clone();
+        let (searched, measured) = (keys.clone(), keys.clone());
+        table.set_cell_width(move |row, column, window, cx| {
+            let (key, color) = &measured[row];
+            let text = if column == 0 { key.to_string() } else { format!("#{}", color.to_hex(color.a != 0xFF)) };
+            let cell = ColoredCell::new(Table::row_height(cx)).append(Fragment::new(text, current_theme::table::foreground(cx.theme())));
+            cell.preferred_width(window, cx) + if column == 0 { 0. } else { SWATCH_LEFT + SWATCH }
+        });
         table.set_search_text(move |row, _| Some(searched[row].0.clone()));
         table.set_row_count(count, cx);
         table

@@ -314,6 +314,22 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Missing:** dragging rows in tables with Up and Down buttons; scrolling while dragging past a table's edge; File Nesting's
   default rules, which IntelliJ's plugins supply.
 
+#### Table headers
+
+`table_header.rs` and `table.rs` in `jolt-ui`; every table with a header has them: Edit Template Variables, File Nesting, Git
+Remotes, Actions on Save. The Git log has no header and drags its columns over its rows.
+
+- **Works:**
+  - Dragging a name moves its column; past half of the next one the two change places. Actions on Save's columns stay.
+  - Dragging an edge resizes the column left of it, within its limits; the columns after it share the difference.
+  - A double click on an edge fits the column to its widest cell, and to its name when it is that wide already.
+  - The resize cursor at the edges. A press leaves the focus and a cell being edited; a drag ends the editing.
+  - The arrows, Tab, Home and End go through the columns as they are shown.
+- **Checked** beside the reference in Edit Template Variables and Actions on Save: widths and order after each step, the pictures
+  while a column is dragged, the cursor, a drag during editing, F2 after it.
+- **Missing:** dragging with the other mouse buttons; sorting by a click on a name, which no table with a header does yet.
+- **Differs:** in IntelliJ a double click sometimes does nothing; in Jolt it always fits the column.
+
 #### Lists of elements to mark
 
 `elements_chooser.rs` in `jolt-ui`; used by Search Everywhere's filter, whose popup never has the focus.

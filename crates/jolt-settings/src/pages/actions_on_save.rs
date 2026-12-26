@@ -173,6 +173,7 @@ impl ActionsOnSavePage {
         });
         let has_vcs = root.as_deref().is_some_and(|root| jolt_git::Repository::discover(root).is_some());
         let page = cx.weak_entity();
+        let measured = page.clone();
         let table = cx.new(|cx| {
             let renderer = move |row: usize, column: usize, state: CellState, _: &mut Window, _: &mut App| {
                 let page = page.clone();
@@ -182,8 +183,9 @@ impl ActionsOnSavePage {
             let names = ["actions.on.save.table.column.name.action", "actions.on.save.table.column.name.activated.on"];
             let columns = names.map(|name| TableColumn::new(message(IDE, name, cx), COLUMN_WIDTH));
             let mut table = Table::new(columns.to_vec(), renderer, cx);
-            table.set_look(TableLook { selectable: false, ..Default::default() });
+            table.set_look(TableLook { selectable: false, reorderable: false, ..Default::default() });
             table.set_expandable_items_enabled(false, cx);
+            table.set_cell_width(move |row, column, window, cx| Self::cell_width(&measured, ACTIONS[row], column, window, cx));
             table.set_row_count(ACTIONS.len(), cx);
             table
         });
@@ -215,17 +217,34 @@ impl ActionsOnSavePage {
     }
 
     fn cell(page: &WeakEntity<Self>, action: Action, column: usize, state: &CellState, window: &mut Window, cx: &mut App) -> AnyElement {
-        let Some(shown) = page.upgrade().map(|page| page.read(cx).shown.clone()) else { return div().into_any_element() };
         let width = state.width - 2. * SIDE_INSET;
-        let rows = if column == 0 {
-            action_rows(page, &shown, action, state.hovered, width, window, cx)
-        } else {
-            let color = cx.theme().color_or("Label.disabledForeground", 0x6F737A);
-            let label = Cell::label_colored(message(IDE, "actions.on.save.label.activated.on.any.save", cx), color, window, cx);
-            vec![Row::new(vec![label])]
-        };
+        let rows = Self::cell_rows(page, action, column, state.hovered, width, window, cx);
         let (content, _, _) = layout(rows, Some(width), window, cx);
         div().pl(px(SIDE_INSET)).child(content).into_any_element()
+    }
+
+    /// The width that a double click on the column's edge fits it to.
+    fn cell_width(page: &WeakEntity<Self>, action: Action, column: usize, window: &mut Window, cx: &mut App) -> f32 {
+        let rows = Self::cell_rows(page, action, column, false, 0., window, cx);
+        layout(rows, None, window, cx).1 + 2. * SIDE_INSET
+    }
+
+    fn cell_rows(
+        page: &WeakEntity<Self>,
+        action: Action,
+        column: usize,
+        hovered: bool,
+        width: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<Row> {
+        let Some(shown) = page.upgrade().map(|page| page.read(cx).shown.clone()) else { return Vec::new() };
+        if column == 0 {
+            return action_rows(page, &shown, action, hovered, width, window, cx);
+        }
+        let color = cx.theme().color_or("Label.disabledForeground", 0x6F737A);
+        let label = Cell::label_colored(message(IDE, "actions.on.save.label.activated.on.any.save", cx), color, window, cx);
+        vec![Row::new(vec![label])]
     }
 
     /// The height of the highest row (`calculateRowHeight`).
@@ -395,7 +414,7 @@ impl Render for ActionsOnSavePage {
             let names = ["actions.on.save.table.column.name.action", "actions.on.save.table.column.name.activated.on"];
             let [first, last] = names.map(|name| message(IDE, name, cx));
             self.table.update(cx, |table, cx| {
-                table.set_look(TableLook { selectable: false, row_height: Some(height), ..Default::default() });
+                table.set_look(TableLook { selectable: false, reorderable: false, row_height: Some(height), ..Default::default() });
                 table.set_columns(vec![TableColumn::new(first, COLUMN_WIDTH), TableColumn::new(last, second).limits(15., second)], cx);
             });
         }

@@ -123,6 +123,7 @@ impl RemotesDialog {
             | TableEvent::Clicked { .. }
             | TableEvent::CellPressed(..)
             | TableEvent::ViewChanged
+            | TableEvent::ColumnsChanged
             | TableEvent::ContextMenu(_) => {}
         })
         .detach();

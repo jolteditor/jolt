@@ -1788,6 +1788,7 @@ fn results_table(results: Rc<RefCell<Results>>, root: PathBuf, cx: &mut Context<
         list_inset: LIST_INSET_Y,
         selectable: true,
         hover_selects: false,
+        ..Default::default()
     };
     let mut table = Table::new(
         vec![TableColumn::new("Results", 0.)],

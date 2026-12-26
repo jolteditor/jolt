@@ -1,10 +1,18 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from platform/platform-api/src/com/intellij/ui/table/JBTable.java
-// (InvisibleResizableHeader, MyBasicTableHeaderUI).
+// (JBTableHeader, InvisibleResizableHeader, MyBasicTableHeaderUI).
 
-//! Moving and resizing a table's columns by dragging over its rows, as a `JBTable` with an
-//! `InvisibleResizableHeader` does: the table hands its presses, drags and moves to the hidden
-//! header's `BasicTableHeaderUI` handler as if they were in the header.
+//! Moving and resizing a table's columns by dragging in its header, or over its rows as a
+//! `JBTable` with an `InvisibleResizableHeader` does: that table hands its presses, drags and moves
+//! to the hidden header's `BasicTableHeaderUI` handler as if they were in the header.
+//!
+//! In a header ([`HeaderDrag::press_header`]):
+//!
+//! - A press within `RESIZE_AREA` of an edge resizes the column that the edge ends, and a double
+//!   click there fits it to its content ([`column_to_pack`]).
+//! - A press elsewhere picks the column up, and a drag moves it at once.
+//!
+//! Over the rows ([`HeaderDrag::press`]):
 //!
 //! - A press within `RESIZE_AREA` of an edge between columns resizes the column left of it; the
 //!   cursor shows it before the press. The columns after it give or take the difference, as a
@@ -25,6 +33,15 @@ pub struct ColumnSpec {
     pub width: f32,
     /// `canMoveOrResizeColumn`.
     pub movable: bool,
+    /// `getMinWidth` and `getMaxWidth`.
+    pub limits: (f32, f32),
+}
+
+impl ColumnSpec {
+    /// A column that moves and takes any width a `TableColumn` does unless told otherwise.
+    pub fn new(width: f32) -> Self {
+        Self { width, movable: true, limits: (MIN_COLUMN_WIDTH, i32::MAX as f32) }
+    }
 }
 
 /// What a press over the rows started.
@@ -95,6 +112,17 @@ pub fn resizing_column(columns: &[ColumnSpec], x: f32) -> Option<usize> {
     if x < middle { index.checked_sub(1) } else { Some(index) }
 }
 
+/// `JBTableHeader.getColumnToPack`: the column that a double click at `x` fits to its content. The
+/// first column's left edge fits the first column.
+pub fn column_to_pack(columns: &[ColumnSpec], x: f32) -> Option<usize> {
+    let index = column_at(columns, x)?;
+    let left = lefts(columns)[index];
+    if x - left < RESIZE_AREA {
+        return Some(index.saturating_sub(1));
+    }
+    (left + columns[index].width - x < RESIZE_AREA).then_some(index)
+}
+
 /// Whether a point is on the table's right edge, which neither moves nor resizes (`isOnBorder`).
 fn on_border(table_width: f32, x: f32) -> bool {
     (table_width - x).abs() <= RESIZE_AREA
@@ -134,17 +162,26 @@ impl HeaderDrag {
         });
     }
 
+    /// A press at `x` in a header that shows (`BasicTableHeaderUI`): a resize near an edge if the
+    /// header `resizes` its columns, otherwise a move if it `reorders` them, which needs no
+    /// sideways start.
+    pub fn press_header(&mut self, columns: &[ColumnSpec], (reorders, resizes): (bool, bool), x: f32) {
+        self.start = (x, 0.);
+        let resized = resizing_column(columns, x).filter(|_| resizes);
+        self.gesture = match (resized, column_at(columns, x)) {
+            (Some(column), _) => Some(Gesture::Resize { column, offset: x - columns[column].width }),
+            (None, Some(column)) if reorders => Some(Gesture::Move { column, offset: x, distance: 0., started: true }),
+            _ => None,
+        };
+    }
+
     /// A drag to `(x, y)`: the change to the columns, if any. A move starts only once the drag
     /// goes three times as far across as down and still over the pressed column
     /// (`isDraggingEnabled`); dragging toward a column that can't move ends it.
     pub fn drag(&mut self, columns: &[ColumnSpec], table_width: f32, x: f32, y: f32) -> Option<Change> {
         let gesture = self.gesture?;
         match gesture {
-            Gesture::Resize { column, offset } => {
-                let width = (x - offset).max(MIN_COLUMN_WIDTH);
-                let widths = resize_subsequent(columns.iter().map(|c| c.width).collect(), column, width);
-                Some(Change::Widths(widths))
-            }
+            Gesture::Resize { column, offset } => Some(Change::Widths(resize_subsequent(columns, column, x - offset))),
             Gesture::Move { column, offset, started, .. } => {
                 if !started {
                     let clamped = x.clamp(0., (table_width - 1.).max(0.));
@@ -188,30 +225,34 @@ impl HeaderDrag {
     }
 }
 
-/// `JTable.doLayout` while a column is resized, in `AUTO_RESIZE_SUBSEQUENT_COLUMNS`: the column
-/// at `column` set to `width` and the columns after it sharing the difference, each in
-/// proportion to the room it has (down to `MIN_COLUMN_WIDTH`, or up without bound), the shares
-/// rounded as they go so they add up; what they can't give back stays with the resized column.
+/// `JTable.doLayout` while a column is resized, in `AUTO_RESIZE_SUBSEQUENT_COLUMNS`: the widths
+/// with the column at `column` set to `width` within its limits and the columns after it sharing
+/// the difference, each in proportion to the room it has within its own, the shares rounded as
+/// they go so they add up; what they can't take or give stays with the resized column.
 /// The last column has none after it, so it keeps its width.
-pub fn resize_subsequent(mut widths: Vec<f32>, column: usize, width: f32) -> Vec<f32> {
+pub fn resize_subsequent(columns: &[ColumnSpec], column: usize, width: f32) -> Vec<f32> {
+    let mut widths: Vec<f32> = columns.iter().map(|column| column.width).collect();
     let after = column + 1..widths.len();
     if after.is_empty() {
         return widths;
     }
+    let within = |(least, most): (f32, f32), width: f32| width.min(most).max(least);
     let total: f64 = widths[after.clone()].iter().map(|&w| f64::from(w)).sum();
-    let minimum = MIN_COLUMN_WIDTH as f64 * after.len() as f64;
-    let delta = f64::from(width - widths[column]);
-    let target = (total - delta).max(minimum);
-    let shrinking = target < total;
-    // Each column's range: from its minimum to its width while they shrink, from its width up
-    // (`Integer.MAX_VALUE`) while they grow.
-    let bounds: Vec<(f64, f64)> = widths[after.clone()]
+    let wanted = total - f64::from(within(columns[column].limits, width) - widths[column]);
+    // Each column's range: from its minimum to its width while they shrink, from its width up to
+    // its maximum while they grow.
+    let bounds: Vec<(f64, f64)> = columns[after.clone()]
         .iter()
-        .map(|&w| if shrinking { (MIN_COLUMN_WIDTH as f64, f64::from(w)) } else { (f64::from(w), i32::MAX as f64) })
+        .map(
+            |&ColumnSpec { width, limits: (least, most), .. }| {
+                if wanted < total { (least.min(width), width) } else { (width, most.max(width)) }
+            },
+        )
+        .map(|(lower, upper)| (f64::from(lower), f64::from(upper)))
         .collect();
     let mut lower_total: f64 = bounds.iter().map(|b| b.0).sum();
     let mut upper_total: f64 = bounds.iter().map(|b| b.1).sum();
-    let mut remaining = target;
+    let mut remaining = wanted.min(upper_total).max(lower_total);
     let mut given = 0.;
     for (i, (lower, upper)) in after.clone().zip(bounds) {
         let size = if upper_total == lower_total {
@@ -230,12 +271,38 @@ pub fn resize_subsequent(mut widths: Vec<f32>, column: usize, width: f32) -> Vec
     widths
 }
 
+/// The rest of a drag that a press on `view` began, which goes on past the table: `dragged` with
+/// each move of the pointer while the left button is down, `released` with its release. Listened
+/// for whenever the table draws, not only once a frame has drawn with a drag under way: a quick
+/// click (a trackpad tap) releases before the next frame, and the drag would never end.
+pub fn track_drag<V: 'static>(
+    view: gpui::Entity<V>,
+    dragged: impl Fn(&mut V, &gpui::MouseMoveEvent, &mut gpui::Window, &mut gpui::Context<V>) + 'static,
+    released: impl Fn(&mut V, &gpui::MouseUpEvent, &mut gpui::Window, &mut gpui::Context<V>) + 'static,
+) -> impl gpui::IntoElement {
+    use gpui::Styled as _;
+    let listen = move |_, _, window: &mut gpui::Window, _: &mut gpui::App| {
+        let moved = view.clone();
+        window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+            if phase == gpui::DispatchPhase::Bubble && event.pressed_button == Some(gpui::MouseButton::Left) {
+                moved.update(cx, |this, cx| dragged(this, event, window, cx));
+            }
+        });
+        window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
+            if phase == gpui::DispatchPhase::Bubble {
+                view.update(cx, |this, cx| released(this, event, window, cx));
+            }
+        });
+    };
+    gpui::canvas(|_, _, _| {}, listen).absolute().size_full()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn specs(widths: &[f32]) -> Vec<ColumnSpec> {
-        widths.iter().map(|&width| ColumnSpec { width, movable: true }).collect()
+        widths.iter().map(|&width| ColumnSpec::new(width)).collect()
     }
 
     #[test]
@@ -250,14 +317,54 @@ mod tests {
 
     #[test]
     fn later_columns_take_the_difference() {
+        let resize = |widths: &[f32], column, width| resize_subsequent(&specs(widths), column, width);
         // Widening the first column by 20 takes 10 from each of the two after it.
-        assert_eq!(resize_subsequent(vec![100., 50., 50.], 0, 120.), vec![120., 40., 40.]);
+        assert_eq!(resize(&[100., 50., 50.], 0, 120.), vec![120., 40., 40.]);
         // Narrowing it gives the room to the next ones, split evenly and rounded.
-        assert_eq!(resize_subsequent(vec![100., 50., 50.], 0, 91.), vec![91., 55., 54.]);
+        assert_eq!(resize(&[100., 50., 50.], 0, 91.), vec![91., 55., 54.]);
         // They go no lower than their minimum; the resized column keeps what they can't give.
-        assert_eq!(resize_subsequent(vec![100., 20., 20.], 0, 200.), vec![110., 15., 15.]);
+        assert_eq!(resize(&[100., 20., 20.], 0, 200.), vec![110., 15., 15.]);
+        assert_eq!(resize(&[100., 50.], 0, 2.), vec![15., 135.]);
         // The last column has none after it.
-        assert_eq!(resize_subsequent(vec![100., 50.], 1, 80.), vec![100., 50.]);
+        assert_eq!(resize(&[100., 50.], 1, 80.), vec![100., 50.]);
+    }
+
+    #[test]
+    fn widths_stay_within_the_limits() {
+        let mut columns = specs(&[100., 50., 50.]);
+        columns[1].limits = (50., 50.);
+        assert_eq!(resize_subsequent(&columns, 0, 120.), vec![120., 50., 30.]);
+        assert_eq!(resize_subsequent(&columns, 1, 80.), vec![100., 50., 50.]);
+        // What the later columns can't take goes back to the resized one.
+        columns[2].limits = (15., 60.);
+        assert_eq!(resize_subsequent(&columns, 0, 70.), vec![90., 50., 60.]);
+    }
+
+    #[test]
+    fn a_header_moves_at_once() {
+        let columns = specs(&[100., 60., 80.]);
+        let mut drag = HeaderDrag::default();
+        drag.press_header(&columns, (true, true), 120.);
+        assert_eq!(drag.moving(), Some((1, 0.)));
+        assert_eq!(drag.drag(&columns, 240., 121., 30.), None);
+        assert_eq!(drag.moving(), Some((1, 1.)));
+        drag.press_header(&columns, (true, true), 98.);
+        assert!(drag.resizing());
+        // An edge of a header that doesn't resize moves its column, and one that does neither
+        // takes nothing.
+        drag.press_header(&columns, (true, false), 98.);
+        assert_eq!(drag.moving(), Some((0, 0.)));
+        drag.press_header(&columns, (false, true), 120.);
+        assert_eq!(drag.gesture(), None);
+        drag.press_header(&columns, (true, true), 300.);
+        assert_eq!(drag.gesture(), None);
+    }
+
+    #[test]
+    fn a_double_click_on_an_edge_fits_a_column() {
+        let columns = specs(&[100., 60.]);
+        let at = [1., 50., 98., 102., 103., 159., 160.].map(|x| column_to_pack(&columns, x));
+        assert_eq!(at, [Some(0), None, Some(0), Some(0), None, Some(1), None]);
     }
 
     #[test]
