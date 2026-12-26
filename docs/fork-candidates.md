@@ -1259,6 +1259,15 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt** does the same (`Table::column_widths`, `table_header::resize_subsequent`).
 - **Fork** could give each column a least width that keeps it readable, and scroll sideways once they no longer fit.
 
+### A disabled tree looks like any other
+
+- **IntelliJ:** nothing in a tree's painting asks whether it is enabled: `ColoredTreeCellRenderer` never disables itself, and
+  `CheckboxTreeCellRendererBase` disables a box for its node only. With Enable postfix completion off, the tree of templates looks
+  as it did, though the fields above it turn grey. A click on a box even still changes it (`CheckboxTreeHelper.setupMouseListener`
+  asks only the node).
+- **Jolt** draws it the same (`Tree::set_enabled`), but a disabled tree takes no clicks and no keys.
+- **Fork** could draw the texts and boxes of a disabled tree in the disabled colors, as a disabled table's.
+
 ### Columns come back as they were
 
 - **IntelliJ:** most tables forget the order and widths that their columns were given once the dialog closes.
