@@ -33,6 +33,9 @@ VIAddVersionKey "LegalCopyright" "The Jolt authors"
 !define MUI_FINISHPAGE_NOREBOOTSUPPORT
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
+; The last page has a picture at its left. NSIS would stretch it on a scaled screen, so there is one for each scale.
+!define MUI_WELCOMEFINISHPAGE_BITMAP "${PICTURES}\96.bmp"
+!define MUI_PAGE_CUSTOMFUNCTION_PRE ChoosePicture
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -59,6 +62,20 @@ Function .onInit
     SetErrorLevel 2
     Quit
   ${EndIf}
+FunctionEnd
+
+!macro PICTURE DPI
+  ${If} $0 >= ${DPI}
+    File "/oname=$PLUGINSDIR\modern-wizard.bmp" "${PICTURES}\${DPI}.bmp"
+  ${EndIf}
+!macroend
+
+Function ChoosePicture
+  System::Call "user32::GetDpiForSystem() i.r0"
+  !insertmacro PICTURE 120
+  !insertmacro PICTURE 144
+  !insertmacro PICTURE 168
+  !insertmacro PICTURE 192
 FunctionEnd
 
 Section

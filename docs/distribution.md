@@ -98,6 +98,7 @@ Linux arm64, Windows arm64 and Intel Macs follow once the first three work.
 | `licenses.sh` | Collects the licenses that come with Jolt. It stops at a crate whose license `about.toml` doesn't accept |
 | `test_update.py` | Installs a version with the script from [jolteditor/updates](https://github.com/jolteditor/updates), lets it update itself, and offers it one that doesn't start. Only for CI |
 | `icon/make.swift` | Draws the icons and writes the files in `icon`: `jolt`, lines of code that form a bolt, and `jolt-canary`, the same bolt with a border and a bird. Sizes up to 64 px are fitted to whole pixels, and 16 and 20 px have five lines in place of seven. The same files are in [jolteditor/brand](https://github.com/jolteditor/brand) |
+| `icon/stacked-on-black.png` | The logo from [jolteditor/brand](https://github.com/jolteditor/brand), which `windows.ps1` draws for the installer's last page, once for each scale of the screen |
 
 `.github/workflows/packages.yml` makes them all, tries them on each system and keeps them for a week. It publishes
 nothing. The test of a whole update needs two more builds of Jolt, so it runs for stable versions and when the packages or

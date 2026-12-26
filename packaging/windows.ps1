@@ -16,9 +16,33 @@ $name = if ($canary) { 'Jolt Canary' } else { 'Jolt' }
 $id = if ($canary) { 'com.jolteditor.JoltCanary' } else { 'com.jolteditor.Jolt' }
 $command = if ($canary) { 'jolt-canary' } else { 'jolt' }
 
+# The logo on black for the installer's last page. The sizes are those of 109 x 193 dialog units at each
+# DPI, in the font MS Shell Dlg of 8 points.
+function Save-Pictures($folder) {
+    Add-Type -AssemblyName System.Drawing
+    $logo = [Drawing.Image]::FromFile("$PSScriptRoot/icon/stacked-on-black.png")
+    foreach ($size in (96, 164, 314), (120, 218, 386), (144, 245, 483), (168, 300, 579), (192, 327, 603)) {
+        $dpi, $width, $height = $size
+        $picture = [Drawing.Bitmap]::new($width, $height, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
+        $graphics = [Drawing.Graphics]::FromImage($picture)
+        $graphics.Clear([Drawing.ColorTranslator]::FromHtml('#111317'))
+        $graphics.InterpolationMode = 'HighQualityBicubic'
+        $graphics.PixelOffsetMode = 'HighQuality'
+        $across = [math]::Round($width * 0.86)
+        $down = [math]::Round($across * $logo.Height / $logo.Width)
+        $graphics.DrawImage($logo, [int](($width - $across) / 2), [int](($height - $down) / 2), [int]$across, [int]$down)
+        $picture.Save("$folder/$dpi.bmp", [Drawing.Imaging.ImageFormat]::Bmp)
+        $graphics.Dispose()
+        $picture.Dispose()
+    }
+    $logo.Dispose()
+}
+
 $files = Join-Path ([IO.Path]::GetTempPath()) "jolt-$([guid]::NewGuid())"
-New-Item -ItemType Directory $files, $Out -Force | Out-Null
+$pictures = "$files-pictures"
+New-Item -ItemType Directory $files, $pictures, $Out -Force | Out-Null
 try {
+    Save-Pictures $pictures
     Copy-Item $Program "$files/jolt.exe"
     Copy-Item $Licenses "$files/licenses" -Recurse
     Set-Content "$files/install.json" '{ "updates": "self" }' -Encoding ascii
@@ -28,9 +52,9 @@ try {
     $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
     if (-not $makensis) { $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
     & $makensis -V2 -WX "-DNAME=$name" "-DID=$id" "-DCOMMAND=$command" "-DVERSION=$version" "-DNUMBERS=$numbers" `
-        "-DKILOBYTES=$kilobytes" "-DFILES=$files" "-DICON=$icon" "-DOUT=$installer" "$PSScriptRoot/windows.nsi"
+        "-DKILOBYTES=$kilobytes" "-DFILES=$files" "-DPICTURES=$pictures" "-DICON=$icon" "-DOUT=$installer" "$PSScriptRoot/windows.nsi"
     if ($LASTEXITCODE) { throw "makensis ended with $LASTEXITCODE" }
     Write-Output $installer
 } finally {
-    Remove-Item $files -Recurse -Force
+    Remove-Item $files, $pictures -Recurse -Force
 }
