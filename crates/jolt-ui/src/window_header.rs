@@ -52,8 +52,9 @@ const PRODUCT_ICON: f32 = 16.;
 const CONTENT_LEFT: (f32, f32) = (16., 4.);
 /// The sides of `ToolbarFrameHeader.createToolbarPlaceholder`.
 const PLACEHOLDER_SIDE: f32 = 4.;
-/// The width of a title bar's button in Windows 11.
-const WINDOWS_BUTTON: f32 = 46.;
+/// The width of a title bar's button: a third of the room that IntelliJ's runtime reports for the three of them on
+/// Windows 11 (`CustomTitleBar.getRightInset`: 141).
+const WINDOWS_BUTTON: f32 = 47.;
 /// The size of its icon.
 const WINDOWS_GLYPH: f32 = 10.;
 
@@ -679,7 +680,7 @@ fn windows_button(button: WindowButton, height: Pixels, dark: bool, window: &Win
     let image = match windows_icon_font(cx) {
         Some(font) => div()
             .id("glyph")
-            .font_family(font)
+            .font(crate::fonts::image_text_font(gpui::font(font)))
             .text_size(px(WINDOWS_GLYPH))
             .line_height(px(WINDOWS_GLYPH))
             .text_color(text)

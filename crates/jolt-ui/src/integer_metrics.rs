@@ -183,6 +183,10 @@ impl PlatformTextSystem for IntegerMetricsTextSystem {
     }
 
     fn recommended_rendering_mode(&self, font_id: FontId, font_size: Pixels) -> TextRenderingMode {
+        // An image's text has no place on the screen to be smoothed for: ClearType would colour its edges.
+        if self.image_fonts.read().unwrap().contains(&font_id) {
+            return TextRenderingMode::Grayscale;
+        }
         self.inner.recommended_rendering_mode(font_id, font_size)
     }
 

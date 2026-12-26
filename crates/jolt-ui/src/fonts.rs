@@ -262,7 +262,7 @@ const IMAGE_TEXT_MARK: &str = "ss20";
 
 /// `font` for text Java2D draws into an image (a `BufferedImage`) rather than on screen, as the
 /// icons it generates from text: CoreGraphics smooths text only on screen (font smoothing, which
-/// thickens the glyphs), so an image's text is thinner.
+/// thickens the glyphs), so an image's text is thinner. On Windows it has no ClearType.
 pub fn image_text_font(font: gpui::Font) -> gpui::Font {
     let mut features = (*font.features.0).clone();
     features.push((IMAGE_TEXT_MARK.into(), 0));
