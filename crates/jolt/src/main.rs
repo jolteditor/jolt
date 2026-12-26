@@ -32,8 +32,8 @@ fn main() -> ExitCode {
 
     let mut args = std::env::args_os().skip(1).map(PathBuf::from).peekable();
     let reopens = args.next_if(|argument| argument.as_os_str() == updates::REOPEN).is_some();
-    if updates::is_nightly() {
-        jolt_settings::use_nightly_folders();
+    if updates::is_canary() {
+        jolt_settings::use_canary_folders();
     }
     let root = args.next().or_else(start::project).map(|root| dunce::canonicalize(&root).unwrap_or(root));
     // The files to open in the project, or the other projects.

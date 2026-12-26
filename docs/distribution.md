@@ -2,7 +2,7 @@
 
 How Jolt gets onto people's machines and stays up to date. So far there are the builds and tests in
 `.github/workflows/ci.yml`, the updater without its UI in `crates/jolt-update`, the packages in `packaging`, and the
-workflows that [make a release](#making-a-release). Nothing is released yet: the rest is a plan.
+workflows that [make releases](#making-a-release). Nothing is released yet: the rest is a plan.
 
 ## Decisions
 
@@ -24,9 +24,9 @@ These can't change after the first release: macOS, Linux desktops and winget kno
 | What | Name |
 |---|---|
 | macOS bundle identifier, Linux app ID and `.desktop` file | `com.jolteditor.Jolt` |
-| The same for nightly, installed beside the stable version | `com.jolteditor.JoltNightly` |
+| The same for [canary](#channels), installed beside the stable version | `com.jolteditor.JoltCanary` |
 | winget package | `JoltEditor.Jolt` |
-| Update feeds | `https://updates.jolteditor.com/stable.json` and `nightly.json` |
+| Update feeds | `https://updates.jolteditor.com/stable.json` and `canary.json` |
 | Install scripts | `https://updates.jolteditor.com/install.sh` and `install.ps1` |
 
 The domain has to be kept: whoever holds it controls the install scripts. It can't push an update, which
@@ -39,8 +39,8 @@ needs our signature.
 - **Cloudflare Pages serves it**, since the domain's DNS is at Cloudflare. It costs nothing at this size and lets us set
   how long files are cached (`_headers`): a few minutes, so that a release shows up soon. GitHub Pages would do as well,
   but doesn't document a way to set that.
-- **It serves the branch `updates`** of this repository, which only has the site's files. The workflow that signs a feed
-  commits it there, so GitHub needs no access to Cloudflare, and there is a history of what was offered when.
+- **It serves the branch `updates`** of this repository, which only has the site's files. The workflows that sign a feed
+  commit it there, so GitHub needs no access to Cloudflare, and there is a history of what was offered when.
 - **The DNS record is "DNS only", not proxied.** Cloudflare's Bot Fight Mode may challenge programs that aren't browsers,
   covers the whole domain and
   [can't be skipped for one address](https://developers.cloudflare.com/bots/get-started/bot-fight-mode/) on the free
@@ -52,6 +52,22 @@ needs our signature.
 
 Cloudflare suggests Workers over Pages for new sites. Pages is simpler here because of the DNS-only record, and as the
 address is ours, moving later changes nothing for installed copies.
+
+## Channels
+
+| | Stable | Canary |
+|---|---|---|
+| Version | `0.1.0` | `0.2.0-canary.142`: the next stable version, which is in `Cargo.toml`, and a number that goes up |
+| Made from | A tag that we push | Each commit on `master` that passes the tests |
+| Released | When we publish it | By itself |
+
+- **They are two apps**, "Jolt" and "Jolt Canary", with settings of their own. A canary can't spoil the stable version, and
+  nobody changes channels with an update, which would bring settings of a newer version to an older one.
+- **Stable versions:** the last number goes up for fixes alone, the middle one for anything new. After a release, the
+  version in `Cargo.toml` goes to the next one.
+- **There is no beta.** It would need testers, and a name, key and feed of its own. The release tools refuse other
+  versions than these two kinds: `0.2.0-beta.1` would go to everyone who has the stable version.
+- **Bun does it the same way**, and calls builds of every commit canary too.
 
 ## Packages
 
@@ -71,7 +87,7 @@ Linux arm64, Windows arm64 and Intel Macs follow once the first three work.
 
 | File in `packaging` | What it does |
 |---|---|
-| `macos.sh`, `windows.ps1`, `linux.sh` | Make the packages from a release build. The version is the one the program tells, and with `-nightly` in it the package is Jolt Nightly |
+| `macos.sh`, `windows.ps1`, `linux.sh` | Make the packages from a release build. The version is the one the program tells, and with `-canary` in it the package is Jolt Canary |
 | `licenses.sh` | Collects the licenses that come with Jolt. It stops at a crate whose license `about.toml` doesn't accept |
 | `install.sh`, `install.ps1` | The install scripts for updates.jolteditor.com |
 | `test_update.py` | Installs a version with the script, lets it update itself, and offers it one that doesn't start. Only for CI |
@@ -82,11 +98,11 @@ nothing.
 
 - **The version is in one crate** (`JOLT_VERSION` when building, or else the one in `Cargo.toml`), so another version
   of the same source only builds that crate again.
-- **The install scripts read a list**, `stable.txt` or `nightly.txt` beside the feeds, since a shell can't read JSON. It
+- **The install scripts read a list**, `stable.txt` or `canary.txt` beside the feeds, since a shell can't read JSON. It
   has a line for each platform: `macos-aarch64 <SHA-256> <address>`. It isn't signed. It comes from the same server as
   the script, so a signature would prove nothing more.
 - **The Windows installer keeps to its own files.** Uninstalling leaves other files in the folder, and the settings.
-- **A nightly package sorts before its release** in apt and dnf, as `0.3.0~nightly.20270105`.
+- **A canary package sorts before its release** in apt and dnf, as `0.3.0~canary.142`.
 
 NSIS rather than Inno Setup, because Inno Setup asks commercial users to buy a license.
 
@@ -203,7 +219,7 @@ package manager can turn the check off in Settings, and `brew upgrade` and `wing
 
 ### The feed
 
-Each channel (stable, nightly) has a JSON file on updates.jolteditor.com with the channel, version, date, notes, and
+Each channel (stable, canary) has a JSON file on updates.jolteditor.com with the channel, version, date, notes, and
 each platform's file on GitHub Releases with its size and SHA-256. `Feed` in `crates/jolt-update/src/feed.rs` is its
 form. It is served as text inside another JSON object, beside its signature (`Signed`): with a file for each, a copy
 kept somewhere on the way could pair a new feed with an old signature.
@@ -302,30 +318,50 @@ Still to check: that access to folders and Homebrew's approval do carry over in 
 
 ## Making a release
 
+### Stable
+
 1. Push a tag, `v0.1.0`. It gives the version, whatever `Cargo.toml` says. `release.yml` makes, signs and tries the
    packages as `packages.yml` does for every change to them, and puts them in a draft of a release.
 2. Look at the draft, write what is new, and publish it. The notes are also what the updater shows.
 3. That starts `feed.yml`. It checks that the files are those that `release.yml` made from this tag
    ([attestations](https://docs.github.com/en/actions/concepts/security/artifact-attestations)), signs the feed, commits it
    to the branch `updates`, and waits until updates.jolteditor.com serves it. If something fails, run it again for the tag.
+4. Raise the version in `Cargo.toml`, so that canaries have the next one's.
 
 A version that turns out bad is followed by a newer one: the updater takes no older version. Until then, reverting the
 commit on `updates` stops offering it.
 
 The `.deb` and `.rpm` aren't in the release as long as there is no repository for them.
 
+### Canary
+
+`canary.yml` follows each run of CI on `master` that passed:
+
+- **One at a time.** It takes longer than the next commit on most days. Of those that wait, only the newest is made next.
+  CI on `master` works that way too: if a push stopped the run before it, none would end while many come in.
+- **Not for nothing:** commits that only touch the docs, the logo or the workflows are left for the next one
+  (`packaging/plan_canary.sh`).
+- **The notes** are the subjects of the commits since the last canary. The feed has the commit it was made from.
+- **One release on GitHub, `canary`, has them all**, with the files of the newest 30 (`packaging/old_canaries.sh`). With one
+  for each, nobody would find the stable ones. Its tag stays at the first canary's commit.
+
 ### To set up once
 
 1. **The certificate:** `packaging/certificate.sh new FILE`. Commit `packaging/certificate.crt`, which is public.
-2. **The feeds' keys:** `cargo run -p jolt-update --example release -- key FILE` for stable, for nightly and for the spare.
+2. **The feeds' keys:** `cargo run -p jolt-update --example release -- key FILE` for stable, for canary and for the spare.
    The public halves that it prints go in `crates/jolt-update/src/feed.rs`.
-3. **The secrets:** an environment `release` in the repository's settings that only tags `v*` can use, with
-   `MACOS_CERTIFICATE`, `STABLE_FEED_KEY` and `NIGHTLY_FEED_KEY`, each the contents of a file.
+3. **The secrets**, each the contents of a file, in two environments in the repository's settings. So a workflow on
+   `master` can't get at the stable feed's key:
+   - `release`, only for tags `v*`: `MACOS_CERTIFICATE` and `STABLE_FEED_KEY`.
+   - `canary`, only for the branch `master`: `MACOS_CERTIFICATE` and `CANARY_FEED_KEY`.
 4. **Backups** of all four files outside GitHub, which doesn't show secrets again. The spare key is nowhere else.
-5. **[Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)** in
-   the settings, so that nobody can exchange the files of a published release.
+5. **The variable `CANARY`** with the value `on`, also in the settings. Without it there are no canaries.
 6. **updates.jolteditor.com:** a Cloudflare Pages project for this repository with the production branch `updates`, no build
-   command, and no builds for other branches. The branch is there after the first release.
+   command, and no builds for other branches. The branch is there after the first canary, whose run waits 10 minutes for
+   the site and then fails. Run that again.
+7. **[Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)** in
+   the settings, so that nobody can exchange the files of a stable release. Not before the first canary: the setting is only
+   for releases made after it, and that one has to stay as it is.
 
 ## Before the first release
 

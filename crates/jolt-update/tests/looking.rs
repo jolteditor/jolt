@@ -51,13 +51,13 @@ fn newer_versions_are_offered() {
 #[test]
 fn channels_stay_apart() {
     let (server, key) = (Server::start(), key());
-    let nightly = Feed { channel: Channel::Nightly, ..server.feed("0.2.0-nightly.20270105", b"") };
-    server.serve("/stable.json", signed(&nightly, &key));
-    assert_eq!(offered(&jolt("0.2.0-nightly.20270104", server.source(&[&key]))).as_deref(), Some("0.2.0-nightly.20270105"));
-    assert_eq!(offered(&jolt("0.2.0-nightly.20270105", server.source(&[&key]))), None);
-    // A stable Jolt that is given the nightly feed, and a feed that says it is the other one.
+    let canary = Feed { channel: Channel::Canary, ..server.feed("0.2.0-canary.142", b"") };
+    server.serve("/stable.json", signed(&canary, &key));
+    assert_eq!(offered(&jolt("0.2.0-canary.99", server.source(&[&key]))).as_deref(), Some("0.2.0-canary.142"));
+    assert_eq!(offered(&jolt("0.2.0-canary.142", server.source(&[&key]))), None);
+    // A stable Jolt that is given the canary feed, and a feed that says it is the other one.
     assert!(jolt("0.1.0", server.source(&[&key])).updater.check().is_err());
-    server.serve("/stable.json", signed(&Feed { channel: Channel::Stable, ..nightly }, &key));
+    server.serve("/stable.json", signed(&Feed { channel: Channel::Stable, ..canary }, &key));
     assert!(jolt("0.1.0", server.source(&[&key])).updater.check().is_err());
 }
 
@@ -88,7 +88,7 @@ fn only_signed_feeds_are_read() {
 #[test]
 fn there_is_no_feed_without_keys() {
     assert!(Source::built_in(Channel::Stable).is_none());
-    assert!(Source::built_in(Channel::Nightly).is_none());
+    assert!(Source::built_in(Channel::Canary).is_none());
 }
 
 fn files(folder: &Path) -> Vec<String> {

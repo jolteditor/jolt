@@ -50,7 +50,7 @@ lay_out() {
     printf '{ "updates": "external", "manager": "%s", "command": "%s" }\n' "$1" "$2" > "$root/usr/lib/$command/install.json"
 }
 
-# A dash means something else to both: a `~` sorts a version before the one without what follows, as in 0.3.0~nightly.
+# A dash means something else to both: a `~` sorts a version before the one without what follows, as in 0.3.0~canary.
 package_version=$(echo "$version" | tr - '~')
 
 lay_out apt "sudo apt update && sudo apt install $command"

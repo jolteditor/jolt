@@ -11,10 +11,10 @@ $version = (& $Program --version | Out-String).Trim() -replace '^Jolt ', ''
 if ($version -notmatch '^\d+\.\d+\.\d+') { throw "$Program does not tell its version: '$version'" }
 $numbers = $Matches[0] + '.0'
 if (-not (Get-Item "$Licenses/crates.txt").Length) { throw "$Licenses is not from licenses.sh" }
-$nightly = $version.Contains('-nightly')
-$name = if ($nightly) { 'Jolt Nightly' } else { 'Jolt' }
-$id = if ($nightly) { 'com.jolteditor.JoltNightly' } else { 'com.jolteditor.Jolt' }
-$command = if ($nightly) { 'jolt-nightly' } else { 'jolt' }
+$canary = $version.Contains('-canary')
+$name = if ($canary) { 'Jolt Canary' } else { 'Jolt' }
+$id = if ($canary) { 'com.jolteditor.JoltCanary' } else { 'com.jolteditor.Jolt' }
+$command = if ($canary) { 'jolt-canary' } else { 'jolt' }
 
 $files = Join-Path ([IO.Path]::GetTempPath()) "jolt-$([guid]::NewGuid())"
 New-Item -ItemType Directory $files, $Out -Force | Out-Null

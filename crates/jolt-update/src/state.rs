@@ -31,7 +31,7 @@ pub struct State {
 }
 
 impl State {
-    /// Two installs, such as stable and nightly, have nothing to do with each other.
+    /// Two installs, such as stable and canary, have nothing to do with each other.
     pub fn of(install: &Install, caches: PathBuf) -> Result<Self> {
         let hash = Sha256::digest(install.root.as_os_str().as_encoded_bytes());
         let folder = caches.join("updates").join(crate::download::hexadecimal(&hash[..8]));

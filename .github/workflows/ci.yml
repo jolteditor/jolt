@@ -9,7 +9,9 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  # On master, one that has begun goes on, and of those that wait the newest is next. If each push stopped the one before,
+  # none would end on a busy day, and canary.yml releases what has passed.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 env:
   CARGO_TERM_COLOR: always

@@ -1,0 +1,101 @@
+# Releases Jolt Canary from each commit on master that has passed CI. One at a time: this takes longer than the next commit,
+# so of those that wait only the newest gets its turn. Off until the repository has the variable CANARY with the value "on".
+name: Canary
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  # What has failed must not take the place of one that waits, so it gets a group of its own.
+  group: canary-${{ github.event.workflow_run.conclusion == 'success' && 'passed' || github.run_id }}
+
+jobs:
+  plan:
+    name: Plan
+    # Pull requests from other people's `master` end up here too.
+    if: >-
+      vars.CANARY == 'on' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      last: ${{ steps.plan.outputs.last }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        run: packaging/plan_canary.sh "$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+
+  packages:
+    name: Packages
+    needs: plan
+    if: needs.plan.outputs.version
+    uses: ./.github/workflows/packages.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      commit: ${{ github.event.workflow_run.head_sha }}
+      environment: canary
+    secrets:
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+
+  release:
+    name: Release
+    needs: [plan, packages]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: canary
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      COMMIT: ${{ github.event.workflow_run.head_sha }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      LAST: ${{ needs.plan.outputs.last }}
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build the tool
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          cargo build --locked -p jolt-update --example release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: Packages for *
+          merge-multiple: true
+          path: packages
+      # All of them are in one release, whose tag stays where it is. One for each would bury the stable ones.
+      - name: Upload the packages
+        run: |
+          rm packages/*.deb packages/*.rpm
+          gh release view canary > /dev/null 2>&1 ||
+            gh release create canary --target "$COMMIT" --prerelease --title "Jolt Canary" --notes ""
+          gh release upload canary packages/* --clobber
+      - name: Offer it
+        env:
+          JOLT_FEED_KEY: ${{ secrets.CANARY_FEED_KEY }}
+        run: |
+          gh auth setup-git
+          if [ -n "$LAST" ]; then git log --reverse --format='- %s' "$LAST..$COMMIT"; else echo "- First version"; fi > notes.md
+          packaging/feed.sh packages "https://github.com/$GH_REPO/releases/download/canary" "$(date -u +%F)" notes.md "$COMMIT"
+      - name: Describe it, and delete old versions
+        run: |
+          sed -e "s/@VERSION@/$VERSION/" -e "s/@COMMIT@/$COMMIT/" packaging/canary.md > description.md
+          gh release edit canary --notes-file description.md
+          id=$(gh api "repos/$GH_REPO/releases/tags/canary" --jq .id)
+          gh api --paginate "repos/$GH_REPO/releases/$id/assets" --jq '.[].name' | packaging/old_canaries.sh 30 |
+            while read -r name; do gh release delete-asset canary "$name" --yes; done

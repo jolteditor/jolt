@@ -1,10 +1,10 @@
-# Makes a release from a tag such as v0.1.0. It stays a draft until someone has looked at it, written what is new and
+# Makes a stable release from a tag such as v0.1.0. It stays a draft until someone has looked at it, written what is new and
 # published it, which starts feed.yml.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
 permissions:
   contents: read
@@ -14,7 +14,8 @@ jobs:
     name: Packages
     uses: ./.github/workflows/packages.yml
     with:
-      tag: ${{ github.ref_name }}
+      version: ${{ github.ref_name }}
+      environment: release
     secrets:
       MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
 
@@ -49,6 +50,5 @@ jobs:
             [ "$draft" = true ] || { echo "::error::$TAG is published already"; exit 1; }
             gh release upload "$TAG" packages/* --clobber
           else
-            [[ $TAG = *-* ]] && prerelease=--prerelease || prerelease=
-            gh release create "$TAG" packages/* --verify-tag --draft $prerelease --title "Jolt ${TAG#v}" --notes ""
+            gh release create "$TAG" packages/* --verify-tag --draft --title "Jolt ${TAG#v}" --notes ""
           fi

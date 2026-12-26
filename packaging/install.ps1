@@ -2,7 +2,7 @@
 #
 #   irm https://updates.jolteditor.com/install.ps1 | iex
 #
-# $env:JOLT_CHANNEL = 'nightly' installs the nightly version, beside the stable one. $env:JOLT_INSTALL_DIR names another
+# $env:JOLT_CHANNEL = 'canary' installs the canary version, beside the stable one. $env:JOLT_INSTALL_DIR names another
 # folder to install into than %LOCALAPPDATA%\Programs\Jolt. Works with Windows PowerShell 5.1 too.
 
 function Install-Jolt {
@@ -11,7 +11,7 @@ function Install-Jolt {
     $ProgressPreference = 'SilentlyContinue'
     $updates = if ($env:JOLT_UPDATES) { $env:JOLT_UPDATES } else { 'https://updates.jolteditor.com' }
     $channel = if ($env:JOLT_CHANNEL) { $env:JOLT_CHANNEL } else { 'stable' }
-    if ($channel -notin 'stable', 'nightly') { throw "There is no channel ""$channel"": it is stable or nightly." }
+    if ($channel -notin 'stable', 'canary') { throw "There is no channel ""$channel"": it is stable or canary." }
     if (-not [Environment]::Is64BitOperatingSystem) { throw 'Jolt needs a 64-bit version of Windows.' }
     if ([Net.ServicePointManager]::SecurityProtocol -ne 0) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -35,7 +35,7 @@ function Install-Jolt {
     } finally {
         Remove-Item $list, $installer -Force -ErrorAction SilentlyContinue
     }
-    $id = if ($channel -eq 'nightly') { 'com.jolteditor.JoltNightly' } else { 'com.jolteditor.Jolt' }
+    $id = if ($channel -eq 'canary') { 'com.jolteditor.JoltCanary' } else { 'com.jolteditor.Jolt' }
     $entry = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$id"
     Write-Host "Installed $($entry.DisplayName) $($entry.DisplayVersion) in $($entry.InstallLocation). Start it from the Start menu."
 }

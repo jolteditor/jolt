@@ -49,7 +49,7 @@ pub use pages::{
 };
 pub use storage::{
     AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, SearchEverywherePreview, TreePresentation, caches_dir, config_dir, save,
-    saved_theme, use_nightly_folders,
+    saved_theme, use_canary_folders,
 };
 pub use theme_sync::ThemeSync;
 

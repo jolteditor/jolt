@@ -2,8 +2,8 @@
 //!
 //! - `cargo run -p jolt-update --example release -- key FILE` makes a key: the secret half goes to FILE, and the public one,
 //!   for `src/feed.rs`, is printed.
-//! - `cargo run -p jolt-update --example release -- feed PACKAGES ADDRESS DATE NOTES OUT` writes `stable.json`, for the
-//!   updater, and `stable.txt`, for the install scripts, to the folder OUT, or those of nightly. PACKAGES is the folder with
+//! - `cargo run -p jolt-update --example release -- feed PACKAGES ADDRESS DATE NOTES COMMIT OUT` writes `stable.json`, for the
+//!   updater, and `stable.txt`, for the install scripts, to the folder OUT, or those of canary. PACKAGES is the folder with
 //!   the release's packages, ADDRESS where they can be downloaded, and NOTES a file with what is new. The secret key is in
 //!   the variable `JOLT_FEED_KEY`. With `--trial` at the end, it can be any key.
 
@@ -29,9 +29,9 @@ fn main() -> Result<()> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     match &*arguments.iter().map(String::as_str).collect::<Vec<_>>() {
         ["key", file] => make_key(Path::new(file)),
-        ["feed", packages, address, date, notes, out] => make_feed(packages, address, date, notes, out, false),
-        ["feed", packages, address, date, notes, out, "--trial"] => make_feed(packages, address, date, notes, out, true),
-        _ => bail!("expected: key FILE, or: feed PACKAGES ADDRESS DATE NOTES OUT [--trial]"),
+        ["feed", packages, address, date, notes, commit, out] => make_feed(packages, address, date, notes, commit, out, false),
+        ["feed", packages, address, date, notes, commit, out, "--trial"] => make_feed(packages, address, date, notes, commit, out, true),
+        _ => bail!("expected: key FILE, or: feed PACKAGES ADDRESS DATE NOTES COMMIT OUT [--trial]"),
     }
 }
 
@@ -48,14 +48,15 @@ fn make_key(file: &Path) -> Result<()> {
     Ok(())
 }
 
-fn make_feed(packages: &str, address: &str, date: &str, notes: &str, out: &str, trial: bool) -> Result<()> {
+fn make_feed(packages: &str, address: &str, date: &str, notes: &str, commit: &str, out: &str, trial: bool) -> Result<()> {
     let is_date = date.len() == 10 && date.bytes().enumerate().all(|(i, c)| if i == 4 || i == 7 { c == b'-' } else { c.is_ascii_digit() });
     ensure!(is_date, "{date} is not a date such as 2027-01-05");
+    ensure!(matches!(commit.len(), 40 | 64) && commit.bytes().all(|c| c.is_ascii_hexdigit()), "{commit} is not a commit");
     ensure!(address.starts_with("https://"), "The updater only takes packages from https addresses, not from {address}");
     let (version, files) = find_packages(Path::new(packages), address.trim_end_matches('/'))?;
     let channel = Channel::of(&version);
     // Without a channel of its own, a beta would go to everyone who has the stable version.
-    ensure!(version.pre.is_empty() || channel == Channel::Nightly, "{version} is neither a stable version nor a nightly one");
+    ensure!(version.pre.is_empty() || channel == Channel::Canary, "{version} is neither a stable version nor a canary one");
     let notes = fs::read_to_string(notes).with_context(|| format!("Cannot read {notes}"))?;
 
     let secret = std::env::var("JOLT_FEED_KEY").context("JOLT_FEED_KEY has the secret key")?;
@@ -66,7 +67,7 @@ fn make_feed(packages: &str, address: &str, date: &str, notes: &str, out: &str, 
     ensure!(known || trial, "This Jolt does not know the key: its public half is not among the {channel} ones in src/feed.rs");
 
     let list: String = files.iter().map(|(platform, file)| format!("{platform} {} {}\n", file.sha256, file.url)).collect();
-    let feed = Feed { channel, version, date: date.into(), notes: notes.trim().into(), files };
+    let feed = Feed { channel, version, date: date.into(), commit: commit.into(), notes: notes.trim().into(), files };
     fs::create_dir_all(out)?;
     let place = Path::new(out).join(format!("{channel}.json"));
     if place.exists() {

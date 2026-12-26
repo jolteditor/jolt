@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://updates.jolteditor.com/install.sh | sh
 #
-# JOLT_CHANNEL=nightly installs the nightly version, beside the stable one. JOLT_INSTALL_DIR names another folder to
+# JOLT_CHANNEL=canary installs the canary version, beside the stable one. JOLT_INSTALL_DIR names another folder to
 # install into than /Applications on macOS and ~/.local/share on Linux.
 
 # In a function, so that nothing runs if the download of this script breaks off.
@@ -13,8 +13,8 @@ main() {
     channel=${JOLT_CHANNEL:-stable}
     case $channel in
     stable) name=Jolt id=com.jolteditor.Jolt command=jolt ;;
-    nightly) name="Jolt Nightly" id=com.jolteditor.JoltNightly command=jolt-nightly ;;
-    *) fail "There is no channel \"$channel\": it is stable or nightly." ;;
+    canary) name="Jolt Canary" id=com.jolteditor.JoltCanary command=jolt-canary ;;
+    *) fail "There is no channel \"$channel\": it is stable or canary." ;;
     esac
 
     system=$(uname -s) machine=$(uname -m)

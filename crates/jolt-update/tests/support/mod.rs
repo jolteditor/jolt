@@ -58,6 +58,7 @@ impl Server {
             channel: Channel::Stable,
             version: version.parse().unwrap(),
             date: "2027-01-05".into(),
+            commit: String::new(),
             notes: "New things".into(),
             files: BTreeMap::from([(platform(), file)]),
         }

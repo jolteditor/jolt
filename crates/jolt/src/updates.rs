@@ -11,6 +11,11 @@ pub const VERSION: &str = match option_env!("JOLT_VERSION") {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),
 };
+/// The commit that a package was built from.
+const COMMIT: &str = match option_env!("JOLT_COMMIT") {
+    Some(commit) => commit,
+    None => "an unknown commit",
+};
 /// Before the folders of projects on the command line, all of which are opened: those of the version before.
 pub const REOPEN: &str = "--reopen";
 
@@ -18,13 +23,13 @@ const POLL: Duration = Duration::from_millis(50);
 /// By then the helper that installed this version has ended.
 const CLEAN_UP_DELAY: Duration = Duration::from_secs(5);
 
-pub fn is_nightly() -> bool {
-    Channel::of(&VERSION.parse().expect("the version is a semantic one")) == Channel::Nightly
+pub fn is_canary() -> bool {
+    Channel::of(&VERSION.parse().expect("the version is a semantic one")) == Channel::Canary
 }
 
 /// The name of the `.desktop` file and of the macOS bundle.
 pub fn app_id() -> &'static str {
-    if is_nightly() { "com.jolteditor.JoltNightly" } else { "com.jolteditor.Jolt" }
+    if is_canary() { "com.jolteditor.JoltCanary" } else { "com.jolteditor.Jolt" }
 }
 
 struct SelfUpdates {
@@ -40,7 +45,7 @@ impl Global for SelfUpdates {}
 /// Only does something in an install that updates itself.
 pub fn init(cx: &mut App) {
     let updates = Updates::of_running();
-    log::info!("Jolt {VERSION}, updated by: {updates:?}");
+    log::info!("Jolt {VERSION} from {COMMIT}, updated by: {updates:?}");
     let Updates::Itself(install) = updates else { return };
     let version = VERSION.parse().expect("the version is a semantic one");
     let Some(caches) = jolt_settings::caches_dir() else { return };

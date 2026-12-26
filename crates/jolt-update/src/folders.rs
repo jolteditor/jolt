@@ -79,7 +79,7 @@ fn prefix(install: &Install) -> Result<OsString> {
 
 fn is_leftover(folder: &Path, install: &Install) -> bool {
     let (Some(name), Ok(prefix)) = (folder.file_name(), prefix(install)) else { return false };
-    // What follows is random letters and digits. With more dashes, it is one of `jolt-nightly` and not of `jolt`.
+    // What follows is random letters and digits. With more dashes, it is one of `jolt-canary` and not of `jolt`.
     let random = name.as_encoded_bytes().strip_prefix(prefix.as_encoded_bytes());
     random.is_some_and(|random| random.iter().all(u8::is_ascii_alphanumeric)) && folder.parent() == install.root.parent()
 }

@@ -60,20 +60,20 @@ impl SearchEverywherePreview {
     }
 }
 
-static NIGHTLY: AtomicBool = AtomicBool::new(false);
+static CANARY: AtomicBool = AtomicBool::new(false);
 
-/// Gives the nightly version folders of its own (`idea.paths.selector`), so that it can't spoil the stable one's
+/// Gives the canary version folders of its own (`idea.paths.selector`), so that it can't spoil the stable one's
 /// settings. Call it before anything is read.
-pub fn use_nightly_folders() {
-    NIGHTLY.store(true, Ordering::Relaxed);
+pub fn use_canary_folders() {
+    CANARY.store(true, Ordering::Relaxed);
 }
 
 fn folder_name() -> &'static str {
-    match (cfg!(any(target_os = "macos", target_os = "windows")), NIGHTLY.load(Ordering::Relaxed)) {
+    match (cfg!(any(target_os = "macos", target_os = "windows")), CANARY.load(Ordering::Relaxed)) {
         (true, false) => "Jolt",
-        (true, true) => "Jolt Nightly",
+        (true, true) => "Jolt Canary",
         (false, false) => "jolt",
-        (false, true) => "jolt-nightly",
+        (false, true) => "jolt-canary",
     }
 }
 

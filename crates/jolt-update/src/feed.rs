@@ -12,20 +12,21 @@ const FEEDS: &str = "https://updates.jolteditor.com";
 /// The public keys of the feeds, each channel's own and then its spare. There are none yet, so nothing updates itself:
 /// `docs/distribution.md` tells how they are kept.
 const STABLE_KEYS: &[&str] = &[];
-const NIGHTLY_KEYS: &[&str] = &[];
+const CANARY_KEYS: &[&str] = &[];
 
-/// A line of versions. Stable and nightly are two apps, installed side by side, so none changes to the other.
+/// A line of versions. Canary is made from every commit that passes the tests. It and stable are two apps, installed side
+/// by side, so none changes to the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Channel {
     Stable,
-    Nightly,
+    Canary,
 }
 
 impl Channel {
-    /// The version tells: nightly ones are called `0.3.0-nightly.20270105`.
+    /// The version tells: canary ones are called `0.3.0-canary.142`.
     pub fn of(version: &Version) -> Self {
-        if version.pre.split('.').next() == Some("nightly") { Self::Nightly } else { Self::Stable }
+        if version.pre.split('.').next() == Some("canary") { Self::Canary } else { Self::Stable }
     }
 }
 
@@ -33,7 +34,7 @@ impl fmt::Display for Channel {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(match self {
             Self::Stable => "stable",
-            Self::Nightly => "nightly",
+            Self::Canary => "canary",
         })
     }
 }
@@ -63,6 +64,9 @@ pub struct Feed {
     pub version: Version,
     /// The release's day, `2027-01-05`.
     pub date: String,
+    /// What it was made from. Canary's next version is made if there is something new since.
+    #[serde(default)]
+    pub commit: String,
     /// What is new, in Markdown.
     #[serde(default)]
     pub notes: String,
@@ -104,7 +108,7 @@ impl Source {
     pub fn built_in(channel: Channel) -> Option<Self> {
         let keys = match channel {
             Channel::Stable => STABLE_KEYS,
-            Channel::Nightly => NIGHTLY_KEYS,
+            Channel::Canary => CANARY_KEYS,
         };
         (!keys.is_empty()).then(|| Self { feed: format!("{FEEDS}/{channel}.json"), keys: keys.iter().map(|key| key.to_string()).collect() })
     }
