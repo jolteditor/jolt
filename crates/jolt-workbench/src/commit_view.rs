@@ -20,16 +20,18 @@
 //! area instead (`GitStagePanel`): the staged and unstaged changes, staged and unstaged from the
 //! tree, and the commit takes what is staged.
 
+mod progress_panel;
+mod workflow;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, Focusable as _, FontWeight, Global, Hsla,
     InteractiveElement as _, IntoElement, ParentElement, Render, SharedString, Styled, Window, canvas, div, px,
 };
-use jolt_editor::{Document, Editor};
+use jolt_editor::Editor;
 use jolt_git::{FileStatus, Repository, Status, StatusRecord};
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::button::Button;
@@ -44,10 +46,14 @@ use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow};
 use jolt_ui::unported::Unported as _;
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
+use crate::amend_commit::AmendData;
+use crate::background_processes::BackgroundProcesses;
 use crate::changes_comparator::compare_paths;
 use crate::commit_input_border::{self, commit_input_border};
+use crate::editor_area::EditorArea;
 use crate::project_view::{OpenFile, file_icon_for};
 use crate::stage_tree::{self, Kind, NodeId, Operation, files_count};
+use progress_panel::ProgressPanel;
 
 /// `ChangesViewCommitPanelSplitter`: the changes take this much of the height.
 const PROPORTION: f32 = 0.6;
@@ -152,7 +158,13 @@ pub struct CommitView {
     changes_tree: Entity<Tree<Node>>,
     stage_tree: Entity<Tree<NodeId>>,
     amend: bool,
+    amend_data: AmendData,
     message: Entity<Editor>,
+    /// What a commit lacks.
+    progress: ProgressPanel,
+    is_committing: bool,
+    editors: gpui::WeakEntity<EditorArea>,
+    processes: Entity<BackgroundProcesses>,
     /// For whether the focus is anywhere in the view.
     scope: gpui::FocusHandle,
     _keys: gpui::Subscription,
@@ -212,14 +224,14 @@ impl gpui::Focusable for CommitView {
 }
 
 impl CommitView {
-    pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let message = cx.new(|cx| {
-            let mut editor = Editor::new(Arc::new(Document::from_text("")), window, cx);
-            editor.set_embedded("Commit Message", cx);
-            // `CommitMessage`'s `EditorTextField`: a one-pixel caret (`setupTextFieldEditor`).
-            editor.set_line_cursor_width(1., cx);
-            editor
-        });
+    pub(crate) fn new(
+        root: PathBuf,
+        editors: gpui::WeakEntity<EditorArea>,
+        processes: Entity<BackgroundProcesses>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let message = Self::message_editor(window, cx);
         cx.observe_global::<VcsSettings>(|this, cx| {
             let staging = VcsSettings::get(cx).staging_area;
             if staging != this.staging {
@@ -308,9 +320,9 @@ impl CommitView {
                 return;
             }
             let commit = |this: &mut Self, cx: &mut Context<Self>| {
-                let takes = this.is_commit_button_default(window, cx);
+                let takes = this.can_commit() && this.is_commit_button_default(window, cx);
                 if takes {
-                    this.commit(window, cx);
+                    this.commit(false, window, cx);
                 }
                 takes
             };
@@ -329,7 +341,12 @@ impl CommitView {
             changes_tree,
             stage_tree,
             amend: false,
+            amend_data: AmendData::default(),
             message,
+            progress: ProgressPanel::new(cx),
+            is_committing: false,
+            editors,
+            processes,
             scope: cx.focus_handle(),
             _keys: keys,
             width: 0.,
@@ -374,7 +391,11 @@ impl CommitView {
                         // Files that no longer change leave the commit.
                         let present: HashSet<&PathBuf> =
                             status.changes.iter().map(|change| &change.path).chain(&status.unversioned).collect();
+                        let before = this.included.len();
                         this.included.retain(|path| present.contains(path));
+                        if this.included.len() != before {
+                            this.nothing_missing(cx);
+                        }
                         this.status = status;
                         this.error = None;
                     }
@@ -462,6 +483,14 @@ impl CommitView {
         self.stage.nodes = stage_tree::build(&records, &module, &name);
         let root = self.absolute(Path::new(""));
         stage_tree::fill_search_texts(&self.stage.search_texts, &self.stage.nodes, &root, &module, false);
+        // `InclusionState.isInclusionChangedFrom`.
+        let staged = |records: &[StatusRecord]| {
+            let staged = records.iter().filter_map(|record| record.staged_status().map(|status| (record.path.clone(), status)));
+            (staged.collect::<Vec<_>>(), records.iter().any(StatusRecord::is_conflicted))
+        };
+        if staged(&records) != staged(&self.stage.records) {
+            self.nothing_missing(cx);
+        }
         self.stage.records = records;
         let new: Vec<NodeId> = self
             .stage
@@ -760,80 +789,8 @@ impl CommitView {
         } else {
             self.included.extend(files);
         }
+        self.nothing_missing(cx);
         cx.notify();
-    }
-
-    /// `ToggleAmendCommitModeAction`: amending puts the last commit's message in an empty
-    /// message field.
-    fn set_amend(&mut self, amend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.amend = amend;
-        if amend
-            && self.message.read(cx).text().is_empty()
-            && let Some(repository) = &self.repository
-            && let Ok(message) = repository.last_commit_message()
-        {
-            self.set_message(&message, window, cx);
-        }
-        cx.notify();
-    }
-
-    fn set_message(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let message = cx.new(|cx| {
-            let mut editor = Editor::new(Arc::new(Document::from_text(text)), window, cx);
-            editor.set_embedded("Commit Message", cx);
-            // `CommitMessage`'s `EditorTextField`: a one-pixel caret (`setupTextFieldEditor`).
-            editor.set_line_cursor_width(1., cx);
-            editor
-        });
-        // IntelliJ's field stays the same one, and so keeps the focus.
-        if self.is_message_focused(window, cx) {
-            message.focus_handle(cx).focus(window, cx);
-        }
-        self.message = message;
-    }
-
-    /// Commits the included files with the message (`GitCheckinEnvironment.commit`): unversioned
-    /// ones are added first.
-    /// Commits; true when it did.
-    fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(repository) = self.repository.clone() else { return false };
-        let message = self.message.read(cx).text();
-        let amend = self.amend;
-        let result = if self.staging {
-            // `GitStageCommitWorkflow`: the commit takes what is staged.
-            let staged = self.stage.records.iter().any(|record| record.staged_status().is_some());
-            if !staged || message.trim().is_empty() {
-                return false;
-            }
-            repository.commit_staged(&message, amend)
-        } else {
-            if self.included.is_empty() || message.trim().is_empty() {
-                return false;
-            }
-            let unversioned: Vec<PathBuf> = self.status.unversioned.iter().filter(|path| self.included.contains(*path)).cloned().collect();
-            let paths: Vec<PathBuf> = self.included.iter().cloned().collect();
-            repository.add(&unversioned).and_then(|_| repository.commit(&message, &paths, amend))
-        };
-        let committed = result.is_ok();
-        match result {
-            Ok(()) => {
-                self.included.clear();
-                self.amend = false;
-                self.set_message("", window, cx);
-                self.error = None;
-            }
-            Err(error) => self.error = Some(error.to_string().into()),
-        }
-        self.refresh(cx);
-        cx.notify();
-        committed
-    }
-
-    /// `GitCommitAndPushExecutor`: the commit, then the push dialog for the repository.
-    fn commit_and_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.commit(window, cx) {
-            cx.emit(PushAfterCommit);
-        }
     }
 
     /// The staging area's toolbar (`Git.Stage.Toolbar` and the tree actions): refresh, stage the
@@ -1129,6 +1086,7 @@ impl CommitView {
         let link_metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let message_focused = popup_window::contains_focus(&self.message.focus_handle(cx), window, cx);
         let is_default = self.is_commit_button_default(window, cx);
+        let (can_commit, (commit_text, push_text)) = (self.can_commit(), self.button_texts(cx));
         let amend_link = theme.color_or("Link.activeForeground", 0x71A1FE);
         let amend = CheckBox::new("amend", "Amend", self.amend).on_toggle({
             let this = cx.weak_entity();
@@ -1218,6 +1176,7 @@ impl CommitView {
                         .child(div().absolute().top_0().left_0().right_0().bottom_0().pl(px(6.)).child(self.message.clone())),
                 ),
             )
+            .children(self.progress.render(insets.base, cx))
             // The actions row.
             .child(
                 div()
@@ -1231,15 +1190,19 @@ impl CommitView {
                     // `MigLayout("[left]0[left, fill]push[pref:pref, right]")`: the commit button,
                     // the primary actions shrinking (and clipped) to what is left, and the
                     // options at the right end at their own width.
-                    .child(div().flex_none().child(Button::new("commit", "Commit").default_button(is_default).on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.commit(window, cx);
-                        },
-                    ))))
+                    .child(
+                        div().flex_none().child(
+                            Button::new("commit", commit_text)
+                                .default_button(is_default)
+                                .enabled(can_commit)
+                                .on_click(cx.listener(|this, _, window, cx| this.commit(false, window, cx))),
+                        ),
+                    )
                     .child(
                         div().flex_shrink(1.).min_w_0().overflow_hidden().child(
-                            Button::new("commit-and-push", "Commit and Push…")
-                                .on_click(cx.listener(|this, _, window, cx| this.commit_and_push(window, cx))),
+                            Button::new("commit-and-push", push_text)
+                                .enabled(can_commit)
+                                .on_click(cx.listener(|this, _, window, cx| this.commit(true, window, cx))),
                         ),
                     )
                     .child(div().flex_1())

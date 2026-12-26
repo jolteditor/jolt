@@ -407,7 +407,8 @@ impl Workbench {
         });
         let trusted = jolt_settings::trusted_projects::is_trusted(&root);
         cx.observe_global::<jolt_settings::trusted_projects::TrustChanged>(|this, cx| this.trust_changed(cx)).detach();
-        let commit_view = cx.new(|cx| CommitView::new(root.clone(), window, cx));
+        let processes = cx.new(|_| crate::background_processes::BackgroundProcesses::default());
+        let commit_view = cx.new(|cx| CommitView::new(root.clone(), editors.downgrade(), processes.clone(), window, cx));
         let log_view = cx.new(|cx| GitLogView::new(root.clone(), cx));
         let commit_open = cx.subscribe_in(&commit_view, window, |this, _, event: &OpenFile, window, cx| {
             this.editors.update(cx, |editors, cx| editors.open(event.0.clone(), window, cx));
@@ -622,7 +623,6 @@ impl Workbench {
             }
         });
         editors.focus_handle(cx).focus(window, cx);
-        let processes = cx.new(|_| crate::background_processes::BackgroundProcesses::default());
         let progress_panel = cx.new(|cx| crate::progress_panel::ProgressPanel::new(processes.clone(), root.clone(), cx));
         cx.observe(&progress_panel, |_, _, cx| cx.notify()).detach();
         let island_bounds = StripeBounds::default();

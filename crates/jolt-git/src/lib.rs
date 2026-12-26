@@ -788,8 +788,13 @@ impl Repository {
 
     /// Commits the working tree's state of `paths` with `message` (`GitRepositoryCommitter`):
     /// the message goes through a file (`-F`), and only the given paths are committed, whatever
-    /// else is staged. `amend` replaces the last commit.
+    /// else is staged. `amend` replaces the last commit. One that finishes a merge takes what is staged,
+    /// too: git makes no other.
     pub fn commit(&self, message: &str, paths: &[PathBuf], amend: bool) -> Result<()> {
+        if self.state() == RepositoryState::Merging {
+            self.add(paths)?;
+            return self.commit_staged(message, amend);
+        }
         self.run_commit(message, amend, |command| {
             command.arg("--only").arg("--").args(paths);
         })
@@ -2007,6 +2012,53 @@ mod tests {
         assert_eq!(git(&["rev-list", "--count", "HEAD"]).trim(), "2");
         assert_eq!(git(&["log", "-1", "--format=%s"]).trim(), "part, amended");
         assert_eq!(git(&["diff", "--name-only"]).trim(), "");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn commits_renames_and_merges() {
+        let dir = std::env::temp_dir().join(format!("jolt-git-commit-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| Command::new("git").current_dir(&dir).args(args).output().unwrap();
+        let git = |args: &[&str]| {
+            let output = run(args);
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        for (key, value) in [("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")] {
+            git(&["config", key, value]);
+        }
+        std::fs::write(dir.join("old.txt"), "1\n2\n3\n").unwrap();
+        std::fs::write(dir.join("x.txt"), "x\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+        let repository = Repository::discover(&dir).unwrap();
+
+        git(&["mv", "old.txt", "new.txt"]);
+        std::fs::write(dir.join("x.txt"), "changed\n").unwrap();
+        let change = repository.status().unwrap().changes.into_iter().find(|change| change.old_path.is_some()).unwrap();
+        repository.commit("renamed", &[change.path, change.old_path.unwrap()], false).unwrap();
+        assert_eq!(git(&["show", "--format=", "--name-status", "-M"]), "R100\told.txt\tnew.txt");
+        assert_eq!(git(&["status", "--porcelain"]), "M x.txt");
+        git(&["commit", "-q", "-a", "-m", "main"]);
+
+        // Without files, the last commit only gets another message, whatever is staged.
+        std::fs::write(dir.join("staged.txt"), "s\n").unwrap();
+        git(&["add", "staged.txt"]);
+        repository.commit("main, amended", &[], true).unwrap();
+        assert_eq!(git(&["log", "-1", "--format=%s"]), "main, amended");
+        assert_eq!(git(&["status", "--porcelain"]), "A  staged.txt");
+        git(&["rm", "-q", "-f", "staged.txt"]);
+
+        git(&["checkout", "-q", "-b", "side", "HEAD~1"]);
+        std::fs::write(dir.join("x.txt"), "side\n").unwrap();
+        git(&["commit", "-q", "-a", "-m", "side"]);
+        assert!(!run(&["merge", "-q", "main"]).status.success());
+        std::fs::write(dir.join("x.txt"), "both\n").unwrap();
+        repository.commit("merged", &["x.txt".into()], false).unwrap();
+        assert_eq!(git(&["log", "-1", "--format=%s|%P"]).split(' ').count(), 2);
+        assert_eq!(repository.state(), RepositoryState::Normal);
         std::fs::remove_dir_all(&dir).ok();
     }
 

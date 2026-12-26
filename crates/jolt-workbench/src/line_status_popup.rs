@@ -31,6 +31,7 @@ use jolt_editor::{Document, Editor, Excerpt};
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::{ActionButton, ActiveTheme as _};
 
+use crate::amend_commit::AmendData;
 use crate::commit_input_border;
 use crate::diff_viewer::DiffType;
 
@@ -96,13 +97,13 @@ pub(crate) struct ChunkCommitState {
 #[derive(Clone)]
 struct ChunkFile {
     amend: bool,
-    amend_data: Option<(String, String)>,
+    amend_data: AmendData,
     width: i32,
 }
 
 impl Default for ChunkFile {
     fn default() -> Self {
-        Self { amend: false, amend_data: None, width: COMMIT_DEFAULT_WIDTH }
+        Self { amend: false, amend_data: AmendData::default(), width: COMMIT_DEFAULT_WIDTH }
     }
 }
 
@@ -322,34 +323,12 @@ impl LineStatusPopup {
         }));
     }
 
-    /// The amend toggle (`amendCommitToggle`, `NonModalAmendCommitHandler.amendCommitModeToggled`):
-    /// amending puts the last commit's message in the field unless it says the same already
-    /// (`AmendCommitHandlerImpl.setAmendMessage`); leaving it puts the earlier message back if
-    /// the amended one wasn't changed (`restoreBeforeAmendMessage`).
+    /// The amend toggle (`amendCommitToggle`).
     fn toggle_amend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(field) = self.commit.as_mut() else { return };
         field.file.amend = !field.file.amend;
-        let current = field.message.read(cx).text();
-        let same = |a: &str, b: &str| a.split_whitespace().eq(b.split_whitespace());
-        let replacement = if field.file.amend {
-            jolt_git::Repository::discover(&self.path)
-                .and_then(|repository| repository.last_commit_message().ok())
-                .filter(|amend| !amend.trim().is_empty() && !same(&current, amend))
-                .inspect(|amend| field.file.amend_data = Some((current.clone(), amend.clone())))
-        } else {
-            field.file.amend_data.take().filter(|(_, amend)| *amend == current).map(|(before, _)| before)
-        };
-        if let Some(text) = replacement {
-            // `setCommitMessageAndFocus`: the message, then the focus with all of it selected
-            // (`CommitMessage.requestFocusInMessage`).
-            let message = field.message.clone();
-            message.update(cx, |editor, cx| {
-                editor.set_text(&text, text.chars().count(), cx);
-                editor.select_all(cx);
-            });
-            let focus = gpui::Focusable::focus_handle(message.read(cx), cx);
-            window.focus(&focus, cx);
-        }
+        let repository = jolt_git::Repository::discover(&self.path);
+        field.file.amend_data.toggled(field.file.amend, repository.as_ref(), &field.message, window, cx);
         let (path, file) = (self.path.clone(), field.file.clone());
         self.owner.update(cx, |area, _| area.chunk_commit.files.insert(path, file)).ok();
         cx.notify();

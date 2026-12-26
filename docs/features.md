@@ -3264,8 +3264,18 @@ Apache 2.0.
 - **Works:**
   - Commit (also ⌘⏎ and ⌃⏎ anywhere in the window), Commit and Push, Stage, Unstage, Rollback, Show Diff, Jump to Source.
   - Commit is the blue button while the focus is in the window, and the message has a focus ring.
-- **Checked:** the message, its border and the buttons against IntelliJ with the focus in the message, the tree and an editor
-  (light).
+  - What a commit lacks (files, a message, conflicts to resolve) shows in red over the buttons until it changes.
+  - Open files are saved first. Git runs in the background with the buttons disabled; a balloon says what was committed, or
+    shows git's or a hook's error, after which the message and the chosen files are still there.
+  - Amend puts the last commit's message in the field, selected, and unticking it brings back the one written before. Amending
+    without files changes only the message.
+  - Commit All in the staging area with nothing staged: all changes of files under version control.
+  - Renamed files (the old name goes too) and finishing a merge, which takes all that is staged.
+- **Checked:**
+  - The message, its border, the buttons and the red text against IntelliJ with the focus in the message, the tree and an editor
+    (light). The amended message's selection by eye.
+  - Real commits: a failing hook, an unsaved file, amending, a rename, a merge, staged files only, push after the commit.
+- **Not checked:** the staging area's texts and balloons against IntelliJ; a red text that is taller than one line.
 - **Missing:**
   - The message's inspections (line lengths, the empty line after the subject) with their settings, the margin line, and Reformat
     Commit Message (⌥⌘L there).
@@ -3274,7 +3284,7 @@ Apache 2.0.
   - The commit options gear, the amend link and message history.
   - Stash tab, partial staging, before-commit checks.
   - Copy (the selected files' names) and Delete (rolls back a change, deletes an unversioned file) in the changes tree.
-  - An empty commit gives no feedback.
+  - The message git prepares for a merge, and commit templates.
 - **To look into:**
   - At 1280×1000 in the default layout, the Commit tool window sits 5 px higher than the
     reference's.

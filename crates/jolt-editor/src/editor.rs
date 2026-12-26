@@ -1708,6 +1708,14 @@ impl Editor {
         self.move_caret(end, cx);
     }
 
+    /// `EditorTextField.selectAll`: the caret stays.
+    pub fn select_all_around_caret(&mut self, cx: &mut Context<Self>) {
+        self.secondary.clear();
+        let last_line = self.document.line_count() - 1;
+        let end = Position { line: last_line, column: self.document.line_len(last_line) };
+        self.select_around_caret((Position::default(), end), cx);
+    }
+
     /// `SelectInEditorManagerImpl.selectInEditor` without the normal selection: the caret at the
     /// range's start and the range highlighted as a search result, until the caret moves or the
     /// editor gains the focus.

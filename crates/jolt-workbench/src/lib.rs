@@ -1,6 +1,7 @@
 //! The IDE frame: the window of an open project.
 
 mod actions_on_save;
+mod amend_commit;
 mod analysis_ignore;
 mod annotate;
 mod autosave;
