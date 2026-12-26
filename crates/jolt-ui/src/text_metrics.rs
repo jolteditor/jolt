@@ -177,9 +177,14 @@ pub fn closest_index(line: &gpui::LineLayout, x: Pixels) -> usize {
 /// `fonts::ui_fractional_metrics`) the exact advances are summed and the sum rounded
 /// (`FontDesignMetrics.stringWidth`).
 pub fn java_string_width(text: &str, font: &gpui::Font, size: Pixels, window: &impl TextSource) -> Pixels {
-    let id = window.fonts().resolve_font(font);
-    let width: f32 = text.chars().map(|ch| java_char_advance(ch, id, font, size, window)).sum();
+    let width = f32::from(java_advances_width(text, font, size, window));
     px(if crate::fonts::ui_fractional_metrics() { (width + 0.5).floor() } else { width })
+}
+
+/// [`java_string_width`] before it is rounded.
+pub fn java_advances_width(text: &str, font: &gpui::Font, size: Pixels, window: &impl TextSource) -> Pixels {
+    let id = window.fonts().resolve_font(font);
+    px(text.chars().map(|ch| java_char_advance(ch, id, font, size, window)).sum())
 }
 
 /// The glyphs that `text`, one line, shows in `font` (`Font.layoutGlyphVector`).

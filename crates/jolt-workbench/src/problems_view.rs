@@ -531,7 +531,7 @@ impl ProblemsView {
                     [text] => text.clone(),
                     several => several.iter().map(|text| format!("{text}\n")).collect(),
                 };
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                jolt_ui::clipboard::write(text, cx);
             }
             "EditSource" => match self.lead(tab, cx) {
                 Some(id) => self.open(tab, &id, cx),

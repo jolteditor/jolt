@@ -39,8 +39,12 @@ pub(crate) enum Kind {
     Staged,
     Unstaged,
     Untracked,
-    /// The default change list (`LocalChangeList.getDefaultName`), not one of `NodeKind`.
+    /// The default change list (`LocalChangeList.getDefaultName`), not one of `NodeKind`, as the next ones aren't.
     Changes,
+    /// `UNVERSIONED_FILES_TAG`.
+    Unversioned,
+    /// A commit's changes, which have no node of their own.
+    Committed,
 }
 
 impl Kind {
@@ -52,6 +56,8 @@ impl Kind {
             Kind::Unstaged => "Unstaged",
             Kind::Untracked => "Untracked",
             Kind::Changes => "Changes",
+            Kind::Unversioned => "Unversioned Files",
+            Kind::Committed => "",
         }
     }
 
@@ -62,7 +68,7 @@ impl Kind {
             Kind::Unstaged => record.unstaged_status().is_some(),
             Kind::Conflicted => record.is_conflicted(),
             Kind::Untracked => record.is_untracked(),
-            Kind::Changes => false,
+            Kind::Changes | Kind::Unversioned | Kind::Committed => false,
         }
     }
 
@@ -73,7 +79,7 @@ impl Kind {
             Kind::Staged => record.staged_status(),
             Kind::Unstaged => record.unstaged_status(),
             Kind::Conflicted => Some(FileStatus::Conflict),
-            Kind::Untracked | Kind::Changes => None,
+            Kind::Untracked | Kind::Changes | Kind::Unversioned | Kind::Committed => None,
         }
     }
 
@@ -207,7 +213,8 @@ impl Node {
         }
     }
 
-    pub(crate) fn find(&self, id: &NodeId) -> Option<&Node> {
+    #[cfg(test)]
+    fn find(&self, id: &NodeId) -> Option<&Node> {
         if &self.id == id {
             return Some(self);
         }
@@ -263,18 +270,28 @@ pub(crate) fn build(records: &[StatusRecord], module: &Path, name: &str) -> Vec<
 }
 
 /// A commit's changes as `VcsLogChangesBrowser` shows them (`TreeModelBuilder.setChanges`): by
-/// module and directory, with no kind node above them. Their ids take `Kind::Staged`, which only
-/// keeps them apart from other trees' ids.
+/// module and directory, with no kind node above them.
 pub(crate) fn commit_changes(changes: &[jolt_git::Change], module: &Path, name: &str, grouping: Grouping) -> Vec<Node> {
-    group(Kind::Staged, change_entries(Kind::Staged, changes, module, name), module, name, grouping)
+    group(Kind::Committed, change_entries(Kind::Committed, changes, module, name), module, name, grouping)
 }
 
 /// The local changes as `LocalChangesBrowser` shows them (`TreeModelBuilder.setChangeLists`): under their change list,
-/// the default one.
-pub(crate) fn local_changes(changes: &[jolt_git::Change], module: &Path, name: &str) -> Vec<Node> {
-    let kind = Kind::Changes;
-    let children = group(kind, change_entries(kind, changes, module, name), module, name, Grouping::default());
-    vec![Node { id: NodeId::Kind(kind), text: kind.text().into(), file: None, files: changes.len(), children, location: None }]
+/// the default one, a leaf without changes.
+pub(crate) fn local_changes(changes: &[jolt_git::Change], module: &Path, name: &str, grouping: Grouping) -> Vec<Node> {
+    vec![kind_node(Kind::Changes, change_entries(Kind::Changes, changes, module, name), module, name, grouping)]
+}
+
+/// The files outside version control (`TreeModelBuilder.setUnversioned`), if there are any.
+pub(crate) fn unversioned(files: &[PathBuf], module: &Path, name: &str, grouping: Grouping) -> Option<Node> {
+    let kind = Kind::Unversioned;
+    let entries: Vec<FileEntry> = files.iter().map(|path| FileEntry::new(kind, path.clone(), None, None, module, name)).collect();
+    (!entries.is_empty()).then(|| kind_node(kind, entries, module, name, grouping))
+}
+
+fn kind_node(kind: Kind, entries: Vec<FileEntry>, module: &Path, name: &str, grouping: Grouping) -> Node {
+    let files = entries.len();
+    let children = group(kind, entries, module, name, grouping);
+    Node { id: NodeId::Kind(kind), text: kind.text().into(), file: None, files, children, location: None }
 }
 
 fn change_entries(kind: Kind, changes: &[jolt_git::Change], module: &Path, name: &str) -> Vec<FileEntry> {
@@ -343,6 +360,8 @@ pub(crate) fn node_cell(
     let count = if node.files > 0 && node.file.is_none() { format!("{thin_space}{}", files_count(node.files)) } else { String::new() };
     let cell = ColoredCell::new(row_height);
     match &node.id {
+        // `ChangesBrowserSpecificNode`'s own attributes.
+        NodeId::Kind(Kind::Unversioned) => cell.append(Fragment::new(node.text.clone(), foreground)).append(Fragment::new(count, grey)),
         NodeId::Kind(_) => cell.append(Fragment::bold(node.text.clone(), foreground)).append(Fragment::new(count, grey)),
         NodeId::Module(_) => cell
             .icon(nodes::MODULE)
@@ -376,17 +395,10 @@ pub(crate) type SearchTexts = std::rc::Rc<std::cell::RefCell<std::collections::H
 /// directory's path from the node with a path above it (a directory, or the module at its root,
 /// `NodeWithFilePath`), or with none (a kind) its path from the home folder (`getRelativePath` with
 /// no project); a file the same as a directory when it is a path node (the staging area's
-/// `ChangesBrowserGitFileStatusNode`), or its name when it is a change (`ChangesBrowserChangeNode`,
-/// a commit's changes: `files_by_name`). `module` is the module's folder from the root.
-pub(crate) fn fill_search_texts(texts: &SearchTexts, nodes: &[Node], root: &Path, module: &Path, files_by_name: bool) {
-    fn walk(
-        nodes: &[Node],
-        parent_dir: Option<&Path>,
-        root: &Path,
-        module: &Path,
-        files_by_name: bool,
-        out: &mut std::collections::HashMap<NodeId, String>,
-    ) {
+/// `ChangesBrowserGitFileStatusNode`, or an unversioned file), or its name when it is a change
+/// (`ChangesBrowserChangeNode`: a local or a commit's). `module` is the module's folder from the root.
+pub(crate) fn fill_search_texts(texts: &SearchTexts, nodes: &[Node], root: &Path, module: &Path) {
+    fn walk(nodes: &[Node], parent_dir: Option<&Path>, root: &Path, module: &Path, out: &mut std::collections::HashMap<NodeId, String>) {
         let path_text = |path: &Path| match parent_dir.and_then(|parent| path.strip_prefix(parent).ok()) {
             Some(relative) => relative.display().to_string(),
             None => crate::project_widget::path_to_display(&root.join(path)),
@@ -396,14 +408,15 @@ pub(crate) fn fill_search_texts(texts: &SearchTexts, nodes: &[Node], root: &Path
                 NodeId::Kind(kind) => (kind.text().to_owned(), None),
                 NodeId::Module(_) => (node.text.clone(), Some(module)),
                 NodeId::Directory(_, path) => (path_text(path), Some(path.as_path())),
-                NodeId::File(_, _, path) => (if files_by_name { node.text.clone() } else { path_text(path) }, None),
+                NodeId::File(Kind::Changes | Kind::Committed, ..) => (node.text.clone(), None),
+                NodeId::File(_, _, path) => (path_text(path), None),
             };
             out.insert(node.id.clone(), text);
-            walk(&node.children, dir, root, module, files_by_name, out);
+            walk(&node.children, dir, root, module, out);
         }
     }
     let mut out = std::collections::HashMap::new();
-    walk(nodes, None, root, module, files_by_name, &mut out);
+    walk(nodes, None, root, module, &mut out);
     *texts.borrow_mut() = out;
 }
 
@@ -560,7 +573,8 @@ pub(crate) fn rows<'a>(nodes: &'a [Node], expanded: &impl Fn(&NodeId) -> bool) -
     rows
 }
 
-pub(crate) fn find<'a>(nodes: &'a [Node], id: &NodeId) -> Option<&'a Node> {
+#[cfg(test)]
+fn find<'a>(nodes: &'a [Node], id: &NodeId) -> Option<&'a Node> {
     nodes.iter().find_map(|node| node.find(id))
 }
 
@@ -581,7 +595,24 @@ impl Operation {
         match first.kind {
             Kind::Unstaged | Kind::Untracked => Some(Operation::Add),
             Kind::Staged => Some(Operation::Reset),
-            Kind::Conflicted | Kind::Changes => None,
+            Kind::Conflicted | Kind::Changes | Kind::Unversioned | Kind::Committed => None,
+        }
+    }
+
+    /// `StagingAreaOperation.actionText`.
+    pub(crate) fn text(self) -> &'static str {
+        match self {
+            Operation::Add => "Stage",
+            Operation::Reset => "Unstage",
+            Operation::Revert => "Rollback",
+        }
+    }
+
+    pub(crate) fn action(self) -> &'static str {
+        match self {
+            Operation::Add => "Git.Stage.Add",
+            Operation::Reset => "Git.Stage.Reset",
+            Operation::Revert => "Git.Stage.Revert",
         }
     }
 
@@ -605,7 +636,7 @@ mod tests {
     #[test]
     fn opens_down_to_what_is_included() {
         let change = |path: &str| jolt_git::Change { path: path.into(), old_path: None, status: FileStatus::Modified };
-        let nodes = local_changes(&["a/x.txt", "b/y.txt", "b/z.txt"].map(change), Path::new(""), "app");
+        let nodes = local_changes(&["a/x.txt", "b/y.txt", "b/z.txt"].map(change), Path::new(""), "app", Grouping::default());
         let open = |included: &[&str]| {
             let (expanded, first) = opening_state(&nodes, &included.iter().map(PathBuf::from).collect());
             let shown = rows(&nodes, &|id| expanded.contains(id)).into_iter().map(|(node, _)| node.text.to_string()).collect::<Vec<_>>();

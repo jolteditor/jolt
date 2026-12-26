@@ -7,8 +7,8 @@
 //! Styled text wrapped to a width, laid out as Swing's HTML views lay out the simple HTML of
 //! IntelliJ's panels (`HtmlPanel`: a body of runs in a font, bold and colored spans, links and line
 //! breaks): words go on a line while they fit, the line breaking at the last opportunity before
-//! the first that does not (`BreakIterator`'s line breaks, see [`breaks_between`]); a word longer
-//! than a whole line breaks
+//! the first that does not: after white space, and in a document with characters beyond Latin-1 at
+//! `BreakIterator`'s line breaks (see [`breaks_between`]); a word longer than a whole line breaks
 //! between characters when the panel allows it (`ExtendableHTMLViewFactory.Extensions.WORD_WRAP`).
 //! Text is measured with the integer metrics Swing's text views use, and each line is as tall as
 //! its tallest font, with no spacing between lines.
@@ -19,7 +19,7 @@ use gpui::{
 };
 
 use crate::link_label::html_underline;
-use crate::text_metrics::{FontMetrics, TextSource, java_string_width};
+use crate::text_metrics::{FontMetrics, TextSource, java_advances_width, java_string_width};
 
 /// The text of a run that is an icon.
 pub const ICON: &str = "\u{FFFC}";
@@ -45,11 +45,19 @@ pub struct Run {
     pub padding: (f32, f32),
     /// The width of the icon it stands for, its text being [`ICON`].
     pub icon: Option<f32>,
+    /// Whether the document it is in has characters beyond Latin-1 (`GlyphView`'s line breaks go by that), where it is more than
+    /// the runs laid out together.
+    pub wide: bool,
+}
+
+/// Whether `text` has characters beyond Latin-1, the marks here aside.
+pub fn is_wide(text: &str) -> bool {
+    text.chars().any(|c| c > '\u{FF}' && c != SOFT_BREAK) && text != ICON
 }
 
 impl Run {
     pub fn new(text: impl Into<SharedString>, font: Font, color: Hsla) -> Self {
-        Self { text: text.into(), font, color, size: None, padding: (0., 0.), icon: None }
+        Self { text: text.into(), font, color, size: None, padding: (0., 0.), icon: None, wide: false }
     }
 }
 
@@ -157,6 +165,7 @@ pub fn layout_spaced(
     };
     // Break opportunities as the JDK's line `BreakIterator` finds them; a newline breaks the line.
     let mut units: Vec<Unit> = Vec::new();
+    let wide = runs.iter().any(|run| run.wide || is_wide(&run.text));
     let mut unit = Unit::new();
     let (mut before, mut previous): (Option<char>, Option<char>) = (None, None);
     for (index, run) in runs.iter().enumerate() {
@@ -192,7 +201,7 @@ pub fn layout_spaced(
                 continue;
             }
             if let Some(previous) = previous
-                && breaks_between(before, previous, ch)
+                && breaks_between(before, previous, ch, wide)
             {
                 flush_part(&mut part, &mut unit);
                 units.push(std::mem::replace(&mut unit, Unit::new()));
@@ -269,13 +278,15 @@ pub fn layout_spaced(
             finish(&mut pieces, &mut x, &mut lines);
         }
         if x == 0. && unit.width + padding(&unit.parts, &pieces) > width && break_words {
-            // A unit longer than the line: as many characters as fit on each line.
+            // A unit longer than the line: as many characters as fit on each line, by their width before it is rounded, unlike whole
+            // units, in whole pixels of the line.
             for part in &unit.parts {
                 let run = &runs[part.run];
                 let mut text = String::new();
                 for ch in part.text.chars() {
                     let candidate = format!("{text}{ch}");
-                    if x + measure(&candidate, run) + 2. * run.padding.0 > width && (x > 0. || !text.is_empty()) {
+                    let candidate_width = f32::from(java_advances_width(&candidate, &run.font, run.size.unwrap_or(size), window));
+                    if x + candidate_width + 2. * run.padding.0 > width.floor() && (x > 0. || !text.is_empty()) {
                         if !text.is_empty() {
                             place(part, std::mem::take(&mut text), &mut x, &mut pieces);
                         }
@@ -411,19 +422,22 @@ fn is_kanji(c: char) -> bool {
 }
 
 /// Whether a line may break between `previous` and `next` (`before` the character before
-/// `previous`), as the JDK's line `BreakIterator` decides: words are kept together with the
+/// `previous`): after white space, and in a `wide` document as the JDK's line `BreakIterator` decides: words are kept together with the
 /// whitespace after them, and a word is opening punctuation, a core (a run of letters, digits
 /// and other characters, a number whose digits a period or comma joins, or one ideograph) and
 /// closing punctuation or dashes. So a line may break after whitespace, after the punctuation or
 /// dashes ending a word when another word follows ("8:" | "36"), before opening punctuation that
 /// follows a word, and between ideographs; never next to a no-break space, nor at an apostrophe or
 /// dollar sign, which join the words around them.
-fn breaks_between(before: Option<char>, previous: char, next: char) -> bool {
+fn breaks_between(before: Option<char>, previous: char, next: char, wide: bool) -> bool {
     if is_glue(previous) || is_glue(next) {
         return false;
     }
     if is_space(previous) {
         return !is_space(next);
+    }
+    if !wide {
+        return false;
     }
     if is_space(next) || matches!(previous, '\'' | '$') || matches!(next, '\'' | '$') {
         return false;
@@ -552,11 +566,22 @@ pub fn text_at(text: SharedString, font: Font, color: Hsla, size: Pixels, x: f32
 
 #[cfg(test)]
 mod tests {
-    use super::{breaks_between, soft_breaks};
+    use super::{ICON, breaks_between, is_wide, soft_breaks};
+
+    fn breaks_in(text: &str, wide: bool) -> Vec<usize> {
+        let chars: Vec<char> = text.chars().collect();
+        (1..chars.len()).filter(|&i| breaks_between(i.checked_sub(2).map(|j| chars[j]), chars[i - 1], chars[i], wide)).collect()
+    }
 
     fn breaks(text: &str) -> Vec<usize> {
-        let chars: Vec<char> = text.chars().collect();
-        (1..chars.len()).filter(|&i| breaks_between(i.checked_sub(2).map(|j| chars[j]), chars[i - 1], chars[i])).collect()
+        breaks_in(text, true)
+    }
+
+    #[test]
+    fn lines_of_latin_text_break_at_white_space_alone() {
+        assert_eq!(breaks_in("a well-known (one) aaa(bbb)", false), vec![2, 13, 19]);
+        assert_eq!(breaks_in("a\u{A0}b  c", false), vec![5]);
+        assert!(is_wide("and so on\u{2026}") && !is_wide("na\u{EF}ve /a/\u{200B}b") && !is_wide(ICON));
     }
 
     #[test]

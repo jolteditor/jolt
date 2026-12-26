@@ -360,7 +360,8 @@ impl Render for ToolWindowBalloon {
                 y += row.height();
                 rows.push(row);
             } else {
-                let lines = wrapped_text::layout(&[Run::new(line.to_owned(), font.clone(), foreground)], max_width, size, true, window, cx);
+                let run = Run { wide: wrapped_text::is_wide(&shown.text), ..Run::new(line.to_owned(), font.clone(), foreground) };
+                let lines = wrapped_text::layout(&[run], max_width, size, true, window, cx);
                 let height = wrapped_text::height(&lines);
                 rows.push(Row::Text { top: y, lines, height });
                 y += height;

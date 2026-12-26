@@ -409,10 +409,9 @@ impl EditorArea {
     /// Reads the file's document again (`reloadFromDisk`).
     fn replace(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.reload_find(path, cx);
-        // Without a tab, the document is read again when next asked for.
-        self.documents.retain(|document| document.path != path);
         let access = self.read_only_handler(cx.weak_entity());
-        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) else { return };
+        let bookmarks = self.bookmarks.clone();
+        let Some(tab) = self.entry_mut(path) else { return };
         // The editor stays, with its history, folds and place, unless the file can't have one any more.
         if let TabContent::Editor(editor) = &tab.content
             && let jolt_editor::document::Opened::Text(document) = jolt_editor::document::open(path)
@@ -422,11 +421,14 @@ impl EditorArea {
                 state.clear();
             }
             tab.file = Some(FileState::new(document.clone()));
-            self.bookmarks.update(cx, |bookmarks, cx| bookmarks.reloading(path, &document, cx));
+            bookmarks.update(cx, |bookmarks, cx| bookmarks.reloading(path, &document, cx));
             editor.update(cx, |editor, cx| editor.reload(&document, cx));
             cx.emit(EditorAreaEvent::Refreshed(path.to_path_buf()));
             return cx.notify();
         }
+        // Without a tab, it is read again when next asked for.
+        self.documents.retain(|document| document.path != path);
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) else { return };
         let (focused, offset) = match &tab.content {
             TabContent::Editor(ed) => (ed.focus_handle(cx).is_focused(window), ed.read(cx).caret_offset()),
             _ => (false, 0),

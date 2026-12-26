@@ -198,7 +198,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     the path and line, never a symbol's name. Its Toolbox URL is left out on purpose.
   - Repair IDE on File in the Project view menu.
   - Titled separators (Configure Local Changes' "Display as") show as plain lines.
-  - Add to .gitignore, Mark Directory As's source roots and Checkout Revision are listed but marked.
+  - Mark Directory As's source roots and Checkout Revision are listed but marked.
   - Main menu: File > New has no Project…, Get from Version Control… or file templates.
   - Main menu: 190 of 381 items are enabled with a text file open (none in Help, Run, Tools).
   - Main menu: actions on files use those of the Project view, the navigation bar, the Commit and Structure tool windows
@@ -2967,7 +2967,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     one tab ("Commit: file", "Repository Diff: file"), opened by double click, Enter or Show Diff,
     following the tree's selection; Escape closes it and returns focus to the tree.
   - Show Diff from the Commit window, staging area, Git log, Git submenu, and the Push and Rollback
-    dialogs (in a window).
+    dialogs: there in a modal window over the dialog, which remembers its size and closes with Escape.
+  - The side of a file on disk can be edited, whether or not the file is open in a tab.
   - The Git submenu's Show Diff compares a file with the last commit that changed it, under its old
     name if it was renamed since. It starts at the caret's line of the file's open editor, else at the
     first change.
@@ -2990,7 +2991,6 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - The one-sided viewer for added and deleted files (`SimpleOnesideDiffViewer`).
   - Splitting a comparison tab into another group; emptying a preview with no changes left; the
     tree following the preview's Compare Previous/Next File.
-  - Local files not open in an editor show read-only (Jolt keeps documents only in tabs).
   - The folder comparison is a list, not a diff panel.
   - Plain themes' header doesn't follow its height referent.
 
@@ -3310,7 +3310,16 @@ Apache 2.0.
   - The Rollback dialog opens with everything unfolded, or down to the chosen files. A double click or Enter shows the diff; "Delete
     local copies" is remembered.
   - Renamed and moved files say where they were, also in the staging area, the log and Push.
+  - One changes tree for the Commit window, the staging area, Rollback, the log's changes and Push: several rows selected, Space
+    ticks them, Copy takes their texts, ⌘D and Enter show the diff of all of them, the crosshair finds the open file.
+  - The staging area's rows have their Stage or Unstage button under the mouse and on the selected row, with its tooltip.
+  - The trees' context menus by IntelliJ's rules. Delete rolls back a change or deletes an unversioned file, after asking.
+  - Add to .gitignore (the ones above the file, or a new one after a question), .git/info/exclude and Remove from Repository.
 - **Checked:**
+  - Commit's and the staging area's trees in light: hovered, one and several rows chosen, folded, the button hovered and pressed,
+    its tooltip; their menus entry by entry for changed, added, renamed, unversioned and mixed files. The Rollback and Push
+    trees and the log's changes against the build before they shared a tree.
+  - The question about a new .gitignore. In Jolt only: what the ignore actions and Remove from Repository write.
   - The settings page in light: at rest, with each check chosen, off, with another severity and with unsaved changes; its
     keys and Reset. The message's underlines, popup and list; 24 wrapped texts, and ones wrapped while typing.
   - The Rollback dialog in light: nothing, all and one file chosen, the box ticked and disabled, both scroll bars.
@@ -3320,8 +3329,9 @@ Apache 2.0.
     many lines with the scroll bar at both ends (light). Dark by eye, and by use only: searching, choosing by key and mouse,
     undo, copying, and merge, squash and template texts with and without the staging area.
   - Real commits: a failing hook, an unsaved file, amending, a rename, a merge, staged files only, push after the commit.
-- **Not checked:** the staging area's texts and balloons against IntelliJ; a red text that is taller than one line; the
-  history's list while searching against IntelliJ, and its edges on screen.
+- **Not checked:** the staging area's operation texts and balloons against IntelliJ; a red text that is taller than one line; the
+  history's list while searching against IntelliJ, and its edges on screen; the changes trees in dark; the ignore actions from the
+  Project view, tabs and the main menu; Remove from Repository's error.
 - **Missing:**
   - ⌥⇧⏎, which lists the other ways to commit.
   - Shelve and View Options in the Changes toolbar do nothing.
@@ -3332,10 +3342,10 @@ Apache 2.0.
     them after the commit); Rearrange code, Update copyright and Run Configuration aren't there.
   - A changed template file is only noticed when the window refreshes.
   - Stash tab, partial staging, before-commit checks.
-  - In the changes tree and the Rollback dialog's: selecting several rows, Space to tick them, Copy (the selected files'
-    names). In the changes tree Delete (rolls back a change, deletes an unversioned file). The Rollback dialog's context menu and View
-    Options.
-  - Rolling back shows no progress, and an error only goes to the log file.
+  - The trees' View Options: grouping by directory, module and repository. Changelists, ignored files, the Merge Conflicts node,
+    and the "browse" link for more than 1,000 unversioned files.
+  - In the trees' menus: patches, shelving, stashing files, comparing with a revision or branch, Show History, Local History.
+  - Errors of rolling back don't have IntelliJ's tab in the Messages tool window.
 - **Differs:** after a fix in the message IntelliJ leaves the bulb there, though nothing is left to do.
 - **To look into:**
   - At 1280×1000 in the default layout, the Commit tool window sits 5 px higher than the

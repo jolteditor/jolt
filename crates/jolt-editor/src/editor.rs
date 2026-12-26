@@ -4358,9 +4358,9 @@ impl Render for Editor {
         let has_status = status_shown && self.kind != EditorKind::Sample && self.inspected != Inspected::Not;
         // `setTrafficLightIconVisible`: a field without its widget keeps no room for it.
         let status_has_room = status_shown && (embedded.is_none() || self.field_has_status());
-        // In a modal dialog a field's widget has its room but stays empty: `trafficLightIconUpdateQueue` sets a new status
-        // without a modality, so not before the dialog has closed.
-        let has_status = has_status && status_has_room && (embedded.is_none() || !jolt_ui::dialog::is_modal(window, cx));
+        // In a modal dialog a widget has its room but stays empty: `trafficLightIconUpdateQueue` sets a new status without a
+        // modality, so not before the dialog has closed.
+        let has_status = has_status && status_has_room && !jolt_ui::dialog::is_modal(window, cx);
         let status_panel = has_status.then(|| self.status_panel(status_colors, gutter.width, window, cx));
         let hint = self.render_hint(cx);
         let balloons = self.balloons.render(&cx.entity(), window, cx);

@@ -238,6 +238,9 @@ fn layout(message: &str, fix: Option<&Fix>, shows_fix: bool, highlighted: bool, 
             Block { runs, links, top: 0. }
         })
         .collect();
+    // They are one document.
+    let wide = blocks.iter().flat_map(|block| &block.runs).any(|run| wrapped_text::is_wide(&run.text));
+    blocks.iter_mut().flat_map(|block| &mut block.runs).for_each(|run| run.wide = wide);
     let widest = blocks.iter().map(|block| wrapped_text::natural_width(&block.runs, font_size, window, cx)).fold(0., f32::max);
     let menu = fix.is_some() || blocks.iter().any(|block| block.links.iter().any(Option::is_some));
     let row = fix.filter(|_| shows_fix).map(|fix| layout_row(fix, highlighted, window, cx));

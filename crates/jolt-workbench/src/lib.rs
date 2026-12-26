@@ -13,6 +13,7 @@ mod branches_popup;
 mod cannot_undo_dialog;
 mod change_diff;
 mod changes_comparator;
+mod changes_tree;
 mod changes_ui;
 mod clipboard_diff;
 mod code_lens;
@@ -120,6 +121,7 @@ use gpui::{App, AppContext as _, Bounds, Task, TitlebarOptions, WindowBounds, Wi
 
 pub use bookmarks::BookmarkType;
 pub use commit_view::VcsSettings;
+pub use dialogs::use_test_trash;
 pub use workbench::{Workbench, choose_frame_option, frame_option, save_all};
 
 /// The open projects, by their windows: what actions outside a window (the Settings dialog) need
@@ -144,19 +146,21 @@ impl OpenProjects {
     }
 }
 
-/// The keymap actions components register on themselves, by the key context they are bound in
-/// while the component has the focus.
 /// The key contexts of components with a speed search, which keep plain typing keys for it.
 pub const SPEED_SEARCH_KEY_CONTEXTS: [&str; 1] = [log_view::FILTER_POPUP_KEY_CONTEXT];
 
+/// The keymap actions components register on themselves, by the key context they are bound in
+/// while the component has the focus.
 pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
     vec![
         (jolt_ui::list_selection::SCROLLING_KEY_CONTEXT, jolt_ui::list_selection::ACTIONS.iter().map(|(id, _)| *id).collect()),
         (jolt_ui::tree::KEY_CONTEXT, jolt_ui::tree::ACTIONS.to_vec()),
         (jolt_editor::SEARCH_BAR_KEY_CONTEXT, jolt_editor::SEARCH_BAR_ACTIONS.to_vec()),
         (jolt_editor::SEARCH_BAR_FIELD_KEY_CONTEXT, jolt_editor::SEARCH_BAR_ACTIONS.to_vec()),
+        // Bound at the tree itself: gpui takes a shortcut without a context, as the menus' are, for the innermost one's.
+        ("ChangesTree > Tree", changes_tree::ACTIONS.to_vec()),
         (log_view::TABLE_KEY_CONTEXT, log_view::TABLE_ACTIONS.to_vec()),
-        (log_view::CHANGES_KEY_CONTEXT, log_view::CHANGES_ACTIONS.to_vec()),
+        ("VcsLogChanges > Tree", log_view::CHANGES_ACTIONS.to_vec()),
         (log_view::FILTER_POPUP_KEY_CONTEXT, log_view::FILTER_POPUP_ACTIONS.to_vec()),
         (jolt_settings::PATTERNS_LIST_KEY_CONTEXT, jolt_settings::PATTERNS_LIST_ACTIONS.to_vec()),
     ]
@@ -214,16 +218,17 @@ pub fn open_project_with_chooser(cx: &mut App) {
 /// The window of the project at `root` brought to the front where it is open, else a new window
 /// for it (`ProjectUtil.openOrImport`, `focusProjectWindow`).
 pub fn open_or_activate(root: PathBuf, cx: &mut App) {
-    let open = cx
-        .try_global::<OpenProjects>()
-        .and_then(|projects| projects.0.iter().find(|project| project.root == root).map(|project| project.window));
-    if let Some(id) = open
-        && let Some(window) = cx.windows().into_iter().find(|window| window.window_id() == id)
-    {
+    if let Some(window) = project_window(&root, cx) {
         window.update(cx, |_, window, _| window.activate_window()).ok();
         return;
     }
     open_project(root, true, |_, _, _| {}, cx);
+}
+
+/// The window of the open project at `root`.
+pub(crate) fn project_window(root: &std::path::Path, cx: &App) -> Option<gpui::AnyWindowHandle> {
+    let project = cx.try_global::<OpenProjects>()?.0.iter().find(|project| project.root == root)?.window;
+    cx.windows().into_iter().find(|window| window.window_id() == project)
 }
 
 /// The windows of the open projects, in the order they were opened in.

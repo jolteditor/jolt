@@ -484,7 +484,21 @@ struct Layout<'a> {
     style: &'a Style,
     window: &'a Window,
     cx: &'a App,
+    /// Whether the document has characters beyond Latin-1.
+    wide: bool,
     paints: Vec<(Bounds<f32>, Paint)>,
+}
+
+fn is_wide(blocks: &[Block]) -> bool {
+    blocks.iter().any(|block| match block {
+        Block::Path(spans) | Block::Definition(spans) | Block::Text(_, spans) | Block::Code(spans) => {
+            spans.iter().any(|span| wrapped_text::is_wide(&span.text))
+        }
+        Block::List { items, .. } => items.iter().any(|item| is_wide(item)),
+        Block::Quote(blocks) => is_wide(blocks),
+        Block::Table(rows) => rows.iter().any(|row| is_wide(row)),
+        Block::Rule => false,
+    })
 }
 
 impl Layout<'_> {
@@ -528,6 +542,7 @@ impl Layout<'_> {
                 // `padding: 1px 4px; margin: 1px 0`.
                 padding: if span.code { (css(4), css(1) + css(1)) } else { (0., 0.) },
                 icon: (span.text == ICON).then_some(LINK_ICON_SIZE),
+                wide: self.wide,
                 ..Run::new(wrapped_text::soft_breaks(&span.text), font, span.color.unwrap_or(default))
             }
         });
@@ -846,7 +861,8 @@ impl RenderOnce for HtmlText {
             ..Span::default()
         });
         let block = Block::Text(TextKind::Loose, spans.collect());
-        let mut layout = Layout { style: &style, window, cx, paints: Vec::new() };
+        let wide = is_wide(std::slice::from_ref(&block));
+        let mut layout = Layout { style: &style, window, cx, wide, paints: Vec::new() };
         let height = layout.place_text(&block, 0., 0., self.width);
         let paints = layout.paints;
         let open: OpenLink = Rc::new(|link, _, cx| cx.open_url(link));
@@ -866,7 +882,7 @@ impl DocumentationPane {
     pub fn new(documentation: &Documentation, background: Hsla, highlighter: Highlighter, window: &Window, cx: &App) -> Self {
         let blocks = read(documentation, highlighter);
         let style = Style::new(background, cx);
-        let layout = Layout { style: &style, window, cx, paints: Vec::new() };
+        let layout = Layout { style: &style, window, cx, wide: is_wide(&blocks), paints: Vec::new() };
         // The document starts with the head's line break.
         let width = layout.preferred_width(&blocks, 2. * (css(OUTER) + css(INNER))).max(width_for_length(text_length(&blocks) + 1));
         let preferred_width = (width.clamp(MIN_WIDTH, MAX_WIDTH) + f32::from(scrollbar::THICKNESS)).min(MAX_WIDTH);
@@ -879,7 +895,7 @@ impl DocumentationPane {
 
     pub fn place(self, width: f32, window: &Window, cx: &App) -> PlacedPane {
         let place = |text_width: f32| {
-            let mut layout = Layout { style: &self.style, window, cx, paints: Vec::new() };
+            let mut layout = Layout { style: &self.style, window, cx, wide: is_wide(&self.blocks), paints: Vec::new() };
             let (mut y, mut blocks) = (VERTICAL_BORDER, self.blocks.as_slice());
             let (left, width) = (css(OUTER), text_width - 2. * css(OUTER));
             if let [path @ Block::Path(_), rest @ ..] = blocks {

@@ -670,6 +670,23 @@ impl Repository {
         self.run(&mut command).map(|_| ())
     }
 
+    /// Takes files out of the index and leaves them on disk (`GitFileUtils.deleteFilesFromCache`), `recursive` with folders among
+    /// them.
+    pub fn remove_from_index(&self, paths: &[PathBuf], recursive: bool) -> Result<()> {
+        let mut command = self.git();
+        command.args(["rm", "--cached"]);
+        if recursive {
+            command.args(["-r", "--ignore-unmatch"]);
+        }
+        self.run(command.arg("--").args(paths)).map(|_| ())
+    }
+
+    /// The repository's own list of what to ignore (`GitRepositoryFiles.getExcludeFile`).
+    pub fn exclude_file(&self) -> Option<PathBuf> {
+        let output = self.run(self.git().args(["rev-parse", "--git-path", "info/exclude"])).ok()?;
+        Some(self.root.join(String::from_utf8_lossy(&output.stdout).trim_end_matches(['\r', '\n'])))
+    }
+
     /// The paths git ignores, relative to the root, an ignored folder once and not its contents
     /// (`git ls-files --others --ignored --exclude-standard --directory`).
     pub fn ignored_paths(&self) -> Result<Vec<PathBuf>> {

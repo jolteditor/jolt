@@ -102,7 +102,7 @@ impl CommitView {
     /// `checkCommit`: what the commit lacks. One that amends needs no changes.
     fn missing(&self, message: &str) -> Missing {
         let records = &self.stage.records;
-        let is_empty = if self.staging { !records.iter().any(StatusRecord::is_tracked) } else { self.included.is_empty() };
+        let is_empty = if self.staging { !records.iter().any(StatusRecord::is_tracked) } else { self.included.borrow().is_empty() };
         Missing {
             message: message.trim().is_empty(),
             changes: is_empty && !self.amend,
@@ -114,9 +114,10 @@ impl CommitView {
         if self.staging {
             return What::Staged { add: paths_to_stage(&self.stage.records, self.commits_all()) };
         }
-        let unversioned = self.status.unversioned.iter().filter(|path| self.included.contains(*path)).cloned().collect();
-        let renamed = self.status.changes.iter().filter(|change| self.included.contains(&change.path));
-        let paths = self.included.iter().cloned().chain(renamed.filter_map(|change| change.old_path.clone())).collect();
+        let included = self.included.borrow();
+        let unversioned = self.status.unversioned.iter().filter(|path| included.contains(*path)).cloned().collect();
+        let renamed = self.status.changes.iter().filter(|change| included.contains(&change.path));
+        let paths = included.iter().cloned().chain(renamed.filter_map(|change| change.old_path.clone())).collect();
         What::Files { paths, unversioned }
     }
 
@@ -131,7 +132,7 @@ impl CommitView {
             return;
         }
         let (what, amend, staging) = (self.what(), self.amend, self.staging);
-        let included = self.included.clone();
+        let included = self.included.borrow().clone();
         // `FileDocumentManager.saveAllDocuments`. A file that can't be saved doesn't stop the commit.
         self.editors.update(cx, |editors, cx| editors.save_all(SaveReason::Asked, window, cx)).ok();
         // `saveCommitMessageBeforeCommit`.
@@ -180,7 +181,7 @@ impl CommitView {
 
     /// `CommitStateCleaner.onSuccess`, with the message policy's `onAfterCommit`. What was included in the meantime stays.
     fn committed(&mut self, included: &HashSet<PathBuf>, cx: &mut Context<Self>) {
-        self.included.retain(|path| !included.contains(path));
+        self.included.borrow_mut().retain(|path| !included.contains(path));
         self.amend = false;
         self.amend_data = AmendData::default();
         let text = self.message_policy.after_commit();

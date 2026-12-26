@@ -164,6 +164,8 @@ struct EditorTab {
     icon: &'static str,
     content: TabContent,
     stamp: Option<FileStamp>,
+    /// A document made for a comparison, without a tab.
+    compared: bool,
     /// Which labels it covers: those with a lower number.
     order: i64,
 }
@@ -185,6 +187,7 @@ impl EditorTab {
             order: tab_drag::added_order(),
             content,
             stamp: stamp(&path),
+            compared: false,
             preview,
             path,
         }
@@ -495,25 +498,14 @@ impl EditorArea {
         self.diffs_requested.insert(key.clone(), (chain.clone(), index));
         let count = chain.len();
         let counter = crate::change_diff::counter(&chain, index);
-        let local =
-            request.after.as_ref().filter(|(revision, _)| *revision == crate::change_diff::Revision::Local).and_then(|(_, path)| {
-                self.tabs.iter().find_map(|tab| match &tab.content {
-                    TabContent::Editor(editor) if &tab.path == path => Some(editor.clone()),
-                    _ => None,
-                })
-            });
-        let text = local.as_ref().map(|editor| editor.read(cx).text());
-        let task = {
-            let request = request.clone();
-            cx.background_spawn(async move { request.load(text) })
-        };
+        let task = self.load_change(request.clone(), window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let loaded = task.await;
             this.update_in(cx, |this, window, cx| match loaded {
                 // A later request for the tab, or its closing, replaces this one.
                 _ if this.diffs_requested.get(&key).is_none_or(|(latest, at)| *latest != chain || *at != index)
                     || (!focus && !this.tabs.iter().any(|tab| tab.path == key)) => {}
-                Ok(texts) => {
+                Ok((texts, local)) => {
                     let titles = request.side_titles();
                     let title = source.title(&request);
                     let in_chain = request.titles.is_none();
@@ -521,7 +513,7 @@ impl EditorArea {
                         chain: in_chain.then_some((index, count)),
                         counter,
                         source_path: request.local_path().map(Path::to_path_buf),
-                        included: request.included,
+                        change_list: request.change_list(),
                         paths: request.title_paths(),
                     };
                     let view =
@@ -548,6 +540,7 @@ impl EditorArea {
                         side.as_ref().map(|(revision, path)| DiffFile::new(path, *revision == crate::change_diff::Revision::Local))
                     });
                     this.put_diff(key, DiffTab { view, source, chain, files, _subscriptions: vec![go_to, jump] }, focus, window, cx);
+                    this.release_compared(None, cx);
                 }
                 // DiffBundle `error.cant.show.diff.cant.load.revision.content`.
                 Err(error) => log::error!("Can't load revision content: {error}"),
@@ -614,16 +607,20 @@ impl EditorArea {
         cx: &mut Context<Self>,
     ) -> gpui::Subscription {
         cx.subscribe_in(view, window, |this, _, event: &crate::clipboard_diff::JumpToSource, window, cx| {
-            this.remember(cx);
-            this.open(event.0.clone(), window, cx);
-            if let Some(TabContent::Editor(editor)) = this.active.map(|i| &this.tabs[i].content) {
-                let line = event.1;
-                editor.update(cx, |editor, cx| {
-                    let offset = editor.document().char_index(line, 0);
-                    editor.select_range(offset, offset, cx);
-                });
-            }
+            this.open_at_line(event.0.clone(), event.1, window, cx);
         })
+    }
+
+    /// Opens a file with the caret at the start of a line.
+    pub(crate) fn open_at_line(&mut self, path: PathBuf, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember(cx);
+        self.open(path, window, cx);
+        if let Some(TabContent::Editor(editor)) = self.active.map(|i| &self.tabs[i].content) {
+            editor.update(cx, |editor, cx| {
+                let offset = editor.document().char_index(line, 0);
+                editor.select_range(offset, offset, cx);
+            });
+        }
     }
 
     /// The selected tab's comparison, in the main window.
@@ -942,6 +939,9 @@ impl EditorArea {
         self.note_closed(index, self.tabs[index].side, cx);
         let tab = self.tabs.remove(index);
         self.diffs_requested.remove(&tab.path);
+        if tab.is_diff() {
+            self.release_compared(None, cx);
+        }
         self.active = match self.active {
             _ if self.tabs.is_empty() => None,
             Some(active) if active == index && self.tabs.iter().any(|t| t.in_side(tab.side)) => {
