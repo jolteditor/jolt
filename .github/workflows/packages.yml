@@ -58,7 +58,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
-            dpkg-dev rpm xvfb imagemagick mesa-vulkan-drivers libvulkan1
+            dpkg-dev desktop-file-utils rpm xvfb imagemagick mesa-vulkan-drivers libvulkan1
       - name: Install NSIS
         if: runner.os == 'Windows'
         run: test -e "/c/Program Files (x86)/NSIS/makensis.exe" || choco install nsis --yes --no-progress
@@ -86,6 +86,7 @@ jobs:
           esac
           END
           bash -e target/package.sh target/release/jolt target/packages
+          cp target/release/jolt target/packaged || cp target/release/jolt.exe target/packaged.exe
           ls -l target/packages
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -132,9 +133,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get install --yes ./target/packages/*.deb
-          jolt --version
+          # The one of the test before is in ~/.local/bin, which comes first in the PATH.
+          test "$(/usr/bin/jolt --version)" = "$(target/packaged --version)"
           cat /usr/lib/jolt/install.json
-          desktop-file-validate /usr/share/applications/com.jolteditor.Jolt.desktop || sudo apt-get install --yes desktop-file-utils
           desktop-file-validate /usr/share/applications/com.jolteditor.Jolt.desktop
           sudo apt-get remove --yes jolt
           test ! -e /usr/lib/jolt
