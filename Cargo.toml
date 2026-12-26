@@ -45,5 +45,10 @@ fdeflate = { opt-level = 3 }
 gpui_platform_apple = { opt-level = 3 }
 simd-adler32 = { opt-level = 3 }
 crc32fast = { opt-level = 3 }
+# Every frame goes through these.
+gpui = { opt-level = 3 }
+taffy = { opt-level = 3 }
+ropey = { opt-level = 3 }
+str_indices = { opt-level = 3 }
 # Comparing big files takes minutes unoptimized.
 jolt-diff = { opt-level = 3 }

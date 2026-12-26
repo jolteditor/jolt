@@ -17,6 +17,11 @@ pub struct EditorSettings {
     /// `IS_CARET_BLINKING` and `CARET_BLINKING_PERIOD`.
     pub blink_caret: bool,
     pub blink_period_ms: u64,
+    /// `IS_SMOOTH_CARET_BLINKING`, which `SmoothCaretAutoEnableActivity` turns on for new users, as the next one.
+    pub smooth_blink: bool,
+    /// `IS_SMOOTH_CARET_MOVEMENT` and `CARET_EASING`.
+    pub smooth_caret: bool,
+    pub caret_easing: CaretEasing,
     /// `ARE_LINE_NUMBERS_SHOWN`.
     pub line_numbers: bool,
     /// `ARE_GUTTER_ICONS_SHOWN`.
@@ -44,6 +49,14 @@ pub struct EditorSettings {
     pub editor_font_in_hints: bool,
 }
 
+/// `EditorSettings.CaretEasing`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaretEasing {
+    #[default]
+    Snappy,
+    Gliding,
+}
+
 /// Highlighting the tags around the caret (`WebEditorOptions`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TagTree {
@@ -66,6 +79,9 @@ impl Default for EditorSettings {
         Self {
             blink_caret: true,
             blink_period_ms: 500,
+            smooth_blink: true,
+            smooth_caret: true,
+            caret_easing: CaretEasing::Snappy,
             line_numbers: true,
             gutter_icons: true,
             numeration: 0,

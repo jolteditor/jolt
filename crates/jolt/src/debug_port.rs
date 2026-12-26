@@ -25,6 +25,7 @@
 //!   the screen is locked or the window is hidden. Optional bounds crop in image pixels before
 //!   encoding, for animation sampling. Every command draws a frame first, since none
 //!   are drawn while the screen is locked.
+//! - `drawtime [N]`: draws the window N times (50 without it) and gives the milliseconds each took, without showing them.
 //! - `capture-once PATH [X Y WIDTH HEIGHT]`: draw once to expose layouts lagging a resize.
 //! - `trace-start [offscreen]`, `trace-stop`: collect draw, platform submission and skipped frame timings
 //!   for the selected window. Times in the JSON reply are microseconds from trace start.
@@ -647,6 +648,15 @@ impl State {
                     };
                     image.save(path).map_err(|error| error.to_string())?;
                     return Ok(format!("{}x{}", image.width(), image.height()));
+                }
+                "drawtime" => {
+                    let frames = number(0).unwrap_or(50.).max(1.) as u32;
+                    let start = std::time::Instant::now();
+                    for _ in 0..frames {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    }
+                    return Ok(format!("{:.2} ms", start.elapsed().as_secs_f64() * 1000. / f64::from(frames)));
                 }
                 "resize" => {
                     let (Some(width), Some(height)) = (number(0), number(1)) else {

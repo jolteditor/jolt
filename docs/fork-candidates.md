@@ -620,6 +620,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `drag_from_gutter` in `crates/jolt-editor/src/editor/gutter_mouse.rs`.
 - **Fork:** always from the pressed line.
 
+### The caret glides also when another editor's text is dragged over it
+
+- **IntelliJ:** a caret moved by dragging is where the mouse is at once (`EditorCaretMutator.setMouseIsInDrag`), but only in the
+  editor that the drag started in. In another one the caret that shows where the text would go glides after the mouse.
+- **Jolt:** `drag_kept` in `crates/jolt-editor/src/editor/drag_text.rs`.
+- **Fork:** at once in every editor.
+
 ### Undo moves the caret before it undoes
 
 - **IntelliJ:** if the caret or the selection isn't where the last change left it, the first Undo only takes it back there

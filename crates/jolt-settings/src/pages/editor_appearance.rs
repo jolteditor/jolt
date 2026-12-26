@@ -11,7 +11,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, Global, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use jolt_editor::settings::BLINK_PERIOD_RANGE;
-use jolt_editor::{EditorSettings, TagTree};
+use jolt_editor::{CaretEasing, EditorSettings, TagTree};
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::form::field_width;
@@ -65,6 +65,9 @@ impl EditorAppearanceOptions {
         s.numeration = self.line_numeration;
         s.block_caret = self.block_caret;
         s.full_height = self.full_line_height_caret;
+        s.smooth_blink = self.smooth_blink;
+        s.smooth_caret = self.smooth_caret_movement;
+        s.caret_easing = if self.caret_easing == 1 { CaretEasing::Gliding } else { CaretEasing::Snappy };
         s.highlight_occurrences = self.highlight_occurrences;
         s.editor_font_in_hints = self.editor_font_in_hints;
         s.tag_tree = self.tag_tree;
@@ -310,7 +313,7 @@ impl EditorAppearancePage {
         let width = CheckBox::width(&text, window, cx);
         let page = cx.weak_entity();
         // Saved but not applied yet, marked as unported.
-        let unapplied = ["smooth-blink", "smooth-caret", "method-separators"].contains(&id);
+        let unapplied = id == "method-separators";
         let check = CheckBox::new(id, text.clone(), checked).enabled(enabled).unported_when(unapplied).on_toggle(move |checked, _, cx| {
             page.update(cx, |page, cx| {
                 set(page, checked);
@@ -332,6 +335,7 @@ impl Render for EditorAppearancePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.settings.clone();
         let o = self.options.clone();
+        self.period.update(cx, |field, cx| field.set_enabled(s.blink_caret, cx));
         let period_width = field_width(5, window, cx);
         let easing_width = self.easing.read(cx).preferred_width(window, cx);
         let numeration_width = self.numeration.read(cx).preferred_width(window, cx);

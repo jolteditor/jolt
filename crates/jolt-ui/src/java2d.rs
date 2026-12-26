@@ -146,6 +146,12 @@ pub fn round_rectangle(x: f32, y: f32, width: f32, height: f32, arc_width: f32, 
     ]
 }
 
+/// An edge of a shape filled without antialiasing, in device pixels: the fill's coordinates are moved to a quarter of a pixel,
+/// so that they round up from three quarters.
+pub fn filled_edge(v: f32) -> f32 {
+    (v + 0.25).floor()
+}
+
 /// An antialiased path's coordinate under normalization: the center of the device pixel it falls
 /// in.
 pub fn normalize(v: f32) -> f32 {
@@ -409,6 +415,7 @@ mod tests {
 
     #[test]
     fn points_snap_to_their_pixels_centers() {
+        assert_eq!((filled_edge(229.6), filled_edge(260.8)), (229., 261.));
         assert_eq!(normalize(420.), 420.5);
         assert_eq!(normalize(45.5), 45.5);
         assert_eq!(normalize(45.8), 45.5);

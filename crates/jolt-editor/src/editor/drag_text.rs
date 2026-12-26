@@ -146,6 +146,8 @@ impl Editor {
         }
         if !kept.dragged && event.position != kept.point {
             self.kept = Some(Kept { dragged: true, ..kept });
+            // The caret of the editor that the text goes to, if another one, glides.
+            self.caret_animation.borrow_mut().motion.is_dragged = true;
             self.start_text_drag(kept, window, cx);
         }
         let image = cx.default_global::<Dragging>().0.as_ref().and_then(|drag| drag.image.clone());
@@ -277,6 +279,7 @@ impl Editor {
     pub(super) fn release_kept(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(kept) = self.kept.take() else { return false };
         self.drop_caret = None;
+        self.caret_animation.borrow_mut().motion.is_dragged = false;
         if !kept.dragged {
             // A click takes the selection away.
             self.without_scrolling(|this| this.set_caret(kept.at, false, cx));

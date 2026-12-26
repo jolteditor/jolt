@@ -109,7 +109,9 @@ impl Document {
 
     /// The character index of `column` in `line`.
     pub fn char_index(&self, line: usize, column: usize) -> usize {
-        self.rope.line_to_char(line) + column.min(self.line_len(line))
+        // Finding a line's length takes time, and most ask for its start.
+        let within = if column == 0 { 0 } else { column.min(self.line_len(line)) };
+        self.rope.line_to_char(line) + within
     }
 
     pub fn rope(&self) -> &Rope {

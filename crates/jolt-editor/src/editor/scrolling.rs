@@ -260,6 +260,7 @@ impl Editor {
         if !self.drag_from_gutter(event, cx) {
             return;
         }
+        self.caret_animation.borrow_mut().motion.is_dragged = true;
         let (bounds, _) = self.painted.get();
         let gutter = self.gutter(cx);
         let left = self.text_left(bounds, &gutter, cx);
@@ -328,6 +329,7 @@ impl Editor {
     pub(super) fn end_drag(&mut self) -> bool {
         self.drag_scroll.timer = None;
         self.gutter_press = None;
+        self.caret_animation.borrow_mut().motion.is_dragged = false;
         self.drag.take().is_some()
     }
 }

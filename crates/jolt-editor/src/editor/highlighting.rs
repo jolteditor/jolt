@@ -46,6 +46,10 @@ impl Styled {
         Self { range, color, background: None, font_style, effects: Effects::default() }
     }
 
+    pub(super) fn contains(&self, offset: usize) -> bool {
+        self.range.contains(&offset)
+    }
+
     /// The characters with a background, and its color.
     pub(super) fn filled(&self) -> Option<(&Range<usize>, Hsla)> {
         Some((&self.range, self.background?))
@@ -368,17 +372,22 @@ impl Frame {
         Position { line, column }
     }
 
+    pub(super) fn styled_font(&self, style: Option<&Styled>) -> Font {
+        let mut font = self.font.clone();
+        match style.map(|style| style.font_style).unwrap_or_default() {
+            SchemeFontStyle::Plain => {}
+            SchemeFontStyle::Bold => font.weight = FontWeight::BOLD,
+            SchemeFontStyle::Italic => font.style = FontStyle::Italic,
+            SchemeFontStyle::BoldItalic => (font.weight, font.style) = (FontWeight::BOLD, FontStyle::Italic),
+        }
+        font
+    }
+
     pub(super) fn shape_line(&self, line: usize, display: &DisplayLine, styles: &[Styled], window: &Window) -> LaidOut {
         // `ColorUtil.editorFaded`.
         let faded = if jolt_ui::color_util::is_dark(hsla(self.scheme.default_background())) { 0.6 } else { 0.5 };
         let run = |len, style: Option<&Styled>| {
-            let mut font = self.font.clone();
-            match style.map(|style| style.font_style).unwrap_or_default() {
-                SchemeFontStyle::Plain => {}
-                SchemeFontStyle::Bold => font.weight = FontWeight::BOLD,
-                SchemeFontStyle::Italic => font.style = FontStyle::Italic,
-                SchemeFontStyle::BoldItalic => (font.weight, font.style) = (FontWeight::BOLD, FontStyle::Italic),
-            }
+            let font = self.styled_font(style);
             let color = style.and_then(|style| style.color).unwrap_or(self.colors.text);
             TextRun {
                 len,

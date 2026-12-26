@@ -33,6 +33,7 @@ mod asking;
 mod backdrops;
 mod braces;
 mod calls;
+mod caret_animation;
 pub(crate) mod caret_state;
 mod carets;
 pub(crate) mod code_lens;
@@ -92,7 +93,7 @@ pub mod view_state;
 mod word_completion;
 pub(crate) mod writing;
 use caret_state::CaretState;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -136,8 +137,6 @@ const CARET_WIDTH: f32 = 2.;
 fn mirrored_text_inset(cx: &App) -> Pixels {
     error_stripe::width(cx)
 }
-/// `EditorCaretPainter.CARET_DIRECTION_MARK_SIZE`: the most the caret's ends round.
-const CARET_DIRECTION_MARK_SIZE: f32 = 3.;
 /// `editor.gutter.linenumber.font.size.delta`'s default.
 const LINE_NUMBER_FONT_SIZE_DELTA: f32 = -1.;
 /// `editor.virtual.lines`: empty lines the editor can scroll past the end (`getAdditionalLinesCount`).
@@ -362,7 +361,7 @@ pub const ACTIONS: &[&str] = &[
     "EditorResetFontSizeGlobal",
 ];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Position {
     pub line: usize,
     /// A character index into the line.
@@ -586,7 +585,8 @@ pub struct Editor {
     focus_handle: FocusHandle,
     scroll: Point<Pixels>,
     caret: Position,
-    caret_shown: bool,
+    /// Where the carets are on their way, and how much of them shows.
+    caret_animation: Rc<RefCell<caret_animation::CaretAnimation>>,
     blink_epoch: usize,
     blinker: usage_example::Blinker,
     /// The scheme that the text shows in, if not the editors'.
@@ -986,6 +986,9 @@ struct Frame {
     scroll: Point<Pixels>,
     caret: Position,
     caret_visible: bool,
+    caret_animation: Rc<RefCell<caret_animation::CaretAnimation>>,
+    /// The carets' places in the text, and how far aside of them they are shown: the others' first.
+    caret_places: Vec<(Position, usize)>,
     /// Whether the caret row is marked in the gutter alone (a renderer's).
     caret_row_in_gutter: bool,
     /// The gutter is as wide as centers the text (`calcAnnotationExtraSize`).
@@ -1356,7 +1359,11 @@ impl Editor {
 
     pub fn new(document: Arc<Document>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
-        cx.on_focus(&focus_handle, window, |this, _, cx| this.restart_blink(cx)).detach();
+        cx.on_focus(&focus_handle, window, |this, _, cx| {
+            this.caret_animation.borrow_mut().motion.gained_focus = true;
+            this.restart_blink(cx);
+        })
+        .detach();
         cx.on_blur(&focus_handle, window, |this, _, cx| {
             this.hint = None;
             this.blink_epoch += 1;
@@ -1460,7 +1467,7 @@ impl Editor {
             focus_handle,
             scroll: Point::default(),
             caret: Position::default(),
-            caret_shown: true,
+            caret_animation: Rc::new(RefCell::new(caret_animation::CaretAnimation::new(cx.background_executor().now()))),
             blink_epoch: 0,
             blinker: usage_example::Blinker::default(),
             own_scheme: None,
@@ -1641,37 +1648,6 @@ impl Editor {
 
     pub fn caret(&self) -> Position {
         self.caret
-    }
-
-    /// Shows the caret and starts it blinking again, as a caret move does.
-    fn restart_blink(&mut self, cx: &mut Context<Self>) {
-        self.caret_shown = true;
-        self.blink_epoch += 1;
-        let epoch = self.blink_epoch;
-        let settings = EditorSettings::get(cx);
-        if !settings.blink_caret {
-            cx.notify();
-            return;
-        }
-        let period = Duration::from_millis(settings.blink_period_ms);
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(period).await;
-                let blinking = this.update(cx, |this, cx| {
-                    if this.blink_epoch != epoch {
-                        return false;
-                    }
-                    this.caret_shown = !this.caret_shown;
-                    cx.notify();
-                    true
-                });
-                if !matches!(blinking, Ok(true)) {
-                    break;
-                }
-            }
-        })
-        .detach();
-        cx.notify();
     }
 
     /// Gives the editor an `EditorTextField`'s font (`setFontInheritedFromLAF`), lines a font
@@ -3879,6 +3855,18 @@ impl Editor {
         self.shown_at(caret.1, self.shown_beside_wrap(caret), view)
     }
 
+    /// The carets' places in the text, with how far aside of them they are shown (`visualColumnAdjustment`, `isAtBoundary`): the
+    /// others', then the caret's.
+    fn caret_places(&self, view: Option<&projection::Projection>) -> Vec<(Position, usize)> {
+        let beside = |caret: Span| self.shown_beside_wrap(caret).filter(|_| view.is_some()).map_or(0, |shown| shown.column + 1);
+        let others = self.secondary.iter().map(|caret| (caret.1, beside(*caret)));
+        let own = match self.drop_caret {
+            Some(at) => (at, 0),
+            None => (self.caret, beside((self.caret, self.caret)) + self.past_hints()),
+        };
+        others.chain([own]).collect()
+    }
+
     /// The vertical scroll bar's, with the stripe on it.
     fn bar_width(&self, cx: &App) -> Pixels {
         if self.plain_bar.is_some() { scrollbar::THICKNESS } else { error_stripe::width(cx) }
@@ -3990,7 +3978,9 @@ impl Editor {
                 Some(at) => projection.as_ref().map_or(at, |view| view.visual(at)),
                 None => self.shown_caret(projection.as_deref()),
             },
-            caret_visible: self.caret_shown && !self.renderer_mode && jolt_ui::popup_window::has_focus(&self.focus_handle, window),
+            caret_visible: !self.renderer_mode && jolt_ui::popup_window::has_focus(&self.focus_handle, window),
+            caret_animation: self.caret_animation.clone(),
+            caret_places: self.caret_places(projection.as_deref()),
             caret_width: self.caret_width,
             caret_row_in_gutter: self.renderer_mode,
             centered: self.is_distraction_free(cx),
@@ -4885,7 +4875,7 @@ impl Frame {
         let mut widest = px(0.);
         let text_metrics = self.metrics.font;
         let carets = window.with_content_mask(Some(ContentMask { bounds: self.text_clip(text_area) }), |window| {
-            let mut caret_x = Vec::new();
+            let mut carets = Vec::new();
             if !embedded
                 && decorations.indent_guides
                 && let Some(plain) = self.scheme.color("INDENT_GUIDE").map(hsla)
@@ -5015,14 +5005,16 @@ impl Frame {
                 }
                 if self.caret_visible {
                     for p in self.secondary.iter().filter(|place| place.line == line) {
-                        caret_x.push((line, x + display.x_for_column(p.column, &shaped, &self.metrics)));
+                        let left = x + display.x_for_column(p.column, &shaped, &self.metrics);
+                        carets.push(self.drawn_caret(*p, left, (&display, &shaped, &styles), cx));
                     }
                 }
                 if self.caret_visible && (line == self.caret.line || self.block.is_some_and(|b| (b.first..=b.last).contains(&line))) {
                     let col = self.block.map_or(self.caret.column, |b| crate::column::position(&self.document, line, b.lead).column);
                     let gaps = display.gaps.iter().filter(|gap| gap.column == col).take(self.caret_past_hints);
                     let hints = px(gaps.map(|gap| gap.width).sum());
-                    caret_x.push((line, x + display.x_for_column(col, &shaped, &self.metrics) + hints));
+                    let left = x + display.x_for_column(col, &shaped, &self.metrics) + hints;
+                    carets.push(self.drawn_caret(Position { line, column: col }, left, (&display, &shaped, &styles), cx));
                 }
             }
             // An embedded editor's placeholder while it is empty (`EditorImpl.setPlaceholder`),
@@ -5036,7 +5028,7 @@ impl Frame {
                 let origin = point(text_x, text_metrics.top_for_baseline(baseline));
                 shaped.paint(origin, text_metrics.line_height(), TextAlign::Left, None, window, cx).ok();
             }
-            caret_x
+            carets
         });
 
         // The excluded matches struck through (`EditorLivePreviewPresentation.excludedAttributes`, `EditorPainter`'s
@@ -5106,39 +5098,7 @@ impl Frame {
             }
         });
 
-        // The caret bar (`EditorCaretPainter.paintCaretBar`): the line cursor's width, the font's
-        // height tall, a wider bar moved a device pixel left when not at the line start so it
-        // covers antialiased pixels; in Islands its ends rounded (`CARET_DIRECTION_MARK_SIZE` at
-        // most, half its width), quadratic curves filled with antialiasing.
-        for (line, mut x) in carets {
-            let width = if settings.block_caret && !embedded { self.metrics.space_width } else { self.caret_width };
-            if x > text_x && width > 1. {
-                x -= px(1. / window.scale_factor());
-            }
-            let top_overhang = text_metrics.height - self.metrics.line_height + self.metrics.descent - text_metrics.descent;
-            let full = settings.full_height && !embedded;
-            let y = if full { line_top(line) } else { line_top(line) - px(top_overhang as f32) };
-            let height = if full { f32::from(line_height) } else { text_metrics.height as f32 };
-            let radius = if cx.theme().is_islands() { (width / 2.).min(CARET_DIRECTION_MARK_SIZE) } else { 0. };
-            let (x, y) = (f32::from(x), f32::from(y));
-            let path = [
-                jolt_ui::java2d::Segment::Move(x, y + radius),
-                jolt_ui::java2d::quad((x, y + radius), (x, y), (x + radius, y)),
-                jolt_ui::java2d::Segment::Line(x + width - radius, y),
-                jolt_ui::java2d::quad((x + width - radius, y), (x + width, y), (x + width, y + radius)),
-                jolt_ui::java2d::Segment::Line(x + width, y + height - radius),
-                jolt_ui::java2d::quad((x + width, y + height - radius), (x + width, y + height), (x + width - radius, y + height)),
-                jolt_ui::java2d::Segment::Line(x + radius, y + height),
-                jolt_ui::java2d::quad((x + radius, y + height), (x, y + height), (x, y + height - radius)),
-                jolt_ui::java2d::Segment::Close,
-            ];
-            let paint =
-                jolt_ui::java2d::Paint { fill: Some(self.colors.caret), stroke: None, normalize: jolt_ui::java2d::StrokeControl::Pure };
-            let caret_bounds = Bounds::new(point(px(x.floor() - 1.), px(y.floor() - 1.)), size(px(width.ceil() + 2.), px(height + 2.)));
-            window.with_content_mask(Some(ContentMask { bounds: self.text_clip(text_area) }), |window| {
-                jolt_ui::java2d::paint_path(&path, paint, caret_bounds, window, cx);
-            });
-        }
+        self.paint_carets(carets, point(text_x, line_top(0)), self.text_clip(text_area), window, cx);
 
         if !embedded {
             if settings.sticky_lines && first > 0 && first < self.document.line_count() {

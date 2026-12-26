@@ -8,7 +8,9 @@
 //! written when settings are applied and read at startup.
 
 use jolt_ui::words::CaretStopBoundary;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use gpui::{App, BorrowAppContext as _, SharedString, px};
 use jolt_ui::ide_scale::IdeScale;
@@ -553,7 +555,7 @@ impl ProjectProperties {
     }
 
     pub fn get(root: &std::path::Path, key: &str) -> Option<Value> {
-        read_properties(&Self::path(root)?).remove(key)
+        property(&Self::path(root)?, key)
     }
 
     /// `getInt`.
@@ -692,7 +694,7 @@ impl AppProperties {
     }
 
     pub fn get(key: &str) -> Option<Value> {
-        read_properties(&Self::path()?).remove(key)
+        property(&Self::path()?, key)
     }
 
     pub fn set(key: &str, value: Value) {
@@ -702,17 +704,31 @@ impl AppProperties {
     }
 }
 
-fn read_properties(path: &std::path::Path) -> Map<String, Value> {
+/// The properties read so far, by file. As `PropertiesComponent`'s they stay in memory: some are asked for in every frame.
+static PROPERTIES: LazyLock<Mutex<HashMap<PathBuf, Map<String, Value>>>> = LazyLock::new(Default::default);
+
+fn property(path: &Path, key: &str) -> Option<Value> {
+    let mut files = PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = files.get(path) {
+        return known.get(key).cloned();
+    }
+    files.entry(path.to_owned()).or_insert_with(|| read_properties(path)).get(key).cloned()
+}
+
+fn read_properties(path: &Path) -> Map<String, Value> {
     match std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()) {
         Some(Value::Object(map)) => map,
         _ => Map::new(),
     }
 }
 
-fn set_property(path: &std::path::Path, key: &str, value: Value) {
+/// Changes the file as it is now, which another Jolt may have written to.
+fn set_property(path: &Path, key: &str, value: Value) {
+    let mut files = PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner);
     let mut map = read_properties(path);
     map.insert(key.to_owned(), value);
-    let text = serde_json::to_string_pretty(&Value::Object(map)).unwrap_or_default();
+    let text = serde_json::to_string_pretty(&map).unwrap_or_default();
+    files.insert(path.to_owned(), map);
     let result = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, text));
     if let Err(error) = result {
         log::error!("cannot save the properties to {}: {error}", path.display());
@@ -869,5 +885,26 @@ pub fn save(cx: &App) {
     let result = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, text));
     if let Err(error) = result {
         log::error!("cannot save the settings to {}: {error}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn properties_stay_in_memory() {
+        let folder = std::env::temp_dir().join(format!("jolt-properties-{}", std::process::id()));
+        let file = folder.join("properties.json");
+        assert_eq!(property(&file, "one"), None);
+        set_property(&file, "one", json!(1));
+        assert_eq!(property(&file, "one"), Some(json!(1)));
+        // What another Jolt wrote is kept, and known from the next change on.
+        std::fs::write(&file, r#"{ "one": 1, "two": 2 }"#).unwrap();
+        assert_eq!(property(&file, "two"), None);
+        set_property(&file, "three", json!([3]));
+        assert_eq!((property(&file, "two"), property(&file, "three")), (Some(json!(2)), Some(json!([3]))));
+        assert_eq!(Value::Object(read_properties(&file)), json!({ "one": 1, "two": 2, "three": [3] }));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

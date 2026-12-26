@@ -1730,10 +1730,13 @@ What the language servers tell about a declaration, in a row of its own above it
 
 #### Editor settings
 
+- **Works:**
+  - The caret (`editor/caret_animation.rs`): it glides to its place, snappy or gliding, and fades in and out as it blinks; or both
+    at once. A bar, or a block with the text under it in black or white; as high as the text or the line.
 - **Missing:**
-  - Saved but not applied: smooth and animated caret, method separators, end highlighting at text end, letter spacing.
+  - Saved but not applied: method separators, end highlighting at text end, letter spacing.
   - Editor > General: placing the caret past a line's end or in tabs (marked on the page).
-  - Editor > Code Editing: the refactoring options (Jolt has no renaming yet) and the autoreparse delay (language
+  - Editor > Code Editing: the refactoring options, which renaming doesn't follow, and the autoreparse delay (language
     servers hear of each change at once); marked on the page.
   - View > Active Editor: Show Whitespaces, Line Numbers, Gutter Icons and Indent Guides work, for the one editor;
     Breadcrumbs and Bidi Text Direction are disabled.
@@ -1741,6 +1744,11 @@ What the language servers tell about a declaration, in a row of its own above it
   - Font size: not in comparisons or terminals; no balloon for a comparison's editor.
 - **Checked:** the Code Editing page against the reference, light: only text smoothing differs. Higher stripe marks
   (4 pixels at most, as in IntelliJ) have the same height and left edge.
+- **Differs:** the block caret covers a whole emoji or letter with its accent, IntelliJ's the first half. A fade has fewer steps where
+  drawing a frame takes long: IntelliJ repaints the caret alone.
+- **Checked:** the caret's way and opacity over time against the numbers of IntelliJ's classes, for 8 series of moves; the
+  bar and the block at 17 places each, in tabs, wide characters, columns and selections, light, the block with full
+  height in dark. Only text smoothing differs. Not checked: fades and glides on screen, beside hints, right-to-left text.
 - **Checked:** which of 14 moves glide and which jump, against the reference, for up to a tenth of a second. Not checked: sideways glides, wrapped text.
 - **Checked:** the font size's gutter and line height at every size from 8 to 41, scroll positions after 132 wheel turns in each mode, the
     balloon in light and dark, hovered and with the link off. Not checked: wrapped or folded text, a view scrolled
