@@ -1,3 +1,5 @@
+<p align="center"><img src="logo/banner.svg" alt="Jolt" width="640"></p>
+
 # Jolt
 
 Jolt is an editor for working alongside coding agents, on your machine or a remote one.
