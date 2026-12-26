@@ -85,7 +85,7 @@ impl Workbench {
         cx.defer_in(window, |this, _, cx| this.commit_view.update(cx, |view, cx| view.refresh(cx)));
     }
 
-    /// `CreateNewIgnoreFileAction`: asks, then makes the file in `root`.
+    /// `CreateNewIgnoreFileAction`: asks over `window`, then makes the file in `root`.
     fn create_ignore_file(&mut self, root: PathBuf, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         const NAME: &str = ".gitignore";
         let place = crate::search_everywhere::user_home_relative(&root);
@@ -98,7 +98,7 @@ impl Workbench {
             do_not_ask: None,
             help: false,
         };
-        let (workbench, handle) = (cx.weak_entity(), window.window_handle());
+        let (workbench, handle) = (cx.weak_entity(), self.main_window);
         let answered = move |choice, cx: &mut App| {
             if choice != Some(0) {
                 return;

@@ -424,6 +424,10 @@ impl Workbench {
             this.perform_on_commit_selection(&event.0, window, cx);
         })
         .detach();
+        cx.subscribe_in(&commit_view, window, |this, _, event: &crate::commit_view::BrowseFiles, window, cx| {
+            this.browse_files(event.0, window, cx);
+        })
+        .detach();
         let stage_menu = cx.subscribe_in(&commit_view, window, |this, _, event: &ShowStageMenu, window, cx| {
             this.show_stage_menu(event.position, window, cx);
         });
@@ -539,25 +543,6 @@ impl Workbench {
                     }
                     _ => {}
                 }
-            }
-            // A toolbar group's popup, in a window of its own (`HeavyWeightWindow`) as the
-            // reference shows it.
-            crate::log_view::LogRequest::ViewOptions(position) => {
-                let (shown, log) = (this.log_view.downgrade(), this.log_view.downgrade());
-                this.toolbar_popup = jolt_ui::list_popup::PopupWindow::open_group(
-                    move |cx| shown.read_with(cx, |log, cx| log.view_options_entries(cx)).ok(),
-                    window.bounds().origin + *position,
-                    window,
-                    move |id, cx| {
-                        log.update(cx, |log, cx| {
-                            if !log.toggle_view_option(&id, cx) {
-                                log::info!("action {id} is not ported yet");
-                            }
-                        })
-                        .ok();
-                    },
-                    cx,
-                );
             }
         });
         // The log's diff preview (`VcsLogEditorDiffPreview`), which follows its changes.
@@ -4411,7 +4396,11 @@ impl Render for Workbench {
         let project_visible = self.tool_windows.iter().any(|tw| tw.id == layout::PROJECT && tw.visible);
         self.editors.update(cx, |editors, cx| editors.set_project_view_visible(project_visible, cx));
         let active_file = self.editors.read(cx).active_path().map(|path| self.root.join(path));
-        self.commit_view.update(cx, |view, cx| view.set_last_active_file(active_file, cx));
+        let commit_visible = self.tool_windows.iter().any(|tw| tw.id == "Commit" && tw.visible);
+        self.commit_view.update(cx, |view, cx| {
+            view.set_last_active_file(active_file, cx);
+            view.set_showing(commit_visible, cx);
+        });
         // `ProjectFrameHelper.updateTitle`: the project's title, then the selected tab's, joined
         // by an en dash (`appendTitlePart`). `EditorsSplitters` updates it as another tab is
         // selected (`currentCompositeFlow`), so a diff preview showing another file keeps it.

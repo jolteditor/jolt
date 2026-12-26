@@ -1134,6 +1134,29 @@ impl<T: TreeId> Tree<T> {
         cx.notify();
     }
 
+    /// The selected nodes in the order they were selected, the lead last (`getSelectionPaths`).
+    pub fn selection_order(&self) -> Vec<T> {
+        self.also_selected.iter().chain(&self.selected).cloned().collect()
+    }
+
+    /// Replaces the structure, the expansion and the selection at once, the last one selected the lead (`TreeState.applyTo`).
+    pub fn set_state(&mut self, roots: Vec<TreeNode<T>>, expanded: HashSet<T>, mut selected: Vec<T>, cx: &mut Context<Self>) {
+        let changed = self.selection_order() != selected;
+        self.roots = roots;
+        self.expanded = expanded;
+        self.selected = selected.pop();
+        self.also_selected = selected;
+        let roots = &self.roots;
+        if self.anchor.take_if(|id| changed || !contains(roots, id)).is_some() || self.anchor.is_none() {
+            self.anchor = self.selected.clone();
+        }
+        self.rebuild_rows();
+        if changed {
+            cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
+        }
+        cx.notify();
+    }
+
     /// Moves the selection a row down or up (`selectNext`, `selectPrevious`), as the owner's
     /// other components forward the arrows.
     pub fn move_selection(&mut self, down: bool, cx: &mut Context<Self>) {

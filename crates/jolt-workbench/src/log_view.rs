@@ -40,12 +40,13 @@ pub(crate) use jolt_ui::date_format::{TIME_FORMAT, pretty_date};
 use jolt_ui::list_selection::{self, ListSelection, RowShape};
 use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 
-use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions};
+use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, TreeKind, toggle_entry, with_more_view_options};
 use crate::commit_details;
 use crate::log_changes::{self, LogChange};
 use crate::log_filters;
 use crate::log_graph::{self, GraphElement, Row as GraphRow};
-use crate::stage_tree;
+use crate::stage_tree::{self, Place};
+use jolt_settings::ProjectProperties;
 
 /// `VcsLogGraphTable`'s row height (`GraphCommitCellRenderer.calculateHeight`). The labels, 3 pixels taller than the text, never
 /// need more.
@@ -72,6 +73,8 @@ const CELL_PADDING: f32 = 6.;
 const SELECTION_INSET: f32 = 4.;
 /// `VcsLogNewUiCellWrapper.additionalGap`: the room the New UI adds to the outer columns.
 const ADDITIONAL_GAP: f32 = 8.;
+/// Where the project keeps whether the commit details show (`CommonUiProperties.SHOW_DETAILS`).
+const SHOW_DETAILS: &str = "Vcs.Log.SHOW_DETAILS";
 /// How many commits' details and changes stay loaded.
 const DETAILS_CACHE_SIZE: usize = 1000;
 /// `VcsLogGraphTable.BORDER_THICKNESS`: how near a column's edge a double click resets its width.
@@ -213,13 +216,6 @@ fn graph_width(row: &GraphRow, recommended: usize, row_height: f32) -> f32 {
 /// (`TABLE_ACTIONS`) are bound.
 pub const TABLE_KEY_CONTEXT: &str = "GitLogTable";
 
-/// The changes browser's key context, where its grouping actions' shortcuts are bound.
-pub const CHANGES_KEY_CONTEXT: &str = "VcsLogChanges";
-
-/// The keymap actions the changes tree performs while it has the focus: the grouping keys
-/// (`ChangesTree.installGroupingSupport` registers their shortcuts on the tree).
-pub const CHANGES_ACTIONS: [&str; 2] = ["ChangesView.GroupBy.Directory", "ChangesView.GroupBy.Module"];
-
 /// The keymap actions the commits table performs while it has the focus
 /// (`GoToParentOrChildAction`, enabled for a key only then); they come before `ScrollingUtil`'s.
 pub const TABLE_ACTIONS: [&str; 2] = ["Vcs.Log.GoToParent", "Vcs.Log.GoToChild"];
@@ -241,9 +237,6 @@ pub enum LogRequest {
         refs: Vec<(RefKind, String)>,
         head: bool,
     },
-    /// The changes browser's presentation settings (`Vcs.Log.ChangesBrowser.PresentationSettings`),
-    /// a list popup at a window position.
-    ViewOptions(gpui::Point<Pixels>),
     CherryPick,
     /// A right click on a ref in the branches tree.
     BranchMenu {
@@ -339,8 +332,6 @@ pub struct GitLogView {
     changes_read: bool,
     /// The selected commits' changes (`VcsLogUtil.collectChanges`), for their comparisons.
     commit_changes: Vec<LogChange>,
-    /// The changes tree's grouping keys (`ChangesGroupingSupport`).
-    grouping: stage_tree::Grouping,
     /// Whether the commit details show below the changes (`CommonUiProperties.SHOW_DETAILS`).
     show_details: bool,
     /// The details and changes of commits loaded so far, by hash.
@@ -369,9 +360,6 @@ pub struct GitLogView {
     match_case: bool,
     error: Option<SharedString>,
     project_root: PathBuf,
-    root_name: String,
-    /// The project's folder in the repository, for the changes' module node.
-    module: PathBuf,
     /// The branches tree (`BranchesTreeComponent`), each node's icon and text.
     branches_tree: Entity<Tree<String>>,
     branch_cells: HashMap<String, (Option<&'static str>, String)>,
@@ -412,13 +400,7 @@ impl gpui::EventEmitter<crate::commit_view::PreviewChange> for GitLogView {}
 
 impl GitLogView {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
-        let root_name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let repository = Repository::discover(&root);
-        let module = Repository::locate(&root)
-            .as_ref()
-            .and_then(|repository| root.strip_prefix(repository.root()).ok())
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
         let view = cx.weak_entity();
         let branches_layout = TreeLayout::from_theme(cx);
         let branches_tree = cx.new(|cx| {
@@ -444,14 +426,14 @@ impl GitLogView {
         });
         // The changes browser's tree (`VcsLogChangesBrowser`) in its scroll pane, which keeps a pixel at its top.
         let options = ChangesTreeOptions {
+            kind: TreeKind::Browser,
+            project: root.clone(),
             icon: commit_file_icon,
             inclusion: None,
-            folds: false,
-            hover_operations: false,
             // `ChangesBrowserBase` registers Show Diff's shortcut on itself.
             actions: &["Diff.ShowDiff", "Diff.ShowStandaloneDiff"],
         };
-        let changes_tree = cx.new(|cx| ChangesTree::new(options, |tree| tree, cx));
+        let changes_tree = cx.new(|cx| ChangesTree::new(options, cx));
         changes_tree.update(cx, |tree, cx| tree.set_empty_text(Some("Select commit to view changes".into()), cx));
         // The branches tree's popup (`BranchesTreeComponent`'s `Git.Branch` actions for the ref) and
         // the changes browser's (`Vcs.RepositoryChangesBrowserMenu`).
@@ -489,15 +471,14 @@ impl GitLogView {
                 this.update_preview(cx);
                 cx.notify();
             }
-            ChangesTreeEvent::InclusionChanged | ChangesTreeEvent::Operation(..) => {}
+            _ => {}
         })
         .detach();
+        let show_details = ProjectProperties::get(&root, SHOW_DETAILS).and_then(|value| value.as_bool()).unwrap_or(true);
         let details_scroll = ScrollHandle::new();
         let table_scroll = UniformListScrollHandle::new();
         let mut view = Self {
             project_root: root,
-            root_name,
-            module,
             branches_tree,
             branch_cells: HashMap::new(),
             branch_search: {
@@ -532,8 +513,7 @@ impl GitLogView {
             loading: false,
             changes_read: false,
             commit_changes: Vec::new(),
-            grouping: Default::default(),
-            show_details: true,
+            show_details,
             details_cache: HashMap::new(),
             changes_cache: HashMap::new(),
             all_commits: Vec::new(),
@@ -1675,10 +1655,10 @@ impl GitLogView {
     fn show_changes(&mut self, changes: Option<Vec<LogChange>>, cx: &mut Context<Self>) {
         self.changes_read = changes.is_some();
         self.commit_changes = changes.unwrap_or_default();
-        let nodes = self.changes_nodes();
-        let (root, module) = (self.repository_root(), self.module.clone());
+        let changes: Vec<jolt_git::Change> = self.commit_changes.iter().map(LogChange::as_change).collect();
+        let place = Place::new(&self.repository_root(), &self.project_root);
         self.changes_tree.update(cx, |tree, cx| {
-            tree.set_nodes(nodes, &root, &module, cx);
+            tree.set_nodes(place, move |place, grouping| stage_tree::commit_changes(&changes, place, grouping), cx);
             tree.expand_all(cx);
         });
         if self.changes_read {
@@ -1689,66 +1669,23 @@ impl GitLogView {
         cx.notify();
     }
 
-    fn changes_nodes(&self) -> Vec<stage_tree::Node> {
-        let changes: Vec<jolt_git::Change> = self.commit_changes.iter().map(LogChange::as_change).collect();
-        stage_tree::commit_changes(&changes, &self.module, &self.root_name, self.grouping)
-    }
-
     fn repository_root(&self) -> PathBuf {
         self.repository.as_ref().map(|repository| repository.root().to_path_buf()).unwrap_or_default()
     }
 
-    /// The changes tree built again with other grouping keys.
-    fn set_grouping(&mut self, grouping: stage_tree::Grouping, cx: &mut Context<Self>) {
-        if self.grouping == grouping {
-            return;
+    /// The layout's toggles in the changes browser's presentation settings (`Vcs.Log.LayoutConfiguration`).
+    fn layout_entries(&self, cx: &App) -> Vec<jolt_ui::list_popup::ListEntry> {
+        use jolt_ui::list_popup::ListEntry;
+        let mut preview = toggle_entry("Vcs.Log.ShowDiffPreview", "Show Diff Preview", false, cx);
+        if let ListEntry::Item(item) = &mut preview {
+            item.unported = true;
         }
-        self.grouping = grouping;
-        let nodes = self.changes_nodes();
-        let (root, module) = (self.repository_root(), self.module.clone());
-        self.changes_tree.update(cx, |tree, cx| tree.regroup(nodes, &root, &module, cx));
-        cx.notify();
-    }
-
-    /// The presentation settings' popup (`Vcs.Log.ChangesBrowser.PresentationSettings`): the
-    /// grouping keys under `ChangesView.GroupBy`'s caption, then the layout's toggles under
-    /// `Vcs.Log.LayoutConfiguration`'s.
-    pub(crate) fn view_options_entries(&self, cx: &App) -> Vec<jolt_ui::list_popup::ListEntry> {
-        use jolt_ui::list_popup::{ListEntry, ListItem};
-        let toggle = |id: &str, text: &str, on: bool| {
-            let mut item = ListItem::new(id.to_owned(), text.to_owned());
-            item.shortcut = jolt_ui::popup_menu::ActionShortcuts::text(id, cx);
-            item.toggle(on)
-        };
         vec![
-            // ActionsBundle `group.ChangesView.GroupBy.text`.
-            ListEntry::Header("Group By".into()),
-            ListEntry::Item(toggle("ChangesView.GroupBy.Directory", "Directory", self.grouping.directory)),
-            ListEntry::Item(toggle("ChangesView.GroupBy.Module", "Module", self.grouping.module)),
             // VcsLogBundle `group.Vcs.Log.LayoutConfiguration.separator.text`.
             ListEntry::Header("Layout".into()),
-            ListEntry::Item(toggle("Vcs.Log.ShowDetailsAction", "Show Details", self.show_details)),
-            ListEntry::Item(toggle("Vcs.Log.ShowDiffPreview", "Show Diff Preview", false).unported()),
+            toggle_entry("Vcs.Log.ShowDetailsAction", "Show Details", self.show_details, cx),
+            preview,
         ]
-    }
-
-    /// A presentation setting chosen or its shortcut pressed: the grouping keys
-    /// (`SetDirectoryChangesGroupingAction`, `SetModuleChangesGroupingAction`) and the details'
-    /// visibility (`ShowDetailsAction`) toggle.
-    pub(crate) fn toggle_view_option(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
-        let mut grouping = self.grouping;
-        match id {
-            "ChangesView.GroupBy.Directory" => grouping.directory = !grouping.directory,
-            "ChangesView.GroupBy.Module" => grouping.module = !grouping.module,
-            "Vcs.Log.ShowDetailsAction" => {
-                self.show_details = !self.show_details;
-                cx.notify();
-                return true;
-            }
-            _ => return false,
-        }
-        self.set_grouping(grouping, cx);
-        true
     }
 
     /// Keeps a commit's loaded details and changes, up to `DETAILS_CACHE_SIZE` commits each.
@@ -3673,7 +3610,7 @@ impl GitLogView {
         // tree with rows (`DefaultTreeExpander.isEnabled`).
         let changes_view = cx.weak_entity();
         let expand = changes_view.clone();
-        let options = changes_view.clone();
+        let (shown, options) = (changes_view.clone(), changes_view.clone());
         let (has_rows, selected_changes) = {
             let tree = self.changes_tree.read(cx);
             (tree.has_rows(cx), tree.selected_files(cx).len())
@@ -3704,17 +3641,23 @@ impl GitLogView {
                         .unported(),
                 )
             })
-            // `Vcs.Log.ChangesBrowser.PresentationSettings`, a popup group: its button has the
-            // dropdown mark, and its popup shows under it (`showUnderneathOf`: 2 in from its left).
-            .button(
-                ActionButton::new("log-view-options", "expui/general/show.svg")
-                    .action("ChangesView.ViewOptions", None)
-                    .dropdown(true)
-                    .on_click_bounds(move |bounds, _, cx| {
-                        let position = point(bounds.left() + px(2.), bounds.bottom());
-                        options.update(cx, |_, cx| cx.emit(LogRequest::ViewOptions(position))).ok();
-                    }),
-            )
+            // `Vcs.Log.ChangesBrowser.PresentationSettings`.
+            .button(with_more_view_options(
+                ActionButton::new("log-view-options", "expui/general/show.svg").action("ChangesView.ViewOptions", None),
+                &self.changes_tree,
+                move |cx| shown.read_with(cx, |this, cx| this.layout_entries(cx)).unwrap_or_default(),
+                move |id, cx| {
+                    let toggle = |this: &mut Self, cx: &mut Context<Self>| {
+                        // `ShowDetailsAction`.
+                        if id == "Vcs.Log.ShowDetailsAction" {
+                            this.show_details = !this.show_details;
+                            ProjectProperties::set(&this.project_root, SHOW_DETAILS, this.show_details.into());
+                            cx.notify();
+                        }
+                    };
+                    options.update(cx, toggle).ok();
+                },
+            ))
             .spacer()
             .button(ActionButton::new("log-expand", general::EXPAND_ALL).action("ExpandAll", None).disabled(!has_rows).on_click(
                 move |_, _, cx| {
@@ -3726,14 +3669,6 @@ impl GitLogView {
                     changes_view.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.collapse_all(cx))).ok();
                 },
             ));
-        // The grouping keys' shortcuts, bound where the changes tree has the focus.
-        let changes = div().key_context(CHANGES_KEY_CONTEXT).size_full().child(changes).on_action(cx.listener(
-            |this, action: &jolt_ui::PerformAction, _, cx| {
-                if !this.toggle_view_option(&action.id, cx) {
-                    cx.propagate();
-                }
-            },
-        ));
         let browser = div().size_full().flex().flex_col().child(toolbar).child(div().flex_1().min_h_0().pt(px(1.)).child(changes));
         // `ShowDetailsAction` off: the changes take the details' place too.
         if !self.show_details {

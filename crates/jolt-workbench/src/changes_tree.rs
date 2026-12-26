@@ -6,42 +6,114 @@
 // - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/ChangesBrowserNodeCopyProvider.java
 // - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/VcsTreeModelData.java
 // - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/HoverChangesTree.kt
+// - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/ChangesGroupingSupport.kt
+// - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ChangesViewTreeStateStrategy.kt
+// - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/actions/ChangesGrouppingActions.kt
+// - platform/vcs-impl/shared/src/com/intellij/platform/vcs/impl/shared/changes/ToggleShowIgnoredAction.kt
+// - plugins/git4idea/backend/src/index/ui/GitStageTree.kt (GitStageTreeStateStrategy)
 
 //! A tree of changed files (`ChangesTree`), as the Commit tool window, the staging area, the Rollback dialog, a commit's details
-//! and the Push dialog show them: the files under their groups, with check boxes for what an operation takes where it has any.
+//! and the Push dialog show them: the files under their groups, with check boxes for what an operation takes where it has any, and the
+//! button that chooses the groups.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Point, Render, SharedString, Styled as _, Window, div,
+    Pixels, Point, Render, SharedString, Styled as _, Window, div, point, px,
 };
+use jolt_settings::ProjectProperties;
 use jolt_ui::colored_text::ColoredCell;
 use jolt_ui::dialog::DialogWrapper;
-use jolt_ui::popup_menu::ContextMenu;
+use jolt_ui::list_popup::{ListEntry, ListItem, PopupWindow};
+use jolt_ui::popup_menu::{ActionShortcuts, ContextMenu, MenuEntry};
 use jolt_ui::tree::{ActivateSelected, CellPainter, CellState, HoverIcon, Tree, TreeEvent, TreeLayout, TreeRow};
-use jolt_ui::{ActiveTheme as _, PerformAction};
+use jolt_ui::tree_state::TreeState;
+use jolt_ui::{ActionButton, ActiveTheme as _, PerformAction};
 
 use crate::changes_ui::{CHECKBOX_WIDTH, inclusion_cell};
 use crate::context_menus::diff_item;
-use crate::stage_tree::{self, FileEntry, Node, NodeId, Operation};
+use crate::stage_tree::{self, FileEntry, Grouping, Kind, Node, NodeId, Operation, Place};
 
 /// The files an operation takes, by path from the repository root (`InclusionModel`), shared by a tree and its owner.
 pub(crate) type Inclusion = Rc<RefCell<HashSet<PathBuf>>>;
 
+const DIRECTORY: &str = "directory";
+const MODULE: &str = "module";
+const REPOSITORY: &str = "repository";
+
+const GROUP_BY_DIRECTORY: &str = "ChangesView.GroupBy.Directory";
+const GROUP_BY_MODULE: &str = "ChangesView.GroupBy.Module";
+
+/// Which tree it is, which decides how it keeps its state and where its settings are kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TreeKind {
+    /// The Commit window's changes (`LocalChangesListView`).
+    Commit,
+    /// The staging area (`GitStagePanel.MyChangesTree`).
+    Staging,
+    /// The files that aren't under version control, in a dialog (`SpecificFilesViewDialog`).
+    Files,
+    /// Any other's (`ChangesTree`).
+    Browser,
+}
+
+impl TreeKind {
+    /// Where the project keeps the grouping keys (`installGroupingSupport`; the Commit window's are in `ChangesViewSettings`).
+    fn grouping_property(self) -> &'static str {
+        match self {
+            TreeKind::Commit => "ChangesViewManager.groupingKeys",
+            TreeKind::Staging => "GitStage.ChangesTree.GroupingKeys",
+            TreeKind::Files | TreeKind::Browser => "ChangesTree.GroupingKeys",
+        }
+    }
+
+    fn read_keys(self, project: &Path) -> BTreeSet<String> {
+        let stored = |kind: TreeKind| {
+            let keys = ProjectProperties::get(project, kind.grouping_property())?;
+            Some(keys.as_array()?.iter().filter_map(|key| key.as_str().map(str::to_owned)).collect())
+        };
+        let or_default = |keys: Option<BTreeSet<String>>| keys.unwrap_or_else(|| [DIRECTORY, MODULE, REPOSITORY].map(str::to_owned).into());
+        match self {
+            TreeKind::Commit => stored(self).unwrap_or_else(|| [REPOSITORY.to_owned()].into()),
+            TreeKind::Files | TreeKind::Browser => or_default(stored(self)),
+            // The staging area starts with the other trees' keys.
+            TreeKind::Staging => stored(self).unwrap_or_else(|| {
+                let mut keys = or_default(stored(TreeKind::Browser));
+                keys.insert(REPOSITORY.to_owned());
+                keys
+            }),
+        }
+    }
+
+    /// Where it is kept whether the ignored files show (`ChangesViewSettings.showIgnored`, `GitStageUiSettings.ignoredFilesShown`), and
+    /// the action that changes it.
+    fn ignored(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            TreeKind::Commit => Some(("ChangesViewManager.show_ignored", "ChangesView.ShowIgnored")),
+            TreeKind::Staging => Some(("Git.Stage.Ui.Settings.ignoredFilesShown", "Git.Stage.ToggleIgnored")),
+            TreeKind::Files | TreeKind::Browser => None,
+        }
+    }
+
+    /// `getToggleClickCount`: whether a double click folds and unfolds a node instead of opening it.
+    fn folds(self) -> bool {
+        self != TreeKind::Browser
+    }
+}
+
 /// What an owner has its tree do.
 pub(crate) struct ChangesTreeOptions {
+    pub kind: TreeKind,
+    /// The project's folder, by which its settings are kept.
+    pub project: PathBuf,
     /// A file's icon, by its path.
     pub icon: fn(&Path) -> &'static str,
     /// What the check boxes include; none leaves them out (`isShowCheckboxes`).
     pub inclusion: Option<Inclusion>,
-    /// Whether a double click folds and unfolds a node instead of opening it (`getToggleClickCount` 2 rather than -1).
-    pub folds: bool,
-    /// Whether the row under the mouse and the selected ones have the staging area's button at their end (`HoverChangesTree`).
-    pub hover_operations: bool,
     /// The actions the owner performs on the selection, from the keyboard.
     pub actions: &'static [&'static str],
 }
@@ -57,16 +129,27 @@ pub(crate) enum ChangesTreeEvent {
     Operation(Operation, Vec<PathBuf>),
     /// One of the owner's actions.
     Perform(SharedString),
+    /// The ignored files are to be shown or not: the owner reads the status again.
+    ShowIgnored,
+    /// The link of a kind with too many files to list.
+    Browse(Kind),
 }
 
 pub(crate) struct ChangesTree {
     tree: Entity<Tree<NodeId>>,
     nodes: Vec<Node>,
-    /// Each node's place: its index at each level.
-    places: HashMap<NodeId, Vec<usize>>,
-    /// The repository's folder.
-    root: PathBuf,
+    /// Builds the nodes, grouped.
+    build: Box<dyn Fn(&Place, Grouping) -> Vec<Node>>,
+    /// `ChangesGroupingSupport`'s keys.
+    keys: BTreeSet<String>,
+    /// Each node's position: its index at each level.
+    positions: HashMap<NodeId, Vec<usize>>,
+    place: Place,
     texts: stage_tree::SearchTexts,
+    /// Whether it is on the screen, which decides whether the changes are new to it (`ChangesViewTreeStateStrategy`).
+    is_showing: bool,
+    /// The view options' popup.
+    popup: Option<PopupWindow>,
     options: ChangesTreeOptions,
 }
 
@@ -80,16 +163,16 @@ impl Focusable for ChangesTree {
 
 /// Where the keymap's shortcuts of the owners' actions are bound that no menu bar entry has.
 pub(crate) const KEY_CONTEXT: &str = "ChangesTree";
-pub(crate) const ACTIONS: [&str; 5] =
-    ["Diff.ShowDiff", "Diff.ShowStandaloneDiff", "$Delete", "ChangesView.Revert", "ChangesView.AddUnversioned"];
+pub(crate) const ACTIONS: [&str; 6] =
+    ["Diff.ShowDiff", "Diff.ShowStandaloneDiff", "$Delete", "ChangesView.Revert", "ChangesView.AddUnversioned", GROUP_BY_MODULE];
+/// Those whose keys the tree takes for its own actions (on macOS Control+P moves the selection up).
+pub(crate) const ACTIONS_BELOW_THE_TREE: [&str; 1] = [GROUP_BY_DIRECTORY];
 
 impl ChangesTree {
-    /// `change` sets up the tree component further.
-    pub fn new(options: ChangesTreeOptions, change: impl FnOnce(Tree<NodeId>) -> Tree<NodeId>, cx: &mut Context<Self>) -> Self {
+    pub fn new(options: ChangesTreeOptions, cx: &mut Context<Self>) -> Self {
         let view = cx.weak_entity();
         let texts = stage_tree::SearchTexts::default();
-        let folds = options.folds;
-        let hover_operations = options.hover_operations;
+        let kind = options.kind;
         let tree = cx.new(|cx| {
             let width_view = view.clone();
             let button_view = view.clone();
@@ -98,14 +181,15 @@ impl ChangesTree {
                 None => jolt_ui::tree::paint_nothing(),
             };
             // It doesn't scroll sideways to a row (`setHorizontalAutoScrollingEnabled`).
-            let mut tree = change(Tree::new(TreeLayout::from_theme(cx), renderer, cx)).scrolls_sideways(false);
+            let mut tree = Tree::new(TreeLayout::from_theme(cx), renderer, cx).scrolls_sideways(false).smart_expander(true);
             tree.set_cell_width(move |row, window, cx| {
                 width_view.upgrade().map_or(0., |view| view.read(cx).cell_width(&row.id, window, cx))
             });
             // `ChangesTree`: `DISCONTIGUOUS_TREE_SELECTION`.
             tree.set_multiple_selection(true);
-            tree.set_double_click_any_row(!folds);
-            if hover_operations {
+            tree.set_double_click_any_row(!kind.folds());
+            // `HoverChangesTree`.
+            if kind == TreeKind::Staging {
                 tree.set_hover_icon(move |id, cx| button_view.upgrade()?.read(cx).hover_icon(id, button_view.clone(), cx));
             }
             let texts = texts.clone();
@@ -119,45 +203,105 @@ impl ChangesTree {
             _ => {}
         })
         .detach();
-        Self { tree, nodes: Vec::new(), places: HashMap::new(), root: PathBuf::new(), texts, options }
+        Self {
+            tree,
+            nodes: Vec::new(),
+            build: Box::new(|_, _| Vec::new()),
+            keys: options.kind.read_keys(&options.project),
+            positions: HashMap::new(),
+            place: Place::default(),
+            texts,
+            is_showing: true,
+            popup: None,
+            options,
+        }
     }
 
     pub fn tree(&self) -> &Entity<Tree<NodeId>> {
         &self.tree
     }
 
-    pub fn nodes(&self) -> &[Node] {
-        &self.nodes
-    }
-
     pub fn has_rows(&self, cx: &App) -> bool {
         !self.tree.read(cx).rows().is_empty()
     }
 
-    /// Shows other nodes (`updateTreeModel`): the files of the repository at `root`, `module` being the project's folder in it.
-    /// The tree keeps what it can of its state.
-    pub fn set_nodes(&mut self, nodes: Vec<Node>, root: &Path, module: &Path, cx: &mut Context<Self>) {
-        fn walk(nodes: &[Node], place: &mut Vec<usize>, places: &mut HashMap<NodeId, Vec<usize>>) {
-            for (index, node) in nodes.iter().enumerate() {
-                place.push(index);
-                places.insert(node.id.clone(), place.clone());
-                walk(&node.children, place, places);
-                place.pop();
-            }
+    pub fn set_showing(&mut self, is_showing: bool) {
+        self.is_showing = is_showing;
+    }
+
+    fn grouping(&self) -> Grouping {
+        Grouping { directory: self.keys.contains(DIRECTORY), module: self.keys.contains(MODULE) }
+    }
+
+    /// Shows other files (`updateTreeModel`), whose nodes `build` makes. The Commit window's trees keep what they can of their state.
+    pub fn set_nodes(&mut self, place: Place, build: impl Fn(&Place, Grouping) -> Vec<Node> + 'static, cx: &mut Context<Self>) {
+        self.place = place;
+        self.build = Box::new(build);
+        if self.options.kind == TreeKind::Browser {
+            let roots = self.replace_nodes();
+            self.tree.update(cx, |tree, cx| tree.set_roots(roots, cx));
+        } else {
+            self.rebuild_keeping_state(cx);
         }
-        self.places.clear();
-        walk(&nodes, &mut Vec::new(), &mut self.places);
-        stage_tree::fill_search_texts(&self.texts, &nodes, root, module);
-        self.root = root.to_owned();
-        let roots = stage_tree::tree_nodes(&nodes);
-        self.nodes = nodes;
-        self.tree.update(cx, |tree, cx| tree.set_roots(roots, cx));
         cx.notify();
     }
 
-    /// `onGroupingChanged`: other nodes for the same files, of which the selected ones stay so
-    /// (`KEEP_SELECTED_OBJECTS`): collapsed but for their folders.
-    pub fn regroup(&mut self, nodes: Vec<Node>, root: &Path, module: &Path, cx: &mut Context<Self>) {
+    /// Builds the nodes, and returns the tree's.
+    fn replace_nodes(&mut self) -> Vec<jolt_ui::tree::TreeNode<NodeId>> {
+        fn walk(nodes: &[Node], position: &mut Vec<usize>, positions: &mut HashMap<NodeId, Vec<usize>>) {
+            for (index, node) in nodes.iter().enumerate() {
+                position.push(index);
+                positions.insert(node.id.clone(), position.clone());
+                walk(&node.children, position, positions);
+                position.pop();
+            }
+        }
+        self.nodes = (self.build)(&self.place, self.grouping());
+        self.positions.clear();
+        walk(&self.nodes, &mut Vec::new(), &mut self.positions);
+        stage_tree::fill_search_texts(&self.texts, &self.nodes, &self.place.root, &self.place.module);
+        stage_tree::tree_nodes(&self.nodes)
+    }
+
+    /// Builds the nodes again with the expansion and the selection there were (`TreeState`). A kind that had no files opens with all
+    /// below it (`GitStageTreeStateStrategy`), in the Commit window the changes, which are selected if nothing is
+    /// (`ChangesViewTreeStateStrategy`). The dialog's keeps nothing else, and starts with its only node open (`KEEP_NON_EMPTY`,
+    /// `SpecificFilesViewDialog.resetTreeState`).
+    fn rebuild_keeping_state(&mut self, cx: &mut Context<Self>) {
+        fn open_all(node: &Node, expanded: &mut HashSet<NodeId>) {
+            if !node.is_leaf() {
+                expanded.insert(node.id.clone());
+                node.children.iter().for_each(|child| open_all(child, expanded));
+            }
+        }
+        let kind = self.options.kind;
+        let is_commit = kind == TreeKind::Commit;
+        let state = {
+            let tree = self.tree.read(cx);
+            TreeState::new(&self.nodes, tree.expanded(), &tree.selection_order())
+        };
+        let had_files: HashSet<Kind> = self.nodes.iter().filter(|node| !node.is_leaf()).map(Node::kind).collect();
+        let roots = self.replace_nodes();
+        // `SmartExpander` is off while a dialog's state is applied (`applyTreeState`).
+        let (mut expanded, mut selected) = state.apply(&self.nodes, kind != TreeKind::Files);
+        if let ([only], true, TreeKind::Files) = (self.nodes.as_slice(), state.is_empty(), kind) {
+            jolt_ui::tree_state::open(only, true, &mut expanded);
+        }
+        for node in &self.nodes {
+            let is_new = !had_files.contains(&node.kind()) || is_commit && !self.is_showing;
+            let opens = kind == TreeKind::Staging || is_commit && node.kind() == Kind::Changes;
+            if is_new && opens && stage_tree::count_nodes(&node.children) <= stage_tree::EXPAND_NODES_THRESHOLD {
+                open_all(node, &mut expanded);
+            }
+        }
+        if is_commit && selected.is_empty() {
+            selected.extend(self.nodes.iter().map(|node| node.id.clone()).find(|id| *id == NodeId::Kind(Kind::Changes)));
+        }
+        self.tree.update(cx, |tree, cx| tree.set_state(roots, expanded, selected, cx));
+    }
+
+    /// Other nodes for the same files, of which the selected ones stay so (`KEEP_SELECTED_OBJECTS`): collapsed but for their folders.
+    fn regroup(&mut self, cx: &mut Context<Self>) {
         fn files(node: &Node, ids: &mut Vec<NodeId>, seen: &mut HashSet<NodeId>) {
             if node.file.is_some() && seen.insert(node.id.clone()) {
                 ids.push(node.id.clone());
@@ -166,11 +310,62 @@ impl ChangesTree {
         }
         let (mut selected, mut seen) = (Vec::new(), HashSet::new());
         self.selected_nodes(cx).into_iter().for_each(|node| files(node, &mut selected, &mut seen));
-        self.set_nodes(nodes, root, module, cx);
+        let roots = self.replace_nodes();
         self.tree.update(cx, |tree, cx| {
+            tree.set_roots(roots, cx);
             tree.collapse_all(cx);
             tree.select_many(selected, cx);
         });
+    }
+
+    /// Whether the ignored files show.
+    pub fn shows_ignored(&self) -> bool {
+        let shown = self.options.kind.ignored().and_then(|(property, _)| ProjectProperties::get(&self.options.project, property));
+        shown.and_then(|value| value.as_bool()).unwrap_or(false)
+    }
+
+    /// Performs a toggle of its view options (`SetChangesGroupingAction`, `ToggleShowIgnoredAction`), if `id` is one.
+    fn toggle_option(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let (kind, project) = (self.options.kind, &self.options.project);
+        let key = match id {
+            GROUP_BY_DIRECTORY => DIRECTORY,
+            GROUP_BY_MODULE => MODULE,
+            _ => {
+                let Some((property, _)) = kind.ignored().filter(|(_, action)| *action == id) else { return false };
+                ProjectProperties::set(project, property, (!self.shows_ignored()).into());
+                cx.emit(ChangesTreeEvent::ShowIgnored);
+                return true;
+            }
+        };
+        if !self.keys.remove(key) {
+            self.keys.insert(key.to_owned());
+        }
+        ProjectProperties::set(project, kind.grouping_property(), self.keys.iter().cloned().collect());
+        // `LocalChangesListView`'s own strategy.
+        if kind == TreeKind::Commit {
+            self.rebuild_keeping_state(cx)
+        } else {
+            self.regroup(cx)
+        }
+        cx.notify();
+        true
+    }
+
+    /// `ChangesView.GroupBy`, and the ignored files' toggle where the tree has it.
+    fn option_entries(&self, cx: &App) -> Vec<ListEntry> {
+        let grouping = self.grouping();
+        let mut entries = vec![
+            // ActionsBundle `group.ChangesView.GroupBy.text`.
+            ListEntry::Header("Group By".into()),
+            toggle_entry(GROUP_BY_DIRECTORY, "Directory", grouping.directory, cx),
+            toggle_entry(GROUP_BY_MODULE, "Module", grouping.module, cx),
+        ];
+        if let Some((_, action)) = self.options.kind.ignored() {
+            // VcsBundle `action.vcs.log.show.separator` and GitBundle `separator.show`, then `action.ChangesView.ShowIgnored.text`.
+            entries.push(ListEntry::Header("Show".into()));
+            entries.push(toggle_entry(action, "Ignored Files", self.shows_ignored(), cx));
+        }
+        entries
     }
 
     /// `resetTreeState`: opened down to what is included, whose first file is selected.
@@ -183,8 +378,10 @@ impl ChangesTree {
         self.tree.update(cx, |tree, cx| tree.expand_all(cx));
     }
 
+    /// `DefaultTreeExpander.collapseAll`, or `SpecificFilesViewDialog.Expander`'s, which leaves an only node open.
     pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
-        self.tree.update(cx, |tree, cx| tree.collapse_all(cx));
+        let is_dialog = self.options.kind == TreeKind::Files;
+        self.tree.update(cx, |tree, cx| if is_dialog { tree.collapse_to_top(cx) } else { tree.collapse_all_to_top(cx) });
     }
 
     pub fn set_empty_text(&mut self, text: Option<SharedString>, cx: &mut Context<Self>) {
@@ -192,7 +389,7 @@ impl ChangesTree {
     }
 
     fn find(&self, id: &NodeId) -> Option<&Node> {
-        let (first, rest) = self.places.get(id)?.split_first()?;
+        let (first, rest) = self.positions.get(id)?.split_first()?;
         rest.iter().try_fold(self.nodes.get(*first)?, |node, &index| node.children.get(index))
     }
 
@@ -232,10 +429,10 @@ impl ChangesTree {
         self.tree.read(cx).popup_location()
     }
 
-    /// A node's check box (`getNodeStatus`): checked, not, or in between. None without one: the tree has none, or no file is under
-    /// the node (`ChangesListView.isInclusionVisible`).
+    /// A node's check box (`getNodeStatus`): checked, not, or in between. None without one: the tree has none, no file is under
+    /// the node, or they are ignored ones (`ChangesListView.isInclusionVisible`).
     fn inclusion(&self, node: &Node) -> Option<Option<bool>> {
-        let included = self.options.inclusion.as_ref()?.borrow();
+        let included = self.options.inclusion.as_ref().filter(|_| !node.kind().is_ignored())?.borrow();
         let files = node.all_files();
         let count = files.iter().filter(|file| included.contains(&file.path)).count();
         (!files.is_empty()).then(|| match count {
@@ -270,7 +467,7 @@ impl ChangesTree {
     /// `MyToggleSelectionAction`: the files under the selection, or all of them without one.
     fn toggle_selection(&mut self, cx: &mut Context<Self>) {
         let files = if self.tree.read(cx).selected().is_some() { self.selected_files(cx) } else { self.all_files() };
-        let paths = files.into_iter().map(|file| file.path.clone()).collect();
+        let paths = files.into_iter().filter(|file| !file.kind.is_ignored()).map(|file| file.path.clone()).collect();
         self.toggle(paths, cx);
     }
 
@@ -283,7 +480,7 @@ impl ChangesTree {
     }
 
     fn text_cell(&self, node: &Node, row_height: f32, cx: &App) -> ColoredCell {
-        stage_tree::node_cell(node, |path| (self.options.icon)(&self.root.join(path)), row_height, cx.theme())
+        stage_tree::node_cell(node, |path| (self.options.icon)(&self.place.root.join(path)), row_height, cx.theme())
     }
 
     fn cell_width(&self, id: &NodeId, window: &Window, cx: &App) -> f32 {
@@ -295,10 +492,24 @@ impl ChangesTree {
     /// `ChangesTreeCellRenderer`: the check box, then the node as `ChangesBrowserNodeRenderer` draws it.
     fn cell(&self, id: &NodeId, state: CellState, view: gpui::WeakEntity<Self>, cx: &App) -> CellPainter {
         let Some(node) = self.find(id) else { return jolt_ui::tree::paint_nothing() };
+        if node.is_many() {
+            let (cell, kind) = (self.text_cell(node, state.row_height, cx), node.kind());
+            return Rc::new(move |window, cx| {
+                let view = view.clone();
+                browse_cell(
+                    cell.clone(),
+                    move |cx| {
+                        view.update(cx, |_, cx| cx.emit(ChangesTreeEvent::Browse(kind))).ok();
+                    },
+                    window,
+                    cx,
+                )
+            });
+        }
         // `ChangesBrowserNodeRenderer`: the speed search's matches in all the text.
         let cell = jolt_ui::speed_search::highlight(self.text_cell(node, state.row_height, cx), usize::MAX, state.speed_search.as_deref());
         if let Some(included) = self.inclusion(node) {
-            let (id, row_height, folds) = (id.clone(), state.row_height, self.options.folds && !node.is_leaf());
+            let (id, row_height, folds) = (id.clone(), state.row_height, self.options.kind.folds() && !node.is_leaf());
             return Rc::new(move |_, _| {
                 let (view, id) = (view.clone(), id.clone());
                 inclusion_cell(included, cell.clone(), row_height, folds, move |cx| {
@@ -317,7 +528,7 @@ impl ChangesTree {
         Some(HoverIcon {
             icon: operation.icon(),
             tooltip: operation.text().into(),
-            shortcut: jolt_ui::popup_menu::ActionShortcuts::text(operation.action(), cx),
+            shortcut: ActionShortcuts::text(operation.action(), cx),
             action: Rc::new(move |_, cx| {
                 let paths = paths.clone();
                 view.update(cx, |_, cx| cx.emit(ChangesTreeEvent::Operation(operation, paths))).ok();
@@ -345,7 +556,11 @@ impl Render for ChangesTree {
                     }
                 }
                 id if this.options.actions.contains(&id) => cx.emit(ChangesTreeEvent::Perform(action.id.clone())),
-                _ => cx.propagate(),
+                id => {
+                    if !this.toggle_option(id, cx) {
+                        cx.propagate();
+                    }
+                }
             }))
             // A search takes the space (`IdeKeyEventDispatcher`).
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
@@ -360,6 +575,53 @@ impl Render for ChangesTree {
     }
 }
 
+/// A toggle in a popup of view options.
+pub(crate) fn toggle_entry(id: &'static str, text: &'static str, on: bool, cx: &App) -> ListEntry {
+    let mut item = ListItem::new(id, text);
+    item.shortcut = ActionShortcuts::text(id, cx);
+    ListEntry::Item(item.toggle(on))
+}
+
+/// Has `button` show the tree's view options (`ChangesView.GroupBy` and the groups around it), a popup group: it has the dropdown mark,
+/// and its popup shows under it (`showUnderneathOf`: 2 in from its left).
+pub(crate) fn with_view_options(button: ActionButton, tree: &Entity<ChangesTree>) -> ActionButton {
+    with_more_view_options(button, tree, |_| Vec::new(), |_, _| {})
+}
+
+/// The same with the owner's own entries after the tree's, which `perform` performs.
+pub(crate) fn with_more_view_options(
+    button: ActionButton,
+    tree: &Entity<ChangesTree>,
+    more: impl Fn(&App) -> Vec<ListEntry> + Clone + 'static,
+    perform: impl Fn(&str, &mut App) + Clone + 'static,
+) -> ActionButton {
+    let tree = tree.downgrade();
+    button.dropdown(true).on_click_bounds(move |bounds, window, cx| {
+        let (shown, chosen, more, perform) = (tree.clone(), tree.clone(), more.clone(), perform.clone());
+        let entries = move |cx: &mut App| {
+            let mut entries = shown.read_with(cx, |tree, cx| tree.option_entries(cx)).ok()?;
+            entries.extend(more(cx));
+            Some(entries)
+        };
+        let choose = move |id: SharedString, cx: &mut App| {
+            if !chosen.update(cx, |tree, cx| tree.toggle_option(&id, cx)).unwrap_or(false) {
+                perform(&id, cx);
+            }
+        };
+        let origin = window.bounds().origin + point(bounds.left() + px(2.), bounds.bottom());
+        let popup = PopupWindow::open_group(entries, origin, window, choose, cx);
+        tree.update(cx, |tree, _| tree.popup = popup).ok();
+    })
+}
+
+/// The cell of a kind with too many files to list: its text ends with a link, which has the hand cursor and calls `browse` on a click.
+fn browse_cell(cell: ColoredCell, browse: impl Fn(&mut App) + 'static, window: &Window, cx: &App) -> gpui::AnyElement {
+    use gpui::StatefulInteractiveElement as _;
+    let (x, width) = cell.last_fragment(window, cx);
+    let area = div().id("browse").absolute().top_0().bottom_0().left(px(x)).w(px(width)).cursor_pointer();
+    div().size_full().relative().child(cell).child(area.on_click(move |_, _, cx| browse(cx))).into_any_element()
+}
+
 /// The popup menu of a changes browser in a dialog (`ChangesBrowserBase.createPopupMenuActions`), of which `view` is the content: Show
 /// Diff, and Show Diff in a New Tab, which shows the same comparison over a dialog (`DiffManagerImpl.showDiffBuiltin`).
 pub(crate) fn show_browser_menu<V: 'static>(
@@ -369,14 +631,27 @@ pub(crate) fn show_browser_menu<V: 'static>(
     show_diff: fn(&mut V, &mut Context<V>),
     cx: &mut Context<V>,
 ) {
+    let entries =
+        move |_: &V, cx: &App| vec![diff_item("Diff.ShowDiff", can_show_diff, cx), diff_item("Diff.ShowStandaloneDiff", can_show_diff, cx)];
+    show_dialog_menu(menu, position, entries, move |view, _, cx| show_diff(view, cx), cx);
+}
+
+/// Shows a popup menu in the dialog of which `view` is the content.
+pub(crate) fn show_dialog_menu<V: 'static>(
+    menu: fn(&mut V) -> &mut ContextMenu,
+    position: Point<Pixels>,
+    entries: impl FnOnce(&V, &App) -> Vec<MenuEntry> + 'static,
+    chosen: impl Fn(&mut V, &str, &mut Context<V>) + 'static,
+    cx: &mut Context<V>,
+) {
     let view = cx.entity();
     // The event comes while the dialog's window is being updated.
     cx.defer(move |cx| {
         let Some(window) = DialogWrapper::window_of(view.entity_id(), cx) else { return };
-        let entries = vec![diff_item("Diff.ShowDiff", can_show_diff, cx), diff_item("Diff.ShowStandaloneDiff", can_show_diff, cx)];
+        let entries = entries(view.read(cx), cx);
         let shown = window.update(cx, |_, window, cx| {
             view.update(cx, |view, cx| {
-                ContextMenu::show(view, menu, entries, position, move |view, _, _, cx| show_diff(view, cx), window, cx);
+                ContextMenu::show(view, menu, entries, position, move |view, id, _, cx| chosen(view, &id, cx), window, cx);
             });
         });
         if let Err(error) = shown {

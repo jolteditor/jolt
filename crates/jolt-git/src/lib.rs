@@ -113,6 +113,8 @@ pub enum RepositoryState {
 pub struct Status {
     pub changes: Vec<Change>,
     pub unversioned: Vec<PathBuf>,
+    /// The ignored files, and the folders that are ignored as a whole, whose paths end with a separator.
+    pub ignored: Vec<PathBuf>,
 }
 
 /// A commit as the log shows it (`VcsCommitMetadata`).
@@ -621,15 +623,18 @@ impl Repository {
     }
 
     /// The working tree's changes and unversioned files (`GitChangesCollector`, from
-    /// `git status --porcelain -z --untracked-files=all`).
-    pub fn status(&self) -> Result<Status> {
-        let output = self.run(self.git().args(["status", "--porcelain", "-z", "--untracked-files=all", "--ignored=no"]))?;
-        let records = parse_status(&String::from_utf8_lossy(&output.stdout))?;
+    /// `git status --porcelain -z --untracked-files=all`), and the ignored ones if asked for.
+    pub fn status(&self, with_ignored: bool) -> Result<Status> {
+        let records = self.status_records(with_ignored)?;
         let mut status = Status::default();
         let mut both_modified = Vec::new();
         for record in records {
             if record.index == '?' {
                 status.unversioned.push(record.path);
+                continue;
+            }
+            if record.is_ignored() {
+                status.ignored.push(record.path);
                 continue;
             }
             if record.index == 'M' && record.work_tree == 'M' {
@@ -654,9 +659,10 @@ impl Repository {
     }
 
     /// The staging area's records (`GitStagingAreaHolder` with the untracked files): every file
-    /// whose index or work tree differs, untracked ones included.
-    pub fn status_records(&self) -> Result<Vec<StatusRecord>> {
-        let output = self.run(self.git().args(["status", "--porcelain", "-z", "--untracked-files=all", "--ignored=no"]))?;
+    /// whose index or work tree differs, untracked ones included, and the ignored ones if asked for (`GitIndexStatusUtil.getStatus`).
+    pub fn status_records(&self, with_ignored: bool) -> Result<Vec<StatusRecord>> {
+        let ignored = if with_ignored { "--ignored=matching" } else { "--ignored=no" };
+        let output = self.run(self.git().args(["status", "--porcelain", "-z", "--untracked-files=all", ignored]))?;
         parse_status(&String::from_utf8_lossy(&output.stdout))
     }
 
@@ -2019,7 +2025,7 @@ mod tests {
 
         let repository = Repository::discover(&dir.join("a.txt")).unwrap();
         assert_eq!(repository.current_branch().as_deref(), Some("main"));
-        let status = repository.status().unwrap();
+        let status = repository.status(false).unwrap();
         let mut changes: Vec<(String, FileStatus)> = status.changes.iter().map(|c| (c.path.display().to_string(), c.status)).collect();
         changes.sort();
         assert_eq!(changes, [("a.txt".into(), FileStatus::Modified), ("b.txt".into(), FileStatus::Deleted)]);
@@ -2126,7 +2132,7 @@ mod tests {
 
         git(&["mv", "old.txt", "new.txt"]);
         std::fs::write(dir.join("x.txt"), "changed\n").unwrap();
-        let change = repository.status().unwrap().changes.into_iter().find(|change| change.old_path.is_some()).unwrap();
+        let change = repository.status(false).unwrap().changes.into_iter().find(|change| change.old_path.is_some()).unwrap();
         repository.commit("renamed", &[change.path, change.old_path.unwrap()], false).unwrap();
         assert_eq!(git(&["show", "--format=", "--name-status", "-M"]), "R100\told.txt\tnew.txt");
         assert_eq!(git(&["status", "--porcelain"]), "M x.txt");
@@ -2213,10 +2219,10 @@ mod tests {
         git(&["add", "new.txt"]);
 
         let repository = Repository::discover(&dir).unwrap();
-        let changes = repository.status().unwrap().changes;
+        let changes = repository.status(false).unwrap().changes;
         assert_eq!(changes.len(), 3);
         repository.rollback(&changes, true).unwrap();
-        assert!(repository.status_records().unwrap().is_empty());
+        assert!(repository.status_records(false).unwrap().is_empty());
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a\n");
         assert!(dir.join("gone.txt").exists());
         assert!(!dir.join("new.txt").exists());
@@ -2246,7 +2252,7 @@ mod tests {
         std::fs::write(dir.join("new.txt"), "new\n").unwrap();
 
         let repository = Repository::discover(&dir).unwrap();
-        let records = repository.status_records().unwrap();
+        let records = repository.status_records(false).unwrap();
         let a = records.iter().find(|record| record.path == Path::new("a.txt")).unwrap();
         assert_eq!((a.staged_status(), a.unstaged_status()), (Some(FileStatus::Modified), Some(FileStatus::Modified)));
         let new = records.iter().find(|record| record.path == Path::new("new.txt")).unwrap();
@@ -2255,7 +2261,7 @@ mod tests {
 
         repository.add(&[PathBuf::from("new.txt")]).unwrap();
         repository.reset(&[PathBuf::from("a.txt")]).unwrap();
-        let records = repository.status_records().unwrap();
+        let records = repository.status_records(false).unwrap();
         let a = records.iter().find(|record| record.path == Path::new("a.txt")).unwrap();
         assert_eq!((a.staged_status(), a.unstaged_status()), (None, Some(FileStatus::Modified)));
         let new = records.iter().find(|record| record.path == Path::new("new.txt")).unwrap();
@@ -2263,7 +2269,7 @@ mod tests {
 
         // Only the index is committed: a.txt stays changed.
         repository.commit_staged("second", false).unwrap();
-        let records = repository.status_records().unwrap();
+        let records = repository.status_records(false).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].path, Path::new("a.txt"));
         assert_eq!(repository.last_commit_message().unwrap(), "second");

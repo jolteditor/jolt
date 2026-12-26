@@ -462,6 +462,13 @@ impl ColoredCell {
         2. * IPAD_TOP + (metrics.height as f32).max(ICON_SIZE) + 2. * TEXT_BORDER
     }
 
+    /// The left edge and the width of the last fragment, a link for instance (`findFragmentAt`).
+    pub fn last_fragment(&self, window: &Window, cx: &App) -> (f32, f32) {
+        let font = self.cell_font(cx);
+        let Some((last, before)) = self.fragments.split_last() else { return (self.text_left(), 0.) };
+        (self.text_left() + fragments_width_in(before, &font, window), fragments_width_in(std::slice::from_ref(last), &font, window))
+    }
+
     /// The cell's preferred width (`SimpleColoredComponent.computePreferredSize`): the ipad, the
     /// icon and its gap, the text inside its border, and the ipad again.
     pub fn preferred_width(&self, window: &Window, cx: &App) -> f32 {
