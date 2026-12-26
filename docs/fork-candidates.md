@@ -27,6 +27,14 @@ be rediscovered.
 - **Fork:** use one layout everywhere, fractional (as gpui does natively), and drop the text-system
   wrapper and the painter font.
 
+### Widths added up character by character
+
+- **IntelliJ:** the editor adds the widths of a text's characters up as single precision numbers, one by one and per fragment. A
+  place that should be a whole number comes out just below it, and is cut off to the point before: the last side of a match that
+  goes on in the next wrapped row, or a list's place at some columns. A tab's columns are rounded up from such a sum
+  (`EditorUtil.columnsNumber`), so that one can count too many, which is one more step for Right with the caret inside tabs.
+- **Jolt only:** its places are exact, so that these are a point or a step apart.
+
 ### UI text without kerning
 
 - **IntelliJ:** Java2D lays UI text out from the glyphs' advances alone, so with no kerning, since
@@ -612,6 +620,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 ## Editing
 
+### Go to a column inside a tab
+
+- **IntelliJ:** Go to Line with a column in the middle of a tab puts the caret there, though it otherwise can't stand inside tabs. In
+  a tab that starts its line it goes to the line's start (`EditorCoordinateMapper.logicalToVisualPosition`).
+- **Jolt:** `go_to_line` in `crates/jolt-editor/src/editor/go_to_line.rs`.
+- **Fork:** the nearer end of the tab, for all of them.
+
+### An editor in a dialog keeps room for a widget that never shows
+
+- **IntelliJ:** the inspection widget over the scroll bar stays empty in a modal dialog, as its updates wait for the dialog to close
+  (`EditorMarkupModelImpl.trafficLightIconUpdateQueue`). Its room stays free, as over the Stash dialog's message.
+- **Jolt:** `crates/jolt-editor/src/editor.rs`.
+- **Fork:** show the widget there too.
+
 ### A fast drag from the gutter's icons selects from the old caret
 
 - **IntelliJ:** a drag from the icon area selects from the start of the pressed line, but notes that only while the pointer is
@@ -1050,6 +1072,12 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Fork:** nothing to do.
 
 ## Commit messages
+
+### A light bulb with nothing behind it
+
+- **IntelliJ:** the caret on a too long subject brings the bulb, though that problem has no fix; ⌥⏎ and a click on the bulb do nothing.
+- **Jolt:** the same (`crates/jolt-workbench/src/commit_message.rs`).
+- **Fork:** no bulb without something to choose.
 
 ### A merge loses the message written before it
 

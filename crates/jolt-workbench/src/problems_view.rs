@@ -663,10 +663,11 @@ impl ProblemsView {
             }
             NodeId::Problem(..) => {
                 let Some(problem) = panel.problem(id) else { return cell };
-                cell.icon(problem.severity.icon(true))
-                    .icon_stroke(problem.severity.icon_color(theme))
-                    .append(Fragment::new(problem.text(), foreground))
-                    .append(Fragment::new(format!(" :{}", problem.line + 1), gray))
+                let cell = match problem.severity.icon(true) {
+                    Some(icon) => cell.icon(icon).icon_stroke(problem.severity.icon_color(theme)),
+                    None => cell,
+                };
+                cell.append(Fragment::new(problem.text(), foreground)).append(Fragment::new(format!(" :{}", problem.line + 1), gray))
             }
         }
     }

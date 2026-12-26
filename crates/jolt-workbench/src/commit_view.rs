@@ -52,7 +52,7 @@ use crate::amend_commit::AmendData;
 use crate::background_processes::BackgroundProcesses;
 use crate::changes_comparator::compare_paths;
 use crate::commit_input_border::{self, commit_input_border};
-use crate::commit_message::{message_text, set_message};
+use crate::commit_message::{CommitMessage, message_text, set_message};
 use crate::editor_area::EditorArea;
 use crate::message_history::{self, FieldBounds};
 use crate::project_view::{OpenFile, file_icon_for};
@@ -165,6 +165,7 @@ pub struct CommitView {
     amend: bool,
     amend_data: AmendData,
     message: Entity<Editor>,
+    message_view: Entity<CommitMessage>,
     message_policy: MessagePolicy,
     /// Where the message is, which its history shows over.
     message_field: FieldBounds,
@@ -240,7 +241,8 @@ impl CommitView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let message = Self::message_editor(window, cx);
+        let message_view = Self::message_field(&root, window, cx);
+        let message = message_view.read(cx).editor().clone();
         cx.observe_global::<VcsSettings>(|this, cx| {
             let staging = VcsSettings::get(cx).staging_area;
             if staging != this.staging {
@@ -367,6 +369,7 @@ impl CommitView {
             message_field: FieldBounds::default(),
             menu: ContextMenu::default(),
             message,
+            message_view,
             progress: ProgressPanel::new(cx),
             is_committing: false,
             editors,
@@ -1021,7 +1024,9 @@ impl CommitView {
         let (included, node, row_height) = (self.inclusion(node), node.clone(), state.row_height);
         std::rc::Rc::new(move |_, _| {
             let (view, check_node) = (view.clone(), node.clone());
-            crate::changes_ui::inclusion_cell(included, cell.clone(), row_height, move |cx| {
+            // `ChangesListView.getToggleClickCount`.
+            let folds = matches!(node, Node::Changes | Node::UnversionedFiles);
+            crate::changes_ui::inclusion_cell(included, cell.clone(), row_height, folds, move |cx| {
                 view.update(cx, |this, cx| this.toggle_inclusion(&check_node, cx)).ok();
             })
         })
@@ -1201,7 +1206,7 @@ impl CommitView {
                                 .child(commit_input_border(message_focused, jolt_ui::current_theme::editor::background(theme), cx)),
                         )
                         .child(self.message_field.track())
-                        .child(div().absolute().top_0().left_0().right_0().bottom_0().pl(px(6.)).child(self.message.clone())),
+                        .child(div().absolute().top_0().left_0().right_0().bottom_0().pl(px(6.)).child(self.message_view.clone())),
                 ),
             )
             .children(self.progress.render(insets.base, cx))

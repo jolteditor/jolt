@@ -1171,7 +1171,8 @@ impl Render for SearchBar {
         // Items that would reach the close button are left out.
         let room = toolbar_width - insets.right - 26.;
         let status_text_width = text_width(&status, small_size, window, cx);
-        let baseline = metrics.string_y(22);
+        // `StatusTextAction`'s `JLabel`, as high as a toolbar button.
+        let baseline = metrics.label_baseline(0, 22);
         right = right.when(label_x + label_width <= room, |right| {
             right.child(
                 div()
@@ -1261,7 +1262,7 @@ impl Render for SearchBar {
             let y = insets.top + jolt_ui::action_toolbar::BUTTON_HEIGHT + insets.bottom + REPLACE_TOOLBAR_Y;
             for (index, (text, button_width)) in replace_buttons.into_iter().enumerate() {
                 let text_w = text_width(text, small_size, window, cx);
-                let baseline = metrics.string_y(30);
+                let baseline = metrics.label_baseline(0, 30);
                 let enabled = buttons_enabled[index];
                 let handle = &self.replace_buttons[index];
                 let focused = handle.is_focused(window) && window.is_window_active();

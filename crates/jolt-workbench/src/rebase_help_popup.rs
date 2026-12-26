@@ -13,7 +13,7 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render, RenderImage, SharedString, Size, Styled as _, Window, div, img,
-    point, px, size,
+    px, size,
 };
 use jolt_ui::form_layout::COMPONENT_GAP;
 use jolt_ui::link_label::{ACTION_FOCUS_INSET, LinkLabel};
@@ -67,11 +67,7 @@ pub(crate) fn show(parent: &mut Window, cx: &mut App) {
     let inset = 2. * jolt_ui::popup_window::border_inset(border);
     let content = size(content.width + inset, content.height + inset);
     // `calcHorizontalAlignment`: a component without insets.
-    let theme = cx.theme();
-    let inner = theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8));
-    let left = theme.int("Popup.Selection.leftRightInset", 8) as f32 + f32::from(inner.left);
-    let owner = parent.bounds();
-    let origin = jolt_ui::popup_window::shown_at(point(owner.left() - px(left), owner.bottom()), border);
+    let origin = jolt_ui::popup_window::shown_at(jolt_ui::popup_window::underneath(parent.bounds(), 0., cx), border);
     let popup = jolt_ui::component_popup::ComponentPopup {
         bounds: Bounds::new(jolt_ui::popup_window::fitted(origin, content, parent, cx), content.map(px)),
         stays_when_inactive: false,

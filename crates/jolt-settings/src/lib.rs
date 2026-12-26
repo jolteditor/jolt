@@ -5,6 +5,7 @@
 
 pub mod actions_on_save;
 mod change_theme;
+pub mod commit_message_inspections;
 pub mod default_exclusions;
 mod dialog;
 mod font_families;

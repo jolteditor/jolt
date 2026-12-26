@@ -9,7 +9,7 @@
 //! Commits what the Commit window includes, or what is staged.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{App, AppContext as _, Context, Entity, Window};
 use jolt_editor::{Editor, EditorEvent};
@@ -20,7 +20,7 @@ use super::progress_panel::Missing;
 use super::{CommitView, PushAfterCommit};
 use crate::amend_commit::AmendData;
 use crate::background_processes::Status;
-use crate::commit_message::{self, message_text, set_message};
+use crate::commit_message::{self, CommitMessage, message_text, set_message};
 use crate::editor_area::SaveReason;
 use crate::git_operations::VCS_NOTIFICATIONS;
 use crate::main_menu::message;
@@ -53,17 +53,17 @@ fn paths_to_stage(records: &[StatusRecord], all: bool) -> Vec<PathBuf> {
 
 impl CommitView {
     /// The message's editor (`CommitMessage`'s `EditorTextField`).
-    pub(super) fn message_editor(window: &mut Window, cx: &mut Context<Self>) -> Entity<Editor> {
-        let message = commit_message::editor("", "Commit Message", window, cx);
+    pub(super) fn message_field(root: &Path, window: &mut Window, cx: &mut Context<Self>) -> Entity<CommitMessage> {
+        let field = commit_message::field(root, "", "Commit Message", window, cx);
         // `CommitProgressPanel`'s document listener.
-        cx.subscribe(&message, |this, _, event: &EditorEvent, cx| {
+        cx.subscribe(&field.read(cx).editor().clone(), |this, _, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::DocumentChanged(_)) {
                 this.message_policy.changed(&message_text(&this.message, cx));
                 this.nothing_missing(cx);
             }
         })
         .detach();
-        message
+        field
     }
 
     pub(crate) fn message(&self) -> &Entity<Editor> {

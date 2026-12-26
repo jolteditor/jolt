@@ -58,6 +58,7 @@ pub use editor::font_sample::EditorFont;
 pub use editor::font_size::FontSizeToReset;
 pub use editor::fragment::{LineNumbers, RangeMarker};
 pub use editor::gutter_icons::{BookmarkClick, GutterBookmark};
+pub use editor::hard_wrap::FieldMargin;
 pub use editor::highlighting::code_spans;
 pub use editor::hover_popup::{DocumentationProvider, HoverDocumentation};
 pub use editor::inlay_hints::{ColorProvider, InlayHint, InlayHintProvider};

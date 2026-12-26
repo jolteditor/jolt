@@ -652,7 +652,7 @@ impl LanguageServers {
                     if found.iter().any(|known| known.text == action.title) {
                         continue;
                     }
-                    let (this, path, text) = (this.clone(), path.clone(), action.title.clone().into());
+                    let (this, path, text) = (this.clone(), path.clone(), action.title.clone());
                     let changed = clients.get(&run).cloned().map(|client| {
                         let (action, path) = (action.clone(), path.clone());
                         Rc::new(move |cx: &mut App| {
@@ -661,10 +661,10 @@ impl LanguageServers {
                             cx.background_spawn(async move { changed?.await })
                         }) as jolt_editor::ChangedText
                     });
-                    let run = Rc::new(move |window: &mut Window, cx: &mut App| {
+                    let run = move |window: &mut Window, cx: &mut App| {
                         this.update(cx, |this, cx| this.run_action(run, action.clone(), &path, version, window, cx)).ok();
-                    });
-                    found.push(ContextAction { text, fixes, run, changed });
+                    };
+                    found.push(ContextAction { fixes, changed, ..ContextAction::new(text, run) });
                 }
             };
             for (run, severity, asked) in fixes {

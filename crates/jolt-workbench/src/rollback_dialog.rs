@@ -16,24 +16,24 @@ use gpui::{
     div, px, size,
 };
 use jolt_git::{Change, FileStatus, Repository};
+use jolt_settings::AppProperties;
 use jolt_ui::action_toolbar::{self, ActionToolbar};
 use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::colored_text::{IPAD_LEFT, TEXT_BORDER, fragments};
 use jolt_ui::icons::general;
-use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeRow};
+use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeRow};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics};
 
 use crate::changes_ui::{LegendCounts, inclusion_cell, legend_fragments};
 use crate::stage_tree::{self, NodeId};
 
-/// The DSL panel's layout (`createCenterPanel`): the browser 4 pixels in (its visual padding),
-/// 6 above the legend row, whose `SimpleColoredComponent` is 21 tall, 8 above the check box's
-/// row, and 2 under it.
+/// The DSL panel's layout (`createCenterPanel`): the browser 4 pixels in (its visual padding), the legend, whose
+/// `SimpleColoredComponent` is 21 tall, and the check box, each with its own gap above and below (`verticalComponentGap`, less the
+/// check box's insets).
 const BROWSER_X: f32 = 4.;
 const LEGEND_GAP: f32 = 6.;
 const LEGEND_HEIGHT: f32 = 21.;
-const CHECKBOX_GAP: f32 = 8.;
-const BOTTOM_GAP: f32 = 2.;
+const CHECKBOX_GAP: f32 = 2.;
 /// The browser's scroll pane: its border, and the tree's least viewport
 /// (`AsyncChangesTree.getPreferredScrollableViewportSize`).
 const SCROLL_BORDER: f32 = 1.;
@@ -41,6 +41,7 @@ const VIEWPORT: (f32, f32) = (350., 400.);
 /// The browser's `minimumSize`, both ways.
 const BROWSER_MINIMUM: f32 = 100.;
 const DELETE_ADDED: &str = "Delete local copies of added files";
+const DELETE_ADDED_KEY: &str = "delete.locally.added.files";
 
 pub(crate) struct RollbackDialog {
     repository: Repository,
@@ -67,8 +68,7 @@ impl RollbackDialog {
         crate::diff_window::open(chain, index, cx);
     }
 
-    /// The dialog over the repository's changes, `include` checked (`setIncludedChangesBy`), the
-    /// tree open down to them and the first selected (`resetTreeState`).
+    /// The dialog over the repository's changes, `include` checked (`setIncludedChangesBy`).
     pub fn new(repository: Repository, project_root: &Path, include: &[PathBuf], cx: &mut Context<Self>) -> Self {
         let changes = repository.status().map(|status| status.changes).unwrap_or_default();
         let module = project_root.strip_prefix(repository.root()).map(Path::to_path_buf).unwrap_or_default();
@@ -77,6 +77,7 @@ impl RollbackDialog {
         let included: HashSet<PathBuf> =
             changes.iter().filter(|change| include.contains(&change.path)).map(|change| change.path.clone()).collect();
         let view = cx.weak_entity();
+        let width_view = view.clone();
         // `ChangesTree`'s speed search, a change by its file name.
         let search_texts = stage_tree::SearchTexts::default();
         stage_tree::fill_search_texts(&search_texts, &nodes, repository.root(), &module, true);
@@ -86,56 +87,49 @@ impl RollbackDialog {
                 None => jolt_ui::tree::paint_nothing(),
             };
             let mut tree = Tree::new(TreeLayout::from_theme(cx), renderer, cx).scrolls_sideways(false);
+            // `ChangesTree.getToggleClickCount` -1.
+            tree.set_double_click_any_row(true);
             tree.set_search_text(move |id: &NodeId| search_texts.borrow().get(id).cloned().unwrap_or_default());
+            tree.set_cell_width(move |row, window, cx| {
+                let Some(view) = width_view.upgrade() else { return 0. };
+                let node = stage_tree::find(&view.read(cx).nodes, &row.id);
+                node.map_or(0., |node| {
+                    crate::changes_ui::CHECKBOX_WIDTH
+                        + stage_tree::node_cell(node, crate::project_view::file_icon_for, 0., cx.theme()).preferred_width(window, cx)
+                })
+            });
             tree
         });
-        let roots = stage_tree::tree_nodes(&nodes);
-        // The nodes over the included files open, and the first of those files selected.
-        let mut open = Vec::new();
-        let mut first = None;
-        fn walk(
-            nodes: &[stage_tree::Node],
-            included: &HashSet<PathBuf>,
-            path: &mut Vec<NodeId>,
-            open: &mut Vec<NodeId>,
-            first: &mut Option<NodeId>,
-        ) {
-            for node in nodes {
-                if let Some(file) = &node.file
-                    && included.contains(&file.path)
-                {
-                    open.extend(path.iter().cloned());
-                    first.get_or_insert_with(|| node.id.clone());
-                }
-                path.push(node.id.clone());
-                walk(&node.children, included, path, open, first);
-                path.pop();
+        // `ChangesBrowserBase.onDoubleClick`, also for Enter.
+        cx.subscribe(&tree, |this, _, event: &TreeEvent<NodeId>, cx| {
+            if let TreeEvent::Activated(_) = event {
+                this.show_diff(cx);
             }
-        }
-        walk(&nodes, &included, &mut Vec::new(), &mut open, &mut first);
-        open.extend(nodes.iter().map(|node| node.id.clone()));
+        })
+        .detach();
+        let roots = stage_tree::tree_nodes(&nodes);
         tree.update(cx, |tree, cx| {
             tree.set_roots(roots, cx);
-            tree.expand_all_of(open, cx);
-            tree.select(first, cx);
+            stage_tree::reset_tree_state(tree, &nodes, &included, cx);
         });
-        Self { repository, changes, nodes, included, tree, delete_added: false }
+        let delete_added = AppProperties::get(DELETE_ADDED_KEY).and_then(|value| value.as_bool()).unwrap_or(false);
+        Self { repository, changes, nodes, included, tree, delete_added }
     }
 
     pub fn tree_focus(&self, cx: &App) -> FocusHandle {
         self.tree.focus_handle(cx)
     }
 
-    /// The center panel's preferred size, as the dialog packs it: before the browser's toolbar has its actions and
-    /// the tree its changes, without which the legend is hidden (`CommitLegendComponent.update`).
+    /// The center panel's preferred size, as the dialog packs it: before the tree has its changes, without which the legend is
+    /// hidden (`CommitLegendPanel.update`).
     pub fn preferred_size(cx: &App) -> Size<f32> {
-        let browser = action_toolbar::loading_height(cx.theme()) + VIEWPORT.1 + 2. * SCROLL_BORDER;
-        size(BROWSER_X + VIEWPORT.0 + 2. * SCROLL_BORDER, browser + CHECKBOX_GAP + checkbox::HEIGHT + BOTTOM_GAP)
+        let browser = action_toolbar::height(cx.theme()) + VIEWPORT.1 + 2. * SCROLL_BORDER;
+        size(BROWSER_X + VIEWPORT.0 + 2. * SCROLL_BORDER, browser + checkbox::HEIGHT + 2. * CHECKBOX_GAP)
     }
 
     /// The center panel's least size, with its legend shown.
     pub fn minimum_size(window: &Window, cx: &App) -> Size<f32> {
-        let rest = LEGEND_GAP + LEGEND_HEIGHT + CHECKBOX_GAP + checkbox::HEIGHT + BOTTOM_GAP;
+        let rest = LEGEND_HEIGHT + 2. * LEGEND_GAP + checkbox::HEIGHT + 2. * CHECKBOX_GAP;
         size((BROWSER_X + BROWSER_MINIMUM).max(CheckBox::width(DELETE_ADDED, window, cx)), BROWSER_MINIMUM + rest)
     }
 
@@ -146,6 +140,7 @@ impl RollbackDialog {
     /// `RollbackWorker.doRollback` with the included changes.
     pub fn rollback(&self) -> jolt_git::Result<()> {
         let changes: Vec<Change> = self.changes.iter().filter(|change| self.included.contains(&change.path)).cloned().collect();
+        AppProperties::set(DELETE_ADDED_KEY, self.delete_added.into());
         self.repository.rollback(&changes, self.delete_added)
     }
 
@@ -189,7 +184,7 @@ impl RollbackDialog {
         let (id, included, row_height) = (id.clone(), self.inclusion(id), state.row_height);
         std::rc::Rc::new(move |_, _| {
             let (view, id) = (view.clone(), id.clone());
-            inclusion_cell(included, cell.clone(), row_height, move |cx| {
+            inclusion_cell(included, cell.clone(), row_height, false, move |cx| {
                 view.update(cx, |this, cx| this.toggle(&id, cx)).ok();
             })
         })
@@ -247,7 +242,6 @@ impl Render for RollbackDialog {
             .size_full()
             .flex()
             .flex_col()
-            .pb(px(BOTTOM_GAP))
             .child(
                 // `LocalChangesBrowser`: its toolbar over the tree's scroll pane.
                 div()
@@ -259,26 +253,24 @@ impl Render for RollbackDialog {
                     .child(toolbar)
                     .child(div().flex_1().min_h_0().border_1().border_color(border).child(self.tree.clone())),
             )
-            .child(
-                // `CommitLegendComponent`'s `SimpleColoredComponent`.
-                div().flex_none().mt(px(LEGEND_GAP)).ml(px(BROWSER_X)).h(px(LEGEND_HEIGHT)).relative().child(
+            // `CommitLegendPanel`'s `SimpleColoredComponent`, which only shows with something to tell (`update`).
+            .children((!legend.is_empty()).then(|| {
+                div().flex_none().my(px(LEGEND_GAP)).ml(px(BROWSER_X)).h(px(LEGEND_HEIGHT)).relative().child(
                     fragments(legend, window, cx)
                         .absolute()
                         .left(px(IPAD_LEFT + TEXT_BORDER))
                         .top(metrics.top_for_baseline(metrics.colored_component_baseline(LEGEND_HEIGHT as i32)))
                         .line_height(metrics.line_height()),
-                ),
-            )
-            .child(div().flex_none().mt(px(CHECKBOX_GAP)).child(
-                CheckBox::new("delete-added", DELETE_ADDED, self.delete_added && has_added).enabled(has_added).on_toggle(
-                    move |checked, _, cx| {
-                        this.update(cx, |this, cx| {
-                            this.delete_added = checked;
-                            cx.notify();
-                        })
-                        .ok();
-                    },
-                ),
+                )
+            }))
+            .child(div().flex_none().my(px(CHECKBOX_GAP)).child(
+                CheckBox::new("delete-added", DELETE_ADDED, self.delete_added).enabled(has_added).on_toggle(move |checked, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.delete_added = checked;
+                        cx.notify();
+                    })
+                    .ok();
+                }),
             ))
     }
 }

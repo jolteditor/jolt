@@ -117,7 +117,29 @@ struct Current {
     _closing: Vec<gpui::Subscription>,
 }
 
+/// The editor whose popup shows: there is one at a time (`EditorMouseHoverPopupManager.myCurrentEditor`).
+#[derive(Default)]
+struct HoverOwner(Option<gpui::WeakEntity<Editor>>);
+
+impl gpui::Global for HoverOwner {}
+
 impl Editor {
+    /// The mouse moves over another editor than the popup's: it closes, unless the mouse goes to it. Whether it does.
+    fn leave_other_hover(&mut self, location: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let owner = cx.default_global::<HoverOwner>().0.clone().and_then(|owner| owner.upgrade());
+        let Some(owner) = owner.filter(|owner| *owner != cx.entity()) else { return false };
+        owner.update(cx, |owner, cx| {
+            let Some(current) = &owner.hover.current else { return false };
+            let tolerance = px((owner.metrics(cx).line_height / 3) as f32);
+            let target = current.popup.bounds.dilate(tolerance);
+            let stays = current.keep || owner.hover.tracker.is_moving_towards(location, Some(target));
+            if !stays {
+                owner.close_hover(cx);
+            }
+            stays
+        })
+    }
+
     /// `handleMouseMoved`.
     pub(super) fn on_hover_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         // The scroll bar is another component.
@@ -135,7 +157,7 @@ impl Editor {
             self.hover.pending = None;
             return;
         }
-        if self.hover_hint(event, window, cx) {
+        if self.leave_other_hover(window.bounds().origin + event.position, cx) || self.hover_hint(event, window, cx) {
             self.hover.pending = None;
             return;
         }
@@ -365,6 +387,8 @@ impl Editor {
                 (None, Some(show))
             }
         };
+        let owner = HoverOwner(Some(cx.weak_entity()));
+        cx.set_global(owner);
         self.hover.current = Some(Current {
             popup,
             offset,

@@ -364,6 +364,14 @@ impl Frame {
         (recolored(styles, signs.into_iter(), gpui::transparent_black()), places, color)
     }
 
+    /// The columns of the row `line` that a soft wrap's signs and indent take.
+    pub(super) fn wrap_columns(&self, line: usize) -> Vec<Range<usize>> {
+        let Some(projection) = &self.projection else { return Vec::new() };
+        let first = self.document.char_index(line, 0);
+        let end = first + self.document.line_len(line);
+        projection.wrap_signs(first..end).map(|at| at.start.max(first) - first..at.end.min(end) - first).collect()
+    }
+
     /// Where the placeholders of what is folded show in the lines `lines`.
     pub(super) fn placeholders(&self, lines: Range<usize>) -> Vec<Range<usize>> {
         let Some(projection) = self.projection.as_ref().filter(|_| !lines.is_empty()) else { return Vec::new() };

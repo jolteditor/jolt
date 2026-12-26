@@ -7,7 +7,7 @@
 //! text (`ChangesTreeCellRenderer`), and the legend of what an operation takes
 //! (`CommitLegendComponent`).
 
-use gpui::{AnyElement, App, InteractiveElement as _, IntoElement, Window};
+use gpui::{AnyElement, App, InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, Window};
 use jolt_git::FileStatus;
 use jolt_ui::ActiveTheme;
 pub(crate) use jolt_ui::checkbox_tree::CHECKBOX_WIDTH;
@@ -21,18 +21,25 @@ use crate::commit_view::status_color;
 const SEPARATOR: &str = "   ";
 
 /// A changes tree cell with its inclusion check box: checked when the node's files are all
-/// included, empty when none are, the third state between. The box takes the press
-/// (`CheckboxTreeHelper`), so the row keeps its selection, and toggles on release.
+/// included, empty when none are, the third state between. A click toggles it, whose press selects the row like any other
+/// (`ChangesTree.installCheckBoxClickHandler`). A double click toggles it twice and, unless `folds`, does nothing else
+/// (`ChangesTreeHandlers.MyDoubleClickListener`).
 pub(crate) fn inclusion_cell(
     included: Option<bool>,
     cell: ColoredCell,
     row_height: f32,
+    folds: bool,
     on_toggle: impl Fn(&mut App) + 'static,
 ) -> AnyElement {
     checkbox_cell(included, cell, row_height, |checkbox| {
         checkbox
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| on_toggle(cx))
+            .id("inclusion")
+            .on_mouse_down(gpui::MouseButton::Left, move |event, _, cx| {
+                if event.click_count > 1 && !folds {
+                    cx.stop_propagation();
+                }
+            })
+            .on_click(move |_, _, cx| on_toggle(cx))
             .into_any_element()
     })
 }

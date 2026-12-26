@@ -57,8 +57,10 @@ pub(crate) mod font_sample;
 pub(crate) mod font_size;
 pub(crate) mod fragment;
 mod glide;
+mod go_to_line;
 pub(crate) mod gutter_icons;
 mod gutter_mouse;
+pub(crate) mod hard_wrap;
 pub(crate) mod highlighting;
 pub(crate) mod hover_popup;
 pub(crate) mod inlay_hints;
@@ -744,6 +746,8 @@ pub struct Editor {
     plain_bar: Option<Entity<Scrollbar>>,
     /// Whether an embedded editor has scroll bars.
     field_bars: bool,
+    field_margin: Option<hard_wrap::FieldMargin>,
+    auto_wrap: Option<hard_wrap::AutoWrap>,
     /// Whether the text gets the full analysis (`FileHighlightingSetting.FORCE_HIGHLIGHTING`), as
     /// a project file's does; the status icon shows its finished analysis as `InspectionsOK`,
     /// or as `InspectionsOKEmpty` for text with less (a revision outside the project).
@@ -1598,6 +1602,8 @@ impl Editor {
             excerpt: None,
             plain_bar: None,
             field_bars: false,
+            field_margin: None,
+            auto_wrap: None,
             inspected: Inspected::Fully,
             programmatic: false,
             kind: EditorKind::MainEditor,
@@ -3180,6 +3186,8 @@ impl Editor {
             transparent: self.joins_step.take().is_some_and(|step| step > 0 && step == self.undo.len()) && !typing,
         };
         let goes_on = typing && self.is_still_typing(edit.caret_before);
+        // A line break that came with typing.
+        let edit = Edit { transparent: edit.transparent || goes_on && self.undo.last().is_some_and(|step| step.transparent), ..edit };
         self.apply(start, end, &edit.inserted, after, cx);
         match self.undo.last_mut() {
             // Consecutive typing is one undo step, between a pair too.
@@ -3961,7 +3969,7 @@ impl Editor {
         let number_font_size = (self.font_size.unwrap_or(theme.editor_font_size) + px(LINE_NUMBER_FONT_SIZE_DELTA)).max(px(1.));
         let projection = self.projection(cx);
         let pos = |q| projection.as_ref().map_or(q, |p| p.visual(q));
-        let span = |(a, b)| (pos(a), pos(b));
+        let span = |(a, b)| (pos(a), projection.as_ref().filter(|_| a < b).map_or_else(|| pos(b), |view| view.visual_end(b)));
         let place = |range: &std::ops::Range<usize>, folded| match projection.as_ref().and_then(|p| p.placeholder_around(range)) {
             Some(placeholder) => (folded == diagnostics::Folded::Shown).then_some((placeholder, true)),
             None => Some((span((self.position_of(range.start), self.position_of(range.end))), false)),
@@ -4085,9 +4093,12 @@ impl Editor {
             right_margin: match self.kind {
                 EditorKind::Example => usage_example::RIGHT_MARGIN,
                 EditorKind::Sample => color_sample::RIGHT_MARGIN,
-                _ => self.document.right_margin(),
+                _ => self.field_margin.map_or_else(|| self.document.right_margin(), |margin| margin.column),
             },
-            right_margin_shown: self.kind == EditorKind::Sample || EditorSettings::get(cx).right_margin,
+            right_margin_shown: match self.field_margin {
+                Some(margin) => margin.shown,
+                None => self.embedded.is_none() && (self.kind == EditorKind::Sample || EditorSettings::get(cx).right_margin),
+            },
             has_separators: EditorSettings::get(cx).method_separators
                 && matches!(self.kind, EditorKind::MainEditor | EditorKind::Diff | EditorKind::Preview | EditorKind::Definition),
             soft_margins: self.sample.as_ref().map(|sample| sample.soft_margins.clone()).unwrap_or_default(),
@@ -4345,7 +4356,12 @@ impl Render for Editor {
         let status_shown = self.kind.error_stripe_visible();
         // A sample's `DumbTrafficLightRenderer` has nothing to show, but keeps the room (`RedesignedInspectionsManager`).
         let has_status = status_shown && self.kind != EditorKind::Sample && self.inspected != Inspected::Not;
-        let status_panel = (has_status && embedded.is_none()).then(|| self.status_panel(status_colors, gutter.width, window, cx));
+        // `setTrafficLightIconVisible`: a field without its widget keeps no room for it.
+        let status_has_room = status_shown && (embedded.is_none() || self.field_has_status());
+        // In a modal dialog a field's widget has its room but stays empty: `trafficLightIconUpdateQueue` sets a new status
+        // without a modality, so not before the dialog has closed.
+        let has_status = has_status && status_has_room && (embedded.is_none() || !jolt_ui::dialog::is_modal(window, cx));
+        let status_panel = has_status.then(|| self.status_panel(status_colors, gutter.width, window, cx));
         let hint = self.render_hint(cx);
         let balloons = self.balloons.render(&cx.entity(), window, cx);
         let parameters = self.render_parameters(cx);
@@ -4479,7 +4495,7 @@ impl Render for Editor {
                             .absolute()
                             .when(mirrored, |d| d.left_0())
                             .when(!mirrored, |d| d.right_0())
-                            .top(if !status_shown || embedded.is_some() {
+                            .top(if !status_has_room {
                                 px(0.)
                             } else if small_status || !has_status {
                                 STATUS_ICON_SIZE
@@ -4783,7 +4799,7 @@ impl Frame {
         }
 
         // The right margin (`paintRightMargin`): `(int)(left inset + margin * space width)`.
-        if self.right_margin_shown && !embedded {
+        if self.right_margin_shown {
             let soft = self.scheme.color("VISUAL_INDENT_GUIDE").map(hsla);
             let soft = soft.into_iter().flat_map(|color| self.soft_margins.iter().map(move |margin| (*margin, color)));
             for (margin, color) in soft.chain(self.colors.right_margin.map(|color| (self.right_margin, color))) {
@@ -5586,14 +5602,23 @@ impl Frame {
         let stub = self.metrics.stub_width;
         let min_x = f32::from(text_area.origin.x - self.scroll.x);
         let leading_range = inside(leading.left, leading.right - stub);
-        let mut trailing_range = inside(trailing.left, trailing.right);
+        // The last row's part starts at its text, after a soft wrap's sign (`visualLineToOffset`).
+        let x_of = |line: usize, column: usize| {
+            let (display, shaped) = self.measured_line(line, text_area.size.width, window);
+            min_x + f32::from(display.x_for_column(column, &shaped, &self.metrics))
+        };
+        let indent = self.wrap_columns(end.line).first().filter(|columns| columns.start == 0).map(|columns| columns.end);
+        let trailing_left = indent.map_or(trailing.left, |column| x_of(end.line, column).min(trailing.right));
+        let mut trailing_range = inside(trailing_left, trailing.right);
         // An empty range at the text's start goes the other way.
         if trailing.left == trailing.right && trailing.left <= min_x {
             trailing_range = (trailing.left, trailing.right + 1.);
         }
-        // `XCorrector.maxX`: the widest line but the last, of those in view.
-        let lines = self.rows(start, end, first, last.min(end.line - 1), bounds, text_area, false, window);
-        let widest = lines.iter().map(|row| row.right - stub - 1.).fold(leading_range.1, f32::max);
+        // `XCorrector.maxX`: the widest line but the last, of those in view, with the sign of a soft wrap at its end
+        // (`EditorSizeManager.calculateLineWidth`).
+        let lines = start.line.max(first)..(end.line - 1).min(last) + 1;
+        let widths = lines.map(|line| (x_of(line, self.document.line_len(line)) - min_x).trunc());
+        let widest = widths.map(|width| min_x + width - 1.).fold(leading_range.1, f32::max);
         Some(Outline {
             leading: (leading_range.0, leading.top),
             trailing: (trailing_range.0, trailing_range.1, trailing.top),

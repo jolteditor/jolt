@@ -515,6 +515,10 @@ impl TextField {
     }
 
     /// Enables or disables the field: a disabled one shows its text in the inactive color.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
     pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.enabled != enabled {
             self.enabled = enabled;
@@ -1110,7 +1114,7 @@ impl Render for TextField {
                             let baseline = match fixed_baseline {
                                 Some(baseline) => baseline,
                                 None if style.top_aligned => metrics.ascent,
-                                None => metrics.string_y(height),
+                                None => metrics.field_baseline(height),
                             };
                             let top = bounds.origin.y + metrics.top_for_baseline(baseline);
                             // The line's rectangle (`modelToView`), at whole pixels: the baseline

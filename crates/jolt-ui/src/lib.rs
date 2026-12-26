@@ -21,6 +21,7 @@ pub mod color_picker;
 pub mod color_util;
 pub mod colored_text;
 pub mod combo_box;
+pub mod combo_box_button;
 pub mod component_popup;
 pub mod content_tab;
 pub mod content_tab_strip;

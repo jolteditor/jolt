@@ -20,6 +20,10 @@ menu bar's unported items end with "(unported)".
 Notes are short bullets: **Works** (what is done), **Missing** (gaps), **Checked** (compared with
 the reference build) and **Differs** (known differences that aren't gaps to fill).
 
+Comparisons made before 2026-12-26 let parts be a point apart without saying so. Since then they don't. Compared again that way
+in Islands Light: all settings pages, the main window with the Commit and Git tool windows, the Git dialogs but for Unstash and
+Remotes, Search Everywhere, Find in Files, Recent Files, the Branches and File Structure popups, Go to Line and Rollback.
+
 ## Languages
 
 What Jolt does for each language. The colors come from tree-sitter, the rest from the language's server,
@@ -292,6 +296,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - A press, F2 or typing edits a cell; Enter, Tab, the arrows and a press elsewhere keep the text, Escape gives the old one back.
   - Enter in the table itself presses the dialog's button. Where the table or tree has an Edit button (Git Remotes, Postfix
     Completion), it edits the selected row.
+  - Page Up, Page Down, ⌃Home and ⌃End in every table; with ⇧ they and the arrows select several rows where that is allowed.
   - Cells with a list of values and with check boxes; the grid, the border of the cell with the focus, the hint of a cut-off
     cell; a table that is turned off.
 - **Checked** against the reference: both dialogs in every state above, dark; File Nesting also light and compact; its error message
@@ -301,6 +306,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - After Reset to Default with no rows left, IntelliJ's Remove button stays enabled.
   - The focused check box cell has the border of the other cells; IntelliJ on macOS shows one from Java's own look.
   - Space ticks the focused check box; in the reference it did nothing.
+- **Not checked:** the page keys in each table; a unit test has the reference's rows and scroll places.
 - **Missing:** dragging rows in tables with Up and Down buttons; scrolling while dragging past a table's edge; File Nesting's
   default rules, which IntelliJ's plugins supply.
 
@@ -342,7 +348,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Differs:** typed letters look for the text shown; IntelliJ for the value's own name (`toString`), which may be another.
 - **Not checked:** Tag's, Unstash's and Push's lists; boxes in table cells; path fields with a history; the edges on screen; a long
   list scrolled by dragging; Linux and Windows.
-- **Missing:** speed search in the closed box (`ComboboxSpeedSearch`: Git's repository field).
+- **Missing:**
+  - Speed search in the closed box (`ComboboxSpeedSearch`: Git's repository field).
+  - A box whose field is an editor (`EditorTextField`): the branch fields of Merge, Pull and Rebase, and Rename's name. Jolt has
+    a text field there, so the selection's color and the editor's own keys differ.
 
 #### Completion in branch fields
 
@@ -480,6 +489,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     moves extend the selection. The keys are the keymap's.
   - Clicks select without scrolling the row into view; keys scroll to it, at the first and last row with the space around them.
   - A right click below the rows opens the menu for what is selected.
+  - The changes trees with check boxes: a click anywhere left of the icon ticks a row and selects it.
   - The hint with a cut-off row's text goes with its tree.
   - Hover follows the mouse only (a key press leaves it).
 - **Checked:** the Select Paths to Filter by dialog; the keys in the Project, Bookmarks and Keymap trees.
@@ -523,7 +533,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Works:** overlay and legacy styles as the system prefers. The overlay thumb shows on layout and
   on scroll and hides 700 ms later; in a modal dialog the frame's thumbs wait for it to close (see
   fork-candidates).
-- **Checked:** the Select Paths to Filter by dialog.
+- **Checked:** the Select Paths to Filter by dialog; a tree with both bars (the vertical one goes down to the corner, except
+  where bars take room from the content).
 - **Missing:** unchecked on Linux and Windows.
 
 #### Main toolbar
@@ -1379,6 +1390,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   lines, a long line and in the replace mode. The match limit's link (hovered, clicked), the counts, bad and
   vague patterns, empty matches and the replace buttons' focus ring; the Tab order, the keys in the
   fields and dragging their bars in Jolt only.
+  A match that ends where a line wraps, against the reference, light.
 - **Missing:**
   - Non-Project Files Protection before editing a file outside the project; the Replace buttons' mnemonics.
   - Undoing a Replace All forgets the exclusions between its matches.
@@ -1788,7 +1800,7 @@ What the language servers tell about a declaration, in a row of its own above it
 | Feature | What it is | Status |
 |---|---|---|
 | [Search Everywhere](#search-everywhere) | Go to File, actions and other contributors | Partial |
-| [Go to Line](#go-to-line) | Jump to a line and column | Partial |
+| [Go to Line](#go-to-line) | Jump to a line and column | Partial: not in comparisons and dialogs |
 | [Find in Files](#find-in-files) | Project-wide text search and replace | Partial |
 | [Find tool window](#find-tool-window) | A search's results in a tree, by tab | Partial |
 | [Recent files and locations](#recent-files-and-locations) | Navigation history, Back and Forward | Partial |
@@ -1803,7 +1815,8 @@ What the language servers tell about a declaration, in a row of its own above it
 
 #### File structure
 
-- **Works** (`file_structure_popup.rs`), in files whose language server knows what they declare:
+- **Works** (`file_structure_popup.rs`), in files whose language server knows what they declare; for others the popup says
+  "No structure":
   - The File Structure popup (⌘F12, Navigate menu): the file's symbols as a tree with their details, the one the
     caret is in selected. It keeps its size and place for each project.
   - Typing, or pasting with ⌘V, searches the names and narrows the tree down to the matches and what they are in;
@@ -1825,7 +1838,7 @@ What the language servers tell about a declaration, in a row of its own above it
   - Files without a language server, and structure from tree-sitter for them.
   - The popup following edits while it is open; the icon that shows it is updating.
 - **Checked:** against the reference's popup for a Java file, light and dark: size, place, title, toolbar, first rows,
-  search field, "not found", the gear's menu. Only text and icon edges differ. In Jolt with ty: each key and
+  search field, "not found", the gear's menu. Only text and icon edges differ. Without a structure, also while searching. In Jolt with ty: each key and
   click above, resizing. The tool window, light: header, gear menu, context menu, "No structure"; in Jolt also edits,
   undo, switching files, both gear options, and Go.
 - **Not checked:** the popup's edges on screen, Rust, deprecated symbols, the tool window in dark or docked
@@ -1917,8 +1930,13 @@ What the language servers tell about a declaration, in a row of its own above it
 
 #### Go to Line
 
-- **Works:** opens from the status bar's caret position.
-- **Missing:** IntelliJ's dialog (it is an input popup), relative `+N`/`-N`.
+- **Works** (`goto_line_dialog.rs`, `editor/go_to_line.rs`):
+  - ⌘L, the Navigate menu and the status bar's caret position open the dialog, with the caret's place in it, selected.
+  - `line:column`, a line or a column alone, `+N` and `-N` from the caret's line; spaces, commas and other signs between them too.
+    A number past the end goes to the last line or the line's end. What can't be read leaves the dialog open.
+- **Checked** against the reference, light: the dialog as it opens and resized; 16 texts typed, with the caret after each.
+- **Not checked:** relative lines with folded text (unit test only).
+- **Missing:** the editors in comparisons and dialogs.
 
 #### Go to Declaration
 
@@ -3045,9 +3063,9 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 #### Settings dialog
 
-- **Works:** 31 of 64 pages (the Color Scheme pages, Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code Completion and its
-  Popup, Smart Keys and its HTML/CSS, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git, Default Exclusions, Actions on
-  Save); the rest are empty.
+- **Works:** 32 of 64 pages (the Color Scheme pages, Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code
+  Completion and its Popup, Smart Keys and its HTML/CSS, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
+  [Commit](#commit), Default Exclusions, Actions on Save); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.
   - Appearance: smooth scrolling and the two mnemonics options are saved but not applied; antialiasing not saved; Background
@@ -3056,7 +3074,15 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     variant's comparison when its box gets the focus by Tab.
   - Embedded editors have no context menu, except the Font page's preview: the color schemes' previews, the bodies of
     live and postfix templates.
-  - Git: the button that widens the protected branches field (`ExpandableTextField`).
+  - Git: the button that widens the protected branches field, with one branch per line in its popup (`ExpandableTextField`).
+  - Editor Tabs: tabs in one row that shrink, or in several; pinned tabs in their own row; Mark modified; Show full path on mouse
+    hover; the tab order; the opening policy but for the preview tab, and the closing policy.
+  - Code Folding: the JSON group. HTML colors: the levels of the tag tree. Keymap: the groups Tool Windows, External Tools,
+    External Build Systems and Debugger Actions. Actions on Save: Rearrange code, Update copyright, Build project and
+    the choice of an inspection profile.
+  - Pages that the tree lacks: Gutter Icons, Advanced Settings, Auto Import, Console, Copyright, Emmet, Language Injections, Natural
+    Languages, TextMate Bundles, Passwords.
+  - Empty under Version Control: Changelists, Confirmation, Directory Mappings, File Status Colors, Issue Navigation, Log, Shelf.
   - Inlay Hints: only Code vision.
   - Editor Appearance: rendered documentation and focus on the current declaration are left out.
   - System Settings: only the idle time, saving when switching applications, syncing in the background and when switching
@@ -3275,7 +3301,19 @@ Apache 2.0.
   - The message stays after a commit and when the project is opened again. The message that git prepares for a merge or a squash,
     and the text of `commit.template`, come into the field; a template's comment lines are left out of the commit.
   - Long lines wrap in the field, which scrolls with a bar of its own.
+  - The message is checked for a blank line after the subject and for too long lines, as the settings say: underlines, the
+    error under the mouse, a bulb, and ⌥⏎ with what adds the line, wraps one line or reformats the whole message (⌥⌘L). F2 goes
+    to the next problem.
+  - The margin line, and wrapping while typing (with one caret).
+  - Settings | Version Control | Commit: the three checks with their severity and lengths, the margin, wrapping while typing,
+    clearing the initial message. Enabling and severities also by keys and in the table's popup.
+  - The Rollback dialog opens with everything unfolded, or down to the chosen files. A double click or Enter shows the diff; "Delete
+    local copies" is remembered.
+  - Renamed and moved files say where they were, also in the staging area, the log and Push.
 - **Checked:**
+  - The settings page in light: at rest, with each check chosen, off, with another severity and with unsaved changes; its
+    keys and Reset. The message's underlines, popup and list; 24 wrapped texts, and ones wrapped while typing.
+  - The Rollback dialog in light: nothing, all and one file chosen, the box ticked and disabled, both scroll bars.
   - The message, its border, the buttons and the red text against IntelliJ with the focus in the message, the tree and an editor
     (light). The amended message's selection by eye.
   - The history's list with eight messages, its place, hovered rows and what the field shows meanwhile; cancelling; wrapped and
@@ -3285,16 +3323,20 @@ Apache 2.0.
 - **Not checked:** the staging area's texts and balloons against IntelliJ; a red text that is taller than one line; the
   history's list while searching against IntelliJ, and its edges on screen.
 - **Missing:**
-  - The message's inspections (line lengths, the empty line after the subject) with their settings, the margin line, and Reformat
-    Commit Message (⌥⌘L there).
   - ⌥⇧⏎, which lists the other ways to commit.
   - Shelve and View Options in the Changes toolbar do nothing.
   - The commit options gear and the amend link.
-  - "Clear initial commit message", which is on a settings page that Jolt doesn't have yet.
   - Spell checking in the message.
+  - On the settings page: Edit Severities…, and the severities Grammar Error, Typo and Style Suggestion; ⌘C for a row's text. The
+    checks before a commit show but do nothing (Reformat code, Optimize imports, Cleanup, Analyze code, Check TODO, running
+    them after the commit); Rearrange code, Update copyright and Run Configuration aren't there.
   - A changed template file is only noticed when the window refreshes.
   - Stash tab, partial staging, before-commit checks.
-  - Copy (the selected files' names) and Delete (rolls back a change, deletes an unversioned file) in the changes tree.
+  - In the changes tree and the Rollback dialog's: selecting several rows, Space to tick them, Copy (the selected files'
+    names). In the changes tree Delete (rolls back a change, deletes an unversioned file). The Rollback dialog's context menu and View
+    Options.
+  - Rolling back shows no progress, and an error only goes to the log file.
+- **Differs:** after a fix in the message IntelliJ leaves the bulb there, though nothing is left to do.
 - **To look into:**
   - At 1280×1000 in the default layout, the Commit tool window sits 5 px higher than the
     reference's.
@@ -3505,7 +3547,8 @@ Apache 2.0.
   - The dialog: content border, help button, resizing down to its content's minimum (588×329 with
     one stash), the list sized as `JBViewport` sizes it, rows as wide as their HTML label.
   - A cut-off stash row shows whole in a hint (see Expanded item hints).
-  - The Stash dialog's message has the message history (the clock, or ⌃M), and goes into it however the dialog closes.
+  - The Stash dialog's message has the message history (the clock, or ⌃M), and goes into it however the dialog closes. It is
+    checked like a commit's message.
 - **Checked:** with the Stashes tab turned off in the reference: the dialog's size and layout, and
   the row's hint at 650 wide (focused, after focus moved away, hovered unfocused).
 - **Differs:** the stash row's text is drawn up to a device pixel apart (an HTML label's float

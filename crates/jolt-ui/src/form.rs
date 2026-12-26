@@ -178,6 +178,7 @@ impl BorderedField {
 impl RenderOnce for BorderedField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focused = self.field.read(cx).has_focus(window);
+        let enabled = self.enabled && self.field.read(cx).is_enabled();
         let mut style = self.style.clone().unwrap_or_else(|| field_style(cx));
         if let Some(font) = self.font.clone() {
             style.font = font;
@@ -189,8 +190,8 @@ impl RenderOnce for BorderedField {
         let (text_x, text_right) = self.text_insets.unwrap_or((layout.text_left, layout.text_right));
         let theme = cx.theme();
         let width = self.width;
-        let takes_text = self.enabled && self.editable;
-        let ring = if let Some(color) = outline_ring(self.outline.filter(|_| self.enabled), focused, cx) {
+        let takes_text = enabled && self.editable;
+        let ring = if let Some(color) = outline_ring(self.outline.filter(|_| enabled), focused, cx) {
             div()
                 .absolute()
                 .left(px(FIELD_INSETS - 1.))

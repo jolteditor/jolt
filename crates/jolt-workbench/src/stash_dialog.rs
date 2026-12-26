@@ -20,7 +20,7 @@ use jolt_ui::combo_box::ComboBox;
 use jolt_ui::form_layout::{Cell, Padding, Row, layout, layout_dialog};
 use jolt_ui::popup_menu::ContextMenu;
 
-use crate::commit_message;
+use crate::commit_message::{self, CommitMessage};
 use crate::message_history::{self, FieldBounds};
 
 const ROOT_LABEL: &str = "Git Root:";
@@ -40,6 +40,7 @@ pub(crate) struct StashDialog {
     root: Entity<ComboBox>,
     branch: SharedString,
     message: Entity<Editor>,
+    message_view: Entity<CommitMessage>,
     message_field: FieldBounds,
     menu: ContextMenu,
     keep_index: bool,
@@ -56,7 +57,8 @@ impl StashDialog {
             combo.set_simple_renderer();
             combo
         });
-        let message = commit_message::editor("", "", window, cx);
+        let message_view = commit_message::field(project, "", "", window, cx);
+        let message = message_view.read(cx).editor().clone();
         cx.observe(&message, |_, _, cx| cx.notify()).detach();
         let history = message_history::on_shortcut(cx, |this: &mut Self, window, cx| {
             // Only the message is a `COMMIT_MESSAGE_CONTROL`.
@@ -71,6 +73,7 @@ impl StashDialog {
             root,
             branch: branch.unwrap_or_default().into(),
             message,
+            message_view,
             message_field: FieldBounds::default(),
             menu: ContextMenu::default(),
             keep_index: false,
@@ -137,7 +140,7 @@ impl StashDialog {
             .border_color(cx.theme().color_or("Borders.color", 0x26282C))
             .bg(jolt_ui::current_theme::editor::background(cx.theme()))
             .child(self.message_field.track())
-            .child(self.message.clone());
+            .child(self.message_view.clone());
         let mut message_cell = Cell::new(message, width, message_height, Padding::default(), None);
         // `CommitMessage` is a panel: the DSL gives it no component gaps.
         message_cell.is_panel = true;

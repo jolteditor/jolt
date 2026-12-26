@@ -1,7 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from platform/vcs-api/shared/src/com/intellij/openapi/vcs/VcsConfiguration.java.
 
-//! The commit messages that a project keeps: the last ones committed, and those that wait in the fields.
+//! The commit messages that a project keeps: the last ones committed, and those that wait in the fields. And how it commits.
 
 use std::path::Path;
 
@@ -16,9 +16,54 @@ const MAX_STORED_MESSAGES: usize = 25;
 const MESSAGES: &str = "MESSAGES";
 const LAST_MESSAGE: &str = "LAST_COMMIT_MESSAGE";
 const CHUNK_MESSAGE: &str = "LAST_CHUNK_COMMIT_MESSAGE";
-const CLEARS_MESSAGE: &str = "CLEAR_INITIAL_COMMIT_MESSAGE";
 /// The comment of the one change list there is (`LocalChangeList.getComment`), which IntelliJ keeps in `ChangeListManager`.
 const COMMENT: &str = "COMMENT";
+
+/// What is on or off for a project's commits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitOption {
+    /// "Clear initial commit message": a commit leaves the message empty.
+    ClearsMessage,
+    ShowsMargin,
+    WrapsTyping,
+    Reformats,
+    OptimizesImports,
+    CleansUp,
+    AnalyzesCode,
+    ChecksTodo,
+    /// "Run advanced checks after a commit is done".
+    PostponesChecks,
+}
+
+impl CommitOption {
+    fn key(self) -> &'static str {
+        match self {
+            Self::ClearsMessage => "CLEAR_INITIAL_COMMIT_MESSAGE",
+            Self::ShowsMargin => "USE_COMMIT_MESSAGE_MARGIN",
+            Self::WrapsTyping => "WRAP_WHEN_TYPING_REACHES_RIGHT_MARGIN",
+            Self::Reformats => "REFORMAT_BEFORE_PROJECT_COMMIT",
+            Self::OptimizesImports => "OPTIMIZE_IMPORTS_BEFORE_PROJECT_COMMIT",
+            Self::CleansUp => "CHECK_CODE_CLEANUP_BEFORE_PROJECT_COMMIT",
+            Self::AnalyzesCode => "CHECK_CODE_SMELLS_BEFORE_PROJECT_COMMIT",
+            Self::ChecksTodo => "CHECK_NEW_TODO",
+            Self::PostponesChecks => "NON_MODAL_COMMIT_POSTPONE_SLOW_CHECKS",
+        }
+    }
+
+    pub(crate) fn default(self) -> bool {
+        matches!(self, Self::ShowsMargin | Self::AnalyzesCode | Self::ChecksTodo | Self::PostponesChecks)
+    }
+}
+
+pub fn is_on(root: &Path, option: CommitOption) -> bool {
+    read(root)[option.key()].as_bool().unwrap_or_else(|| option.default())
+}
+
+pub fn set_on(root: &Path, option: CommitOption, on: bool) {
+    if is_on(root, option) != on {
+        write(root, option.key(), on.into());
+    }
+}
 
 fn read(root: &Path) -> Value {
     ProjectProperties::get(root, PROPERTY).filter(Value::is_object).unwrap_or_else(|| json!({}))
@@ -87,15 +132,6 @@ pub fn change_list_comment(root: &Path) -> String {
 
 pub fn set_change_list_comment(root: &Path, comment: &str) {
     write(root, COMMENT, comment.into());
-}
-
-/// "Clear initial commit message": a commit leaves the message empty.
-pub fn clears_initial_message(root: &Path) -> bool {
-    read(root)[CLEARS_MESSAGE].as_bool().unwrap_or_default()
-}
-
-pub fn set_clears_initial_message(root: &Path, clears: bool) {
-    write(root, CLEARS_MESSAGE, clears.into());
 }
 
 #[cfg(test)]

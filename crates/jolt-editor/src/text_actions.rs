@@ -170,6 +170,34 @@ fn wrap_line(text: &str, margin: usize, tab: usize) -> (String, Option<usize>) {
     (out, last)
 }
 
+/// Where to break a line that typing made longer than `margin`: a column in it, or none if that isn't of use
+/// (`AutoHardWrapHandler.wrapLineIfNecessary`).
+pub(crate) fn wrap_typed(doc: &Document, line: usize, margin: usize) -> Option<usize> {
+    let text: Vec<char> = doc.line(line).chars().take(doc.line_len(line)).collect();
+    let preferred = crate::column::position(doc, line, margin).column;
+    // A place past the preferred one is of no use, so none is looked for there.
+    let at = wrap_position(&text, preferred)?;
+    let is_blank = text[..at.min(text.len())].iter().all(|c| matches!(c, ' ' | '\t'));
+    (at > 0 && at <= preferred && !is_blank).then_some(at)
+}
+
+/// `lines` broken where they are longer than `margin`: what replaces what, and where the caret is in that.
+pub(crate) fn wrap_lines(doc: &Document, lines: Range<usize>, margin: usize) -> Option<(Range<usize>, String, usize)> {
+    let lines = lines.start..lines.end.min(doc.line_count());
+    let range = line_start(doc, lines.start)..line_end(doc, lines.clone().last()?);
+    let (mut text, mut caret) = (String::new(), None);
+    for line in lines.clone() {
+        if line > lines.start {
+            text.push('\n');
+        }
+        let before = text.chars().count();
+        let (wrapped, last) = wrap_line(&doc.text(line_start(doc, line), line_end(doc, line)), margin, doc.tab_size());
+        caret = last.map(|at| before + at).or(caret);
+        text.push_str(&wrapped);
+    }
+    Some((range, text, caret?))
+}
+
 /// Fill Paragraph in plain text: the lines around the caret up to blank ones become one, wrapped at the right margin.
 /// What replaces what, and where in it the last wrapped line starts.
 pub(crate) fn fill_paragraph(doc: &Document, caret: usize, margin: usize) -> Option<(Range<usize>, String, Option<usize>)> {

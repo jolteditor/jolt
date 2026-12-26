@@ -85,15 +85,19 @@ fn narrows_down() -> bool {
     AppProperties::get(NARROW_DOWN).and_then(|value| value.as_bool()).unwrap_or(true)
 }
 
-/// Shows what the file at `path` declares, which `client` knows (`ViewStructureAction`).
-pub(crate) fn show(path: PathBuf, client: &Client, area: &Entity<EditorArea>, root: PathBuf, window: &mut Window, cx: &mut App) {
-    let (Some(editor), Some(symbols)) = (area.read(cx).cached_editor(&path), client.file_symbols(&path)) else { return };
-    let caret = editor.read(cx).caret_offset();
+/// Shows what the file at `path` declares, which `client` knows (`ViewStructureAction`). Without one it says that there is no structure
+/// (`ViewStructureActionBase.isPopupAvailableFor`: the popup shows for every file).
+pub(crate) fn show(path: PathBuf, client: Option<&Client>, area: &Entity<EditorArea>, root: PathBuf, window: &mut Window, cx: &mut App) {
+    let symbols = client.and_then(|client| client.file_symbols(&path));
+    let caret = area.read(cx).cached_editor(&path).map_or(0, |editor| editor.read(cx).caret_offset());
     let frame = window.window_handle();
     let popup = cx.new(|cx| FileStructurePopup::new(path, area.downgrade(), root, frame, cx));
     popup.update(cx, |_, cx| {
         cx.spawn(async move |this, cx| {
-            let symbols = symbols.await;
+            let symbols = match symbols {
+                Some(symbols) => symbols.await,
+                None => None,
+            };
             this.update(cx, |this, cx| this.loaded(symbols, caret, cx)).ok();
         })
         .detach();
@@ -304,11 +308,7 @@ impl FileStructurePopup {
         let label = jolt_ui::mnemonic::without_marker(&jolt_ui::mnemonic::replace_mnemonic_ampersand(&text));
         let entries = move || vec![ListEntry::Item(ListItem::new(NARROW_DOWN, label.clone()).toggle(narrows_down()))];
         // `pointUnderneathOfAlignedHorizontally`: the menu's texts start where the icon does.
-        let theme = cx.theme();
-        let inner = theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8));
-        let inset = theme.int("Popup.Selection.leftRightInset", 8) as f32 + f32::from(inner.left);
-        let label = self.settings_bounds.get();
-        let position = point(label.left() + px(SETTINGS_BORDER - inset), label.bottom());
+        let position = jolt_ui::popup_window::underneath(self.settings_bounds.get(), SETTINGS_BORDER, cx);
         let chosen = |this: &mut Self, _: SharedString, _: &mut Window, cx: &mut Context<Self>| {
             AppProperties::set(NARROW_DOWN, (!narrows_down()).into());
             if !this.pattern.is_empty() {

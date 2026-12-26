@@ -1,5 +1,6 @@
 //! The IDE frame: the window of an open project.
 
+mod action_list;
 mod actions_on_save;
 mod amend_commit;
 mod analysis_ignore;
@@ -41,6 +42,7 @@ mod find_files;
 mod folding;
 mod git_operations;
 mod git_options;
+mod goto_line_dialog;
 mod hierarchy_view;
 mod inlay_hints;
 mod intention_preview;
@@ -477,9 +479,9 @@ pub fn debug_fixes(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<St
             _ => return Err(format!("not a kind: {kind}")),
         };
         let (editor, done) = (editors.first().ok_or("no editor")?.downgrade(), format!("Done: {text}"));
-        let run = std::rc::Rc::new(move |_: &mut gpui::Window, cx: &mut App| {
+        let run = move |_: &mut gpui::Window, cx: &mut App| {
             editor.update(cx, |editor, cx| editor.information_hint(done.clone(), cx)).ok();
-        });
+        };
         let editor = editors.first().ok_or("no editor")?.downgrade();
         let changed = (!replacements.is_empty()).then(|| {
             std::rc::Rc::new(move |cx: &mut App| {
@@ -488,7 +490,7 @@ pub fn debug_fixes(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<St
                 Task::ready(Some(replacements.chunks(2).fold(text, change)))
             }) as jolt_editor::ChangedText
         });
-        actions.push(ContextAction { text: text.to_owned().into(), fixes, run, changed });
+        actions.push(ContextAction { fixes, changed, ..ContextAction::new(text.to_owned(), run) });
     }
     let loading = spec == "loading";
     let provider: ActionProvider = std::rc::Rc::new(move |request, cx| {

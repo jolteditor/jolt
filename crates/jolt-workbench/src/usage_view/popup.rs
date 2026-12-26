@@ -1110,7 +1110,7 @@ fn cell_width(row: &Row, column: usize, last: usize, short_path: bool, window: &
 
 /// `JBFont.medium`.
 fn tag_font_size(cx: &App) -> Pixels {
-    jolt_ui::fonts::relative_size(cx.theme().ui_font_size, -1)
+    cx.theme().ui_font_size - px(1.)
 }
 
 fn current_text(cx: &App) -> String {

@@ -19,7 +19,7 @@ use gpui::{
 use jolt_ui::combo_box::Flat;
 use jolt_ui::drop_down_link::DropDownLink;
 use jolt_ui::list_popup::{ColoredRenderer, ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle, PopupWindow};
-use jolt_ui::text_metrics::java_string_width;
+use jolt_ui::text_metrics::{centered, java_string_width};
 use jolt_ui::{ActiveTheme, FontMetrics};
 
 /// The gap between the dialogs' rows and between the tags, which their layouts leave to MigLayout.
@@ -218,7 +218,7 @@ impl<T: GitOption> Options<T> {
             let text_width = f32::from(java_string_width(text, &font, theme.ui_font_size, window));
             // `TagButton`: a button's width with `margin.right`'s room for the close button.
             let width = (28. + text_width + 2. * insets).max(78.) + TAG_MARGIN_RIGHT - 2. * insets;
-            let text_x = insets + (((width - 2. * insets - TAG_MARGIN_RIGHT) - text_width) / 2.).floor();
+            let text_x = insets + centered(width - 2. * insets - TAG_MARGIN_RIGHT, text_width);
             let owner = cx.weak_entity();
             tags = tags.child(
                 div()

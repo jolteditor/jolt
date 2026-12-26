@@ -116,7 +116,7 @@ impl Editor {
         let in_gutter = event.position.x < self.text_left(self.painted.get().0, &self.gutter(cx), cx);
         let Some((start, end)) = self.selection().filter(|_| !in_gutter) else { return false };
         // `isPointAfterSelectionEnd`.
-        let after = event.position.x > self.x_of(self.visual(end, cx), window, cx)
+        let after = event.position.x > self.x_of(self.visual_end(end, cx), window, cx)
             && self.place_at(event.position, window, cx) > (end.line, crate::column::logical(&self.document, end));
         if at < start || at > end || at == end && after {
             return false;
@@ -128,6 +128,10 @@ impl Editor {
 
     fn visual(&self, position: Position, cx: &App) -> Position {
         self.projection(cx).map_or(position, |view| view.visual(position))
+    }
+
+    fn visual_end(&self, position: Position, cx: &App) -> Position {
+        self.projection(cx).map_or(position, |view| view.visual_end(position))
     }
 
     fn show_drop_caret(&mut self, at: Position, cx: &mut Context<Self>) {
@@ -192,7 +196,7 @@ impl Editor {
         let height = self.metrics(cx).line_height_px();
         let projection = self.projection(cx);
         let document = projection.as_ref().map_or(&self.document, |view| &view.doc);
-        let (start, end) = (self.visual(start, cx), self.visual(end, cx));
+        let (start, end) = (self.visual(start, cx), self.visual_end(end, cx));
         // Of a line break at the end, only its own line.
         let last_line = if end.column == 0 && end.line > start.line { end.line - 1 } else { end.line };
         let first = start.line.max((self.scroll.y / height).floor() as usize);

@@ -58,14 +58,6 @@ pub fn vertical_width(theme: &Theme) -> f32 {
     BUTTON_HEIGHT + insets.left + insets.right
 }
 
-/// The toolbar's height until its actions are known (`ActionToolbarImpl.addLoadingIcon`): an icon with an action
-/// button's border.
-pub fn loading_height(theme: &Theme) -> f32 {
-    const LOADING_ICON_SIZE: f32 = 16.;
-    let insets = insets(theme);
-    insets.top + LOADING_ICON_SIZE + 2. * BUTTON_INSET_Y + insets.bottom
-}
-
 /// The toolbar's preferred height.
 pub fn height(theme: &Theme) -> f32 {
     let insets = insets(theme);
@@ -324,7 +316,8 @@ impl ActionToolbar {
     pub fn preferred_width(&self, theme: &Theme) -> f32 {
         let insets = insets(theme);
         let (left, right) = self.insets_x.unwrap_or((insets.left, insets.right));
-        left + right + self.items.iter().map(Item::length).sum::<f32>()
+        let toolbars = if self.items.iter().any(|item| matches!(item, Item::Spacer)) { 2. } else { 1. };
+        toolbars * (left + right) + self.items.iter().map(Item::length).sum::<f32>()
     }
 
     /// A vertical toolbar (`SwingConstants.VERTICAL`), as tall as its panel.
@@ -358,7 +351,7 @@ impl ActionToolbar {
         self
     }
 
-    /// The rest of the buttons at the right end, as a second toolbar there.
+    /// The rest of the buttons at the right end, as a second toolbar with insets of its own (`TreeActionsToolbarPanel`).
     pub fn spacer(mut self) -> Self {
         self.items.push(Item::Spacer);
         self
@@ -397,25 +390,23 @@ impl RenderOnce for ActionToolbar {
         container.child(crate::size_aware::with_allocation(move |bounds, window, cx| {
             let split = self.items.iter().position(|item| matches!(item, Item::Spacer)).unwrap_or(self.items.len());
             let (left, right) = self.items.split_at(split);
-            let right_length: f32 = right.iter().map(Item::length).sum();
             let (inset_left, inset_right) = self.insets_x.unwrap_or((own_insets.left, own_insets.right));
+            let insets = inset_left + inset_right;
+            // The toolbar at the right end keeps its width, this one takes the rest.
+            let right_width = if right.is_empty() { 0. } else { right.iter().map(Item::length).sum::<f32>() + insets };
             let length = if vertical {
                 f32::from(bounds.size.height) - own_insets.top - own_insets.bottom
             } else {
-                f32::from(bounds.size.width) - inset_left - inset_right
+                f32::from(bounds.size.width) - right_width - insets
             };
-            let visible = Self::visible_count(left, length - right_length);
+            let visible = Self::visible_count(left, length);
             let overflows = visible < left.len();
             let origin = window.bounds().origin;
-            let on_screen = Bounds::new(origin + bounds.origin, bounds.size);
+            let on_screen = Bounds::new(origin + bounds.origin, gpui::size(bounds.size.width - px(right_width), bounds.size.height));
             // The popup's: a horizontal toolbar's holds the whole group, over this one; a vertical
             // toolbar's holds the actions that don't fit, at its left with its bottom on this
             // one's.
-            let shown: Vec<Item> = if vertical {
-                left[visible..].to_vec()
-            } else {
-                self.items.iter().filter(|item| !matches!(item, Item::Spacer)).cloned().collect()
-            };
+            let shown: Vec<Item> = if vertical { left[visible..].to_vec() } else { left.to_vec() };
             let popup_width = shown.iter().map(Item::length).sum::<f32>() + popup_insets.left + popup_insets.right;
             let popup_size = gpui::size(px(popup_width), px(if vertical { popup_height } else { height }));
             let popup_origin = if vertical { point(on_screen.left(), on_screen.bottom() - popup_size.height) } else { on_screen.origin };
@@ -439,7 +430,7 @@ impl RenderOnce for ActionToolbar {
             let mut row: Vec<AnyElement> = left[..visible].iter().cloned().map(|item| item.render(vertical, window, cx)).collect();
             if overflows {
                 // `paintComponent`: the icon at the end of the space past the last item shown, a
-                // pixel in, centered across the toolbar; the mouse over that space shows the popup.
+                // pixel in, centered across the toolbar by whole halves; the mouse over that space shows the popup.
                 let hover = state.clone();
                 let expand: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>> = Default::default();
                 let measured = expand.clone();
@@ -447,7 +438,8 @@ impl RenderOnce for ActionToolbar {
                 let space = if vertical {
                     space.w(px(BUTTON_HEIGHT)).flex_col().items_center().justify_end().pb(px(1.))
                 } else {
-                    space.h(px(BUTTON_HEIGHT)).items_center().justify_end().pr(px(1.))
+                    let across = height - own_insets.top - own_insets.bottom;
+                    space.h(px(across)).pt(px(crate::text_metrics::centered(across, EXPAND_ICON))).justify_end().pr(px(1.))
                 };
                 row.push(
                     space
@@ -476,8 +468,13 @@ impl RenderOnce for ActionToolbar {
                         .into_any_element(),
                 );
             }
-            let right: Vec<AnyElement> = right.iter().cloned().map(|item| item.render(vertical, window, cx)).collect();
-            row.extend(right);
+            if let [Item::Spacer, right @ ..] = right {
+                if !overflows {
+                    row.push(div().flex_1().into_any_element());
+                }
+                row.push(div().flex_none().w(px(insets)).into_any_element());
+                row.extend(right.iter().cloned().map(|item| item.render(vertical, window, cx)));
+            }
             let toolbar = div().size_full().relative().overflow_hidden().pl(px(inset_left)).pr(px(inset_right)).flex().items_center();
             let moved = state.clone();
             toolbar.when(vertical, |d| d.pt(px(own_insets.top)).pb(px(own_insets.bottom)).flex_col()).children(row).when(

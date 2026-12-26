@@ -428,6 +428,18 @@ impl Projection {
         let past = if past > 0 && column == self.doc.line_len(line) { past } else { 0 };
         Position { line, column: column.saturating_add(past) }
     }
+    /// Where a range that isn't empty shows its end `p`: before a soft wrap there (`offsetToVisualPosition` with
+    /// `beforeSoftWrap`).
+    pub fn visual_end(&self, p: Position) -> Position {
+        let at = self.folds.forward(self.source.char_index(p.line, p.column));
+        match self.wraps.0.binary_search_by_key(&at, |(wrap, _)| wrap.start).map(|n| &self.wraps.0[n].1) {
+            Ok(shown) if !is_empty_row(shown) => {
+                let (line, column) = self.doc.position_of(shown.start);
+                Position { line, column }
+            }
+            _ => self.visual(p),
+        }
+    }
     /// Whether a row starts at `p` in the middle of a line.
     pub fn wraps_at(&self, p: Position) -> bool {
         let at = self.folds.forward(self.source.char_index(p.line, p.column));
@@ -697,9 +709,14 @@ mod tests {
             let (line, column) = doc.position_of(i);
             if column <= doc.line_len(line) {
                 let a = Position { line, column };
-                assert_eq!(p.logical(p.visual(a)), a)
+                assert_eq!(p.logical(p.visual(a)), a);
+                assert_eq!(p.logical(p.visual_end(a)), a);
             }
         }
+        // At a wrap a range starts in the row after it and ends in the one before.
+        let at = |line, column| Position { line, column };
+        assert_eq!((p.visual(at(0, 5)), p.visual_end(at(0, 5))), (at(1, 1), at(0, 5)));
+        assert_eq!(p.visual_end(at(0, 4)), p.visual(at(0, 4)));
     }
     #[test]
     fn multiline_placeholder() {

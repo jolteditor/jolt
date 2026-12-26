@@ -360,7 +360,7 @@ impl Render for PatternsPanel {
         }
         let theme = cx.theme();
         // `JBUI.Fonts.smallFont`.
-        let size = jolt_ui::fonts::relative_size(theme.ui_font_size, -2);
+        let size = jolt_ui::fonts::small_font_size(theme.ui_font_size);
         let metrics = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);
         let hint = div()
             .flex_none()

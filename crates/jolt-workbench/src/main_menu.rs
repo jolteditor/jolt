@@ -658,8 +658,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "EditorToggleCase" => {}
         "CompareClipboardWithSelection" | "ReplaceInPath" | "FindInPath" | "CopyReference" | "ShowIntentionActions" | "Generate" => {}
         "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" | "GotoRelated" | "FindUsages" | "ShowUsages" => {}
-        "ShowSettingsAndFindUsages" => {}
-        crate::file_structure_popup::ACTION => item.enabled = editor.structure,
+        "ShowSettingsAndFindUsages" | crate::file_structure_popup::ACTION => {}
         "CallHierarchy" => item.enabled = editor.hierarchies.0,
         "TypeHierarchy" => item.enabled = editor.hierarchies.1,
         crate::documentation_popup::ACTION => item.enabled = editor.documentation,

@@ -437,8 +437,10 @@ pub fn perform(action: &str, selection: &mut ListSelection, viewport: &mut Viewp
         "selectAll" => selection.select_all(viewport.rows),
         "selectPreviousRowExtendSelection" => extend_by(selection, viewport, -1),
         "selectNextRowExtendSelection" => extend_by(selection, viewport, 1),
-        "scrollUpExtendSelection" => extend_by_page(selection, viewport, false),
-        "scrollDownExtendSelection" => extend_by_page(selection, viewport, true),
+        "scrollUpChangeSelection" => change_by_page(selection, viewport, false, false),
+        "scrollDownChangeSelection" => change_by_page(selection, viewport, true, false),
+        "scrollUpExtendSelection" => change_by_page(selection, viewport, false, true),
+        "scrollDownExtendSelection" => change_by_page(selection, viewport, true, true),
         "selectFirstRowExtendSelection" => extend_by(selection, viewport, -(viewport.rows as isize)),
         "selectLastRowExtendSelection" => extend_by(selection, viewport, viewport.rows as isize),
         _ => return false,
@@ -584,19 +586,22 @@ fn scroll_after_page_move(selection: &mut ListSelection, viewport: &mut Viewport
     }
 }
 
-/// `BasicTableUI`'s extending moves: the lead moved by `rows` within the table, the rows from the
-/// anchor to it selected (`changeSelection` extending), and its cell brought into view.
-fn extend_by(selection: &mut ListSelection, viewport: &mut Viewport, rows: isize) {
+/// `BasicTableUI`'s moves: the lead moved by `rows` within the table and its cell brought into view, with the rows from the
+/// anchor to it selected if it extends the selection (`changeSelection`).
+fn change_by(selection: &mut ListSelection, viewport: &mut Viewport, rows: isize, extend: bool) {
     if viewport.rows == 0 {
         return;
     }
     let lead = selection.lead().map_or(-1, |lead| lead as isize);
     let row = (lead + rows).clamp(0, viewport.rows as isize - 1) as usize;
-    selection.change(row, false, true);
+    selection.change(row, false, extend);
     viewport.scroll_row_to_visible(row);
 }
 
-/// `BasicTableUI`'s extending page moves: the lead moved by the viewport's height, at least a row.
+fn extend_by(selection: &mut ListSelection, viewport: &mut Viewport, rows: isize) {
+    change_by(selection, viewport, rows, true);
+}
+
 /// Page Down or Page Up in a `JList` without `ScrollingUtil`'s actions, or extending the selection.
 pub fn page_list(selection: &mut ListSelection, viewport: &mut Viewport, forwards: bool, extend: bool) {
     if viewport.rows == 0 {
@@ -606,13 +611,15 @@ pub fn page_list(selection: &mut ListSelection, viewport: &mut Viewport, forward
     selection.change(row as usize, false, extend);
     viewport.scroll_to_page_row(row, forwards);
 }
-fn extend_by_page(selection: &mut ListSelection, viewport: &mut Viewport, forwards: bool) {
+
+/// `BasicTableUI`'s page moves: the lead moved by the viewport's height, at least a row.
+fn change_by_page(selection: &mut ListSelection, viewport: &mut Viewport, forwards: bool, extend: bool) {
     if viewport.rows == 0 {
         return;
     }
     let lead = selection.lead().map_or(-1, |lead| lead as isize);
     if viewport.is_list {
-        return page_list(selection, viewport, forwards, true);
+        return page_list(selection, viewport, forwards, extend);
     }
     let top = viewport.row_top(lead);
     let y = if forwards { top + viewport.height.max(viewport.row_height) } else { top - viewport.height };
@@ -621,7 +628,7 @@ fn extend_by_page(selection: &mut ListSelection, viewport: &mut Viewport, forwar
         None if forwards => viewport.rows as isize,
         None => -1,
     };
-    extend_by(selection, viewport, row - lead);
+    change_by(selection, viewport, row - lead, extend);
 }
 
 #[cfg(test)]
@@ -643,6 +650,24 @@ mod tests {
     }
 
     #[test]
+    fn a_page_moves_a_table_by_its_view() {
+        // What a `JTable` of 100 rows does from a row at a view's offset: twice down, then three times up.
+        let pages = |height: f32, lead: usize, offset: f32| {
+            let mut view = Viewport { offset, height, row_height: 24., rows: 100, is_list: false, inset: 0., bar_room: 0., ends: None };
+            let mut selection = ListSelection::single(lead);
+            ["Down", "Down", "Up", "Up", "Up"].map(|direction| {
+                perform(&format!("scroll{direction}ChangeSelection"), &mut selection, &mut view);
+                assert_eq!(selection.min(), selection.lead());
+                (selection.lead().unwrap(), view.offset)
+            })
+        };
+        assert_eq!(pages(118., 0, 0.), [(4, 2.), (8, 98.), (3, 72.), (0, 0.), (0, 0.)]);
+        assert_eq!(pages(250., 50, 974.), [(60, 1214.), (70, 1454.), (59, 1416.), (48, 1152.), (37, 888.)]);
+        assert_eq!(pages(263., 97, 2089.), [(99, 2137.), (99, 2137.), (88, 2112.), (77, 1848.), (66, 1584.)]);
+        assert_eq!(pages(20., 97, 2328.)[..2], [(98, 2352.), (99, 2376.)]);
+    }
+
+    #[test]
     fn a_filtered_list_moves_from_where_it_was() {
         // What a `JList` 87 pixels high does as the first of `rows` rows is selected.
         let select = |offset: f32, rows: usize| {
@@ -659,7 +684,7 @@ mod tests {
             let (rows, height) = (11, 121.);
             let mut view = Viewport { offset, height, row_height: 24., rows, is_list: true, inset: 4., bar_room: 14., ends: None };
             let mut selection = ListSelection::single(lead);
-            extend_by_page(&mut selection, &mut view, forwards);
+            change_by_page(&mut selection, &mut view, forwards, true);
             (selection.lead().unwrap(), view.offset)
         };
         // What a `JList` of these rows does.

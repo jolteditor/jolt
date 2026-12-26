@@ -35,7 +35,7 @@ use jolt_ui::{ActionButton, ActiveTheme as _};
 
 use crate::amend_commit::AmendData;
 use crate::commit_input_border;
-use crate::commit_message;
+use crate::commit_message::{self, CommitMessage};
 use crate::diff_viewer::DiffType;
 use crate::message_history::{self, FieldBounds};
 
@@ -114,6 +114,7 @@ impl Default for ChunkFile {
 
 struct CommitField {
     message: Entity<Editor>,
+    view: Entity<CommitMessage>,
     bounds: FieldBounds,
     file: ChunkFile,
     /// The width animation while it runs.
@@ -306,7 +307,8 @@ impl LineStatusPopup {
         let Some((text, file)) = self.commit_init.take() else { return };
         let placeholder = jolt_ui::popup_menu::ActionTexts::message("messages.VcsBundle", "commit.from.gutter.placeholder", &[], cx)
             .unwrap_or_else(|| "Commit this change".into());
-        let message = commit_message::editor(&text, placeholder, window, cx);
+        let view = commit_message::field(&self.project, &text, placeholder, window, cx);
+        let message = view.read(cx).editor().clone();
         // The message is kept for the next popup, and the field and the window follow its size.
         cx.observe_in(&message, window, |this, message, _, cx| {
             let text = message.read(cx).text();
@@ -317,7 +319,7 @@ impl LineStatusPopup {
         // `setupResizing`: the field widens as it takes the focus.
         let focus = gpui::Focusable::focus_handle(message.read(cx), cx);
         cx.on_focus_in(&focus, window, |this, window, cx| this.widen(window, cx)).detach();
-        self.commit = Some(CommitField { message, file, animation: None, bounds: FieldBounds::default() });
+        self.commit = Some(CommitField { message, view, file, animation: None, bounds: FieldBounds::default() });
         self._history = Some(message_history::on_shortcut(cx, |this: &mut Self, window, cx| {
             let is_here = this.commit_focused(window, cx);
             if let Some(field) = this.commit.as_ref().filter(|_| is_here) {
@@ -535,7 +537,7 @@ impl LineStatusPopup {
             .pl(px(MESSAGE_TEXT_INSET))
             .overflow_hidden()
             .child(field.bounds.track())
-            .child(field.message.clone());
+            .child(field.view.clone());
         let actions = div().absolute().right(px(inset)).w(px(actions_width)).h(px(button)).child(actions);
         let actions = if below { actions.bottom(px(inset)) } else { actions.top(px(inset)) };
         Some(

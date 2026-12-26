@@ -25,7 +25,7 @@ use gpui::{
 
 use crate::colored_text::ColoredCell;
 use crate::current_theme::table;
-use crate::list_selection::{self, ListSelection};
+use crate::list_selection::{self, ListSelection, TableKey};
 use crate::name_matcher::MinusculeMatcher;
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use crate::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
@@ -39,7 +39,7 @@ actions!(table, [SelectPreviousRow, SelectNextRow, Enter]);
 
 const KEY_CONTEXT: &str = "JoltTable";
 
-/// `BasicTableUI`'s keys for a table that selects rows: up and down. Enter isn't among them
+/// `BasicTableUI`'s keys for a table that selects rows. Enter isn't among them
 /// (`LookAndFeelThemeAdapter`, which leaves out its `selectNextRowCell`), but ends a speed search.
 pub fn bind_keys(cx: &mut App) {
     crate::speed_search::bind_keys(KEY_CONTEXT, cx);
@@ -48,6 +48,19 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", SelectNextRow, Some(KEY_CONTEXT)),
         KeyBinding::new("enter", Enter, Some(KEY_CONTEXT)),
     ]);
+    let keys = [
+        ("pageup", "scrollUpChangeSelection"),
+        ("pagedown", "scrollDownChangeSelection"),
+        ("ctrl-home", "selectFirstRow"),
+        ("ctrl-end", "selectLastRow"),
+        ("shift-up", "selectPreviousRowExtendSelection"),
+        ("shift-down", "selectNextRowExtendSelection"),
+        ("shift-pageup", "scrollUpExtendSelection"),
+        ("shift-pagedown", "scrollDownExtendSelection"),
+        ("ctrl-shift-home", "selectFirstRowExtendSelection"),
+        ("ctrl-shift-end", "selectLastRowExtendSelection"),
+    ];
+    cx.bind_keys(keys.map(|(key, action)| KeyBinding::new(key, TableKey { action: action.into() }, Some(KEY_CONTEXT))));
 }
 
 /// The default renderer's `JLabel` border merged with `JBTableHeader`'s indent
@@ -774,6 +787,20 @@ impl Table {
         self.select(Some(row), cx);
     }
 
+    fn table_key(&mut self, key: &TableKey, _: &mut Window, cx: &mut Context<Self>) {
+        // The page keys close the popup and go on (`SpeedSearchBase.processKeyEvent`).
+        if key.action.starts_with("scroll") {
+            self.hide_search(cx);
+        }
+        if !self.enabled || !self.look.selectable {
+            return;
+        }
+        self.perform_action(&key.action, cx);
+        if let Some(lead) = self.selection.lead().filter(|_| !self.multiple) {
+            self.set_selection(ListSelection::single(lead), cx);
+        }
+    }
+
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
         // `SearchField.processKeyEvent`: Enter closes the popup and goes on.
         self.hide_search(cx);
@@ -1178,6 +1205,7 @@ impl Table {
             .on_action(cx.listener(Self::select_previous_row))
             .on_action(cx.listener(Self::select_next_row))
             .on_action(cx.listener(Self::enter))
+            .on_action(cx.listener(Self::table_key))
             .on_mouse_move(move |_, _, cx| scrollbar.update(cx, |bar, cx| bar.pane_mouse_moved(cx)))
             .on_mouse_down(
                 MouseButton::Left,

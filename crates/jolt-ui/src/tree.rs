@@ -2100,7 +2100,7 @@ impl<T: TreeId> Tree<T> {
             let range = bar.read(cx).range().get();
             range.content > range.viewport
         };
-        let (vertical_shows, horizontal_shows) = (shows(&self.scrollbar), shows(&self.horizontal_scrollbar));
+        let vertical_shows = shows(&self.scrollbar);
         // `JBViewport.ViewBorder`: the room under a horizontal scroll bar that lies over the rows.
         let room_under_bar = move |shows: bool| if shows && horizontal_room <= px(0.) { scrollbar::THICKNESS } else { px(0.) };
         let under_bar = room_under_bar(self.view_bounds().is_some());
@@ -2227,13 +2227,9 @@ impl<T: TreeId> Tree<T> {
             // `StatusText`, over the empty tree.
             .children(status)
             .children(self.drop_outline(cx))
-            // While both bars show, the vertical one stops above the horizontal one, which
-            // leaves the corner between them.
-            .child(scrollbar::overlay(&self.scrollbar, Axis::Vertical, false).bottom(if horizontal_shows {
-                scrollbar::THICKNESS
-            } else {
-                px(0.)
-            }))
+            // While both bars show, the horizontal one leaves the corner to the vertical one, which only stops above it if that
+            // takes its room from the rows (`JBScrollPane.Layout`: `overlapWidth`, but no `overlapHeight`).
+            .child(scrollbar::overlay(&self.scrollbar, Axis::Vertical, false).bottom(horizontal_room))
             .child(scrollbar::overlay(&self.horizontal_scrollbar, Axis::Horizontal, vertical_shows))
     }
 }

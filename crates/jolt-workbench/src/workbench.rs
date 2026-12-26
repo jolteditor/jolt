@@ -1097,9 +1097,7 @@ impl Workbench {
     fn show_file_structure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.editors.read(cx).active_path().map(|path| self.root.join(path)) else { return };
         let client = self.language_servers.read(cx).clients_of(&path).find(|client| client.finds_file_symbols()).cloned();
-        if let Some(client) = client {
-            crate::file_structure_popup::show(path, &client, &self.editors, self.root.clone(), window, cx);
-        }
+        crate::file_structure_popup::show(path, client.as_ref(), &self.editors, self.root.clone(), window, cx);
     }
 
     /// `ShowRecentFilesAction`, `ShowRecentlyEditedFilesAction` and `ShowSwitcherForwardAction`.

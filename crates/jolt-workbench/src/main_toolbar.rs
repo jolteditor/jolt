@@ -732,9 +732,7 @@ fn combo(
 /// selection insets).
 pub fn popup_x_offset(theme: &Theme) -> Pixels {
     let left_gap = main_toolbar::icon_insets(theme).left + main_toolbar::dropdown::border_insets(theme).left;
-    let popup_left =
-        theme.px("Popup.Selection.leftRightInset", 8) + theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8)).left;
-    left_gap - popup_left
+    left_gap - jolt_ui::popup_window::content_left(theme)
 }
 
 /// The run configuration selector (`RedesignedRunConfigurationSelector`, an `ActionButtonWithText`):

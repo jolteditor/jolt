@@ -19,7 +19,6 @@
 // - platform/platform-impl/src/com/intellij/ide/actions/SearchWebAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/BackAction.kt
 // - platform/platform-impl/src/com/intellij/ide/actions/ForwardAction.java
-// - platform/platform-impl/src/com/intellij/ide/util/GotoLineNumberDialog.java
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/history/IdeDocumentHistoryImpl.kt
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/PasteFromHistoryAction.java
 // - platform/lang-impl/src/com/intellij/ide/actions/CopyReferenceAction.java
@@ -267,6 +266,8 @@ pub struct EditorArea {
     pub(crate) line_status_popup: Option<crate::line_status_popup::PopupHost>,
     zoom_indicator: zoom_indicator::ZoomIndicator,
     pub(crate) context_menu: ContextMenu,
+    /// Show Context Actions was chosen in the editor's popup menu (`AnActionEvent.isFromContextMenu`).
+    shows_actions_from_menu: bool,
     command_preview: context_actions::PreviewedCommand,
     /// Where each tab (its index and side) was painted, cut to the visible part.
     tab_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<(usize, usize), gpui::Bounds<Pixels>>>>,
@@ -383,6 +384,7 @@ impl EditorArea {
             line_status_popup: None,
             zoom_indicator: Default::default(),
             context_menu: ContextMenu::default(),
+            shows_actions_from_menu: false,
             command_preview: Default::default(),
             tab_bounds: Default::default(),
             find_files: None,
@@ -1194,9 +1196,12 @@ impl EditorArea {
             |this| &mut this.context_menu,
             entries,
             position,
-            move |_, id, window, cx| match &path {
+            move |this, id, window, cx| match &path {
                 Some(path) if file_actions.contains(&id) => cx.emit(EditorAreaEvent::FileAction { id, path: path.clone() }),
-                _ => window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx),
+                _ => {
+                    this.shows_actions_from_menu = id == "ShowIntentionActions";
+                    window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx)
+                }
             },
             window,
             cx,
@@ -1248,38 +1253,8 @@ impl EditorArea {
         let Some(index) = self.window_index(window) else { return };
         let tab = &self.tabs[index];
         let content = self.floating_side(window).and_then(|side| tab.mirrors.get(&side)).unwrap_or(&tab.content);
-        let path = tab.path.clone();
-        use jolt_ui::input_popup::{InputMessage, InputPopup};
         let TabContent::Editor(editor) = content else { return };
-        let editor = editor.clone();
-        let caret = editor.read(cx).caret();
-        let parse = move |s: &str| crate::editor_actions::coordinates(s, caret.line);
-        let popup = cx.new(|cx| {
-            InputPopup::new(
-                "Go to Line:Column",
-                false,
-                move |s| parse(s).is_none().then(|| InputMessage::Error("Invalid line or column".into())),
-                cx,
-            )
-        });
-        popup.update(cx, |popup, cx| popup.initial_value(&format!("{}:{}", caret.line + 1, caret.column + 1), cx));
-        ContextMenu::show_input(
-            self,
-            |this| &mut this.context_menu,
-            popup,
-            move |this, value, _, cx| {
-                let Some((line, col)) = parse(&value) else { return };
-                let caret = editor.read(cx).caret();
-                this.places.left(crate::place_history::Place::new(path.clone(), caret.line, caret.column));
-                editor.update(cx, |ed, cx| {
-                    let doc = ed.document();
-                    let offset = doc.char_index(line.min(doc.line_count() - 1), col);
-                    ed.select_range(offset, offset, cx);
-                });
-            },
-            window,
-            cx,
-        );
+        crate::goto_line_dialog::show(&editor.clone(), window, cx);
     }
 
     fn perform(&mut self, action: &jolt_ui::PerformAction, window: &mut Window, cx: &mut Context<Self>) {

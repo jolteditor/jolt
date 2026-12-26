@@ -4,6 +4,7 @@ mod actions_on_save;
 mod appearance;
 mod code_editing;
 pub mod color_scheme;
+pub mod commit;
 mod completion;
 mod default_exclusions;
 mod editor_appearance;
@@ -29,6 +30,7 @@ use crate::SettingsDialog;
 pub use actions_on_save::ActionsOnSavePage;
 pub use appearance::{AppearanceOptions, AppearancePage, NavBarLocation};
 pub use code_editing::CodeEditingPage;
+pub use commit::CommitPage;
 pub use completion::{CompletionPage, CompletionPopupPage, GoToPage};
 pub use default_exclusions::{DefaultExclusionsPage, ID as DEFAULT_EXCLUSIONS};
 pub use editor_appearance::{EditorAppearanceOptions, EditorAppearancePage, set_shows_intention_preview, shows_intention_preview};
@@ -234,7 +236,8 @@ settings_page!(CodeFoldingPage, Dsl { set_width preferred_width });
 settings_page!(EditorGeneralPage, Dsl { set_width preferred_width });
 settings_page!(CodeEditingPage, Dsl { set_width preferred_width });
 settings_page!(GeneralPage, Dsl { set_width preferred_width });
-settings_page!(GitPage, Dsl { set_width });
+settings_page!(GitPage, Dsl { set_width preferred_width });
+settings_page!(CommitPage, Dsl { set_width preferred_width });
 settings_page!(DefaultExclusionsPage, Dsl, scrolls_itself: true {});
 settings_page!(InlayHintsPage, Panel, scrolls_itself: true { set_width });
 settings_page!(PostfixTemplatesPage, Panel, scrolls_itself: true { set_width });
@@ -336,7 +339,7 @@ fn create<P: SettingsPage>(new: impl FnOnce(&mut Context<P>) -> P, cx: &mut App)
 }
 
 /// The pages Jolt has ported, but for those of the color scheme ([`color_scheme::PAGES`]).
-const PORTED: [PortedPage; 20] = {
+const PORTED: [PortedPage; 21] = {
     macro_rules! page {
         ($id:expr, $new:expr $(, $hits:expr)?) => {
             PortedPage { id: $id, create: |cx| create($new, cx), search_hits: page!(@ $($hits)?) }
@@ -356,6 +359,7 @@ const PORTED: [PortedPage; 20] = {
         page!(color_scheme::ID, color_scheme::ColorSchemesPage::new, color_scheme::root_search_hits),
         page!("editor.preferences.fonts.default", FontPage::new, font::search_hits),
         page!("vcs.Git", GitPage::new, git::search_hits),
+        page!(commit::ID, CommitPage::new, commit::search_hits),
         page!(completion::ID, |_| CompletionPage, completion::search_hits),
         page!(completion::POPUP_ID, CompletionPopupPage::new, completion::popup_search_hits),
         page!(general::ID, GeneralPage::new, general::search_hits),

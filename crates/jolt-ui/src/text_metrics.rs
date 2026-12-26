@@ -94,6 +94,12 @@ impl FontMetrics {
         y + height / 2 - self.height / 2 + self.ascent
     }
 
+    /// The baseline of a text field `height` tall (`BasicTextUI.getBaseline`, `FieldView.adjustAllocation`): the line's height is
+    /// taken from the field's, and half of what is left goes above it.
+    pub fn field_baseline(&self, height: i32) -> i32 {
+        (height - self.height) / 2 + self.ascent
+    }
+
     /// `SimpleColoredComponent.getTextBaseLine` on the JetBrains Runtime: the baseline of text in a
     /// component `height` tall (trees, lists, tabs, breadcrumbs).
     pub fn colored_component_baseline(&self, height: i32) -> i32 {
@@ -130,6 +136,12 @@ impl FontMetrics {
     pub fn top_for_baseline(&self, baseline: i32) -> Pixels {
         px(baseline as f32 - self.exact_ascent)
     }
+}
+
+/// Where something `size` long starts in the middle of `room` (`SwingUtilities.layoutCompoundLabel`): each is halved to whole
+/// pixels. A label's text and a button's are placed by it, across and down ([`FontMetrics::label_baseline`]).
+pub fn centered(room: f32, size: f32) -> f32 {
+    (room / 2.).trunc() - (size / 2.).trunc()
 }
 
 /// What UI text is measured with: a window, or the app before there is one (a dialog's size, when

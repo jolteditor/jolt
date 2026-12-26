@@ -28,13 +28,50 @@ use super::*;
 /// How bad a problem is (`HighlightSeverity`), the least first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
+    /// `TEXT_ATTRIBUTES`.
+    Consideration,
+    /// `GENERIC_SERVER_ERROR_OR_WARNING`.
+    ServerProblem,
     WeakWarning,
     Warning,
     Error,
 }
 
 impl Severity {
-    const DESCENDING: [Self; 3] = [Self::Error, Self::Warning, Self::WeakWarning];
+    pub const DESCENDING: [Self; 5] = [Self::Error, Self::Warning, Self::WeakWarning, Self::ServerProblem, Self::Consideration];
+
+    /// `HighlightSeverity.getName`, which settings are kept by.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Error => "ERROR",
+            Self::Warning => "WARNING",
+            Self::WeakWarning => "WEAK WARNING",
+            Self::ServerProblem => "SERVER PROBLEM",
+            Self::Consideration => "TEXT ATTRIBUTES",
+        }
+    }
+
+    pub fn of_id(id: &str) -> Option<Self> {
+        Self::DESCENDING.into_iter().find(|severity| severity.id() == id)
+    }
+
+    /// `getDisplayCapitalizedName`: `InspectionsBundle`'s `*.severity.capitalized`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Error => "Error",
+            Self::Warning => "Warning",
+            Self::WeakWarning => "Weak Warning",
+            Self::ServerProblem => "Server Problem",
+            Self::Consideration => "Consideration",
+        }
+    }
+
+    /// `getCountMessage`: `InspectionsBundle`'s `*.severity.count.message`.
+    pub(super) fn count_message(self, count: usize) -> String {
+        let name = self.name().to_lowercase();
+        let plural = if count == 1 || self == Self::Consideration { "" } else { "s" };
+        format!("{count} {name}{plural}")
+    }
 
     /// Its text attributes' key (`HighlightInfoType`, `CodeInsightColors`).
     fn key(self) -> &'static str {
@@ -43,6 +80,8 @@ impl Severity {
             Self::Warning => "WARNING_ATTRIBUTES",
             // `WEAK_WARNING_ATTRIBUTES`.
             Self::WeakWarning => "INFO_ATTRIBUTES",
+            Self::ServerProblem => "GENERIC_SERVER_ERROR_OR_WARNING",
+            Self::Consideration => "CONSIDERATION_ATTRIBUTES",
         }
     }
 
@@ -51,19 +90,21 @@ impl Severity {
         match self {
             Self::Error => 5000,
             Self::Warning => 4000,
-            Self::WeakWarning => 3750,
+            Self::WeakWarning | Self::Consideration => 3750,
+            Self::ServerProblem => 3000,
         }
     }
 
     /// `HighlightDisplayLevel`'s icon,
-    /// or its outline where the text isn't fully analysed (`getRendererIconBySeverity`).
-    pub fn icon(self, full: bool) -> &'static str {
-        match (self, full) {
+    /// or its outline where the text isn't fully analysed (`getRendererIconBySeverity`). A consideration has none.
+    pub fn icon(self, full: bool) -> Option<&'static str> {
+        Some(match (self, full) {
+            (Self::Consideration, _) => return None,
             (Self::Error, true) => "expui/general/inspections/inspectionsError.svg",
             (Self::Error, false) => "expui/general/inspections/inspectionsErrorEmpty.svg",
             (_, true) => "expui/general/inspections/inspectionsWarning.svg",
             (_, false) => "expui/general/inspections/inspectionsWarningEmpty.svg",
-        }
+        })
     }
 
     /// The icon's color (`HighlightDisplayLevelColorizedIcon.getColorFromAttributes`).
@@ -309,6 +350,11 @@ impl Editor {
         Severity::DESCENDING.into_iter().map(|severity| (severity, count(severity))).filter(|(_, count)| *count > 0).collect()
     }
 
+    /// Whether a field has the inspection widget: only for problems worse than a typo (`ConditionalTrafficLightRenderer`).
+    pub(super) fn field_has_status(&self) -> bool {
+        self.field_bars && self.diagnostics.iter().any(|diagnostic| diagnostic.severity > Severity::Consideration)
+    }
+
     /// The inspection widget (`EditorMarkupModelImpl.statusToolbar`) at the top of the stripe's side,
     /// or its icon alone while the caret is under it (`doUpdateTrafficLightVisibility`). Without
     /// problems it shows `InspectionsOK`: the analysis finished.
@@ -317,7 +363,7 @@ impl Editor {
         let counts = self.severity_counts();
         let off = self.level == HighlightLevel::None;
         let full = self.inspected == Inspected::Fully && self.level == HighlightLevel::All;
-        let icon_of = |severity: Severity| jolt_ui::icon(severity.icon(full)).stroke(severity.icon_color(theme));
+        let icon_of = |severity: Severity| severity.icon(full).map(|icon| jolt_ui::icon(icon).stroke(severity.icon_color(theme)));
         let ok = if full { "expui/general/inspections/inspectionsOK.svg" } else { "expui/general/inspections/inspectionsOKEmpty.svg" };
         let mirrored = self.mirrored;
         let panel = div().absolute().top_0().when(mirrored, |d| d.left_0()).when(!mirrored, |d| d.right_0());
@@ -335,11 +381,13 @@ impl Editor {
         } else if labels.is_empty() {
             height
         } else {
-            let labels: f32 = labels.iter().map(|(_, text)| icon_size + ICON_TEXT_GAP + text_width(text)).sum();
+            let icon = |severity: Severity| if severity.icon(full).is_some() { icon_size } else { 0. };
+            let labels: f32 = labels.iter().map(|(severity, text)| icon(*severity) + ICON_TEXT_GAP + text_width(text)).sum();
             2. * LEFT_RIGHT_INDENT + labels + INTER_GROUP_OFFSET * (counts.len() - 1) as f32
         };
         let (border, inset) = (f32::from(STATUS_TOOLBAR_BORDER), f32::from(STATUS_BUTTON_INSETS));
-        let navigation = !counts.is_empty();
+        // A field's has none (`AnalyzerStatus.withNavigation(false)`).
+        let navigation = !counts.is_empty() && self.embedded.is_none();
         let buttons = if navigation { 2. * height + PREVIOUS_INSETS.0 + PREVIOUS_INSETS.1 + NEXT_INSETS.0 + NEXT_INSETS.1 } else { inset };
         let width = 2. * border + inset + content + buttons;
 
@@ -356,11 +404,11 @@ impl Editor {
         };
         if small {
             let icon = match counts.first() {
-                _ if off => jolt_ui::icon("expui/general/inspections/inspectionsTrafficOff.svg"),
+                _ if off => Some(jolt_ui::icon("expui/general/inspections/inspectionsTrafficOff.svg")),
                 Some((severity, _)) => icon_of(*severity),
-                None => jolt_ui::icon(ok),
+                None => Some(jolt_ui::icon(ok)),
             };
-            let label = div().id("traffic-light").w(SMALL_STATUS_ICON).h(STATUS_ICON_SIZE).flex().items_center().child(icon);
+            let label = div().id("traffic-light").w(SMALL_STATUS_ICON).h(STATUS_ICON_SIZE).flex().items_center().children(icon);
             return panel.occlude().cursor_default().child(self.with_popup(label, px(0.), cx)).into_any_element();
         }
 
@@ -399,7 +447,7 @@ impl Editor {
                     .flex_none()
                     .h_full()
                     .gap(px(ICON_TEXT_GAP))
-                    .child(div().h_full().flex().items_center().child(icon_of(severity)))
+                    .child(div().h_full().flex().items_center().children(icon_of(severity)))
                     .child(text_look(text))
             }))
         };
@@ -483,7 +531,7 @@ impl Editor {
     pub(super) fn goto_diagnostic(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let caret = self.caret_offset();
         let len = self.document.len_chars();
-        let all = [Severity::WeakWarning];
+        let all = [Severity::Consideration];
         let severities: &[Severity] = if InspectionWidget::get(cx).errors_first { &Severity::DESCENDING } else { &all };
         let found = severities.iter().find_map(|&least| {
             let positions = self.diagnostics.iter().filter(|diagnostic| diagnostic.severity >= least).map(|diagnostic| {
@@ -690,7 +738,10 @@ impl Frame {
     ) {
         let len = self.document.line_len(line);
         let first = self.document.char_index(line, 0);
-        let placeholders: Vec<_> = self.placeholders(line..line + 1).into_iter().map(|at| at.start - first..at.end - first).collect();
+        // Only text has effects (`paintTextEffects` of a fragment), not a soft wrap's signs.
+        let signs = self.wrap_columns(line);
+        let mut placeholders: Vec<_> = self.placeholders(line..line + 1).into_iter().map(|at| at.start - first..at.end - first).collect();
+        placeholders.extend(signs.iter().cloned());
         let mut segments = Vec::new();
         let mut after_end = Vec::new();
         for painted in problems {
@@ -705,7 +756,7 @@ impl Frame {
             if painted.after_end_of_line {
                 after_end.push(segment);
             } else {
-                slip_under(&mut segments, segment, if painted.on_placeholder { &[] } else { &placeholders });
+                slip_under(&mut segments, segment, if painted.on_placeholder { &signs } else { &placeholders });
             }
         }
         // The syntax's are the lowest.

@@ -13,6 +13,7 @@ use gpui::{
     AppContext as _, Bounds, Context, Entity, Focusable as _, IntoElement, Pixels, SharedString, Styled as _, Subscription, Window, px,
 };
 use jolt_editor::Editor;
+use jolt_settings::commit_message_inspections::{InspectionProfile, MessageInspection};
 use jolt_settings::vcs_configuration::{has_recent_messages, recent_messages};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListStyle};
 use jolt_ui::popup_menu::{ActionKeystrokes, ContextMenu};
@@ -25,8 +26,6 @@ pub(crate) const ACTION: &str = "Vcs.ShowMessageHistory";
 const VISIBLE_ROWS: usize = 7;
 /// Between the popup and the field.
 const GAP: f32 = 3.;
-/// `SubjectLimitInspection.RIGHT_MARGIN` (`getSubjectRightMargin`).
-const SUBJECT_MARGIN: usize = 72;
 
 /// Where a message's field is in its window.
 #[derive(Clone, Default)]
@@ -63,9 +62,9 @@ pub(crate) fn on_shortcut<V: 'static>(
     })
 }
 
-/// A message in the list: its lines in one, as much of them as a subject may have.
-fn shown(message: &str) -> String {
-    message.replace("\r\n", "\n").replace(['\n', '\r'], RETURN_SYMBOL).chars().take(SUBJECT_MARGIN).collect()
+/// A message in the list: its lines in one, as much of them as a subject may have (`getSubjectRightMargin`).
+fn shown(message: &str, margin: usize) -> String {
+    message.replace("\r\n", "\n").replace(['\n', '\r'], RETURN_SYMBOL).chars().take(margin).collect()
 }
 
 /// `actionPerformed`: the messages of the project at `root`, the last one first. The message shows the selected one, and what
@@ -82,8 +81,9 @@ pub(crate) fn show<V: 'static>(
     if messages.is_empty() {
         return;
     }
+    let margin = InspectionProfile::read(root).of(MessageInspection::SubjectLimit).right_margin;
     let row = |(index, message): (usize, &String)| {
-        let mut item = ListItem::new(index.to_string(), SharedString::from(shown(message)));
+        let mut item = ListItem::new(index.to_string(), SharedString::from(shown(message, margin)));
         // `setNamerForFiltering`.
         item.indexed = Some(message.clone().into());
         ListEntry::Item(item)
@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn messages_show_in_one_line() {
-        assert_eq!(shown("Fix it\n\nBody\r\nend"), "Fix it⏎⏎Body⏎end");
-        assert_eq!(shown(&"é".repeat(80)), "é".repeat(72));
+        assert_eq!(shown("Fix it\n\nBody\r\nend", 72), "Fix it⏎⏎Body⏎end");
+        assert_eq!(shown(&"é".repeat(80), 72), "é".repeat(72));
     }
 }

@@ -1293,11 +1293,8 @@ impl GitLogView {
         let popup = make_popup(entries, true, cx);
         // `AbstractPopup.calcHorizontalAlignment`: the popup's content lined up with the
         // component's (its insets, less the popup's selection insets).
-        let theme = cx.theme();
-        let popup_left = theme.px("Popup.Selection.leftRightInset", 8)
-            + theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8)).left;
-        let component_left = px(jolt_ui::filter_component::BORDER_SIZE + 2.);
-        let origin = window.bounds().origin + gpui::point(bounds.left() + component_left - popup_left, bounds.bottom());
+        let component_left = jolt_ui::filter_component::BORDER_SIZE + 2.;
+        let origin = window.bounds().origin + jolt_ui::popup_window::underneath(bounds, component_left, cx);
         let main_window = window.window_handle();
         let chain = PopupChain::open(
             popup,
