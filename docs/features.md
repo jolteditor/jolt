@@ -2994,8 +2994,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     changes goes to the first.
   - The popup on click: previous/next change, Rollback Lines, Show Diff, Copy, the old lines, and
     without the staging area the changelists group and "Commit this change".
-  - "Commit this change" commits the range alone, with Amend and ⌘⏎; keeps its message between
-    popups; the result shows in IntelliJ's balloon.
+  - "Commit this change" commits the range alone, with Amend, ⌘⏎ and the message history (⌃M); keeps its message between
+    popups and restarts, and grows with its wrapped lines; the result shows in IntelliJ's balloon.
   - The popup is a lightweight hint in the frame and closes as IntelliJ's does.
   - Thin marks in the error stripe.
   - Lines that differ only in white space have a color of their own, also as parts of a larger change.
@@ -3012,8 +3012,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   taller than the window; markers in wrapped lines against the reference; Rollback Lines with several carets.
 - **Missing:**
   - Rollback Lines and Show Diff for Lines in the sides of a comparison that can be edited.
-  - The changelists group does nothing (no changelists); the message isn't kept across restarts;
-    the balloon's Edit Commit Message link.
+  - The changelists group does nothing (no changelists); the balloon's Edit Commit Message link.
   - Settings | Version Control with its Gutter options (markers in the gutter, in the error stripe, white space), all on here.
   - The outline of changes left out of the commit.
   - Separate staged and unstaged markers.
@@ -3271,20 +3270,31 @@ Apache 2.0.
     without files changes only the message.
   - Commit All in the staging area with nothing staged: all changes of files under version control.
   - Renamed files (the old name goes too) and finishing a merge, which takes all that is staged.
+  - Message history (the clock, or ⌃M in the window): the last 25 messages of commits, amended ones and stashes. Moving
+    through the list shows each in the field, typing searches the whole messages, Escape brings back what was there.
+  - The message stays after a commit and when the project is opened again. The message that git prepares for a merge or a squash,
+    and the text of `commit.template`, come into the field; a template's comment lines are left out of the commit.
+  - Long lines wrap in the field, which scrolls with a bar of its own.
 - **Checked:**
   - The message, its border, the buttons and the red text against IntelliJ with the focus in the message, the tree and an editor
     (light). The amended message's selection by eye.
+  - The history's list with eight messages, its place, hovered rows and what the field shows meanwhile; cancelling; wrapped and
+    many lines with the scroll bar at both ends (light). Dark by eye, and by use only: searching, choosing by key and mouse,
+    undo, copying, and merge, squash and template texts with and without the staging area.
   - Real commits: a failing hook, an unsaved file, amending, a rename, a merge, staged files only, push after the commit.
-- **Not checked:** the staging area's texts and balloons against IntelliJ; a red text that is taller than one line.
+- **Not checked:** the staging area's texts and balloons against IntelliJ; a red text that is taller than one line; the
+  history's list while searching against IntelliJ, and its edges on screen.
 - **Missing:**
   - The message's inspections (line lengths, the empty line after the subject) with their settings, the margin line, and Reformat
     Commit Message (⌥⌘L there).
   - ⌥⇧⏎, which lists the other ways to commit.
   - Shelve and View Options in the Changes toolbar do nothing.
-  - The commit options gear, the amend link and message history.
+  - The commit options gear and the amend link.
+  - "Clear initial commit message", which is on a settings page that Jolt doesn't have yet.
+  - Spell checking in the message.
+  - A changed template file is only noticed when the window refreshes.
   - Stash tab, partial staging, before-commit checks.
   - Copy (the selected files' names) and Delete (rolls back a change, deletes an unversioned file) in the changes tree.
-  - The message git prepares for a merge, and commit templates.
 - **To look into:**
   - At 1280×1000 in the default layout, the Commit tool window sits 5 px higher than the
     reference's.
@@ -3495,6 +3505,7 @@ Apache 2.0.
   - The dialog: content border, help button, resizing down to its content's minimum (588×329 with
     one stash), the list sized as `JBViewport` sizes it, rows as wide as their HTML label.
   - A cut-off stash row shows whole in a hint (see Expanded item hints).
+  - The Stash dialog's message has the message history (the clock, or ⌃M), and goes into it however the dialog closes.
 - **Checked:** with the Stashes tab turned off in the reference: the dialog's size and layout, and
   the row's hint at 650 wide (focused, after focus moved away, hovered unfocused).
 - **Differs:** the stash row's text is drawn up to a device pixel apart (an HTML label's float

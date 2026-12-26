@@ -2,23 +2,26 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - plugins/git4idea/backend/src/stash/ui/GitStashDialog.kt
 // - plugins/git4idea/backend/src/rebase/log/GitNewCommitMessageActionDialog.kt (commitMessageWithLabelAndToolbar)
-// - platform/vcs-impl/src/com/intellij/openapi/vcs/ui/CommitMessage.java
 
 //! The Stash dialog (`GitStashDialog`): the Git root and its current branch, the stash's message
 //! in a commit message editor with the message history button over it, and whether to keep the
 //! index and include untracked files.
 
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement, Render, SharedString, Size, Styled,
-    Window, div, px, size,
+    Subscription, Window, div, px, size,
 };
-use jolt_editor::{Document, Editor};
+use jolt_editor::Editor;
+use jolt_ui::ActiveTheme;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::ComboBox;
 use jolt_ui::form_layout::{Cell, Padding, Row, layout, layout_dialog};
-use jolt_ui::{ActionButton, ActiveTheme};
+use jolt_ui::popup_menu::ContextMenu;
+
+use crate::commit_message;
+use crate::message_history::{self, FieldBounds};
 
 const ROOT_LABEL: &str = "Git Root:";
 const BRANCH_LABEL: &str = "Current Branch:";
@@ -33,31 +36,52 @@ const MESSAGE_BORDER: f32 = 1.;
 const TOOLBAR_GAP: f32 = 16.;
 
 pub(crate) struct StashDialog {
+    project: PathBuf,
     root: Entity<ComboBox>,
     branch: SharedString,
     message: Entity<Editor>,
+    message_field: FieldBounds,
+    menu: ContextMenu,
     keep_index: bool,
     include_untracked: bool,
+    _history: Subscription,
 }
 
 impl StashDialog {
-    pub fn new(root: &std::path::Path, branch: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// For the repository at `root` of the project at `project`.
+    pub fn new(project: &Path, root: &Path, branch: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // `GitUIUtil.setupRootChooser`: the roots by path, the current branch beside.
         let root = cx.new(|cx| {
             let mut combo = ComboBox::new(vec![root.display().to_string().into()], 0, cx);
             combo.set_simple_renderer();
             combo
         });
-        // `CommitMessage`: a plain text editor in the editor's font and colors.
-        let message = cx.new(|cx| {
-            let mut editor = Editor::new(Arc::new(Document::from_text("")), window, cx);
-            editor.set_embedded("", cx);
-            // An `EditorTextField`'s caret (`setupTextFieldEditor`).
-            editor.set_line_cursor_width(1., cx);
-            editor
-        });
+        let message = commit_message::editor("", "", window, cx);
         cx.observe(&message, |_, _, cx| cx.notify()).detach();
-        Self { root, branch: branch.unwrap_or_default().into(), message, keep_index: false, include_untracked: false }
+        let history = message_history::on_shortcut(cx, |this: &mut Self, window, cx| {
+            // Only the message is a `COMMIT_MESSAGE_CONTROL`.
+            let is_here = this.message.focus_handle(cx).is_focused(window);
+            if is_here {
+                this.show_message_history(window, cx);
+            }
+            is_here
+        });
+        Self {
+            project: project.to_owned(),
+            root,
+            branch: branch.unwrap_or_default().into(),
+            message,
+            message_field: FieldBounds::default(),
+            menu: ContextMenu::default(),
+            keep_index: false,
+            include_untracked: false,
+            _history: history,
+        }
+    }
+
+    fn show_message_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (project, message, field) = (self.project.clone(), self.message.clone(), self.message_field.clone());
+        message_history::show(self, |this| &mut this.menu, &project, (&message, &field), window, cx);
     }
 
     pub fn message(&self, cx: &App) -> String {
@@ -96,11 +120,8 @@ impl StashDialog {
                 CheckBox::width(text, window, cx),
             )
         };
-        // `ShowMessageHistoryAction`: enabled with recent messages, which Jolt doesn't keep yet.
-        let history = ActionButton::new("stash-message-history", "expui/general/history.svg")
-            .action("Vcs.ShowMessageHistory", None)
-            .disabled(true)
-            .unported();
+        let history = message_history::button("stash-message-history", &self.project)
+            .on_click(cx.listener(|this, _, window, cx| this.show_message_history(window, cx)));
         let (toolbar_width, toolbar_height) = (jolt_ui::action_toolbar::BUTTON_WIDTH, jolt_ui::action_toolbar::BUTTON_HEIGHT);
         let label_width = (width - TOOLBAR_GAP - toolbar_width).max(0.);
         let message_label = {
@@ -110,10 +131,12 @@ impl StashDialog {
             cell
         };
         let message = div()
+            .relative()
             .size_full()
             .border(px(MESSAGE_BORDER))
             .border_color(cx.theme().color_or("Borders.color", 0x26282C))
             .bg(jolt_ui::current_theme::editor::background(cx.theme()))
+            .child(self.message_field.track())
             .child(self.message.clone());
         let mut message_cell = Cell::new(message, width, message_height, Padding::default(), None);
         // `CommitMessage` is a panel: the DSL gives it no component gaps.
@@ -159,6 +182,6 @@ impl StashDialog {
         let preferred = self.preferred_size(window, cx);
         let width = self.visual_width(window, cx) + area.width - preferred.width;
         let (form, _, _) = layout_dialog(self.rows(width, MESSAGE_HEIGHT + area.height - preferred.height, window, cx), window, cx);
-        div().size_full().child(form)
+        div().size_full().child(form).children(self.menu.render(window))
     }
 }

@@ -576,6 +576,8 @@ impl State {
                 }
                 // carets: the selected editor's text and carets, as `typing` with actions gives them.
                 "carets" => return jolt_workbench::debug_carets(window, cx),
+                // commitmessage: the Commit window's message and its carets, as `carets` gives an editor's.
+                "commitmessage" => return jolt_workbench::debug_commit_message(window, cx),
                 // caret TEXT: puts the selected editor's caret after the first TEXT, where a bar in it says otherwise there.
                 "caret" => {
                     return jolt_workbench::debug_put_caret(window, line.split_once(' ').map_or("", |(_, rest)| rest), cx);

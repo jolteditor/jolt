@@ -1049,6 +1049,31 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** not reproduced: each box does what it says (`crates/jolt-workbench/src/layout_code/{bulk,files_dialogs}.rs`).
 - **Fork:** nothing to do.
 
+## Commit messages
+
+### A merge loses the message written before it
+
+- **IntelliJ:** without the staging area, git's message for a merge replaces the one in the field for good. The message before it
+  is meant to come back once the merge is over, but the field's listener (`ChangeListCommitMessagePolicy`) has saved git's over it
+  by then. With the staging area it does come back (`GitStageCommitMessagePolicy`).
+- **Jolt:** the same (`crates/jolt-workbench/src/commit_view/message_policy.rs`).
+- **Fork:** bring the message back in both cases, unless git's was edited.
+
+### Cancelling the message history can undo an earlier edit
+
+- **IntelliJ:** closing the list without choosing undoes one step in the field (`ShowMessageHistoryAction.cancelPreview`), whether
+  the list changed the message or not. If the first message is the one in the field, as after unticking Amend, that step is the
+  edit before.
+- **Jolt:** the same (`crates/jolt-workbench/src/message_history.rs`).
+- **Fork:** undo only if a preview changed the message.
+
+### A commit leaves its message in the field
+
+- **IntelliJ:** the committed message stays, unless "Clear initial commit message" is on (`AbstractCommitMessagePolicy`), so the
+  next commit starts with the last one's text.
+- **Jolt:** the same (`MessagePolicy::after_commit`).
+- **Fork:** empty the field after a commit; the message is in the history.
+
 ## Text fields
 
 ### Two word rules in one text field

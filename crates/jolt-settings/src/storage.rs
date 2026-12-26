@@ -563,6 +563,15 @@ impl ProjectProperties {
         property(&Self::path(root)?, key)
     }
 
+    /// What is set for the project isn't written to a file, for tests.
+    #[doc(hidden)]
+    pub fn keep_in_memory(root: &Path) {
+        if let Some(path) = Self::path(root) {
+            IN_MEMORY.lock().unwrap_or_else(PoisonError::into_inner).insert(path.clone());
+            PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner).insert(path, Map::new());
+        }
+    }
+
     /// `getInt`.
     pub fn get_int(root: &std::path::Path, key: &str, default: i64) -> i64 {
         Self::get(root, key).and_then(|value| value.as_i64()).unwrap_or(default)
@@ -712,6 +721,9 @@ impl AppProperties {
 /// The properties read so far, by file. As `PropertiesComponent`'s they stay in memory: some are asked for in every frame.
 static PROPERTIES: LazyLock<Mutex<HashMap<PathBuf, Map<String, Value>>>> = LazyLock::new(Default::default);
 
+/// The files that aren't written.
+static IN_MEMORY: LazyLock<Mutex<std::collections::HashSet<PathBuf>>> = LazyLock::new(Default::default);
+
 fn property(path: &Path, key: &str) -> Option<Value> {
     let mut files = PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(known) = files.get(path) {
@@ -729,7 +741,12 @@ fn read_properties(path: &Path) -> Map<String, Value> {
 
 /// Changes the file as it is now, which another Jolt may have written to.
 fn set_property(path: &Path, key: &str, value: Value) {
+    let is_in_memory = IN_MEMORY.lock().unwrap_or_else(PoisonError::into_inner).contains(path);
     let mut files = PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner);
+    if is_in_memory {
+        files.entry(path.to_owned()).or_default().insert(key.to_owned(), value);
+        return;
+    }
     let mut map = read_properties(path);
     map.insert(key.to_owned(), value);
     let text = serde_json::to_string_pretty(&map).unwrap_or_default();

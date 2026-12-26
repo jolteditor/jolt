@@ -31,6 +31,7 @@ pub mod system_shortcuts;
 mod text;
 mod theme_sync;
 pub mod trusted_projects;
+pub mod vcs_configuration;
 pub mod view_modes;
 pub mod window_layouts;
 pub mod window_state;

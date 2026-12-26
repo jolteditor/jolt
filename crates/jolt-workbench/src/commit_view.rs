@@ -20,6 +20,7 @@
 //! area instead (`GitStagePanel`): the staged and unstaged changes, staged and unstaged from the
 //! tree, and the commit takes what is staged.
 
+mod message_policy;
 mod progress_panel;
 mod workflow;
 
@@ -40,6 +41,7 @@ use jolt_ui::colored_text::{ColoredCell, Fragment, fragments};
 use jolt_ui::current_theme::{action_button, tree, window as window_theme};
 use jolt_ui::focus_scope::focus_scope;
 use jolt_ui::icons::general;
+use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::popup_window;
 use jolt_ui::tree::CellPainter;
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow};
@@ -50,9 +52,12 @@ use crate::amend_commit::AmendData;
 use crate::background_processes::BackgroundProcesses;
 use crate::changes_comparator::compare_paths;
 use crate::commit_input_border::{self, commit_input_border};
+use crate::commit_message::{message_text, set_message};
 use crate::editor_area::EditorArea;
+use crate::message_history::{self, FieldBounds};
 use crate::project_view::{OpenFile, file_icon_for};
 use crate::stage_tree::{self, Kind, NodeId, Operation, files_count};
+use message_policy::MessagePolicy;
 use progress_panel::ProgressPanel;
 
 /// `ChangesViewCommitPanelSplitter`: the changes take this much of the height.
@@ -160,6 +165,10 @@ pub struct CommitView {
     amend: bool,
     amend_data: AmendData,
     message: Entity<Editor>,
+    message_policy: MessagePolicy,
+    /// Where the message is, which its history shows over.
+    message_field: FieldBounds,
+    menu: ContextMenu,
     /// What a commit lacks.
     progress: ProgressPanel,
     is_committing: bool,
@@ -167,7 +176,7 @@ pub struct CommitView {
     processes: Entity<BackgroundProcesses>,
     /// For whether the focus is anywhere in the view.
     scope: gpui::FocusHandle,
-    _keys: gpui::Subscription,
+    _keys: [gpui::Subscription; 2],
     /// The view's size at the last layout: the width for the commit legend, the height for the
     /// splitter.
     width: f32,
@@ -236,10 +245,15 @@ impl CommitView {
             let staging = VcsSettings::get(cx).staging_area;
             if staging != this.staging {
                 this.staging = staging;
+                let text = this.message_policy.set_staging(staging, &message_text(&this.message, cx));
+                set_message(&this.message, &text, cx);
                 this.refresh(cx);
             }
         })
         .detach();
+        let staging = VcsSettings::get(cx).staging_area;
+        let (message_policy, text) = MessagePolicy::new(root.clone(), staging);
+        set_message(&message, &text, cx);
         let view = cx.weak_entity();
         let repository_root = Repository::locate(&root).map_or_else(|| root.clone(), |repository| repository.root().to_path_buf());
         let stage = Stage::default();
@@ -330,10 +344,17 @@ impl CommitView {
                 cx.stop_propagation();
             }
         });
+        let history = message_history::on_shortcut(cx, |this: &mut Self, window, cx| {
+            let is_here = this.scope.contains_focused(window, cx);
+            if is_here {
+                this.show_message_history(window, cx);
+            }
+            is_here
+        });
         let mut view = Self {
             repository: Repository::discover(&root),
             root,
-            staging: VcsSettings::get(cx).staging_area,
+            staging,
             status: Status::default(),
             stage,
             error: None,
@@ -342,13 +363,16 @@ impl CommitView {
             stage_tree,
             amend: false,
             amend_data: AmendData::default(),
+            message_policy,
+            message_field: FieldBounds::default(),
+            menu: ContextMenu::default(),
             message,
             progress: ProgressPanel::new(cx),
             is_committing: false,
             editors,
             processes,
             scope: cx.focus_handle(),
-            _keys: keys,
+            _keys: [keys, history],
             width: 0.,
             height: 0.,
             last_active_file: None,
@@ -365,11 +389,18 @@ impl CommitView {
         let Some(repository) = self.repository.clone() else { return };
         let staging = self.staging;
         let task = cx.background_spawn(async move {
-            if staging { repository.status_records().map(Refreshed::Records) } else { repository.status().map(Refreshed::Status) }
+            let messages = (repository.prepared_message(), repository.commit_template());
+            let result =
+                if staging { repository.status_records().map(Refreshed::Records) } else { repository.status().map(Refreshed::Status) };
+            (result, messages)
         });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let (result, (merge, template)) = task.await;
             this.update(cx, |this, cx| {
+                let current = message_text(&this.message, cx);
+                if let Some(text) = this.message_policy.read(merge, template, &current) {
+                    set_message(&this.message, &text, cx);
+                }
                 let root = this.repository.as_ref().map(|repository| repository.root().to_path_buf()).unwrap_or_default();
                 match &result {
                     Ok(Refreshed::Status(status)) => {
@@ -1145,13 +1176,9 @@ impl CommitView {
                                     .child(icon(general::CHEVRON_DOWN)),
                             )
                     })
-                    // `ShowMessageHistoryAction`: enabled with recent messages
-                    // (`VcsConfiguration.recentMessages`), which Jolt does not keep yet.
                     .child(
-                        ActionButton::new("message-history", "expui/general/history.svg")
-                            .action("Vcs.ShowMessageHistory", None)
-                            .disabled(true)
-                            .unported(),
+                        message_history::button("message-history", &self.root)
+                            .on_click(cx.listener(|this, _, window, cx| this.show_message_history(window, cx))),
                     )
                     .children(legend),
             )
@@ -1173,6 +1200,7 @@ impl CommitView {
                                 // `UISpec.COMMIT_EDITOR_COLOR`.
                                 .child(commit_input_border(message_focused, jolt_ui::current_theme::editor::background(theme), cx)),
                         )
+                        .child(self.message_field.track())
                         .child(div().absolute().top_0().left_0().right_0().bottom_0().pl(px(6.)).child(self.message.clone())),
                 ),
             )
@@ -1272,7 +1300,8 @@ impl Render for CommitView {
                     div().size_full().child(commit_panel),
                 )
                 .minimum_sizes(changes_minimum_height(cx.theme()), COMMIT_PANEL_MINIMUM_HEIGHT),
-            );
+            )
+            .children(self.menu.render(window));
         focus_scope(&self.scope, content)
     }
 }

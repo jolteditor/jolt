@@ -2,24 +2,18 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/vcs-impl/src/com/intellij/vcs/commit/AmendCommitHandlerImpl.kt
 // - platform/vcs-impl/src/com/intellij/vcs/commit/NonModalAmendCommitHandler.kt
-// - platform/vcs-impl/src/com/intellij/openapi/vcs/ui/CommitMessage.java
 
 //! The commit message while a commit is amended: the last commit's takes the place of the one written, which comes back when
 //! amending is switched off, unless the message was changed.
 
+use std::path::Path;
+
 use gpui::{App, Entity, Focusable as _, Window};
 use jolt_editor::Editor;
 use jolt_git::Repository;
+use jolt_settings::vcs_configuration::save_commit_message;
 
-/// `CommitMessage.getComment`.
-pub(crate) fn message_text(message: &Entity<Editor>, cx: &App) -> String {
-    message.read(cx).text().trim_end().to_owned()
-}
-
-/// `EditorTextField.setText`: one step to undo.
-pub(crate) fn set_message(message: &Entity<Editor>, text: &str, cx: &mut App) {
-    message.update(cx, |editor, cx| editor.replace_text(0, editor.document().len_chars(), text, cx));
-}
+use crate::commit_message::{message_text, set_message};
 
 /// `StringUtil.equalsIgnoreWhitespaces`.
 fn same_words(a: &str, b: &str) -> bool {
@@ -41,10 +35,25 @@ impl AmendData {
         Some(last)
     }
 
-    /// `amendCommitModeToggled`, with `setCommitMessageAndFocus`: all of the message is selected.
-    pub fn toggled(&mut self, amend: bool, repository: Option<&Repository>, message: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+    /// `amendCommitModeToggled`, with `setCommitMessageAndFocus`: all of the message is selected. Both messages go into the
+    /// history of the project at `root`.
+    pub fn toggled(
+        &mut self,
+        amend: bool,
+        root: &Path,
+        repository: Option<&Repository>,
+        message: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let last = || repository.and_then(|repository| repository.last_commit_message().ok());
-        let Some(text) = self.replacement(amend, message_text(message, cx), last) else { return };
+        let current = message_text(message, cx);
+        let Some(text) = self.replacement(amend, current.clone(), last) else { return };
+        if amend {
+            save_commit_message(root, &current);
+        }
+        // `AbstractCommitWorkflowHandler.setCommitMessage`.
+        save_commit_message(root, &text);
         set_message(message, &text, cx);
         message.update(cx, |editor, cx| editor.select_all_around_caret(cx));
         message.focus_handle(cx).focus(window, cx);

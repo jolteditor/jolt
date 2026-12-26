@@ -28,12 +28,16 @@ use jolt_diff::{ComparisonPolicy, Utf16Text};
 use jolt_editor::line_status::LineStatusRange;
 use jolt_editor::markup::RangeHighlighter;
 use jolt_editor::{Document, Editor, Excerpt};
+use jolt_settings::vcs_configuration;
 use jolt_ui::action_toolbar::ActionToolbar;
+use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::{ActionButton, ActiveTheme as _};
 
 use crate::amend_commit::AmendData;
 use crate::commit_input_border;
+use crate::commit_message;
 use crate::diff_viewer::DiffType;
+use crate::message_history::{self, FieldBounds};
 
 /// `LineStatusMarkerPopupPanel`'s toolbar border: `JBUI.Borders.empty(3, 0)` around the toolbar,
 /// then `VersionControl.MarkerPopup.borderInsets`, `JBUI.insets(3, 8, 3, 10)` in the New UI.
@@ -86,8 +90,9 @@ pub(crate) struct PopupHost {
 
 /// The commit field's state the popups share (`CommitChunkService`): the message, kept when a
 /// popup closes (`saveTempChunkCommitMessage`), and each file's field (one per tracker).
-#[derive(Default)]
 pub(crate) struct ChunkCommitState {
+    /// The project's folder.
+    root: PathBuf,
     message: String,
     files: HashMap<PathBuf, ChunkFile>,
 }
@@ -109,12 +114,23 @@ impl Default for ChunkFile {
 
 struct CommitField {
     message: Entity<Editor>,
+    bounds: FieldBounds,
     file: ChunkFile,
     /// The width animation while it runs.
     animation: Option<Task<()>>,
 }
 
 impl ChunkCommitState {
+    pub fn new(root: PathBuf) -> Self {
+        let message = vcs_configuration::chunk_commit_message(&root);
+        Self { root, message, files: HashMap::new() }
+    }
+
+    /// Keeps the message for the next time the project is open.
+    pub fn store(&self) {
+        vcs_configuration::set_chunk_commit_message(&self.root, &self.message);
+    }
+
     /// The field for `path` as a popup opens (`setPopup`): the kept message, and the file's field
     /// back to its default width when the message is blank (`resetSize`).
     fn open(&mut self, path: &std::path::Path) -> (String, ChunkFile) {
@@ -143,6 +159,11 @@ pub(crate) struct LineStatusPopup {
     /// The commit field's message and file before its editor exists, with changelists.
     commit_init: Option<(String, ChunkFile)>,
     commit: Option<CommitField>,
+    /// The project's folder, for its messages.
+    project: PathBuf,
+    /// The last messages, which show over the message.
+    menu: ContextMenu,
+    _history: Option<gpui::Subscription>,
 }
 
 impl LineStatusPopup {
@@ -167,8 +188,24 @@ impl LineStatusPopup {
         });
         let frame = window.viewport_size();
         let room = (f32::from(frame.width) - WINDOW_GAP, f32::from(frame.height - origin.y) - WINDOW_GAP);
+        let project = commit.as_ref().map(|state| state.root.clone()).unwrap_or_default();
         let commit_init = commit.map(|state| state.open(&path));
-        Self { editor, owner, path, range, ranges, old, base, fragment, room, commit_init, commit: None }
+        Self {
+            editor,
+            owner,
+            path,
+            range,
+            ranges,
+            old,
+            base,
+            fragment,
+            room,
+            commit_init,
+            commit: None,
+            project,
+            menu: ContextMenu::default(),
+            _history: None,
+        }
     }
 
     pub fn fragment(&self) -> Option<&Entity<Editor>> {
@@ -230,8 +267,9 @@ impl LineStatusPopup {
     /// insets), at most `MAX_HEIGHT`.
     fn commit_size(&self, cx: &App) -> Option<(f32, f32)> {
         let (text, width) = self.commit_message(cx)?;
-        let lines = text.split('\n').count().max(1);
-        let message = lines as f32 * f32::from(Self::line_height(cx));
+        // The lines as the field wraps them.
+        let lines = self.commit.as_ref().map_or_else(|| text.split('\n').count(), |field| field.message.read(cx).visual_lines(cx));
+        let message = lines.max(1) as f32 * f32::from(Self::line_height(cx));
         let button = jolt_ui::action_toolbar::BUTTON_HEIGHT;
         let inner = if Self::actions_below(&text) { message + button } else { message.max(button) };
         Some((width as f32, (inner + 2. * commit_input_border::INSET).min(COMMIT_MAX_HEIGHT)))
@@ -268,13 +306,7 @@ impl LineStatusPopup {
         let Some((text, file)) = self.commit_init.take() else { return };
         let placeholder = jolt_ui::popup_menu::ActionTexts::message("messages.VcsBundle", "commit.from.gutter.placeholder", &[], cx)
             .unwrap_or_else(|| "Commit this change".into());
-        let message = cx.new(|cx| {
-            let mut editor = Editor::new(Arc::new(Document::from_text(&text)), window, cx);
-            editor.set_embedded(placeholder, cx);
-            // `CommitMessage`'s `EditorTextField`: a one-pixel caret (`setupTextFieldEditor`).
-            editor.set_line_cursor_width(1., cx);
-            editor
-        });
+        let message = commit_message::editor(&text, placeholder, window, cx);
         // The message is kept for the next popup, and the field and the window follow its size.
         cx.observe_in(&message, window, |this, message, _, cx| {
             let text = message.read(cx).text();
@@ -285,7 +317,15 @@ impl LineStatusPopup {
         // `setupResizing`: the field widens as it takes the focus.
         let focus = gpui::Focusable::focus_handle(message.read(cx), cx);
         cx.on_focus_in(&focus, window, |this, window, cx| this.widen(window, cx)).detach();
-        self.commit = Some(CommitField { message, file, animation: None });
+        self.commit = Some(CommitField { message, file, animation: None, bounds: FieldBounds::default() });
+        self._history = Some(message_history::on_shortcut(cx, |this: &mut Self, window, cx| {
+            let is_here = this.commit_focused(window, cx);
+            if let Some(field) = this.commit.as_ref().filter(|_| is_here) {
+                let (project, message, bounds) = (this.project.clone(), field.message.clone(), field.bounds.clone());
+                message_history::show(this, |this| &mut this.menu, &project, (&message, &bounds), window, cx);
+            }
+            is_here
+        }));
     }
 
     /// `CommitChunkPanel`'s animator: the width goes from the default towards the maximum over the
@@ -328,7 +368,7 @@ impl LineStatusPopup {
         let Some(field) = self.commit.as_mut() else { return };
         field.file.amend = !field.file.amend;
         let repository = jolt_git::Repository::discover(&self.path);
-        field.file.amend_data.toggled(field.file.amend, repository.as_ref(), &field.message, window, cx);
+        field.file.amend_data.toggled(field.file.amend, &self.project, repository.as_ref(), &field.message, window, cx);
         let (path, file) = (self.path.clone(), field.file.clone());
         self.owner.update(cx, |area, _| area.chunk_commit.files.insert(path, file)).ok();
         cx.notify();
@@ -365,6 +405,8 @@ impl LineStatusPopup {
         let Some(content) = self.committed_content(cx) else { return };
         let Some(repository) = jolt_git::Repository::discover(&self.path) else { return };
         let (amend, path, owner, main) = (field.file.amend, self.path.clone(), self.owner.clone(), window.window_handle());
+        // `saveCommitMessageBeforeCommit`.
+        vcs_configuration::save_commit_message(&self.project, message.trim_end());
         self.close(cx);
         let task = cx.background_spawn({
             let (message, path) = (message.clone(), path.clone());
@@ -492,6 +534,7 @@ impl LineStatusPopup {
             .bottom(px(inset + if below { button } else { 0. }))
             .pl(px(MESSAGE_TEXT_INSET))
             .overflow_hidden()
+            .child(field.bounds.track())
             .child(field.message.clone());
         let actions = div().absolute().right(px(inset)).w(px(actions_width)).h(px(button)).child(actions);
         let actions = if below { actions.bottom(px(inset)) } else { actions.top(px(inset)) };
@@ -677,6 +720,7 @@ impl Render for LineStatusPopup {
                     .p(px(FRAGMENT_INSET))
                     .child(fragment)
             }))
+            .children(self.menu.render(window))
     }
 }
 

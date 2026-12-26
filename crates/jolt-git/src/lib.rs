@@ -74,6 +74,9 @@ pub struct Repository {
     git_dir: PathBuf,
 }
 
+/// The comment character of the interactive rebases that the IDE runs (`GitUtil.COMMENT_CHAR`).
+const REBASE_COMMENT_CHAR: char = '\u{1}';
+
 /// A file's status in a change (`FileStatus`), from the status codes git reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FileStatus {
@@ -864,6 +867,10 @@ impl Repository {
         command.args(["commit", "-F"]).arg(&file);
         if amend {
             command.arg("--amend");
+        }
+        // `GitCommitOptions.isCleanupCommitMessage`: a template's comments don't go into the commit.
+        if self.commit_template().is_some() {
+            command.arg("--cleanup=strip");
         }
         finish(&mut command);
         let result = self.run(&mut command).map(|_| ());
@@ -1677,6 +1684,37 @@ impl Repository {
         (!value.is_empty()).then_some(value)
     }
 
+    /// The message git has ready for the commit that ends a merge or the like (`GitMergeCommitMessageReader.read`), after a
+    /// squash's.
+    pub fn prepared_message(&self) -> Option<String> {
+        let read = |name: &str| std::fs::read(self.git_dir.join(name)).ok().map(|text| String::from_utf8_lossy(&text).into_owned());
+        let merge = read("MERGE_MSG")?;
+        let message = read("SQUASH_MSG").into_iter().chain([merge]).collect::<Vec<_>>().join("\n");
+        if message.trim().is_empty() {
+            return None;
+        }
+        // `fixCommentCharsIfNeeded`.
+        if !message.lines().any(|line| line.starts_with(REBASE_COMMENT_CHAR)) {
+            return Some(message);
+        }
+        let comment = self.config("core.commentChar").unwrap_or_else(|| "#".to_owned());
+        let fixed = message.split('\n').map(|line| match line.strip_prefix(REBASE_COMMENT_CHAR) {
+            Some(rest) => format!("{comment}{rest}"),
+            None => line.to_owned(),
+        });
+        Some(fixed.collect::<Vec<_>>().join("\n"))
+    }
+
+    /// The text of `commit.template`, unless it is blank (`GitCommitTemplateTracker`).
+    pub fn commit_template(&self) -> Option<String> {
+        let path = self.config("commit.template").filter(|path| !path.ends_with('/'))?;
+        let home = || Some(std::env::home_dir()?.join(path.strip_prefix('~')?.trim_start_matches('/')));
+        let in_root = || Some(self.git_dir.parent()?.join(&path));
+        let file = [Some(self.root.join(&path)), home(), in_root()].into_iter().flatten().find(|file| file.exists())?;
+        let text = String::from_utf8_lossy(&std::fs::read(file).ok()?).into_owned();
+        (!text.trim().is_empty()).then_some(text)
+    }
+
     /// `git config user.name`: who "me" is, whose commits the log shows in bold.
     /// `git config user.email`.
     pub fn user_email(&self) -> Option<String> {
@@ -2012,6 +2050,39 @@ mod tests {
         assert_eq!(git(&["rev-list", "--count", "HEAD"]).trim(), "2");
         assert_eq!(git(&["log", "-1", "--format=%s"]).trim(), "part, amended");
         assert_eq!(git(&["diff", "--name-only"]).trim(), "");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn prepared_messages_and_templates() {
+        let dir = std::env::temp_dir().join(format!("jolt-git-message-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.as_path();
+        let git = |args: &[&str]| assert!(Command::new("git").current_dir(root).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        // Whatever the user's own configuration names.
+        git(&["config", "commit.template", ""]);
+        let repository = Repository::discover(root).unwrap();
+        assert_eq!((repository.prepared_message(), repository.commit_template()), (None, None));
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        // A squash alone has none.
+        write(".git/SQUASH_MSG", "Squashed\n");
+        assert_eq!(repository.prepared_message(), None);
+        write(".git/MERGE_MSG", "Merge x\n\n\u{1} Conflicts:\n");
+        assert_eq!(repository.prepared_message().as_deref(), Some("Squashed\n\nMerge x\n\n# Conflicts:\n"));
+        std::fs::rename(root.join(".git/MERGE_MSG"), root.join("old")).unwrap();
+        git(&["config", "commit.template", "template.txt"]);
+        assert_eq!(repository.commit_template(), None);
+        write("template.txt", " \n");
+        assert_eq!(repository.commit_template(), None);
+        write("template.txt", "\n# Say why\n");
+        assert_eq!(repository.commit_template().as_deref(), Some("\n# Say why\n"));
+        repository.add(&["template.txt".into()]).unwrap();
+        repository.commit_staged("Add it\n# Say why", false).unwrap();
+        assert_eq!(repository.last_commit_message().unwrap(), "Add it");
         std::fs::remove_dir_all(&dir).ok();
     }
 

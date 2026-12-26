@@ -104,7 +104,7 @@ fn description(tooltip: &str) -> String {
 }
 
 impl Editor {
-    fn visual_lines(&self, cx: &App) -> usize {
+    pub fn visual_lines(&self, cx: &App) -> usize {
         self.projection(cx).as_ref().map_or(&self.document, |projection| &projection.doc).line_count()
     }
 

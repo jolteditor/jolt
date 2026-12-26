@@ -18,6 +18,7 @@ mod code_lens;
 mod command_actions;
 mod commit_details;
 mod commit_input_border;
+mod commit_message;
 mod commit_view;
 mod content_chooser;
 mod contents;
@@ -56,6 +57,7 @@ mod log_view;
 pub mod main_menu;
 mod main_toolbar;
 mod merge_dialog;
+mod message_history;
 mod multiline_popup;
 mod nav_bar;
 mod navigation;
@@ -553,12 +555,23 @@ pub fn debug_carets(window: &mut gpui::Window, cx: &mut App) -> Result<String, S
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
-    Ok(editor.update(cx, |editor, cx| {
+    Ok(text_and_carets(&editor, window, cx))
+}
+
+/// For the debug port: the Commit window's message and its carets.
+pub fn debug_commit_message(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let message = workbench.read(cx).commit_view.read(cx).message().clone();
+    Ok(text_and_carets(&message, window, cx))
+}
+
+fn text_and_carets(editor: &gpui::Entity<jolt_editor::Editor>, window: &mut gpui::Window, cx: &mut App) -> String {
+    editor.update(cx, |editor, cx| {
         let mut carets = editor.perform_all(&[], window, cx);
         let own = carets.pop();
         carets.sort_by_key(|caret| caret[1]);
         serde_json::json!([editor.text(), carets, own]).to_string()
-    }))
+    })
 }
 
 /// For the debug port: the project's lists of bookmarks, after making one of `lines` of the selected file.

@@ -111,7 +111,7 @@ pub struct Workbench {
     toolbar: MainToolbarModel,
     tool_windows: Vec<ToolWindowInfo>,
     project_view: Entity<ProjectView>,
-    commit_view: Entity<CommitView>,
+    pub(crate) commit_view: Entity<CommitView>,
     log_view: Entity<GitLogView>,
     /// Whether the project is trusted (`IsProjectTrustedCacheService`).
     trusted: bool,
@@ -1844,8 +1844,8 @@ impl Workbench {
     fn stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
         let branch = repository.current_branch();
-        let root = repository.root().to_path_buf();
-        let content = cx.new(|cx| crate::stash_dialog::StashDialog::new(&root, branch, window, cx));
+        let (project, root) = (self.root.clone(), repository.root().to_path_buf());
+        let content = cx.new(|cx| crate::stash_dialog::StashDialog::new(&project, &root, branch, window, cx));
         let content_size = content.update(cx, |dialog, cx| dialog.preferred_size(window, cx));
         let focus = content.read(cx).focus(cx);
         let result = content.clone();
@@ -1862,11 +1862,15 @@ impl Workbench {
             options,
             window,
             move |closed, cx| {
+                let dialog = result.read(cx);
+                let (message, keep_index, include_untracked) = (dialog.message(cx), dialog.keep_index(), dialog.include_untracked());
+                // `GitStashDialog.dispose`, however it closes.
+                if !message.is_empty() {
+                    jolt_settings::vcs_configuration::save_commit_message(&project, &message);
+                }
                 if closed != jolt_ui::dialog::DialogResult::Button(1) {
                     return;
                 }
-                let dialog = result.read(cx);
-                let (message, keep_index, include_untracked) = (dialog.message(cx), dialog.keep_index(), dialog.include_untracked());
                 let root_name = repository.root().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
                 let task = cx.background_spawn(async move { repository.stash_push(keep_index, include_untracked, &message) });
                 cx.spawn(async move |cx| {
@@ -5396,8 +5400,9 @@ pub fn save_all(cx: &mut App) -> bool {
 }
 
 impl Workbench {
-    fn save_workspace(&self, cx: &App) {
+    fn save_workspace(&self, cx: &mut App) {
         self.editors.read(cx).persist(cx);
+        self.commit_view.update(cx, |view, cx| view.store_message(cx));
         if let Some(project) = cx.global::<crate::OpenProjects>().0.iter().find(|project| project.root == self.root) {
             crate::find_files::save(&self.root, project.window, cx);
         }

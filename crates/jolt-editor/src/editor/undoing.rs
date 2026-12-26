@@ -132,7 +132,8 @@ impl Editor {
         true
     }
 
-    pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
+    /// `UndoManager.undo`.
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
         self.undo_or_go_back(false, cx);
     }
 
@@ -235,6 +236,22 @@ mod tests {
         check("", &["$SelectAll"], "two threex", [14, 0, 20]);
         check("", &undo, "two threex", [14; 3]);
         check("", &undo, "two three", [13; 3]);
+    }
+
+    #[gpui::test]
+    fn typing_after_undoing_is_a_step_of_its_own(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let window = cx.add_window(|window, cx| Editor::new(Arc::new(Document::from_text("")), window, cx));
+        let mut step = |act: &dyn Fn(&mut Editor, &mut Window, &mut Context<Editor>)| {
+            window.update(cx, |editor, window, cx| act(editor, window, cx)).unwrap();
+            window.update(cx, |editor, _, _| editor.text()).unwrap()
+        };
+        assert_eq!(step(&|editor, window, cx| editor.type_text("one", window, cx)), "one");
+        assert_eq!(step(&|editor, _, cx| editor.replace_text(0, 3, "message", cx)), "message");
+        assert_eq!(step(&|editor, _, cx| editor.undo(cx)), "one");
+        assert_eq!(step(&|editor, window, cx| editor.type_text("!", window, cx)), "one!");
+        assert_eq!(step(&|editor, _, cx| editor.undo(cx)), "one");
+        assert_eq!(step(&|editor, _, cx| editor.undo(cx)), "");
     }
 
     #[gpui::test]

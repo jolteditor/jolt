@@ -612,6 +612,8 @@ pub struct Editor {
     painted: Rc<Cell<(Bounds<Pixels>, Pixels)>>,
     /// Whether the view got too short to show the caret, which was in it.
     caret_covered: Rc<Cell<bool>>,
+    /// Whether the view got so large that it shows more than there is.
+    past_end: Rc<Cell<bool>>,
     stripe: Entity<ErrorStripe>,
     horizontal: Entity<Scrollbar>,
     /// Where the selection started; the caret is its other end. None without a selection.
@@ -740,6 +742,8 @@ pub struct Editor {
     excerpt: Option<excerpt::Excerpt>,
     /// The vertical scroll bar without an error stripe (`setErrorStripeVisible(false)`): a plain one that hides.
     plain_bar: Option<Entity<Scrollbar>>,
+    /// Whether an embedded editor has scroll bars.
+    field_bars: bool,
     /// Whether the text gets the full analysis (`FileHighlightingSetting.FORCE_HIGHLIGHTING`), as
     /// a project file's does; the status icon shows its finished analysis as `InspectionsOK`,
     /// or as `InspectionsOKEmpty` for text with less (a revision outside the project).
@@ -1026,6 +1030,8 @@ struct Frame {
     painted: Rc<Cell<(Bounds<Pixels>, Pixels)>>,
     /// Whether the view got too short to show the caret, which was in it.
     caret_covered: Rc<Cell<bool>>,
+    /// Whether the view got so large that it shows more than there is.
+    past_end: Rc<Cell<bool>>,
     vertical_range: Rc<Cell<ScrollRange>>,
     horizontal_range: Rc<Cell<ScrollRange>>,
     entity: Entity<Editor>,
@@ -1096,6 +1102,13 @@ impl Editor {
     /// error stripe or inspection widget, and `placeholder` while it is empty.
     pub fn set_embedded(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.embedded = Some(placeholder.into());
+        cx.notify();
+    }
+
+    /// The scroll bars of a field from `EditorTextFieldProvider`, with an error stripe
+    /// (`ErrorStripeEditorCustomization.ENABLED`). A plain `EditorTextField` has none.
+    pub fn show_field_bars(&mut self, cx: &mut Context<Self>) {
+        self.field_bars = true;
         cx.notify();
     }
 
@@ -1346,17 +1359,19 @@ impl Editor {
         cx.notify();
     }
 
-    /// The largest vertical scroll offset (`getVerticalScrollBar().getMaximum()` less the
-    /// visible height).
     /// The lines and columns to scroll past the text, a page of lines if the settings say so.
     fn additional(&self, cx: &App) -> (f32, f32) {
-        let (lines, mut columns) = self.kind.additional();
+        // `EditorTextField.setupTextFieldEditor`, `EditorTextFieldProviderImpl.applyDefaultSettings`.
+        let is_field = self.embedded.is_some() || self.one_line;
+        let field_columns = if self.field_bars { ADDITIONAL_COLUMNS } else { 1. };
+        let (lines, mut columns) = if is_field { (0., field_columns) } else { self.kind.additional() };
         // `shouldRespectAdditionalColumns`.
         let (bounds, widest) = self.painted.get();
         if self.soft_wraps() && widest <= bounds.size.width - self.beside_text(&self.gutter(cx), cx) {
             columns = 0.;
         }
-        if self.kind != EditorKind::MainEditor || !cx.try_global::<crate::GeneralSettings>().is_some_and(|it| it.page_at_bottom) {
+        if is_field || self.kind != EditorKind::MainEditor || !cx.try_global::<crate::GeneralSettings>().is_some_and(|it| it.page_at_bottom)
+        {
             return (lines, columns);
         }
         // `EditorSizeManager.getPreferredHeight`.
@@ -1364,6 +1379,8 @@ impl Editor {
         ((height - 2.).max(1.), columns)
     }
 
+    /// The largest vertical scroll offset (`getVerticalScrollBar().getMaximum()` less the
+    /// visible height).
     pub fn max_scroll_y(&self, cx: &App) -> Pixels {
         let metrics = self.metrics(cx);
         let (bounds, widest) = self.painted.get();
@@ -1508,6 +1525,7 @@ impl Editor {
             preview_text: None,
             painted: Rc::new(Cell::new((Bounds::default(), px(0.)))),
             caret_covered: Default::default(),
+            past_end: Default::default(),
             stripe,
             horizontal,
             secondary: Vec::new(),
@@ -1579,6 +1597,7 @@ impl Editor {
             line_markers_hidden: false,
             excerpt: None,
             plain_bar: None,
+            field_bars: false,
             inspected: Inspected::Fully,
             programmatic: false,
             kind: EditorKind::MainEditor,
@@ -4025,6 +4044,7 @@ impl Editor {
             number_metrics: FontMetrics::new(&theme.editor_font_family, number_font_size, gpui::FontWeight::NORMAL, cx),
             painted: self.painted.clone(),
             caret_covered: self.caret_covered.clone(),
+            past_end: self.past_end.clone(),
             vertical_range: self.plain_bar.as_ref().map_or_else(|| self.stripe.read(cx).range(), |bar| bar.read(cx).range()),
             horizontal_range: self.horizontal.read(cx).range(),
             entity: cx.entity(),
@@ -4288,6 +4308,10 @@ impl Render for Editor {
                 });
             }
         }
+        if self.past_end.take() {
+            self.scroll_at_once();
+            self.clamp_scroll(cx);
+        }
         if self.caret_covered.take() {
             self.scroll_at_once();
             self.scroll_to_center(self.caret, cx);
@@ -4437,7 +4461,7 @@ impl Render for Editor {
             .children(light_bulb)
             // An embedded editor has none of the file editor's decorations.
             .children(self.plain_bar.as_ref().filter(|_| self.excerpt.is_some()).map(|bar| scrollbar::overlay(bar, Axis::Vertical, false)))
-            .when(embedded.is_none() && self.excerpt.is_none(), |main| {
+            .when((embedded.is_none() || self.field_bars) && self.excerpt.is_none(), |main| {
                 main
                     // The scroll pane's bars (`JBScrollPane.Layout`): the error stripe over the right of the
                     // text below the status panel; the horizontal bar from the gutter to the stripe over
@@ -4455,7 +4479,7 @@ impl Render for Editor {
                             .absolute()
                             .when(mirrored, |d| d.left_0())
                             .when(!mirrored, |d| d.right_0())
-                            .top(if !status_shown {
+                            .top(if !status_shown || embedded.is_some() {
                                 px(0.)
                             } else if small_status || !has_status {
                                 STATUS_ICON_SIZE
@@ -5196,7 +5220,7 @@ impl Frame {
             self.caret_covered.set(true);
             window.refresh();
         }
-        self.painted.set((bounds, widest));
+        let (before, _) = self.painted.replace((bounds, widest));
         let (vertical, horizontal) = scroll_ranges(
             &self.document,
             &self.metrics,
@@ -5206,6 +5230,12 @@ impl Frame {
             self.scroll,
             self.additional,
         );
+        // `JBViewport.doLayout`: a view that grew past its content's end moves back.
+        let grew = bounds.size.height > before.size.height || bounds.size.width > before.size.width;
+        if grew && (self.scroll.y > vertical.max_offset() || self.scroll.x > horizontal.max_offset()) {
+            self.past_end.set(true);
+            window.refresh();
+        }
         self.vertical_range.set(vertical);
         self.horizontal_range.set(horizontal);
     }

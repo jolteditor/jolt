@@ -10,20 +10,21 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Context, Entity, Window};
-use jolt_editor::{Document, Editor, EditorEvent};
+use jolt_editor::{Editor, EditorEvent};
 use jolt_git::{FileStatus, StatusRecord};
 use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html};
 
 use super::progress_panel::Missing;
 use super::{CommitView, PushAfterCommit};
-use crate::amend_commit::{AmendData, message_text, set_message};
+use crate::amend_commit::AmendData;
 use crate::background_processes::Status;
+use crate::commit_message::{self, message_text, set_message};
 use crate::editor_area::SaveReason;
 use crate::git_operations::VCS_NOTIFICATIONS;
 use crate::main_menu::message;
+use crate::message_history;
 use crate::workbench::{notify, notify_commit_result, notify_error};
 
 const GIT: &str = "messages.GitBundle";
@@ -53,21 +54,20 @@ fn paths_to_stage(records: &[StatusRecord], all: bool) -> Vec<PathBuf> {
 impl CommitView {
     /// The message's editor (`CommitMessage`'s `EditorTextField`).
     pub(super) fn message_editor(window: &mut Window, cx: &mut Context<Self>) -> Entity<Editor> {
-        let message = cx.new(|cx| {
-            let mut editor = Editor::new(Arc::new(Document::from_text("")), window, cx);
-            editor.set_embedded("Commit Message", cx);
-            // A one-pixel caret (`setupTextFieldEditor`).
-            editor.set_line_cursor_width(1., cx);
-            editor
-        });
+        let message = commit_message::editor("", "Commit Message", window, cx);
         // `CommitProgressPanel`'s document listener.
         cx.subscribe(&message, |this, _, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::DocumentChanged(_)) {
+                this.message_policy.changed(&message_text(&this.message, cx));
                 this.nothing_missing(cx);
             }
         })
         .detach();
         message
+    }
+
+    pub(crate) fn message(&self) -> &Entity<Editor> {
+        &self.message
     }
 
     /// `clearError`.
@@ -134,6 +134,8 @@ impl CommitView {
         let included = self.included.clone();
         // `FileDocumentManager.saveAllDocuments`. A file that can't be saved doesn't stop the commit.
         self.editors.update(cx, |editors, cx| editors.save_all(SaveReason::Asked, window, cx)).ok();
+        // `saveCommitMessageBeforeCommit`.
+        self.message_policy.before_commit(&text);
         self.is_committing = true;
         let title = if staging {
             message(GIT, "stage.commit.process", &[], cx)
@@ -158,7 +160,7 @@ impl CommitView {
                 this.is_committing = false;
                 this.processes.update(cx, |processes, cx| processes.finish(process, cx));
                 if result.is_ok() {
-                    this.committed(&text, &included, cx);
+                    this.committed(&included, cx);
                     if push {
                         cx.emit(PushAfterCommit);
                     }
@@ -176,15 +178,24 @@ impl CommitView {
         .detach();
     }
 
-    /// `CommitStateCleaner.onSuccess`, with the message policy's `onAfterCommit`. What was included or written in the meantime
-    /// stays.
-    fn committed(&mut self, text: &str, included: &HashSet<PathBuf>, cx: &mut Context<Self>) {
+    /// `CommitStateCleaner.onSuccess`, with the message policy's `onAfterCommit`. What was included in the meantime stays.
+    fn committed(&mut self, included: &HashSet<PathBuf>, cx: &mut Context<Self>) {
         self.included.retain(|path| !included.contains(path));
         self.amend = false;
         self.amend_data = AmendData::default();
-        if message_text(&self.message, cx) == text {
-            set_message(&self.message, "", cx);
-        }
+        let text = self.message_policy.after_commit();
+        set_message(&self.message, &text, cx);
+    }
+
+    /// `ShowMessageHistoryAction`.
+    pub(super) fn show_message_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (root, message, field) = (self.root.clone(), self.message.clone(), self.message_field.clone());
+        message_history::show(self, |this| &mut this.menu, &root, (&message, &field), window, cx);
+    }
+
+    /// Writes down what the message is to say when the project is opened again.
+    pub(crate) fn store_message(&mut self, cx: &App) {
+        self.message_policy.store(&message_text(&self.message, cx));
     }
 
     fn notify_staged_result(&self, text: &str, result: Result<(), String>, window: &Window, cx: &mut App) {
@@ -206,7 +217,7 @@ impl CommitView {
 
     pub(super) fn set_amend(&mut self, amend: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.amend = amend;
-        self.amend_data.toggled(amend, self.repository.as_ref(), &self.message, window, cx);
+        self.amend_data.toggled(amend, &self.root, self.repository.as_ref(), &self.message, window, cx);
         cx.notify();
     }
 }

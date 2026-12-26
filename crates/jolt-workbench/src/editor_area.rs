@@ -70,6 +70,7 @@ use jolt_ui::popup_menu::{ActionGroups, ContextMenu, MenuIcon, present};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use crate::bookmarks::{Bookmark, BookmarkContext, BookmarkState};
+use crate::line_status_popup::ChunkCommitState;
 use crate::project_view::file_icon_for;
 
 /// A comparison tab's icon (`DiffVirtualFile`'s file type, `AllIcons.Actions.Diff`).
@@ -260,7 +261,7 @@ pub struct EditorArea {
     diffs_requested: std::collections::HashMap<PathBuf, (Vec<crate::change_diff::ChangeRequest>, usize)>,
     /// The change markers' commit field: its message, kept between popups, and each file's
     /// amend state and width (`CommitChunkService`'s components, one per tracker).
-    pub(crate) chunk_commit: crate::line_status_popup::ChunkCommitState,
+    pub(crate) chunk_commit: ChunkCommitState,
     /// The open change marker popup, a hint in the window (`LineStatusMarkerPopupService`'s
     /// `LightweightHint`, forced lightweight).
     pub(crate) line_status_popup: Option<crate::line_status_popup::PopupHost>,
@@ -370,6 +371,7 @@ impl EditorArea {
             prompting: false,
             conflicts: Vec::new(),
             recovery_dir: files::recovery_dir(&root),
+            chunk_commit: ChunkCommitState::new(root.clone()),
             root,
             tabs: Vec::new(),
             documents: Vec::new(),
@@ -378,7 +380,6 @@ impl EditorArea {
             line_status: Default::default(),
             diffs_opened: 0,
             diffs_requested: Default::default(),
-            chunk_commit: Default::default(),
             line_status_popup: None,
             zoom_indicator: Default::default(),
             context_menu: ContextMenu::default(),

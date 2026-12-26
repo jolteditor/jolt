@@ -865,7 +865,7 @@ impl ListPopup {
             // as the pattern goes.
             let (before, after) = (std::mem::take(&mut search.shown), shown.iter().map(|(at, _)| *at).collect::<Vec<_>>());
             search.closest.refiltered(&before, &after, &search.pattern, |at| match &search.all[at] {
-                ListEntry::Item(item) => &item.text,
+                ListEntry::Item(item) => item.indexed.as_ref().unwrap_or(&item.text),
                 _ => "",
             });
             search.shown = after;
