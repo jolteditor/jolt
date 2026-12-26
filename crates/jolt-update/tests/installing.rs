@@ -155,9 +155,9 @@ impl Setup {
         self.folder.path().join("shared")
     }
 
-    /// With a space, as the user's folder on Windows may have one.
+    /// With a space, as the user's folder on Windows may have one, and not called as in the package.
     fn root(&self) -> PathBuf {
-        self.folder.path().join("the apps").join(if cfg!(target_os = "macos") { "Jolt.app" } else { "Jolt" })
+        self.folder.path().join("the apps").join(if cfg!(target_os = "macos") { "My Jolt.app" } else { "My Jolt" })
     }
 
     fn role(&self, version: &str, state: &str) -> String {

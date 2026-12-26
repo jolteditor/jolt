@@ -1,6 +1,7 @@
 //! Replacing the install on macOS and Linux: the new version is unpacked beside the old one, and the two change places.
 //! Nothing writes to the files of a program that may still run, and there is a whole Jolt in place at any time.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufReader, Read as _};
 use std::path::{Path, PathBuf};
@@ -34,7 +35,7 @@ impl Step {
         crate::download::check(package, &update.file)?;
         let parent = install.root.parent().context("no folder")?;
         // On the same volume, so that it can be moved.
-        let folder = tempfile::Builder::new().prefix(PREFIX).tempdir_in(parent).context("Cannot unpack the update")?;
+        let folder = tempfile::Builder::new().prefix(&prefix(install)?).tempdir_in(parent).context("Cannot unpack the update")?;
         let reader = flate2::read::GzDecoder::new(BufReader::new(fs::File::open(package)?));
         tar::Archive::new(reader).unpack(folder.path()).context("Cannot unpack the update")?;
         let entries: Vec<_> = fs::read_dir(folder.path())?.collect::<std::io::Result<_>>()?;
@@ -67,18 +68,28 @@ impl Step {
     }
 }
 
-fn is_leftover(folder: &Path, install: &Install) -> bool {
-    let name = folder.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(PREFIX.as_bytes()));
-    name && folder.parent() == install.root.parent()
+/// With the install's name, as another one in the same folder may have an update too. Not the name of what is in the
+/// package: the user can call the install anything.
+fn prefix(install: &Install) -> Result<OsString> {
+    let mut prefix = OsString::from(PREFIX);
+    prefix.push(install.root.file_name().context("no folder")?);
+    prefix.push("-");
+    Ok(prefix)
 }
 
-/// Removes the folder of an update that was got ready and never installed. Another install in the same folder may have
-/// one too, so it has to have a version of this one.
+fn is_leftover(folder: &Path, install: &Install) -> bool {
+    let (Some(name), Ok(prefix)) = (folder.file_name(), prefix(install)) else { return false };
+    // What follows is random letters and digits. With more dashes, it is one of `jolt-nightly` and not of `jolt`.
+    let random = name.as_encoded_bytes().strip_prefix(prefix.as_encoded_bytes());
+    random.is_some_and(|random| random.iter().all(u8::is_ascii_alphanumeric)) && folder.parent() == install.root.parent()
+}
+
+/// Removes the folder of an update that was got ready and never installed.
 pub fn remove_leftovers(install: &Install, _: &State) -> Result<()> {
-    let (Some(parent), Some(name)) = (install.root.parent(), install.root.file_name()) else { return Ok(()) };
+    let Some(parent) = install.root.parent() else { return Ok(()) };
     for entry in fs::read_dir(parent)?.flatten() {
         let path = entry.path();
-        if is_leftover(&path, install) && path.join(name).is_dir() {
+        if is_leftover(&path, install) && path.is_dir() {
             remove(&path)?;
         }
     }
