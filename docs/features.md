@@ -704,9 +704,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - No welcome screen: declining the only project quits.
 - **Checked:** both dialogs, dark and light, on screen with their shadows; ticked, long names, the
   tooltip; the banner wide, narrow, hovered and over another. A repository with a `core.fsmonitor`
-  script: it runs only once trusted.
+  script: it runs only once trusted. On Windows for ARM, "Trust Project" and "Don't Open" for the
+  first project.
 - **Not checked:** dragging with a real mouse; Enter and the Tab order in the reference (from the
-  source); Windows and Linux.
+  source); the rest on Windows, and Linux.
 
 #### Recent projects
 
