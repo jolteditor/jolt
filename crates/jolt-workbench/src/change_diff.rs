@@ -61,9 +61,13 @@ impl ChangeRequest {
         (&self.before, &self.after, self.staging) == (&other.before, &other.after, other.staging)
     }
 
-    /// Whether a comparison of one is a comparison of the other: they may count in different groups.
+    /// Whether a comparison of one is a comparison of the other, but for what [`ClipboardDiff::set_place`] changes: they may count
+    /// in different groups, and the commit may include only one of them.
+    ///
+    /// [`ClipboardDiff::set_place`]: crate::clipboard_diff::ClipboardDiff::set_place
     pub(crate) fn shows_the_same(&self, other: &Self) -> bool {
-        *self == Self { group: self.group, ..other.clone() }
+        let included = self.included.filter(|_| other.included.is_some()).or(other.included);
+        *self == Self { group: self.group, included, ..other.clone() }
     }
 
     /// What taking the text of the left or the right side is called in the staging area (`GitStageDiffUtil`).

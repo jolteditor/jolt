@@ -424,6 +424,7 @@ impl State {
                         for entry in entries {
                             match entry {
                                 jolt_ui::popup_menu::MenuEntry::Separator => out.push(format!("{}----", "  ".repeat(depth))),
+                                jolt_ui::popup_menu::MenuEntry::Header(text) => out.push(format!("{}---- {text}", "  ".repeat(depth))),
                                 jolt_ui::popup_menu::MenuEntry::Item(item) => {
                                     let shortcut = item.shortcut.as_ref().map(|s| format!(" [{s}]")).unwrap_or_default();
                                     out.push(format!("{}{}: {}{}", "  ".repeat(depth), item.id, item.text, shortcut));

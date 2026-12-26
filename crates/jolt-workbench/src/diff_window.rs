@@ -17,7 +17,7 @@ use jolt_ui::ActiveTheme as _;
 use jolt_ui::dialog::{DialogOptions, DialogWrapper};
 
 use crate::change_diff::ChangeRequest;
-use crate::clipboard_diff::{ClipboardDiff, GoToChange, JumpToSource};
+use crate::clipboard_diff::{ChainPlace, ClipboardDiff, CompareWithClipboard, GoToChange, JumpToSource};
 use crate::diff_places::DiffPlaces;
 use crate::diff_viewer::Start;
 use crate::editor_area::EditorArea;
@@ -67,20 +67,19 @@ impl DiffWindow {
                     }
                     let title = request.title();
                     DialogWrapper::set_title(title.clone(), window, cx);
-                    let place = crate::clipboard_diff::ChainPlace {
-                        chain: Some((index, count)).filter(|_| count > 1),
-                        counter,
-                        source_paths: request.source_paths(),
-                        change_list: request.change_list(),
-                        accept_texts: request.accept_texts(cx),
-                        paths: request.title_paths(),
-                        has_plain_revision: request.staging,
-                    };
+                    let place = ChainPlace::of(&request, Some((index, count)).filter(|_| count > 1), counter, cx);
                     let titles = request.side_titles(false);
                     let diff = cx.new(|cx| ClipboardDiff::change(title, titles, contents, place, window, cx));
                     this._subscriptions = vec![
                         cx.subscribe_in(&diff, window, |this, _, event: &GoToChange, window, cx| this.show(event.0, event.1, window, cx)),
-                        cx.subscribe(&diff, |this, _, event: &JumpToSource, cx| this.jump_to_source(event.clone(), cx)),
+                        cx.subscribe(&diff, |this, _, event: &JumpToSource, cx| {
+                            let source = event.clone();
+                            this.in_project(cx, |editors, window, cx| editors.open_source(source, window, cx));
+                        }),
+                        cx.subscribe(&diff, |this, _, event: &CompareWithClipboard, cx| {
+                            let side = event.0.clone();
+                            this.in_project(cx, |editors, window, cx| editors.compare_with_clipboard(side, window, cx));
+                        }),
                     ];
                     if let Some(left) = &this.diff {
                         this.places.leave(left, cx);
@@ -98,12 +97,12 @@ impl DiffWindow {
         .detach();
     }
 
-    /// `OpenInEditorAction`: the file opens in the project's window, behind the dialog, which stays.
-    fn jump_to_source(&self, source: JumpToSource, cx: &mut Context<Self>) {
+    /// Opens a file or a comparison in the project's window (`OpenInEditorAction`), behind the dialog, which stays.
+    fn in_project(&self, cx: &mut Context<Self>, open: impl FnOnce(&mut EditorArea, &mut Window, &mut Context<EditorArea>) + 'static) {
         let root = self.root.clone();
         cx.defer(move |cx| {
             let Some((window, editors)) = editors(&root, cx) else { return };
-            let opened = window.update(cx, |_, window, cx| editors.update(cx, |editors, cx| editors.open_source(source, window, cx)));
+            let opened = window.update(cx, |_, window, cx| editors.update(cx, |editors, cx| open(editors, window, cx)));
             if let Err(error) = opened {
                 log::error!("cannot open the file: {error}");
             }

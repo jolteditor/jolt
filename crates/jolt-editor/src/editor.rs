@@ -704,6 +704,8 @@ pub struct Editor {
     annotation: Option<ShownAnnotation>,
     /// The lines changed against the VCS base (`LineStatusTracker`), marked in the gutter.
     line_status: Option<Rc<Vec<crate::line_status::MarkedRange>>>,
+    /// The changes of a document whose marks this editor doesn't show ([`Self::follow_annotated_changes`]).
+    unmarked_changes: Option<Rc<Vec<crate::line_status::MarkedRange>>>,
     /// The pointer's height in the gutter's free painters area, which widens the VCS marker
     /// under it (`EditorGutterComponentImpl.updateFreePainters`, `getHoveredFreeMarkersY`).
     marker_hover_y: Option<Pixels>,
@@ -1150,19 +1152,37 @@ impl Editor {
         cx.notify();
     }
 
+    /// Annotations leave out the changes that `source` marks, whose document this editor shows without marks.
+    pub fn follow_annotated_changes(&mut self, source: &gpui::Entity<Self>, cx: &mut Context<Self>) {
+        let changes = source.read(cx).line_status.clone();
+        let is_same = match (&self.unmarked_changes, &changes) {
+            (Some(own), Some(theirs)) => Rc::ptr_eq(own, theirs),
+            (own, theirs) => own.is_none() && theirs.is_none(),
+        };
+        if !is_same {
+            self.unmarked_changes = changes;
+            self.find_annotated_lines(cx);
+        }
+    }
+
+    fn find_annotated_lines(&mut self, cx: &mut Context<Self>) {
+        let changes = self.annotated_changes();
+        if let Some(annotation) = &mut self.annotation {
+            annotation.set_changes(changes.as_deref().map(Vec::as_slice), self.document.line_count());
+            cx.notify();
+        }
+    }
+
     /// The changes that annotations leave out. The sample's annotations are by its own lines.
     fn annotated_changes(&self) -> Option<Rc<Vec<crate::line_status::MarkedRange>>> {
-        self.line_status.clone().filter(|_| self.kind != EditorKind::ChangesSample)
+        self.line_status.clone().or_else(|| self.unmarked_changes.clone()).filter(|_| self.kind != EditorKind::ChangesSample)
     }
 
     /// Marks the lines changed against the VCS base in the gutter (`LineStatusMarkerRenderer`), or
     /// none.
     pub fn set_line_status(&mut self, ranges: Option<Vec<crate::line_status::MarkedRange>>, cx: &mut Context<Self>) {
         self.line_status = ranges.map(Rc::new);
-        let changes = self.annotated_changes();
-        if let Some(annotation) = &mut self.annotation {
-            annotation.set_changes(changes.as_deref().map(Vec::as_slice), self.document.line_count());
-        }
+        self.find_annotated_lines(cx);
         self.update_stripe_marks(cx);
         cx.notify();
     }
@@ -1199,7 +1219,7 @@ impl Editor {
         let start = Position { line: self.caret.line, column: 0 };
         let row = self.projection(cx).map_or(start.line, |view| view.visual(start).line) + 1;
         let y = bounds.origin.y + self.metrics(cx).line_height_px() * row as f32 - self.scroll.y;
-        point(bounds.origin.x + px(self.gutter(cx).width) - px(3.), y)
+        point(bounds.origin.x + self.text_x(cx) - px(3.), y)
     }
 
     /// The changes whose marker is under a window point in the gutter's marker area
@@ -1434,6 +1454,16 @@ impl Editor {
         bounds.origin.x + if self.mirrored { mirrored_text_inset(cx) } else { px(gutter.width) }
     }
 
+    /// The same from the bounds' left.
+    pub(super) fn text_x(&self, cx: &App) -> Pixels {
+        if self.mirrored { mirrored_text_inset(cx) } else { px(self.gutter(cx).width) }
+    }
+
+    /// Where the content component starts, from the bounds' left: beside the gutter, unless that is at the right.
+    fn content_left(&self, cx: &App) -> Pixels {
+        if self.mirrored { px(0.) } else { px(self.gutter(cx).width) }
+    }
+
     /// The width beside the text: the gutter, and, mirrored, the vertical bar's width.
     fn beside_text(&self, gutter: &GutterLayout, cx: &App) -> Pixels {
         px(gutter.width) + if self.mirrored { mirrored_text_inset(cx) } else { px(0.) }
@@ -1611,6 +1641,7 @@ impl Editor {
             embedded: None,
             annotation: None,
             line_status: None,
+            unmarked_changes: None,
             marker_hover_y: None,
             field_font: None,
             font_size: None,
@@ -1728,14 +1759,27 @@ impl Editor {
     /// Where the text shows, beside the gutter (the content component's visible rectangle).
     pub fn text_bounds(&self, cx: &App) -> Bounds<Pixels> {
         let bounds = self.painted_bounds();
-        let gutter = px(self.gutter(cx).width);
-        Bounds::new(bounds.origin + point(gutter, px(0.)), gpui::size(bounds.size.width - gutter, bounds.size.height))
+        let left = point(self.content_left(cx), px(0.));
+        Bounds::new(bounds.origin + left, gpui::size(bounds.size.width - px(self.gutter(cx).width), bounds.size.height))
     }
 
     /// `DiffDrawUtil.lineToY` less the scroll: a document line's top (or bottom) from the top of
     /// the editor's view.
     pub fn line_y(&self, line: usize, start: bool, cx: &App) -> Pixels {
         self.metrics(cx).line_height_px() * line_row(&self.document, self.projection(cx).as_deref(), line, start) as f32 - self.scroll.y
+    }
+
+    /// The row where a document line starts, counting folds and wraps (`logicalToVisualPosition`).
+    pub fn row_of_line(&self, line: usize, cx: &App) -> usize {
+        line_row(&self.document, self.projection(cx).as_deref(), line, true)
+    }
+
+    /// The document line that `row` is of (`visualToLogicalPosition`).
+    pub fn line_of_row(&self, row: usize, cx: &App) -> usize {
+        self.projection(cx).map_or(row, |view| {
+            let last = view.doc.line_count() - 1;
+            view.logical(Position { line: row.min(last), column: 0 }).line + row.saturating_sub(last)
+        })
     }
 
     /// The height of a line (`getLineHeight`).
@@ -2505,13 +2549,14 @@ impl Editor {
         };
         let (start, end) = (xy(preview.start), xy(preview.end));
         let (gutter, scroll, line_height) = (px(self.gutter(cx).width), self.scroll, metrics.line_height_px());
+        let text_x = self.text_x(cx);
         Some(jolt_ui::size_aware::with_allocation(move |bounds, window, cx| {
             let size = gpui::size(bounds.size.width - gutter, bounds.size.height);
             if !crate::replacement::inside_visible_area(start, scroll, size, line_height) {
                 return gpui::Empty.into_any_element();
             }
             let below = if preview.position == jolt_ui::balloon::Position::Below { line_height } else { px(0.) };
-            let origin = bounds.origin + point(gutter, px(0.)) - scroll;
+            let origin = bounds.origin + point(text_x, px(0.)) - scroll;
             let target = (f32::from(origin.x) + ((start.0 + end.0) / 2.).trunc(), f32::from(origin.y + below) + end.1);
             crate::replacement::render(&preview, target, window, cx)
         }))
@@ -2697,16 +2742,17 @@ impl Editor {
     pub fn popup_position(&self, cx: &App) -> Point<Pixels> {
         let bounds = self.painted.get();
         let metrics = self.metrics(cx);
-        let width = px(self.gutter(cx).width);
+        let left = self.content_left(cx);
+        let width = bounds.size.width - px(self.gutter(cx).width);
         let view = self.projection(cx);
         let caret = self.shown_caret(view.as_deref());
         let visual = crate::column::logical(view.as_ref().map_or(&self.document, |p| &p.doc), caret) + self.in_tab();
         // `visualPositionToXY`, in whole pixels.
         let hints = self.hints_width_before(caret, cx);
-        let x = width + px((visual as f32 * metrics.space_width + hints).trunc()) - self.scroll.x;
+        let x = self.text_x(cx) + px((visual as f32 * metrics.space_width + hints).trunc()) - self.scroll.x;
         let y = metrics.line_height_px() * (caret.line + 1) as f32 - self.scroll.y;
-        if x < width || x >= bounds.size.width || y < px(0.) || y - metrics.line_height_px() >= bounds.size.height {
-            return bounds.origin + point(width + (bounds.size.width - width) / 3., bounds.size.height / 2.);
+        if x < left || x >= left + width || y < px(0.) || y - metrics.line_height_px() >= bounds.size.height {
+            return bounds.origin + point(left + width / 3., bounds.size.height / 2.);
         }
         bounds.origin + point(x, y)
     }
@@ -2801,7 +2847,7 @@ impl Editor {
     fn render_hint(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let ShownHint { hint, place, .. } = self.hint.as_ref()?;
         let hint = hint.clone();
-        let text = point(px(self.gutter(cx).width), px(0.)) - self.scroll;
+        let text = point(self.text_x(cx), px(0.)) - self.scroll;
         let in_text = |(x, y): (f32, f32)| text + point(px(x), px(y));
         let place = match *place {
             HintPlace::Character(offset) => in_text(self.hint_place(offset, cx)),
@@ -2867,11 +2913,10 @@ impl Editor {
         if self.embedded.is_some() {
             return;
         }
-        let bounds = self.painted.get();
         let position = event.position;
         let (target, spot) = (self.position_at(position, window, cx), self.place_under(position, window, cx));
         window.focus(&self.focus_handle, cx);
-        if position.x - bounds.origin.x < px(self.gutter(cx).width) {
+        if self.gutter_area(position, cx).is_some() {
             self.hide_icon_tooltip(window, cx);
             let bookmark = self.bookmark_under(position, cx);
             cx.emit(EditorEvent::GutterPopup { position, line: bookmark.unwrap_or(target.line), bookmark: bookmark.is_some() });
@@ -2916,7 +2961,7 @@ impl Editor {
             let line_height = self.metrics(cx).line_height_px();
             let row = ((event.position.y - bounds.origin.y + self.scroll.y) / line_height).floor() + 1.;
             let y = bounds.origin.y + line_height * row - self.scroll.y;
-            let x = bounds.origin.x + px(self.gutter(cx).width) - px(3.);
+            let x = bounds.origin.x + self.text_x(cx) - px(3.);
             cx.emit(EditorEvent::LineStatusPopup { range, anchor: (changes.len() == 1).then(|| point(x, y)) });
             return;
         }
@@ -4675,7 +4720,38 @@ struct TextLayout {
     over_placeholders: Vec<gpui::Hitbox>,
 }
 
+/// A row as the gutter shows its line beside it.
+struct LineBeside {
+    line: usize,
+    /// Whether the line's number and annotation are here.
+    starts: bool,
+    /// Where they are.
+    top: Pixels,
+    /// What the row takes of an annotation's background.
+    background: (Pixels, Pixels),
+}
+
 impl Frame {
+    /// The lines of some rows as the gutter shows them. The number and the annotation of a wrapped line that starts above the
+    /// view stay at the view's top while it goes on (`EditorGutterComponentImpl.doPaintLineNumbers`, `paintAnnotations`).
+    fn lines_beside(&self, rows: std::ops::Range<usize>, bounds: Bounds<Pixels>) -> Vec<LineBeside> {
+        let view_top = bounds.origin.y;
+        let line_beside = |row: usize| {
+            let (line, starts_wrapped, ends_wrapped) = match &self.projection {
+                Some(projection) => projection.line_shown(row)?,
+                None => (row, false, false),
+            };
+            let row_top = view_top + self.line_height * row as f32 - self.scroll.y;
+            let top = if row_top < view_top && ends_wrapped { view_top } else { row_top };
+            let end = top + self.line_height;
+            // Not over the background of the line that stays above.
+            let is_under_kept = starts_wrapped && view_top < row_top && row_top < view_top + self.line_height;
+            let from = if is_under_kept { view_top + self.line_height } else { top };
+            Some(LineBeside { line, starts: !starts_wrapped || row_top <= view_top, top, background: (from, end) })
+        };
+        rows.filter_map(line_beside).collect()
+    }
+
     fn canvas(self, gutter: GutterLayout, dragging: bool) -> impl IntoElement {
         canvas(
             move |bounds, window, _| {
@@ -4945,18 +5021,17 @@ impl Frame {
             let ui_font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
             let ui_size = theme.ui_font_size;
             let ui_metrics = FontMetrics::new(&theme.ui_font_family, ui_size, gpui::FontWeight::NORMAL, cx);
-            let area = Bounds::new(bounds.origin, size(px(gutter.annotations_width), bounds.size.height));
+            let left = self.gutter_x(bounds, 0., gutter.annotations_width);
+            let area = Bounds::new(point(left, bounds.origin.y), size(px(gutter.annotations_width), bounds.size.height));
             window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
-                let mut x = bounds.origin.x;
+                let mut x = left;
                 for (column, width) in annotation.columns() {
-                    for visual in first..last {
-                        let number = self.projection.as_ref().map_or(Some(visual), |p| p.number(visual));
-                        let Some((line, foreground, background)) = number.and_then(|line| annotation.line(line)) else { continue };
-                        let top = line_top(visual);
+                    for LineBeside { line, starts, top, background: (from, to) } in self.lines_beside(first..last, bounds) {
+                        let Some((line, foreground, background)) = annotation.line(line) else { continue };
                         if let Some(background) = background {
-                            window.paint_quad(fill(Bounds::new(point(x, top), size(px(width), line_height)), background));
+                            window.paint_quad(fill(Bounds::new(point(x, from), size(px(width), to - from)), background));
                         }
-                        let Some(text) = column.lines.get(line).filter(|text| !text.is_empty()) else { continue };
+                        let Some(text) = column.lines.get(line).filter(|text| starts && !text.is_empty()) else { continue };
                         let run = TextRun {
                             len: text.len(),
                             font: ui_font.clone(),
@@ -4980,8 +5055,8 @@ impl Frame {
         // Mirrored (`paintLineNumbers` with the mirror transform): left-aligned a pixel before
         // the mirrored area's start.
         let number_left = self.gutter_x(bounds, gutter.line_numbers_x, gutter.line_numbers_width) - px(1.);
-        for line in (first..last).filter(|_| line_numbers) {
-            let Some(number) = self.projection.as_ref().map_or(Some(line), |p| p.number(line)) else { continue };
+        let numbered = if line_numbers { self.lines_beside(first..last, bounds) } else { Vec::new() };
+        for LineBeside { line: number, top, .. } in numbered.into_iter().filter(|line| line.starts) {
             let text: SharedString = match settings.numeration {
                 _ if let Some(numbers) = numbers => match numbers.number(number) {
                     Some(number) => number,
@@ -4999,7 +5074,7 @@ impl Frame {
             };
             let shaped = self.shape(text, self.number_font_size, color, window);
             let width = px(string_width(f32::from(shaped.width)));
-            let baseline = f32::from(line_top(line)) as i32 + self.metrics.ascent;
+            let baseline = f32::from(top) as i32 + self.metrics.ascent;
             let x = if self.mirrored { number_left } else { number_right - width };
             let origin = point(x, px(0.) + self.number_metrics.top_for_baseline(baseline));
             shaped.paint(origin, self.number_metrics.line_height(), TextAlign::Left, None, window, cx).ok();
@@ -5495,12 +5570,14 @@ impl Frame {
                         window.paint_quad(fill(gutter_rect(x1, line_end, y1 - px(1.), px(2.)), marker.color));
                     }
                 };
+                // Not in the annotations' area, which is the gutter's first.
+                let left = gutter.annotations_width;
                 if marker.editor_mode == marker.gutter_mode {
-                    draw(0., gutter.width, marker.gutter_mode, window);
+                    draw(left, gutter.width, marker.gutter_mode, window);
                 } else {
                     let outline = gutter.separator_x;
                     draw(outline, gutter.width, marker.editor_mode, window);
-                    draw(0., outline, marker.gutter_mode, window);
+                    draw(left, outline, marker.gutter_mode, window);
                 }
             }
         }

@@ -238,6 +238,7 @@ pub fn from_menu(entries: Vec<crate::popup_menu::MenuEntry>) -> Vec<ListEntry> {
         .filter(|entry| !matches!(entry, MenuEntry::Item(item) if item.submenu.as_ref().is_some_and(Vec::is_empty)))
         .map(|entry| match entry {
             MenuEntry::Separator => ListEntry::Separator,
+            MenuEntry::Header(text) => ListEntry::Header(text),
             MenuEntry::Item(item) => ListEntry::Item(ListItem {
                 toggle: matches!(item.icon, MenuIcon::Checked | MenuIcon::Unchecked),
                 unported: item.unported,
@@ -2716,12 +2717,12 @@ const HEADER_LABEL_INSET_X: f32 = 16.;
 
 /// `GroupHeaderSeparator.getPreferredElementSize`: the caption with its insets, and the line with
 /// its insets unless hidden.
-fn header_height(hide_line: bool, cx: &App) -> f32 {
+pub(crate) fn header_height(hide_line: bool, cx: &App) -> f32 {
     let line = if hide_line { 0. } else { 2. * HEADER_LINE_INSET_Y + 1. };
     line + header_metrics(cx).height as f32 + 2. * HEADER_LABEL_INSET_Y
 }
 
-fn header_width(text: &str, window: &Window, cx: &App) -> f32 {
+pub(crate) fn header_width(text: &str, window: &Window, cx: &App) -> f32 {
     let theme = cx.theme();
     let font = gpui::Font { weight: FontWeight::BOLD, ..crate::fonts::ui_font(&theme.ui_font_family) };
     f32::from(java_string_width(text, &font, header_font_size(cx), window)) + 2. * HEADER_LABEL_INSET_X
@@ -2729,7 +2730,7 @@ fn header_width(text: &str, window: &Window, cx: &App) -> f32 {
 
 /// `GroupHeaderSeparator.paintComponent`: the line (`Popup.separatorColor`), then the caption in
 /// `Popup.separatorForeground` below it, centered in its insets.
-fn render_header(text: SharedString, hide_line: bool, width: f32, cx: &App) -> gpui::AnyElement {
+pub(crate) fn render_header(text: SharedString, hide_line: bool, width: f32, cx: &App) -> gpui::AnyElement {
     let size = gpui::size(width, header_height(hide_line, cx));
     header_in(text, hide_line, size, HEADER_LABEL_INSET_X, cx).into_any_element()
 }

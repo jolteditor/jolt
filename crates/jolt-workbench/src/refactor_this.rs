@@ -101,6 +101,7 @@ fn entries(menu: Vec<MenuEntry>, refactorings: Refactorings) -> Vec<ListEntry> {
                 // `postProcessVisibleChildren`: none in groups within.
                 MenuEntry::Separator if is_root => *line = Some(None),
                 MenuEntry::Separator => {}
+                MenuEntry::Header(text) => *line = Some(Some(text)),
                 MenuEntry::Item(MenuItem { text, submenu: Some(children), .. }) => {
                     *line = Some(Some(text));
                     add(children, false, line, refactorings, found);
@@ -156,7 +157,7 @@ mod tests {
     fn ids(entries: &[MenuEntry]) -> Vec<&str> {
         let id = |entry: &'_ MenuEntry| match entry {
             MenuEntry::Item(item) => item.id.to_string(),
-            MenuEntry::Separator => "-".into(),
+            MenuEntry::Separator | MenuEntry::Header(_) => "-".into(),
         };
         entries.iter().map(id).map(|id| &*Box::leak(id.into_boxed_str())).collect()
     }

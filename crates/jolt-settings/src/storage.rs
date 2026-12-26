@@ -31,6 +31,7 @@ use jolt_ui::color_picker::ColorPickerSettings;
 use jolt_ui::lookup_popup::LookupLimits;
 use jolt_ui::name_matcher::MatchingMode;
 
+use crate::TextDiffSettings;
 use crate::pages::{AppearanceOptions, DiffSettings, EditorAppearanceOptions, GeneralOptions, GitOptions, UpdateOptions};
 use crate::theme_sync::ThemeSync;
 
@@ -333,6 +334,9 @@ pub fn load(cx: &mut App) {
     }
     if let Some(go_to_next_file) = options.get("diff").and_then(|saved| saved.get("goToNextFile")).and_then(Value::as_bool) {
         cx.set_global(DiffSettings { go_to_next_file });
+    }
+    if let Some(Value::Object(comparisons)) = options.get("comparisons") {
+        cx.set_global(TextDiffSettings::from_json(comparisons));
     }
     if let Some(Value::Object(git)) = options.get("git") {
         cx.set_global(GitOptions::from_json(git));
@@ -930,6 +934,10 @@ pub fn save(cx: &App) {
     let diff = DiffSettings::get(cx);
     if diff != DiffSettings::default() {
         options.insert("diff".into(), json!({ "goToNextFile": diff.go_to_next_file }));
+    }
+    let comparisons = TextDiffSettings::get(cx).to_json();
+    if !comparisons.is_empty() {
+        options.insert("comparisons".into(), Value::Object(comparisons));
     }
     if let Some(git) = cx.try_global::<GitOptions>() {
         options.insert("git".into(), Value::Object(git.to_json()));

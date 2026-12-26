@@ -1506,6 +1506,7 @@ pub(crate) fn show_copy_reference<V: 'static>(
         .into_iter()
         .filter_map(|entry| match entry {
             MenuEntry::Separator => Some(ListEntry::Separator),
+            MenuEntry::Header(text) => Some(ListEntry::Header(text)),
             MenuEntry::Item(item) => {
                 let paths: Vec<_> = files
                     .iter()

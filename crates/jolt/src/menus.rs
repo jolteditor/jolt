@@ -576,7 +576,7 @@ fn computed_items(entries: &[jolt_ui::popup_menu::MenuEntry]) -> Vec<MenuItem> {
     entries
         .iter()
         .map(|entry| match entry {
-            Entry::Separator => MenuItem::separator(),
+            Entry::Separator | Entry::Header(_) => MenuItem::separator(),
             Entry::Item(item) => match &item.submenu {
                 Some(entries) => {
                     MenuItem::submenu(Menu::new(item.text.clone()).items(computed_items(entries)).disabled(entries.is_empty()))

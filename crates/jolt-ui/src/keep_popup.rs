@@ -49,8 +49,8 @@ impl KeepPopup {
             "SearchContext.ExceptStringLiterals",
             "SearchContext.ExceptCommentsAndStringLiterals",
         ];
-        /// Those that call it with `Never` (`ToolWindowViewModeAction`).
-        const NEVER: &[&str] = &["DockPinnedMode", "DockUnpinnedMode", "UndockMode", "FloatMode", "WindowMode"];
+        /// Those that call it with `Never` (`ToolWindowViewModeAction`, `AnnotateToggleAction`).
+        const NEVER: &[&str] = &["Annotate", "DockPinnedMode", "DockUnpinnedMode", "UndockMode", "FloatMode", "WindowMode"];
         match id {
             _ if !is_toggle || NEVER.contains(&id) => Self::Never,
             _ if IF_REQUESTED.contains(&id) => Self::IfRequested,

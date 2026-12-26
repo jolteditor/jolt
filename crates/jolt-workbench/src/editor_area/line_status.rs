@@ -146,7 +146,10 @@ impl EditorArea {
                     // `LocalLineStatusTrackerImpl.LocalDocumentTrackerHandler`.
                     ranges.as_ref().map(|ranges| ToSave { file: ranges.is_empty(), staged: false })
                 };
-                for editor in this.editors_of(&path) {
+                let mut editors = this.editors_of(&path);
+                // A comparison's document without a tab, whose changes the annotations of its side leave out.
+                editors.extend(this.cached_editor(&path).filter(|cached| !editors.contains(cached)));
+                for editor in editors {
                     editor.update(cx, |editor, cx| editor.set_line_status(ranges.clone(), cx));
                 }
                 if let Some(to_save) = to_save {

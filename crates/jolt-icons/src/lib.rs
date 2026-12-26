@@ -35,6 +35,19 @@ pub fn load(path: &str, dark: bool) -> Option<Cow<'static, [u8]>> {
     Icons::get(path).map(|file| file.data)
 }
 
+/// How large the icon at `path` is (`Icon.getIconWidth`, `getIconHeight`), by its `<svg>` element.
+pub fn size(path: &str) -> Option<(f32, f32)> {
+    let svg = load(path, false)?;
+    let text = std::str::from_utf8(&svg).ok()?;
+    let element = &text[text.find("<svg")?..];
+    let element = &element[..element.find('>')?];
+    let length = |name: &str| {
+        let value = &element[element.find(name)? + name.len()..];
+        value[..value.find('"')?].trim_end_matches("px").parse().ok()
+    };
+    Some((length(" width=\"")?, length(" height=\"")?))
+}
+
 /// The icon of an action's `icon` attribute (`AllIcons.Actions.MenuCut`): its path, from the map
 /// the sync script writes for the icons the bundled action descriptors name.
 pub fn action_icon(reference: &str) -> Option<&'static str> {
@@ -54,6 +67,13 @@ pub fn paths() -> impl Iterator<Item = Cow<'static, str>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_the_icons_sizes() {
+        assert_eq!(size("expui/diff/arrow@14x14.svg"), Some((14., 14.)));
+        assert_eq!(size("expui/actions/diffWithClipboard.svg"), Some((16., 16.)));
+        assert_eq!(size("no/such.svg"), None);
+    }
 
     #[test]
     fn every_named_icon_is_bundled() {

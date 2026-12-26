@@ -3,6 +3,7 @@
 // - platform/diff-impl/src/com/intellij/diff/actions/CompareClipboardWithSelectionAction.java
 // - platform/diff-impl/src/com/intellij/diff/tools/simple/SimpleDiffViewer.java
 // - platform/diff-impl/src/com/intellij/diff/impl/DiffRequestProcessor.java
+// - platform/diff-impl/src/com/intellij/diff/impl/CacheDiffRequestProcessor.java
 // - platform/diff-impl/src/com/intellij/diff/actions/impl/DiffDifferenceNavigationAction.kt
 // - platform/diff-impl/src/com/intellij/diff/actions/impl/DiffFileNavigationAction.kt
 // - platform/diff-impl/src/com/intellij/diff/actions/impl/OpenInEditorAction.kt
@@ -16,7 +17,9 @@
 
 //! A comparison's panel (`DiffRequestProcessor`): the header with its toolbars and status, and
 //! the side-by-side viewer under it.
-use std::path::PathBuf;
+mod menus;
+
+use std::path::{Path, PathBuf};
 
 use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
 use jolt_editor::Position;
@@ -24,8 +27,10 @@ use jolt_settings::DiffSettings;
 use jolt_ui::action_toolbar::{ActionToolbar, BUTTON_HEIGHT};
 use jolt_ui::balloon;
 use jolt_ui::editor_hint::EditorHint;
-use jolt_ui::{ActionButton, ActiveTheme, PerformAction, popup_menu::ActionTexts};
+use jolt_ui::popup_menu::{ActionTexts, ContextMenu};
+use jolt_ui::{ActionButton, ActiveTheme, PerformAction};
 
+use crate::change_diff::{ChangeRequest, Revision};
 use crate::diff_viewer::{ChangeList, Copying, DiffSide, DiffTitle, SimpleDiffViewer, Start};
 
 /// Emitted to show another change of the comparison's chain (`Diff.PrevChange`, `Diff.NextChange`), from its first or last
@@ -50,6 +55,39 @@ pub(super) struct ChainPlace {
     pub paths: [Option<String>; 2],
     /// Whether the titles have the revisions in plain labels (`DiffTitle::has_plain_revision`).
     pub has_plain_revision: bool,
+    /// Each side's revision of its file, whose lines can be annotated.
+    pub revisions: [Option<(Revision, PathBuf)>; 2],
+}
+
+impl ChainPlace {
+    /// That of `request`, at `chain` of its files.
+    pub(crate) fn of(request: &ChangeRequest, chain: Option<(usize, usize)>, counter: (usize, usize), cx: &gpui::App) -> Self {
+        Self {
+            chain,
+            counter,
+            source_paths: request.source_paths(),
+            change_list: request.change_list(),
+            accept_texts: request.accept_texts(cx),
+            paths: request.title_paths(),
+            has_plain_revision: request.staging,
+            revisions: [request.before.clone(), request.after.clone()],
+        }
+    }
+}
+
+/// Emitted to compare a side with the clipboard (`CompareClipboardWithSelectionAction` in its context menu).
+pub(super) struct CompareWithClipboard(pub SideText);
+
+impl gpui::EventEmitter<CompareWithClipboard> for ClipboardDiff {}
+
+/// A text to compare with another, as one side shows it.
+#[derive(Clone)]
+pub(super) struct SideText {
+    pub shown: DiffSide,
+    /// The file it is the text of.
+    pub path: Option<PathBuf>,
+    /// The line that the comparison starts at.
+    pub caret_line: usize,
 }
 
 /// Emitted to open a side's file (`Diff.OpenInEditor`).
@@ -88,7 +126,12 @@ pub(super) struct ClipboardDiff {
     /// Whether Next (true) or Previous Difference was pressed at the file's edge, so that the
     /// next press moves to that file (`DiffIterationState`).
     crossing: Option<bool>,
-    _viewer: Subscription,
+    /// Each side's revision of a file, if that is what it shows.
+    revisions: [Option<(Revision, PathBuf)>; 2],
+    /// Whether it is part of a dialog.
+    in_dialog: bool,
+    menu: ContextMenu,
+    _subscriptions: [Subscription; 3],
 }
 
 impl ClipboardDiff {
@@ -100,35 +143,56 @@ impl ClipboardDiff {
         cx: &mut Context<Self>,
     ) -> Self {
         let viewer = cx.new(|cx| SimpleDiffViewer::new(sides, change_list, window, cx));
-        let subscription = cx.observe(&viewer, |_, _, cx| cx.notify());
-        Self { title, chain: None, viewer, source_paths: [None, None], change_list, counter: None, crossing: None, _viewer: subscription }
+        let [left, right] = Self::listen_for_menus(&viewer, cx);
+        let subscriptions = [cx.observe(&viewer, |_, _, cx| cx.notify()), left, right];
+        Self {
+            title,
+            chain: None,
+            viewer,
+            source_paths: [None, None],
+            change_list,
+            counter: None,
+            crossing: None,
+            revisions: [None, None],
+            in_dialog: false,
+            menu: ContextMenu::default(),
+            _subscriptions: subscriptions,
+        }
     }
 
     /// `CompareClipboardWithSelectionAction`: the clipboard's text, which can be changed, against
     /// the editor's document, or its selection.
-    pub fn new(
-        name: &str,
-        path: &std::path::Path,
-        editor: &Entity<jolt_editor::Editor>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let clipboard = jolt_ui::clipboard::item(cx).and_then(|item| item.text()).unwrap_or_default();
+    pub fn new(path: &Path, editor: &Entity<jolt_editor::Editor>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (start, end) = editor.read(cx).selected_range();
         let selection = (start < end).then_some(start..end);
-        let prefix = if selection.is_some() { "Selection from " } else { "" };
-        let right_title =
-            DiffTitle { revision: format!("{prefix}{name} ({})", path.parent().unwrap_or(path).display()), ..Default::default() };
-        let right = match selection {
-            Some(part) => DiffSide::part_of(editor, part, right_title),
-            None => DiffSide::document(editor, right_title),
+        let title = SideText::title(Some(path), selection.is_some(), cx);
+        let shown = match selection {
+            Some(part) => DiffSide::part_of(editor, part, title),
+            None => DiffSide::document(editor, title),
         };
-        let left = DiffSide::text(clipboard, true, DiffTitle { revision: "From clipboard".into(), ..Default::default() });
-        let mut diff = Self::with_viewer(format!("Clipboard vs {name}").into(), [left, right], ChangeList::None, window, cx);
-        diff.source_paths[1] = Some(path.to_path_buf());
-        diff.viewer.update(cx, |viewer, cx| viewer.set_language(path, cx));
-        let line = editor.read(cx).caret().line;
-        diff.viewer.update(cx, |viewer, _| viewer.start_at(Start::Line(1, line)));
+        let caret_line = editor.read(cx).caret().line;
+        Self::with_clipboard(SideText { shown, path: Some(path.to_path_buf()), caret_line }, window, cx)
+    }
+
+    /// The same for the text of a side of another comparison.
+    pub fn with_clipboard(side: SideText, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let SideText { shown: right, path, caret_line } = side;
+        let text = |key: &str, args: &[&str]| ActionTexts::message("messages.DiffBundle", key, args, cx).unwrap_or_default();
+        let clipboard = jolt_ui::clipboard::item(cx).and_then(|item| item.text()).unwrap_or_default();
+        let left_title = DiffTitle { revision: text("diff.content.clipboard.content.title", &[]).to_string(), ..Default::default() };
+        let left = DiffSide::text(clipboard, true, left_title);
+        let title = match path.as_deref().and_then(Path::file_name) {
+            Some(name) => text("diff.clipboard.vs.editor.dialog.title.with.filename", &[&name.to_string_lossy()]),
+            None => text("diff.clipboard.vs.editor.dialog.title", &[]),
+        };
+        let is_whole_file = right.source.is_some() && right.part.is_none();
+        let mut diff = Self::with_viewer(title, [left, right], ChangeList::None, window, cx);
+        if let Some(path) = path {
+            diff.viewer.update(cx, |viewer, cx| viewer.set_language(&path, cx));
+            diff.source_paths[1] = Some(path.clone()).filter(|path| path.is_file());
+            diff.revisions[1] = is_whole_file.then_some((Revision::Local, path));
+        }
+        diff.viewer.update(cx, |viewer, _| viewer.start_at(Start::Line(1, caret_line)));
         diff
     }
 
@@ -148,6 +212,7 @@ impl ClipboardDiff {
         let title = format!("{} vs {}", name(other), name(path));
         let mut diff = Self::with_viewer(title.into(), [left, right], ChangeList::None, window, cx);
         diff.source_paths = [other, path].map(|path| Some(path.to_path_buf()));
+        diff.revisions = [other, path].map(|path| Some((Revision::Local, path.to_path_buf())));
         diff
     }
 
@@ -163,7 +228,7 @@ impl ClipboardDiff {
     ) -> Self {
         let left = DiffSide::text(left, false, DiffTitle { revision: left_title, ..Default::default() });
         let right = DiffSide::document(editor, DiffTitle { revision: right_title, ..Default::default() });
-        Self::with_viewer(title.into(), [left, right], ChangeList::None, window, cx)
+        Self { in_dialog: true, ..Self::with_viewer(title.into(), [left, right], ChangeList::None, window, cx) }
     }
 
     /// `LineStatusMarkerPopupActions.showDiff`: the lines of a change, and one more at each end, in the last commit's text
@@ -201,8 +266,8 @@ impl ClipboardDiff {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let ChainPlace { chain, counter, source_paths, change_list, accept_texts, paths: [left_path, right_path], has_plain_revision } =
-            place;
+        let ChainPlace { chain, counter, source_paths, change_list, accept_texts, paths, has_plain_revision, revisions } = place;
+        let [left_path, right_path] = paths;
         let has_document = [&left, &right].iter().any(|content| matches!(content, SideContent::Document(_) | SideContent::Staged(_)));
         let side = |content: SideContent, title: DiffTitle| match content {
             SideContent::Missing => DiffSide::missing(title),
@@ -221,12 +286,14 @@ impl ClipboardDiff {
             diff.viewer.update(cx, |viewer, cx| viewer.set_language(path, cx));
         }
         diff.source_paths = source_paths;
+        diff.revisions = revisions;
         diff
     }
 
-    /// Its place among the changes it moves between, and the files counter's.
-    pub(crate) fn set_place(&mut self, chain: (usize, usize), counter: (usize, usize), cx: &mut Context<Self>) {
-        (self.chain, self.counter) = (Some(chain), Some(counter));
+    /// Its place among the changes it moves between, the files counter's, and whether the commit includes the change.
+    pub(crate) fn set_place(&mut self, chain: (usize, usize), counter: (usize, usize), change_list: ChangeList, cx: &mut Context<Self>) {
+        (self.chain, self.counter, self.change_list) = (Some(chain), Some(counter), change_list);
+        self.viewer.update(cx, |viewer, cx| viewer.set_change_list(change_list, cx));
         cx.notify();
     }
 
@@ -652,5 +719,6 @@ impl Render for ClipboardDiff {
             }))
             .child(header)
             .child(div().flex_1().min_h_0().child(self.viewer.clone()))
+            .children(self.menu.render(window))
     }
 }

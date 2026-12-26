@@ -5,6 +5,7 @@
 // - platform/code-style-api/src/com/intellij/openapi/editor/DefaultLineWrapPositionStrategy.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/softwrap/CompositeSoftWrapPainter.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/softwrap/mapping/SoftWrapApplianceManager.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/AbstractToggleUseSoftWrapsAction.java
 
 use super::*;
 use std::ops::Range;
@@ -541,9 +542,11 @@ impl Projection {
         let signs = self.wraps.0[first..].iter().map(|(_, shown)| shown.clone()).filter(|shown| !is_empty_row(shown));
         signs.take_while(move |shown| shown.start < r.end)
     }
-    pub fn number(&self, line: usize) -> Option<usize> {
-        let p = self.logical(Position { line, column: 0 });
-        (p.column == 0 && !self.is_empty_row(line)).then_some(p.line)
+    /// The line whose text a row shows, and whether the row starts and whether it ends in the middle of it (`VisualLinesIterator`);
+    /// none for an empty row above a line.
+    pub fn line_shown(&self, row: usize) -> Option<(usize, bool, bool)> {
+        let start = self.logical(Position { line: row, column: 0 });
+        (!self.is_empty_row(row)).then(|| (start.line, start.column > 0, self.row_end(row).1))
     }
 }
 
@@ -629,17 +632,28 @@ impl Editor {
         if self.fold_action(id, window, cx) {
             return true;
         }
-        match id {
-            "EditorToggleUseSoftWraps" => {
-                self.set_soft_wraps(!self.layout.soft, cx);
-            }
-            _ => return false,
+        if id != "EditorToggleUseSoftWraps" {
+            return false;
         }
+        self.toggle_soft_wraps(!self.layout.soft, window, cx);
+        true
+    }
+
+    /// Wraps lines or not, the text at the view's top left staying at its top (`AbstractToggleUseSoftWrapsAction.toggleSoftWraps`).
+    pub fn toggle_soft_wraps(&mut self, soft: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let line_height = self.metrics(cx).line_height_px();
+        let last = self.projection(cx).map_or(self.document.line_count(), |view| view.doc.line_count()) - 1;
+        let row = ((self.scroll.y / line_height) as usize).min(last);
+        let shift = self.scroll.y - line_height * row as f32;
+        let place = self.spot_in_row(row, self.scroll.x, window, cx).place;
+        let anchor = self.projection(cx).map_or(place, |view| view.logical(place));
+        self.set_soft_wraps(soft, cx);
         self.layout.cache.get_mut().take();
         self.scroll_at_once();
-        self.scroll_to_caret(cx);
+        let row = self.projection(cx).map_or(anchor, |view| view.visual(anchor)).line;
+        self.scroll.y = line_height * row as f32 + shift;
+        self.clamp_scroll(cx);
         cx.notify();
-        true
     }
 }
 
@@ -704,7 +718,7 @@ mod tests {
         let doc = Arc::new(Document::from_text("😀abc def ghi\r\nx"));
         let p = Projection::build(doc.clone(), 7, &[], None, Beside::default());
         assert_eq!(p.doc.line(0), "😀abc ⤦");
-        assert_eq!(p.number(1), None);
+        assert_eq!([0, 1].map(|row| p.line_shown(row)), [Some((0, false, true)), Some((0, true, true))]);
         for i in 0..doc.len_chars() {
             let (line, column) = doc.position_of(i);
             if column <= doc.line_len(line) {
@@ -722,7 +736,7 @@ mod tests {
     fn multiline_placeholder() {
         let p = Projection::build(Arc::new(Document::from_text("😀ab\ncd!\nf")), 0, &[(2..6, "...".into())], None, Beside::default());
         assert_eq!(p.doc.line(0), "😀a...!");
-        assert_eq!(p.number(1), Some(2));
+        assert_eq!(p.line_shown(1), Some((2, false, false)));
         assert_eq!(p.logical(Position { line: 0, column: 5 }), Position { line: 1, column: 2 });
         assert_eq!(p.placeholders(0..9), [(2..6, 2..5)]);
         assert!(p.placeholders(0..2).is_empty() && p.placeholders(5..9).is_empty());
@@ -789,7 +803,8 @@ mod tests {
             Beside { hints: &[], above: &above },
         );
         assert_eq!(p.doc.contents(), "\nab\n\ncd ...\nlast");
-        assert_eq!((0..5).map(|row| p.number(row)).collect::<Vec<_>>(), [None, Some(0), None, Some(1), Some(4)]);
+        let lines: Vec<_> = (0..5).map(|row| p.line_shown(row).map(|(line, ..)| line)).collect();
+        assert_eq!(lines, [None, Some(0), None, Some(1), Some(4)]);
         assert_eq!(p.visual(Position { line: 1, column: 0 }), Position { line: 3, column: 0 });
         assert_eq!(p.logical(Position { line: 2, column: 0 }), Position { line: 1, column: 0 });
         assert_eq!(above.map(|at| p.row_above(at)), [Some(0), Some(2), None, None]);

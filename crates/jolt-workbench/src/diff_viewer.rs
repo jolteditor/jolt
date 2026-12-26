@@ -15,6 +15,8 @@
 // - platform/diff-impl/src/com/intellij/diff/actions/ProxyUndoRedoAction.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/base/DiffPanelBase.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/base/InitialScrollPositionSupport.java
+// - platform/diff-impl/src/com/intellij/diff/tools/util/base/TextDiffViewerUtil.java
+// - platform/diff-impl/src/com/intellij/diff/actions/impl/SetEditorSettingsActionGroup.kt
 // - platform/diff-impl/src/com/intellij/diff/util/DiffDividerDrawUtil.java
 // - platform/diff-impl/src/com/intellij/diff/util/DiffDrawUtil.java
 // - platform/diff-impl/src/com/intellij/diff/util/TextDiffTypeFactory.java
@@ -39,9 +41,10 @@ use gpui::{
 use jolt_diff::{ComparisonPolicy, InnerFragmentsPolicy, Utf16Text};
 use jolt_editor::markup::{DiffGutterMarker, GutterIcon, LineSeparator, PaintMode, RangeHighlighter, SeparatorPlacement, TargetArea};
 use jolt_editor::{Document, EditMenuState, Editor, EditorEvent, EditorKind, Inspected, LineNumbers, Position, RangeMarker};
+use jolt_settings::TextDiffSettings;
 use jolt_ui::editor_hint::{EditorHint, GutterTooltip};
 use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
-use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
+use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::{ActiveTheme as _, Theme};
 
 /// `HighlighterLayer.SELECTION` and `HighlighterLayer.ERROR`.
@@ -345,6 +348,7 @@ pub struct DiffTitle {
 }
 
 /// What a side shows: an editor's document, which it changes too, or a text of its own.
+#[derive(Clone)]
 pub struct DiffSide {
     pub text: String,
     /// The editor whose document the side shows (a file's document content).
@@ -484,6 +488,7 @@ impl SimpleDiffViewer {
             let (source, part) = (side.source.as_ref()?, side.part.clone()?);
             Some(source.update(cx, |source, _| source.mark_range(part)))
         });
+        let settings = TextDiffSettings::get(cx);
         let mut languages = [path(0), path(1)].into_iter();
         let mut others = [right.source.clone(), left.source.clone()].into_iter();
         let editors = [left, right].map(|side| {
@@ -509,6 +514,9 @@ impl SimpleDiffViewer {
                 editor.set_viewer(!editable, cx);
                 // A text of its own isn't a project file: less is analyzed.
                 editor.set_inspected(side.inspected, cx);
+                // `SetEditorSettingsActionGroup.applyDefaults`.
+                editor.set_decorations(settings.decorations, cx);
+                editor.set_soft_wraps(settings.soft_wraps, cx);
                 editor
             })
         });
@@ -538,6 +546,13 @@ impl SimpleDiffViewer {
                 }
             }));
             if let Some(source) = sources[side].as_ref().and_then(WeakEntity::upgrade) {
+                if parts[side].is_none() {
+                    editor.update(cx, |editor, cx| editor.follow_annotated_changes(&source, cx));
+                    let editor = editor.clone();
+                    subscriptions.push(cx.observe(&source, move |_, source, cx| {
+                        editor.update(cx, |editor, cx| editor.follow_annotated_changes(&source, cx));
+                    }));
+                }
                 subscriptions.push(cx.subscribe(&source, move |this, source, event, cx| {
                     if matches!(event, EditorEvent::DocumentChanged(_) | EditorEvent::DocumentFollowed) {
                         this.source_changed(side, &source, cx);
@@ -918,17 +933,97 @@ impl SimpleDiffViewer {
         self.sources[self.current].as_ref().filter(|_| self.parts[self.current].is_none())?.upgrade()
     }
 
+    /// The changes in the lines of a side's carets and selections (`getSelectedChanges`).
+    fn selected_changes(&self, side: usize, cx: &App) -> Vec<usize> {
+        let selected = self.editors[side].read(cx).selected_lines();
+        let changes = self.changes().unwrap_or_default().iter().enumerate();
+        changes.filter(|(_, change)| is_selected(&change.lines[side], &selected)).map(|(index, _)| index).collect()
+    }
+
+    pub fn has_selected_change(&self, side: usize, cx: &App) -> bool {
+        !self.selected_changes(side, cx).is_empty()
+    }
+
     /// Copies the changes in the lines of the current side's carets and selections (`ApplySelectedChangesActionBase`).
     pub fn copy_selected(&mut self, copying: Copying, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.editors[self.current].read(cx).selected_lines();
-        // `DiffUtil.isSelectedByLine` for a `BitSet`.
-        let is_selected =
-            |lines: &Range<usize>| selected.iter().any(|own| own.start < lines.end.max(lines.start + 1) && lines.start < own.end);
-        let changes = self.changes().unwrap_or_default().iter().enumerate();
-        let indices: Vec<_> = changes.filter(|(_, change)| is_selected(&change.lines[self.current])).map(|(index, _)| index).collect();
         // The action has no text yet when its shortcut performs it (`update` with `isFromShortcut`).
-        let name = ActionTexts::message("messages.DiffBundle", "message.use.selected.changes.command", &["null"], cx);
-        self.copy_changes(&indices, copying, name, window, cx);
+        self.copy_selected_as("null", self.current, copying, window, cx);
+    }
+
+    /// The same for the side whose context menu it was chosen in.
+    pub fn copy_selected_by_menu(&mut self, side: usize, copying: Copying, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.copying_text(copying, cx);
+        self.copy_selected_as(&text, side, copying, window, cx);
+    }
+
+    fn copy_selected_as(&mut self, action: &str, side: usize, copying: Copying, window: &mut Window, cx: &mut Context<Self>) {
+        let name = ActionTexts::message("messages.DiffBundle", "message.use.selected.changes.command", &[action], cx);
+        self.copy_changes(&self.selected_changes(side, cx), copying, name, window, cx);
+    }
+
+    /// `ReplaceSelectedChangesAction.getText` and `AppendSelectedChangesAction.getText`.
+    fn copying_text(&self, copying: Copying, cx: &App) -> SharedString {
+        match copying {
+            Copying { from, appends: false } => self.accept_text(from, cx),
+            Copying { from, .. } if self.editable == [true; 2] => {
+                let to = (1 - from).to_string();
+                ActionTexts::message("messages.DiffBundle", "action.presentation.diff.append.to.the.side.text", &[&to], cx)
+                    .unwrap_or_default()
+            }
+            _ => text("action.presentation.diff.append.text", cx),
+        }
+    }
+
+    /// The items of a side's context menu that copy its selected changes (`createEditorPopupChangesActions`): to a side that can
+    /// be changed, and only from this one if both can (`ApplySelectedChangesActionBase.isVisible`).
+    pub fn copy_items(&self, side: usize, cx: &App) -> Vec<MenuEntry> {
+        let enabled = self.has_selected_change(side, cx);
+        let shown = |copying: &Copying| self.editable[1 - copying.from] && (!self.editable[copying.from] || copying.from == side);
+        let item = |(id, copying): (&'static str, Copying)| {
+            MenuEntry::Item(MenuItem {
+                enabled,
+                shortcut: ActionShortcuts::text(id, cx).map(Into::into),
+                icon: MenuIcon::Path(copying.icon().into()),
+                ..MenuItem::new(id, self.copying_text(copying, cx))
+            })
+        };
+        Copying::ACTIONS.into_iter().filter(|(_, copying)| shown(copying)).map(item).collect()
+    }
+
+    /// What is selected of the ranges that the commit includes or leaves out as one, if anything is
+    /// (`PartiallyExcludeSelectedLinesFromCommitAction.update`).
+    pub fn selected_tracked(&self, side: usize, cx: &App) -> Option<SelectedTracked> {
+        let selected = self.editors[side].read(cx).selected_lines();
+        let ranges: Vec<_> = self.toggleable.iter().map(|range| &range.lines[side]).filter(|lines| is_selected(lines, &selected)).collect();
+        let is_covered = |line: usize| selected.iter().any(|own| own.contains(&line));
+        let is_partial = ranges.iter().any(|lines| !(*lines).clone().all(is_covered));
+        let lines: std::collections::HashSet<usize> = selected.iter().cloned().flatten().collect();
+        (!ranges.is_empty()).then(|| SelectedTracked { is_partial, ranges: ranges.len(), lines: lines.len() })
+    }
+
+    /// The commit includes the file now, or not any more (`LocalChangeListDiffRequest`'s inclusion listener).
+    pub fn set_change_list(&mut self, change_list: ChangeList, cx: &mut Context<Self>) {
+        if self.change_list != ChangeList::None && self.change_list != change_list {
+            self.change_list = change_list;
+            self.install_highlighters(cx);
+        }
+    }
+
+    pub fn change_list(&self) -> ChangeList {
+        self.change_list
+    }
+
+    pub fn is_editable(&self, side: usize) -> bool {
+        self.editable[side]
+    }
+
+    /// The editor whose document a side shows, and which characters of it if not all.
+    pub fn document_of(&self, side: usize) -> Option<(Entity<Editor>, Option<Range<usize>>)> {
+        let source = self.sources[side].as_ref()?.upgrade()?;
+        match &self.parts[side] {
+            Some(part) => Some((source, Some(part.range()?))),
+            None => Some((source, None)),
+        }
     }
 
     /// Gives the other side the focus (`MyFocusOppositePaneAction`), its caret first put on the line beside this one's when it
@@ -1141,7 +1236,7 @@ impl SimpleDiffViewer {
     fn visible_area_changed(&mut self, side: usize, cx: &mut Context<Self>) {
         let position = self.editors[side].read(cx).scroll_position();
         let old = std::mem::replace(&mut self.scroll[side], position);
-        if self.syncing || old == position || !self.ready || self.only.is_some() {
+        if self.syncing || old == position || !self.ready || self.only.is_some() || !TextDiffSettings::get(cx).sync_scroll {
             return;
         }
         self.syncing = true;
@@ -1183,14 +1278,13 @@ impl SimpleDiffViewer {
             None => {
                 let middle_y = (view_height / 3).min(view_y);
                 let master_offset = view_y + middle_y;
-                let master_line = (master_offset / line_height.max(1)) as usize;
-                let converted = self.transfer_line(master, master_line, cx);
+                let master_row = (master_offset / line_height.max(1)) as usize;
+                let converted = self.transfer_row(master, master_row, cx);
                 let slave_offset = converted as i32 * line_height;
-                let master_raw = master_line as i32 * line_height;
+                let master_raw = master_row as i32 * line_height;
                 let correction = (master_offset - master_raw) % line_height.max(1);
-                let backward =
-                    correction < line_height / 2 && master_line > 0 && converted == self.transfer_line(master, master_line - 1, cx);
-                let forward = correction > line_height / 2 && converted == self.transfer_line(master, master_line + 1, cx);
+                let backward = correction < line_height / 2 && master_row > 0 && converted == self.transfer_row(master, master_row - 1, cx);
+                let forward = correction > line_height / 2 && converted == self.transfer_row(master, master_row + 1, cx);
                 (slave_offset - middle_y + correction, forward, backward)
             }
         };
@@ -1203,13 +1297,30 @@ impl SimpleDiffViewer {
         self.editors[slave].update(cx, |editor, cx| editor.set_scroll_position(point(x, px(offset as f32)), cx));
     }
 
-    /// `BaseSyncScrollable.transferLine` over the changes (`MySyncScrollable.processHelper`): a
-    /// line of `master` to the other side's line.
+    /// `ScrollHelper.transferVisualLine`: a row of `master` to the other side's row, by the rows where the lines around it start.
+    fn transfer_row(&self, master: usize, row: usize, cx: &App) -> usize {
+        let line = self.editors[master].read(cx).line_of_row(row, cx);
+        let (start, end) = self.lines_around(master, line, cx);
+        let rows = |(own, other): (usize, usize)| {
+            (self.editors[master].read(cx).row_of_line(own, cx), self.editors[1 - master].read(cx).row_of_line(other, cx))
+        };
+        transfer(row, rows(start), rows(end))
+    }
+
+    /// `BaseSyncScrollable.transferLine` over the changes: a line of `master` to the other side's line.
     fn transfer_line(&self, master: usize, line: usize, cx: &App) -> usize {
+        let (start, end) = self.lines_around(master, line, cx);
+        transfer(line, start, end)
+    }
+
+    /// `BaseSyncScrollable.getRange` (`MySyncScrollable.processHelper`): the lines of `master` and of the other side that
+    /// belong together, last before `line` and first from it on.
+    fn lines_around(&self, master: usize, line: usize, cx: &App) -> ((usize, usize), (usize, usize)) {
         let slave = 1 - master;
         let counts = self.editors.each_ref().map(|editor| editor.read(cx).document().line_count());
         if self.changes.is_empty() {
-            return line;
+            // `idRange`.
+            return ((line, line), (line + 1, line + 1));
         }
         // `ScrollHelper.process` over the boundaries: the last pair at or past the line and the
         // one before it.
@@ -1230,18 +1341,31 @@ impl SimpleDiffViewer {
         if !done {
             process(counts);
         }
-        let (start1, start2) = previous;
-        let (end1, end2) = current;
-        if start1 == line {
-            return start2;
+        (previous, current)
+    }
+
+    /// Switches what a menu of the comparison shows or hides (`EditorSettingToggleAction.setSelected`), for its own sides and
+    /// those opened later. Whether `action` does so.
+    pub fn toggle_option(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut settings = TextDiffSettings::get(cx);
+        let Some(option) = settings.option(action) else { return false };
+        *option = !*option;
+        let shown = *option;
+        cx.set_global(settings);
+        jolt_settings::save(cx);
+        // `enterDisableScrollSection`.
+        self.syncing = true;
+        for (editor, scroll) in self.editors.iter().zip(&mut self.scroll) {
+            editor.update(cx, |editor, cx| {
+                if !editor.show_decoration(action, shown, cx) && editor.soft_wraps() != shown {
+                    editor.toggle_soft_wraps(shown, window, cx);
+                }
+                *scroll = editor.scroll_position();
+            });
         }
-        if end1 == line {
-            return end2;
-        }
-        if end1 < line {
-            return line - end1 + end2;
-        }
-        (start2 + (line - start1)).min(end2)
+        self.syncing = false;
+        cx.notify();
+        true
     }
 
     /// The caret's line on the current side (`getCurrentEditor().getCaretModel()`).
@@ -1511,6 +1635,30 @@ fn title_insets(theme: &Theme) -> TitleInsets {
 /// `DiffUtil.getContentTitleSeparatorColor`: the scheme's `TEARLINE_COLOR`, else `JBColor.border`.
 fn title_separator_color(theme: &Theme) -> Hsla {
     theme.scheme_color("TEARLINE_COLOR").unwrap_or_else(|| theme.color_or("Borders.color", 0x393B40))
+}
+
+/// What is selected of the ranges of a file that a commit takes in or leaves out as one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SelectedTracked {
+    /// Whether not all lines of some of them are.
+    pub is_partial: bool,
+    pub ranges: usize,
+    pub lines: usize,
+}
+
+/// `DiffUtil.isSelectedByLine` for a `BitSet`: an empty range is selected with the line after it.
+fn is_selected(lines: &Range<usize>, selected: &[Range<usize>]) -> bool {
+    selected.iter().any(|own| own.start < lines.end.max(lines.start + 1) && lines.start < own.end)
+}
+
+/// `BaseSyncScrollable.transferLine`: a line between two pairs of lines that belong together, on the other side.
+fn transfer(line: usize, (start1, start2): (usize, usize), (end1, end2): (usize, usize)) -> usize {
+    match line {
+        line if line == start1 => start2,
+        line if line == end1 => end2,
+        line if line > end1 => line - end1 + end2,
+        line => (start2 + line.saturating_sub(start1)).min(end2),
+    }
 }
 
 /// `DiffDrawUtil.getGutterMarkerPaintRange` plus `getEditorTopOffset`: a block's top and bottom

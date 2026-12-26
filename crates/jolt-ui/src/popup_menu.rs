@@ -108,6 +108,8 @@ const SUBMENU_OFFSET: (f32, f32) = (-4., -3.);
 pub enum MenuEntry {
     Item(MenuItem),
     Separator,
+    /// A separator with a caption (`Utils.createSeparator` with a text), whose line is left out at the top.
+    Header(SharedString),
 }
 
 /// An item: the action it runs, its text and shortcut, and its icon, or the entries of its
@@ -422,7 +424,7 @@ pub fn choose_open(id: &str, cx: &mut App) -> bool {
                 (item.id.as_ref() == id && item.enabled && item.submenu.is_none())
                     || item.submenu.as_ref().is_some_and(|children| find(children, id))
             }
-            MenuEntry::Separator => false,
+            MenuEntry::Separator | MenuEntry::Header(_) => false,
         })
     }
     let menus = OPEN_MENUS.with_borrow(|menus| menus.iter().filter_map(|menu| menu.upgrade()).collect::<Vec<_>>());
@@ -443,6 +445,7 @@ pub fn describe_open(cx: &App) -> Vec<String> {
             let indent = "  ".repeat(depth);
             match entry {
                 MenuEntry::Separator => out.push_str(&format!("{indent}---\n")),
+                MenuEntry::Header(text) => out.push_str(&format!("{indent}--- {text}\n")),
                 MenuEntry::Item(item) => {
                     let mut flags = Vec::new();
                     if !item.enabled {
@@ -709,6 +712,12 @@ impl PopupMenu {
                         )
                         .into_any_element(),
                 ),
+                MenuEntry::Header(text) => rows.push(
+                    div()
+                        .on_mouse_move(cx.listener(|this, _, _, cx| this.mouse_out(cx)))
+                        .child(crate::list_popup::render_header(text.clone(), index == 0, width, cx))
+                        .into_any_element(),
+                ),
                 MenuEntry::Item(item) => {
                     let selected = armed == Some(index) && item.enabled && self.look == ItemLook::Action;
                     let foreground = if !item.enabled {
@@ -759,12 +768,13 @@ impl PopupMenu {
                             )
                         })
                         .children(icon_path.map(|(path, disabled)| {
-                            // Centered in the gutter (`checkIconRect`).
+                            // As large as it is, centered in the gutter (`checkIconRect`).
+                            let (icon_width, icon_height) = jolt_icons::size(&path).unwrap_or((ICON_SIZE, ICON_SIZE));
                             div()
                                 .absolute()
-                                .left(px(ITEM_INSET_X + (GUTTER / 2.).floor() - (ICON_SIZE / 2.).floor()))
-                                .top(px(((item_height - ICON_SIZE) / 2.).floor()))
-                                .child(icon(path).disabled(disabled))
+                                .left(px(ITEM_INSET_X + (GUTTER / 2.).floor() - (icon_width / 2.).floor()))
+                                .top(px(((item_height - icon_height) / 2.).floor()))
+                                .child(icon(path).area(px(icon_width), px(icon_height)).disabled(disabled))
                         }))
                         .child(text(item.text.clone(), text_x, foreground));
                     if item.submenu.is_some() {
@@ -873,7 +883,7 @@ impl PopupMenu {
             };
             places.push(LevelPlace { path: self.armed[..level].to_vec(), bounds: gpui::Bounds::new(at.map(px), size.map(px)) });
             invoker = self.armed[level].map(|index| gpui::Bounds {
-                origin: point(at.x + POPUP_INSET_X, at.y + POPUP_INSET_Y + rows_height(&entries[..index], item_height)),
+                origin: point(at.x + POPUP_INSET_X, at.y + POPUP_INSET_Y + rows_height(&entries[..index], item_height, cx)),
                 size: gpui::size(size.width - 2. * POPUP_INSET_X, item_height),
             });
         }
@@ -963,6 +973,7 @@ fn item_widths(entries: &[MenuEntry], look: ItemLook, window: &Window, cx: &App)
                 ItemLook::Action => item_width(item, gutter, &text_width),
                 ItemLook::Swing => 2. * ITEM_INSET_X + SWING_CHECK_AREA + text_width(&item.text) + SWING_ARROW_AREA,
             }),
+            MenuEntry::Header(text) => Some(crate::list_popup::header_width(text, window, cx)),
             MenuEntry::Separator => None,
         })
         .fold(0., f32::max);
@@ -972,12 +983,17 @@ fn item_widths(entries: &[MenuEntry], look: ItemLook, window: &Window, cx: &App)
 /// A level's window's size.
 fn level_size(entries: &[MenuEntry], look: ItemLook, window: &Window, cx: &App) -> gpui::Size<f32> {
     let (_, width) = item_widths(entries, look, window, cx);
-    gpui::size(width + 2. * POPUP_INSET_X, rows_height(entries, look.height(cx)) + 2. * POPUP_INSET_Y)
+    gpui::size(width + 2. * POPUP_INSET_X, rows_height(entries, look.height(cx), cx) + 2. * POPUP_INSET_Y)
 }
 
 /// The height of a run of entries.
-fn rows_height(entries: &[MenuEntry], item_height: f32) -> f32 {
-    entries.iter().map(|entry| if matches!(entry, MenuEntry::Separator) { SEPARATOR_HEIGHT } else { item_height }).sum()
+fn rows_height(entries: &[MenuEntry], item_height: f32, cx: &App) -> f32 {
+    let height = |(index, entry): (usize, &MenuEntry)| match entry {
+        MenuEntry::Item(_) => item_height,
+        MenuEntry::Separator => SEPARATOR_HEIGHT,
+        MenuEntry::Header(_) => crate::list_popup::header_height(index == 0, cx),
+    };
+    entries.iter().enumerate().map(height).sum()
 }
 
 /// A menu shown at a point (`JPopupMenu.show`): moved inside the screen
@@ -1031,7 +1047,7 @@ pub fn present(entries: Vec<MenuEntry>, update: &impl Fn(&mut MenuItem) -> bool)
     entries
         .into_iter()
         .filter_map(|entry| match entry {
-            MenuEntry::Separator => Some(MenuEntry::Separator),
+            MenuEntry::Separator | MenuEntry::Header(_) => Some(entry),
             MenuEntry::Item(mut item) => {
                 if !update(&mut item) {
                     return None;
@@ -1547,15 +1563,18 @@ pub(crate) fn checkmark(theme: &crate::Theme, enabled: bool, selected: bool) -> 
     }
 }
 
-/// Separators only between items (`Utils.expandActionGroup` drops leading, trailing and doubled
-/// ones), down the submenus too.
+/// Separators only between items (`ActionUpdater.removeUnnecessarySeparators`: of several the last stays, and at the top one
+/// with a caption), down the submenus too.
 fn tidy(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
     let mut out: Vec<MenuEntry> = Vec::new();
     for entry in entries {
         match entry {
-            MenuEntry::Separator => {
-                if matches!(out.last(), Some(MenuEntry::Item(_))) {
-                    out.push(MenuEntry::Separator);
+            MenuEntry::Separator | MenuEntry::Header(_) => {
+                if !matches!(out.last(), None | Some(MenuEntry::Item(_))) {
+                    out.pop();
+                }
+                if !out.is_empty() || entry != MenuEntry::Separator {
+                    out.push(entry);
                 }
             }
             MenuEntry::Item(mut item) => {
@@ -1569,7 +1588,7 @@ fn tidy(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
             }
         }
     }
-    if matches!(out.last(), Some(MenuEntry::Separator)) {
+    if !matches!(out.last(), None | Some(MenuEntry::Item(_))) {
         out.pop();
     }
     out

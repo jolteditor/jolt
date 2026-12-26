@@ -153,7 +153,7 @@ impl Editor {
         let position = if self.completion_is_above() { HintPosition::Below } else { HintPosition::Above };
         let line_height = self.metrics(cx).line_height as f32;
         let (x, y) = self.hint_place(shown.offset, cx);
-        let origin = point(px(self.gutter(cx).width), px(0.)) - self.scroll;
+        let origin = point(self.text_x(cx), px(0.)) - self.scroll;
         let this = cx.weak_entity();
         Some(jolt_ui::size_aware::with_allocation(move |bounds, window, cx| {
             let line = (f32::from(bounds.origin.x + origin.x) + x, f32::from(bounds.origin.y + origin.y) + y);

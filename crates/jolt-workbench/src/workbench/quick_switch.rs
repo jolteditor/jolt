@@ -76,7 +76,7 @@ fn schemes_entries(cx: &App) -> Vec<ListEntry> {
         MenuEntry::Item(item) if item.id == "ChangeToolWindowLayout" => has_layouts(cx),
         // `QuickChangeInspectionProfileAction.update`: only with several profiles, which Jolt doesn't have.
         MenuEntry::Item(item) => item.id != "ChangeInspectionProfile",
-        MenuEntry::Separator => true,
+        MenuEntry::Separator | MenuEntry::Header(_) => true,
     };
     let mut entries = jolt_ui::popup_menu::ActionGroups::entries("ChangeScheme", cx);
     entries.retain(shown);

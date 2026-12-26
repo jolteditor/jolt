@@ -16,11 +16,19 @@ use crate::diff_viewer::{Start, VisiblePositions};
 /// How many files' places are kept (`CacheDiffRequestProcessor.myRequestCache`: five hard and five soft references).
 const KEPT: usize = 10;
 
+/// How a file was left: its place, and the sides whose lines were annotated (`AnnotateDiffViewerAction`'s
+/// `ANNOTATIONS_SHOWN_KEY`).
+#[derive(Clone, Copy, Default)]
+struct Left {
+    positions: VisiblePositions,
+    annotated: [bool; 2],
+}
+
 #[derive(Default)]
 pub(crate) struct DiffPlaces {
     shown: Option<ChangeRequest>,
-    /// The places of the files left, the last one at the end.
-    left: Vec<(ChangeRequest, VisiblePositions)>,
+    /// The files left, the last one at the end.
+    left: Vec<(ChangeRequest, Left)>,
     /// The side focused last (`DiffUserDataKeys.PREFERRED_FOCUS_SIDE`); a file with one side doesn't change it.
     side: Option<usize>,
 }
@@ -33,7 +41,7 @@ impl DiffPlaces {
             self.side = Some(viewer.current_side());
         }
         if let Some(request) = self.shown.take() {
-            self.keep(request, viewer.visible_positions(cx));
+            self.keep(request, Left { positions: viewer.visible_positions(cx), annotated: diff.read(cx).annotated_sides(cx) });
         }
     }
 
@@ -42,9 +50,9 @@ impl DiffPlaces {
         self.shown.as_ref().is_some_and(|shown| shown.is_same_change(request))
     }
 
-    fn keep(&mut self, request: ChangeRequest, positions: VisiblePositions) {
+    fn keep(&mut self, request: ChangeRequest, place: Left) {
         self.left.retain(|(left, _)| !left.is_same_change(&request));
-        self.left.push((request, positions));
+        self.left.push((request, place));
         if self.left.len() > KEPT {
             self.left.remove(0);
         }
@@ -52,10 +60,13 @@ impl DiffPlaces {
 
     /// `diff` shows `request` now (`processContextHints`): from `start` if there is one, else where it was left.
     pub fn enter(&mut self, request: ChangeRequest, start: Option<Start>, diff: &Entity<ClipboardDiff>, cx: &mut App) {
-        let left = self.left.iter().find(|(left, _)| left.is_same_change(&request));
-        let start = start.or_else(|| left.map(|(_, positions)| Start::Positions(*positions)));
+        let left = self.left.iter().find(|(left, _)| left.is_same_change(&request)).map(|(_, left)| *left);
+        let start = start.or_else(|| left.map(|left| Start::Positions(left.positions)));
         let side = self.side;
         self.shown = Some(request);
+        if let Some(left) = left {
+            diff.update(cx, |diff, cx| diff.annotate_sides(left.annotated, cx));
+        }
         diff.read(cx).viewer().clone().update(cx, |viewer, _| {
             if let Some(side) = side {
                 viewer.set_current_side(side);
@@ -76,10 +87,10 @@ mod tests {
         let request = |name: &str| ChangeRequest { after: Some((crate::change_diff::Revision::Local, name.into())), ..Default::default() };
         let mut places = DiffPlaces::default();
         for index in 0..12 {
-            places.keep(request(&index.to_string()), VisiblePositions::default());
+            places.keep(request(&index.to_string()), Left::default());
         }
         // One left again is the last one, included in the commit or not.
-        places.keep(ChangeRequest { included: Some(true), ..request("5") }, VisiblePositions::default());
+        places.keep(ChangeRequest { included: Some(true), ..request("5") }, Left::default());
         let names: Vec<_> = places.left.iter().map(|(left, _)| left.local_path().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(names, ["2", "3", "4", "6", "7", "8", "9", "10", "11", "5"]);
     }

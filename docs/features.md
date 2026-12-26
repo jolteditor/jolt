@@ -1498,12 +1498,14 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Markdown, `.txt`, `.rst` and `.adoc` files open wrapped; the names are an option.
   - Wrapped rows start at their line's indentation, and more if set. The signs show on the caret's line only, or on all.
   - An edit wraps only the lines it changed.
-  - The first visible row stays the first when the width changes.
+  - The first visible row stays the first when the width changes, and when wrapping is switched on or off.
+  - A line whose first row is above the view keeps its number at the view's top.
   - End goes to the row's end, then the line's; Home to the row's text, the start of its indentation, then the line's text.
     The caret can stand at a row's end, or in the space around a wrap, as when moving up and down.
 - **Checked:** where rows break and start against the reference, in a `.txt` file; indented lists; 754 moves in wrapped lines (3 differed,
-    by Extend Selection's caret, which stays now), clicks and drags; the signs' places.
-- **Differs:** files over 2.5 MB don't wrap by themselves.
+    by Extend Selection's caret, which stays now), clicks and drags; the signs' places; switching wrapping on and off, light.
+- **Differs:** files over 2.5 MB don't wrap by themselves. The sign at a row's end can be one point off where the row ends on a
+  whole pixel: IntelliJ's sums of character widths fall just below it there.
 - **Missing:** showing whitespace in wrapped rows marks their indentation too; an edit in wrapped lines in a split
   editor wraps the whole text again.
 
@@ -3047,6 +3049,15 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     first change.
   - Banners for equal contents and for files too big to compare, each with Hide.
   - The left side's text runs on under its scroll bar when scrolled sideways.
+  - The context menus of both sides and their gutters (`clipboard_diff/menus.rs`): copying the selected changes to the other side,
+    staging them, Compare with Clipboard, Annotate, and the view options.
+  - Comparisons have view options of their own, kept between runs: white space, line numbers, indent guides, gutter icons, soft
+    wraps. Synchronize Scrolling can be switched off for the comparison shown.
+  - The comparison stays as it is, with its selection, when the file is included in the commit or its diff is asked for again.
+- **Checked:** the four menus' entries, places and pixels: staging on and off; changed, new and deleted files; with and without
+  selected changes; included or not; over a dialog; dark. Each option switched there and back, and scrolled. Append and Revert with
+  undo. In Jolt only: Compare with Clipboard, with and without a selection.
+- **Not checked:** Stage and Unstage chosen from the menu; these menus' shadows on screen.
 - **Checked:** the Commit view's diffs (top, scrolled, wide, narrow), the header and its tooltips,
   the previews (tab row, title, status bar, selection moves, both open, Escape). The Git submenu's
   Show Diff, light and dark: a changed, unchanged, renamed, wide and too big file; both banners, Hide
@@ -3060,13 +3071,16 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   another program meanwhile; the staged side of a renamed file and in dark; tooltips of its arrows.
 - **Not checked:** an added or deleted file that is empty, wide or scrolled, in the window over a dialog, in the staging area and
   in dark; the trees of the staging area and the log following the comparison; tooltips and hints in dark.
-- **Differs:** the divider's curves (antialiasing). A renamed file's first scroll was 11 points off once, later ones weren't; the
+- **Differs:** the divider's curves (antialiasing). After annotating a side with wrapped lines, IntelliJ's stripe marks stay where
+  they were until something redraws them. Two pixels of text show in the panel's lower right corner. A renamed file's first scroll was 11 points off once, later ones weren't; the
   cause isn't known.
 - **Missing:**
   - Undoing an arrow doesn't put the caret of the side in use back.
   - With two sides that can be edited, Undo takes back what was typed last in the focused side; IntelliJ what was typed last in both.
   - The Commit view's inclusion check boxes (shown, marked), and the one for a single line under the mouse.
-  - The context menus of the sides and of their gutters; a click with ⌘ on a line number, which jumps to the source.
+  - In those menus (marked): Move to Another Changelist, Include and Exclude lines, Collapse Unchanged Fragments, Align Changes and
+    Breadcrumbs. Show Gutter Icons is kept, but comparisons have no icons yet.
+  - The settings button's popup; a click with ⌘ on a line number, which jumps to the source.
   - Go to Line, Go to Declaration, usages, intentions, refactorings, live templates, Copy Path and the line separators for the
     focused side; Git > Rollback and Add, and Stretch Editor.
   - Collapsing unchanged fragments.
@@ -3080,8 +3094,12 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 #### Annotate
 
-- **Works:** toggling and the gutter. Changed lines have no text, and get it back when the change is undone.
-- **Checked:** pixels with the reference, light, with lines added, changed and changed in white space only; typing and undo.
+- **Works:**
+  - Toggling and the gutter. Changed lines have no text, and get it back when the change is undone.
+  - In a comparison, for the file on disk and for a commit's side. Next File and back keeps it.
+  - The text and its background follow the rows of a wrapped line.
+- **Checked:** pixels with the reference, light, with lines added, changed and changed in white space only; typing and undo. Both
+  sides of a comparison, scrolled, wrapped (dark too), and after another file.
 - **Missing:** hover tooltip, click to open the commit, the annotation popup (close, options, Show
   Diff, Annotate Revision).
 

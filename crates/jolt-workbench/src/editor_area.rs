@@ -465,7 +465,31 @@ impl EditorArea {
         cx: &mut Context<Self>,
     ) {
         let key = self.diff_key(source);
-        self.load_change_diff(key, source, chain, index, None, true, window, cx);
+        match self.keep_comparison(&key, &chain, index, cx) {
+            Some(tab) => self.activate(tab, window, cx),
+            None => self.load_change_diff(key, source, chain, index, None, true, window, cx),
+        }
+    }
+
+    /// The comparison in the tab `key` stays as it is, if it is of the change asked for (`DiffRequestProcessor.applyRequest` with
+    /// the request that is shown). The tab's index.
+    fn keep_comparison(
+        &mut self,
+        key: &Path,
+        chain: &[crate::change_diff::ChangeRequest],
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let tab = self.tabs.iter().position(|tab| tab.path == key)?;
+        let (TabContent::Diff(diff), Some(requested)) = (&self.tabs[tab].content, self.diffs_requested.get_mut(key)) else { return None };
+        let request = chain.get(index)?;
+        if !requested.chain.get(requested.index)?.shows_the_same(request) || !diff.places.shows(request) {
+            return None;
+        }
+        let counter = crate::change_diff::counter(chain, index);
+        diff.view.update(cx, |view, cx| view.set_place((index, chain.len()), counter, request.change_list(), cx));
+        (requested.chain, requested.index) = (chain.to_vec(), index);
+        Some(tab)
     }
 
     /// A changes tree's diff preview follows the tree (`ChangeViewDiffRequestProcessor.refresh`): while its tab is open, it
@@ -480,7 +504,7 @@ impl EditorArea {
         let Some(name) = source.preview() else { return };
         let key = diff_key(name);
         let Some(tab) = self.tabs.iter().find(|tab| tab.path == key) else { return };
-        let (TabContent::Diff(diff), Some(requested)) = (&tab.content, self.diffs_requested.get_mut(&key)) else { return };
+        let (TabContent::Diff(diff), Some(requested)) = (&tab.content, self.diffs_requested.get(&key)) else { return };
         let chain = &event.chain;
         let Some(shown) = requested.chain.get(requested.index).cloned() else { return };
         let place = chain.iter().position(|request| request.is_same_change(&shown));
@@ -494,15 +518,14 @@ impl EditorArea {
             return;
         }
         let Some(request) = chain.get(index) else { return };
-        if request.shows_the_same(&shown) {
-            let counter = crate::change_diff::counter(chain, index);
-            if diff.places.shows(request) {
-                diff.view.update(cx, |view, cx| view.set_place((index, chain.len()), counter, cx));
+        let is_loading = request.included == shown.included && request.shows_the_same(&shown) && !diff.places.shows(request);
+        if is_loading {
+            if let Some(requested) = self.diffs_requested.get_mut(&key) {
+                (requested.chain, requested.index) = (chain.clone(), index);
             }
-            (requested.chain, requested.index) = (chain.clone(), index);
-            return;
+        } else if self.keep_comparison(&key, chain, index, cx).is_none() {
+            self.load_change_diff(key, source, chain.clone(), index, None, false, window, cx);
         }
-        self.load_change_diff(key, source, chain.clone(), index, None, false, window, cx);
     }
 
     /// A new comparison tab's path, or its preview's.
@@ -545,16 +568,9 @@ impl EditorArea {
                     let titles = request.side_titles(source.preview().is_some());
                     let title = source.title(&request);
                     let in_chain = request.titles.is_none();
-                    let place = crate::clipboard_diff::ChainPlace {
-                        // `isNavigationEnabled`: a preview can get other files.
-                        chain: Some(chain).filter(|(_, count)| in_chain && (*count > 1 || source.preview().is_some())),
-                        counter,
-                        source_paths: request.source_paths(),
-                        change_list: request.change_list(),
-                        accept_texts: request.accept_texts(cx),
-                        paths: request.title_paths(),
-                        has_plain_revision: request.staging,
-                    };
+                    // `isNavigationEnabled`: a preview can get other files.
+                    let chain = Some(chain).filter(|(_, count)| in_chain && (*count > 1 || source.preview().is_some()));
+                    let place = crate::clipboard_diff::ChainPlace::of(&request, chain, counter, cx);
                     let view = cx.new(|cx| crate::clipboard_diff::ClipboardDiff::change(title, titles, contents, place, window, cx));
                     // `DiffActionExecutor.getSelectedLine`: from the caret's line in the file's editor.
                     let local = request.local_path().filter(|_| !in_chain).and_then(|path| this.cached_editor(path));
@@ -578,13 +594,13 @@ impl EditorArea {
                             }
                         })
                     };
-                    let jump = this.jump_to_source(&view, window, cx);
+                    let [jump, clipboard] = this.listen_to_comparison(&view, window, cx);
                     let files = [&request.before, &request.after].map(|side| {
                         side.as_ref().map(|(revision, path)| DiffFile::new(path, *revision == crate::change_diff::Revision::Local))
                     });
                     let staged = request.staged_path().map(Path::to_path_buf);
                     places.enter(request, start, &view, cx);
-                    let diff = DiffTab { view, source, files, staged, places, _subscriptions: vec![go_to, jump] };
+                    let diff = DiffTab { view, source, files, staged, places, _subscriptions: vec![go_to, jump, clipboard] };
                     this.put_diff(key, diff, focus, window, cx);
                     this.release_compared(None, window, cx);
                 }
@@ -636,27 +652,41 @@ impl EditorArea {
         cx: &mut Context<Self>,
     ) {
         let key = self.diff_key(DiffSource::Chain);
-        let jump = self.jump_to_source(&view, window, cx);
+        let subscriptions = self.listen_to_comparison(&view, window, cx).into();
         let files = files.map(|path| path.map(|path| DiffFile::new(path, true)));
         self.put_diff(
             key,
-            DiffTab { view, source: DiffSource::Chain, files, staged: None, places: Default::default(), _subscriptions: vec![jump] },
+            DiffTab { view, source: DiffSource::Chain, files, staged: None, places: Default::default(), _subscriptions: subscriptions },
             true,
             window,
             cx,
         );
     }
 
-    /// Opens the file the comparison's Jump to Source names (`OpenInEditorAction`).
-    fn jump_to_source(
+    /// Opens the file the comparison's Jump to Source names (`OpenInEditorAction`), and its sides' comparisons with the
+    /// clipboard.
+    fn listen_to_comparison(
         &mut self,
         view: &Entity<crate::clipboard_diff::ClipboardDiff>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> gpui::Subscription {
-        cx.subscribe_in(view, window, |this, _, event: &crate::clipboard_diff::JumpToSource, window, cx| {
-            this.open_source(event.clone(), window, cx);
-        })
+    ) -> [gpui::Subscription; 2] {
+        use crate::clipboard_diff::{CompareWithClipboard, JumpToSource};
+        [
+            cx.subscribe_in(view, window, |this, _, event: &JumpToSource, window, cx| {
+                this.open_source(event.clone(), window, cx);
+            }),
+            cx.subscribe_in(view, window, |this, _, event: &CompareWithClipboard, window, cx| {
+                this.compare_with_clipboard(event.0.clone(), window, cx);
+            }),
+        ]
+    }
+
+    /// `CompareClipboardWithSelectionAction`.
+    pub(crate) fn compare_with_clipboard(&mut self, side: crate::clipboard_diff::SideText, window: &mut Window, cx: &mut Context<Self>) {
+        let path = side.path.clone();
+        let view = cx.new(|cx| crate::clipboard_diff::ClipboardDiff::with_clipboard(side, window, cx));
+        self.show_diff(view, [None, path.as_deref()], window, cx);
     }
 
     /// Opens a compared file at the caret's place (`DocumentContentBase.MyNavigatable`).
@@ -1366,7 +1396,7 @@ impl EditorArea {
             "PasteMultiple" => crate::content_chooser::paste_from_history(&self.root, window, cx),
             "CompareClipboardWithSelection" => {
                 let TabContent::Editor(editor) = &tab.content else { return };
-                let view = cx.new(|cx| crate::clipboard_diff::ClipboardDiff::new(&tab.name, &tab.path, editor, window, cx));
+                let view = cx.new(|cx| crate::clipboard_diff::ClipboardDiff::new(&tab.path, editor, window, cx));
                 let path = tab.path.clone();
                 self.show_diff(view, [None, Some(&path)], window, cx);
             }

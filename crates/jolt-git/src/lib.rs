@@ -1700,13 +1700,19 @@ impl Repository {
     /// For a file that `HEAD` has under another name, those of its lines in the work tree, the ones not committed yet having
     /// none.
     pub fn blame(&self, path: &Path) -> Result<Vec<Option<BlameLine>>> {
+        self.blame_with(&["HEAD"], path).or_else(|_| self.blame_with(&[], path))
+    }
+
+    /// The same for the lines that a file has in a commit (`GitAnnotationProvider.annotate` with a revision).
+    pub fn blame_at(&self, path: &Path, commit: &str) -> Result<Vec<Option<BlameLine>>> {
+        self.blame_with(&[commit], path)
+    }
+
+    fn blame_with(&self, revision: &[&str], path: &Path) -> Result<Vec<Option<BlameLine>>> {
         let relative = path.strip_prefix(&self.root).unwrap_or(path);
-        let blame = |revision: &[&str]| {
-            let mut command = self.git();
-            command.args(["blame", "--porcelain", "-l", "-t", "--encoding=UTF-8", "-w"]).args(revision).arg("--").arg(relative);
-            self.run(&mut command)
-        };
-        let output = blame(&["HEAD"]).or_else(|_| blame(&[]))?;
+        let mut command = self.git();
+        command.args(["blame", "--porcelain", "-l", "-t", "--encoding=UTF-8", "-w"]).args(revision).arg("--").arg(relative);
+        let output = self.run(&mut command)?;
         Ok(parse_blame(&String::from_utf8_lossy(&output.stdout)))
     }
 

@@ -644,7 +644,7 @@ fn action_rows(top: Vec<MenuEntry>, list: Vec<MenuEntry>) -> Vec<Option<ActionRo
         let items: Vec<Option<ActionRow>> = group
             .into_iter()
             .map(|entry| match entry {
-                MenuEntry::Separator => None,
+                MenuEntry::Separator | MenuEntry::Header(_) => None,
                 MenuEntry::Item(item) => Some(ActionRow {
                     id: item.id,
                     text: item.text,
@@ -1955,7 +1955,8 @@ pub(crate) fn ref_menu(kind: RefKind, name: &str, refs: &RefsState, cx: &App) ->
                 shortcut: item.shortcut,
                 ..MenuItem::new(item.id, item.text)
             }),
-            ListEntry::Separator | ListEntry::Header(_) => MenuEntry::Separator,
+            ListEntry::Separator => MenuEntry::Separator,
+            ListEntry::Header(text) => MenuEntry::Header(text),
         })
         .collect()
 }
