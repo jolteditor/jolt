@@ -65,6 +65,12 @@ jobs:
             target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
     environment: ${{ inputs.environment }}
+    env:
+      # Only what is released is worth a slow build.
+      BUILD: ${{ inputs.environment && 'release' || 'packaging' }}
+      # In one piece, jolt-workbench takes one core and 11 of the build's 13 minutes. Stable versions are worth that too:
+      # the program gets smaller and somewhat faster.
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.environment == 'release' && 1 || 16 }}
     timeout-minutes: 90
     defaults:
       run:
@@ -113,7 +119,7 @@ jobs:
         with:
           tool: cargo-about@0.9.3
       - name: Build
-        run: cargo build --locked --release -p jolt
+        run: cargo build --locked --profile $BUILD -p jolt
       - name: Collect the licenses
         run: packaging/licenses.sh ${{ matrix.target }} target/licenses
       # Only a release has the real one.
@@ -135,8 +141,8 @@ jobs:
           Windows) pwsh -NoProfile -File packaging/windows.ps1 "$1.exe" target/licenses "$2" ;;
           esac
           END
-          bash -e target/package.sh target/release/jolt target/packages
-          cp target/release/jolt target/packaged || cp target/release/jolt.exe target/packaged.exe
+          bash -e target/package.sh target/$BUILD/jolt target/packages
+          cp target/$BUILD/jolt target/packaged || cp target/$BUILD/jolt.exe target/packaged.exe
           ls -l target/packages
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -151,8 +157,8 @@ jobs:
         if: inputs.environment != 'canary'
         run: |
           for version in 0.0.1 0.0.2; do
-            JOLT_VERSION=$version cargo build --locked --release -p jolt --features update-test
-            bash -e target/package.sh target/release/jolt target/test
+            JOLT_VERSION=$version cargo build --locked --profile $BUILD -p jolt --features update-test
+            bash -e target/package.sh target/$BUILD/jolt target/test
           done
           mkdir -p target/broken
           JOLT_VERSION=0.0.3 rustc -O packaging/broken.rs -o target/broken/jolt${{ runner.os == 'Windows' && '.exe' || '' }}

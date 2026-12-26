@@ -100,7 +100,8 @@ Linux arm64, Windows arm64 and Intel Macs follow once the first three work.
 
 `.github/workflows/packages.yml` makes them all, tries them on each system and keeps them for two weeks. It publishes
 nothing. The test of a whole update needs two more builds of Jolt, so it runs for stable versions and when the packages or
-the updater change, but not for each canary.
+the updater change, but not for each canary. Only what is released has the slow, optimized build. For trying the packages
+there is the profile `packaging`, which is much quicker to build.
 
 - **The version is in one crate** (`JOLT_VERSION` when building, or else the one in `Cargo.toml`), so another version
   of the same source only builds that crate again.

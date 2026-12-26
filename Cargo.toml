@@ -47,6 +47,13 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 
+# To try the packages: like a release in all but its speed and size, and much quicker to build.
+[profile.packaging]
+inherits = "release"
+opt-level = 1
+lto = "off"
+codegen-units = 16
+
 # Unoptimized, writing one of the debug port's captures takes seconds.
 [profile.dev.package]
 image = { opt-level = 3 }
