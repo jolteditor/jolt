@@ -69,13 +69,17 @@ pub enum Style {
     Legacy,
 }
 
-struct CurrentStyle(Style);
+struct CurrentStyle {
+    style: Style,
+    /// Whether it stays, whatever the system prefers.
+    fixed: bool,
+}
 
 impl gpui::Global for CurrentStyle {}
 
 /// The current style.
 pub fn style(cx: &App) -> Style {
-    cx.try_global::<CurrentStyle>().map_or(Style::Overlay, |current| current.0)
+    cx.try_global::<CurrentStyle>().map_or(Style::Overlay, |current| current.style)
 }
 
 /// Follows the system's scroll bar style (`MacScrollBarUI.CURRENT_STYLE`), which changes when a
@@ -88,20 +92,27 @@ pub fn watch_style(cx: &mut App) {
         _ => None,
     };
     if let Some(style) = forced {
-        cx.set_global(CurrentStyle(style));
+        cx.set_global(CurrentStyle { style, fixed: true });
         return;
     }
-    cx.set_global(CurrentStyle(preferred_style()));
+    cx.set_global(CurrentStyle { style: preferred_style(), fixed: false });
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
-            cx.update(|cx| {
+            let fixed = cx.update(|cx| {
+                if cx.global::<CurrentStyle>().fixed {
+                    return true;
+                }
                 let style = preferred_style();
                 if style != self::style(cx) {
-                    cx.set_global(CurrentStyle(style));
+                    cx.set_global(CurrentStyle { style, fixed: false });
                     cx.refresh_windows();
                 }
+                false
             });
+            if fixed {
+                break;
+            }
         }
     })
     .detach();
@@ -657,11 +668,11 @@ impl Render for Scrollbar {
                 move |bounds, hitbox, window, cx| {
                     let range = range.get();
                     let geometry = Geometry::new(bounds, axis, range, track_frame);
-                    // `updateThumbBounds` animates the thumb when the value or the track moves,
+                    // `updateThumbBounds` animates the thumb when the value or the track changes,
                     // the track's first bounds included: a bar shows its thumb as it is laid out.
-                    let (last_offset, last_bounds) = last.get();
-                    if last_offset != range.offset || last_bounds != geometry.track {
-                        last.set((range.offset, geometry.track));
+                    // Swing has the track's bounds in the bar, so a bar that moves, as when what it is in scrolls, stays hidden.
+                    let (last_offset, last_bounds) = last.replace((range.offset, geometry.track));
+                    if last_offset != range.offset || last_bounds.size != geometry.track.size {
                         let entity = entity.clone();
                         cx.defer(move |cx| entity.update(cx, |this, cx| this.thumb_moved(cx)));
                     }
@@ -1065,15 +1076,59 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn a_pane_keeps_the_wheel_that_scrolls_it(cx: &mut TestAppContext) {
-        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+    fn nested(style: Style, cx: &mut TestAppContext) -> (Entity<Nested>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            cx.set_global(CurrentStyle { style, fixed: true });
+        });
         let (view, cx) = cx.add_window_view(|_, cx| {
             let (page, pane) = (ScrollHandle::new(), ScrollHandle::new());
             let (down, across) = (for_handle(&pane, cx), for_handle_horizontal(&pane, cx));
             Nested { page: (page.clone(), for_handle(&page, cx)), pane: (pane, down, across), list: Default::default() }
         });
         cx.run_until_parked();
+        (view, cx)
+    }
+
+    #[gpui::test]
+    fn only_the_bar_of_what_scrolls_shows(cx: &mut TestAppContext) {
+        let (view, cx) = nested(Style::Overlay, cx);
+        // The thumbs of the page and of the pane in it, once a turn of the wheel at `y` has drawn.
+        let shown = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, cx| [&view.page.1, &view.pane.1, &view.pane.2].map(|bar| bar.read(cx).thumb.value() > 0.))
+        };
+        let turn = |y: f32, by: f32, cx: &mut VisualTestContext| {
+            let delta = ScrollDelta::Pixels(point(px(0.), px(by)));
+            cx.simulate_event(ScrollEvent { position: point(px(50.), px(y)), delta, ..Default::default() });
+            cx.run_until_parked();
+            shown(cx)
+        };
+        let rest = |cx: &mut VisualTestContext| {
+            for _ in 0..40 {
+                cx.executor().advance_clock(Duration::from_millis(50));
+                cx.run_until_parked();
+            }
+            shown(cx)
+        };
+        assert_eq!(shown(cx), [true; 3], "as they are laid out");
+        assert_eq!(rest(cx), [false; 3]);
+        assert_eq!(turn(250., -30., cx), [true, false, false], "the page, with the pane in it");
+        assert_eq!(rest(cx), [false; 3]);
+        assert_eq!(turn(30., -20., cx), [false, true, false], "the pane");
+    }
+
+    #[gpui::test]
+    fn a_pane_keeps_the_wheel_that_scrolls_it(cx: &mut TestAppContext) {
+        keeps_the_wheel(Style::Overlay, cx);
+    }
+
+    #[gpui::test]
+    fn a_pane_whose_bars_take_room_keeps_the_wheel_too(cx: &mut TestAppContext) {
+        keeps_the_wheel(Style::Legacy, cx);
+    }
+
+    fn keeps_the_wheel(style: Style, cx: &mut TestAppContext) {
+        let (view, cx) = nested(style, cx);
         let turn = |y: f32, by: (f32, f32), cx: &mut VisualTestContext| {
             let position = point(px(50.), px(y));
             cx.simulate_mouse_move(position, None, gpui::Modifiers::default());
