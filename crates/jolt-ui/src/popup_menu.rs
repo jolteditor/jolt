@@ -1645,6 +1645,13 @@ impl ContextMenu {
         self.open.is_some()
     }
 
+    /// Closes the popup without a choice (`JBPopup.cancel`), as when what it belongs to goes.
+    pub fn close(&self, cx: &mut App) {
+        if let Some(dismiss) = self.open.as_ref().map(|open| open.dismiss.clone()) {
+            cx.defer(move |cx| dismiss(cx));
+        }
+    }
+
     /// The popup over the window while it shows.
     pub fn render(&self, window: &Window) -> Option<AnyElement> {
         self.open.as_ref().filter(|open| open.window == window.window_handle()).and_then(|open| {

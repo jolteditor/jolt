@@ -469,6 +469,8 @@ pub struct NotificationBalloons {
     balloons: Vec<Balloon>,
     next_id: u64,
     menu: ContextMenu,
+    /// The balloon that menu is of.
+    menu_of: u64,
 }
 
 impl EventEmitter<BalloonEvent> for NotificationBalloons {}
@@ -489,7 +491,7 @@ impl NotificationBalloons {
             }
         })
         .detach();
-        Self { balloons: Vec::new(), next_id: 0, menu: ContextMenu::default() }
+        Self { balloons: Vec::new(), next_id: 0, menu: ContextMenu::default(), menu_of: 0 }
     }
 
     /// Shows a balloon for the notification (`NotificationsManagerImpl.showNotification`).
@@ -509,7 +511,7 @@ impl NotificationBalloons {
         // Older balloons beyond those shown give way (`ActionCenterBalloonLayout` folds them into
         // a "more notifications" balloon, not ported).
         while self.balloons.len() > MAX_VISIBLE {
-            self.balloons.remove(0);
+            self.remove(self.balloons[0].id, cx);
         }
         cx.notify();
     }
@@ -588,6 +590,10 @@ impl NotificationBalloons {
     /// Hides the balloon at once (its close button, or an expiring action).
     fn remove(&mut self, id: u64, cx: &mut Context<Self>) {
         self.balloons.retain(|balloon| balloon.id != id);
+        // Its menu goes with it (`Disposer.register(myBalloon, popup)`, `BalloonPopupSupport`).
+        if self.menu_of == id {
+            self.menu.close(cx);
+        }
         cx.notify();
     }
 
@@ -619,6 +625,7 @@ impl NotificationBalloons {
             ListEntry::Item(ListItem::new("project", "Don\u{2019}t Show Again For This Project")),
             ListEntry::Item(ListItem::new("app", "Don\u{2019}t Show Again")),
         ];
+        self.menu_of = id;
         ContextMenu::show_list(
             self,
             |this| &mut this.menu,
@@ -945,6 +952,7 @@ impl NotificationBalloons {
             .enumerate()
             .map(|(index, action)| ListEntry::Item(ListItem::new(index.to_string(), action.text.clone())))
             .collect();
+        self.menu_of = id;
         ContextMenu::show_list(
             self,
             |this| &mut this.menu,
@@ -991,5 +999,62 @@ impl Render for NotificationBalloons {
             .flex_col()
             .children(balloons)
             .children(self.menu.render(window))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    /// A window with a notification, over which the mouse opened its menu, and the button that closes it.
+    fn with_menu_open(cx: &mut TestAppContext) -> (gpui::Entity<NotificationBalloons>, gpui::Point<Pixels>, &mut VisualTestContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (balloons, cx) = cx.add_window_view(NotificationBalloons::new);
+        balloons.update(cx, |balloons, cx| {
+            balloons.notify(Notification::new("test", "Large file", "It opens read-only.", NotificationType::Information), cx);
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let bounds = balloons.read_with(cx, |balloons, _| balloons.balloons[0].bounds.get());
+        let center =
+            |(x, y, width, height): (f32, f32, f32, f32)| bounds.origin + point(px(SHADOW + x + width / 2.), px(SHADOW + y + height / 2.));
+        cx.simulate_mouse_move(bounds.center(), None, Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_click(center(more_button_bounds()), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2, "the menu shows");
+        let (own, menu) = (cx.update(|window, _| window.window_handle()), cx.windows());
+        let menu = menu.into_iter().find(|window| *window != own).expect("the menu");
+        menu.update(cx, |_, window, _| window.activate_window()).ok();
+        cx.run_until_parked();
+        (balloons, center(close_button_bounds()), cx)
+    }
+
+    /// The buttons work while the menu shows: the press closes the menu, the click the notification.
+    #[gpui::test]
+    fn the_close_button_works_under_an_open_menu(cx: &mut TestAppContext) {
+        let (balloons, close, cx) = with_menu_open(cx);
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_click(close, Modifiers::default());
+        cx.executor().advance_clock(Duration::from_millis(60));
+        cx.run_until_parked();
+        assert!(balloons.read_with(cx, |balloons, _| balloons.is_empty()));
+        assert_eq!(cx.windows().len(), 1);
+    }
+
+    /// `Disposer.register(myBalloon, popup)`.
+    #[gpui::test]
+    fn a_notification_takes_its_menu_with_it(cx: &mut TestAppContext) {
+        let (balloons, _, cx) = with_menu_open(cx);
+        let id = balloons.read_with(cx, |balloons, _| balloons.balloons[0].id);
+        balloons.update(cx, |balloons, cx| balloons.fade_out(id, cx));
+        for _ in 0..FADE_FRAMES + 1 {
+            cx.executor().advance_clock(FADE_CYCLE / FADE_FRAMES);
+            cx.run_until_parked();
+        }
+        assert!(balloons.read_with(cx, |balloons, _| balloons.is_empty()));
+        assert_eq!(cx.windows().len(), 1, "the menu went with it");
     }
 }
