@@ -43,6 +43,7 @@
 //! - `docs [FILE[|MS]]`: makes the Markdown in FILE the documentation of everything in the selected editor, after MS.
 //! - `progress [ID[|CANCELLABLE|TITLE|TEXT|DETAILS|FRACTION]]`: starts or changes a made-up background
 //!   task, ends it, or lists the project's tasks.
+//! - `panic [thread|TEXT]`: fails with TEXT, or in a thread, which Jolt survives.
 //! - `buttons`: the frames of the macOS window buttons (close, minimize, zoom) in window points
 //!   from the top left, which captures don't show.
 
@@ -453,6 +454,15 @@ impl State {
                     // quit: quits the application as its menu does, saving its state.
                     cx.defer(|cx| cx.quit());
                     return Ok("ok".into());
+                }
+                "panic" => {
+                    // panic [thread|TEXT]: fails with TEXT, or in a thread of its own, which Jolt survives.
+                    let text = args.join(" ");
+                    if text == "thread" {
+                        let failing = std::thread::Builder::new().name("test".into());
+                        return failing.spawn(|| panic!("in a thread")).map(|_| "ok".into()).map_err(|error| error.to_string());
+                    }
+                    panic!("{text}");
                 }
                 "update" => {
                     // update: downloads the newest version and restarts with it. The log tells how it goes.

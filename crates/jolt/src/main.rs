@@ -4,6 +4,7 @@
 // Without it, Windows opens a console window beside Jolt's. Development builds keep it for the log.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod crash;
 #[cfg(feature = "debug-port")]
 mod debug_port;
 mod menus;
@@ -26,42 +27,35 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    if updates::is_canary() {
+        jolt_settings::use_canary_folders();
+    }
+    if let Some(code) = crash::show_if_asked() {
+        return code;
+    }
+    crash::watch();
 
     // The shell's environment, for the programs run later: reading it takes a while.
     jolt_env::load();
 
     let mut args = std::env::args_os().skip(1).map(PathBuf::from).peekable();
+    let dialog = args.next_if(|argument| argument.as_os_str() == crash::WAITS).and_then(|_| args.next());
     let reopens = args.next_if(|argument| argument.as_os_str() == updates::REOPEN).is_some();
-    if updates::is_canary() {
-        jolt_settings::use_canary_folders();
-    }
     let root = args.next().or_else(start::project).map(|root| dunce::canonicalize(&root).unwrap_or(root));
     // The files to open in the project, or the other projects.
     let (projects, files) = if reopens { (args.collect(), Vec::new()) } else { (Vec::new(), args.collect::<Vec<_>>()) };
     let files: Vec<PathBuf> = files.into_iter().map(|file| root.as_ref().map_or(file.clone(), |root| root.join(file))).collect();
 
-    // gpui's platform, laying UI text out with IntelliJ's integer metrics (`platform`).
-    let options = platform::PlatformOptions {
-        app_id: updates::app_id(),
-        // As the runtime IntelliJ runs on places them (`WindowDecorations.CustomTitleBar`) whatever the title bar's height. The
-        // system's own distance differs between its versions.
-        window_button_spacing: Some(jolt_workbench::WINDOW_BUTTON_SPACING),
-        always_active: false,
-    };
-    let platform = std::rc::Rc::new(platform::JoltPlatform::new(gpui_platform::current_platform(false), options));
-    gpui::Application::with_platform(platform).run(move |cx: &mut App| {
-        // `JOLT_THEME` overrides the theme saved in the settings.
-        let theme = std::env::var("JOLT_THEME")
-            .ok()
-            .or_else(jolt_settings::saved_theme)
-            .unwrap_or_else(|| jolt_theme::default_theme_id(true).to_owned());
-        if let Err(error) = jolt_ui::init(&theme, cx) {
-            log::error!("cannot load theme {theme:?}: {error}");
-            jolt_ui::init(jolt_theme::default_theme_id(true), cx).expect("the default theme loads");
-        }
-        jolt_ui::window_header::init(updates::window_icons(), cx);
-        #[cfg(feature = "debug-port")]
-        imitate_window_buttons(cx);
+    application().run(move |cx: &mut App| {
+        init_ui(cx);
+        // By now, the projects of closed windows are gone too.
+        cx.observe_new(|_: &mut jolt_workbench::Workbench, _, cx| cx.defer(crash::remember_projects)).detach();
+        cx.on_window_closed(|cx, _| cx.defer(crash::remember_projects)).detach();
+        cx.on_app_quit(|_| {
+            crash::quitting();
+            async {}
+        })
+        .detach();
         jolt_workbench::init(cx);
         jolt_settings::init(cx);
         // `MacUIUtil.hideCursor`: typing a character into an editor or a text field hides the
@@ -101,6 +95,9 @@ fn main() -> ExitCode {
             jolt_workbench::open_project(project.clone(), false, |_, _, _| {}, cx);
         }
         updates::init(cx);
+        if let Some(dialog) = &dialog {
+            crash::tell_window(dialog, cx);
+        }
         #[cfg(feature = "debug-port")]
         debug_port::start(cx);
         if focus {
@@ -108,6 +105,34 @@ fn main() -> ExitCode {
         }
     });
     ExitCode::SUCCESS
+}
+
+/// gpui on its platform, laying UI text out with IntelliJ's integer metrics (`platform`).
+fn application() -> gpui::Application {
+    let options = platform::PlatformOptions {
+        app_id: updates::app_id(),
+        // As the runtime IntelliJ runs on places them (`WindowDecorations.CustomTitleBar`) whatever the title bar's height. The
+        // system's own distance differs between its versions.
+        window_button_spacing: Some(jolt_workbench::WINDOW_BUTTON_SPACING),
+        always_active: false,
+    };
+    gpui::Application::with_platform(std::rc::Rc::new(platform::JoltPlatform::new(gpui_platform::current_platform(false), options)))
+}
+
+/// What every window needs.
+fn init_ui(cx: &mut App) {
+    // `JOLT_THEME` overrides the theme saved in the settings.
+    let theme = std::env::var("JOLT_THEME")
+        .ok()
+        .or_else(jolt_settings::saved_theme)
+        .unwrap_or_else(|| jolt_theme::default_theme_id(true).to_owned());
+    if let Err(error) = jolt_ui::init(&theme, cx) {
+        log::error!("cannot load theme {theme:?}: {error}");
+        jolt_ui::init(jolt_theme::default_theme_id(true), cx).expect("the default theme loads");
+    }
+    jolt_ui::window_header::init(updates::window_icons(), cx);
+    #[cfg(feature = "debug-port")]
+    imitate_window_buttons(cx);
 }
 
 /// The workbench follows the Git settings: the Commit tool window shows the staging area when it

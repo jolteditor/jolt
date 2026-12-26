@@ -46,7 +46,8 @@ trash = "5"
 [profile.release]
 lto = "thin"
 codegen-units = 1
-strip = "symbols"
+# The names of functions stay, for the reports of crashes.
+strip = "debuginfo"
 
 # To try the packages: like a release in all but its speed and size, and much quicker to build.
 [profile.packaging]

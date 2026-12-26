@@ -254,7 +254,7 @@ impl CheckBox {
     }
 
     /// The preferred width: the icon, the gap and the text.
-    pub fn width(label: &str, window: &Window, cx: &App) -> f32 {
+    pub fn width(label: &str, window: &impl crate::text_metrics::TextSource, cx: &App) -> f32 {
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         ICON_SIZE + TEXT_GAP + f32::from(java_string_width(label, &font, theme.ui_font_size, window))

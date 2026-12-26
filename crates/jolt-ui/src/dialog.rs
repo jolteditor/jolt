@@ -218,7 +218,12 @@ pub struct DialogButton {
     text: Option<std::rc::Rc<LabelCheck>>,
     /// Shown but not working yet (`crate::unported`).
     unported: bool,
+    /// Where the button is, told as it draws.
+    bounds: Option<ButtonBounds>,
 }
+
+/// Where a dialog's button is in its window.
+pub type ButtonBounds = std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>;
 
 type LabelCheck = dyn Fn(&App) -> SharedString;
 
@@ -261,11 +266,11 @@ pub type CloseCheck = dyn Fn(DialogResult, &mut Window, &mut App) -> bool;
 
 impl DialogButton {
     pub fn new(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), default: false, enabled: None, options: Vec::new(), text: None, unported: false }
+        Self { label: label.into(), default: false, enabled: None, options: Vec::new(), text: None, unported: false, bounds: None }
     }
 
     pub fn default(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), default: true, enabled: None, options: Vec::new(), text: None, unported: false }
+        Self { label: label.into(), default: true, enabled: None, options: Vec::new(), text: None, unported: false, bounds: None }
     }
 
     /// Adds an option, chosen from the popup under the button's arrow (`OptionAction.getOptions`),
@@ -287,6 +292,12 @@ impl DialogButton {
         self
     }
 
+    /// Keeps where the button is in `bounds`, for a balloon at it.
+    pub fn bounds_in(mut self, bounds: ButtonBounds) -> Self {
+        self.bounds = Some(bounds);
+        self
+    }
+
     /// Takes its text from `text` as the content's state changes (`setOKButtonText`).
     pub fn label_when(mut self, text: impl Fn(&App) -> SharedString + 'static) -> Self {
         self.text = Some(std::rc::Rc::new(text));
@@ -296,6 +307,13 @@ impl DialogButton {
     /// The text shown now.
     pub fn text(&self, cx: &App) -> SharedString {
         self.text.as_ref().map_or_else(|| self.label.clone(), |text| text(cx))
+    }
+
+    /// The button's element, telling where it is.
+    fn recorded(&self, element: impl IntoElement) -> gpui::AnyElement {
+        let Some(kept) = self.bounds.clone() else { return element.into_any_element() };
+        let recorder = gpui::canvas(move |bounds, _, _| kept.set(bounds), |_, _, _, _| {}).absolute().top_0().left_0().size_full();
+        div().relative().flex_none().child(element).child(recorder).into_any_element()
     }
 
     fn is_enabled(&self, cx: &App) -> bool {
@@ -506,19 +524,29 @@ impl DialogWrapper {
 
     /// Opens a dialog over `parent` (`DialogWrapper.show`); `on_close` runs once it closes.
     pub fn open(options: DialogOptions, parent: &Window, on_close: impl FnOnce(DialogResult, &mut App) + 'static, cx: &mut App) {
+        Self::open_over(options, Some(parent), on_close, cx);
+    }
+
+    /// Opens a dialog in the middle of the screen, where there is no window to open it over (`setLocationRelativeTo(null)`).
+    pub fn open_alone(options: DialogOptions, on_close: impl FnOnce(DialogResult, &mut App) + 'static, cx: &mut App) {
+        Self::open_over(options, None, on_close, cx);
+    }
+
+    fn open_over(options: DialogOptions, parent: Option<&Window>, on_close: impl FnOnce(DialogResult, &mut App) + 'static, cx: &mut App) {
+        let button_width = |button: &DialogButton| button_width(button, &*cx, cx);
         let content_size = options.content_size;
         let left_buttons_width = if options.left_buttons.is_empty() {
             0.
         } else {
-            options.left_buttons.iter().map(|button| button_width(button, parent, cx)).sum::<f32>()
+            options.left_buttons.iter().map(button_width).sum::<f32>()
                 + BUTTON_GAP * (options.left_buttons.len() - 1) as f32
                 + SOUTH_GROUP_GAP
         };
         let south_width = (if options.help { HELP_WIDTH } else { 0. })
-            + options.do_not_ask.as_ref().map_or(0., |option| crate::checkbox::CheckBox::width(&option.text, parent, cx) + SOUTH_GROUP_GAP)
+            + options.do_not_ask.as_ref().map_or(0., |option| crate::checkbox::CheckBox::width(&option.text, &*cx, cx) + SOUTH_GROUP_GAP)
             + left_buttons_width
             + options.south_additional.as_ref().map_or(0., |panel| panel.width)
-            + options.buttons.iter().map(|button| button_width(button, parent, cx)).sum::<f32>()
+            + options.buttons.iter().map(button_width).sum::<f32>()
             + BUTTON_GAP * options.buttons.len().saturating_sub(1) as f32;
         // `pack`: the content pane's preferred size, under the title bar. Without the content
         // pane's border the south panel keeps the same insets of its own (`VcsPushDialog`'s
@@ -536,7 +564,8 @@ impl DialogWrapper {
         let window_size = options.initial_size.map_or(window_size, |initial| initial.map(px).max(&min_size));
         // Centered over the parent window (`DialogWrapperPeerImpl.setLocationRelativeTo`,
         // `Window.setLocationRelativeTo`): half the room left, halved with a shift, so rounded down.
-        let parent_bounds = parent.bounds();
+        let screen = || cx.primary_display().map(|display| display.visible_bounds()).unwrap_or_default();
+        let parent_bounds = parent.map_or_else(screen, |parent| parent.bounds());
         let mut bounds = Bounds::new(
             point(
                 parent_bounds.origin.x + ((parent_bounds.size.width - window_size.width) / 2.).floor(),
@@ -546,7 +575,9 @@ impl DialogWrapper {
         );
         // `DialogWrapperPeerImpl.show`: the last location, and the last size if there is one.
         let last = options.place.as_ref().and_then(|place| place.last);
-        let display = last.and_then(|(display, _)| cx.find_display(display)).or_else(|| parent.display(cx));
+        let display = last
+            .and_then(|(display, _)| cx.find_display(display))
+            .or_else(|| parent.map_or_else(|| cx.primary_display(), |parent| parent.display(cx)));
         let last_size = last.map(|(_, last)| last.size).filter(|size| *size != Default::default());
         if let Some((_, last)) = last {
             bounds = Bounds::new(last.origin, last_size.map_or(window_size, |size| size.max(&min_size)));
@@ -592,7 +623,7 @@ impl DialogWrapper {
         let on_close: CloseHandler = Box::new(on_close);
         let (left_count, right_count) = (left_buttons.len(), buttons.len());
         let modal = options.modal.then(ModalGuard::new);
-        let owner = parent.window_handle();
+        let owner = parent.map(|parent| parent.window_handle());
         cx.open_window(window_options, move |window, cx| {
             show_native_title(window);
             crate::owned_window::decorate_window_header(window, cx);
@@ -645,7 +676,11 @@ impl DialogWrapper {
                     modal.hold_for(&dialog, cx);
                     enter_modal(window, &dialog, cx);
                 }
-                None => enter_modeless(owner, window, &dialog, cx),
+                None => {
+                    if let Some(owner) = owner {
+                        enter_modeless(owner, window, &dialog, cx);
+                    }
+                }
             }
             dialog
         })
@@ -916,8 +951,8 @@ impl Render for DialogWrapper {
                 let element = Button::new(("dialog-left-button", index), button.text(cx))
                     .focus_handle(self.button_focus[index].clone())
                     .enabled(button.is_enabled(cx))
-                    .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Left(index), window, cx)))
-                    .into_any_element();
+                    .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Left(index), window, cx)));
+                let element = button.recorded(element);
                 gap.into_iter().chain(std::iter::once(element))
             })
             .collect();
@@ -955,6 +990,7 @@ impl Render for DialogWrapper {
                         })
                         .into_any_element()
                 };
+                let element = button.recorded(element);
                 gap.into_iter().chain(std::iter::once(element))
             })
             .collect();
@@ -1021,7 +1057,7 @@ impl Render for DialogWrapper {
 }
 
 /// A button's preferred width: an option button's with its arrow.
-fn button_width(button: &DialogButton, window: &Window, cx: &App) -> f32 {
+fn button_width(button: &DialogButton, window: &impl crate::text_metrics::TextSource, cx: &App) -> f32 {
     if button.options.is_empty() {
         Button::width(&button.text(cx), window, cx)
     } else {

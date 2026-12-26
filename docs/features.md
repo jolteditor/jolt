@@ -120,6 +120,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Navigation bar](#navigation-bar) | The path to the current file or symbol, with each step's contents a click away | Partial |
 | [Status bar](#status-bar) | Widgets, encoding and line separator | Partial |
 | [Notifications](#notifications) | Balloons for events and errors | Partial |
+| [Crash reports](#crash-reports) | What happened, a report for GitHub, and a restart | Partial |
 | [Trusted projects](#trusted-projects) | The trust question, safe mode and its banner | Partial |
 | [Recent projects](#recent-projects) | Opening and switching projects | Partial |
 | [Compact mode](#compact-mode) | Denser toolbars, tabs and tool windows | Partial |
@@ -696,6 +697,27 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Differs:** over a button the mouse is always an arrow (see fork-candidates).
 - **Missing:** balloons past the visible maximum are dropped; the Notifications tool window is
   empty; the balloon's Settings opens an empty page.
+
+#### Crash reports
+
+- **Works:**
+  - When Jolt panics and ends, another copy of the program shows it in a dialog as IntelliJ's "IDE Internal Errors": the
+    message, the line, the version, the system and the backtrace, with a field for a comment (`crates/jolt/src/crash.rs`).
+  - Report on GitHub opens a new issue in the browser, filled in. Restart opens the projects that were open, with the text that
+    wasn't saved; the dialog stays until Jolt has a window, and tells when it can't start. Copy Details, which says so in a
+    balloon; Close, Escape.
+  - The home folder's path shows as `~`.
+  - A panic that Jolt survives shows nothing; it is in the log.
+- **Missing:**
+  - Crashes without a panic, such as in a graphics driver, and a program that hangs.
+  - Panics that Jolt survives have no icon in the status bar (`IdeMessagePanel`).
+  - On Windows, the backtrace of a released version has no names, as those are in a file that isn't shipped.
+  - The report holds the first 5000 characters or so, as GitHub refuses long addresses; Copy Details has it all.
+- **Differs:** one error at a time, so no list of errors or attachments; no account or privacy policy, as nothing is sent.
+- **Checked** (in Jolt only): on macOS, a panic in the main thread and in another one, unsaved text after Restart, a Restart that
+  fails, Copy Details, dark and light, the least size; on Windows, the dialog in front with the focus, Report on
+  GitHub and Restart.
+- **Not checked:** against the reference, which has no error to show.
 
 #### Trusted projects
 

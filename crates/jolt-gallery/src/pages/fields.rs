@@ -22,6 +22,7 @@ use jolt_ui::path_field::PathField;
 use jolt_ui::search_field::{self, SearchFieldWithExtension};
 use jolt_ui::search_text_area::{self, FieldBorder, Frame, Rows, SearchTextArea, Style};
 use jolt_ui::spinner::Spinner;
+use jolt_ui::text_area::TextArea;
 use jolt_ui::text_field::TextField;
 use jolt_ui::{ActionButton, ActiveTheme as _, FontMetrics};
 
@@ -44,6 +45,14 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
     let numbers = ["15", "900", "4", "900"].map(|text| text_field(text, cx));
     numbers[2].update(cx, |field, cx| field.set_enabled(false, cx));
     let spinners = ["4", "0.5", "4"].map(|text| text_field(text, cx));
+    let areas = ["", "fn main() {\n    println!(\"A line that is wider than the area\");\n}\n\n// One\n// Two\n// Three"].map(|text| {
+        let area = TextArea::field(cx);
+        area.update(cx, |field, cx| {
+            field.set_empty_text("Comment");
+            field.set_text(text, cx);
+        });
+        area
+    });
     Content::new(move |window, cx| {
         let [regular, read_only, disabled, warning, error] = texts.clone();
         let field = |field: Entity<TextField>| BorderedField::new(field, WIDTH);
@@ -63,6 +72,17 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
                     focusable("Error", field(error).outline(Some(Outline::Error))),
                     focusable("Browse button", BrowseField::new(extended.clone(), WIDTH, Browse::File)),
                 ],
+            ),
+            section(
+                "Text areas",
+                ["Empty, with a placeholder", "Scrolled"]
+                    .into_iter()
+                    .zip(areas.clone())
+                    .map(|(name, area)| {
+                        let area = TextArea::new(area).margin(2.);
+                        focusable(name, div().w(px(WIDTH)).h(px(TextArea::height(5, 2., cx))).child(area))
+                    })
+                    .collect(),
             ),
             section(
                 "Whole numbers",

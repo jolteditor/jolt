@@ -539,7 +539,7 @@ impl OptionButton {
     }
 
     /// The preferred width: the main button's and the arrow's.
-    pub fn width(label: &str, window: &Window, cx: &App) -> f32 {
+    pub fn width(label: &str, window: &impl crate::text_metrics::TextSource, cx: &App) -> f32 {
         Button::width(label, window, cx) + Self::arrow_width(cx)
     }
 

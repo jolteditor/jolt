@@ -16,7 +16,7 @@ pub const VERSION: &str = match option_env!("JOLT_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 /// The commit that a package was built from.
-const COMMIT: &str = match option_env!("JOLT_COMMIT") {
+pub const COMMIT: &str = match option_env!("JOLT_COMMIT") {
     Some(commit) => commit,
     None => "an unknown commit",
 };
@@ -56,7 +56,7 @@ pub fn window_icons() -> [&'static [u8]; 2] {
 }
 
 /// The name that the user knows this app by.
-fn product() -> &'static str {
+pub fn product() -> &'static str {
     if is_canary() { "Jolt Canary" } else { "Jolt" }
 }
 
