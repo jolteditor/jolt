@@ -26,6 +26,7 @@
 //! background.
 
 use crate::analysis_ignore::Cancel;
+use crate::branch_widget::BranchWidget;
 use crate::file_path_popup::PopupPlace;
 use crate::tab_navigation::TabStep;
 use std::collections::HashMap;
@@ -681,7 +682,7 @@ impl Workbench {
             can_paste_files: false,
             toolbar: MainToolbarModel {
                 project_name,
-                branch: current_branch(&root).filter(|_| trusted).map(Into::into),
+                branch: jolt_git::Repository::discover(&root).filter(|_| trusted).map(|repository| BranchWidget::of(&repository, cx)),
                 stored_color: main_toolbar::stored_color_index(&root),
                 file: None,
                 gradient: true,
@@ -2221,7 +2222,7 @@ impl Workbench {
 
     /// After a branch operation: the toolbar's branch, the log and the changes.
     pub(crate) fn refresh_branch(&mut self, cx: &mut Context<Self>) {
-        self.toolbar.branch = jolt_git::Repository::discover(&self.root).and_then(|repository| repository.current_branch()).map(Into::into);
+        self.toolbar.branch = jolt_git::Repository::discover(&self.root).map(|repository| BranchWidget::of(&repository, cx));
         self.refresh_vcs(cx);
         cx.notify();
     }
@@ -5225,15 +5226,6 @@ pub(crate) fn notify_success_with_links(
         .tool_window_balloon
         .update(cx, |balloon, cx| balloon.show(None, text.into(), jolt_ui::tool_window_balloon::MessageType::Info, links, place, cx))
         .ok();
-}
-
-/// The checked-out branch, read from `.git/HEAD`.
-fn current_branch(root: &std::path::Path) -> Option<String> {
-    let head = std::fs::read_to_string(root.join(".git/HEAD")).ok()?;
-    match head.trim().strip_prefix("ref: refs/heads/") {
-        Some(branch) => Some(branch.to_owned()),
-        None => Some(head.trim().chars().take(8).collect()),
-    }
 }
 
 /// `path` with its `.` and `..` parts resolved, as the virtual file system resolves a typed path.

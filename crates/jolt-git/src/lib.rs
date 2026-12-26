@@ -546,6 +546,27 @@ impl Repository {
         head.trim().strip_prefix("ref: refs/heads/").map(str::to_owned)
     }
 
+    /// The branch being rebased (`GitRepositoryReader.findRebaseBranch`), while a rebase has `HEAD` detached.
+    pub fn rebased_branch(&self) -> Option<String> {
+        ["rebase-apply", "rebase-merge"].iter().find_map(|folder| {
+            let name = std::fs::read_to_string(self.git_dir.join(folder).join("head-name")).ok()?;
+            name.trim().strip_prefix("refs/heads/").map(str::to_owned)
+        })
+    }
+
+    /// The commit of a detached `HEAD`, shortened (`DvcsUtil.getShortHash`).
+    pub fn detached_hash(&self) -> Option<String> {
+        let head = std::fs::read_to_string(self.git_dir.join("HEAD")).ok()?;
+        let hash = head.trim();
+        (!hash.is_empty() && !hash.starts_with("ref: ")).then(|| hash.chars().take(8).collect())
+    }
+
+    /// The first of the tags on the commit that is checked out (`GitRefUtil.getCurrentReference`).
+    pub fn tag_at_head(&self) -> Option<String> {
+        let output = self.run(self.git().args(["tag", "--points-at", "HEAD"])).ok()?;
+        String::from_utf8_lossy(&output.stdout).lines().next().map(str::to_owned)
+    }
+
     /// What the repository is in the middle of (`GitRepositoryReader.readRepositoryState`): a
     /// merge, a rebase, a detached `HEAD`, a cherry-pick or a revert, checked in that order.
     pub fn state(&self) -> RepositoryState {

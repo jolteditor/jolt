@@ -232,7 +232,7 @@ pub(crate) fn toggle_favorite(kind: RefKind, name: &str, cx: &mut App) {
 }
 
 /// `GitBranchPresentation.truncateBranchName` with the popup's length (no issue ids to keep).
-fn truncate_branch_name(name: &str) -> String {
+pub(crate) fn truncate_branch_name(name: &str) -> String {
     let length = name.encode_utf16().count();
     let max = MAX_BRANCH_NAME_LENGTH - 1;
     if length <= MAX_BRANCH_NAME_LENGTH + BRANCH_NAME_LENGTH_DELTA || max < BRANCH_NAME_SUFFIX_LENGTH + 1 {

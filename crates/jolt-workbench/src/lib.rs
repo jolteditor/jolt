@@ -10,6 +10,7 @@ mod autosave;
 mod background_processes;
 mod bookmarks;
 mod branch_actions;
+mod branch_widget;
 mod branches_popup;
 mod cannot_undo_dialog;
 mod change_diff;

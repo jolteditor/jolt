@@ -26,6 +26,8 @@ use jolt_ui::icons::{general, run};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, window_header};
 
+use crate::branch_widget::BranchWidget;
+
 /// `CompactHeaderView`: the window's title (`SimpleCustomDecorationPath`) in a narrow header, in place of the toolbar.
 pub fn render_compact(title: &str, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     /// `SimpleCustomDecorationPath.insets`.
@@ -72,7 +74,7 @@ const LAYOUT_GAP: i32 = 10;
 
 pub struct MainToolbarModel {
     pub project_name: SharedString,
-    pub branch: Option<SharedString>,
+    pub branch: Option<BranchWidget>,
     /// The color the project's workspace file stores (`ProjectColorInfo.associatedIndex`), 0 to 8.
     pub stored_color: Option<usize>,
     /// The selected file, while the toolbar shows it.
@@ -176,6 +178,7 @@ fn clickable(element: Div, widget: ToolbarWidget, on_click: &WidgetClick) -> Div
 pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     let texts = compressed_texts(model, window, cx);
     let file = file_widget(model, &texts, &on_click, window, cx);
+    let branch = branch_widget(model, &texts, &on_click, window, cx);
     let (left, right) = (toolbar_left(window, cx), window_header::frame_room(window, cx).unwrap_or_default().right);
     let height = main_toolbar::height(cx.theme());
     // `LinuxFrameButton.updateUI`: the icons are for the active window's background.
@@ -215,21 +218,7 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &mut Wind
             ToolbarWidget::Project,
             &on_click,
         ))
-        .children(texts.branch.clone().map(|branch| {
-            clickable(
-                combo_cell(
-                    "vcs-widget",
-                    model.combo_state(ToolbarWidget::Vcs, theme),
-                    theme,
-                    Some(header_icon(general::VCS, theme).into_any_element()),
-                    branch,
-                    window,
-                    cx,
-                ),
-                ToolbarWidget::Vcs,
-                &on_click,
-            )
-        }))
+        .children(branch)
         // `HorizontalLayout.layoutContainer`: with too little room, two gaps stay at both sides of the middle toolbar, and what
         // is right of it runs out of the window.
         .child(empty_middle(&texts).flex_1().min_w(px((texts.middle_width + 4 * LAYOUT_GAP) as f32)))
@@ -314,6 +303,25 @@ fn empty_middle(texts: &CompressedTexts) -> Div {
     div().relative().h_full().child(side().left_0().w(px(file))).child(side().left(after).right_0())
 }
 
+/// The repository's widget (`GitBranchToolbarComboButton`), with its description as the tooltip.
+fn branch_widget(
+    model: &MainToolbarModel,
+    texts: &CompressedTexts,
+    on_click: &WidgetClick,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let (branch, text) = (model.branch.as_ref()?, texts.branch.clone()?);
+    let theme = cx.theme();
+    let icon = header_icon(branch.icon, theme).into_any_element();
+    let combo = combo("vcs-widget", model.combo_state(ToolbarWidget::Vcs, theme), theme, Some(icon), text, window, cx);
+    let combo = match branch.tooltip.clone() {
+        Some(tooltip) => HelpTooltip::new(tooltip).install_on(combo, "vcs-widget-tooltip", window, cx),
+        None => combo,
+    };
+    Some(clickable(cell(main_toolbar::icon_insets(cx.theme()), combo), ToolbarWidget::Vcs, on_click).into_any_element())
+}
+
 /// The selected file's widget, where the toolbar's layout puts it. A middle click or a click with Shift
 /// (`UIUtil.isCloseClick`) closes the file.
 fn file_widget(
@@ -354,7 +362,7 @@ pub fn has_dark_background(theme: &Theme) -> bool {
 }
 
 /// A message of one of the bundled message bundles.
-fn bundle(name: &str, key: &str, args: &[&str], cx: &App) -> String {
+pub(crate) fn bundle(name: &str, key: &str, args: &[&str], cx: &App) -> String {
     ActionTexts::message(&format!("messages.{name}"), key, args, cx).unwrap_or_default().to_string()
 }
 
@@ -521,7 +529,7 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
     let mut combos: Vec<(String, i32)> =
         vec![(model.project_name.to_string(), combo_frame + main_toolbar::icon_size(theme) + ICON_TEXT_GAP)];
     if let Some(branch) = &model.branch {
-        combos.push((branch.to_string(), combo_frame + 16 + ICON_TEXT_GAP));
+        combos.push((branch.text.to_string(), combo_frame + 16 + ICON_TEXT_GAP));
     }
     if let Some(file) = &model.file {
         combos.push((file.text.to_string(), combo_frame + 16 + ICON_TEXT_GAP));

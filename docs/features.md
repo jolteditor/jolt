@@ -564,6 +564,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 - **Works:**
   - The project and branch widgets, highlighted while their popup is open.
+  - The branch widget names the branch, or what the repository is in the middle of ("Merging main", "Rebasing topic"), and a tag
+    or a short hash without a branch, with a warning sign then; long names are shortened, and the tooltip explains.
   - The project's color behind it, also in the themes without islands; "Use project colors in main toolbar" or Show Project
     Gradient in the right-click menu turns it off, which changes the hover colors too.
   - Narrow windows, down to IntelliJ's least size (340 wide): the names get shorter, then the right part is cut off.
@@ -573,11 +575,15 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Missing:**
   - Right-click menu entries listed but not working: Customize Toolbar…, Add Action to Main Toolbar, Change Project Color, Set
     Custom Project Icon….
+  - The branch widget's arrows for incoming and outgoing commits; following a branch changed outside Jolt; "Version Control"
+    without a repository, and the root's name in the tooltip with several.
   - The selected file's icon is by its name; IntelliJ shows a Java file's class icon.
   - The settings menu enables only Settings and Theme.
   - Run widget: Current File does nothing; running isn't ported.
 - **Checked:** against the reference, the same pixels: Islands Dark and Light and the light theme with a dark header; the gradient
   on and off; every widget hovered, those with popups open; eight window widths from 340 to 1200; a file outside the project; no tabs; the tooltip.
+  On Windows, the places of all widgets, and the branch widget without a branch; its text is bolder in Jolt, which follows the
+  system's contrast setting.
 - **Not checked:** a comparison in the tab; two open projects of the same name; the popups' edges on screen.
 
 #### Tool windows
@@ -823,7 +829,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - GNOME on Wayland and labwc, with the debug port's clicks: buttons at the right, at the left and only close; the header of Settings.
   - Windows Server 2025: every button, moving, double click, the icon's menu, Settings; dark and light, beside a window of the system.
   - macOS: the same pixels as before.
-- **Not checked:** the reference, which hasn't been run on Linux or Windows; real KDE; snap layouts; screens with other scales; floating
+  - Windows 11 beside the reference: the buttons' places, icons and colors in the active window.
+- **Not checked:** the reference on Linux, and its hovered, pressed and inactive buttons on Windows; real KDE; snap layouts; screens with other scales; floating
   editors and tool windows there; message dialogs' close button, which was only tried on macOS.
 
 #### Zoom IDE
