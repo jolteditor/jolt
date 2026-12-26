@@ -2288,3 +2288,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   whatever theme the desktop has.
 - **Jolt:** the same (`crates/jolt-ui/src/window_header.rs`), but dialogs draw their own where the window manager has none.
 - **Fork:** the same header everywhere, with the desktop theme's icons.
+
+### A color field cuts off the digits of a color with opacity
+
+- **IntelliJ:** `ColorPanel`'s field is nine characters wide, but the width leaves out the field's margins (9 and 6). Six digits
+  fit, eight don't: the first one and a half are scrolled out of view. The color picker's Hex field, 67 wide beside the
+  opacity, shows even fewer.
+- **Jolt:** the same (`color_panel.rs`, `color_picker/layout.rs`).
+- **Fork:** add the margins to the width, and give the picker's Hex field the room of eight digits.

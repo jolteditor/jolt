@@ -230,6 +230,27 @@ pub fn describe_focused(window: &Window, cx: &App) -> Option<String> {
     })
 }
 
+/// How far a `JTextField` scrolls its text, all in whole pixels, to show its caret: `FieldView.adjustAllocation` keeps the
+/// scrolling within the text's rounded width, over one pixel less than the field's room, and
+/// `JTextField.scrollRectToVisible` then brings the caret's rectangle into view, which `MarginAwareCaret` makes longer by
+/// the field's left margin.
+fn scroll_to_caret(scroll: Pixels, caret: Pixels, text_width: Pixels, room: Pixels, margin: Pixels) -> Pixels {
+    let extent = room.floor() - px(1.);
+    let furthest = (text_width.round() - extent).max(px(0.));
+    let scroll = scroll.round().min(furthest);
+    let start = caret.floor();
+    // The rectangle is a pixel wide, rounded out.
+    let end = (caret + px(1.)).ceil() + margin;
+    let scroll = if start < scroll {
+        start
+    } else if end > scroll + extent {
+        end - extent
+    } else {
+        scroll
+    };
+    scroll.clamp(px(0.), furthest)
+}
+
 /// The text as last painted.
 struct Layout {
     bounds: Bounds<Pixels>,
@@ -282,6 +303,8 @@ pub struct TextField {
     filter: Option<TextFilter>,
     /// See [`Self::set_read_only`].
     read_only: bool,
+    /// See [`Self::set_left_margin`].
+    left_margin: Option<Pixels>,
     /// The placeholder is a `JBTextField`'s empty text, see [`Self::set_empty_text`].
     empty_text: bool,
     /// The text's baseline below the top, when the owner places it.
@@ -340,6 +363,7 @@ impl TextField {
             align: HorizontalAlignment::Leading,
             filter: None,
             read_only: false,
+            left_margin: None,
             empty_text: false,
             baseline: None,
             caret_hidden: false,
@@ -512,6 +536,12 @@ impl TextField {
     /// Keeps the text from being typed into, though it can be selected and copied (`setEditable(false)`).
     pub fn set_read_only(&mut self, read_only: bool) {
         self.read_only = read_only;
+    }
+
+    /// Scrolls the text as a `JTextField` with this margin before its text does, which keeps as much in view after the
+    /// caret (`MarginAwareCaret`). Without one the text scrolls as a text area in a scroll pane.
+    pub fn set_left_margin(&mut self, margin: Pixels) {
+        self.left_margin = Some(margin);
     }
 
     /// Enables or disables the field: a disabled one shows its text in the inactive color.
@@ -1014,16 +1044,18 @@ impl Render for TextField {
         // `StatusText.DEFAULT_ATTRIBUTES`: grayed (`NamedColorUtil.getInactiveTextColor`).
         let empty_text_color = theme.color_or("Component.infoForeground", 0x73767C);
         let focus_handle = self.focus_handle.clone();
-        // The caret blinks while the field has the focus.
-        if focused && !self.blinking {
+        // The caret blinks while the field has the focus, except in one that can't be typed into (`DefaultCaret.focusGained`).
+        let blinks = focused && !self.read_only;
+        if blinks && !self.blinking {
             self.start_blink(cx);
-        } else if !focused && self.blinking {
+        } else if !blinks && self.blinking {
             self.blinking = false;
             self.caret_visible = true;
             self.blink_epoch += 1;
         }
         let caret_visible = self.caret_visible;
         let caret_hidden = self.caret_hidden;
+        let left_margin = self.left_margin;
         let marked = self.marked.map(|(start, end)| (self.byte(start), self.byte(end)));
         // The keymap's editor actions ("Editor") come before the field's input map ("TextField"),
         // as `IdeKeyEventDispatcher` takes a key for an enabled action first.
@@ -1136,11 +1168,15 @@ impl Render for TextField {
                             let mut scroll_x = scroll_x.min((widest + px(1.) - bounds.size.width).max(px(0.)));
                             if awaits_press || multiline && !reveal {
                                 scroll_x = scroll_x.max(px(0.));
+                            } else if let Some(margin) = left_margin.filter(|_| !multiline) {
+                                scroll_x = scroll_to_caret(scroll_x, caret_x, widest, bounds.size.width, margin);
                             } else if caret_x - scroll_x > room {
                                 scroll_x = caret_x - room;
                             } else if caret_x < scroll_x {
                                 scroll_x = caret_x;
                             }
+                            // `modelToView` gives the caret's rectangle in whole pixels.
+                            let caret_x = caret_x.floor();
                             let x = bounds.origin.x + align - scroll_x;
                             // The rows below each other, `JTextArea.getRowHeight` apart, scrolled to the caret's after
                             // it moved.
@@ -1327,4 +1363,32 @@ fn utf16_to_char(text: &str, utf16: usize) -> usize {
             units <= utf16
         })
         .count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The digits of a color field, 48 pixels wide inside its margins of 9 and 6: how far IntelliJ scrolls them.
+    #[test]
+    fn scrolls_as_a_swing_text_field() {
+        let digit = 7.18;
+        let scrolled = |from: f32, caret: usize, digits: usize| {
+            let at = |characters: usize| px(characters as f32 * digit);
+            f32::from(scroll_to_caret(px(from), at(caret), at(digits), px(48.), px(9.)))
+        };
+        // At the end of the text.
+        assert_eq!([6, 7, 8, 10, 12].map(|digits| scrolled(0., digits, digits)), [0., 3., 10., 25., 39.]);
+        // Going right from its start.
+        let mut scroll = 0.;
+        let going_right = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(|caret| {
+            scroll = scrolled(scroll, caret, 12);
+            scroll
+        });
+        assert_eq!(going_right, [0., 0., 0., 0., 0., 7., 14., 21., 28., 35., 39., 39.]);
+        // Going left the caret itself is brought into view.
+        assert_eq!([scrolled(39., 6, 12), scrolled(39., 5, 12), scrolled(35., 0, 12)], [39., 35., 0.]);
+        // Less text than before.
+        assert_eq!(scrolled(39., 6, 6), 0.);
+    }
 }

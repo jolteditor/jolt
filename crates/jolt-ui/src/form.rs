@@ -183,11 +183,16 @@ impl RenderOnce for BorderedField {
         if let Some(font) = self.font.clone() {
             style.font = font;
         }
-        self.field.update(cx, |field, _| field.set_style(style));
         let body_height = field_height(cx) - 2. * FIELD_INSETS;
         let radius = px(cx.theme().int("Component.arc", 8) as f32 / 2.);
         let layout = field_extensions::layout(self.width, field_height(cx), FIELD_INSETS, field_margins(), &self.extensions);
         let (text_x, text_right) = self.text_insets.unwrap_or((layout.text_left, layout.text_right));
+        // A field placed in another component, a spinner's, has Swing's own caret, which knows no margin.
+        let left_margin = if self.text_insets.is_some() { 0. } else { text_x - FIELD_INSETS };
+        self.field.update(cx, |field, _| {
+            field.set_style(style);
+            field.set_left_margin(px(left_margin));
+        });
         let theme = cx.theme();
         let width = self.width;
         let takes_text = enabled && self.editable;

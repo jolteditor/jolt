@@ -321,12 +321,16 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Undo and redo one change at a time, as Swing's `UndoManager`.
   - Double click selects a word by the JDK's word iterator; triple click selects the line.
   - Caret blink, scrolling to the caret, composed text underlined, pointer hidden while typing.
+  - Fields with a border scroll in whole pixels and keep the width of their left margin in view after the caret. A read-only
+    field's caret doesn't blink.
   - Owners that handle keys (popup lists, Search Everywhere, speed search, find bar) claim them
     first.
   - Search fields show the hand over their clickable icons.
-- **Checked:** 47 keys and double clicks on 29 texts, text, caret and selection after each.
+- **Checked:** 47 keys and double clicks on 29 texts, text, caret and selection after each. How far a color field's digits
+  scroll, for each place of the caret.
 - **Missing:** search history popup (and Alt+Up/Down through it), field tooltips, camel-hump word
-  moves, kill ring actions, the word iterator for ideographs and kana.
+  moves, kill ring actions, the word iterator for ideographs and kana. A read-only field's caret is fainter in the
+  reference build; the rule for it isn't in IntelliJ's code or the Java source at hand.
 
 #### Combo boxes
 
