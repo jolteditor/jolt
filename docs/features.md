@@ -313,6 +313,17 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Missing:** dragging rows in tables with Up and Down buttons; scrolling while dragging past a table's edge; File Nesting's
   default rules, which IntelliJ's plugins supply.
 
+#### Lists of elements to mark
+
+`elements_chooser.rs` in `jolt-ui`; used by Search Everywhere's filter, whose popup never has the focus.
+
+- **Works:**
+  - A click on a check box marks its element.
+  - Space marks the selected elements, or unmarks them if they all are marked.
+  - The arrows, the page keys, Home and End; with ⇧ they select several, as ⌘A selects all (Ctrl+A on Windows and Linux).
+- **Missing:** typing filters the elements (`TableSpeedSearch.setFilteringMode`).
+- **Unchecked:** the keys, ported from the source, beside the reference.
+
 #### Text fields
 
 - **Works:**

@@ -175,7 +175,7 @@ impl SearchEverywhere {
         let hidden = self.hidden.of_tab(tab);
         let (names, elements): (Vec<_>, Vec<_>) =
             choices(tab, cx).into_iter().map(|(name, element)| (name, Element { marked: !hidden.contains(name), ..element })).unzip();
-        let chooser = cx.new(|cx| ElementsChooser::new(elements, cx));
+        let chooser = cx.new(|cx| ElementsChooser::new(elements, cx).unfocusable(cx));
         let changed = cx.subscribe(&chooser, move |this, chooser, _: &MarksChanged, cx| {
             let marks = chooser.read(cx).marks();
             let hidden = names.iter().zip(marks).filter(|(_, marked)| !marked).map(|(name, _)| (*name).to_owned()).collect();

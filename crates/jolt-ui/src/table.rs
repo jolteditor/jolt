@@ -775,7 +775,7 @@ impl Table {
         if self.search_navigate("up", cx) {
             return;
         }
-        let row = self.selected().map_or(0, |row| row.saturating_sub(1));
+        let row = self.selection.lead().map_or(0, |row| row.saturating_sub(1));
         self.select(Some(row), cx);
     }
 
@@ -783,7 +783,7 @@ impl Table {
         if self.search_navigate("down", cx) {
             return;
         }
-        let row = self.selected().map_or(0, |row| (row + 1).min(self.row_count.saturating_sub(1)));
+        let row = self.selection.lead().map_or(0, |row| (row + 1).min(self.row_count.saturating_sub(1)));
         self.select(Some(row), cx);
     }
 

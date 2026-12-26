@@ -6,15 +6,14 @@
 // - platform/util/ui/src/com/intellij/ui/TableUtil.java (setupCheckboxColumn)
 
 //! A list of elements to mark (`ElementsChooser`): a table with a check box and an element in each
-//! row, those not marked greyed. Its one user is a popup that never has the focus, so what the
-//! keyboard does to it (Space, Home, End, the speed search that filters it) isn't ported.
+//! row, those not marked greyed. Space marks the selected ones. The speed search that filters them isn't ported.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, AppContext as _, Context, Entity, EventEmitter, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use crate::ActiveTheme;
@@ -79,14 +78,7 @@ impl ElementsChooser {
                 },
                 cx,
             );
-            // The cells' renderers take the table's own selection colors, the focused ones.
-            table.set_look(TableLook {
-                header: false,
-                row_height: Some(row_height(cx)),
-                focusable: false,
-                selection_focused: true,
-                ..Default::default()
-            });
+            table.set_look(look(true, cx));
             table.set_first_column_width(CHECK_COLUMN_WIDTH);
             table.set_multiple_selection();
             table.set_cell_width(move |row, column, window, cx| match measured.borrow().get(row) {
@@ -99,6 +91,12 @@ impl ElementsChooser {
         Self { elements, table }
     }
 
+    /// In a popup that never has the focus (`JBPopup.setFocusable(false)`).
+    pub fn unfocusable(self, cx: &mut Context<Self>) -> Self {
+        self.table.update(cx, |table, cx| table.set_look(look(false, cx)));
+        self
+    }
+
     /// Whether each element is marked, in their order (`getMarkedElements`).
     pub fn marks(&self) -> Vec<bool> {
         self.elements.borrow().iter().map(|element| element.marked).collect()
@@ -106,6 +104,28 @@ impl ElementsChooser {
 
     fn toggle(&mut self, row: usize, cx: &mut Context<Self>) {
         self.change(|index, marked| (index == row) != marked, cx);
+    }
+
+    /// The table's Space: marks the selected elements, or unmarks them if they all are marked (`getNextState`).
+    fn toggle_selected(&mut self, cx: &mut Context<Self>) {
+        let selection = self.table.read(cx).selection().clone();
+        let marked = self.elements.borrow().iter().enumerate().all(|(row, element)| element.marked || !selection.contains(row));
+        self.change(|row, was| if selection.contains(row) { !marked } else { was }, cx);
+    }
+
+    /// The table's keys apart from every table's (`registerKeyboardAction`, `installActions`, and `BasicTableUI`'s `selectAll`).
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let gpui::Keystroke { key, modifiers, .. } = &event.keystroke;
+        let action = match key.as_str() {
+            "space" if !modifiers.modified() => return self.toggle_selected(cx),
+            "home" if !modifiers.modified() => "selectFirstRow",
+            "end" if !modifiers.modified() => "selectLastRow",
+            "home" if *modifiers == gpui::Modifiers::shift() => "selectFirstRowExtendSelection",
+            "end" if *modifiers == gpui::Modifiers::shift() => "selectLastRowExtendSelection",
+            "a" if *modifiers == gpui::Modifiers::secondary_key(cx) => "selectAll",
+            _ => return,
+        };
+        self.table.update(cx, |table, cx| table.perform_action(action, cx));
     }
 
     /// `setAllElementsMarked`.
@@ -132,6 +152,11 @@ impl ElementsChooser {
     }
 }
 
+/// The cells' renderers take the table's own selection colors, the focused ones.
+fn look(focusable: bool, cx: &App) -> TableLook {
+    TableLook { header: false, row_height: Some(row_height(cx)), focusable, selection_focused: true, ..Default::default() }
+}
+
 /// `JBTable.calculateRowHeight`: the tallest renderer's, the check box's.
 fn row_height(cx: &App) -> f32 {
     Table::row_height(cx).max(checkbox::HEIGHT)
@@ -149,8 +174,57 @@ fn element_cell(element: &Element, selected: bool, foreground: gpui::Hsla, cx: &
     }
 }
 
+impl Focusable for ElementsChooser {
+    fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
+        self.table.read(cx).focus_handle(cx)
+    }
+}
+
 impl Render for ElementsChooser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::scrollbar::pane_border(self.table.clone(), window, cx)
+        crate::scrollbar::pane_border(self.table.clone(), window, cx).on_key_down(cx.listener(Self::key_down))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn the_keyboard_selects_and_marks(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            crate::table::bind_keys(cx);
+        });
+        let (chooser, cx) = cx.add_window_view(|window, cx| {
+            let elements = (0..5).map(|row| Element { text: format!("{row}").into(), icon: None, marked: row > 0 });
+            let chooser = ElementsChooser::new(elements.collect(), cx);
+            window.focus(&chooser.focus_handle(cx), cx);
+            chooser
+        });
+        let mut after = |keys: &str| {
+            cx.simulate_keystrokes(keys);
+            chooser.read_with(cx, |chooser, cx| {
+                let marked = chooser.marks().iter().map(|marked| if *marked { 'x' } else { '-' }).collect::<String>();
+                (chooser.table.read(cx).selection().rows().collect::<Vec<_>>(), marked)
+            })
+        };
+        let state = |rows: &[usize], marked: &str| (rows.to_vec(), marked.to_owned());
+        assert_eq!(after("space"), state(&[], "-xxxx"), "nothing is selected");
+        assert_eq!(after("down"), state(&[0], "-xxxx"));
+        assert_eq!(after("space"), state(&[0], "xxxxx"));
+        assert_eq!(after("space"), state(&[0], "-xxxx"));
+        assert_eq!(after("shift-down shift-down"), state(&[0, 1, 2], "-xxxx"));
+        // Not all are marked: all get it, then none has it.
+        assert_eq!(after("space"), state(&[0, 1, 2], "xxxxx"));
+        assert_eq!(after("space"), state(&[0, 1, 2], "---xx"));
+        assert_eq!(after("down"), state(&[3], "---xx"), "on from the last one");
+        assert_eq!(after("end"), state(&[4], "---xx"));
+        assert_eq!(after("down"), state(&[4], "---xx"));
+        assert_eq!(after("home up"), state(&[0], "---xx"));
+        assert_eq!(after("shift-end space"), state(&[0, 1, 2, 3, 4], "xxxxx"));
+        assert_eq!(after("up"), state(&[3], "xxxxx"));
+        assert_eq!(after("secondary-a space"), state(&[0, 1, 2, 3, 4], "-----"));
     }
 }
