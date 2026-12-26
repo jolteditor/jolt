@@ -39,11 +39,14 @@ needs our signature.
 - **Cloudflare Pages serves it**, since the domain's DNS is at Cloudflare. It costs nothing at this size and lets us set
   how long files are cached (`_headers`): a few minutes, so that a release shows up soon. GitHub Pages would do as well,
   but doesn't document a way to set that.
-- **It serves the branch `updates`** of this repository, which only has the site's files. The workflows that sign a feed
-  commit it there, so GitHub needs no access to Cloudflare, and there is a history of what was offered when.
-- **Canary's feed isn't in it, only a redirect** to a file of canary's release. Cloudflare builds the site
-  [500 times a month](https://developers.cloudflare.com/pages/platform/limits/) for free, and there are more canaries. It
-  makes no difference to the updater, which trusts the signature and not the place.
+- **It has a repository of its own, [jolteditor/updates](https://github.com/jolteditor/updates),** with the install scripts
+  and redirects, whose README tells how it is hosted.
+- **The feeds are files of the releases on GitHub, and the site redirects to them.** Stable leads to GitHub's
+  [address of the latest release](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases),
+  which leaves out pre-releases, and canary to the one release that all canaries are in. So a release is complete when it is
+  published, nothing has to write to another repository, and Cloudflare doesn't build the site for each version, which it
+  does [500 times a month](https://developers.cloudflare.com/pages/platform/limits/) for free. Where a feed comes from makes
+  no difference to the updater, which trusts the signature.
 - **The DNS record is "DNS only", not proxied.** Cloudflare's Bot Fight Mode may challenge programs that aren't browsers,
   covers the whole domain and
   [can't be skipped for one address](https://developers.cloudflare.com/bots/get-started/bot-fight-mode/) on the free
@@ -92,8 +95,7 @@ Linux arm64, Windows arm64 and Intel Macs follow once the first three work.
 |---|---|
 | `macos.sh`, `windows.ps1`, `linux.sh` | Make the packages from a release build. The version is the one the program tells, and with `-canary` in it the package is Jolt Canary |
 | `licenses.sh` | Collects the licenses that come with Jolt. It stops at a crate whose license `about.toml` doesn't accept |
-| `install.sh`, `install.ps1` | The install scripts for updates.jolteditor.com |
-| `test_update.py` | Installs a version with the script, lets it update itself, and offers it one that doesn't start. Only for CI |
+| `test_update.py` | Installs a version with the script from [jolteditor/updates](https://github.com/jolteditor/updates), lets it update itself, and offers it one that doesn't start. Only for CI |
 | `icon/make.swift` | Draws the icon and writes the files in `icon`: lines of code that form a bolt. Sizes up to 64 px are fitted to whole pixels, and 16 and 20 px have five lines in place of seven |
 
 `.github/workflows/packages.yml` makes them all, tries them on each system and keeps them for two weeks. It publishes
@@ -323,16 +325,14 @@ Still to check: that access to folders and Homebrew's approval do carry over in 
 
 ### Stable
 
-1. Push a tag, `v0.1.0`. It gives the version, whatever `Cargo.toml` says. `release.yml` makes, signs and tries the
-   packages as `packages.yml` does for every change to them, and puts them in a draft of a release.
-2. Look at the draft, write what is new, and publish it. The notes are also what the updater shows.
-3. That starts `feed.yml`. It checks that the files are those that `release.yml` made from this tag
-   ([attestations](https://docs.github.com/en/actions/concepts/security/artifact-attestations)), signs the feed, commits it
-   to the branch `updates`, and waits until updates.jolteditor.com serves it. If something fails, run it again for the tag.
+1. Write what is new in `CHANGELOG.md`, under `## 0.1.0`. The updater shows it too, and it is part of what is signed.
+2. Push a tag, `v0.1.0`. It gives the version, whatever `Cargo.toml` says. `release.yml` makes, signs and tries the
+   packages as `packages.yml` does for every change to them, and puts them in a draft of a release with the signed feed.
+3. Look at the draft and publish it. updates.jolteditor.com leads to it from then on.
 4. Raise the version in `Cargo.toml`, so that canaries have the next one's.
 
-A version that turns out bad is followed by a newer one: the updater takes no older version. Until then, reverting the
-commit on `updates` stops offering it.
+A version that turns out bad is followed by a newer one: the updater takes no older version. Until then, marking it as a
+pre-release on GitHub stops offering it, and the one before it is the latest again.
 
 The `.deb` and `.rpm` aren't in the release as long as there is no repository for them.
 
@@ -359,9 +359,7 @@ The `.deb` and `.rpm` aren't in the release as long as there is no repository fo
    - `canary`, only for the branch `master`: `MACOS_CERTIFICATE` and `CANARY_FEED_KEY`.
 4. **Backups** of all four files outside GitHub, which doesn't show secrets again. The spare key is nowhere else.
 5. **The variable `CANARY`** with the value `on`, also in the settings. Without it there are no canaries.
-6. **updates.jolteditor.com:** a Cloudflare Pages project for this repository with the production branch `updates`, no build
-   command, and no builds for other branches, which would use up the free ones. The branch is there after the first canary,
-   whose run waits 10 minutes for the site and then fails. Run that again.
+6. **updates.jolteditor.com** at Cloudflare, as the README of jolteditor/updates tells.
 7. **[Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)** in
    the settings, so that nobody can exchange the files of a stable release. Not before the first canary: the setting is only
    for releases made after it, and that one has to stay as it is.
@@ -380,8 +378,8 @@ The `.deb` and `.rpm` aren't in the release as long as there is no repository fo
   helps. Debian 13, Ubuntu 24.04 and Fedora are fine.
 - **The purple marks** on what isn't ported yet: release builds show them too (`JOLT_UNPORTED_MARKS=0` hides them).
 - **A log file.** What Jolt logs is lost when it isn't started from a terminal.
-- **[The keys and updates.jolteditor.com](#to-set-up-once).** The two release workflows have only been checked in parts, as
-  they need them.
+- **[The keys and updates.jolteditor.com](#to-set-up-once).** `release.yml` and `canary.yml` have only been checked in parts,
+  as they need them.
 
 ## Order of work
 

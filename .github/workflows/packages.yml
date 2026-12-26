@@ -25,7 +25,6 @@ on:
     branches: ["**"]
     paths:
       - .github/workflows/canary.yml
-      - .github/workflows/feed.yml
       - .github/workflows/packages.yml
       - .github/workflows/release.yml
       - packaging/**
@@ -75,6 +74,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.commit }}
+          persist-credentials: false
+      # The install scripts, which the test installs Jolt with.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: jolteditor/updates
+          path: updates
           persist-credentials: false
       - name: Choose the version
         env:
@@ -209,7 +214,7 @@ jobs:
             dnf remove --assumeyes --quiet $command
             test ! -e /usr/lib/$command'
 
-  # As feed.yml does it, with a key for this run.
+  # As release.yml and canary.yml do it, with a key for this run.
   feed:
     name: Feed
     needs: package
@@ -231,9 +236,6 @@ jobs:
           cargo build --locked -p jolt-update --example release
           target/debug/examples/release key key
           echo "New things" > notes.md
-          git init --quiet --bare --object-format="$(git rev-parse --show-object-format)" served.git
-          python3 -m http.server --bind 127.0.0.1 --directory . 8000 > /dev/null 2>&1 &
-          mkdir assets
-          JOLT_FEED_KEY=$(cat key) JOLT_TRIAL=1 JOLT_SITE=$PWD/served.git JOLT_ASSETS=assets JOLT_UPDATES=http://127.0.0.1:8000/assets \
-            packaging/feed.sh canary packages https://example.com/packages 2027-01-05 notes.md "$(git rev-parse HEAD)"
-          git --git-dir served.git show --stat updates
+          JOLT_FEED_KEY=$(cat key) target/debug/examples/release feed packages https://example.com/packages 2027-01-05 notes.md \
+            "$(git rev-parse HEAD)" feed --trial
+          ls -l feed

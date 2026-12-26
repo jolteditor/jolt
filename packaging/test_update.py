@@ -3,8 +3,9 @@
     python packaging/test_update.py SERVE OUT OLD NEW BROKEN
 
 SERVE is jolt-update's example `serve`, and OLD, NEW and BROKEN are packages that the updater takes: two of Jolt built
-with the feature `update-test`, and one of broken.rs. The log and pictures of the screen go to OUT. It installs to where
-users have Jolt and stops the Jolts that run there, so it is only for CI.
+with the feature `update-test`, and one of broken.rs. The repository jolteditor/updates, whose install scripts it takes, has
+to be in the folder `updates`. The log and pictures of the screen go to OUT. It installs to where users have Jolt and stops
+the Jolts that run there, so it is only for CI.
 """
 
 import functools
@@ -22,7 +23,7 @@ import time
 
 MACOS, WINDOWS = sys.platform == "darwin", sys.platform == "win32"
 HOME = pathlib.Path.home()
-HERE = pathlib.Path(__file__).resolve().parent
+SCRIPTS = pathlib.Path(__file__).resolve().parents[1] / "updates/site"
 if MACOS:
     PLATFORM, ROOT, CACHES = "macos-aarch64", pathlib.Path("/Applications/Jolt.app"), HOME / "Library/Caches/Jolt"
     PROGRAM = ROOT / "Contents/MacOS/jolt"
@@ -99,7 +100,7 @@ def install(package):
             line = f"{PLATFORM} {hashlib.sha256(package.read_bytes()).hexdigest()} {address}/{package.name}\n"
             pathlib.Path(folder, "stable.txt").write_text(line)
             shell = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"] if WINDOWS else ["sh"]
-            script = HERE / ("install.ps1" if WINDOWS else "install.sh")
+            script = SCRIPTS / ("install.ps1" if WINDOWS else "install.sh")
             subprocess.run([*shell, script], env={**os.environ, "JOLT_UPDATES": address}, check=True)
             server.shutdown()
 

@@ -81,20 +81,24 @@ jobs:
           pattern: Packages for *
           merge-multiple: true
           path: packages
-      # All of them are in one release, whose tag stays where it is. One for each would bury the stable ones.
-      - name: Upload the packages
-        run: |
-          rm packages/*.deb packages/*.rpm
-          gh release view canary > /dev/null 2>&1 ||
-            gh release create canary --target "$COMMIT" --prerelease --title "Jolt Canary" --notes ""
-          gh release upload canary packages/* --clobber
-      - name: Offer it
+      - name: Make the feed
         env:
           JOLT_FEED_KEY: ${{ secrets.CANARY_FEED_KEY }}
         run: |
-          gh auth setup-git
+          rm packages/*.deb packages/*.rpm
+          mkdir feed
+          # What is offered now, which must not be newer. There is none for the first canary.
+          gh release download canary --pattern canary.json --dir feed || true
           if [ -n "$LAST" ]; then git log --reverse --format='- %s' "$LAST..$COMMIT"; else echo "- First version"; fi > notes.md
-          packaging/feed.sh canary packages "https://github.com/$GH_REPO/releases/download/canary" "$(date -u +%F)" notes.md "$COMMIT"
+          target/debug/examples/release feed packages "https://github.com/$GH_REPO/releases/download/canary" "$(date -u +%F)" \
+            notes.md "$COMMIT" feed
+      # All of them are in one release, whose tag stays where it is. One for each would bury the stable ones.
+      - name: Upload it
+        run: |
+          gh release view canary > /dev/null 2>&1 ||
+            gh release create canary --target "$COMMIT" --prerelease --title "Jolt Canary" --notes ""
+          gh release upload canary packages/* --clobber
+          gh release upload canary feed/* --clobber
       - name: Describe it, and delete old versions
         run: |
           sed -e "s/@VERSION@/$VERSION/" -e "s/@COMMIT@/$COMMIT/" packaging/canary.md > description.md
