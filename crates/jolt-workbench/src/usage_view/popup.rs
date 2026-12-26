@@ -24,7 +24,9 @@ use gpui::{
 use jolt_editor::Editor;
 use jolt_settings::{AppProperties, ProjectProperties};
 use jolt_ui::action_toolbar::{self, ActionToolbar};
+use jolt_ui::balloon::Position;
 use jolt_ui::colored_text::{ColoredCell, Fragment, ICON_SIZE};
+use jolt_ui::editor_hint::{EditorHint, HintLink};
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
 use jolt_ui::name_matcher::MinusculeMatcher;
@@ -82,7 +84,7 @@ const MERGE_SAME_LINE: &str = "MergeSameLineUsages";
 const PREVIEW_SOURCE: &str = "UsageView.PreviewSource";
 const SHORT_FILE_PATH: &str = "UsageGrouping.ShortFilePath";
 /// `FindUsagesSettings.defaultScopeName`.
-const SCOPE_KEY: &str = "FindUsagesSettings.defaultScopeName";
+pub(super) const SCOPE_KEY: &str = "FindUsagesSettings.defaultScopeName";
 
 /// `ShowUsagesSettings`: the popup's own, kept apart from the Find tool window's.
 #[derive(Clone, Serialize, Deserialize)]
@@ -390,31 +392,50 @@ impl ShowUsages {
         let rows = self.rows.borrow();
         if self.found.is_empty() {
             let warning = self.outside > 0;
-            let mut hint = if warning { self.outside_text(cx) } else { message("no.usages.found.in", &[&scope], cx) };
-            if let Some(again) = self.again_text(cx) {
-                hint = format!("{hint}\n{again}");
-            }
+            let text = if warning { self.outside_text(cx) } else { message("no.usages.found.in", &[&scope], cx) };
             drop(rows);
             let editor = self.editor.clone();
-            self.leave(cx, move |_, _, cx| {
-                editor.update(cx, |editor, cx| if warning { editor.warning_hint(hint, cx) } else { editor.information_hint(hint, cx) })
-            });
+            let hint = self.hint(text, &editor, cx);
+            let hint = if warning { hint.warning() } else { hint };
+            self.leave(cx, move |_, _, cx| editor.update(cx, |editor, cx| editor.caret_hint(hint, cx)));
             return true;
         }
         let [Row::Usage(usages, _)] = &rows[..] else { return false };
-        let hint = match usages.len() {
+        let text = match usages.len() {
             1 => message("show.usages.only.usage", &[&scope], cx),
             count => message("all.usages.are.in.this.line", &[&count.to_string(), &scope], cx),
         };
         let (path, offset) = (usages[0].path.to_path_buf(), usages[0].range.start);
         drop(rows);
+        let again = self.restart();
+        let paragraph = self.again_text(cx);
         self.leave(cx, move |area, window, cx| {
             area.navigate_to(path.clone(), offset, true, window, cx);
             if let Some(editor) = area.cached_editor(&path) {
-                editor.update(cx, |editor, cx| editor.information_hint(hint, cx));
+                let hint = usages_hint(text, paragraph, again, &editor, cx);
+                editor.update(cx, |editor, cx| editor.caret_hint(hint, cx));
             }
         });
         true
+    }
+
+    /// `cancelAndShowHint`'s hint over `editor`.
+    fn hint(&self, text: String, editor: &Entity<Editor>, cx: &App) -> EditorHint {
+        usages_hint(text, self.again_text(cx), self.restart(), editor, cx)
+    }
+
+    /// The search to run again with other options.
+    fn restart(&self) -> Restart {
+        Restart { usages: self.usages.clone(), scope: self.scope, area: self.area.clone() }
+    }
+
+    /// The gear and its shortcut (`SettingsAction`): the options, and then the popup with them.
+    fn ask_options(&mut self, cx: &mut Context<Self>) {
+        let (restart, editor) = (self.restart(), self.editor.clone());
+        self.leave(cx, move |area, window, cx| {
+            let source = area.search_everywhere(cx).0;
+            restart.ask(source, editor, window, cx);
+        });
     }
 
     /// `getSecondInvocationHint`: where the action looks when it is invoked again.
@@ -503,6 +524,7 @@ impl ShowUsages {
                 self.table.update(cx, |table, cx| table.perform_action(action, cx));
             }
             "l" if modifiers.control && modifiers.number_of_modifiers() == 1 && in_table => self.toggle(MERGE_SAME_LINE, cx),
+            _ if matches("ShowSettingsAndFindUsages", cx) => self.ask_options(cx),
             _ if matches("FindUsages", cx) => self.pin(cx),
             _ if matches("ShowUsages", cx) => self.set_scope(ALL_PLACES, cx),
             _ => match FILTERS.into_iter().find(|id| matches(id, cx)) {
@@ -859,13 +881,13 @@ impl ShowUsages {
         let track = gpui::canvas(move |own, _, _| bounds.set(own), |_, _, _, _| {}).absolute().top_0().left_0().size_full();
         let scope = ActionButtonWithText::new("show-usages-scope", self.scope_text())
             .on_click(cx.listener(|this, _, window, cx| this.choose_scope(window, cx)));
-        // `SettingsAction`: the options dialog of Find Usages, which Jolt doesn't have.
+        // `SettingsAction`.
         let settings = ActionButton::new("show-usages-settings", "expui/general/settings.svg")
             .help(
                 HelpTooltip::new(message("action.text.usage.view.settings", &[], cx))
                     .shortcut(ActionShortcuts::text("ShowSettingsAndFindUsages", cx)),
             )
-            .unported();
+            .on_click(cx.listener(|this, _, _, cx| this.ask_options(cx)));
         let line = theme.insets("ComplexPopup.TextField.borderInsets", jolt_ui::Insets::new(0, 12, 0, 12));
         let label_top = ((action_toolbar::BUTTON_HEIGHT - metrics.height as f32) / 2.).floor();
         div()
@@ -1213,6 +1235,42 @@ fn usages_table(rows: Rc<RefCell<Vec<Row>>>, short_path: Rc<Cell<bool>>, hover_s
         Row::Text(..) => Some(String::new()),
     });
     table
+}
+
+/// A popup's search, to run it again (`showDialogAndRestart`).
+struct Restart {
+    usages: LanguageUsages,
+    scope: usize,
+    area: WeakEntity<EditorArea>,
+}
+
+impl Restart {
+    /// Asks for the options, then shows the usages over `editor`.
+    fn ask(&self, source: SearchSource, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
+        let (usages, area) = (self.usages.clone(), self.area.clone());
+        let show = move |source, scope, window: &mut Window, cx: &mut App| show(usages, source, scope, area, editor, window, cx);
+        super::options_dialog::show(self.usages.name.clone(), source, self.scope, false, window, show, cx);
+    }
+}
+
+/// The hint that goes over `editor` instead of the popup (`cancelAndShowHint`): `text`, where the action would look if it
+/// were invoked again, and a link to the options.
+fn usages_hint(text: String, again: Option<String>, restart: Restart, editor: &Entity<Editor>, cx: &App) -> EditorHint {
+    let editor = editor.downgrade();
+    let run = move |window: &mut Window, cx: &mut App| {
+        let Some((area, editor)) = restart.area.upgrade().zip(editor.upgrade()) else { return };
+        let source = area.read(cx).search_everywhere(cx).0;
+        restart.ask(source, editor, window, cx);
+    };
+    let link =
+        HintLink { text: message("link.display.name.find.options", &[], cx).into(), suffix: options_shortcut(cx), run: Rc::new(run) };
+    EditorHint::new(text, Position::Above).paragraph(again).link(link)
+}
+
+/// The shortcut of the options after a link to them.
+pub(crate) fn options_shortcut(cx: &App) -> SharedString {
+    let shortcut = ActionShortcuts::text("ShowSettingsAndFindUsages", cx);
+    shortcut.map(|shortcut| format!("\u{a0}({shortcut})").into()).unwrap_or_default()
 }
 
 /// Shows the usages of a name over `editor`, whose window is `window` (`showElementUsages`): once

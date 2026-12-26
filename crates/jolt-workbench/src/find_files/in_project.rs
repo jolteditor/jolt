@@ -136,6 +136,16 @@ impl FindRequest {
         }
     }
 
+    /// `getLongDescriptiveName`: the target's text, for a replace with a small letter at its start (`ReplaceInProjectTarget`).
+    pub fn descriptive_name(&self, cx: &App) -> String {
+        let text = self.target_text(cx);
+        if !self.replace {
+            return text;
+        }
+        let mut rest = text.chars();
+        rest.next().into_iter().flat_map(char::to_lowercase).chain(rest.as_str().chars()).collect()
+    }
+
     /// `getSearchString`, for a search that finds nothing.
     pub fn search_text(&self, cx: &App) -> String {
         // The search context's ordinal.

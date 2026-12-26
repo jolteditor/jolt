@@ -22,6 +22,7 @@ use jolt_ui::dialog::DialogPlace;
 use jolt_ui::dialog::{FocusNextComponent, FocusPreviousComponent};
 use jolt_ui::field_extensions::Extension;
 use jolt_ui::form::BorderedField;
+use jolt_ui::link_label::{ACTION_FOCUS_INSET, LinkLabel};
 use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::splitter::Splitter;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
@@ -589,7 +590,6 @@ pub(crate) fn links_panel(
     cx: &App,
 ) -> gpui::Div {
     let theme = cx.theme();
-    let link = theme.color_or("Link.activeForeground", 0x71A1FE);
     let text = theme.color_or("Label.foreground", 0xD1D3D9);
     // Lines are the font's height apart, as Swing's labels set them.
     let line_height = px(FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx).height as f32);
@@ -597,18 +597,8 @@ pub(crate) fn links_panel(
         .map(|description| div().w(px(width)).pb(px(DESCRIPTION_GAP)).line_height(line_height).text_color(text).child(description));
     let links = pages.iter().map(|(id, name)| {
         let (id, open) = (*id, open.clone());
-        div()
-            .id(SharedString::from(format!("link-{id}")))
-            .h(line_height)
-            .line_height(line_height)
-            // `ActionLink`'s focus insets: a pixel each side of the text.
-            .px(px(1.))
-            .mb(px(LINK_GAP))
-            .text_color(link)
-            .cursor_pointer()
-            .hover(|style| style.underline())
-            .child(name.clone())
-            .on_click(move |_, _, cx| open(id, cx))
+        let link = LinkLabel::new(SharedString::from(format!("link-{id}")), name.clone()).action();
+        div().px(px(ACTION_FOCUS_INSET)).mb(px(LINK_GAP)).child(link.on_click(move |_, _, cx| open(id, cx)))
     });
     let links = div().pl(px(LINK_INDENT)).flex().flex_col().items_start().children(links);
     div().flex().flex_col().children(description).child(links)

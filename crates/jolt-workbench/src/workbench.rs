@@ -557,14 +557,14 @@ impl Workbench {
                 this.refresh_vcs(cx);
             }
             crate::editor_area::EditorAreaEvent::ShowUsages(search) => {
-                let new_tab = crate::find_files::opens_new_tab(cx);
-                this.usage_views.update(cx, |views, cx| views.find(search.clone(), new_tab, window, cx));
+                this.find_usages(search.clone(), window, cx);
+            }
+            crate::editor_area::EditorAreaEvent::ShowUsagesOptions(usages) => {
+                let can_reuse_tab = this.usage_views.read(cx).can_reuse_tab();
+                this.show_usages_options(usages.clone(), can_reuse_tab, window, cx);
             }
             crate::editor_area::EditorAreaEvent::DocumentChanged(path, editor, change) => {
-                let views: Vec<_> = this.usage_views.read(cx).views().cloned().collect();
-                for view in views {
-                    view.update(cx, |view, cx| view.document_changed(path, editor, change, cx));
-                }
+                this.usage_views.update(cx, |views, cx| views.document_changed(path, editor, change, cx));
                 this.problems_view.update(cx, |view, cx| view.document_changed(path, editor, change, cx));
                 this.structure_view.update(cx, |view, cx| view.document_changed(path, cx));
                 this.bookmarks_view.update(cx, |view, cx| view.document_changed(path, editor, change, cx));
@@ -1904,6 +1904,7 @@ impl Workbench {
         let (allowed, force_allowed, options) = (content.clone(), content.clone(), content.clone());
         let south_additional = jolt_ui::dialog::SouthAdditional {
             width: options_width,
+            height: 0.,
             render: std::rc::Rc::new(move |_, cx| options.update(cx, |dialog, cx| dialog.render_options(cx))),
         };
         // `ComplexPushAction`: Push, with Force Push behind its arrow; on macOS the default action
@@ -2009,6 +2010,7 @@ impl Workbench {
         let options = jolt_ui::dialog::DialogOptions {
             south_additional: Some(jolt_ui::dialog::SouthAdditional {
                 width: crate::pull_dialog::PullDialog::link_width(window, cx),
+                height: 0.,
                 render: std::rc::Rc::new(move |_, cx| link.update(cx, |dialog, cx| dialog.render_link(cx))),
             }),
             window_min_size: Some(crate::git_options::DIALOG_MIN_SIZE),
@@ -2058,6 +2060,7 @@ impl Workbench {
         let options = jolt_ui::dialog::DialogOptions {
             south_additional: Some(jolt_ui::dialog::SouthAdditional {
                 width: crate::merge_dialog::MergeDialog::link_width(window, cx),
+                height: 0.,
                 render: std::rc::Rc::new(move |_, cx| link.update(cx, |dialog, cx| dialog.render_link(cx))),
             }),
             window_min_size: Some(crate::git_options::DIALOG_MIN_SIZE),
@@ -2108,6 +2111,7 @@ impl Workbench {
             error: Some(std::rc::Rc::new(move |cx| error.upgrade().and_then(|dialog| dialog.read(cx).error(cx)))),
             south_additional: Some(jolt_ui::dialog::SouthAdditional {
                 width: crate::rebase_dialog::RebaseDialog::link_width(window, cx),
+                height: 0.,
                 render: std::rc::Rc::new(move |_, cx| link.update(cx, |dialog, cx| dialog.render_link(cx))),
             }),
             pack: Some(jolt_ui::dialog::Follow::Preferred(std::rc::Rc::new(move |cx| {
@@ -2885,6 +2889,7 @@ impl Workbench {
             "SearchEverywhere" => self.show_search_everywhere("AllTab", window, cx),
             "RecentFiles" | "RecentChangedFiles" | "Switcher" => self.show_switcher(id, window, cx),
             "RecentLocations" => self.show_recent_locations(false, window, cx),
+            crate::usage_view::history::ACTION => self.show_recent_usages(window, cx),
             "ShowBookmarks" => self.show_line_bookmarks(window, cx),
             "ShowTypeBookmarks" => self.show_sign_bookmarks(window, cx),
             "ShowNavBar" => self.show_nav_bar(window, cx),

@@ -3,13 +3,17 @@
 // - platform/lang-impl/src/com/intellij/usageView/impl/UsageViewContentManagerImpl.java
 // - platform/usageView-impl/src/com/intellij/usages/impl/UsageViewManagerImpl.java
 // - platform/lang-impl/src/com/intellij/find/findInProject/FindInProjectManager.java
+// - platform/lang-impl/src/com/intellij/find/actions/findUsages.kt
 
 //! The Find tool window's tabs: a search each.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, IntoElement, Render, WeakEntity, Window, div, prelude::*};
 
+use jolt_editor::{DocumentChange, Editor};
+
+use super::history::UsageHistory;
 use super::{UsageSearch, UsageView, UsageViewEvent};
 use crate::contents::{Content, ContentManager, Contents};
 use crate::editor_area::EditorArea;
@@ -32,17 +36,21 @@ pub(crate) struct UsageViews {
     contents: Contents<UsageView>,
     /// Searches that have found nothing yet, which have no tab, and whether each wants a new one.
     starting: Vec<(Content<UsageView>, bool)>,
+    history: UsageHistory,
 }
 
 impl EventEmitter<UsageViewsEvent> for UsageViews {}
 
 impl UsageViews {
     pub fn new(root: PathBuf, area: WeakEntity<EditorArea>, cx: &mut App) -> Self {
-        Self { root, area, contents: Contents::new(cx), starting: Vec::new() }
+        Self { root, area, contents: Contents::new(cx), starting: Vec::new(), history: UsageHistory::default() }
     }
 
     /// `startFindInProject`: the search gets its tab with the first usage found.
     pub fn find(&mut self, search: UsageSearch, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(name) = search.descriptive_name(cx) {
+            self.history.add(search.clone(), name);
+        }
         let title = search.tab_text(cx).into();
         let (root, area) = (self.root.clone(), self.area.clone());
         let view = cx.new(|cx| UsageView::new(root, search, area, window, cx));
@@ -116,13 +124,30 @@ impl UsageViews {
         }
     }
 
+    /// The last searches (`FindUsagesManager.getHistory`).
+    pub fn history(&self) -> &UsageHistory {
+        &self.history
+    }
+
+    /// Whether results may take the place of the selected tab's (`findUsages.kt`'s `canReuseTab`).
+    pub fn can_reuse_tab(&self) -> bool {
+        self.contents.selected().is_some_and(|tab| !tab.pinned)
+    }
+
+    pub fn document_changed(&mut self, path: &Path, source: &Entity<Editor>, change: &DocumentChange, cx: &mut Context<Self>) {
+        self.history.document_changed(path, change);
+        for view in self.views().cloned().collect::<Vec<_>>() {
+            view.update(cx, |view, cx| view.document_changed(path, source, change, cx));
+        }
+    }
+
     /// Whether the tool window's header has a line below: with several tabs, or over a scrolled tree.
     pub fn has_header_line(&self, cx: &App) -> bool {
         self.contents.tabs.len() > 1 || self.contents.selected().is_some_and(|tab| tab.view.read(cx).is_scrolled(cx))
     }
 
     /// Every view, those without a tab yet too.
-    pub fn views(&self) -> impl Iterator<Item = &Entity<UsageView>> {
+    fn views(&self) -> impl Iterator<Item = &Entity<UsageView>> {
         self.contents.tabs.iter().chain(self.starting.iter().map(|(tab, _)| tab)).map(|tab| &tab.view)
     }
 }

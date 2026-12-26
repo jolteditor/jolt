@@ -18,6 +18,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 
+use crate::link_label::html_underline;
 use crate::text_metrics::{FontMetrics, TextSource, java_string_width};
 
 /// The text of a run that is an icon.
@@ -454,6 +455,7 @@ pub struct WrappedText {
     width: f32,
     size: Pixels,
     break_words: bool,
+    line_height: Option<f32>,
     /// Each run's link, and what a click on one does.
     links: Vec<Option<SharedString>>,
     open: Option<OpenLink>,
@@ -463,7 +465,12 @@ type OpenLink = std::rc::Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 
 impl WrappedText {
     pub fn new(runs: Vec<Run>, width: f32, size: Pixels) -> Self {
-        Self { runs, width, size, break_words: false, links: Vec::new(), open: None }
+        Self { runs, width, size, break_words: false, line_height: None, links: Vec::new(), open: None }
+    }
+
+    /// Lines so many times as tall as the font ([`layout_spaced`]).
+    pub fn line_height(self, line_height: Option<f32>) -> Self {
+        Self { line_height, ..self }
     }
 
     /// Breaks words longer than a line between characters (`WORD_WRAP`).
@@ -483,29 +490,49 @@ impl WrappedText {
 
 impl RenderOnce for WrappedText {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let lines = layout(&self.runs, self.width, self.size, self.break_words, window, cx);
+        let lines = layout_spaced(&self.runs, self.width, self.size, self.break_words, self.line_height, window, cx);
         let size = self.size;
         let mut text = div().relative().w(px(self.width)).h(px(height(&lines))).text_size(size);
         for line in &lines {
             for (piece, place) in line.pieces.iter().cloned().zip(1..) {
                 let baseline = (line.top + line.ascent) as i32;
-                let run = piece.run;
+                let (run, width) = (piece.run, piece.width);
+                let line_under = underline_at(&piece.font, piece.color, size, width, window, cx);
                 let content = text_at(piece.text, piece.font, piece.color, size, piece.x, baseline, cx);
                 let link = self.links.get(run).cloned().flatten().zip(self.open.clone());
                 text = match link {
                     None => text.child(content),
-                    Some((link, open)) => text.child(
-                        content
-                            .id(("link", (line.top as usize) * 1000 + place))
-                            .cursor_pointer()
-                            .hover(|style| style.underline())
-                            .on_click(move |_, window, cx| open(&link, window, cx)),
-                    ),
+                    Some((link, open)) => {
+                        let id = (line.top as usize) * 1000 + place;
+                        let group = SharedString::from(format!("link-{id}"));
+                        text.child(
+                            content
+                                .id(("link", id))
+                                .group(group.clone())
+                                .cursor_pointer()
+                                .on_click(move |_, window, cx| open(&link, window, cx))
+                                .child(line_under(group)),
+                        )
+                    }
                 };
             }
         }
         text
     }
+}
+
+/// The line under a link of [`text_at`], `width` wide: a child of it, for the group that it is.
+pub(crate) fn underline_at(
+    font: &Font,
+    color: Hsla,
+    size: Pixels,
+    width: f32,
+    window: &Window,
+    cx: &App,
+) -> impl FnOnce(SharedString) -> gpui::AnyElement + use<> {
+    let top = FontMetrics::new(&font.family, size, font.weight, cx).whole_line(0).0;
+    let line = html_underline(-f32::from(top), width, color, window);
+    move |group| line(group).into_any_element()
 }
 
 /// Text on one line whose baseline is at `baseline`.

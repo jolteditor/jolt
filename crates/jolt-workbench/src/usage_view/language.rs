@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lsp-impl/src/impl/features/usages/LspSearchTargetsRule.kt
 // - platform/lsp-impl/src/impl/features/usages/LspUsageSearcher.kt
+// - platform/lang-impl/src/com/intellij/find/actions/SearchTarget2UsageTarget.kt
 // - platform/lang-impl/src/com/intellij/find/findUsages/FindUsagesManager.java
 // - platform/lang-impl/src/com/intellij/find/FindUtil.java
 
@@ -59,6 +60,18 @@ impl LanguageUsages {
 
     fn message(key: &str, args: &[&str], cx: &App) -> String {
         ActionTexts::message("messages.FindBundle", key, args, cx).unwrap_or_default().to_string()
+    }
+
+    /// Whether it can be asked for in another scope, not being places found already.
+    pub fn has_options(&self) -> bool {
+        self.found.is_none()
+    }
+
+    /// `SearchTarget2UsageTarget.getLongDescriptiveName`.
+    pub fn descriptive_name(&self, cx: &App) -> String {
+        let args = [self.search_text(cx), self.scope.name.clone()];
+        let args = args.each_ref().map(String::as_str);
+        ActionTexts::message("messages.UsageViewBundle", "search.title.0.in.1", &args, cx).unwrap_or_default().to_string()
     }
 
     /// Whether a server that finds usages has the file open.

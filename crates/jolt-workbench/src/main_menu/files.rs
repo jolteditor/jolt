@@ -368,6 +368,10 @@ impl MainMenuContext {
                 let enabled = !self.window.files.paths.is_empty();
                 Some(MenuEntry::Item(MenuItem { enabled, ..MenuItem::new(id.to_owned(), text) }))
             }
+            crate::usage_view::history::ACTION => {
+                let enabled = cx.try_global::<crate::OpenProjects>().is_some_and(|projects| !projects.0.is_empty());
+                Some(MenuEntry::Item(MenuItem { enabled, ..MenuItem::new(id.to_owned(), text.to_owned()) }))
+            }
             // `GitIgnoreFileActionGroup`.
             "Git.Ignore.File" => {
                 let mut item = MenuItem::new(id.to_owned(), text.to_owned());

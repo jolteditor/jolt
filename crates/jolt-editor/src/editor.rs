@@ -174,6 +174,7 @@ pub const ACTIONS: &[&str] = &[
     "GotoNextElementUnderCaretUsage",
     "GotoPrevElementUnderCaretUsage",
     "HighlightUsagesInFile",
+    "FindUsagesInFile",
     "GotoPreviousError",
     "ShowErrorDescription",
     "MethodDown",
@@ -292,6 +293,7 @@ pub const ACTIONS: &[&str] = &[
     "ExtractMethod",
     "Inline",
     "FindUsages",
+    "ShowSettingsAndFindUsages",
     "ShowUsages",
     "CodeCompletion",
     "InsertLiveTemplate",
@@ -2611,18 +2613,18 @@ impl Editor {
 
     /// `HintManager.showInformationHint`: above the caret.
     pub fn information_hint(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.caret_hint(EditorHint::new(text, HintPosition::Above), cx);
+    }
+
+    /// `HintManager.showInformationHint` of a component made elsewhere.
+    pub fn caret_hint(&mut self, hint: EditorHint, cx: &mut Context<Self>) {
         self.scroll_to_caret(cx);
-        self.show_hint(EditorHint::new(text, HintPosition::Above), self.caret_offset(), cx);
+        self.show_hint(hint, self.caret_offset(), cx);
     }
 
     /// `HintManager.showErrorHint`.
     pub fn error_hint(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.show_hint(EditorHint::new(text, HintPosition::Above).error(), self.caret_offset(), cx);
-    }
-
-    /// `HintManager.showHint` of a warning label (`HintUtil.createWarningLabel`).
-    pub fn warning_hint(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.show_hint(EditorHint::new(text, HintPosition::Above).warning(), self.caret_offset(), cx);
     }
 
     /// `HintManagerImpl.showEditorHint` with `HIDE_BY_ANY_KEY`, at the character `offset`.
@@ -3810,7 +3812,8 @@ impl Editor {
                 self.go_to_usage(base == "GotoNextElementUnderCaretUsage", cx);
                 return;
             }
-            "HighlightUsagesInFile" if !self.one_line => {
+            // `FindUsagesInFileAction` hands over to the other (`ide.find.in.file.highlight.usages`).
+            "HighlightUsagesInFile" | "FindUsagesInFile" if !self.one_line => {
                 self.highlight_usages(window, cx);
                 return;
             }

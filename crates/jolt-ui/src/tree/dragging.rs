@@ -274,7 +274,7 @@ impl<T: TreeId> Tree<T> {
     }
 
     /// The rows' viewport in the window.
-    fn viewport(&self) -> Bounds<Pixels> {
+    pub fn viewport(&self) -> Bounds<Pixels> {
         let right = self.view_right.unwrap_or(self.origin.x);
         Bounds::from_corners(self.origin, point(right, self.origin.y + px(self.view_height)))
     }

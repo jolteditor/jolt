@@ -217,6 +217,8 @@ impl Workbench {
             self.commit_view.read(cx).changes_popup_location(cx)
         } else if has_focus(self.bookmarks_view.focus_handle(cx)) {
             self.bookmarks_view.read(cx).popup_location(cx)
+        } else if let Some(view) = self.usage_views.read(cx).contents().selected().filter(|tab| has_focus(tab.view.focus_handle(cx))) {
+            view.view.read(cx).popup_location(cx)
         } else {
             let editors = self.editors.read(cx);
             let path = editors.active_path().map(|path| self.root.join(path));

@@ -17,8 +17,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Context, Hsla, IntoElement, ParentElement, Pixels, Point, Render, RenderImage, SharedString, Styled, Window, canvas, div, point,
-    px,
+    App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point, Render, RenderImage, SharedString, Styled,
+    Window, canvas, div, point, px,
 };
 
 use crate::java2d::{self, Paint, Segment, Stroke, quad};
@@ -407,8 +407,9 @@ impl Render for ToolWindowBalloon {
         let icon_x = pointer_room + BORDER_LEFT + PADDING_X;
         let text_x = icon_x + icon_room;
         let text_y = BORDER_TOP + PADDING_Y;
+        // The text's pane takes the mouse; the balloon around it doesn't (`setBlockClicksThroughBalloon` is off).
         let mut content =
-            div().absolute().left(px(SHADOW_SIZE + text_x)).top(px(SHADOW_SIZE + text_y)).w(px(text_width)).h(px(text_height));
+            div().absolute().left(px(SHADOW_SIZE + text_x)).top(px(SHADOW_SIZE + text_y)).w(px(text_width)).h(px(text_height)).occlude();
         for row in &rows {
             content = row.render(content, &metrics, size, &code_style, cx);
         }

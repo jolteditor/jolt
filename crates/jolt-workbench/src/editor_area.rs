@@ -300,6 +300,8 @@ pub enum EditorAreaEvent {
     /// A search to show in the Find tool window: Find in Files' "Open in Find Window", or the usages
     /// of a name.
     ShowUsages(crate::usage_view::UsageSearch),
+    /// Ask for the options of a search for usages, then run it (`ShowSettingsAndFindUsages`).
+    ShowUsagesOptions(crate::usage_view::LanguageUsages),
     /// A double click on a tab hides the tool windows, or shows those that it hid.
     HideToolWindows,
     /// A click on a file's inspection widget: its problems in the Problems tool window.
@@ -2319,6 +2321,11 @@ impl EditorArea {
         let documents = self.all_documents(cx);
         let source = crate::find_files::SearchSource::new(self.root.clone(), open, documents, &self.history.recent, current);
         (source, self.find_model.clone(), initial)
+    }
+
+    /// The search in files that was made last (`FindManager.getFindInProjectModel`).
+    pub(crate) fn set_find_model(&mut self, model: crate::find_files::FindModel) {
+        self.find_model = model;
     }
 
     pub(crate) fn take_find_options(&mut self, model: &crate::find_files::FindModel) {

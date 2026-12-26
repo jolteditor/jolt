@@ -441,16 +441,17 @@ enum Paint {
 }
 
 impl Paint {
-    fn render(&self, index: usize, area: &Bounds<f32>, open: &OpenLink, cx: &App) -> gpui::AnyElement {
+    fn render(&self, index: usize, area: &Bounds<f32>, open: &OpenLink, window: &Window, cx: &App) -> gpui::AnyElement {
         let place = |element: gpui::Div| {
             element.absolute().left(px(area.left())).top(px(area.top())).w(px(area.size.width)).h(px(area.size.height))
         };
+        let group = |index: usize| SharedString::from(format!("link-{index}"));
         let linked = |element: gpui::Div, link: &Option<SharedString>| match link.clone().zip(Some(open.clone())) {
             None => element.into_any_element(),
             Some((link, open)) => element
                 .id(("link", index))
+                .group(group(index))
                 .cursor_pointer()
-                .hover(|style| style.underline())
                 .on_click(move |_, window, cx| open(&link, window, cx))
                 .into_any_element(),
         };
@@ -465,7 +466,8 @@ impl Paint {
                 let text = wrapped_text::text_at(text.clone(), font.clone(), *color, *size, area.left(), *baseline, cx);
                 // `DocumentationWindowMoveListener`: a drag from the text doesn't move the window.
                 let text = text.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
-                linked(text.when(*strikethrough, |text| text.line_through()), link)
+                let line = link.as_ref().map(|_| wrapped_text::underline_at(font, *color, *size, area.size.width, window, cx));
+                linked(text.when(*strikethrough, |text| text.line_through()).children(line.map(|line| line(group(index)))), link)
             }
         }
     }
@@ -848,7 +850,7 @@ impl RenderOnce for HtmlText {
         let height = layout.place_text(&block, 0., 0., self.width);
         let paints = layout.paints;
         let open: OpenLink = Rc::new(|link, _, cx| cx.open_url(link));
-        let paints = paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, &open, cx));
+        let paints = paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, &open, window, cx));
         div().relative().w(px(self.width)).h(px(height)).children(paints)
     }
 }
@@ -992,12 +994,12 @@ impl PaneScroll {
 
 impl PlacedPane {
     /// Without `menu` the button in the corner has nothing to open.
-    pub fn render(&self, scroll: &PaneScroll, open: &OpenLink, menu: Option<&OpenMenu>, cx: &App) -> gpui::Div {
+    pub fn render(&self, scroll: &PaneScroll, open: &OpenLink, menu: Option<&OpenMenu>, window: &Window, cx: &App) -> gpui::Div {
         let shown = -f32::from(scroll.handle.offset().y);
         let shown = shown - self.height..shown + 2. * self.height;
         let visible = |(_, (area, _)): &(usize, &(Bounds<f32>, Paint))| area.bottom() > shown.start && area.top() < shown.end;
         let paints = self.paints.iter().enumerate().filter(visible);
-        let text = paints.map(|(index, (area, paint))| paint.render(index, area, open, cx));
+        let text = paints.map(|(index, (area, paint))| paint.render(index, area, open, window, cx));
         let text = div().relative().w_full().h(px(self.text_height)).children(text);
         let view = div().id("documentation").size_full().overflow_y_scroll().track_scroll(&scroll.handle).child(text);
         // Its menu: the documentation tool window, the font size and other settings.

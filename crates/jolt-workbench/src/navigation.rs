@@ -266,8 +266,12 @@ impl NavigationProvider for Navigator {
                 }
                 Some((usages, source)) => {
                     let usages = usages.in_scope(source.usage_scope(popup::default_scope(&source)));
-                    let search = UsageSearch::Language(usages);
-                    self.editors.update(cx, |_, cx| cx.emit(EditorAreaEvent::ShowUsages(search))).unwrap_or_default()
+                    let event = if action == "FindUsages" {
+                        EditorAreaEvent::ShowUsages(UsageSearch::Language(usages))
+                    } else {
+                        EditorAreaEvent::ShowUsagesOptions(usages)
+                    };
+                    self.editors.update(cx, |_, cx| cx.emit(event)).unwrap_or_default()
                 }
                 None => editor.update(cx, |editor, cx| editor.nowhere_to_go(action, window, cx)),
             };

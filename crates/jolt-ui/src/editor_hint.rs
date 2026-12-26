@@ -15,21 +15,28 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Hsla, IntoElement, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, SharedString, Styled, Window, canvas, div,
-    px,
+    AnyElement, App, Div, Hsla, InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, SharedString,
+    Styled, Window, canvas, div, px,
 };
 
+use crate::FontMetrics;
 use crate::balloon::{self, BalloonStyle, Placement, Position};
 use crate::ide_tooltip::{AUTO_DISMISS_DEAD_ZONE, TooltipLook, contains, is_movement_towards};
 use crate::popup_window::{PopupCornerType, corner_radius};
 use crate::theme::ActiveTheme;
-use crate::wrapped_text::{Run, WrappedText, height, layout, natural_width, soft_breaks};
+use crate::wrapped_text::{Run, WrappedText, height, layout, layout_spaced, natural_width, soft_breaks};
 
 /// `LimitedWidthJBHtmlPane.getPreferredSize`: the most of the frame's width the text takes.
 const FIT_WIDTH: f32 = 0.8;
 /// `AllIcons.General.BalloonError`'s size, and `HintLabel`'s gap after it.
 const ICON_SIZE: f32 = 16.;
 const ICON_GAP: f32 = 6.;
+
+/// A paragraph after the text (`<p style="margin-top:5pt;">`): its margin and the padding and line height of
+/// `JBHtmlPaneStyleSheetRulesProvider`'s paragraphs, 4 of whose pixels Swing takes for 5.
+const PARAGRAPH_MARGIN: f32 = 5.;
+const PARAGRAPH_PADDING: f32 = 5.;
+const PARAGRAPH_LINE_HEIGHT: f32 = 1.25;
 
 /// `HintHint.Status`.
 #[derive(Clone, Copy, PartialEq)]
@@ -136,11 +143,55 @@ pub(crate) fn place(
     balloon::place(style, content, (line.0, y), position, pane)
 }
 
+/// A link on a line of its own under a hint's text.
+#[derive(Clone)]
+pub struct HintLink {
+    pub text: SharedString,
+    /// Plain text after it, as its shortcut.
+    pub suffix: SharedString,
+    pub run: Rc<dyn Fn(&mut Window, &mut App)>,
+}
+
+/// The lines of a hint, one part under the other, and how large they are.
+struct Lines {
+    width: f32,
+    height: f32,
+    fit_width: f32,
+    size: Pixels,
+    element: Div,
+}
+
+impl Lines {
+    /// Adds `runs`, whose lines are `line_height` times as tall as the font.
+    fn add(&mut self, runs: Vec<Run>, line_height: Option<f32>, window: &Window, cx: &App) {
+        let lines = layout_spaced(&runs, self.fit_width, self.size, false, line_height, window, cx);
+        // Laid out in the most it may take: at its own width, rounding could wrap a text that fits.
+        let text = WrappedText::new(runs.clone(), self.fit_width, self.size).line_height(line_height);
+        self.put(&runs, height(&lines), text, window, cx);
+    }
+
+    /// Adds a line whose first run is a link.
+    fn add_link(&mut self, runs: Vec<Run>, open: Rc<dyn Fn(&SharedString, &mut Window, &mut App)>, window: &Window, cx: &App) {
+        let tall = height(&layout(&runs, self.fit_width, self.size, false, window, cx));
+        let text = WrappedText::new(runs.clone(), self.fit_width, self.size).links(vec![Some(SharedString::default()), None], open);
+        self.put(&runs, tall, text, window, cx);
+    }
+
+    fn put(&mut self, runs: &[Run], tall: f32, text: WrappedText, window: &Window, cx: &App) {
+        self.width = self.width.max(natural_width(runs, self.size, window, cx).min(self.fit_width));
+        let element = std::mem::replace(&mut self.element, div());
+        self.element = element.child(div().absolute().left_0().top(px(self.height)).child(text));
+        self.height += tall;
+    }
+}
+
 /// A hint's text and where it goes, with what the mouse did since it showed.
 #[derive(Clone)]
 pub struct EditorHint {
     pub text: SharedString,
     pub position: Position,
+    paragraph: Option<SharedString>,
+    link: Option<HintLink>,
     status: Status,
     previous: Rc<Cell<Option<(f32, f32)>>>,
     hide_request: Rc<Cell<u64>>,
@@ -148,7 +199,25 @@ pub struct EditorHint {
 
 impl EditorHint {
     pub fn new(text: impl Into<SharedString>, position: Position) -> Self {
-        Self { text: text.into(), position, status: Status::Info, previous: Default::default(), hide_request: Default::default() }
+        Self {
+            text: text.into(),
+            position,
+            paragraph: None,
+            link: None,
+            status: Status::Info,
+            previous: Default::default(),
+            hide_request: Default::default(),
+        }
+    }
+
+    /// A paragraph after the text.
+    pub fn paragraph(self, text: Option<impl Into<SharedString>>) -> Self {
+        Self { paragraph: text.map(Into::into), ..self }
+    }
+
+    /// A link on the last line, which hides the hint.
+    pub fn link(self, link: HintLink) -> Self {
+        Self { link: Some(link), ..self }
     }
 
     /// `HintHint.Status.Error`.
@@ -190,8 +259,29 @@ impl EditorHint {
         let viewport = window.viewport_size();
         let pane = (f32::from(viewport.width), f32::from(viewport.height));
         let fit_width = (pane.0 * FIT_WIDTH).trunc();
-        let runs = vec![Run::new(soft_breaks(&self.text), font, foreground)];
-        let width = natural_width(&runs, size, window, cx).min(fit_width);
+        let on_hide: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(on_hide);
+        let mut text = Lines { width: 0., height: 0., fit_width, size, element: div().relative() };
+        text.add(vec![Run::new(soft_breaks(&self.text), font.clone(), foreground)], None, window, cx);
+        if let Some(paragraph) = &self.paragraph {
+            text.height += PARAGRAPH_MARGIN + PARAGRAPH_PADDING;
+            text.add(vec![Run::new(soft_breaks(paragraph), font.clone(), foreground)], Some(PARAGRAPH_LINE_HEIGHT), window, cx);
+            text.height += PARAGRAPH_PADDING;
+            if self.link.is_some() {
+                // The `<br>` after the paragraph is a line of its own.
+                text.height += FontMetrics::new(&cx.theme().ui_font_family, size, gpui::FontWeight::NORMAL, cx).height as f32;
+            }
+        }
+        if let Some(link) = &self.link {
+            let color = cx.theme().color_or("Link.activeForeground", 0x548AF7);
+            let runs = vec![Run::new(link.text.clone(), font.clone(), color), Run::new(link.suffix.clone(), font, foreground)];
+            let (run, hide) = (link.run.clone(), on_hide.clone());
+            let open = move |window: &mut Window, cx: &mut App| {
+                hide(window, cx);
+                run(window, cx);
+            };
+            text.add_link(runs, Rc::new(move |_, window, cx| open(window, cx)), window, cx);
+        }
+        let Lines { width, height: text_height, element: text, .. } = text;
         // `HintLabel`: the status's icon at the top left, a gap from the text.
         let status_icon = match self.status {
             Status::Info => None,
@@ -199,14 +289,13 @@ impl EditorHint {
             Status::Error => Some("expui/status/error.svg"),
         };
         let icon = if status_icon.is_some() { ICON_SIZE + ICON_GAP } else { 0. };
-        let text_height = height(&layout(&runs, fit_width, size, false, window, cx));
         let content = (icon + width, if status_icon.is_some() { text_height.max(ICON_SIZE) } else { text_height });
         let placement = place(&style, content, line, line_height, self.position, pane);
-        let watch = self.watch_mouse(placement, style, Rc::new(on_hide));
-        // Laid out in the most it may take: at its own width, rounding could wrap a text that fits.
+        let watch = self.watch_mouse(placement, style, on_hide);
+        // The text's pane takes the mouse; the balloon around it doesn't (`setBlockClicksThroughBalloon` is off).
         let text = div()
             .relative()
-            .child(div().pl(px(icon)).child(WrappedText::new(runs, fit_width, size)))
+            .child(div().pl(px(icon)).child(text.w(px(width)).h(px(text_height)).occlude()))
             .children(status_icon.map(|path| div().absolute().left_0().top_0().child(crate::icon(path))))
             .child(watch)
             .into_any_element();

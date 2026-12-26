@@ -601,7 +601,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         "MoveElementLeft" | "MoveElementRight" => item.enabled = editor.can_move_element,
         "PasteMultiple" | "GotoLine" | "GotoCustomRegion" | "GotoNextError" | "GotoPreviousError" => {}
         "ShowErrorDescription" => item.enabled = editor.problem,
-        "GotoNextElementUnderCaretUsage" | "GotoPrevElementUnderCaretUsage" | "HighlightUsagesInFile" => {}
+        "GotoNextElementUnderCaretUsage" | "GotoPrevElementUnderCaretUsage" | "HighlightUsagesInFile" | "FindUsagesInFile" => {}
         "CommentByLineComment" => item.enabled = editor.comments.0,
         "CommentByBlockComment" => item.enabled = editor.comments.1,
         "MethodDown" | "MethodUp" => item.enabled = editor.structure,
@@ -653,6 +653,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "EditorToggleCase" => {}
         "CompareClipboardWithSelection" | "ReplaceInPath" | "FindInPath" | "CopyReference" | "ShowIntentionActions" | "Generate" => {}
         "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" | "GotoRelated" | "FindUsages" | "ShowUsages" => {}
+        "ShowSettingsAndFindUsages" => {}
         crate::file_structure_popup::ACTION => item.enabled = editor.structure,
         "CallHierarchy" => item.enabled = editor.hierarchies.0,
         "TypeHierarchy" => item.enabled = editor.hierarchies.1,

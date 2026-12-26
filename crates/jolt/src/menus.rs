@@ -33,6 +33,7 @@ const IMPLEMENTED: &[&str] = &[
     "SearchEverywhere",
     "TextSearchAction",
     "RecentLocations",
+    "ShowRecentFindUsagesGroup",
     "ShowNavBar",
     "NavBarLocationTop",
     "NavBarLocationBottom",

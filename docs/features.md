@@ -1274,8 +1274,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     Editor Appearance page works.
   - Highlights that touch, from one line to the next, join into one shape. So do find matches.
   - Next and Previous Highlighted Usage (⌃⌥↓, ⌃⌥↑) go through them, and round the file's ends.
-  - Highlight Usages in File (⇧⌘F7) keeps them highlighted while the caret moves on, for several things at once. Again on
-    one of them takes its highlights away, Escape all. Find Next and Previous then go through them; at the last a hint says so.
+  - Highlight Usages in File (⇧⌘F7), and Find Usages in File (⌘F7), which does the same, keep them highlighted while the
+    caret moves on, for several things at once. Again on one of them takes its highlights away, Escape all. Find Next and
+    Previous then go through them; at the last a hint says so.
   - Highlight Usages with text selected, or on a word in a file without a server, opens the find bar for it. If the bar
     is open already, it looks for both.
 - **Missing:**
@@ -1922,21 +1923,27 @@ What the language servers tell about a declaration, in a row of its own above it
     [Find tool window](#find-tool-window) with everything it has (grouping, preview, excluding).
   - Rerun, which follows the name as its file is edited; unsaved text counts.
   - The name searched for, under Targets, leads back to where it was searched from.
-  - No usages: a balloon. No name at the caret: IntelliJ's hint.
+  - No usages: a balloon, whose link opens the options. No name at the caret: IntelliJ's hint.
+  - The options dialog (Find Usages Settings…, ⌥⇧⌘F7; also the Settings button and the balloon's link): the scope, which stays
+    the next searches' one, and whether the results get a tab of their own.
+  - Recent Find Usages, in the Edit menu and in the menu of the results: the last 15 searches, Find in Files' and Replace in
+    Files' too. Choosing one searches again.
 - **Differs:**
+  - A repeated search in a file that has been closed opens it, as servers look from open files only.
+  - A repeated Replace in Files is a replace again; in IntelliJ it turns into a plain search.
   - The texts are those IntelliJ has for Java ("Usages of area", "area in Project Files"). For a language
     server it shows only a place ("main.rs:4:4").
   - The declaration isn't among the usages, as for Java.
 - **Missing:**
-  - The options dialog (⌥⇧⌘F7, the Settings button, the balloon's link).
+  - The "…" button beside the scopes, which edits them.
   - The hint for a word that isn't a name (a keyword): it says there are no usages.
   - Kinds of usages (calls, reads, writes, imports): all are "Unclassified" but those in comments and
     strings. The filters for read and write access have no effect.
-  - Recent Find Usages; find usages of a file from the Project view.
+  - Find usages of a file from the Project view.
 - **Checked:** with rust-analyzer: one, several and no usages, no name, a rerun after an unsaved edit,
-  implementations in the tool window. Against the reference, dark: the hint; dark and light: the
-  implementations list with its button.
-- **Not checked:** many usages in a large project; other servers; Windows and Linux.
+  implementations in the tool window, every way to the options and recent searches. Against the reference, dark: the hint;
+  dark and light: the implementations list with its button, the options dialog; light: the recent searches' lists.
+- **Not checked:** many usages in a large project; other servers; underscores in the recent searches' names; Windows and Linux.
 
 #### Hierarchies
 
@@ -1970,18 +1977,18 @@ What the language servers tell about a declaration, in a row of its own above it
     double click or Enter goes there).
   - The first 100, then "more usages"; "usages outside" a scope searches everywhere.
   - Pressed again, it searches All Places. ⌥F7 or the pin button moves the usages to the Find tool window.
-  - Hints for no usages, the only usage, and usages all on one line.
+  - Hints for no usages, the only usage, and usages all on one line, with a link to the options.
+  - The gear and ⌥⇧⌘F7: the options dialog of [Find Usages](#find-usages), then the popup again.
   - Speed search, arrows, Home, End, Enter, Escape, hover selection, resizing, moving by its header.
 - **Differs:** the title is the name and its place; IntelliJ's names the kind ("Method area(int)").
 - **Missing:**
-  - The options dialog behind the gear, and its link in the hints.
   - The filters hide nothing, as usages have no kinds; so no "filtered out" row, and no imports filter.
   - The File Structure option, clipping of long paths, local scopes, keeping the preview's proportion.
-- **Checked:** against the reference, dark and light: the list; light: the preview; light: the options menu;
+- **Checked:** against the reference, dark and light: the list; light: the preview, the options menu, the hints with their link;
   dark: the scope menu. With rust-analyzer: the keys and clicks above, "more usages" and timing on this
   repository (about 1.5 s for 100 usages).
-- **Not checked:** the shadow and borders on screen; near the screen's edges; "usages outside", the "Current"
-  tag and the hints against the reference; other servers; Windows and Linux.
+- **Not checked:** the shadow and borders on screen; near the screen's edges; "usages outside" and the
+  "Current" tag against the reference; other servers; Windows and Linux.
 
 #### Find in Files
 
@@ -2174,7 +2181,7 @@ What the language servers tell about a declaration, in a row of its own above it
   - Results in the project's configuration files (`.idea`, `*.iml`, `*.ipr`, `*.iws`) are left out, and
     a balloon offers to include them. Find in Files leaves them out too.
 - **Missing:**
-  - Export to Text File, Recent Find Usages, grouping by File Structure, Help.
+  - Export to Text File, grouping by File Structure, Help.
   - The balloon's note on files too large to search.
   - Progress in the status bar and on the tab, and "Occurrence N of M" and the count of replaced
     results there.

@@ -1449,6 +1449,12 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `crates/jolt-workbench/src/usage_view/popup.rs` stores none.
 - **Fork:** remember the size.
 
+### Find Usages' options have a check box that must stay checked
+
+- **IntelliJ:** the only choice under "Find:" is Usages, and the Find button is disabled without it (`UsageOptionsDialog`).
+- **Jolt:** `crates/jolt-workbench/src/usage_view/options_dialog.rs`.
+- **Fork:** leave the group out, or fill it with the kinds of usages to look for.
+
 ### The usages popup's file names sit a pixel low
 
 - **IntelliJ:** a cell is centered by its preferred height but laid out with the row's
