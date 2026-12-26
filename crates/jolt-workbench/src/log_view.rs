@@ -20,7 +20,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use chrono::{Local, TimeZone as _};
+use chrono::Local;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -36,6 +36,7 @@ use jolt_ui::{ActionButton, ActiveTheme, FontMetrics};
 
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
+pub(crate) use jolt_ui::date_format::{TIME_FORMAT, pretty_date};
 use jolt_ui::list_selection::{self, ListSelection, RowShape};
 use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 
@@ -100,9 +101,6 @@ const MAX_ROWS_TO_CALC_WIDTH: usize = 1000;
 /// `GitRefManager.REMOTE_TABLE_SEPARATOR`.
 const REMOTE_TABLE_SEPARATOR: &str = " & ";
 const MAX_DYNAMIC_COLUMN_WIDTH: f32 = 300.;
-/// `DateFormatUtil`'s times take the narrow no-break space that the locale data puts before the
-/// day period ("10:51\u{202F}am").
-pub(crate) const TIME_FORMAT: &str = "%-I:%M\u{202F}%P";
 /// The splitters' default proportions: the branches beside the log
 /// (`BranchesInGitLogUiFactoryProvider`, "vcs.branch.view.splitter.proportion"), the table beside
 /// the details and the changes over the commit details (`MainFrame`, `CHANGES_SPLITTER_PROPORTION`
@@ -4183,8 +4181,6 @@ fn hovered_background(hovered: Option<Hsla>, background: Hsla) -> Hsla {
     gpui::Rgba { r: mix(from.r, to.r), g: mix(from.g, to.g), b: mix(from.b, to.b), a: 1. }.into()
 }
 
-/// `DateFormatUtil.formatPrettyDateTime`: moments or minutes ago, today or yesterday with the
-/// time, else the date and time.
 /// A commit's file icon: by name, as its file may be gone; plain text when the type is unknown.
 pub(crate) fn commit_file_icon(path: &Path) -> &'static str {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -4224,30 +4220,6 @@ fn name_in_standard_form(name: &str) -> String {
         Some((first, last)) => format!("{} {}", first.to_lowercase(), last.to_lowercase()),
         None if name.chars().all(|c| (' '..='~').contains(&c)) => name.to_lowercase(),
         None => name.to_owned(),
-    }
-}
-
-pub(crate) fn pretty_date(time: i64, now: &chrono::DateTime<Local>) -> String {
-    let Some(date) = Local.timestamp_opt(time, 0).single() else { return String::new() };
-    let elapsed = now.timestamp() - time;
-    let clock = date.format(TIME_FORMAT).to_string();
-    // `DateFormatUtil.doFormatPretty`: up to an hour and a minute ago, the minutes rounded
-    // (`Math.rint`) through `date.format.minutes.ago`'s choice: Moments, A minute, N minutes,
-    // and from 60, 1 hour.
-    if (0..=3600 + 60).contains(&elapsed) {
-        let minutes = (elapsed as f64 / 60.).round_ties_even() as i64;
-        match minutes {
-            0 => "Moments ago".into(),
-            1 => "A minute ago".into(),
-            2..=59 => format!("{minutes} minutes ago"),
-            _ => "1 hour ago".into(),
-        }
-    } else if date.date_naive() == now.date_naive() {
-        format!("Today {clock}")
-    } else if Some(date.date_naive()) == now.date_naive().pred_opt() {
-        format!("Yesterday {clock}")
-    } else {
-        format!("{}, {clock}", date.format("%d/%m/%Y"))
     }
 }
 
@@ -4367,18 +4339,6 @@ fn mig_center(row: f32, height: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pretty_dates_follow_date_format_util() {
-        let now = Local.timestamp_opt(1_800_000_000, 0).unwrap();
-        let ago = |seconds: i64| pretty_date(now.timestamp() - seconds, &now);
-        assert_eq!(ago(20), "Moments ago");
-        assert_eq!(ago(80), "A minute ago");
-        assert_eq!(ago(150), "2 minutes ago");
-        assert_eq!(ago(3590), "1 hour ago");
-        assert_eq!(ago(3650), "1 hour ago");
-        assert!(ago(3700).starts_with("Today") || ago(3700).starts_with("Yesterday"));
-    }
 
     #[test]
     fn asterisk_marks_another_committer() {

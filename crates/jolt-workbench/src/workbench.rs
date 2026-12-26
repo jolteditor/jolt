@@ -63,6 +63,7 @@ use crate::hierarchy_view::HierarchyViews;
 use crate::usage_view::UsageViewEvent;
 use crate::usage_view::contents::{UsageViews, UsageViewsEvent};
 
+pub(crate) mod app_updates;
 mod bookmarks;
 mod changes;
 mod content_tabs;
@@ -656,6 +657,14 @@ impl Workbench {
         });
         let problems_view = cx.new(|cx| crate::problems_view::ProblemsView::new(root.clone(), &editors, language_servers.clone(), cx));
         cx.observe(&problems_view, |_, _, cx| cx.notify()).detach();
+        // The update button. Updates begin after the first windows open.
+        let observe_updates = |cx: &mut Context<Self>| {
+            if let Some(updates) = crate::AppUpdate::get(cx) {
+                cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+            }
+        };
+        observe_updates(cx);
+        cx.observe_global::<crate::app_update::Shared>(move |_, cx| observe_updates(cx)).detach();
         cx.observe(&language_servers, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&problems_view, window, Self::problems_view_event).detach();
         let structure_view =
@@ -1018,6 +1027,7 @@ impl Workbench {
             ToolbarWidget::CloseFile => self.editors.update(cx, |editors, cx| editors.close_shown_file(window, cx)),
             // `SearchEverywhereAction`: the popup on its All tab.
             ToolbarWidget::SearchEverywhere => self.show_search_everywhere("AllTab", window, cx),
+            ToolbarWidget::Update => self.update_button_clicked(bounds, window, cx),
         }
     }
 

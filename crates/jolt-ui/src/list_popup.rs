@@ -1,6 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ui/popup/list/ListPopupImpl.java
+// - platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/ActionButton.java (showActionGroupPopup)
 // - platform/platform-impl/src/com/intellij/ui/popup/AbstractPopup.java
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/ToolWindowContentUi.java
 // - platform/platform-impl/src/com/intellij/ui/popup/list/PopupListElementRenderer.java
@@ -419,6 +420,8 @@ pub enum ListPopupEvent {
     /// A row's other actions are asked for ([`InlineButton::more`]). [`PopupWindow`] shows them, and has the popup tell the one
     /// chosen.
     More(Vec<ListEntry>),
+    /// The pointer selected another row, in a popup whose submenus show on hover: the step after this one closes.
+    Hovered,
     Dismissed,
 }
 
@@ -655,7 +658,22 @@ pub struct ListPopup {
     expandable: crate::expandable_items::ExpandableItemsHandler<usize>,
     expandable_seen: (Option<usize>, usize),
     scale_fit: Option<ScaleFit>,
+    submenus_on_hover: Option<SubmenusOnHover>,
 }
+
+/// `MyMouseMotionListener` with `setShowSubmenuOnHover`: a submenu opens as the pointer rests on its row.
+#[derive(Default)]
+struct SubmenusOnHover {
+    /// The row the pointer selected last, and the timer that opens its submenu.
+    last: Option<usize>,
+    timer: Option<gpui::Task<()>>,
+    /// Where the submenu that is open shows on the screen, and whether the pointer is on its way there.
+    child: Option<gpui::Bounds<Pixels>>,
+    tracker: crate::highlight_hover_popup::MouseMovementTracker,
+}
+
+/// `myShowSubmenuTimer`.
+const SUBMENU_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// `QuickChangeIdeScaleAction.fitToUiScale` and its `PopupSession`.
 struct ScaleFit {
@@ -709,6 +727,7 @@ impl ListPopup {
             expandable: Default::default(),
             expandable_seen: (None, 0),
             scale_fit: None,
+            submenus_on_hover: None,
         }
     }
 
@@ -1307,8 +1326,44 @@ impl ListPopup {
     }
 
     /// The mouse over a row: it is selected (`MyMouseMotionListener`), and becomes the hint's key.
-    fn mouse_over(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Where the next step shows, if there is one.
+    fn set_child(&mut self, child: Option<gpui::Bounds<Pixels>>) {
+        if let Some(submenus) = &mut self.submenus_on_hover {
+            submenus.child = child;
+            submenus.tracker.reset();
+        }
+    }
+
+    /// `mouseMoved` of a row that is selectable, with `position` in the window.
+    fn hover_row(&mut self, index: usize, position: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let is_group = matches!(self.entries.get(index), Some(ListEntry::Item(item)) if item.submenu && item.enabled);
+        let Some(submenus) = &mut self.submenus_on_hover else { return self.set_selected(index, cx) };
+        let location = window.bounds().origin + position;
+        if submenus.last == Some(index) || submenus.child.is_some() && submenus.tracker.is_moving_towards(location, submenus.child) {
+            return;
+        }
+        submenus.last = Some(index);
+        submenus.timer = is_group.then(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SUBMENU_DELAY).await;
+                this.update(cx, |this, cx| {
+                    let rests = this.submenus_on_hover.as_ref().is_some_and(|submenus| submenus.last == Some(index));
+                    if rests
+                        && this.selected == Some(index)
+                        && let Some(id) = this.selected_id()
+                    {
+                        cx.emit(ListPopupEvent::Chosen(id));
+                    }
+                })
+                .ok();
+            })
+        });
         self.set_selected(index, cx);
+        cx.emit(ListPopupEvent::Hovered);
+    }
+
+    fn mouse_over(&mut self, index: usize, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.hover_row(index, position, window, cx);
         self.select_button(None, cx);
         if self.style.width.is_some() {
             let focused = self.focus_handle(cx).is_focused(window);
@@ -1636,6 +1691,10 @@ impl ListPopup {
 
     /// `clicked` has the modifiers of a click; none for a key.
     fn choose(&mut self, index: usize, clicked: Option<gpui::Modifiers>, cx: &mut Context<Self>) {
+        // `cancelSubmenuTimer`: what is chosen shows its submenu at once.
+        if let Some(submenus) = &mut self.submenus_on_hover {
+            submenus.timer = None;
+        }
         if let Some(ListEntry::Item(item)) = self.entries.get(index)
             && item.enabled
         {
@@ -2285,7 +2344,9 @@ impl Render for ListPopup {
                             )
                         })
                         .child(div().absolute().top_0().left_0().size_full().child(content))
-                        .on_mouse_move(cx.listener(move |this, _, _, cx| this.set_selected(index, cx)))
+                        .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, window, cx| {
+                            this.hover_row(index, event.position, window, cx)
+                        }))
                         .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                             this.set_selected(index, cx);
                             this.choose(index, Some(event.modifiers()), cx);
@@ -2475,7 +2536,7 @@ impl Render for ListPopup {
                                 this.pointer = Some(event.position);
                                 return;
                             }
-                            this.mouse_over(index, window, cx)
+                            this.mouse_over(index, event.position, window, cx)
                         }))
                         .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                             this.set_selected(index, cx);
@@ -2861,6 +2922,7 @@ impl PopupWindow {
             ListPopupEvent::Chosen(_) if popup.read(cx).style.keep_open => {}
             ListPopupEvent::Chosen(id) => chosen(Some(id.clone()), cx),
             ListPopupEvent::Dismissed => chosen(None, cx),
+            ListPopupEvent::Hovered => {}
             ListPopupEvent::More(entries) => {
                 if let Some(handle) = own.get() {
                     Self::open_next(entries.clone(), &popup, handle, &opened, cx);
@@ -3084,6 +3146,7 @@ impl PopupChain {
             cx.new(|cx| {
                 let mut popup = ListPopup::new(None, shown, cx);
                 popup.set_toggles(Toggles::new(move |id, cx| perform(id, cx), move |cx| Some(now(group.as_deref(), cx))));
+                popup.submenus_on_hover = Some(SubmenusOnHover::default());
                 popup
             })
         };
@@ -3091,7 +3154,11 @@ impl PopupChain {
         let size = first.read(cx).size_for_window(parent, cx);
         let origin = crate::popup_window::fitted(origin, size, parent, cx);
         let on_event = move |chain: &Self, level: usize, event: &ListPopupEvent, cx: &mut App| {
-            let ListPopupEvent::Chosen(id) = event else { return };
+            let id = match event {
+                ListPopupEvent::Chosen(id) => id,
+                ListPopupEvent::Hovered => return chain.close_steps(level + 1, cx),
+                _ => return,
+            };
             let popup = chain.step(level);
             let is_group = popup.is_some_and(|popup| {
                 let of = |entry: &ListEntry| matches!(entry, ListEntry::Item(item) if item.id == *id && item.submenu);
@@ -3114,6 +3181,8 @@ impl PopupChain {
         self.close_steps(level + 1, cx);
         let Some((parent, Some(handle))) = self.0.borrow().steps.get(level).cloned() else { return };
         let Some((origin, size)) = step_place(&parent, handle, &popup, cx) else { return };
+        // After the step before it is forgotten.
+        cx.defer(move |cx| parent.update(cx, |parent, _| parent.set_child(Some(gpui::Bounds::new(origin, size.map(px))))));
         self.open_window(popup, origin, size, cx);
     }
 
@@ -3224,6 +3293,10 @@ impl PopupChain {
 
     /// Closes the steps from `level` on.
     pub fn close_steps(&self, level: usize, cx: &mut App) {
+        if let Some(parent) = level.checked_sub(1).and_then(|level| self.step(level)) {
+            // Its own update may be what closes them.
+            cx.defer(move |cx| parent.update(cx, |parent, _| parent.set_child(None)));
+        }
         let removed: Vec<_> = {
             let mut state = self.0.borrow_mut();
             let at = level.min(state.steps.len());

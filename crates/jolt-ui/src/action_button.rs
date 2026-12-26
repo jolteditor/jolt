@@ -29,7 +29,7 @@ pub fn on_press_with_bounds(element: gpui::Div, press: impl Fn(&gpui::Bounds<Pix
     })
 }
 
-fn capture_bounds(element: gpui::Div) -> (gpui::Div, std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>) {
+pub(crate) fn capture_bounds(element: gpui::Div) -> (gpui::Div, std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>) {
     let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
     let painted = bounds.clone();
     let element = element

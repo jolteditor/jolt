@@ -1,9 +1,13 @@
-//! Updates of Jolt itself. There is no UI for them yet: this starts and ends what `jolt_update` does while Jolt runs.
+//! Updates of Jolt itself: this starts and ends what `jolt_update` does while Jolt runs, and tells the UI of it.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{App, AppContext as _, Global};
+#[cfg(any(feature = "debug-port", feature = "update-test"))]
+use gpui::Global;
+use gpui::{App, AppContext as _, SharedString};
+use jolt_settings::UpdateService;
 use jolt_update::{Channel, Source, Updater, Updates};
 
 /// What is packaged is built with `JOLT_VERSION`: only this crate is built again for it.
@@ -19,6 +23,8 @@ const COMMIT: &str = match option_env!("JOLT_COMMIT") {
 /// Before the folders of projects on the command line, all of which are opened: those of the version before.
 pub const REOPEN: &str = "--reopen";
 
+/// Of what is shown of a commit.
+const COMMIT_LENGTH: usize = 7;
 const POLL: Duration = Duration::from_millis(50);
 /// By then the helper that installed this version has ended.
 const CLEAN_UP_DELAY: Duration = Duration::from_secs(5);
@@ -32,39 +38,77 @@ pub fn app_id() -> &'static str {
     if is_canary() { "com.jolteditor.JoltCanary" } else { "com.jolteditor.Jolt" }
 }
 
+#[cfg(any(feature = "debug-port", feature = "update-test"))]
 struct SelfUpdates {
-    #[cfg_attr(
-        not(any(feature = "debug-port", feature = "update-test")),
-        expect(dead_code, reason = "held for its lock until there is a UI")
-    )]
     updater: Arc<Updater>,
 }
 
+#[cfg(any(feature = "debug-port", feature = "update-test"))]
 impl Global for SelfUpdates {}
 
-/// Only does something in an install that updates itself.
+/// The name that the user knows this app by.
+fn product() -> &'static str {
+    if is_canary() { "Jolt Canary" } else { "Jolt" }
+}
+
+/// What the settings page tells of this version; `check` is there if Jolt updates itself.
+fn describe(updated_by: Option<SharedString>, updates_itself: bool, cx: &mut App) {
+    let build = option_env!("JOLT_COMMIT").map(|commit| format!("Built from {}", &commit[..commit.len().min(COMMIT_LENGTH)]));
+    cx.set_global(UpdateService {
+        version: format!("{} {VERSION}", product()).into(),
+        build: build.unwrap_or_else(|| "Built from source".into()).into(),
+        updated_by,
+        check: updates_itself.then(|| Rc::new(jolt_workbench::check_for_updates_over) as _),
+    });
+}
+
 pub fn init(cx: &mut App) {
     let updates = Updates::of_running();
     log::info!("Jolt {VERSION} from {COMMIT}, updated by: {updates:?}");
-    let Updates::Itself(install) = updates else { return };
+    let install = match updates {
+        Updates::Itself(install) => install,
+        Updates::By { manager, command } => {
+            let how = match command {
+                Some(command) => format!("{manager} updates {}. To get the newest version, run: {command}", product()),
+                None => format!("{manager} updates {}.", product()),
+            };
+            return describe(Some(how.into()), false, cx);
+        }
+        Updates::Unknown => return describe(None, false, cx),
+    };
+    describe(None, true, cx);
     let version = VERSION.parse().expect("the version is a semantic one");
     let Some(caches) = jolt_settings::caches_dir() else { return };
-    let source = source(Channel::of(&version));
+    let channel = Channel::of(&version);
+    let source = source(channel);
     let updater = match Updater::new(install, version, source, caches) {
         Ok(updater) => Arc::new(updater),
         Err(error) => return log::error!("no updates: {error:#}"),
     };
+    let mut failed = None;
     if let Some(outcome) = updater.take_outcome() {
         match outcome.failure {
             None => log::info!("updated from {} to {}", outcome.from, outcome.to),
-            Some(failure) => log::error!("not updated to {}: {failure}", outcome.to),
+            Some(failure) => {
+                log::error!("not updated to {}: {failure}", outcome.to);
+                failed = Some(format!("{} {} could not be installed: {failure}", product(), outcome.to));
+            }
         }
     }
+    #[cfg(any(feature = "debug-port", feature = "update-test"))]
     cx.set_global(SelfUpdates { updater: updater.clone() });
+    // The test of updates goes through one by itself.
+    if !cfg!(feature = "update-test") {
+        jolt_workbench::AppUpdate::init(updater.clone(), product().into(), VERSION.into(), channel, REOPEN.into(), cx);
+        crate::menus::refresh(cx);
+    }
     cx.spawn(async move |cx| {
         // Any window will do: the first may be the question whether to trust a project.
         while cx.update(|cx| cx.windows().is_empty()) {
             cx.background_executor().timer(POLL).await;
+        }
+        if let Some(failure) = failed {
+            cx.update(|cx| jolt_workbench::tell_update_failed(failure, cx));
         }
         #[cfg(feature = "update-test")]
         if std::env::var_os("JOLT_UPDATE_FEED").is_some() {

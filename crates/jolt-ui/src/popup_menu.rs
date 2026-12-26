@@ -1331,7 +1331,7 @@ impl ContextMenu {
                 ListPopupEvent::Chosen(id) => Some(id.clone()),
                 ListPopupEvent::Dismissed => None,
                 // Its window shows them.
-                ListPopupEvent::More(_) => return,
+                ListPopupEvent::More(_) | ListPopupEvent::Hovered => return,
             };
             Self::closed(view, menu, chosen, on_choose.as_ref(), window, cx);
         });

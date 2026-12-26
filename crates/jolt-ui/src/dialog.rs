@@ -334,6 +334,7 @@ pub struct DialogWrapper {
     buttons: Vec<DialogButton>,
     help: bool,
     content_border: bool,
+    south_insets: SouthInsets,
     south_additional: Option<SouthAdditional>,
     do_not_ask: Option<DoNotAsk>,
     left_buttons: Vec<DialogButton>,
@@ -390,6 +391,20 @@ impl Focusable for DialogWrapper {
     }
 }
 
+/// The room around what the south panel holds (its border).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SouthInsets {
+    pub top: f32,
+    pub side: f32,
+    pub bottom: f32,
+}
+
+impl Default for SouthInsets {
+    fn default() -> Self {
+        Self { top: SOUTH_TOP, side: INSET_X, bottom: INSET_Y }
+    }
+}
+
 /// What a dialog shows.
 pub struct DialogOptions {
     pub title: SharedString,
@@ -410,6 +425,7 @@ pub struct DialogOptions {
     /// Whether the content sits inside the content pane's insets (`createContentPaneBorder`), or
     /// fills the dialog's sides and top as it does when that border is null.
     pub content_border: bool,
+    pub south_insets: SouthInsets,
     pub south_additional: Option<SouthAdditional>,
     pub do_not_ask: Option<DoNotAsk>,
     /// The buttons at the south panel's left (`createLeftSideActions`).
@@ -441,6 +457,7 @@ impl DialogOptions {
             buttons: Vec::new(),
             help: false,
             content_border: true,
+            south_insets: SouthInsets::default(),
             south_additional: None,
             do_not_ask: None,
             left_buttons: Vec::new(),
@@ -475,7 +492,7 @@ impl DialogWrapper {
     /// The size of what the south panel holds, for [`window_size_for`].
     fn south_size(&self) -> Option<Size<f32>> {
         let height = self.south_additional.as_ref().map_or(0., |panel| panel.height);
-        self.has_south.then(|| size(f32::from(self.min_width) - 2. * INSET_X, height))
+        self.has_south.then(|| size(f32::from(self.min_width) - 2. * self.south_insets.side, height))
     }
 
     /// Opens a dialog over `parent` (`DialogWrapper.show`); `on_close` runs once it closes.
@@ -499,12 +516,12 @@ impl DialogWrapper {
         // `createSouthPanel`, `JBUI.Borders.empty(8, 12)`).
         let south = size(south_width, options.south_additional.as_ref().map_or(0., |panel| panel.height));
         let south = options.has_south().then_some(south);
-        let window_size = window_size_for(content_size, options.content_border, south, cx);
+        let window_size = window_size_for(content_size, options.content_border, south, options.south_insets, cx);
         // The dialog's least size: its content pane's minimum (`BorderLayout.minimumLayoutSize`),
         // the content's minimum or the south panel's, whichever is wider.
         let min_size = match (options.window_min_size, options.content_min_size) {
             (Some(min), _) => min.map(px),
-            (None, Some(min)) => window_size_for(min, options.content_border, south, cx),
+            (None, Some(min)) => window_size_for(min, options.content_border, south, options.south_insets, cx),
             (None, None) => window_size,
         };
         let window_size = options.initial_size.map_or(window_size, |initial| initial.map(px).max(&min_size));
@@ -550,6 +567,7 @@ impl DialogWrapper {
             buttons,
             help,
             content_border,
+            south_insets,
             south_additional,
             do_not_ask,
             left_buttons,
@@ -575,6 +593,7 @@ impl DialogWrapper {
                 buttons,
                 help,
                 content_border,
+                south_insets,
                 south_additional,
                 do_not_ask,
                 left_buttons,
@@ -588,7 +607,7 @@ impl DialogWrapper {
                 error,
                 before_close,
                 keep_place,
-                min_width: px(south_width + 2. * INSET_X),
+                min_width: px(south_width + 2. * south_insets.side),
                 size: window_size,
                 error_shown: false,
                 resizing: None,
@@ -796,10 +815,10 @@ pub fn show_native_title(window: &Window) {
 /// A dialog window's size around content of a size, no narrower than its south panel.
 /// The window around a content of this size; `south` is the size of what the south panel holds, whose height the buttons
 /// give when they are higher, or none without a south panel.
-fn window_size_for(content: Size<f32>, border: bool, south: Option<Size<f32>>, cx: &App) -> Size<Pixels> {
+fn window_size_for(content: Size<f32>, border: bool, south: Option<Size<f32>>, insets: SouthInsets, cx: &App) -> Size<Pixels> {
     let (inset_x, inset_y) = if border { (INSET_X, INSET_Y) } else { (0., 0.) };
     let south = south.map_or(size(0., if border { INSET_Y } else { 0. }), |south| {
-        size(south.width + 2. * INSET_X, SOUTH_TOP + button::height(cx).max(south.height) + INSET_Y)
+        size(south.width + 2. * insets.side, insets.top + button::height(cx).max(south.height) + insets.bottom)
     });
     let width = (content.width + 2. * inset_x).max(south.width);
     let height = title_bar_height() + inset_y + content.height + south.height;
@@ -861,7 +880,7 @@ impl Render for DialogWrapper {
             if packed.times != self.packed {
                 self.packed = packed.times;
                 let width = self.size.width;
-                self.size = window_size_for(packed.size, self.content_border, self.south_size(), cx);
+                self.size = window_size_for(packed.size, self.content_border, self.south_size(), self.south_insets, cx);
                 if packed.keeps_width {
                     self.size.width = self.size.width.max(width);
                 }
@@ -871,7 +890,7 @@ impl Render for DialogWrapper {
             }
         }
         if let Some(Follow::Minimum(minimum)) = self.pack.clone() {
-            self.min_size = window_size_for(minimum(cx), self.content_border, self.south_size(), cx);
+            self.min_size = window_size_for(minimum(cx), self.content_border, self.south_size(), self.south_insets, cx);
             self.size = self.size.max(&self.min_size);
         }
         // The dialog grows by the error's height while it shows one (`ErrorText`'s listener).
@@ -960,6 +979,7 @@ impl Render for DialogWrapper {
             })
             .collect();
         let options_popup = self.options_popup.render(window);
+        let south_insets = self.south_insets;
         let south_height = button::height(cx).max(self.south_size().map_or(0., |south| south.height));
         div()
             .key_context(KEY_CONTEXT)
@@ -1000,10 +1020,10 @@ impl Render for DialogWrapper {
                 div()
                     .flex_none()
                     .flex()
-                    .min_h(px(SOUTH_TOP + south_height + INSET_Y))
-                    .pt(px(SOUTH_TOP))
-                    .pb(px(INSET_Y))
-                    .px(px(INSET_X))
+                    .min_h(px(south_insets.top + south_height + south_insets.bottom))
+                    .pt(px(south_insets.top))
+                    .pb(px(south_insets.bottom))
+                    .px(px(south_insets.side))
                     .children(self.help.then(|| {
                         div().pt(px((south_height - HELP_WIDTH) / 2.)).child(crate::unported::wrap(HelpButton::new("dialog-help"), true))
                     }))

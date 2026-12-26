@@ -5,6 +5,7 @@ mod actions_on_save;
 mod amend_commit;
 mod analysis_ignore;
 mod annotate;
+mod app_update;
 mod autosave;
 mod background_processes;
 mod bookmarks;
@@ -119,9 +120,11 @@ use std::path::PathBuf;
 
 use gpui::{App, AppContext as _, Bounds, Task, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size};
 
+pub use app_update::AppUpdate;
 pub use bookmarks::BookmarkType;
 pub use commit_view::VcsSettings;
 pub use dialogs::use_test_trash;
+pub use workbench::app_updates::{check_for_updates, check_for_updates_over, tell_update_failed, updates_itself};
 pub use workbench::{Workbench, choose_frame_option, frame_option, save_all};
 
 /// The open projects, by their windows: what actions outside a window (the Settings dialog) need

@@ -9,7 +9,9 @@
 // - platform/lang-impl/src/com/intellij/lang/documentation/ide/ui/DocumentationPopupUI.kt
 // - platform/lsp-impl/src/impl/features/documentation/LspDocumentationData.kt (toHtml)
 // - platform/markdown-utils/src/com/intellij/markdown/utils/doc/DocMarkdownToHtmlConverter.kt
+// - platform/platform-impl/src/com/intellij/ide/ui/html/LafCssProvider.kt
 // - platform/platform-impl/src/com/intellij/ui/components/impl/JBHtmlPaneStyleSheetRulesProvider.kt
+// - platform/util/ui/src/com/intellij/util/ui/UIUtil.java (getCssFontDeclaration)
 // - platform/util/ui/src/com/intellij/util/ui/html/utils.kt (paintControlBackgroundAndBorder)
 
 //! Documentation as IntelliJ's quick documentation popup shows it: a definition in code, a line, and
@@ -90,6 +92,14 @@ const VERTICAL_BORDER: f32 = (OUTER - SPACE) as f32;
 /// `line-height` of paragraphs and code blocks.
 const PARAGRAPH_LINE_HEIGHT: f32 = 1.25;
 const CODE_LINE_HEIGHT: f32 = 1.2;
+/// The margins of a plain HTML pane (`defaultOverridesCss`): above a paragraph, and around headings and lists.
+const PLAIN_PARAGRAPH: i32 = 15;
+const PLAIN_MARGIN: i32 = 10;
+/// Its lists' left margins: with bullets at any depth (`getCssFontDeclaration`), and with numbers.
+const PLAIN_BULLETS: i32 = 15;
+const PLAIN_NUMBERS: i32 = 22;
+/// Its headings' font sizes: Swing's `x-large` to `xx-small`.
+const PLAIN_HEADINGS: [f32; 6] = [24., 18., 14., 12., 10., 8.];
 /// `div.code-block`'s padding.
 const BLOCK_PADDING: (i32, i32) = (13, 10);
 /// `documentation.component.highlighting.saturation.for.rendered.docs`.
@@ -384,6 +394,8 @@ fn read(documentation: &Documentation, highlighter: Highlighter) -> Vec<Block> {
 }
 
 struct Style {
+    /// Whether the text looks as in a plain HTML pane rather than as documentation.
+    plain: bool,
     font: Font,
     bold: Font,
     code_font: Font,
@@ -411,6 +423,7 @@ impl Style {
         // `getMonospaceFontSizeCorrection(true)`.
         let correction = if cfg!(target_os = "windows") { 0.9 } else { 0.96 };
         Self {
+            plain: false,
             bold: font.clone().bold(),
             font,
             code_font: crate::theme::editor_font(&theme.editor_font_family, false),
@@ -511,8 +524,11 @@ impl Layout<'_> {
         };
         let (size, line_height, heading) = match block {
             Block::Text(TextKind::Heading(level), _) => {
-                (style.size + px([8., 6., 4., 3., 2., 1.][usize::from(*level).clamp(1, 6) - 1]), None, true)
+                let level = usize::from(*level).clamp(1, 6) - 1;
+                let documentation = style.size + px([8., 6., 4., 3., 2., 1.][level]);
+                (if style.plain { px(PLAIN_HEADINGS[level]) } else { documentation }, None, true)
             }
+            Block::Text(..) if style.plain => (style.size, None, false),
             Block::Text(TextKind::Loose, _) => (style.size, None, false),
             Block::Text(..) => (style.size, Some(PARAGRAPH_LINE_HEIGHT), false),
             Block::Code(_) => (style.size, Some(CODE_LINE_HEIGHT), false),
@@ -605,6 +621,14 @@ impl Layout<'_> {
                 Block::Path(_) => self.place_text(block, x, y + css(SPACE), width),
                 Block::Definition(_) => self.place_text(block, x, y + css(SPACE), width) + css(SPACE),
                 Block::Text(TextKind::Plain | TextKind::Loose, _) => self.place_text(block, x, y, width),
+                Block::Text(TextKind::Paragraph, _) if self.style.plain => {
+                    // `textPaneContent` leaves out the space above the first one.
+                    let above = if y == 0. { 0. } else { css(PLAIN_PARAGRAPH) };
+                    self.place_text(block, x, y + above, width)
+                }
+                Block::Text(TextKind::Heading(_), _) if self.style.plain => {
+                    self.place_text(block, x, y + css(PLAIN_MARGIN), width) + css(PLAIN_MARGIN)
+                }
                 Block::Text(TextKind::Paragraph, _) => self.place_text(block, x, y + css(SPACE), width) + css(SPACE),
                 Block::Text(TextKind::Heading(_), _) => self.place_text(block, x, y + css(4) + css(SPACE), width) + css(SPACE),
                 Block::Code(_) => {
@@ -632,12 +656,17 @@ impl Layout<'_> {
                     bottom + css(SPACE)
                 }
                 Block::List { first, items } => {
-                    let indent = css(if first.is_some() { 20 } else { 10 });
+                    let plain = self.style.plain;
+                    let (bullets, numbers) = if plain { (PLAIN_BULLETS, PLAIN_NUMBERS) } else { (10, 20) };
+                    let margin = css(if plain { PLAIN_MARGIN } else { SPACE });
+                    // `li`'s padding.
+                    let (above, below) = if plain { (0., 0.) } else { (css(4), css(2)) };
+                    let indent = css(if first.is_some() { numbers } else { bullets });
                     let depth = if first.is_some() { depth } else { depth + 1 };
-                    y += css(SPACE);
+                    y += margin;
                     for (index, item) in items.iter().enumerate() {
                         let paints = self.paints.len();
-                        y += css(4);
+                        y += above;
                         let bottom = self.place(item, x + indent, y, width - indent, depth).max(y);
                         let baseline = self.paints[paints..].iter().find_map(|(_, paint)| match paint {
                             Paint::Text { baseline, .. } => Some(*baseline),
@@ -646,9 +675,9 @@ impl Layout<'_> {
                         if let Some(baseline) = baseline {
                             self.marker(x + indent, baseline, first.map(|first| first + index as u64), depth);
                         }
-                        y = bottom + css(2);
+                        y = bottom + below;
                     }
-                    y + css(SPACE)
+                    y + margin
                 }
                 Block::Table(rows) => self.table(rows, x, y, width),
             };
@@ -868,6 +897,51 @@ impl RenderOnce for HtmlText {
         let open: OpenLink = Rc::new(|link, _, cx| cx.open_url(link));
         let paints = paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, &open, window, cx));
         div().relative().w(px(self.width)).h(px(height)).children(paints)
+    }
+}
+
+/// Markdown in a pane of its own (`JEditorPane` with HTML), such as release notes; as high as its text.
+#[derive(IntoElement)]
+pub struct MarkdownText {
+    markdown: String,
+    width: f32,
+    background: Hsla,
+}
+
+impl MarkdownText {
+    pub fn new(markdown: impl Into<String>, width: f32, background: Hsla) -> Self {
+        Self { markdown: markdown.into(), width, background }
+    }
+}
+
+/// Only documentation marks the links that open in the browser.
+fn remove_link_icons(blocks: &mut [Block]) {
+    for block in blocks {
+        match block {
+            Block::Path(spans) | Block::Definition(spans) | Block::Text(_, spans) | Block::Code(spans) => {
+                spans.retain(|span| span.text != ICON);
+            }
+            Block::List { items, .. } => items.iter_mut().for_each(|item| remove_link_icons(item)),
+            Block::Quote(blocks) => remove_link_icons(blocks),
+            Block::Table(rows) => rows.iter_mut().for_each(|row| remove_link_icons(row)),
+            Block::Rule => {}
+        }
+    }
+}
+
+impl RenderOnce for MarkdownText {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let documentation = Documentation { description: self.markdown, markdown: true, ..Documentation::default() };
+        let mut blocks = read(&documentation, &|_, _| Vec::new());
+        remove_link_icons(&mut blocks);
+        let text = cx.theme().color_or("Label.foreground", 0xD1D3D9);
+        let style = Style { plain: true, text, ..Style::new(self.background, cx) };
+        let mut layout = Layout { style: &style, window, cx, wide: is_wide(&blocks), paints: Vec::new() };
+        let height = layout.place(&blocks, 0., 0., self.width, 0);
+        let paints = layout.paints;
+        let open: OpenLink = Rc::new(|link, _, cx| cx.open_url(link));
+        let paints = paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, &open, window, cx));
+        div().relative().flex_none().w(px(self.width)).h(px(height)).children(paints)
     }
 }
 

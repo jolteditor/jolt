@@ -21,6 +21,7 @@ mod live_templates;
 mod postfix_templates;
 mod smart_keys;
 mod tool_window_preview;
+mod updates;
 mod web_smart_keys;
 
 use gpui::{AnyView, App, AppContext as _, Context, Entity, EventEmitter, Render, SharedString, Window};
@@ -43,6 +44,7 @@ pub use inlay_hints::InlayHintsPage;
 pub use live_templates::{ID as LIVE_TEMPLATES, LiveTemplatesPage, edit_live_template, save_as_live_template};
 pub use postfix_templates::{PostfixTemplatesPage, edit_postfix_template};
 pub use smart_keys::SmartKeysPage;
+pub use updates::{ID as UPDATES, UpdateOptions, UpdateService, UpdatesPage};
 pub use web_smart_keys::WebSmartKeysPage;
 
 /// A page's margin: none, `(11, 16, 16, 16)`, or `(5, 16, 10, 16)` for a UI DSL page
@@ -236,6 +238,7 @@ settings_page!(CodeFoldingPage, Dsl { set_width preferred_width });
 settings_page!(EditorGeneralPage, Dsl { set_width preferred_width });
 settings_page!(CodeEditingPage, Dsl { set_width preferred_width });
 settings_page!(GeneralPage, Dsl { set_width preferred_width });
+settings_page!(UpdatesPage, Dsl { set_width preferred_width });
 settings_page!(GitPage, Dsl { set_width preferred_width });
 settings_page!(CommitPage, Dsl { set_width preferred_width });
 settings_page!(DefaultExclusionsPage, Dsl, scrolls_itself: true {});
@@ -339,7 +342,7 @@ fn create<P: SettingsPage>(new: impl FnOnce(&mut Context<P>) -> P, cx: &mut App)
 }
 
 /// The pages Jolt has ported, but for those of the color scheme ([`color_scheme::PAGES`]).
-const PORTED: [PortedPage; 21] = {
+const PORTED: [PortedPage; 22] = {
     macro_rules! page {
         ($id:expr, $new:expr $(, $hits:expr)?) => {
             PortedPage { id: $id, create: |cx| create($new, cx), search_hits: page!(@ $($hits)?) }
@@ -363,6 +366,7 @@ const PORTED: [PortedPage; 21] = {
         page!(completion::ID, |_| CompletionPage, completion::search_hits),
         page!(completion::POPUP_ID, CompletionPopupPage::new, completion::popup_search_hits),
         page!(general::ID, GeneralPage::new, general::search_hits),
+        page!(updates::ID, UpdatesPage::new, updates::search_hits),
         page!(smart_keys::ID, SmartKeysPage::new, smart_keys::search_hits),
         page!(web_smart_keys::ID, WebSmartKeysPage::new, web_smart_keys::search_hits),
         page!(folding::ID, CodeFoldingPage::new, folding::search_hits),

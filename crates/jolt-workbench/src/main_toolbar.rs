@@ -157,6 +157,8 @@ pub enum ToolbarWidget {
     Settings,
     /// The selected file's widget, clicked to close the file.
     CloseFile,
+    /// `IdeUpdateToolbarWidget`.
+    Update,
 }
 
 /// What a click on a widget does, given the widget's bounds in the window (its popup shows under
@@ -172,6 +174,10 @@ fn clickable(element: Div, widget: ToolbarWidget, on_click: &WidgetClick) -> Div
 pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     let texts = compressed_texts(model, window, cx);
     let file = file_widget(model, &texts, &on_click, window, cx);
+    let on_dark = is_dark_on_light(cx.theme());
+    let click = on_click.clone();
+    let update =
+        crate::app_update::popup::button(on_dark, move |bounds, window, cx| click(ToolbarWidget::Update, bounds, window, cx), window, cx);
     let cx: &App = cx;
     let theme = cx.theme();
     let active = jolt_ui::popup_window::is_active(window, cx);
@@ -279,6 +285,12 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &mut Wind
             ToolbarWidget::Settings,
             &on_click,
         ))
+        .children(update)
+}
+
+/// `forceDarkColors`: whether a light theme has a dark toolbar.
+fn is_dark_on_light(theme: &Theme) -> bool {
+    !theme.is_dark() && jolt_ui::color_util::is_dark(main_toolbar::background(theme, true))
 }
 
 /// The selected file's widget, where the toolbar's layout puts it. A middle click or a click with Shift
@@ -523,7 +535,8 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
     let resizable: Vec<usize> = (0..combos.len()).filter(|&i| minimum[i] < preferred[i]).collect();
 
     let run_buttons = 4 * px_i(run_widget::button_size(theme).width + run_insets.left + run_insets.right);
-    let icon_buttons = 2 * px_i(main_toolbar::button_size(theme) + icon_insets.left + icon_insets.right);
+    let icon_buttons = 2 * px_i(main_toolbar::button_size(theme) + icon_insets.left + icon_insets.right)
+        + crate::app_update::popup::button_width(window, cx).unwrap_or_default() as i32;
     let fixed: i32 = run_buttons
         + px_i(run_widget::TOOLBAR_RIGHT_INSET)
         + icon_buttons

@@ -31,7 +31,7 @@ use jolt_ui::color_picker::ColorPickerSettings;
 use jolt_ui::lookup_popup::LookupLimits;
 use jolt_ui::name_matcher::MatchingMode;
 
-use crate::pages::{AppearanceOptions, EditorAppearanceOptions, GeneralOptions, GitOptions};
+use crate::pages::{AppearanceOptions, EditorAppearanceOptions, GeneralOptions, GitOptions, UpdateOptions};
 use crate::theme_sync::ThemeSync;
 
 /// UISettings.showInplaceComments and the application-level suffix pairs
@@ -154,6 +154,7 @@ pub fn load(cx: &mut App) {
     crate::view_modes::load(cx);
     cx.set_global(crate::TabOptions::load(options.get("editorTabs").unwrap_or(&Value::Null)));
     cx.set_global(GeneralOptions::load(options.get("general").unwrap_or(&Value::Null)));
+    cx.set_global(UpdateOptions::load());
     cx.set_global(PreviewTabs(options.get("openInPreviewTabIfPossible").and_then(Value::as_bool).unwrap_or(false)));
     cx.set_global(SearchEverywherePreview(options.get("showPreviewInSearchEverywhere").and_then(Value::as_bool).unwrap_or(false)));
     if let Some(Value::Object(editor)) = options.get("editorFont") {

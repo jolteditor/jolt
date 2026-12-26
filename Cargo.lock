@@ -3554,6 +3554,7 @@ dependencies = [
 name = "jolt-settings"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "gpui",
  "jolt-actions",
  "jolt-editor",
@@ -3679,6 +3680,7 @@ dependencies = [
  "jolt-syntax",
  "jolt-theme",
  "jolt-ui",
+ "jolt-update",
  "log",
  "notify",
  "regex",

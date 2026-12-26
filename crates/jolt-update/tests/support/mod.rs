@@ -31,7 +31,14 @@ impl Server {
                 let file = served.lock().unwrap().get(&path).cloned();
                 let (status, body) = file.map_or(("404 Not Found", Vec::new()), |body| ("200 OK", body));
                 _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-                _ = stream.write_all(&body);
+                // To look at Jolt while it downloads: half of a package comes, and the rest once this file is gone.
+                let hold = std::env::var_os("JOLT_SERVE_HOLD").map(std::path::PathBuf::from).filter(|_| path == "/package");
+                let (first, rest) = body.split_at(if hold.is_some() { body.len() / 2 } else { 0 });
+                _ = stream.write_all(first);
+                while hold.as_ref().is_some_and(|hold| hold.exists()) {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                _ = stream.write_all(rest);
             }
         });
         Self { address, files }
@@ -47,8 +54,12 @@ impl Server {
 
     /// Offers the package as this version.
     pub fn offer(&self, version: &str, package: &[u8], key: &KeyPair) {
+        self.offer_with_notes(version, package, "New things", key);
+    }
+
+    pub fn offer_with_notes(&self, version: &str, package: &[u8], notes: &str, key: &KeyPair) {
         self.serve("/package", package);
-        self.serve("/stable.json", signed(&self.feed(version, package), key));
+        self.serve("/stable.json", signed(&Feed { notes: notes.into(), ..self.feed(version, package) }, key));
     }
 
     pub fn feed(&self, version: &str, package: &[u8]) -> Feed {

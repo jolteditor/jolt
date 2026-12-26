@@ -17,6 +17,7 @@ const APP_MENU_ACTIONS: &[&str] = &["Exit", "About"];
 const IMPLEMENTED: &[&str] = &[
     "Exit",
     "ShowSettings",
+    "CheckForUpdate",
     "ShowTrustProjectDialog",
     "ShowProcessWindow",
     "OpenFile",
@@ -445,6 +446,7 @@ fn perform(id: &str, cx: &mut App) {
                 .map(|project| (project.name, project.root));
             jolt_settings::open(project, cx);
         }
+        "CheckForUpdate" => jolt_workbench::check_for_updates(cx),
         "ToggleInlayHintsGloballyAction" => {
             let mut settings = jolt_editor::GeneralSettings::get(cx);
             settings.inlay_hints = !settings.inlay_hints;
@@ -588,6 +590,11 @@ fn is_compact(id: &str, cx: &App) -> bool {
     cx.global::<Actions>().0.registry.is_compact(id)
 }
 
+/// Sets the menu bar again, for what else can be done now.
+pub fn refresh(cx: &mut App) {
+    set_menus(cx);
+}
+
 fn set_menus(cx: &mut App) {
     // `ActionPlaces.MAIN_MENU`: the texts actions override there.
     let shows = |id: &str| jolt_workbench::main_menu::shows_group(id, cx);
@@ -600,6 +607,8 @@ fn set_menus(cx: &mut App) {
                 PerformAction { id: "About".into() },
             )
             .disabled(true),
+            MenuItem::action("Check for Updates…", PerformAction { id: "CheckForUpdate".into() })
+                .disabled(!jolt_workbench::updates_itself(cx)),
             MenuItem::separator(),
             MenuItem::action("Settings…", PerformAction { id: "ShowSettings".into() }),
             MenuItem::separator(),

@@ -26,6 +26,7 @@ jolt-plugins.workspace = true
 jolt-settings.workspace = true
 jolt-theme.workspace = true
 jolt-ui.workspace = true
+jolt-update.workspace = true
 notify = "8.2"
 regex.workspace = true
 ropey.workspace = true

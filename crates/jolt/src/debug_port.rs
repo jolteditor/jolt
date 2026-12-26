@@ -164,7 +164,17 @@ impl State {
         let Some((&command, args)) = parts.split_first() else { return "error: empty command".into() };
         let number = |index: usize| args.get(index).and_then(|value| value.parse::<f32>().ok());
         match command {
-            "windows" => return format!("{} windows, using {}", cx.windows().len(), self.target),
+            "windows" => {
+                // Each window's number for `use`, its size and its place on the screen.
+                let mut answer = format!("{} windows, using {}", cx.windows().len(), self.target);
+                for (index, window) in cx.windows().into_iter().enumerate() {
+                    if let Ok(bounds) = window.update(cx, |_, window, _| window.bounds().map(f32::from)) {
+                        let (at, size) = (bounds.origin, bounds.size);
+                        answer += &format!(" | {index}: {}x{} at {},{}", size.width, size.height, at.x, at.y);
+                    }
+                }
+                return answer;
+            }
             "menubar" => {
                 // menubar NAME: the menu bar menu's items, disabled ones in brackets, submenus' items indented.
                 jolt_workbench::main_menu::catch_up(cx);
@@ -446,6 +456,13 @@ impl State {
                 "update" => {
                     // update: downloads the newest version and restarts with it. The log tells how it goes.
                     return crate::updates::update_now(cx).map(|()| "ok".into());
+                }
+                "updatestate" => {
+                    // updatestate [PRODUCT|VERSION]: the update button's state, the new version and the bytes downloaded. With
+                    // names, the button and dialogs show these.
+                    let names = args.join(" ");
+                    return jolt_workbench::AppUpdate::debug_state(names.split_once('|'), cx)
+                        .ok_or_else(|| "this install does not update itself".into());
                 }
                 "openproject" => {
                     // openproject PATH: opens another project, as Open does.
