@@ -377,6 +377,41 @@ mod tests {
         cx.update(|_, cx| assert_eq!(cx.theme().id(), "Islands Light"));
     }
 
+    #[gpui::test]
+    fn the_find_bars_buttons_work(cx: &mut TestAppContext) {
+        use jolt_ui::search_text_area::BUTTON;
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            crate::actions::init(cx);
+            cx.set_global(Specimens::recorded());
+        });
+        cx.update(|cx| open(Some("search-fields"), true, cx).detach());
+        cx.run_until_parked();
+        let window = cx.windows()[0].downcast::<Gallery>().expect("the gallery");
+        // The field without text, in the section after the search fields'.
+        let field = |cx: &mut TestAppContext| {
+            cx.update(|cx| cx.global::<Specimens>().placed().into_iter().filter(|placed| placed.name == "Empty").nth(1)).expect("the field")
+        };
+        let click = |x: f32, cx: &mut TestAppContext| {
+            let bounds = field(cx).bounds;
+            let x = if x < 0. { bounds.right() + px(x) } else { bounds.left() + px(x) };
+            let at = gpui::point(x, bounds.top() + px(3. + BUTTON / 2.));
+            VisualTestContext::from_window(window.into(), cx).simulate_click(at, gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let height = field(cx).bounds.size.height;
+        click(6. + BUTTON / 2., cx);
+        assert_eq!(cx.windows().len(), 2, "the earlier searches");
+        let list = cx.windows()[1];
+        VisualTestContext::from_window(list, cx).simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+        // The options' buttons, 4 apart, 2 from the frame, and 8 after the new line's.
+        let extras = 3. + 2. + 3. * BUTTON + 2. * 4.;
+        click(-(extras + 8. + BUTTON / 2.), cx);
+        assert!(field(cx).bounds.size.height > height, "a second line");
+    }
+
     /// Presses everything on the pages whose popups belong to a component, and looks where on the screen they open.
     #[gpui::test]
     fn popups_open_at_their_components(cx: &mut TestAppContext) {

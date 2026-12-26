@@ -1,9 +1,12 @@
 //! What is typed into.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gpui::{App, AppContext as _, Entity, ParentElement as _, SharedString, Styled as _, Window, div, px};
+use gpui::{
+    App, AppContext as _, Bounds, Entity, FontWeight, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, Window, div,
+    point, px,
+};
 use jolt_theme::Color;
 use jolt_ui::browse_field::{Browse, BrowseField};
 use jolt_ui::calendar_pane::CalendarPane;
@@ -14,13 +17,13 @@ use jolt_ui::filter_component::FilterComponent;
 use jolt_ui::form::{self, BorderedField, Outline};
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::int_text_field::IntTextField;
-use jolt_ui::list_popup::{ListEntry, ListItem};
+use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
 use jolt_ui::path_field::PathField;
 use jolt_ui::search_field::{self, SearchFieldWithExtension};
-use jolt_ui::search_text_area::{FieldBorder, Frame, SearchTextArea, Style};
+use jolt_ui::search_text_area::{self, FieldBorder, Frame, Rows, SearchTextArea, Style};
 use jolt_ui::spinner::Spinner;
 use jolt_ui::text_field::TextField;
-use jolt_ui::{ActionButton, ActiveTheme as _};
+use jolt_ui::{ActionButton, ActiveTheme as _, FontMetrics};
 
 use super::{kept, open_list, set, text_field};
 use crate::gallery::Content;
@@ -82,13 +85,87 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
     })
 }
 
+/// What is typed into a find bar's field, its options (match case, words, regex), and where it is.
+type Find = (Entity<TextField>, [Rc<Cell<bool>>; 3], Rc<Cell<Bounds<Pixels>>>);
+
+/// The find bar's field, whose buttons do what they do there.
+fn find_field(id: &'static str, (field, options, place): &Find, window: &Window, cx: &mut App) -> impl IntoElement + use<> {
+    const WIDTH: f32 = 360.;
+    const OPTIONS: [(&str, &str); 3] = [
+        ("expui/inline/matchCase.svg", "find.case.sensitive"),
+        ("expui/inline/exactWords.svg", "find.whole.words"),
+        ("expui/inline/regex.svg", "find.regex"),
+    ];
+    /// `AbstractPopup.defaultPointUnderneathOf`.
+    const LIST_LEFT: f32 = 2.;
+    let theme = cx.theme();
+    let frame = Frame { top: 3., left: 3., bottom: 3., right: 3. };
+    let style = Style { islands: theme.is_islands(), border: FieldBorder::Component, reserve_clear: true };
+    let selected = theme.color_or("SearchOption.selectedBackground", 0x2E4D89);
+    let selected_hovered = theme.color_or("SearchOption.selectedHoveredBackground", 0x2F5EB9);
+    let selected_pressed = theme.color_or("SearchOption.selectedPressedBackground", 0x2F5EB9);
+    let list_background = theme.color_or("List.background", 0x191A1C);
+
+    let shown = field.read(cx);
+    let has_text = !shown.text().is_empty();
+    let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+    let width = |line: &str| f32::from(jolt_ui::text_metrics::java_string_width(line, &font, theme.ui_font_size, window));
+    let widest = shown.text().split('\n').map(width).fold(0., f32::max);
+    let line = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx).height as f32;
+    let viewport = SearchTextArea::viewport_width(frame, style, WIDTH, has_text, OPTIONS.len());
+    let rows = Rows::new(shown, style, line, widest, viewport, cx);
+
+    let button =
+        |name: &str, icon: &'static str| SearchTextArea::button(ActionButton::new(SharedString::from(format!("{id}-{name}")), icon));
+    let (found, under) = (field.clone(), place.clone());
+    let history = button("history", "expui/inline/searchHistory.svg").help(search_text_area::history_tooltip(true, cx)).on_click(
+        move |_, window, cx| {
+            let found = found.clone();
+            let entries = ["let mut", "fn main", "TODO"].map(|text| ListEntry::Item(ListItem::new(text, text))).into();
+            let style = ListStyle { background: Some(list_background), ..Default::default() };
+            let at = under.get().bottom_left() + point(px(LIST_LEFT), px(0.));
+            let choose = move |text: SharedString, cx: &mut App| {
+                found.update(cx, |field, cx| {
+                    field.set_text(&text, cx);
+                    field.move_to_end(cx);
+                });
+            };
+            open_list(None, entries, at, style, window, choose, cx);
+        },
+    );
+    let broken = field.clone();
+    let new_line =
+        button("new-line", "expui/inline/newLine.svg").help(search_text_area::new_line_tooltip(cx)).on_click(move |_, window, cx| {
+            broken.update(cx, |field, cx| field.insert_break(cx));
+            TextField::focus(&broken, window, cx);
+        });
+    let clear = has_text.then(|| SearchTextArea::clear_button(format!("{id}-clear"), field.clone()));
+    let mut area = SearchTextArea::new(id, field.clone(), frame, style, history, new_line).rows(rows).place(place.clone()).clear(clear);
+    for ((icon, key), option) in OPTIONS.into_iter().zip(options) {
+        let (on, option) = (option.get(), option.clone());
+        area = area.extra(
+            button(key, icon)
+                .help(search_text_area::option_tooltip(key, cx))
+                .selected(on, selected, None)
+                .selected_states(selected_hovered, selected_pressed)
+                .on_click(move |_, window, _| set(&option, !on, window)),
+        );
+    }
+    div().w(px(WIDTH)).h(px(SearchTextArea::height_with_rows(frame, style, rows))).child(area)
+}
+
 pub fn search_fields(_: &mut Window, cx: &mut App) -> Content {
     let (empty, filled, filter) = (text_field("", cx), text_field("fix", cx), text_field("", cx));
-    let (find, find_more) = (text_field("", cx), text_field("let mut", cx));
+    let finds = ["", "let mut"].map(|text| {
+        let field = text_field(text, cx);
+        field.update(cx, |field, cx| field.set_multiline(cx));
+        let options = [false, true, false].map(kept);
+        (field, options, Rc::new(Cell::new(Bounds::default())))
+    });
     let (case, words) = (kept(false), kept(true));
     let user = Rc::new(RefCell::new(Some(SharedString::from("me"))));
     let branch = Rc::new(RefCell::new(None));
-    Content::new(move |_, cx| {
+    Content::new(move |window, cx| {
         let boxed = |field: SearchFieldWithExtension| div().w(px(260.)).h(px(search_field::height(cx))).child(field);
         let toggle = |icon: &'static str, name: &'static str, value: &std::rc::Rc<std::cell::Cell<bool>>| {
             let (shown, value) = (value.get(), value.clone());
@@ -97,25 +174,6 @@ pub fn search_fields(_: &mut Window, cx: &mut App) -> Content {
         let clear = filled.clone();
         let options =
             vec![toggle("expui/inline/matchCase.svg", "Match Case", &case), toggle("expui/inline/exactWords.svg", "Words", &words)];
-        let area = |id: &'static str, field: &Entity<TextField>| {
-            let frame = Frame { top: 3., left: 3., bottom: 3., right: 3. };
-            let style = Style { islands: cx.theme().is_islands(), border: FieldBorder::Component, reserve_clear: true };
-            let button = |id: &'static str, icon: &'static str| SearchTextArea::button(ActionButton::new(id, icon));
-            let has_text = !field.read(cx).text().is_empty();
-            let area = SearchTextArea::new(
-                id,
-                field.clone(),
-                frame,
-                style,
-                button("history", "expui/inline/searchHistory.svg"),
-                button("new-line", "expui/inline/newLine.svg"),
-            )
-            .clear(has_text.then(|| SearchTextArea::clear_button("clear", field.clone())))
-            .extra(button("case", "expui/inline/matchCase.svg"))
-            .extra(button("words", "expui/inline/exactWords.svg"))
-            .extra(button("regex", "expui/inline/regex.svg"));
-            div().w(px(360.)).h(px(SearchTextArea::height(frame, style))).child(area)
-        };
         let with_list = |id: &'static str, name: &'static str, value: &Rc<RefCell<Option<SharedString>>>, choices: [&'static str; 3]| {
             let (chosen, reset) = (value.clone(), value.clone());
             FilterComponent::new(id, name)
@@ -148,7 +206,14 @@ pub fn search_fields(_: &mut Window, cx: &mut App) -> Content {
                     focusable("Options", boxed(SearchFieldWithExtension::new("Text or hash").editor(filter.clone()).extensions(options))),
                 ],
             ),
-            section("Find bar", vec![focusable("Empty", area("find", &find)), focusable("With text", area("find-text", &find_more))]),
+            section(
+                "Find bar",
+                vec![
+                    focusable("Empty", find_field("find", &finds[0], window, cx)),
+                    focusable("With text", find_field("find-text", &finds[1], window, cx)),
+                ],
+            )
+            .note("Earlier searches, a new line, match case, whole words, and regular expression."),
             section(
                 "Filters",
                 vec![
