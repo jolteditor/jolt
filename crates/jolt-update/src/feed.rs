@@ -9,10 +9,11 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 
 const FEEDS: &str = "https://updates.jolteditor.com";
-/// The public keys of the feeds, each channel's own and then its spare. There are none yet, so nothing updates itself:
-/// `docs/distribution.md` tells how they are kept.
-const STABLE_KEYS: &[&str] = &[];
-const CANARY_KEYS: &[&str] = &[];
+/// The public keys of the feeds, each channel's own and then the spare, whose private half is kept offline.
+/// `docs/distribution.md` tells how. Never remove one that a released version was signed with.
+const STABLE_KEYS: &[&str] = &["U0xDEkqqz0nFIS5/FwbCGgPTvMCYBGdv/pcPNdSkEj22E14ztfxq/Ss2", SPARE_KEY];
+const CANARY_KEYS: &[&str] = &["U0x34IIi6tgq7P2zQX4dv3EZFNReMNZhvgHwIvqDMjQcZDoSHVOFKb73", SPARE_KEY];
+const SPARE_KEY: &str = "U0yErg4bZ7nIOT3TGLNTyGm3UTBP6yaa6RKsImjqGBYZaIQX5kaF8HQG";
 
 /// A line of versions. Canary is made from every commit that passes the tests. It and stable are two apps, installed side
 /// by side, so none changes to the other.
@@ -104,13 +105,13 @@ pub fn platform() -> String {
 }
 
 impl Source {
-    /// Where a released Jolt of this channel looks; nothing as long as there are no keys.
-    pub fn built_in(channel: Channel) -> Option<Self> {
+    /// Where a released Jolt of this channel looks.
+    pub fn built_in(channel: Channel) -> Self {
         let keys = match channel {
             Channel::Stable => STABLE_KEYS,
             Channel::Canary => CANARY_KEYS,
         };
-        (!keys.is_empty()).then(|| Self { feed: format!("{FEEDS}/{channel}.json"), keys: keys.iter().map(|key| key.to_string()).collect() })
+        Self { feed: format!("{FEEDS}/{channel}.json"), keys: keys.iter().map(|key| key.to_string()).collect() }
     }
 
     /// Only a feed on this computer, in tests, may do without TLS.

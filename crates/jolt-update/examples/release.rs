@@ -63,7 +63,7 @@ fn make_feed(packages: &str, address: &str, date: &str, notes: &str, commit: &st
     let sk = SecretKeyBox::from_string(&secret)?.into_unencrypted_secret_key()?;
     let key = KeyPair { pk: PublicKey::from_secret_key(&sk)?, sk };
     // Copies of Jolt would refuse the feed, and there is no telling them.
-    let known = Source::built_in(channel).is_some_and(|source| source.keys.contains(&key.pk.to_base64()));
+    let known = Source::built_in(channel).keys.contains(&key.pk.to_base64());
     ensure!(known || trial, "This Jolt does not know the key: its public half is not among the {channel} ones in src/feed.rs");
 
     let list: String = files.iter().map(|(platform, file)| format!("{platform} {} {}\n", file.sha256, file.url)).collect();

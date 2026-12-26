@@ -94,7 +94,7 @@ impl Jolt {
         let Updates::Itself(install) = Updates::of_running() else { bail!("no install") };
         let source: Vec<_> = fs::read_to_string(self.shared.join("source"))?.lines().map(str::to_owned).collect();
         let source = Source { feed: source[0].clone(), keys: source[1..].to_vec() };
-        let updater = Updater::new(install, self.version.parse()?, Some(source), self.shared.join("caches"))?;
+        let updater = Updater::new(install, self.version.parse()?, source, self.shared.join("caches"))?;
         match arguments[0].as_str() {
             "stay" => {
                 self.tell("stays");

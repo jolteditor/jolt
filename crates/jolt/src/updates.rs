@@ -91,10 +91,10 @@ pub fn init(cx: &mut App) {
 
 /// Development builds can take another feed than the released ones, from `JOLT_UPDATE_FEED`, signed with the key in
 /// `JOLT_UPDATE_KEY`.
-fn source(channel: Channel) -> Option<Source> {
+fn source(channel: Channel) -> Source {
     let variable = |name: &str| std::env::var(name).ok().filter(|_| cfg!(any(feature = "debug-port", feature = "update-test")));
     match (variable("JOLT_UPDATE_FEED"), variable("JOLT_UPDATE_KEY")) {
-        (Some(feed), Some(key)) => Some(Source { feed, keys: vec![key] }),
+        (Some(feed), Some(key)) => Source { feed, keys: vec![key] },
         _ => Source::built_in(channel),
     }
 }

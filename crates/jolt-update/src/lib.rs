@@ -36,7 +36,7 @@ use state::{Running, State};
 pub struct Updater {
     install: Install,
     version: Version,
-    source: Option<Source>,
+    source: Source,
     state: State,
     running: Running,
 }
@@ -57,21 +57,15 @@ pub struct Ready {
 
 impl Updater {
     /// For the `install` that runs with this `version`. The `caches` folder is Jolt's own, for what can be downloaded again.
-    /// Without a `source` it finds no updates, but still tells the helper that the version works.
-    pub fn new(install: Install, version: Version, source: Option<Source>, caches: PathBuf) -> Result<Self> {
+    pub fn new(install: Install, version: Version, source: Source, caches: PathBuf) -> Result<Self> {
         let state = State::of(&install, caches)?;
         let running = Running::register(&state)?;
         Ok(Self { install, version, source, state, running })
     }
 
-    fn source(&self) -> Result<&Source> {
-        self.source.as_ref().context("This build does not know where to look for updates")
-    }
-
     /// The version to update to, if there is one for this system that has not failed here already.
     pub fn check(&self) -> Result<Option<Update>> {
-        let source = self.source()?;
-        let update = source.read(&download::feed(source, &self.version)?, &self.version)?;
+        let update = self.source.read(&download::feed(&self.source, &self.version)?, &self.version)?;
         Ok(update.filter(|update| {
             let broken = self.state.broken().as_ref() == Some(&update.version);
             if broken {
@@ -88,7 +82,7 @@ impl Updater {
         // Another Jolt may just be cleaning up, as each does after its start.
         let lock = self.lock(Duration::from_secs(1))?;
         let path = self.state.package(&update.version);
-        download::package(self.source()?, update, &path, &self.version, progress, cancelled)?;
+        download::package(&self.source, update, &path, &self.version, progress, cancelled)?;
         Ok(Package { version: update.version.clone(), path, lock })
     }
 

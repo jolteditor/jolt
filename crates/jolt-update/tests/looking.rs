@@ -25,7 +25,7 @@ fn jolt(version: &str, source: Source) -> Jolt {
         std::fs::write(file, text).unwrap();
     }
     let Updates::Itself(install) = Updates::of(&program) else { panic!("no install") };
-    let updater = Updater::new(install, version.parse().unwrap(), Some(source), folder.path().join("caches")).unwrap();
+    let updater = Updater::new(install, version.parse().unwrap(), source, folder.path().join("caches")).unwrap();
     Jolt { folder, updater }
 }
 
@@ -86,9 +86,13 @@ fn only_signed_feeds_are_read() {
 }
 
 #[test]
-fn there_is_no_feed_without_keys() {
-    assert!(Source::built_in(Channel::Stable).is_none());
-    assert!(Source::built_in(Channel::Canary).is_none());
+fn released_versions_know_their_keys() {
+    let [stable, canary] = [Channel::Stable, Channel::Canary].map(|channel| Source::built_in(channel).keys);
+    for key in stable.iter().chain(&canary) {
+        assert_eq!(minisign::PublicKey::from_base64(key).unwrap().algorithm(), minisign::KeyAlgorithm::SlhDsa, "{key}");
+    }
+    let shared: Vec<_> = stable.iter().filter(|key| canary.contains(key)).collect();
+    assert_eq!((stable.len(), canary.len(), shared), (2, 2, vec![&stable[1]]), "only the spare is for both");
 }
 
 fn files(folder: &Path) -> Vec<String> {

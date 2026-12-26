@@ -3074,8 +3074,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Missing:**
   - All of the UI: Check for Updates, the toolbar's widget, the Updates settings page, the daily check and a word on how an update
     went. Only the debug port's `update` starts one.
-  - The keys that sign the feeds, so no build looks for updates yet, and a release to install. The packages are made
-    ([distribution.md](distribution.md#making-them)).
+  - A release to install. How one is made is ready ([distribution.md](distribution.md#making-a-release)).
   - Another Jolt of the same install has to be closed by hand first.
 - **Checked:** whole updates with a stand-in for Jolt on each system (`tests/installing.rs`). With Jolt itself, installed from its
   packages on each system in CI (`packaging/test_update.py`): an update, and one that doesn't start.
