@@ -6,6 +6,8 @@ mod scaled_window;
 mod window_buttons;
 #[cfg(target_os = "windows")]
 mod windows_frame;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod x11;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -55,6 +57,8 @@ impl JoltPlatform {
     pub fn new(inner: Rc<dyn Platform>, options: PlatformOptions) -> Self {
         // The UI's text metrics depend on the default screen, as IntelliJ sets them up at start.
         jolt_ui::fonts::detect_ui_fractional_metrics();
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        inner.set_initial_windowing(WindowingRequest::Windowed(x11::instead_of_wayland(GraphicalEnvironment::detect())));
         let text_system = Arc::new(jolt_ui::integer_metrics::IntegerMetricsTextSystem::new(inner.text_system()));
         Self { inner, text_system, options }
     }
@@ -166,7 +170,11 @@ impl Platform for JoltPlatform {
             (options.kind == gpui::WindowKind::PopUp, options.titlebar.as_ref().is_none_or(|titlebar| titlebar.appears_transparent));
         #[cfg(target_os = "windows")]
         let cloak = is_popup.then(windows_frame::CloakAsShown::new);
-        let window = self.inner.open_window(handle, scaled_window::window_params(options, self.options.app_id))?;
+        #[allow(unused_mut)]
+        let mut window = self.inner.open_window(handle, scaled_window::window_params(options, self.options.app_id))?;
+        // Only Wayland's windows take it from the parameters. Without it the desktop shows an X11 window as "Unknown", with no icon.
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        window.set_app_id(self.options.app_id);
         #[cfg(target_os = "windows")]
         drop(cloak);
         #[cfg(target_os = "macos")]

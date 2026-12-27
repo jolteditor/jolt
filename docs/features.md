@@ -263,6 +263,21 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   DPI and scaling).
 - **Missing:** deciding the metrics again when the theme changes.
 
+#### Linux: X11 on Wayland desktops
+
+- **Works:** where a Wayland desktop has Xwayland, as Ubuntu and Fedora do, Jolt runs on that (`jolt-platform/src/x11.rs`), with its
+  name and icon in the dock. `JOLT_WAYLAND=1` runs it on Wayland.
+- **Missing:**
+  - Popups on Wayland: menus don't show and tooltips are in the middle of the window. They have to become `xdg_popup`s with a place in
+    their window, and the main window has to pass the keyboard on to them. IntelliJ's rules are in `WaylandUtil.kt`.
+  - On X11, text may be blurred on a screen with a fractional scale, as the desktop enlarges the window.
+  - Round corners and a shadow like the desktop's other windows; there is only IntelliJ's line (`Window.undecorated.border`).
+  - A program that Jolt opens, such as a browser that wasn't running, isn't told of Wayland and uses X11 too.
+- **Checked** in Ubuntu 26.04 (GNOME, ARM): the frame, the main menu and the settings dialog; the dock's icon with the window's class
+  set by hand.
+- **Not checked:** the other popups, drags, scaled screens, and a graphics card: the virtual machine's own 3D driver crashes when Jolt
+  draws its first frame, and with OpenGL there icons are in the wrong places.
+
 #### Popup windows
 
 - **Works:**
