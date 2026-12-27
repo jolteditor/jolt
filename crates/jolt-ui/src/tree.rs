@@ -379,7 +379,7 @@ pub fn paint_element<E: IntoElement + Clone + 'static>(element: E) -> CellPainte
     Rc::new(move |_, _| element.clone().into_any_element())
 }
 
-/// A painter drawing `element` once, for a tree that shows no hint (the wide style): the row's
+/// A painter drawing `element` once, for a tree that shows no hint: the row's
 /// draw takes it, and a second paint draws nothing.
 pub fn paint_once(element: AnyElement) -> CellPainter {
     let element = std::cell::RefCell::new(Some(element));
@@ -529,6 +529,7 @@ pub struct Tree<T: TreeId> {
     /// The hint showing the rest of a row cut off at the view's edge (`TreeExpandableItemsHandler`),
     /// keyed by the row, and the view's right edge.
     expandable: crate::expandable_items::ExpandableItemsHandler<T>,
+    expandable_enabled: bool,
     view_right: Option<Pixels>,
     /// What the hint's listeners last saw: the selection's lead and size, the rows (counted by
     /// `rows_generation`) and whether the tree had the focus.
@@ -684,6 +685,7 @@ impl<T: TreeId> Tree<T> {
             tooltips: None,
             pointed: None,
             expandable: Default::default(),
+            expandable_enabled: true,
             view_right: None,
             expandable_seen: (None, 0, 0),
             rows_generation: 0,
@@ -717,6 +719,14 @@ impl<T: TreeId> Tree<T> {
         if self.busy_icon.is_some() != busy {
             self.busy_icon = busy.then(|| cx.new(|_| SpinningIcon::default()));
             cx.notify();
+        }
+    }
+
+    /// Where the renderer of a row at `depth` starts: in the wide style at the tree's edge, as it indents its content itself.
+    fn renderer_x(&self, depth: usize) -> f32 {
+        match self.style {
+            TreeStyle::Default => self.layout().renderer_x(depth),
+            TreeStyle::Wide => 0.,
         }
     }
 
@@ -893,6 +903,12 @@ impl<T: TreeId> Tree<T> {
     /// Whether the tree scrolls sideways to a row it goes to (`setHorizontalAutoScrollingEnabled`).
     pub fn scrolls_sideways(mut self, on: bool) -> Self {
         self.scrolls_sideways = on;
+        self
+    }
+
+    /// Whether the mouse over a row that is cut off shows the rest of it (`setExpandableItemsEnabled`).
+    pub fn expandable_items(mut self, on: bool) -> Self {
+        self.expandable_enabled = on;
         self
     }
 
@@ -2013,12 +2029,12 @@ impl<T: TreeId> Tree<T> {
             return None;
         };
         let index = self.rows.iter().position(|row| &row.id == key)?;
-        if self.style != TreeStyle::Default {
+        if !self.expandable_enabled {
             return None;
         }
         let row = self.rows[index].clone();
         let layout = self.layout();
-        let renderer_x = layout.renderer_x(row.depth);
+        let renderer_x = self.renderer_x(row.depth);
         let item = crate::expandable_items::ExpandedItem {
             cell: gpui::Bounds::new(
                 gpui::point(bounds.origin.x + px(renderer_x), bounds.origin.y),
@@ -2033,13 +2049,16 @@ impl<T: TreeId> Tree<T> {
         let focused = crate::popup_window::has_focus(&self.focus_handle, window) || self.always_focused;
         let selected = self.is_selected(&row.id);
         let hovered = self.hovered.as_ref() == Some(&row.id);
-        // `DefaultTreeUI.setBackground`: the selection's, the hover's, or the tree's.
+        // `DefaultTreeUI.getBackground`: the selection's, the hover's, the row's own, or the tree's. The hint
+        // is a window of its own, filled with the tree's before (`doFillBackground`), which shows through a
+        // translucent hover.
+        let trees = crate::current_theme::tool_window::background(theme);
         let background = if selected {
             tree::selection_background(theme, focused)
         } else if self.hover_painting && hovered {
-            tree::hover_background(theme)
+            crate::color_util::alpha_blending(tree::hover_background(theme), trees)
         } else {
-            crate::current_theme::tool_window::background(theme)
+            self.row_background.as_ref().and_then(|color| color(&row.id, cx)).unwrap_or(trees)
         };
         let state = CellState {
             index,
@@ -2121,10 +2140,7 @@ impl<T: TreeId> Tree<T> {
         } else {
             None
         };
-        let renderer_x = match self.style {
-            TreeStyle::Default => layout.renderer_x(row.depth),
-            TreeStyle::Wide => 0.,
-        };
+        let renderer_x = self.renderer_x(row.depth);
         // `RenderingHelper`: the selection is laid against the visible part of the tree, and
         // reaches past it to the renderer's end while the tree scrolls sideways
         // (`isShrinkingSelectionDisabled`).
@@ -2684,6 +2700,27 @@ mod tests {
                 assert_eq!((state(tree).as_str(), tree.selected()), (collapsed, Some(&lead)));
                 tree.set_expanded("src", true, cx);
                 assert!(!tree.is_expanded(&"editor"));
+            });
+        }
+    }
+
+    /// The islands' hover is translucent, and the hint has nothing behind it.
+    #[gpui::test]
+    fn a_hovered_rows_hint_is_opaque(cx: &mut gpui::TestAppContext) {
+        for theme in ["Islands Dark", "Islands Light"] {
+            let (tree, mut cx) = rows(false, cx);
+            cx.update(|_, cx| crate::init(theme, cx).expect("the theme"));
+            tree.update_in(&mut cx, |tree, window, cx| {
+                tree.hover_painting = true;
+                tree.set_cell_width(|_, _, _| 5000.);
+                tree.view_right = Some(px(100.));
+                tree.hovered = Some(1);
+                let bounds = gpui::Bounds::new(gpui::point(px(0.), px(24.)), gpui::size(px(100.), px(24.)));
+                let hint = tree.expanded_details(&1, bounds, window, cx).expect("a cut-off row has a hint");
+                assert!(tree::hover_background(cx.theme()).a < 1.);
+                assert_eq!(hint.background.a, 1.);
+                tree.expandable_enabled = false;
+                assert!(tree.expanded_details(&1, bounds, window, cx).is_none());
             });
         }
     }

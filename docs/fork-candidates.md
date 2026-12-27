@@ -2506,6 +2506,21 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`Editor::ask_for_completion`).
 - **Fork:** list every branch.
 
+### The Branches popup shortens a name that fits
+
+- **IntelliJ:** the hint over a cut-off branch has room for its whole name, but shows the end as "…". The name is shortened by the
+  widths of its characters, each rounded to a whole point, so a long one seems wider than it is (`GitBranchesTreeRendererClipper`,
+  `getAvailTextLength`). In the row itself the name is cut before the arrow, without dots.
+- **Jolt:** the same (`clipped_name` in `branches_popup.rs`).
+- **Fork:** measure the whole name: dots in the row where it is cut, and the full name in the hint.
+
+### New Worktree's entry shows the branch's whole name
+
+- **IntelliJ:** the other actions on a branch shorten a long name to 40 characters, New Worktree doesn't (`GitCreateWorkingTreeAction`),
+  so the list of actions becomes as wide as the name.
+- **Jolt:** the same.
+- **Fork:** shorten it as the others do.
+
 ### Rebase's --root forgets a commit typed
 
 - **IntelliJ:** `--root` makes the upstream field one that isn't edited (`GitRebaseDialog.updateUpstreamField`). It shows the branch its

@@ -224,11 +224,12 @@ impl PushDialog {
                 let view = view.clone();
                 move |row: &TreeRow<PushNode>, state: CellState, window: &mut Window, cx: &mut App| {
                     let Some(view) = view.upgrade() else { return jolt_ui::tree::paint_nothing() };
-                    // The wide style shows no hint: the row's draw takes the element.
-                    jolt_ui::tree::paint_once(view.read(cx).render_row(row, state, window, cx))
+                    view.read(cx).render_row(row, state, window, cx)
                 }
             };
             let mut tree = Tree::new(layout, renderer, cx).style(TreeStyle::Wide);
+            let measured = view.clone();
+            tree.set_cell_width(move |row, window, cx| measured.upgrade().map_or(0., |view| view.read(cx).row_width(row, window, cx)));
             // `PushLog`'s speed search: a repository by its name, other nodes by their `toString`: a
             // commit's short hash and subject, and the "..." link's node, which has none of its own,
             // by its component's class (`Object.toString`). Its renderer (`CheckboxTreeCellRenderer`)
@@ -598,87 +599,96 @@ impl PushDialog {
         });
         cx.notify();
     }
-
-    fn render_row(&self, row: &TreeRow<PushNode>, state: CellState, window: &Window, cx: &App) -> AnyElement {
-        // `BasicTreeUI.getRowX` with the root hidden and no root handles: a level's indent for each
-        // level below the top.
+    /// A row's icon and text, without its node's indent and the label of a new branch (`CustomRenderedTreeNode.render`).
+    fn row_cell(&self, node: &PushNode, row_height: f32, selected: bool, cx: &App) -> ColoredCell {
         let theme = cx.theme();
-        let x = row_x(row.depth, theme);
         let foreground = tree::foreground(theme);
-        let cell = match &row.id {
-            PushNode::Repository => return self.render_repository(x, state, window, cx),
-            // `CommitNode.render`: three spaces and the subject.
+        let cell = ColoredCell::new(row_height).ipad(0., 0.);
+        match node {
+            PushNode::Repository => cell.ipad(REPOSITORY_IPAD, REPOSITORY_IPAD).append_all(self.repository_fragments(selected, theme)),
             PushNode::Commit(index) => {
                 let text = self.commits.as_ref().and_then(|commits| commits.get(*index)).map(commit_text).unwrap_or_default();
-                ColoredCell::new(state.row_height).ipad(0., 0.).append(Fragment::new(text, foreground))
+                cell.append(Fragment::new(text, foreground))
             }
             // `PushController.addMoreCommitsNode`: a link to show more.
-            PushNode::More => ColoredCell::new(state.row_height)
-                .ipad(0., 0.)
-                .append(Fragment::new("   ...", link_color(state.selected, theme)).underline(state.selected)),
+            PushNode::More => cell.append(Fragment::new("   ...", link_color(selected, theme)).underline(selected)),
+        }
+    }
+
+    /// How wide a row is with its indent (`getNodeDimensions`). That a node is at least as wide as the view, for the
+    /// target's editor, changes nothing here.
+    fn row_width(&self, row: &TreeRow<PushNode>, window: &Window, cx: &App) -> f32 {
+        let label = match row.id {
+            PushNode::Repository if self.is_new_branch() => ICON_TEXT_GAP + new_branch_label(false, cx).icon_size(window, cx).width,
+            _ => 0.,
         };
-        div().size_full().pl(px(x)).child(cell).into_any_element()
+        row_x(row.depth, cx.theme()) + self.row_cell(&row.id, 0., false, cx).preferred_width(window, cx) + label
+    }
+
+    /// Draws a row from what the dialog holds now: the hint shows it in a window of its own, which can't read the dialog.
+    fn render_row(&self, row: &TreeRow<PushNode>, state: CellState, window: &Window, cx: &App) -> jolt_ui::tree::CellPainter {
+        // `BasicTreeUI.getRowX` with the root hidden and no root handles: a level's indent for each
+        // level below the top.
+        let x = row_x(row.depth, cx.theme());
+        let cell = self.row_cell(&row.id, state.row_height, state.selected, cx);
+        if row.id != PushNode::Repository {
+            return std::rc::Rc::new(move |_, _| div().size_full().pl(px(x)).child(cell.clone()).into_any_element());
+        }
+        let fragments = self.repository_fragments(state.selected, cx.theme());
+        // The Define remote link's dialog (`GitDefineRemoteDialog`) isn't ported: the mark goes
+        // over the link's own text.
+        let define_remote = (self.target.is_none() && !self.has_remotes && jolt_ui::unported::enabled()).then(|| {
+            let (link, before) = fragments.split_last().expect("the link fragment");
+            let start = REPOSITORY_IPAD + TEXT_BORDER + fragments_width(before, window, cx);
+            (start, fragments_width(std::slice::from_ref(link), window, cx))
+        });
+        // `doPaintIcon` with the icon on the right: after the text's end and the gap, at the left
+        // ipad.
+        let text_end = REPOSITORY_IPAD + TEXT_BORDER + fragments_width(&fragments, window, cx);
+        let is_new_branch = self.is_new_branch();
+        std::rc::Rc::new(move |window, cx| {
+            let label = is_new_branch.then(|| {
+                let icon = new_branch_label(state.selected, cx);
+                let height = icon.icon_size(window, cx).height;
+                div()
+                    .absolute()
+                    .left(px(text_end + ICON_TEXT_GAP + REPOSITORY_IPAD))
+                    .top(px(((state.row_height - height) / 2.).floor()))
+                    .child(icon)
+            });
+            let define_remote = define_remote.map(|(start, width)| {
+                div().absolute().top_0().bottom_0().left(px(x + start)).w(px(width)).child(jolt_ui::unported::overlay())
+            });
+            div().relative().size_full().pl(px(x)).child(cell.clone()).children(label).children(define_remote).into_any_element()
+        })
+    }
+
+    fn is_new_branch(&self) -> bool {
+        self.target.as_ref().is_some_and(|target| target.new_branch)
     }
 
     /// `SingleRepositoryNode.render`: the source, the arrow, then the target panel's remote and
     /// branch as links (`GitPushTargetPanel.render`), with "New" at the right for a new branch.
-    fn render_repository(&self, x: f32, state: CellState, window: &Window, cx: &App) -> AnyElement {
-        let theme = cx.theme();
+    fn repository_fragments(&self, selected: bool, theme: &jolt_ui::Theme) -> Vec<Fragment> {
         let foreground = tree::foreground(theme);
-        let link = link_color(state.selected, theme);
+        let link = link_color(selected, theme);
         let mut fragments = vec![
             Fragment::new(" ", foreground),
             Fragment::new(self.source.clone().unwrap_or_default(), foreground),
             // `RepositoryWithBranchPanel.getArrow`: `UIUtil.rightArrow` between spaces.
             Fragment::new(" \u{2192} ", foreground),
         ];
-        let error = theme.color_or("Label.errorForeground", 0xF57E84);
         match &self.target {
             Some(target) => {
-                fragments.push(Fragment::new(target.remote.clone(), link).underline(state.selected));
+                fragments.push(Fragment::new(target.remote.clone(), link).underline(selected));
                 fragments.push(Fragment::new(" : ", foreground));
-                fragments.push(Fragment::new(target.branch.clone(), link).underline(state.selected));
+                fragments.push(Fragment::new(target.branch.clone(), link).underline(selected));
             }
             // `GitPushTargetPanel`: "Define remote" without remotes, else the error.
-            None if !self.has_remotes => fragments.push(Fragment::new("Define remote", link).underline(state.selected)),
-            None => fragments.push(Fragment::new("Cannot push", error)),
+            None if !self.has_remotes => fragments.push(Fragment::new("Define remote", link).underline(selected)),
+            None => fragments.push(Fragment::new("Cannot push", theme.color_or("Label.errorForeground", 0xF57E84))),
         }
-        // The Define remote link's dialog (`GitDefineRemoteDialog`) isn't ported: the mark goes
-        // over the link's own text.
-        let define_remote = (self.target.is_none() && !self.has_remotes).then(|| {
-            let (link, before) = fragments.split_last().expect("the link fragment");
-            let start = REPOSITORY_IPAD + TEXT_BORDER + fragments_width(before, window, cx);
-            let width = fragments_width(std::slice::from_ref(link), window, cx);
-            div().absolute().top_0().bottom_0().left(px(x + start)).w(px(width)).child(jolt_ui::unported::overlay())
-        });
-        // `doPaintIcon` with the icon on the right: after the text's end and the gap, at the left
-        // ipad.
-        let text_end = REPOSITORY_IPAD + TEXT_BORDER + fragments_width(&fragments, window, cx);
-        let label = self.target.as_ref().filter(|target| target.new_branch).map(|_| {
-            // `BranchLabels`: `RelativeFont.TINY.small()`, three steps smaller than the tree's font.
-            let size = jolt_ui::fonts::relative_size(theme.ui_font_size, -3);
-            let (fg, bg) = if state.selected {
-                let selection = theme.color_or("Tree.selectionForeground", 0xD1D3D9);
-                (selection, selection.opacity(30. / 255.))
-            } else {
-                (gpui::rgb(0x6BA65D).into(), gpui::rgb(0x313B32).into())
-            };
-            let icon = TextIcon::new("New", size, fg, bg).insets(LABEL_INSETS).round(LABEL_ROUND);
-            let height = icon.icon_size(window, cx).height;
-            div()
-                .absolute()
-                .left(px(text_end + ICON_TEXT_GAP + REPOSITORY_IPAD))
-                .top(px(((state.row_height - height) / 2.).floor()))
-                .child(icon)
-        });
-        div()
-            .relative()
-            .size_full()
-            .pl(px(x))
-            .child(ColoredCell::new(state.row_height).ipad(REPOSITORY_IPAD, REPOSITORY_IPAD).append_all(fragments))
-            .children(label)
-            .children(define_remote.filter(|_| jolt_ui::unported::enabled()))
-            .into_any_element()
+        fragments
     }
 
     /// The south panel's options (`createSouthOptionsPanel` with `GitPushOptionsPanel`): the check
@@ -875,6 +885,19 @@ fn zip_changes(changes: Vec<Change>) -> Vec<Change> {
 /// Where a row's node starts (`BasicTreeUI.getRowX`).
 fn row_x(depth: usize, theme: &jolt_ui::Theme) -> f32 {
     depth.saturating_sub(1) as f32 * (tree::left_child_indent(theme) + tree::right_child_indent(theme)) as f32
+}
+
+/// `BranchLabels`' mark of a branch the push creates: `RelativeFont.TINY.small()`, three steps smaller than the tree's font.
+fn new_branch_label(selected: bool, cx: &App) -> TextIcon {
+    let theme = cx.theme();
+    let size = jolt_ui::fonts::relative_size(theme.ui_font_size, -3);
+    let (foreground, background) = if selected {
+        let selection = theme.color_or("Tree.selectionForeground", 0xD1D3D9);
+        (selection, selection.opacity(30. / 255.))
+    } else {
+        (gpui::rgb(0x6BA65D).into(), gpui::rgb(0x313B32).into())
+    };
+    TextIcon::new("New", size, foreground, background).insets(LABEL_INSETS).round(LABEL_ROUND)
 }
 
 /// `CommitNode.render`: three spaces and the subject.

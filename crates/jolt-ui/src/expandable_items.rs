@@ -14,6 +14,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render,
     StatefulInteractiveElement as _, Styled, Window, WindowHandle, canvas, div, point, px, size,
@@ -107,62 +108,50 @@ impl Render for Hint {
             .text_size(font_size)
             .size_full()
             .relative()
-            // The background and the border, as Java2D fills them into the hint's image: without
-            // antialiasing, a pixel in where its center is (`createPopupContent`).
+            // `createPopupContent`: the background, the renderer over it, then the border over both.
             .child(
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, _| {
-                        // Where the UI is scaled, the height needn't be whole: the row above the last line is lower then.
-                        let mut y = 0.;
-                        while y < height {
-                            let in_border = y < line || y >= height - line;
-                            let next = if in_border { (y + 1.).min(height) } else { (y + 1.).min(height - line) };
-                            let outer = shape_right(y, width, height, arc, 0.);
-                            let inner = shape_right(y, width, height, arc, line);
-                            let top = bounds.origin.y + px(y);
-                            let row = |from: f32, to: f32, color: Hsla, window: &mut Window| {
-                                if to > from {
-                                    window.paint_quad(gpui::fill(
-                                        Bounds::new(point(bounds.origin.x + px(from), top), size(px(to - from), px(next - y))),
-                                        color,
-                                    ));
-                                }
-                            };
-                            if in_border {
-                                row(0., outer, border, window);
-                            } else {
-                                row(0., inner, background, window);
-                                row(inner, outer, border, window);
-                            }
-                            y = next;
+                        for part in clip_parts(bounds, arc, window.scale_factor()) {
+                            window.paint_quad(gpui::fill(part, background));
                         }
                     },
                 )
                 .absolute()
-                .top_0()
-                .left_0()
                 .size_full(),
             )
-            // The renderer, kept off the rounded end unless it rounds its own.
             .child(
-                div()
-                    .absolute()
-                    .top(px(line))
-                    .left_0()
-                    .w(px(width - line - if arc > 0. && line > 0. { (arc / 2.).ceil() } else { 0. }))
-                    .h(px(height - 2. * line))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .absolute()
-                            .left(self.shift.x)
-                            .top(self.shift.y - px(line))
-                            .w(self.item_size.width)
-                            .h(self.item_size.height)
-                            .child(content),
-                    ),
+                div().absolute().top(px(line)).left_0().w(px(width - line)).h(px(height - 2. * line)).overflow_hidden().child(
+                    div()
+                        .absolute()
+                        .left(self.shift.x)
+                        .top(self.shift.y - px(line))
+                        .w(self.item_size.width)
+                        .h(self.item_size.height)
+                        .child(content),
+                ),
             )
+            .when(line > 0., |hint| {
+                hint.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, cx| {
+                            let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+                            let mut ring = crate::java2d::round_rectangle(x, y, width, height, 0., 0.);
+                            let inner = (width + arc - line * 2., height - line * 2.);
+                            ring.extend(crate::java2d::round_rectangle(x + line - arc, y + line, inner.0, inner.1, arc, arc));
+                            for part in clip_parts(bounds, arc, window.scale_factor()) {
+                                window.with_content_mask(Some(gpui::ContentMask { bounds: part }), |window| {
+                                    crate::java2d::fill_even_odd(&ring, border, bounds, window, cx);
+                                });
+                            }
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            })
             .on_any_mouse_down(move |event, _, cx| {
                 down(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { position: in_owner(event.position), ..event.clone() }), cx)
             })
@@ -178,30 +167,42 @@ impl Render for Hint {
     }
 }
 
-/// The right end of row `y` of the hint's shape (`RoundRectangle2D(-arc, 0, width + arc,
-/// height, arc, arc)`), shrunk by `inset` at the top, the bottom and the end: the pixels whose
-/// centers are inside it, as Java2D fills a shape without antialiasing.
-fn shape_right(y: f32, width: f32, height: f32, arc: f32, inset: f32) -> f32 {
-    let center_y = y + 0.5;
-    let (top, bottom, right) = (inset, height - inset, width - inset);
-    if center_y < top || center_y > bottom {
-        return 0.;
-    }
-    let radius = arc / 2.;
-    if radius <= 0. {
-        return right;
-    }
-    // Within a corner's height, the ellipse's edge; elsewhere, the straight end.
-    let dy = if center_y < top + radius {
-        top + radius - center_y
-    } else if center_y > bottom - radius {
-        center_y - (bottom - radius)
-    } else {
-        return right;
+/// The hint's shape in `bounds`, rounded at its right end (`RoundRectangle2D(-arc, 0, width + arc, height, arc, arc)`),
+/// as the boxes that make it up: the hint's picture is cut to it without smoothing.
+fn clip_parts(bounds: Bounds<Pixels>, arc: f32, scale: f32) -> Vec<Bounds<Pixels>> {
+    let (width, height) = ((f32::from(bounds.size.width) * scale).round(), (f32::from(bounds.size.height) * scale).round());
+    let part = |from: f32, to: f32, right: f32| {
+        Bounds::new(bounds.origin + point(px(0.), px(from / scale)), size(px(right / scale), px((to - from) / scale)))
     };
-    let dx = (radius * radius - dy * dy).max(0.).sqrt();
-    let edge = right - radius + dx;
-    // The last pixel whose center is inside.
+    let mut parts = Vec::new();
+    let (mut from, mut right) = (0., 0.);
+    for row in 0..height as usize {
+        let row_right = clip_right(row as f32, width, height, arc / 2. * scale);
+        if row_right != right {
+            parts.push(part(from, row as f32, right));
+            (from, right) = (row as f32, row_right);
+        }
+    }
+    parts.push(part(from, height, right));
+    parts.retain(|part| part.size.width > px(0.) && part.size.height > px(0.));
+    parts
+}
+
+/// Where a row of pixels ends in a shape with a corner of `radius` at its top and bottom right, in pixels, as Java2D clips to
+/// it: the pixels whose centers are inside, the shape's points moved to a quarter of their pixel and a corner drawn as two lines.
+fn clip_right(row: f32, width: f32, height: f32, radius: f32) -> f32 {
+    let place = |at: f32| at.floor() + 0.25;
+    let center = row + 0.5;
+    // From the nearer of the shape's ends.
+    let depth = (center - place(0.)).min(place(height) - center);
+    let (middle_x, middle_y) = (radius * std::f32::consts::FRAC_1_SQRT_2, radius * (1. - std::f32::consts::FRAC_1_SQRT_2));
+    let edge = if depth >= radius {
+        place(width)
+    } else if depth < middle_y {
+        place(width - radius) + depth / middle_y * middle_x
+    } else {
+        place(width - radius) + middle_x + (depth - middle_y) / (radius - middle_y) * (radius - middle_x)
+    };
     (edge - 0.5).ceil().max(0.)
 }
 

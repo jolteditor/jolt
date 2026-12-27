@@ -434,7 +434,7 @@ impl GitLogView {
         let view = cx.weak_entity();
         let branches_layout = TreeLayout::from_theme(cx);
         let branches_tree = cx.new(|cx| {
-            let view = view.clone();
+            let (view, measured) = (view.clone(), view.clone());
             let renderer = move |row: &TreeRow<String>, state: CellState, _: &mut Window, cx: &mut App| {
                 let Some(view) = view.upgrade() else { return jolt_ui::tree::paint_nothing() };
                 let foreground = tree::foreground(cx.theme());
@@ -452,7 +452,14 @@ impl GitLogView {
                 }
             };
             // `TreeHoverListener` and `SmartExpander`, as `BranchesTreeComponent` installs them.
-            Tree::new(branches_layout, renderer, cx).hover_painting(true).smart_expander(true).scrolls_sideways(false)
+            let mut tree = Tree::new(branches_layout, renderer, cx).hover_painting(true).smart_expander(true).scrolls_sideways(false);
+            tree.set_cell_width(move |row, window, cx| {
+                let Some(view) = measured.upgrade() else { return 0. };
+                let Some((icon, label)) = view.read(cx).branch_cells.get(&row.id) else { return 0. };
+                let cell = ColoredCell::new(0.).append(Fragment::new(label.clone(), gpui::black()));
+                icon.iter().fold(cell, |cell, path| cell.icon(*path)).preferred_width(window, cx)
+            });
+            tree
         });
         // The changes browser's tree (`VcsLogChangesBrowser`) in its scroll pane, which keeps a pixel at its top.
         let options = ChangesTreeOptions {

@@ -179,10 +179,16 @@ impl StructureChooser {
                 Some(view) => view.read(cx).cell(row, state, view.downgrade(), window, cx),
                 None => jolt_ui::tree::paint_nothing(),
             };
-            let mut tree = Tree::new(layout, renderer, cx);
+            // `setExpandableItemsEnabled(false)`.
+            let mut tree = Tree::new(layout, renderer, cx).expandable_items(false);
+            let name = |path: &PathBuf| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            tree.set_cell_width(move |row, window, cx| {
+                let cell = ColoredCell::new(0.).ipad(RENDERER_IPAD, RENDERER_IPAD).icon(jolt_ui::icons::nodes::FOLDER);
+                CHECKBOX_WIDTH + cell.append(Fragment::new(name(&row.id), gpui::black())).preferred_width(window, cx)
+            });
             tree.set_multiple_selection(true);
             // `TreeSpeedSearch` over the file names.
-            tree.set_search_text(|path: &PathBuf| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
+            tree.set_search_text(name);
             tree.set_roots(nodes, cx);
             tree
         });

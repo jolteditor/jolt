@@ -785,6 +785,11 @@ impl BranchesPopup {
         let tree = cx.new(|cx| {
             let mut tree = Tree::new(layout, renderer, cx).popup(true).smart_expander(true).selection_always_focused(true);
             tree.set_separators(|node| matches!(node, Node::Separator(_)));
+            let measured = shared.clone();
+            // `WizardPopup`: its scroll pane has no horizontal bar.
+            tree.set_shrinking_rows(move |row, window, cx| {
+                RowContent::new(&row.id, &measured.borrow().model, false, cx).map_or(0., |content| content.width(window, cx))
+            });
             let controls = shared.clone();
             tree.set_custom_controls(move |node| match node {
                 Node::Action(id) => controls.borrow().model.action(id).and_then(|action| action.icon.clone()),
@@ -1543,11 +1548,11 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
                 item.text = format!("Checkout and Rebase onto {cur}").into();
                 branch && !current
             }
-            // `GitCheckoutWithUpdateAction`: disabled without a tracked branch.
+            // `GitCheckoutWithUpdateAction`: disabled without a tracked branch, and hidden without any remote one.
             "Git.Checkout.Update" => {
                 item.text = "Checkout and Update".into();
                 item.set_enabled(refs.upstreams.contains_key(selected_name));
-                selected_local && !selected_current && refs.has_remotes
+                selected_local && !selected_current && !refs.remotes.is_empty()
             }
             "Git.Ref.Compare.With" => {
                 item.text = format!("Compare with {cur}").into();
@@ -1573,7 +1578,8 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
                 !current
             }
             "Git.CreateNewWorkingTree" => {
-                item.text = format!("New Worktree from {}\u{2026}", quoted(selected_name)).into();
+                // `GitCreateWorkingTreeAction` doesn't shorten the name.
+                item.text = format!("New Worktree from '{selected_name}'\u{2026}").into();
                 // Not ported: shown disabled with the unported mark.
                 item.enabled = false;
                 item.unported = true;
@@ -1651,11 +1657,90 @@ fn ref_icon(kind: RefKind, name: &str, refs: &RefsState, selected: bool, cx: &Ap
     }
 }
 
+/// What a row shows, from left to right (`GitDefaultBranchesTreeRenderer.configureTreeCellComponent`).
+struct RowContent {
+    /// The main icon, of all but actions and groups.
+    icon: Option<&'static str>,
+    text: String,
+    is_disabled: bool,
+    /// The commits to come in and to go out.
+    counters: Option<(usize, usize)>,
+    /// The local branch's tracked branch, or the action's shortcut.
+    secondary: Option<String>,
+    /// Whether it opens a list of actions.
+    has_arrow: bool,
+}
+
+impl RowContent {
+    /// None for a separator, which the tree draws.
+    fn new(node: &Node, model: &Model, selected: bool, cx: &App) -> Option<Self> {
+        let plain = |icon, text| Self { icon, text, is_disabled: false, counters: None, secondary: None, has_arrow: false };
+        Some(match node {
+            Node::Action(id) => {
+                let action = model.action(id)?;
+                let secondary = action.shortcut.as_ref().map(ToString::to_string);
+                Self { is_disabled: !action.enabled, secondary, ..plain(None, action.text.to_string()) }
+            }
+            Node::Group(ty) => plain(None, ty.text().to_owned()),
+            Node::Folder(_, path) => plain(Some("expui/nodes/folder.svg"), path.last().cloned().unwrap_or_default()),
+            Node::Ref(ty, name) => {
+                let kind = ty.kind();
+                let text = if model.grouping { name.rsplit('/').next().unwrap_or(name) } else { name };
+                let local = kind == RefKind::LocalBranch;
+                Self {
+                    counters: local.then(|| model.refs.in_out.get(name).copied()).flatten(),
+                    secondary: local.then(|| model.refs.upstreams.get(name).cloned()).flatten(),
+                    has_arrow: true,
+                    ..plain(Some(ref_icon(kind, name, &model.refs, selected, cx)), text.to_owned())
+                }
+            }
+            Node::Separator(_) => return None,
+        })
+    }
+
+    /// The secondary text's right border.
+    fn secondary_right(&self) -> f32 {
+        if self.has_arrow { 0. } else { SELECTION_INNER_RIGHT }
+    }
+
+    /// The row's preferred width: its parts side by side.
+    fn width(&self, window: &Window, cx: &App) -> f32 {
+        let theme = cx.theme();
+        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let icon = self.icon.map_or(0., |_| ICON_SIZE as f32 + MAIN_ICON_GAP);
+        let text = ColoredCell::new(0.).append(Fragment::new(self.text.clone(), gpui::black())).preferred_width(window, cx);
+        let counters = self
+            .counters
+            .map_or(0., |(incoming, outgoing)| counters(incoming, outgoing).iter().map(|counter| counter.width(window, cx)).sum::<f32>());
+        let secondary = self.secondary.as_ref().map_or(0., |text| f32::from(java_string_width(text, &font, theme.ui_font_size, window)));
+        let arrow = if self.has_arrow { ARROW_GAP + ICON_SIZE as f32 } else { 0. };
+        icon + text + counters + SECONDARY_GAP + secondary + self.secondary_right() + arrow + CELL_RIGHT
+    }
+}
+
+/// `GitBranchesTreeRendererClipper`: a ref's name in a text component that has `room` for it. The characters' widths are rounded, so
+/// a long name can lose its end where all of it fits.
+fn clipped_name(name: &str, room: f32, char_width: impl Fn(char) -> f32) -> String {
+    // `getAvailTextLength`.
+    let (mut width, mut fitting) = (0., 0_usize);
+    for c in name.chars() {
+        if width >= room {
+            fitting = fitting.saturating_sub(1);
+            break;
+        }
+        fitting += 1;
+        width += char_width(c);
+    }
+    // `GitBranchPresentation.truncateBranchName`, with no suffix and no delta.
+    let count = name.chars().count();
+    if count <= fitting || fitting < 2 { name.to_owned() } else { name.chars().take(fitting - 2).chain(['…']).collect() }
+}
+
 /// `GitDefaultBranchesTreeRenderer.getTreeCellRendererComponent`: the row's icon and text, the
 /// local branch's counters and tracked branch or the action's shortcut, and the arrow of a ref.
 fn render_row(shared: &Shared, row: &TreeRow<Node>, state: CellState, window: &mut Window, cx: &mut App) -> AnyElement {
+    let Some(content) = RowContent::new(&row.id, &shared.model, state.selected, cx) else { return div().into_any_element() };
     let theme = cx.theme();
-    let model = &shared.model;
     let foreground = if state.selected {
         theme.color_chain(&["Tree.selectionForeground", "Tree.foreground"], 0xD1D3D9)
     } else {
@@ -1664,32 +1749,11 @@ fn render_row(shared: &Shared, row: &TreeRow<Node>, state: CellState, window: &m
     let inactive = theme.color_or("Component.infoForeground", 0x73767C);
     // The tracked branch's and the shortcuts'.
     let secondary_color = if state.selected { foreground } else { jolt_ui::color_util::gray() };
-    let (main_icon, text, disabled, secondary, counters, arrow): (
-        Option<&str>,
-        String,
-        bool,
-        Option<String>,
-        Option<(usize, usize)>,
-        bool,
-    ) = match &row.id {
-        Node::Action(id) => {
-            let Some(action) = model.action(id) else { return div().into_any_element() };
-            (None, action.text.to_string(), !action.enabled, action.shortcut.as_ref().map(ToString::to_string), None, false)
-        }
-        Node::Group(ty) => (None, ty.text().to_owned(), false, None, None, false),
-        Node::Folder(_, path) => (Some("expui/nodes/folder.svg"), path.last().cloned().unwrap_or_default(), false, None, None, false),
-        Node::Ref(ty, name) => {
-            let kind = ty.kind();
-            let text = if model.grouping { name.rsplit('/').next().unwrap_or(name).to_owned() } else { name.clone() };
-            let local = kind == RefKind::LocalBranch;
-            let tracked = local.then(|| model.refs.upstreams.get(name).cloned()).flatten();
-            let counters = local.then(|| model.refs.in_out.get(name).copied()).flatten();
-            (Some(ref_icon(kind, name, &model.refs, state.selected, cx)), text, false, tracked, counters, true)
-        }
-        Node::Separator(_) => return div().into_any_element(),
-    };
+    let secondary_right = content.secondary_right();
+    let RowContent { icon: main_icon, text, is_disabled: disabled, counters, secondary, has_arrow: arrow } = content;
     let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
     let height = state.row_height;
+    let is_ref = matches!(row.id, Node::Ref(..));
     // The text, its matches highlighted (`SpeedSearchUtil.applySpeedSearchHighlightingFiltered`).
     let color = if disabled { inactive } else { foreground };
     let fragments = match &shared.matcher {
@@ -1708,10 +1772,17 @@ fn render_row(shared: &Shared, row: &TreeRow<Node>, state: CellState, window: &m
     let icon_top = panel_top + ((panel_height - ICON_SIZE) / 2) as f32;
     let label_y = (row_height - metrics.height) / 2;
     let label_top = metrics.top_for_baseline(metrics.label_baseline(label_y, metrics.height));
-    let cell = ColoredCell::new(panel_height as f32).append_all(fragments.clone());
-    let text_width = cell.preferred_width(window, cx);
-    let secondary_right = if arrow { 0. } else { SELECTION_INNER_RIGHT };
-    let counters = counters.map(|(incoming, outgoing)| render_counters(incoming, outgoing, height, window, cx));
+    let whole = ColoredCell::new(panel_height as f32).append_all(fragments.clone());
+    let text_width = whole.preferred_width(window, cx);
+    let cell = if is_ref && fragments.len() == 1 {
+        let char_width = |c: char| f32::from(java_string_width(c.encode_utf8(&mut [0; 4]), &font, theme.ui_font_size, window));
+        let clipped = clipped_name(&text, text_width - ColoredCell::text_x(false), char_width);
+        ColoredCell::new(panel_height as f32).append(Fragment::new(clipped, color))
+    } else {
+        whole
+    };
+    let counters: Vec<_> = counters.into_iter().flat_map(|(incoming, outgoing)| self::counters(incoming, outgoing)).collect();
+    let counters: Vec<_> = counters.into_iter().map(|counter| counter.render(height, window, cx)).collect();
     div()
         .relative()
         .size_full()
@@ -1719,9 +1790,11 @@ fn render_row(shared: &Shared, row: &TreeRow<Node>, state: CellState, window: &m
         .items_center()
         .pr(px(CELL_RIGHT))
         .child(
+            // Clipped: what doesn't fit is cut before the arrow.
             div()
                 .flex_1()
                 .min_w_0()
+                .overflow_hidden()
                 .h_full()
                 .flex()
                 .items_center()
@@ -1805,54 +1878,90 @@ pub(crate) fn highlighted(text: &str, ranges: &[std::ops::Range<usize>], color: 
     fragments
 }
 
-/// `GitIncomingOutgoingUi`'s labels: the counters in the small font after their arrows.
-fn render_counters(incoming: usize, outgoing: usize, height: f32, window: &mut Window, cx: &mut App) -> AnyElement {
-    let theme = cx.theme();
-    // `UIUtil.getFontSize(SMALL)`.
-    let size = f32::from(jolt_ui::fonts::small_font_size(theme.ui_font_size));
-    let metrics = FontMetrics::new(&theme.ui_font_family, px(size), gpui::FontWeight::NORMAL, cx);
-    let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+/// A label of `GitIncomingOutgoingUi`: an icon and a number in the small font.
+struct Counter {
+    text: String,
+    icon: &'static str,
+    color: u32,
+    /// Its border at the left and the right; there is 1 at the top.
+    borders: (f32, f32),
+}
+
+/// The commits to come in and to go out, without those of which there are none.
+fn counters(incoming: usize, outgoing: usize) -> Vec<Counter> {
     // `shrinkTo99`.
     let text = |count: usize| if count > 99 { "99+".to_owned() } else { count.to_string() };
-    let label = |count: usize, path: &'static str, color: u32, left: f32, right: f32, window: &mut Window| {
-        let text = text(count);
-        let width = f32::from(java_string_width(&text, &font, px(size), window));
+    let incoming = (incoming > 0).then(|| Counter {
+        text: text(incoming),
+        icon: "new/changesUpdate@12x12.svg",
+        color: INCOMING_FOREGROUND,
+        borders: (10., 1.),
+    });
+    let outgoing = (outgoing > 0).then(|| Counter {
+        text: text(outgoing),
+        icon: "new/changesPush@12x12.svg",
+        color: OUTGOING_FOREGROUND,
+        borders: (2., 10.),
+    });
+    incoming.into_iter().chain(outgoing).collect()
+}
+
+impl Counter {
+    /// `UIUtil.getFontSize(SMALL)`.
+    fn font_size(theme: &jolt_ui::Theme) -> gpui::Pixels {
+        px(f32::from(jolt_ui::fonts::small_font_size(theme.ui_font_size)))
+    }
+
+    fn width(&self, window: &Window, cx: &App) -> f32 {
+        let theme = cx.theme();
+        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let text = f32::from(java_string_width(&self.text, &font, Self::font_size(theme), window));
+        self.borders.0 + COUNTER_ICON + COUNTER_ICON_GAP + text + self.borders.1
+    }
+
+    fn render(self, height: f32, window: &Window, cx: &App) -> gpui::Div {
+        let theme = cx.theme();
+        let size = Self::font_size(theme);
+        let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
         // The label is centered in the row with its top border (1); its icon and text are
         // centered in what is left.
         let inner = (COUNTER_ICON as i32).max(metrics.height);
         let top = ((height as i32 - (inner + 1)) / 2 + 1) as f32;
         let icon_top = top + ((inner - COUNTER_ICON as i32) / 2) as f32;
         let baseline = metrics.label_baseline(top as i32, inner);
+        let left = self.borders.0;
         div()
             .flex_none()
             .relative()
             .h_full()
-            .w(px(left + COUNTER_ICON + COUNTER_ICON_GAP + width + right))
-            .child(div().absolute().left(px(left)).top(px(icon_top)).child(icon(path).size(px(COUNTER_ICON))))
+            .w(px(self.width(window, cx)))
+            .child(div().absolute().left(px(left)).top(px(icon_top)).child(icon(self.icon).size(px(COUNTER_ICON))))
             .child(
                 div()
                     .absolute()
                     .left(px(left + COUNTER_ICON + COUNTER_ICON_GAP))
                     .top(metrics.top_for_baseline(baseline))
                     .line_height(metrics.line_height())
-                    .text_size(px(size))
+                    .text_size(size)
                     .whitespace_nowrap()
-                    .text_color(gpui::rgb(color))
-                    .child(text),
+                    .text_color(gpui::rgb(self.color))
+                    .child(self.text),
             )
-    };
-    div()
-        .flex_none()
-        .h_full()
-        .flex()
-        .when(incoming > 0, |row| row.child(label(incoming, "new/changesUpdate@12x12.svg", INCOMING_FOREGROUND, 10., 1., window)))
-        .when(outgoing > 0, |row| row.child(label(outgoing, "new/changesPush@12x12.svg", OUTGOING_FOREGROUND, 2., 10., window)))
-        .into_any_element()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_loses_its_end_by_the_rounded_widths_of_its_characters() {
+        // Twenty characters of 6.6, which count as 7: those that start before the end fit.
+        assert_eq!(clipped_name("abcdefghijklmnopqrst", 134., |_| 7.), "abcdefghijklmnopqrst");
+        // One is left out for one that doesn't fit, and one for the dots.
+        assert_eq!(clipped_name("abcdefghijklmnopqrst", 133., |_| 7.), "abcdefghijklmnop\u{2026}");
+        assert_eq!(clipped_name("ab", 0., |_| 7.), "ab");
+    }
 
     #[test]
     fn truncates_long_branch_names() {

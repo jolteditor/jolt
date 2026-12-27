@@ -837,8 +837,8 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
   - `AbstractExpandableItemsHandler` as `jolt_ui::expandable_items` (`ExpandableItemsHandler`,
     shared by trees and the log table).
   - A window of its own past the view's edge, 10 ms after the mouse settles, while the window is
-    active: the renderer at its preferred width over the row's background, a `Borders.color`
-    border, rounded with the selection's arc, filled without antialiasing.
+    active: the renderer at its preferred width over the row's background, and over both a `Borders.color`
+    border, rounded with the selection's arc. The outer edge is cut without antialiasing.
   - No shadow (`MovablePopup`), so no macOS rim line through the text.
   - Can't become the key window: a click on it leaves the frame active.
   - The mouse can go onto it. What it does there goes to its item: a click selects the row, and doesn't reach what the hint covers.
@@ -848,7 +848,7 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
   - Follows the selection: arrow keys bring it to a cut-off row of a focused view; a click redraws
     it in the selection's colors; losing focus hides it.
   - A key press leaves the hover.
-  - Trees that know their row widths (Project view, Commit view, the log's changes), the Git
+  - All trees but the two below: the log's branches, the Branches popup's rows and the Push dialog's commits too. The Git
     log's table, `JbList` (`ListExpandableItemsHandler`, the Unstash dialog's list), and
     `jolt_ui::table` (`TableExpandableItemsHandler`, the Git Remotes table), whose header shows
     cut-off column names too (`TableHeaderExpandableItemsHandler`, the mouse only).
@@ -877,12 +877,14 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
   - On macOS it shows one or two refreshes of the screen after its item: 4 pixels behind in a slow scroll with the trackpad, 20
     in a usual one, 40 in a flick.
   - On Linux, another window opens for each move.
-  - One corner pixel (Java2D flattens the rounded clip a pixel narrower at its top).
   - IntelliJ draws an HTML label's text in the hint a device pixel lower than in its row; Jolt
     keeps the row's place.
-- **None, as in IntelliJ:** Find in Files, the usages popup and Actions on Save, whose tables are as wide as their view.
+- **Checked** too, in Islands Dark: a long branch in the log's branches and in the Branches popup, with a tracked branch and without,
+  and a long commit in the Push dialog, selected and not. Size, place, colors and corners are the same, only letters' edges differ.
+  The first two in Islands Light as well.
+- **None, as in IntelliJ:** Find in Files, the usages popup and Actions on Save, whose tables are as wide as their view. The settings'
+  tree and the log's Select Paths to Filter by, which turn it off.
 - **Missing:**
-  - Trees without row widths.
   - Column selection toggling (a menu-shortcut click in another column selects two).
 
 #### Trees
@@ -4598,7 +4600,8 @@ Apache 2.0.
   - Click toggles (a double click toggles once), Space toggles the selection, Enter opens folders,
     Cmd+A selects all; the 100-path limit with its red label.
   - OK sets the filter and remembers it.
-- **Checked at 2x:** unchecked, checked and expanded, disabled files, unfocused selection, reopened,
+  - Long names scroll sideways.
+- **Checked at 2x:** unchecked, checked and expanded, disabled files, unfocused selection, reopened, a long name,
   Space over 13 rows, all 105 rows to the limit, a double click, resized to 600×500.
 - **Missing:** module names and icons (no modules).
 
@@ -4634,6 +4637,7 @@ Apache 2.0.
 - **Works:**
   - Push; its Diff opens a diff window.
   - Fetch shows in the status bar with git's progress, and can be cancelled there.
+  - A commit too long for the Push dialog's tree scrolls sideways, and the mouse over it shows its end.
   - Pull: the branch chosen for each remote; a remote without known branches says so, and ⌘R fetches it from the field.
 - **Checked** against the reference: Pull's dialog, lists and tooltip in both densities.
 - **Differs:** Pull's list of remotes is 96 wide after another remote was chosen, 98 in IntelliJ.
