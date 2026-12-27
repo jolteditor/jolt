@@ -271,7 +271,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     focus going back as it closes, and closing as another program becomes active.
   - On Wayland popups stay in their frame (`WaylandUtil.getValidBoundsForPopup`) and the desktop moves one that would leave the screen.
     They have round corners with a border (`rounded_scene.rs`), which the Java runtime draws there.
-  - Popups move with the mouse on X11, and are resized with it on both.
+  - Popups move with the mouse on X11 (`WindowCell::start_window_move`), and are resized with it on both.
   - The window's name and icon in the dock.
 - **Missing:**
   - Round corners and a shadow for the main window, like the desktop's other windows; there is only IntelliJ's line
@@ -279,12 +279,11 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Moving a popup on Wayland, by the mouse or by Jolt. gpui can only open it again elsewhere, as Jolt does for completion and
     documentation.
   - Resizing a popup from its left or top edge on Wayland: the opposite edge moves instead.
-  - Resizing the branches popup and the one of a field with several lines.
   - Shadows of popups. Popups on X11 have square corners, as in IntelliJ.
   - A place that Search Everywhere was moved to on X11 isn't right on Wayland, where places count from the frame, and the other way round.
 - **Checked** in Ubuntu 26.04 (GNOME, ARM) with a real mouse and keyboard, on Wayland and X11: the main menu with a submenu, a context
   menu, a tooltip, the branches popup with its step, Search Everywhere, Recent Files, Find in Files, completion, the settings with a
-  combo box. On Wayland also a cut-off tree row's hint, dragging a tab, a maximized window and a status bar popup in the corner.
+  combo box. On X11 moving those popups, and resizing the branches popup and Search Everywhere. On Wayland also a cut-off tree row's hint, dragging a tab, a maximized window and a status bar popup in the corner.
 - **Not checked:** the same against IntelliJ, scaled screens, input methods, other desktops than GNOME, and a graphics card: the virtual
   machine's own 3D driver crashes when Jolt draws its first frame, and with OpenGL there icons are in the wrong places.
 

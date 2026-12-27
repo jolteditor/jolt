@@ -646,6 +646,22 @@ pub(crate) fn place_x11_window(window: &Window, bounds: Bounds<Pixels>) -> bool 
     true
 }
 
+/// Moves a window to `origin` on the screen, in the screen's own pixels, if it is one of X11's.
+#[cfg(target_os = "linux")]
+pub fn move_x11_window(window: &dyn HasWindowHandle, origin: Point<f32>) -> bool {
+    use x11rb::{
+        connection::Connection,
+        protocol::xproto::{ConfigureWindowAux, ConnectionExt as _},
+    };
+    let Ok(RawWindowHandle::Xcb(handle)) = window.window_handle().map(|handle| handle.as_raw()) else { return false };
+    with_x11(|connection| {
+        let place = ConfigureWindowAux::new().x(origin.x.round() as i32).y(origin.y.round() as i32);
+        let _ = connection.configure_window(handle.window.get(), &place);
+        let _ = connection.flush();
+    });
+    true
+}
+
 /// Acts on the X server through a connection that is kept.
 #[cfg(target_os = "linux")]
 fn with_x11(act: impl FnOnce(&x11rb::rust_connection::RustConnection)) {

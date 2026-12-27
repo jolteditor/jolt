@@ -41,6 +41,7 @@ use jolt_ui::search_field::{self, SearchFieldWithExtension};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow};
+use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use crate::branch_actions::{self, BranchAction};
@@ -612,6 +613,7 @@ pub(crate) struct BranchesPopup {
     workbench: WeakEntity<Workbench>,
     owner: AnyWindowHandle,
     window: Option<AnyWindowHandle>,
+    mouse: Entity<WindowMouse>,
     /// A branch's actions, open to the right, and the branch.
     submenu: Option<(Node, WindowHandle<ListPopup>)>,
     /// The header's Settings menu while it shows.
@@ -731,7 +733,7 @@ impl BranchesPopup {
             focus: true,
             kind: jolt_ui::popup_window::kind(window),
             is_movable: true,
-            is_resizable: true,
+            is_resizable: false,
             is_minimizable: false,
             window_background: gpui::WindowBackgroundAppearance::Transparent,
             ..Default::default()
@@ -836,6 +838,7 @@ impl BranchesPopup {
             workbench,
             owner,
             window: Some(window.window_handle()),
+            mouse: cx.new(|_| WindowMouse::default()),
             submenu: None,
             settings_menu: None,
             tracked_menu: None,
@@ -1497,6 +1500,7 @@ impl Render for BranchesPopup {
             .child(div().flex_1().min_h_0().child(self.tree.clone()))
             // `PopupBorder`: a rectangle a pixel wide inside the content, over it.
             .children(border.map(|border| div().absolute().inset_0().border_1().border_color(border)))
+            .child(resize_zones(&self.mouse, gpui::size(MIN_WIDTH, MIN_HEIGHT)))
     }
 }
 

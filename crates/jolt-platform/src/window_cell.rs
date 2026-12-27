@@ -85,6 +85,8 @@ pub struct WindowCell {
     focusable: Cell<bool>,
     closed: Cell<bool>,
     corners: Cell<Option<RoundedCorners>>,
+    /// Where in the window the mouse holds it, while it moves a popup.
+    held_at: Cell<Option<Point<Pixels>>>,
     /// The size asked for before the first frame, which gpui drops for a popup on Wayland; none once that was drawn.
     early_size: Cell<Option<Option<Size<Pixels>>>>,
     /// Whether the system says that it has the keyboard, for a frame.
@@ -119,6 +121,7 @@ impl WindowCell {
             owner,
             closed: Cell::new(false),
             corners: Cell::new(None),
+            held_at: Cell::new(None),
             early_size: Cell::new(Some(None)),
             has_keyboard: Cell::new(is_active),
             popup: RefCell::default(),
@@ -152,6 +155,34 @@ impl WindowCell {
             self.early_size.set(Some(Some(size)));
         }
         self.window_mut().resize(size);
+    }
+
+    /// Has the window follow the mouse until the button is let go. Window managers on X11 don't do that for popups, and on Wayland
+    /// nothing does.
+    pub fn start_window_move(&self) {
+        let window = self.window();
+        match self.owner {
+            Some(_) => self.held_at.set(Some(window.mouse_position())),
+            None => window.start_window_move(),
+        }
+    }
+
+    /// Whether the input was the mouse moving the window.
+    fn is_moved(&self, input: &PlatformInput) -> bool {
+        let Some(held_at) = self.held_at.get() else { return false };
+        match input {
+            PlatformInput::MouseMove(event) if event.pressed_button.is_some() => {
+                let window = self.window();
+                let origin = window.bounds().origin + event.position - held_at;
+                let scale = window.scale_factor();
+                jolt_ui::drag_image::move_x11_window(&**window, origin.map(|value| f32::from(value) * scale))
+            }
+            PlatformInput::MouseMove(_) | PlatformInput::MouseUp(_) => {
+                self.held_at.set(None);
+                false
+            }
+            _ => false,
+        }
     }
 
     pub fn on_request_frame(self: &Rc<Self>, mut callback: Box<dyn FnMut(RequestFrameOptions)>) {
@@ -277,6 +308,9 @@ impl WindowCell {
     }
 
     fn input(self: &Rc<Self>, input: PlatformInput) -> DispatchEventResult {
+        if self.is_moved(&input) {
+            return DispatchEventResult::default();
+        }
         let window = match &input {
             PlatformInput::KeyDown(_) | PlatformInput::KeyUp(_) | PlatformInput::ModifiersChanged(_) => self.focused_window(),
             PlatformInput::MouseDown(_) if self.focusable.get() => {

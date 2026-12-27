@@ -9,13 +9,13 @@
 
 use std::sync::Arc;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point,
     Render, Styled, Window, div, px,
 };
 use jolt_editor::{Document, Editor};
 use jolt_ui::ActiveTheme;
+use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 
 /// `MultilinePopupBuilder.SEPARATORS`.
 pub const SEPARATORS: &[char] = &['|', '\n'];
@@ -53,6 +53,7 @@ pub struct MultilinePopup {
     editor: Entity<Editor>,
     ad: gpui::SharedString,
     separators: &'static [char],
+    mouse: Entity<WindowMouse>,
     on_close: Option<CloseHandler>,
 }
 
@@ -92,7 +93,7 @@ impl MultilinePopup {
             focus: true,
             kind: jolt_ui::popup_window::kind(parent),
             is_movable: false,
-            is_resizable: true,
+            is_resizable: false,
             is_minimizable: false,
             window_background: gpui::WindowBackgroundAppearance::Transparent,
             ..Default::default()
@@ -119,7 +120,7 @@ impl MultilinePopup {
                     editor
                 });
                 cx.observe(&editor, |_, _, cx| cx.notify()).detach();
-                Self { editor, ad: ad.into(), separators, on_close: Some(Box::new(on_close)) }
+                Self { editor, ad: ad.into(), separators, mouse: cx.new(|_| WindowMouse::default()), on_close: Some(Box::new(on_close)) }
             });
             // A click outside cancels it (`setCancelOnClickOutside`).
             popup.update(cx, |_, cx| {
@@ -158,6 +159,7 @@ impl Render for MultilinePopup {
         let width = f32::from(window.viewport_size().width);
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .bg(background)
@@ -195,7 +197,8 @@ impl Render for MultilinePopup {
                     .p(px(FIELD_BORDER))
                     .child(div().size_full().border(px(EDITOR_BORDER)).border_color(border).child(self.editor.clone())),
             )
-            .when(true, |popup| popup.child(jolt_ui::list_popup::render_ad(self.ad.clone(), width, cx)))
+            .child(jolt_ui::list_popup::render_ad(self.ad.clone(), width, cx))
+            .child(resize_zones(&self.mouse, gpui::size(MIN_WIDTH, MIN_HEIGHT)))
     }
 }
 

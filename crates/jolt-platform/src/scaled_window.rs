@@ -337,6 +337,10 @@ impl PlatformWindow for ScaledWindow {
         self.inner().on_hit_test_native_view(Box::new(move |at| callback(from_screen(at))))
     }
 
+    fn start_window_move(&self) {
+        self.inner.start_window_move()
+    }
+
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
         self.inner.on_request_frame(callback)
     }
@@ -492,7 +496,6 @@ impl PlatformWindow for ScaledWindow {
         #[cfg(target_os = "windows")]
         fn get_raw_handle(&self) -> windows::Win32::Foundation::HWND;
         fn request_decorations(&self, decorations: WindowDecorations);
-        fn start_window_move(&self);
         fn can_start_external_drag(&self) -> bool;
         fn start_external_drag(&self, payload: &ExternalDragPayload) -> bool;
         fn start_window_resize(&self, edge: ResizeEdge);

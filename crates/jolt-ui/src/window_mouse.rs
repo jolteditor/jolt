@@ -65,7 +65,7 @@ impl WindowMouse {
     /// `handleDragEvent`.
     fn drag(&mut self, position: Point<Pixels>, minimum: Size<f32>, window: &mut Window, cx: &App) {
         let Some(session) = self.session else { return };
-        if session.edge.is_none() && platform::move_with_mouse(window, self.press.take(), cx) {
+        if session.edge.is_none() && platform::move_with_mouse(window, self.press.take()) {
             self.session = None;
             return;
         }
@@ -359,7 +359,7 @@ mod platform {
 
     /// `JBR.getWindowMove().startMovingTogetherWithMouse`: the system moves the window, which it can
     /// for a drag of its own making, from where the mouse was pressed.
-    pub(super) fn move_with_mouse(window: &Window, press: Option<Press>, _: &App) -> bool {
+    pub(super) fn move_with_mouse(window: &Window, press: Option<Press>) -> bool {
         let (Some(press), Some(_)) = (press, current_event(LEFT_MOUSE_DRAGGED)) else { return false };
         let Some(native) = crate::drag_image::native_window(window) else { return false };
         // SAFETY: the event is the press on this window, on the AppKit main thread.
@@ -428,7 +428,7 @@ mod platform {
             .detach();
     }
 
-    pub(super) fn move_with_mouse(_: &Window, _: Option<Press>, _: &App) -> bool {
+    pub(super) fn move_with_mouse(_: &Window, _: Option<Press>) -> bool {
         false
     }
 
@@ -437,7 +437,7 @@ mod platform {
     }
 }
 
-/// On Linux the window manager does both, no smaller than the window's minimum size, but not for popups. Those are given their
+/// On Linux the window manager does both, no smaller than the window's minimum size. It doesn't resize popups, which are given their
 /// bounds as on the other systems.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod platform {
@@ -465,11 +465,7 @@ mod platform {
         }
     }
 
-    pub(super) fn move_with_mouse(window: &Window, _: Option<Press>, cx: &App) -> bool {
-        if crate::popup_window::is_linux_popup(window) {
-            // Wayland has no way to move one.
-            return crate::popup_window::is_placed_by_system(window, cx);
-        }
+    pub(super) fn move_with_mouse(window: &Window, _: Option<Press>) -> bool {
         window.start_window_move();
         true
     }
