@@ -4285,11 +4285,14 @@ Apache 2.0.
     commits on Enter or leaving it; the button (or Alt+C) shows the calendar.
   - The calendar (`jolt_ui::calendar_pane`): year and month buttons, weekdays from Monday, the
     month's days, the keyboard's day framed while focused, today and none; clicks, Enter, Space,
-    arrows, Page Up/Down, Escape.
+    arrows, Page Up/Down, Escape. Tab goes round the days, today, none and the four arrows, each
+    pressed by Space; Enter outside the days takes the keyboard's day.
   - OK sets "Since", "Until" or both.
-- **Checked:** the dialog unchecked and checked, the calendar's size, place and contents.
+- **Checked:** the dialog unchecked and checked, the calendar's size, place and contents; its
+  focused looks in both Islands themes, the order of Tab and each part's keys.
+- **Not checked:** the days' focus frame while macOS has its light appearance, and on Windows and Linux.
 - **Missing:** weekday and month names follow Jolt's locale (English, Monday first), not the
-  system's; focused frames checked against microba's code only.
+  system's.
 
 **Select Paths to Filter by dialog (Paths > Select in Tree…)**
 

@@ -4,8 +4,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, FocusHandle, FontWeight, IntoElement, ParentElement as _, Pixels, SharedString,
-    Styled as _, Window, div, point, px,
+    App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _, FontWeight, IntoElement, ParentElement as _, Pixels,
+    SharedString, Styled as _, Window, div, point, px,
 };
 use jolt_theme::Color;
 use jolt_ui::browse_field::{Browse, BrowseField};
@@ -368,14 +368,19 @@ pub fn dates(window: &mut Window, cx: &mut App) -> Content {
         picker.set_enabled(false, cx);
         picker
     });
-    let calendar = cx.new(|cx| CalendarPane::new(chrono::NaiveDate::from_ymd_opt(2026, 12, 26), cx));
+    let mut calendar = || cx.new(|cx| CalendarPane::new(chrono::NaiveDate::from_ymd_opt(2026, 12, 26), cx));
+    let (month, arrows) = (calendar(), calendar());
     Content::new(move |window, cx| {
         let (text, button) = DatePicker::preferred_width(DATE, window, cx);
         let field = |picker: &Entity<DatePicker>| div().w(px(text + button)).h(px(form::field_height(cx))).child(picker.clone());
         let (width, height) = CalendarPane::preferred_size(2026, window, cx);
+        let calendar = |pane: &Entity<CalendarPane>| div().w(px(width)).h(px(height)).child(pane.clone());
         vec![
             section("Date pickers", vec![focusable("Regular", field(&regular)), focusable("Disabled", field(&disabled))]),
-            section("Calendar", vec![focusable("A month", div().w(px(width)).h(px(height)).child(calendar.clone()))]),
+            section(
+                "Calendar",
+                vec![focusable("A month", calendar(&month)).focused_by(month.focus_handle(cx)), focusable("Its arrows", calendar(&arrows))],
+            ),
         ]
     })
 }

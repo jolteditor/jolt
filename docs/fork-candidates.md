@@ -2766,6 +2766,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Fork:** draw the arrows as SVG icons in the theme's icon color, which also makes them sharp (see "Raster icons scaled up by
   repeating pixels"), and give the weekdays the calendar's own background.
 
+### The calendar doesn't show well what has the focus
+
+- **IntelliJ:** the days' frame while they have the focus is `TabbedPane.focus`, which the Islands themes don't set. On macOS it is
+  then the system's color of texts, white while macOS is dark, so the frame can't be seen in a light theme there. The today and
+  none buttons don't show the focus at all (`AuxPanel` turns their borders off).
+- **Jolt:** the same (`calendar_pane.rs`, `system_focus_color`).
+- **Fork:** the theme's focus color around the days, and around today and none.
+
 ### A balloon stays where it opened when what it points at scrolls away
 
 - **IntelliJ:** a balloon shown at a point of a component keeps that point of the window: `RelativePoint` turns it into one of the

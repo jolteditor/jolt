@@ -22,6 +22,7 @@ use gpui::{
 };
 
 use crate::button::Button;
+use crate::focus_order::FocusOrder;
 use crate::{ActiveTheme, FontMetrics};
 
 const BACK_FAST: &[u8] = include_bytes!("../microba/back-fast-16.png");
@@ -68,7 +69,11 @@ pub struct CalendarPane {
     focus_date: NaiveDate,
     /// The date was set to none (`explicitDateSetToNullFlag`).
     explicit_none: bool,
+    /// The grid's focus.
     focus: FocusHandle,
+    /// The arrows', and those of today and none.
+    arrows: [FocusHandle; 4],
+    aux: [FocusHandle; 2],
     /// The navigation icons and the scale they were made for.
     icons: Option<(f32, Option<[Arc<RenderImage>; 4]>)>,
     /// The year the month label was sized for (`setPreferredLabelSize` runs as the panel is made).
@@ -198,6 +203,8 @@ impl CalendarPane {
             focus_date: focus_for(date, base),
             explicit_none: date.is_none(),
             focus: cx.focus_handle(),
+            arrows: std::array::from_fn(|_| cx.focus_handle()),
+            aux: std::array::from_fn(|_| cx.focus_handle()),
             icons: None,
             label_year: base.year(),
         }
@@ -265,12 +272,8 @@ impl CalendarPane {
         skip_before(self.base) + self.focus_date.day().min(days_in_month(self.base)) - 1
     }
 
-    /// `CalendarGridPanel.keyPressed` and the pane's bindings.
-    fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let modifiers = event.keystroke.modifiers;
-        if modifiers.platform || modifiers.control || modifiers.alt {
-            return;
-        }
+    /// The keys of the grid: `CalendarGridPanel.keyPressed`, whatever is held with an arrow, and its bindings.
+    fn grid_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let index = self.focused_index() as i32;
         let (row, col) = (index / 7, index % 7);
         let target = match event.keystroke.key.as_str() {
@@ -279,24 +282,9 @@ impl CalendarPane {
             "left" if col > 0 => Some(row * 7 + col - 1),
             "right" if col < 6 => Some(row * 7 + col + 1),
             // The grid's "##microba.commit##": the keyboard's day becomes the date.
-            "enter" | "space" => {
+            "enter" | "space" if !event.keystroke.modifiers.modified() => {
                 let day = self.focus_date;
                 self.choose(Some(day), cx);
-                cx.stop_propagation();
-                return;
-            }
-            "escape" => {
-                cx.emit(CalendarEvent::Revert);
-                cx.stop_propagation();
-                return;
-            }
-            "pageup" => {
-                self.add_months(1, cx);
-                cx.stop_propagation();
-                return;
-            }
-            "pagedown" => {
-                self.add_months(-1, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -311,6 +299,27 @@ impl CalendarPane {
         if target.is_some() || matches!(event.keystroke.key.as_str(), "down" | "up" | "left" | "right") {
             cx.stop_propagation();
         }
+    }
+
+    /// The pane's own bindings (`BasicCalendarPaneUI.installKeyboardActions`), whichever part of it has the focus, and Tab, which
+    /// goes round inside of it (`setFocusCycleRoot`).
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = event.keystroke.modifiers;
+        match event.keystroke.key.as_str() {
+            "tab" if !modifiers.modified() || modifiers == gpui::Modifiers::shift() => {
+                let parts = self.arrows.iter().chain([&self.focus]).chain(&self.aux);
+                let order = parts.fold(FocusOrder::default(), |order, part| order.then(part.clone(), true));
+                order.go(!modifiers.shift, window, cx);
+                cx.notify();
+            }
+            _ if modifiers.modified() => return,
+            "enter" => self.commit(cx),
+            "escape" => cx.emit(CalendarEvent::Revert),
+            "pageup" => self.add_months(1, cx),
+            "pagedown" => self.add_months(-1, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
     }
 
     fn commit(&mut self, cx: &mut Context<Self>) {
@@ -331,7 +340,7 @@ impl Render for CalendarPane {
         let grid_background = theme.color_or("TextField.background", 0x191A1C);
         let grid_foreground = theme.color_or("TextField.foreground", 0xD1D3D9);
         let selection = theme.color_or("ComboBox.selectionBackground", 0x2A4371);
-        let focus_color = theme.color_or("TabbedPane.focus", 0xFFFFFF);
+        let focus_color = theme.color_opt("TabbedPane.focus").unwrap_or_else(|| system_focus_color(cx).into());
         let button_foreground = theme.color_or("Button.foreground", 0xD1D3D9);
         let focused = crate::popup_window::has_focus(&self.focus, window);
         let (_, left, _, right) = PANE_INSETS;
@@ -363,9 +372,12 @@ impl Render for CalendarPane {
         let view = cx.entity().downgrade();
         let nav = |id: &'static str, index: usize, months: i32, small: bool| {
             let view = view.clone();
-            let button = Button::new(id, "").image(icons.as_ref().map(|icons| icons[index].clone())).on_click(move |_, _, cx| {
-                view.update(cx, |this, cx| this.add_months(months, cx)).ok();
-            });
+            let button = Button::new(id, "")
+                .image(icons.as_ref().map(|icons| icons[index].clone()))
+                .focus_handle(self.arrows[index].clone())
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| this.add_months(months, cx)).ok();
+                });
             if small { button.fixed_width(m.small_button) } else { button }
         };
         let label_cell = width - 2. * m.button - 2. * m.small_button;
@@ -419,8 +431,10 @@ impl Render for CalendarPane {
         let (cell_height, cell_y) = grid_cells(m.grid_height() - 2. * GRID_BORDER, 6, GRID_GAP);
         let selected = self.date.filter(|date| date.year() == self.base.year() && date.month() == self.base.month());
         let focused_index = self.focused_index();
-        let mut grid =
+        let grid =
             div().relative().h(px(m.grid_height())).bg(grid_background).when(focused, |grid| grid.border_1().border_color(focus_color));
+        let mut grid =
+            grid.track_focus(&self.focus).on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.grid_key_down(event, cx)));
         for index in 0..42u32 {
             let Some(day) = self.day_at(index) else { continue };
             let (row, column) = (index / 7, index % 7);
@@ -471,15 +485,14 @@ impl Render for CalendarPane {
             );
         }
 
-        // `AuxPanel`: borderless today and none buttons at the row's ends.
-        let link_button = |id: &'static str, text: SharedString, button_width: f32, event: Option<NaiveDate>| {
+        // `AuxPanel`: borderless today and none buttons at the row's ends. They don't show that they have the focus.
+        let link_button = |id: &'static str, focus: &FocusHandle, text: SharedString, button_width: f32, event: Option<NaiveDate>| {
             let view = view.clone();
             let text_width = f32::from(crate::text_metrics::java_string_width(&text, &regular, size, window));
             let body = button_width - 2. * crate::button::INSETS;
             let x = crate::button::INSETS + ((body as i32) / 2 - (text_width as i32) / 2) as f32;
             let baseline = metrics.label_baseline(crate::button::INSETS as i32, 28);
-            div()
-                .id(id)
+            crate::button::with_focus(div().id(id), focus.clone(), None)
                 .relative()
                 .flex_none()
                 .w(px(button_width))
@@ -515,12 +528,14 @@ impl Render for CalendarPane {
             .bg(panel)
             .child(div().absolute().left(px(origin)).top_0().child(link_button(
                 "calendar-today",
+                &self.aux[0],
                 today_text(today).into(),
                 m.today_width,
                 Some(today),
             )))
             .child(div().absolute().left(px(origin + used - m.none_width)).top_0().child(link_button(
                 "calendar-none",
+                &self.aux[1],
                 NONE.into(),
                 m.none_width,
                 None,
@@ -529,8 +544,7 @@ impl Render for CalendarPane {
         let (top, left, _, _) = PANE_INSETS;
         div()
             .id("calendar-pane")
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.key_down(event, cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.key_down(event, window, cx)))
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .font(regular.clone())
             .text_size(size)
@@ -541,9 +555,88 @@ impl Render for CalendarPane {
     }
 }
 
+/// `TabbedPane.focus`, which the Islands themes leave to the look they are based on (`createBaseLaF`): on macOS the system's color
+/// of texts, which goes by its appearance rather than by the theme, elsewhere that of Swing's own look (`OceanTheme`'s first
+/// primary color).
+fn system_focus_color(cx: &App) -> gpui::Rgba {
+    use gpui::WindowAppearance::{Dark, VibrantDark};
+    match cx.window_appearance() {
+        _ if !cfg!(target_os = "macos") => gpui::rgb(0x6382BF),
+        Dark | VibrantDark => gpui::rgba(0xFFFFFFD8),
+        _ => gpui::rgba(0x000000D8),
+    }
+}
+
 /// The month's label keeps the label's foreground (`JLabel`).
 fn header_foreground_for_label(theme: &crate::Theme) -> gpui::Hsla {
     theme.color_or("Label.foreground", 0xD1D3D9)
 }
 
 use gpui::prelude::FluentBuilder as _;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+    use std::{cell::RefCell, rc::Rc};
+
+    type Events = Rc<RefCell<Vec<String>>>;
+
+    fn calendar(cx: &mut TestAppContext) -> (Entity<CalendarPane>, Events, VisualTestContext) {
+        cx.update(|cx| crate::init("Islands Light", cx).expect("the theme"));
+        let (pane, mut cx) = cx.add_window_view(|_, cx| CalendarPane::new(NaiveDate::from_ymd_opt(2026, 12, 16), cx));
+        let events = Events::default();
+        let told = events.clone();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.focus(&pane.focus_handle(cx), cx);
+            let listener = cx.subscribe(&pane, move |_, event: &CalendarEvent, _| {
+                let day = |day: &Option<NaiveDate>| day.map_or("none".into(), |day| day.format("%m-%d").to_string());
+                told.borrow_mut().push(match event {
+                    CalendarEvent::Date(date) => format!("date {}", day(date)),
+                    CalendarEvent::Commit(date) => format!("commit {}", day(date)),
+                    CalendarEvent::Action => "action".into(),
+                    CalendarEvent::Revert => "revert".into(),
+                });
+            });
+            listener.detach();
+        });
+        cx.run_until_parked_with_frame();
+        (pane, events, cx)
+    }
+
+    fn keys(keys: &'static str, cx: &mut VisualTestContext) {
+        for key in keys.split(' ') {
+            cx.simulate_keystrokes(key);
+            cx.simulate_event(KeyUpEvent { keystroke: Keystroke::parse(key).expect("a key") });
+            cx.run_until_parked_with_frame();
+        }
+    }
+
+    #[gpui::test]
+    fn tab_goes_round_the_parts_which_have_their_own_keys(cx: &mut TestAppContext) {
+        let (pane, events, mut cx) = calendar(cx);
+        let cx = &mut cx;
+        let month = |cx: &VisualTestContext| pane.read_with(cx, |pane, _| pane.base.format("%Y-%m").to_string());
+        // From the days to today, none and the first arrow.
+        keys("tab tab tab space", cx);
+        assert_eq!(month(cx), "2025-12");
+        keys("tab space tab space tab space", cx);
+        assert_eq!(month(cx), "2026-12", "a month back, one on, and a year on");
+        // An arrow key does nothing there, and the page keys work everywhere.
+        keys("down left pageup", cx);
+        assert_eq!((month(cx).as_str(), pane.read_with(cx, |pane, _| pane.focus_date.day())), ("2027-01", 16));
+        assert!(events.borrow().is_empty());
+        keys("tab pagedown right space", cx);
+        assert_eq!(events.take(), ["date 12-17"]);
+        // The day chosen already is no change.
+        keys("enter", cx);
+        assert!(events.borrow().is_empty());
+        keys("shift-tab enter", cx);
+        assert_eq!(events.take(), ["commit 12-17"]);
+        keys("tab tab tab space", cx);
+        assert_eq!(events.take(), ["date none", "commit none"]);
+        keys("escape", cx);
+        assert_eq!(events.take(), ["revert"]);
+    }
+}
