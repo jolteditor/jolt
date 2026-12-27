@@ -9,6 +9,7 @@
 // - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/ChangesGroupingSupport.kt
 // - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ChangesViewTreeStateStrategy.kt
 // - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/actions/ChangesGrouppingActions.kt
+// - platform/vcs-impl/shared/src/com/intellij/platform/vcs/impl/shared/commit/PartialCommitChangeNodeDecorator.kt
 // - platform/vcs-impl/shared/src/com/intellij/platform/vcs/impl/shared/changes/ToggleShowIgnoredAction.kt
 // - plugins/git4idea/backend/src/index/ui/GitStageTree.kt (GitStageTreeStateStrategy)
 
@@ -26,7 +27,7 @@ use gpui::{
     Pixels, Point, Render, SharedString, Styled as _, Window, div, point, px,
 };
 use jolt_settings::ProjectProperties;
-use jolt_ui::colored_text::ColoredCell;
+use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::dialog::DialogWrapper;
 use jolt_ui::list_popup::{ListEntry, ListItem, PopupWindow};
 use jolt_ui::popup_menu::{ActionShortcuts, ContextMenu, MenuEntry};
@@ -38,8 +39,63 @@ use crate::changes_ui::{CHECKBOX_WIDTH, inclusion_cell};
 use crate::context_menus::diff_item;
 use crate::stage_tree::{self, FileEntry, Grouping, Kind, Node, NodeId, Operation, Place};
 
-/// The files an operation takes, by path from the repository root (`InclusionModel`), shared by a tree and its owner.
-pub(crate) type Inclusion = Rc<RefCell<HashSet<PathBuf>>>;
+/// The files an operation takes, shared by a tree and its owner.
+pub(crate) type Inclusion = Rc<RefCell<Included>>;
+
+/// The files an operation takes, by path from the repository root (`InclusionModel`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Included {
+    files: HashSet<PathBuf>,
+    /// Those of them that it takes only a part of (`ThreeStateCheckBox.State.DONT_CARE`): how many changes they have, and how many
+    /// of these it takes.
+    partly: HashMap<PathBuf, (usize, usize)>,
+}
+
+impl Included {
+    pub fn files(&self) -> &HashSet<PathBuf> {
+        &self.files
+    }
+
+    pub fn partly(&self) -> impl Iterator<Item = &PathBuf> {
+        self.partly.keys()
+    }
+
+    pub fn contains(&self, path: &Path) -> bool {
+        self.files.contains(path)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    /// Whether it takes all of the file, or nothing. None for a part.
+    pub fn state(&self, path: &Path) -> Option<bool> {
+        if self.partly.contains_key(path) { None } else { Some(self.files.contains(path)) }
+    }
+
+    pub fn set(&mut self, path: &Path, is_included: bool) {
+        self.partly.remove(path);
+        if is_included {
+            self.files.insert(path.to_path_buf());
+        } else {
+            self.files.remove(path);
+        }
+    }
+
+    pub fn set_partly(&mut self, path: &Path, count: (usize, usize)) {
+        self.files.insert(path.to_path_buf());
+        self.partly.insert(path.to_path_buf(), count);
+    }
+
+    pub fn retain(&mut self, keeps: impl Fn(&Path) -> bool) {
+        self.files.retain(|path| keeps(path));
+        self.partly.retain(|path, _| keeps(path));
+    }
+}
 
 const DIRECTORY: &str = "directory";
 const MODULE: &str = "module";
@@ -239,6 +295,10 @@ impl ChangesTree {
         &self.tree
     }
 
+    pub fn is_scrolled(&self, cx: &App) -> bool {
+        self.tree.read(cx).is_scrolled()
+    }
+
     pub fn has_rows(&self, cx: &App) -> bool {
         !self.tree.read(cx).rows().is_empty()
     }
@@ -396,7 +456,7 @@ impl ChangesTree {
     /// `resetTreeState`: opened down to what is included, whose first file is selected.
     pub fn reset_state(&mut self, cx: &mut Context<Self>) {
         let included = self.options.inclusion.clone().unwrap_or_default();
-        self.tree.update(cx, |tree, cx| stage_tree::reset_tree_state(tree, &self.nodes, &included.borrow(), cx));
+        self.tree.update(cx, |tree, cx| stage_tree::reset_tree_state(tree, &self.nodes, included.borrow().files(), cx));
     }
 
     pub fn expand_all(&mut self, cx: &mut Context<Self>) {
@@ -476,26 +536,18 @@ impl ChangesTree {
     fn inclusion(&self, node: &Node) -> Option<Option<bool>> {
         let included = self.options.inclusion.as_ref().filter(|_| !node.kind().is_ignored())?.borrow();
         let files = node.all_files();
-        let count = files.iter().filter(|file| included.contains(&file.path)).count();
-        (!files.is_empty()).then(|| match count {
-            0 => Some(false),
-            count if count == files.len() => Some(true),
-            _ => None,
-        })
+        let mut states = files.iter().map(|file| included.state(&file.path));
+        let first = states.next()?;
+        Some(first.filter(|_| states.all(|state| state == first)))
     }
 
-    /// `toggleChanges`: includes the files unless all of them are.
+    /// `toggleChanges`: includes all of the files, or none of them when they are already.
     fn toggle(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let Some(inclusion) = self.options.inclusion.as_ref().filter(|_| !paths.is_empty()) else { return };
         {
             let mut included = inclusion.borrow_mut();
-            if paths.iter().all(|path| included.contains(path)) {
-                for path in &paths {
-                    included.remove(path);
-                }
-            } else {
-                included.extend(paths);
-            }
+            let includes = paths.iter().any(|path| included.state(path) != Some(true));
+            paths.iter().for_each(|path| included.set(path, includes));
         }
         cx.emit(ChangesTreeEvent::InclusionChanged);
         cx.notify();
@@ -522,7 +574,15 @@ impl ChangesTree {
     }
 
     fn text_cell(&self, node: &Node, row_height: f32, cx: &App) -> ColoredCell {
-        stage_tree::node_cell(node, |path| (self.options.icon)(&self.place.root.join(path)), row_height, cx.theme())
+        let cell = stage_tree::node_cell(node, |path| (self.options.icon)(&self.place.root.join(path)), row_height, cx.theme());
+        let included = self.options.inclusion.as_ref().map(|included| included.borrow());
+        let count = included.zip(node.file.as_ref()).and_then(|(included, file)| included.partly.get(&file.path).copied());
+        let Some((total, included)) = count else { return cell };
+        // `PartialCommitChangeNodeDecorator.appendPartialCommitState`, with `GRAY_ITALIC_ATTRIBUTES`.
+        let args = [&*included.to_string(), &*total.to_string()];
+        let text = crate::main_menu::message("messages.VcsBundle", "ranges.to.commit.of.ranges.size.changes", &args, cx);
+        cell.append(Fragment::new(" \u{2009}", jolt_ui::current_theme::tree::foreground(cx.theme())))
+            .append(Fragment::new(text, jolt_ui::current_theme::window::info_foreground(cx.theme())).italic(true))
     }
 
     fn cell_width(&self, id: &NodeId, window: &Window, cx: &App) -> f32 {

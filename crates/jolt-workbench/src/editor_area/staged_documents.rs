@@ -55,6 +55,10 @@ impl EditorArea {
         self.staged_documents.iter_mut().find(|document| document.path == path)
     }
 
+    pub(super) fn staged_format(&self, path: &Path) -> Option<jolt_editor::document::FileFormat> {
+        self.staged_documents.iter().find(|document| document.path == path).map(|document| document.state.format)
+    }
+
     /// The editor with the document of a staged file, whose text was read just now; none if it isn't text.
     pub(super) fn staged_editor(&mut self, staged: Staged, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<Editor>> {
         let path = staged.path.clone();

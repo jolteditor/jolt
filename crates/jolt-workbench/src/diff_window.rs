@@ -71,6 +71,9 @@ impl DiffWindow {
                     let place = ChainPlace::of(&request, Some((index, count)).filter(|_| count > 1), Some(counter), cx);
                     let titles = request.side_titles(false);
                     let diff = cx.new(|cx| ClipboardDiff::change(title, titles, contents, place, window, cx));
+                    editors.update(cx, |editors, cx| editors.update_formats(&diff, cx));
+                    let changes = editors.read(cx).partial_changes().clone();
+                    diff.update(cx, |diff, cx| diff.track(&request, &changes, cx));
                     this._subscriptions = vec![
                         cx.subscribe_in(&diff, window, |this, _, event: &GoToChange, window, cx| {
                             this.show(event.0, event.1.clone(), window, cx)

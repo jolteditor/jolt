@@ -3,7 +3,7 @@
 // - platform/platform-impl/src/com/intellij/ide/actions/ToggleReadOnlyAttributeAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/CloseProjectsActionBase.kt
 // - platform/platform-impl/src/com/intellij/ide/actions/CloseProjectAction.kt
-// - platform/platform-impl/src/com/intellij/openapi/vfs/encoding/AddBomAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/AddBomAction.java
 // - platform/editor-ui-ex/src/com/intellij/codeStyle/AbstractConvertLineSeparatorsAction.java
 // - platform/lang-impl/src/com/intellij/openapi/wm/impl/ProjectWindowActionGroup.kt
 

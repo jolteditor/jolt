@@ -43,6 +43,7 @@ mod floating;
 mod groups;
 pub(crate) mod indents;
 mod line_status;
+mod partial_commits;
 mod places;
 pub(crate) mod revision_files;
 mod scratches;
@@ -193,6 +194,13 @@ impl EditorTab {
         matches!(self.content, TabContent::Diff(_))
     }
 
+    fn diff(&self) -> Option<&Entity<crate::clipboard_diff::ClipboardDiff>> {
+        match &self.content {
+            TabContent::Diff(diff) => Some(&diff.view),
+            _ => None,
+        }
+    }
+
     fn new(path: PathBuf, side: usize, preview: bool, content: TabContent) -> Self {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         Self {
@@ -259,6 +267,7 @@ enum OpenMode {
 }
 
 pub struct EditorArea {
+    partial_changes: Entity<crate::partial_changes::PartialChanges>,
     bookmarks: Entity<crate::bookmarks::BookmarksManager>,
     groups: groups::Groups,
     history: workspace::History,
@@ -390,6 +399,7 @@ impl EditorArea {
         // their markers against the new base.
         cx.observe_global::<crate::commit_view::FileStatuses>(|this: &mut Self, cx| {
             this.reload_line_status_bases(cx);
+            this.update_shown_formats(cx);
             cx.notify();
         })
         .detach();
@@ -408,6 +418,7 @@ impl EditorArea {
         let bookmarks = cx.new(|cx| crate::bookmarks::BookmarksManager::new(root.clone(), older, cx));
         Self::observe_bookmarks(&bookmarks, cx);
         Self {
+            partial_changes: cx.new(|_| Default::default()),
             bookmarks,
             groups: Default::default(),
             history: Default::default(),
@@ -527,7 +538,10 @@ impl EditorArea {
             return None;
         }
         let counter = crate::change_diff::counter(chain, index);
-        diff.view.update(cx, |view, cx| view.set_place((index, chain.len()), counter, request.change_list(), cx));
+        diff.view.update(cx, |view, cx| {
+            view.set_place((index, chain.len()), counter, request.change_list(), cx);
+            view.track(request, &self.partial_changes, cx);
+        });
         (requested.chain, requested.index) = (chain.to_vec(), index);
         Some(tab)
     }
@@ -547,7 +561,7 @@ impl EditorArea {
         let (TabContent::Diff(diff), Some(requested)) = (&tab.content, self.diffs_requested.get(&key)) else { return };
         let chain = &event.chain;
         let Some(shown) = requested.chain.get(requested.index).cloned() else { return };
-        let place = chain.iter().position(|request| request.is_same_change(&shown));
+        let place = chain.iter().position(|request| request.is_of_same_file(&shown));
         let index = if event.has_one_selected { event.index } else { place.unwrap_or(event.index) };
         // `forceKeepCurrentFileWhileFocused`: a file that was edited here until it had no more changes stays.
         let keeps = event.from_refresh && source == DiffSource::Commit && place != Some(index);
@@ -612,6 +626,8 @@ impl EditorArea {
                     let chain = Some(chain).filter(|(_, count)| in_chain && (*count > 1 || source.preview().is_some()));
                     let place = crate::clipboard_diff::ChainPlace::of(&request, chain, Some(counter).filter(|_| in_chain), cx);
                     let view = cx.new(|cx| crate::clipboard_diff::ClipboardDiff::change(title, titles, contents, place, window, cx));
+                    this.update_formats(&view, cx);
+                    view.update(cx, |view, cx| view.track(&request, &this.partial_changes, cx));
                     // `DiffActionExecutor.getSelectedLine`: from the caret's line in the file's editor.
                     let local = request.local_path().filter(|_| !in_chain).and_then(|path| this.cached_editor(path));
                     let line = local.map(|editor| editor.read(cx).caret().line);
@@ -789,6 +805,7 @@ impl EditorArea {
         self.open(right.clone(), window, cx);
         let Some(TabContent::Editor(b)) = self.active.map(|i| &self.tabs[i].content) else { return };
         let view = cx.new(|cx| crate::clipboard_diff::ClipboardDiff::files(&right, b, &left, &a, window, cx));
+        self.update_formats(&view, cx);
         self.show_diff(view, [Some(&left), Some(&right)], window, cx);
     }
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {

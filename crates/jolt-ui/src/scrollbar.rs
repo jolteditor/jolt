@@ -56,6 +56,11 @@ pub fn scroll_pane_minimum_size(border: f32, column_header: bool) -> (f32, f32) 
 }
 const THICKNESS_MIN: f32 = 11.;
 
+/// `ScrollableContentBorder`: the color of the pixel along the top of a scroll pane, a line while the content is scrolled.
+pub fn content_border(is_scrolled: bool, theme: &Theme) -> gpui::Hsla {
+    if is_scrolled { theme.color_or("Borders.color", 0x323232) } else { gpui::transparent_black() }
+}
+
 /// A scroll pane's content inside the look and feel's border (`DarculaScrollPaneBorder`: `JBColor.border()` in a `drawRect` with
 /// the default stroke).
 pub fn pane_border(content: impl IntoElement, window: &Window, cx: &App) -> gpui::Div {

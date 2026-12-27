@@ -3,8 +3,8 @@
 // - platform/platform-impl/src/com/intellij/openapi/vfs/encoding/ChangeFileEncodingAction.java
 // - platform/platform-impl/src/com/intellij/openapi/vfs/encoding/EncodingUtil.java
 // - platform/platform-impl/src/com/intellij/openapi/vfs/encoding/IncompatibleEncodingDialog.java
-// - platform/platform-impl/src/com/intellij/openapi/vfs/encoding/AddBomAction.java
-// - platform/platform-impl/src/com/intellij/openapi/vfs/encoding/RemoveBomAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/AddBomAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/RemoveBomAction.java
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/EncodingPanel.java
 // - platform/lang-impl/src/com/intellij/codeInspection/LossyEncodingInspection.java
 // - plugins/editorconfig/backend/src/configmanagement/EditorConfigEncodingInspection.kt

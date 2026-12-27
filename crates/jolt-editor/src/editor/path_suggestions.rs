@@ -1,8 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lang-impl/src/com/intellij/codeInsight/completion/FilePathCompletionContributor.java
-// - platform/lang-impl/src/com/intellij/psi/impl/source/resolve/reference/impl/providers/FileReferenceCompletionImpl.java
-// - platform/lang-impl/src/com/intellij/psi/impl/source/resolve/reference/impl/providers/FileInfoManager.java
+// - platform/analysis-impl/src/com/intellij/psi/impl/source/resolve/reference/impl/providers/FileReferenceCompletionImpl.java
+// - platform/analysis-impl/src/com/intellij/psi/impl/source/resolve/reference/impl/providers/FileInfoManager.java
 // - platform/analysis-impl/src/com/intellij/psi/impl/source/resolve/reference/impl/providers/FileReference.java
 // - platform/lang-impl/src/com/intellij/psi/util/proximity/SameDirectoryWeigher.java
 // - platform/lang-impl/src/com/intellij/psi/util/proximity/OpenedInEditorWeigher.java

@@ -4,7 +4,7 @@
 // - platform/lang-impl/src/com/intellij/lang/documentation/ide/ui/DocumentationFontSizeModel.kt
 // - platform/lang-impl/src/com/intellij/lang/documentation/ide/ui/FontSizeMouseWheelListener.kt
 // - platform/lang-impl/src/com/intellij/ui/FontSizePopup.kt
-// - platform/platform-api/src/com/intellij/openapi/options/FontSize.java
+// - platform/editor-ui-api/src/com/intellij/openapi/options/FontSize.java
 
 //! The font size of documentation, which is the same in all of its popups: a few sizes from 10 to 24. The wheel changes it with
 //! the key that zooms in the editor, where the settings let it, and so does the slider of a small popup ([`FontSizePopup`]).

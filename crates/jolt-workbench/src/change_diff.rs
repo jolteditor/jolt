@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
+use jolt_editor::document::FileFormat;
 use jolt_git::{ContentVersion, StatusRecord};
 use jolt_ui::popup_menu::ActionTexts;
 
@@ -59,6 +60,13 @@ pub(crate) fn counter(chain: &[ChangeRequest], index: usize) -> (usize, usize) {
 }
 
 impl ChangeRequest {
+    /// Whether both are changes of the same file, of whichever commits (`Change.equals`); in the staging area, also of the same
+    /// kind.
+    pub(crate) fn is_of_same_file(&self, other: &Self) -> bool {
+        let side = |side: &Option<(Revision, PathBuf)>| side.as_ref().map(|(at, path)| (std::mem::discriminant(at), path.clone()));
+        self.staging == other.staging && side(&self.before) == side(&other.before) && side(&self.after) == side(&other.after)
+    }
+
     /// Whether both compare the same revisions, whatever else they say (`ChangeDiffRequestProducer.equals`).
     pub(crate) fn is_same_change(&self, other: &Self) -> bool {
         (&self.before, &self.after, self.staging) == (&other.before, &other.after, other.staging)
@@ -265,24 +273,25 @@ impl ChangeRequest {
         [title(&self.before, "Base version"), title(&self.after, "Your version")]
     }
 
-    /// Reads each side's text, none for a missing side (`createContent`'s `createEmpty`), but for the revisions of which `known`
-    /// has the text already.
+    /// Reads each side's text with what it was written in, none for a missing side (`createContent`'s `createEmpty`), but for the
+    /// revisions of which `known` has the text already.
     pub(crate) fn load(
         &self,
         repository: &jolt_git::Repository,
         known: impl Fn(&Revision) -> Option<String>,
-    ) -> Result<[Option<String>; 2], String> {
-        let read = |side: &Option<(Revision, PathBuf)>| -> Result<Option<String>, String> {
+    ) -> Result<[Option<(String, Option<FileFormat>)>; 2], String> {
+        let read = |side: &Option<(Revision, PathBuf)>| -> Result<_, String> {
             let Some((revision, path)) = side else { return Ok(None) };
             if let Some(text) = known(revision) {
-                return Ok(Some(text));
+                return Ok(Some((text, None)));
             }
             let bytes = match revision {
                 Revision::Commit(hash) => repository.file_content(hash, path).map_err(|e| e.0)?,
                 Revision::Staged => repository.file_content("", path).map_err(|e| e.0)?,
                 Revision::Local => std::fs::read(path).map_err(|e| e.to_string())?,
             };
-            Ok(Some(crate::encodings::text_of_revision(&bytes, path)))
+            let document = crate::encodings::document_of_revision(&bytes, path);
+            Ok(Some((document.rope().to_string(), Some(document.format))))
         };
         Ok([read(&self.before)?, read(&self.after)?])
     }
@@ -347,6 +356,18 @@ mod tests {
         assert_eq!(tab_title("a.rs (/p/src)"), "a.rs (/p/src)");
         assert_eq!(tab_title("main.rs (/Users/someone/Projects/x/src)"), "main.rs ");
         assert_eq!(short_hash("0123456789abcdef"), "01234567");
+    }
+
+    #[test]
+    fn a_file_stays_the_same_change_after_a_commit() {
+        let at = |hash: &str, name: &str| Some((Revision::Commit(hash.into()), PathBuf::from(name)));
+        let local = |name: &str| Some((Revision::Local, PathBuf::from(name)));
+        let change = |before, after| ChangeRequest { before, after, ..Default::default() };
+        let (shown, committed) = (change(at("1", "a"), local("a")), change(at("2", "a"), local("a")));
+        assert!(shown.is_of_same_file(&committed) && !shown.is_same_change(&committed));
+        assert!(!shown.is_of_same_file(&change(at("1", "b"), local("a"))));
+        let staged = Some((Revision::Staged, PathBuf::from("a")));
+        assert!(!change(at("1", "a"), staged.clone()).is_of_same_file(&change(staged, local("a"))));
     }
 
     #[test]

@@ -18,7 +18,7 @@ use crate::{SmartKeysSettings, pasting};
 
 /// `ClipboardTextPerCaretSplitter`: the text each of `count` carets pastes, by what each caret copied or else the lines.
 fn text_per_caret(text: &str, copied: Option<&[(usize, usize)]>, count: usize) -> Vec<String> {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let text = crate::document::convert_line_separators(text);
     let parts: Vec<String> = match copied {
         Some([_]) => vec![text; count],
         Some(copied) => copied.iter().map(|(start, end)| text.chars().skip(*start).take(end - start).collect()).collect(),

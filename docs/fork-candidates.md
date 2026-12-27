@@ -571,6 +571,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`ClipboardDiff::status_text`).
 - **Fork:** the first text for both.
 
+### Rollback takes all of a file that is partly ticked
+
+- **IntelliJ:** with some of a file's changes ticked for the commit, Rollback ticks the file whole in its dialog, and rolls back also
+  what was left out (`RollbackWorker` knows parts only by their changelists, and there is one).
+- **Jolt:** the same (`rollback_dialog.rs`).
+- **Fork:** roll back only the ticked changes, or say that all of them go.
+
+### A change chosen by lines counts as many
+
+- **IntelliJ:** once a line of a change is ticked on its own, the tree and the comparison count each of the change's lines, gone and
+  new, as a change: "3 of 11 changes" for three lines in four changes (`countAffectedVisibleChanges`).
+- **Jolt:** the same (`Taken::count` in `partial_changes.rs`).
+- **Fork:** count changes, with those in parts named apart.
+
 ### Shortened diff titles keep a trailing space
 
 - **IntelliJ:** `DiffEditorTabTitleProvider.shorten` cuts a title of 30 characters or more before

@@ -410,9 +410,11 @@ impl LineStatusPopup {
         // `saveCommitMessageBeforeCommit`.
         vcs_configuration::save_commit_message(&self.project, message.trim_end());
         self.close(cx);
+        let content = owner.read_with(cx, |area, cx| area.encoded(&path, &content, cx)).unwrap_or_else(|_| content.into_bytes());
         let task = cx.background_spawn({
-            let (message, path) = (message.clone(), path.clone());
-            async move { repository.commit_partial(&message, &path, content.as_bytes(), amend).map_err(|error| error.to_string()) }
+            let message = message.clone();
+            let part = jolt_git::PartialFile { path: path.clone(), old_path: None, content };
+            async move { repository.commit_parts(&message, &[], &[part], amend).map_err(|error| error.to_string()) }
         });
         cx.spawn(async move |_, cx| {
             let result = task.await;

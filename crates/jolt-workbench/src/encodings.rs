@@ -103,21 +103,36 @@ pub(crate) fn wanted_format(saved: &Document, own: FileFormat) -> FileFormat {
     }
 }
 
-/// The text of a revision of the file at `path` (`DiffContentFactoryImpl.guessCharset`, `ContentRevisionCache.getAsString`).
+/// The text of a revision of the file at `path`. Its line separators are those of the file's document, or each line would
+/// differ from it.
 pub(crate) fn text_of_revision(bytes: &[u8], path: &Path) -> String {
+    document_of_revision(bytes, path).rope().to_string()
+}
+
+/// `DiffContentFactoryImpl.guessCharset`, `ContentRevisionCache.getAsString`.
+pub(crate) fn document_of_revision(bytes: &[u8], path: &Path) -> Document {
     let language = jolt_syntax::Language::for_path(path).map(|language| language.name);
     let expected = expected(path);
     // The file itself may tell that it is in UTF-8 after all.
     let of_file = || jolt_editor::document::decode(&std::fs::read(path).ok()?, path).map(|document| document.format.charset);
     let own = Some(expected.charset).filter(|charset| *charset == Charset::UTF_8).or_else(of_file).unwrap_or(expected.charset);
     let charset = charset::of_revision(bytes, language, own, expected.of_type);
-    let bom = charset.possible_bom().filter(|bom| bytes.starts_with(bom)).unwrap_or_default();
-    charset.decode(&bytes[bom.len()..]).0.into_owned()
+    jolt_editor::document::decode_in(bytes, charset)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_revision_has_the_line_separators_of_a_document() {
+        let folder = tempfile::tempdir().unwrap();
+        jolt_settings::ProjectProperties::keep_in_memory(folder.path());
+        encodings::project_opened(folder.path());
+        let path = folder.path().join("a.txt");
+        assert_eq!(text_of_revision(b"1\r\n2\r\n", &path), "1\n2\n");
+        assert_eq!(text_of_revision("\u{feff}é\r2".as_bytes(), &path), "é\n2");
+    }
 
     #[test]
     fn new_files() {

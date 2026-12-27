@@ -19,7 +19,7 @@ use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, ActionTexts, ContextMen
 use super::{ClipboardDiff, CompareWithClipboard, SideText};
 use crate::change_diff::Revision;
 use crate::context_menus::FileContext;
-use crate::diff_viewer::{ChangeList, Copying, DiffSide, DiffTitle, SimpleDiffViewer};
+use crate::diff_viewer::{ChangeList, Copying, DiffSide, DiffTitle, INCLUDE, SimpleDiffViewer};
 
 pub(super) const DIFF_BUNDLE: &str = "messages.DiffBundle";
 pub(super) const ACTIONS_BUNDLE: &str = "messages.ActionsBundle";
@@ -144,6 +144,9 @@ impl ClipboardDiff {
                 cx.emit(CompareWithClipboard(compared));
             }
             "Annotate" => self.toggle_annotation(side, cx),
+            _ if let Some((_, includes)) = INCLUDE.into_iter().find(|(include, _)| *include == id) => {
+                self.viewer.update(cx, |viewer, cx| viewer.include_selected(side, includes, cx));
+            }
             _ => match Copying::of_action(id) {
                 Some(copying) => self.viewer.update(cx, |viewer, cx| viewer.copy_selected_by_menu(side, copying, window, cx)),
                 None => self.choose_setting(id, window, cx),
@@ -243,7 +246,7 @@ impl SideText {
 }
 
 /// `LocalTrackerDiffUtil.createTrackerEditorPopupActions`, for a file of a change list. The parts of a file can't be in different
-/// change lists yet, nor be left out of a commit.
+/// change lists yet.
 fn changelist_items(viewer: &SimpleDiffViewer, side: usize, cx: &App) -> Vec<MenuEntry> {
     let list = viewer.change_list();
     if list == ChangeList::None {
@@ -251,27 +254,31 @@ fn changelist_items(viewer: &SimpleDiffViewer, side: usize, cx: &App) -> Vec<Men
     }
     let has_changes = viewer.has_selected_change(side, cx);
     let mut to_changelist = MenuItem {
+        unported: true,
         shortcut: ActionShortcuts::text("Vcs.MoveChangedLinesToChangelist", cx).map(Into::into),
         ..MenuItem::new("Vcs.MoveChangedLinesToChangelist", message(ACTIONS_BUNDLE, "action.ChangesView.Move.text", &[], cx))
     };
     to_changelist.enabled = has_changes;
     let mut items = vec![to_changelist];
-    if let Some(included) = list.included() {
+    if list.included().is_some() {
         let selected = viewer.selected_tracked(side, cx);
-        for (verb, takes_out) in [("IncludeChangedLinesIntoCommit", false), ("ExcludeChangedLinesFromCommit", true)] {
-            let id = format!("Vcs.Diff.{verb}");
+        for (id, includes) in INCLUDE {
+            let verb = id.trim_start_matches("Vcs.Diff.");
             let text = match selected {
                 None => message(ACTIONS_BUNDLE, &format!("action.{id}.text"), &[], cx),
                 Some(selected) if selected.is_partial => {
-                    let args = [selected.ranges.to_string(), selected.lines.to_string()];
+                    let args = [selected.splits.to_string(), selected.lines.to_string()];
                     message(ACTIONS_BUNDLE, &format!("action.{id}.template.text"), &args.each_ref().map(String::as_str), cx)
                 }
                 Some(_) => message("messages.VcsBundle", &format!("changes.{verb}.chunks.action.text"), &[], cx),
             };
-            items.push(MenuItem { enabled: selected.is_some() && included == takes_out, ..MenuItem::new(id, text) });
+            // `ActionUtil.copyFrom`.
+            let shortcut = ActionShortcuts::text(id, cx).map(Into::into);
+            let enabled = selected.is_some_and(|selected| if includes { selected.has_excluded } else { selected.has_included });
+            items.push(MenuItem { enabled, shortcut, ..MenuItem::new(id, text) });
         }
     }
-    items.into_iter().map(|item| MenuEntry::Item(MenuItem { unported: true, ..item })).collect()
+    items.into_iter().map(MenuEntry::Item).collect()
 }
 
 /// `MyToggleExpandByDefaultAction` and, with both sides, `addTwoSideSettingsActions`.

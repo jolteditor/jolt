@@ -80,6 +80,8 @@ impl ClipboardDiff {
             entries.push(MenuEntry::Separator);
             entries.extend(settings_items(true, cx));
         }
+        // `ShowActionGroupPopupAction` has its popup leave out what can't be chosen now (`showDisabledActions`).
+        entries.retain(|entry| !matches!(entry, MenuEntry::Item(item) if !item.enabled));
         entries
     }
 

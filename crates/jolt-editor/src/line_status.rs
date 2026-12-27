@@ -316,7 +316,7 @@ pub fn compute_marked(base: &str, current: &str) -> Vec<MarkedRange> {
 }
 
 fn normalized(text: &str) -> Vec<u16> {
-    text.replace("\r\n", "\n").replace('\r', "\n").encode_utf16().collect()
+    crate::document::convert_line_separators(text).encode_utf16().collect()
 }
 
 fn of_change(change: jolt_diff::Range) -> LineStatusRange {

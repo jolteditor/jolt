@@ -2,7 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/ide-core/src/com/intellij/ui/SpinningProgressIcon.kt
 // - platform/ide-core/src/com/intellij/ui/AnimatedIcon.java (Default and Big)
-// - platform/util/ui/src/com/intellij/util/ui/AsyncProcessIcon.java (at rest)
+// - platform/platform-api/src/com/intellij/util/ui/AsyncProcessIcon.java (at rest)
 
 //! The spinning progress icon (`AnimatedIcon.Default`, and `Big` twice as large): eight bars around a circle, their
 //! opacities going round.

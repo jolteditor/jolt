@@ -10,10 +10,11 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Window};
 use jolt_editor::{Editor, EditorEvent};
-use jolt_git::{FileStatus, StatusRecord};
+use jolt_git::{FileStatus, PartialFile, StatusRecord};
 use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html};
 
 use super::progress_panel::Missing;
@@ -31,8 +32,9 @@ const GIT: &str = "messages.GitBundle";
 
 /// What to hand to git.
 enum What {
-    /// The files included, those not in version control yet and those that a rename left.
-    Files { paths: Vec<PathBuf>, unversioned: Vec<PathBuf> },
+    /// The files included, those not in version control yet and those that a rename left, and files with only a part of their
+    /// changes.
+    Files { paths: Vec<PathBuf>, unversioned: Vec<PathBuf>, parts: Vec<PartialFile> },
     /// What is staged, with these files added first.
     Staged { add: Vec<PathBuf> },
 }
@@ -112,15 +114,27 @@ impl CommitView {
         }
     }
 
-    fn what(&self) -> What {
+    /// What the commit takes, and the texts that open files have in it, by their full paths.
+    fn what(&self, cx: &mut Context<Self>) -> (What, Vec<(PathBuf, Arc<String>)>) {
         if self.staging {
-            return What::Staged { add: paths_to_stage(&self.stage.records, self.commits_all()) };
+            return (What::Staged { add: paths_to_stage(&self.stage.records, self.commits_all()) }, Vec::new());
         }
-        let included = self.included.borrow();
-        let unversioned = self.status.unversioned.iter().filter(|path| included.contains(*path)).cloned().collect();
-        let renamed = self.status.changes.iter().filter(|change| included.contains(&change.path));
-        let paths = included.iter().cloned().chain(renamed.filter_map(|change| change.old_path.clone())).collect();
-        What::Files { paths, unversioned }
+        let included = self.included.borrow().clone();
+        let unversioned: Vec<_> = self.status.unversioned.iter().filter(|path| included.contains(path)).cloned().collect();
+        let (mut paths, mut parts, mut texts) = (unversioned.clone(), Vec::new(), Vec::new());
+        for change in self.status.changes.iter().filter(|change| included.contains(&change.path)) {
+            let path = self.absolute(&change.path);
+            let part = self.editors.update(cx, |editors, cx| editors.partial_content(&path, cx)).ok().flatten();
+            if let Some((text, content)) = part {
+                texts.push((path.clone(), text));
+                parts.push(PartialFile { path, old_path: change.old_path.as_ref().map(|old| self.absolute(old)), content });
+                continue;
+            }
+            let whole = self.editors.read_with(cx, |editors, cx| editors.whole_content(&path, cx)).ok().flatten();
+            texts.extend(whole.map(|text| (path, text)));
+            paths.extend([Some(change.path.clone()), change.old_path.clone()].into_iter().flatten());
+        }
+        (What::Files { paths, unversioned, parts }, texts)
     }
 
     /// `executorCalled`: commits, or says what is missing. With `push` the push dialog opens after it
@@ -133,10 +147,11 @@ impl CommitView {
         if self.progress.error.is_some() {
             return;
         }
-        let (what, amend, staging) = (self.what(), self.amend, self.staging);
-        let included = self.included.borrow().clone();
         // `FileDocumentManager.saveAllDocuments`. A file that can't be saved doesn't stop the commit.
         self.editors.update(cx, |editors, cx| editors.save_all(SaveReason::Asked, window, cx)).ok();
+        let (amend, staging) = (self.amend, self.staging);
+        let included = self.included.borrow().files().clone();
+        let (what, texts) = self.what(cx);
         // `saveCommitMessageBeforeCommit`.
         self.message_policy.before_commit(&text);
         self.is_committing = true;
@@ -151,9 +166,10 @@ impl CommitView {
             async move {
                 match what {
                     What::Staged { add } => repository.add(&add).and_then(|()| repository.commit_staged(&text, amend)),
-                    What::Files { paths, unversioned } => {
-                        repository.add(&unversioned).and_then(|()| repository.commit(&text, &paths, amend))
-                    }
+                    What::Files { paths, unversioned, parts } => repository.add(&unversioned).and_then(|()| match &*parts {
+                        [] => repository.commit(&text, &paths, amend),
+                        parts => repository.commit_parts(&text, &paths, parts, amend),
+                    }),
                 }
             }
         });
@@ -163,7 +179,7 @@ impl CommitView {
                 this.is_committing = false;
                 this.processes.update(cx, |processes, cx| processes.finish(process, cx));
                 if result.is_ok() {
-                    this.committed(&included, cx);
+                    this.committed(&included, texts, cx);
                     if push {
                         cx.emit(PushAfterCommit);
                     }
@@ -182,8 +198,9 @@ impl CommitView {
     }
 
     /// `CommitStateCleaner.onSuccess`, with the message policy's `onAfterCommit`. What was included in the meantime stays.
-    fn committed(&mut self, included: &HashSet<PathBuf>, cx: &mut Context<Self>) {
+    fn committed(&mut self, included: &HashSet<PathBuf>, texts: Vec<(PathBuf, Arc<String>)>, cx: &mut Context<Self>) {
         self.included.borrow_mut().retain(|path| !included.contains(path));
+        self.editors.update(cx, |editors, cx| editors.committed(texts, cx)).ok();
         self.amend = false;
         self.amend_data = AmendData::default();
         let text = self.message_policy.after_commit();

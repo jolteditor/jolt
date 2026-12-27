@@ -109,6 +109,12 @@ impl EditorArea {
         self.refresh_line_status(path, cx);
     }
 
+    /// A file's base is known to be this text now.
+    pub(super) fn set_line_status_base(&mut self, path: &Path, base: Arc<String>, cx: &mut Context<Self>) {
+        self.line_status.bases.insert(path.to_path_buf(), Some(base));
+        self.refresh_line_status(path, cx);
+    }
+
     /// Recomputes a file's markers against its base, reading the base first if it has none yet. Then the document is saved if it has
     /// no changes any more.
     pub(super) fn refresh_line_status(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -118,6 +124,7 @@ impl EditorArea {
         }
         let Some(editor) = self.cached_editor(path) else { return };
         let text = editor.read(cx).document().rope().clone();
+        let rope = text.clone();
         let generation = {
             let next = self.line_status.generations.get(path).map_or(0, |g| g + 1);
             self.line_status.generations.insert(path.to_path_buf(), next);
@@ -145,6 +152,13 @@ impl EditorArea {
                 if this.line_status.generations.get(&path) != Some(&generation) {
                     return;
                 }
+                // `ChangelistsLocalStatusTrackerProvider.isTrackedFile`: not with a conflict.
+                let is_conflicted = crate::commit_view::FileStatuses::of(&path, cx) == Some(Some(jolt_git::FileStatus::Conflict));
+                let partial = base.as_ref().zip(ranges.as_ref()).filter(|_| !has_staging_area && !is_conflicted);
+                this.partial_changes.update(cx, |changes, cx| match partial {
+                    Some((base, ranges)) => changes.compared_as(&path, base, rope, ranges.iter().map(|marked| marked.range), cx),
+                    None => changes.remove(&path, cx),
+                });
                 this.line_status.bases.insert(path.clone(), base);
                 this.line_status.staged.insert(path.clone(), staged);
                 let to_save = if has_staging_area {
@@ -363,7 +377,7 @@ pub(crate) fn line_status_ranges(path: &Path, text: &str) -> Option<Vec<jolt_edi
 
 /// The file's content in `HEAD`, or none for a file outside a repository or not tracked
 /// (`GitTrackerContentProvider.isTrackedFile`).
-fn load_base(path: &Path) -> Option<Arc<String>> {
+pub(super) fn load_base(path: &Path) -> Option<Arc<String>> {
     base_of(path)?
 }
 

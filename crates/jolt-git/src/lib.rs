@@ -91,6 +91,15 @@ pub enum FileStatus {
     Conflict,
 }
 
+/// A file whose changes a commit takes in part: what it is to be then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartialFile {
+    pub path: PathBuf,
+    /// The path that a rename left.
+    pub old_path: Option<PathBuf>,
+    pub content: Vec<u8>,
+}
+
 /// A change of a file against `HEAD` (`Change`): its path relative to the root, its status and,
 /// for a rename, the path it had.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -562,6 +571,15 @@ pub fn cleanup_error_prefixes(message: &str) -> String {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// A path that git doesn't take for a pattern: `[id].tsx` would stand for `d.tsx` too. The option for all paths of a command,
+/// `--literal-pathspecs`, would reach the commands of its hooks.
+fn literal(path: impl AsRef<Path>) -> std::ffi::OsString {
+    let path = path.as_ref().as_os_str();
+    let mut spec = std::ffi::OsString::from(if path.is_empty() { "" } else { ":(literal)" });
+    spec.push(path);
+    spec
+}
+
 impl Repository {
     /// The repository `path` is in, unless the project isn't trusted ([`set_trust_check`]).
     pub fn discover(path: &Path) -> Option<Self> {
@@ -661,7 +679,8 @@ impl Repository {
     /// The status of the files at `path` (a file or a folder, from the root), as `status_records`
     /// reads it for the whole tree.
     pub fn status_of(&self, path: &Path) -> Result<Vec<StatusRecord>> {
-        let output = self.run(self.git().args(["status", "--porcelain", "-z", "--untracked-files=all", "--ignored=no", "--"]).arg(path))?;
+        let output =
+            self.run(self.git().args(["status", "--porcelain", "-z", "--untracked-files=all", "--ignored=no", "--"]).arg(literal(path)))?;
         parse_status(&String::from_utf8_lossy(&output.stdout))
     }
 
@@ -672,7 +691,7 @@ impl Repository {
 
     /// Whether git tracks `path` (`git ls-files --error-unmatch`).
     pub fn is_tracked(&self, path: &Path) -> bool {
-        self.git().args(["ls-files", "--error-unmatch", "--"]).arg(path).output().is_ok_and(|output| output.status.success())
+        self.git().args(["ls-files", "--error-unmatch", "--"]).arg(literal(path)).output().is_ok_and(|output| output.status.success())
     }
 
     /// A `git` command run in the root, as `GitHandler` sets it up: paths printed as they are,
@@ -732,7 +751,7 @@ impl Repository {
         // staged change may have been reverted in the work tree.
         if !both_modified.is_empty() {
             let mut command = self.git();
-            command.args(["diff", "HEAD", "--name-only", "-z", "--"]).args(&both_modified);
+            command.args(["diff", "HEAD", "--name-only", "-z", "--"]).args(both_modified.iter().map(literal));
             let output = self.run(&mut command)?;
             for path in String::from_utf8_lossy(&output.stdout).split('\0').filter(|path| !path.is_empty()) {
                 status.changes.push(Change { path: PathBuf::from(path), status: FileStatus::Modified, old_path: None });
@@ -756,7 +775,7 @@ impl Repository {
             return Ok(());
         }
         let mut command = self.git();
-        command.args(["add", "--ignore-errors", "-A", "--"]).args(paths);
+        command.args(["add", "--ignore-errors", "-A", "--"]).args(paths.iter().map(literal));
         self.run(&mut command).map(|_| ())
     }
 
@@ -768,7 +787,7 @@ impl Repository {
         if recursive {
             command.args(["-r", "--ignore-unmatch"]);
         }
-        self.run(command.arg("--").args(paths)).map(|_| ())
+        self.run(command.arg("--").args(paths.iter().map(literal))).map(|_| ())
     }
 
     /// The repository's own list of what to ignore (`GitRepositoryFiles.getExcludeFile`).
@@ -790,7 +809,7 @@ impl Repository {
 
     /// The tracked files at or under `path`, relative to the root (`git ls-files`).
     pub fn tracked_files(&self, path: &Path) -> Result<Vec<PathBuf>> {
-        let output = self.run(self.git().args(["ls-files", "-z", "--"]).arg(path))?;
+        let output = self.run(self.git().args(["ls-files", "-z", "--"]).arg(literal(path)))?;
         Ok(String::from_utf8_lossy(&output.stdout).split('\0').filter(|line| !line.is_empty()).map(PathBuf::from).collect())
     }
 
@@ -826,7 +845,7 @@ impl Repository {
             })
             .collect();
         self.add(&added)?;
-        self.run(self.git().args(["rm", "--ignore-unmatch", "--cached", "-r", "-q", "--"]).args(&tracked)).map(|_| ())
+        self.run(self.git().args(["rm", "--ignore-unmatch", "--cached", "-r", "-q", "--"]).args(tracked.iter().map(literal))).map(|_| ())
     }
 
     /// Stashes the changes (`GitStashSilentlyAction`: `git stash push`).
@@ -841,7 +860,7 @@ impl Repository {
             return Ok(());
         }
         let mut command = self.git();
-        command.args(["reset", "--"]).args(paths);
+        command.args(["reset", "--"]).args(paths.iter().map(literal));
         self.run(&mut command).map(|_| ())
     }
 
@@ -867,7 +886,7 @@ impl Repository {
         }
         for paths in [&unindex, &unversion] {
             if !paths.is_empty() {
-                self.run(self.git().args(["rm", "--cached", "-f", "--"]).args(paths.iter()))?;
+                self.run(self.git().args(["rm", "--cached", "-f", "--"]).args(paths.iter().map(literal)))?;
             }
         }
         if delete_added {
@@ -880,7 +899,7 @@ impl Repository {
             }
         }
         if !revert.is_empty() {
-            self.run(self.git().args(["checkout", "HEAD", "--"]).args(revert.iter()))?;
+            self.run(self.git().args(["checkout", "HEAD", "--"]).args(revert.iter().map(literal)))?;
         }
         Ok(())
     }
@@ -892,7 +911,7 @@ impl Repository {
             return Ok(());
         }
         let mut command = self.git();
-        command.args(["checkout", "--"]).args(paths);
+        command.args(["checkout", "--"]).args(paths.iter().map(literal));
         self.run(&mut command).map(|_| ())
     }
 
@@ -906,21 +925,53 @@ impl Repository {
             return self.commit_staged(message, amend);
         }
         self.run_commit(message, amend, |command| {
-            command.arg("--only").arg("--").args(paths);
+            command.arg("--only").arg("--").args(paths.iter().map(literal));
         })
     }
 
-    /// Commits `content` as the state of `path`, and nothing else (`GitCheckinEnvironment`'s
-    /// partial commit: `addPartialChangesToIndex`, then `commitUsingIndex`): the content is
-    /// written as a blob through the path's filters with its staged mode (`GitIndexUtil.write`)
-    /// into an index read from `HEAD`, which is committed. Other staged files stay out of the
-    /// commit and staged, as `GitStagingAreaStateManager` keeps them; the index then holds the
-    /// committed content for `path`, as IntelliJ's is left.
-    pub fn commit_partial(&self, message: &str, path: &Path, content: &[u8], amend: bool) -> Result<()> {
-        let relative = self.relative(path);
-        let mode = self.staged_file(path)?.map_or_else(|| "100644".to_owned(), |staged| staged.mode);
-        let blob = self.hash_object(&relative, content)?;
-        let cacheinfo = format!("{mode},{blob},{relative}");
+    /// Commits texts as the states of files, and nothing else of those (`GitCheckinEnvironment`'s partial commit:
+    /// `addPartialChangesToIndex`, then `commitUsingIndex`), and the working tree's state of the files at `paths`. Each text is
+    /// written as a blob through the path's filters with its staged mode (`GitIndexUtil.write`) into an index read from `HEAD`,
+    /// which is committed. Other staged files stay out of the commit and staged, as `GitStagingAreaStateManager` keeps them; the
+    /// index then holds what was committed for the files, as IntelliJ's is left. One that finishes a merge takes what is staged,
+    /// too.
+    pub fn commit_parts(&self, message: &str, paths: &[PathBuf], parts: &[PartialFile], amend: bool) -> Result<()> {
+        let mut infos = Vec::with_capacity(parts.len());
+        for PartialFile { path, old_path, content } in parts {
+            let staged = match (self.staged_file(path)?, old_path) {
+                (None, Some(old)) => self.staged_file(old)?,
+                (staged, _) => staged,
+            };
+            let mode = staged.map_or_else(|| "100644".to_owned(), |staged| staged.mode);
+            let relative = self.relative(path);
+            infos.push(format!("{mode},{},{relative}", self.hash_object(&relative, content)?));
+        }
+        // `add` refuses files that are neither on disk nor in the index, which a rename may have taken them out of.
+        let (there, gone): (Vec<_>, Vec<_>) = paths.iter().partition(|path| self.root.join(path).symlink_metadata().is_ok());
+        let old_paths = parts.iter().filter_map(|part| part.old_path.as_ref());
+        let removed: Vec<String> = old_paths.chain(gone).map(|path| self.relative(path)).collect();
+        // Puts the files into an index: the repository's, or the one of the commit.
+        let update = |index: Option<&Path>| {
+            let git = |args: &[&str]| {
+                let mut command = self.git();
+                command.envs(index.map(|index| ("GIT_INDEX_FILE", index))).args(args);
+                command
+            };
+            if !removed.is_empty() {
+                self.run(git(&["update-index", "--force-remove", "--"]).args(&removed))?;
+            }
+            for info in &infos {
+                self.run(&mut git(&["update-index", "--add", "--cacheinfo", info]))?;
+            }
+            if !there.is_empty() {
+                self.run(git(&["add", "--ignore-errors", "-A", "--"]).args(there.iter().map(literal)))?;
+            }
+            Ok(())
+        };
+        if self.state() == RepositoryState::Merging {
+            update(None)?;
+            return self.commit_staged(message, amend);
+        }
         static INDEXES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = INDEXES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let index = self.git_dir.join(format!("jolt-partial-commit-index-{}-{n}", std::process::id()));
@@ -930,14 +981,14 @@ impl Repository {
             read.env("GIT_INDEX_FILE", &index).arg("read-tree");
             read.arg(if head { "HEAD" } else { "--empty" });
             self.run(&mut read)?;
-            self.run(self.git().env("GIT_INDEX_FILE", &index).args(["update-index", "--add", "--cacheinfo", &cacheinfo]))?;
+            update(Some(&index))?;
             self.run_commit(message, amend, |command| {
                 command.env("GIT_INDEX_FILE", &index).arg("--");
             })
         })();
         std::fs::remove_file(&index).ok();
         result?;
-        self.run(self.git().args(["update-index", "--add", "--cacheinfo", &cacheinfo])).map(|_| ())
+        update(None)
     }
 
     /// A path as git names it: from the root, with slashes.
@@ -947,7 +998,7 @@ impl Repository {
 
     /// What the index holds of a file (`GitIndexUtil.listStaged`): none for one it doesn't have, or has in conflict.
     pub fn staged_file(&self, path: &Path) -> Result<Option<StagedFile>> {
-        let output = self.run(self.git().args(["--literal-pathspecs", "ls-files", "-s", "-z", "--"]).arg(self.relative(path)))?;
+        let output = self.run(self.git().args(["ls-files", "-s", "-z", "--"]).arg(literal(self.relative(path))))?;
         let listed = String::from_utf8_lossy(&output.stdout);
         let staged = listed.split('\0').find_map(|line| {
             let mut parts = line.split('\t').next()?.split(' ');
@@ -1038,7 +1089,7 @@ impl Repository {
     pub fn commits_touching(&self, paths: &[String]) -> Result<std::collections::HashSet<String>> {
         let mut command = self.git();
         command.args(["log", "--format=%H", "HEAD", "--branches", "--remotes", "--tags", "--full-history", "--simplify-merges", "--"]);
-        command.args(paths);
+        command.args(paths.iter().map(literal));
         let output = match self.run(&mut command) {
             Ok(output) => output,
             Err(error) if error.0.contains("does not have any commits") || error.0.contains("unknown revision") => {
@@ -1817,7 +1868,7 @@ impl Repository {
     pub fn last_revision(&self, path: &Path) -> Option<String> {
         let relative = path.strip_prefix(&self.root).unwrap_or(path);
         let mut command = self.git();
-        command.args(["log", "-1", "--format=%H", "--"]).arg(relative);
+        command.args(["log", "-1", "--format=%H", "--"]).arg(literal(relative));
         let output = self.run(&mut command).ok()?;
         let hash = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         (!hash.is_empty()).then_some(hash)
@@ -2237,7 +2288,8 @@ mod tests {
         git(&["add", "b.txt"]);
 
         let repository = Repository::discover(&dir.join("a.txt")).unwrap();
-        repository.commit_partial("part", &dir.join("a.txt"), b"1\nX\n3\n", false).unwrap();
+        let part = |content: &str| PartialFile { path: dir.join("a.txt"), old_path: None, content: content.into() };
+        repository.commit_parts("part", &[], &[part("1\nX\n3\n")], false).unwrap();
         assert_eq!(git(&["show", "HEAD:a.txt"]), "1\nX\n3\n");
         assert_eq!(git(&["show", "HEAD:b.txt"]), "b\n");
         assert_eq!(git(&["log", "-1", "--format=%s"]).trim(), "part");
@@ -2246,10 +2298,95 @@ mod tests {
         assert_eq!(git(&["diff", "--cached", "--name-only"]).trim(), "b.txt");
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "1\nX\n3\nY\n");
 
-        repository.commit_partial("part, amended", &dir.join("a.txt"), b"1\nX\n3\nY\n", true).unwrap();
+        repository.commit_parts("part, amended", &[], &[part("1\nX\n3\nY\n")], true).unwrap();
         assert_eq!(git(&["rev-list", "--count", "HEAD"]).trim(), "2");
         assert_eq!(git(&["log", "-1", "--format=%s"]).trim(), "part, amended");
         assert_eq!(git(&["diff", "--name-only"]).trim(), "");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn commits_parts_of_files_with_whole_ones() {
+        let dir = std::env::temp_dir().join(format!("jolt-git-parts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git").current_dir(&dir).args(args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        for name in ["whole.txt", "gone.txt", "old.sh", "staged.txt", "from.txt", "a[1].txt", "a1.txt"] {
+            std::fs::write(dir.join(name), format!("{name}\n1\n2\n3\n")).unwrap();
+        }
+        git(&["add", "-A"]);
+        git(&["update-index", "--chmod=+x", "old.sh"]);
+        git(&["commit", "-q", "-m", "first"]);
+        std::fs::write(dir.join("whole.txt"), "changed\n").unwrap();
+        std::fs::remove_file(dir.join("gone.txt")).unwrap();
+        std::fs::rename(dir.join("old.sh"), dir.join("new.sh")).unwrap();
+        std::fs::write(dir.join("new.sh"), "old.sh\nX\n2\nY\n").unwrap();
+        std::fs::write(dir.join("staged.txt"), "staged\n").unwrap();
+        git(&["add", "staged.txt"]);
+        // One renamed in the index already, and one whose name is a pattern for another.
+        git(&["mv", "from.txt", "to.txt"]);
+        std::fs::write(dir.join("a[1].txt"), "changed\n").unwrap();
+        std::fs::write(dir.join("a1.txt"), "left out\n").unwrap();
+
+        let repository = Repository::discover(&dir).unwrap();
+        let part = PartialFile { path: dir.join("new.sh"), old_path: Some(dir.join("old.sh")), content: b"old.sh\nX\n2\n3\n".into() };
+        let whole = ["whole.txt", "gone.txt", "from.txt", "to.txt", "a[1].txt"].map(|name| dir.join(name));
+        repository.commit_parts("parts", &whole, &[part], false).unwrap();
+        assert_eq!(git(&["ls-tree", "-r", "--name-only", "HEAD"]), "a1.txt\na[1].txt\nnew.sh\nstaged.txt\nto.txt\nwhole.txt\n");
+        assert_eq!(git(&["show", "HEAD:a[1].txt"]), "changed\n");
+        assert_eq!(git(&["show", "HEAD:a1.txt"]), "a1.txt\n1\n2\n3\n");
+        assert_eq!(git(&["show", "HEAD:new.sh"]), "old.sh\nX\n2\n3\n");
+        assert!(git(&["ls-tree", "HEAD", "new.sh"]).starts_with("100755"));
+        assert_eq!(git(&["show", "HEAD:whole.txt"]), "changed\n");
+        // What was staged stays so, and what was left out isn't committed.
+        assert_eq!(git(&["diff", "--cached", "--name-only"]), "staged.txt\n");
+        assert_eq!(git(&["diff", "--name-only", "--", "whole.txt", "gone.txt", "old.sh"]), "");
+        assert_eq!(git(&["diff", "-U0", "--", "new.sh"]).lines().filter(|line| line.starts_with(['+', '-'])).skip(2).count(), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn names_that_are_patterns_stand_for_themselves() {
+        let dir = std::env::temp_dir().join(format!("jolt-git-patterns-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git").current_dir(&dir).args(args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        for (key, value) in [("user.email", "test@example.com"), ("user.name", "Test"), ("commit.gpgsign", "false")] {
+            git(&["config", key, value]);
+        }
+        let write = |text: &str| ["[id].tsx", "d.tsx"].iter().for_each(|name| std::fs::write(dir.join(name), text).unwrap());
+        write("1\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+
+        let repository = Repository::discover(&dir).unwrap();
+        let own = [PathBuf::from("[id].tsx")];
+        let staged = || git(&["diff", "--cached", "--name-only"]);
+        write("2\n");
+        repository.add(&own).unwrap();
+        assert_eq!(staged(), "[id].tsx\n");
+        git(&["add", "-A"]);
+        repository.reset(&own).unwrap();
+        assert_eq!(staged(), "d.tsx\n");
+        repository.reset(&[PathBuf::from("d.tsx")]).unwrap();
+        repository.rollback(&[Change { path: own[0].clone(), status: FileStatus::Modified, old_path: None }], false).unwrap();
+        assert_eq!(git(&["diff", "--name-only"]), "d.tsx\n");
+        write("3\n");
+        repository.commit("own", &own, false).unwrap();
+        assert_eq!(git(&["show", "--format=", "--name-only", "HEAD"]), "[id].tsx\n");
+        assert_eq!(repository.status_of(&own[0]).unwrap(), []);
+        assert_eq!(repository.tracked_files(&own[0]).unwrap(), own);
         std::fs::remove_dir_all(&dir).ok();
     }
 

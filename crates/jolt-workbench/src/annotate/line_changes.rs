@@ -63,7 +63,7 @@ impl LineChanges {
         let read = |hash: &str, path: &std::path::Path| {
             let path = repository.root().join(path);
             let bytes = repository.file_content(hash, &path).ok()?;
-            Some(crate::encodings::text_of_revision(&bytes, &path).replace("\r\n", "\n").encode_utf16().collect::<Vec<_>>())
+            Some(crate::encodings::text_of_revision(&bytes, &path).encode_utf16().collect::<Vec<_>>())
         };
         let after = read(&line.commit.hash, &line.commit.path)?;
         let before = line.commit.previous.as_ref().and_then(|(hash, path)| read(hash, path));

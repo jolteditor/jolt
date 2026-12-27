@@ -339,9 +339,10 @@ impl SimpleDiffViewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::partial_changes::Taken;
 
     fn change(left: Range<usize>, right: Range<usize>) -> Change {
-        Change { lines: [left, right], offsets: [0..0, 0..0], inner: None }
+        Change { lines: [left, right], offsets: [0..0, 0..0], inner: None, taken: Taken::All }
     }
 
     #[test]

@@ -78,7 +78,9 @@ impl RollbackDialog {
     pub fn new(repository: Repository, project_root: &Path, include: &[PathBuf], cx: &mut Context<Self>) -> Self {
         let changes = repository.status(false).map(|status| status.changes).unwrap_or_default();
         let included: Inclusion = Default::default();
-        included.borrow_mut().extend(changes.iter().filter(|change| include.contains(&change.path)).map(|change| change.path.clone()));
+        for change in changes.iter().filter(|change| include.contains(&change.path)) {
+            included.borrow_mut().set(&change.path, true);
+        }
         let options = ChangesTreeOptions {
             kind: TreeKind::Browser,
             project: project_root.to_owned(),

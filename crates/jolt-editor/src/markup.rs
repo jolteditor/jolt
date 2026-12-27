@@ -106,6 +106,24 @@ impl std::fmt::Debug for GutterIcon {
     }
 }
 
+/// `HighlighterLayer.ADDITIONAL_SYNTAX`.
+pub const ADDITIONAL_SYNTAX_LAYER: i32 = 3000;
+
+/// A bar along lines at the end of the gutter's part before the whitespace separator, which a click does something to
+/// (`LocalTrackerDiffUtil.ToggleAreaThumbRenderer`).
+#[derive(Clone)]
+pub struct AreaBar {
+    pub color: Hsla,
+    pub tooltip: GutterTooltip,
+    pub on_click: GutterIconAction,
+}
+
+impl std::fmt::Debug for AreaBar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AreaBar").field("color", &self.color).field("tooltip", &self.tooltip).finish()
+    }
+}
+
 /// A range highlighter (`RangeHighlighter`): painted by `layer`, higher over lower.
 #[derive(Debug, Clone)]
 pub struct RangeHighlighter {
@@ -115,9 +133,7 @@ pub struct RangeHighlighter {
     /// The color it marks the error stripe with (`getErrorStripeColor`).
     pub stripe_color: Option<Hsla>,
     pub gutter: Option<DiffGutterMarker>,
-    /// The color of a bar along its lines, at the end of the gutter's part before the whitespace separator
-    /// (`LocalTrackerDiffUtil.ToggleAreaThumbRenderer`).
-    pub area_bar: Option<Hsla>,
+    pub area_bar: Option<AreaBar>,
     pub separator: Option<LineSeparator>,
     pub gutter_icon: Option<GutterIcon>,
 }
@@ -157,7 +173,8 @@ impl RangeHighlighter {
     /// The line its gutter icon shows on: the first of its range.
     pub fn first_line(&self, document: &crate::Document) -> usize {
         match self.target {
-            TargetArea::Lines { start_line, .. } => start_line,
+            // One past the last line stands for the text's end (`DiffGutterOperation.lineToOffset`).
+            TargetArea::Lines { start_line, .. } => start_line.min(document.line_count().saturating_sub(1)),
             TargetArea::Exact { start, .. } => document.position_of(start.min(document.len_chars())).0,
         }
     }

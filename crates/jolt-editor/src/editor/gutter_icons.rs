@@ -23,9 +23,9 @@ use jolt_ui::bookmark_icon::{BookmarkIcon, BookmarkIconSize};
 use jolt_ui::editor_hint::{self, GutterTooltip};
 use jolt_ui::ide_tooltip::IdeTooltips;
 
-use super::{Editor, EditorEvent, line_row};
+use super::{AREA_BAR_WIDTH, Editor, EditorEvent, line_row};
 use crate::gutter::{GAP_BETWEEN_ICONS, GutterArea, GutterLayout, GutterScale};
-use crate::markup::{GutterIcon, RangeHighlighter, TargetArea, lines_area};
+use crate::markup::{AreaBar, GutterIcon, RangeHighlighter, TargetArea, lines_area};
 
 /// `HighlighterLayer.ERROR + 1`, a bookmark's.
 pub(super) const BOOKMARK_LAYER: i32 = 5001;
@@ -315,6 +315,68 @@ impl Editor {
         self.placed_icons(gutter, cx).into_iter().map(element).collect()
     }
 
+    /// The bars in view whose lines aren't folded, from the editor's top (`getLineRendererRectangle`).
+    fn placed_bars(&self, gutter: &GutterLayout, cx: &App) -> Vec<(&AreaBar, Range<Pixels>)> {
+        if self.embedded.is_some() || gutter.width == 0. {
+            return Vec::new();
+        }
+        let line_height = self.metrics(cx).line_height_px();
+        let view = self.painted_bounds().size.height;
+        let projection = self.projection(cx);
+        let y = |line, first| line_height * line_row(&self.document, projection.as_deref(), line, first) as f32 - self.scroll.y;
+        let place = |highlighter: &'_ RangeHighlighter| match highlighter.target {
+            TargetArea::Lines { start_line, end_line } if start_line < end_line => {
+                Some(y(start_line, true)..y(end_line - 1, false) + line_height)
+            }
+            _ => None,
+        };
+        let bars = self.highlighters.iter().filter_map(|highlighter| Some((highlighter.area_bar.as_ref()?, place(highlighter)?)));
+        bars.filter(|(_, lines)| lines.end > px(0.) && lines.start < view).collect()
+    }
+
+    /// The places of the bars, for the cursor and a click (`ActiveGutterRenderer.canDoAction`, `doAction`).
+    pub(super) fn area_bars(&self, gutter: &GutterLayout, cx: &App) -> Vec<AnyElement> {
+        let left = gutter.separator_x - AREA_BAR_WIDTH;
+        let element = |(index, (bar, lines)): (usize, (&AreaBar, Range<Pixels>))| {
+            let on_click = bar.on_click.clone();
+            div()
+                .id(("area-bar", index))
+                .absolute()
+                .top(lines.start)
+                .h(lines.end - lines.start)
+                .w(px(AREA_BAR_WIDTH))
+                .when(self.mirrored, |d| d.right(px(left)))
+                .when(!self.mirrored, |d| d.left(px(left)))
+                .cursor_pointer()
+                .on_click(move |event, window, cx| {
+                    if event.standard_click() {
+                        on_click(window, cx);
+                    }
+                })
+                .into_any_element()
+        };
+        self.placed_bars(gutter, cx).into_iter().enumerate().map(element).collect()
+    }
+
+    fn bar_under(&self, at: Point<Pixels>, cx: &App) -> Option<&AreaBar> {
+        self.gutter_area(at, cx)?;
+        let (gutter, bounds) = (self.gutter(cx), self.painted_bounds());
+        let x = if self.mirrored { bounds.right() - at.x } else { at.x - bounds.origin.x };
+        let y = at.y - bounds.origin.y;
+        if x < px(gutter.separator_x - AREA_BAR_WIDTH) || x >= px(gutter.separator_x) {
+            return None;
+        }
+        self.placed_bars(&gutter, cx).into_iter().find(|(_, lines)| lines.contains(&y)).map(|(bar, _)| bar)
+    }
+
+    /// The line at a point among the icons of the gutter, if there is one.
+    pub fn line_over_icons(&self, at: Point<Pixels>, cx: &App) -> Option<usize> {
+        let (gutter, bounds) = (self.gutter(cx), self.painted_bounds());
+        let x = f32::from(if self.mirrored { bounds.right() - at.x } else { at.x - bounds.origin.x });
+        let is_over = gutter.width > 0. && (gutter.icons_x..=gutter.icons_x + gutter.icons_width).contains(&x);
+        if is_over && bounds.contains(&at) { self.line_at(at.y, cx) } else { None }
+    }
+
     /// `getPointInfo`: the icon at `at`, its middle in the window (in whole points), and whether its tooltip goes below it: the
     /// first of several in a row does.
     fn icon_under(&self, at: Point<Pixels>, cx: &App) -> Option<(PlacedIcon, Point<Pixels>, bool)> {
@@ -427,6 +489,7 @@ impl Editor {
             let (line, provider) = self.annotation_under(at, cx).zip(self.annotation_provider())?;
             Some((provider.tooltip(line, cx)?, at, true))
         });
+        let tooltip = tooltip.or_else(|| Some((self.bar_under(at, cx)?.tooltip.clone(), at, true)));
         let Some((text, middle, below)) = tooltip.filter(|_| window.is_window_active()) else { return };
         let size = editor_hint::gutter_tooltip_size(&text, window, cx);
         let icons = &mut self.icon_tooltips;

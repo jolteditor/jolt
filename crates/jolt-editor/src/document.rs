@@ -649,7 +649,7 @@ impl FileFormat {
         let mut text = document.contents();
         if self.endings != Endings::Mixed {
             if text.contains('\r') {
-                text = text.replace("\r\n", "\n").replace('\r', "\n");
+                text = convert_line_separators(&text);
             }
             match self.endings {
                 Endings::Cr => text = text.replace('\n', "\r"),
@@ -671,6 +671,11 @@ pub fn decode(bytes: &[u8], path: &Path) -> Option<Document> {
     document.detected = reading.detected;
     document.set_language(path);
     Some(document)
+}
+
+/// `StringUtil.convertLineSeparators`.
+pub fn convert_line_separators(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// The text of `bytes` in that encoding, without the byte order mark.

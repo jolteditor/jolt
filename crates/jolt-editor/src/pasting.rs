@@ -9,7 +9,7 @@
 use std::ops::Range;
 
 use crate::SmartKeysSettings;
-use crate::document::Document;
+use crate::document::{Document, convert_line_separators};
 use crate::smart_keys::{Code, Edit, with_commas};
 
 /// How long to wait for the pasted text's strings and comments.
@@ -23,18 +23,13 @@ fn blanks(line: &str) -> &str {
     &line[..line.len() - line.trim_start_matches(is_blank).len()]
 }
 
-/// `convertLineSeparators`.
-fn normalized(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n")
-}
-
 /// Pasting `text` over `selection`; the caret goes after it. `raw` is how a string it was copied from has it.
 pub(crate) fn paste(document: &Document, selection: Range<usize>, text: &str, raw: Option<&str>, settings: SmartKeysSettings) -> Edit {
     with_commas(document, pasted(document, selection, text, raw, settings), settings)
 }
 
 fn pasted(document: &Document, selection: Range<usize>, text: &str, raw: Option<&str>, settings: SmartKeysSettings) -> Edit {
-    let text = normalized(text);
+    let text = convert_line_separators(text);
     let plain = |text: String| {
         let caret = text.chars().count();
         Edit::new(selection.clone(), text, caret)
@@ -262,7 +257,7 @@ fn indent_code(document: &Document, selection: Range<usize>, text: &str, setting
 
 /// `insertEntireLineAboveCaret`: a line copied with nothing selected goes above the caret's, which stays in its line.
 pub(crate) fn paste_line(document: &Document, caret: usize, text: &str, settings: SmartKeysSettings) -> Edit {
-    let mut text = normalized(text);
+    let mut text = convert_line_separators(text);
     if !text.ends_with('\n') {
         text.push('\n');
     }

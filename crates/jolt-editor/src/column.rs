@@ -87,7 +87,7 @@ impl Block {
                 right += 1
             }
         }
-        let normalized = insert.replace("\r\n", "\n").replace('\r', "\n");
+        let normalized = crate::document::convert_line_separators(insert);
         let parts: Vec<_> = normalized.split('\n').collect();
         let mut text = String::new();
         let mut caret = Position::default();

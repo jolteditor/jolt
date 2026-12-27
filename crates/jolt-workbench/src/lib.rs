@@ -72,6 +72,7 @@ mod nav_bar;
 mod navigation;
 mod new_branch_dialog;
 mod parallel;
+mod partial_changes;
 mod place_history;
 mod problems_view;
 mod process_popup;

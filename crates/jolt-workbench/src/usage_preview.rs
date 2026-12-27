@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Context, Entity, Focusable as _, IntoElement, Render, Task, WeakEntity, Window, div, prelude::*};
+use jolt_editor::markup::ADDITIONAL_SYNTAX_LAYER;
 use jolt_editor::search::Search;
 use jolt_editor::{Document, DocumentChange, Editor};
 use jolt_ui::ActiveTheme as _;
@@ -21,9 +22,6 @@ use crate::read_only_status::{FileAccess, ReadonlyStatusHandler};
 
 /// A usage that is its whole file (`UsageInfo(psiFile)`), however long that is.
 pub(crate) const WHOLE_FILE: (usize, usize) = (0, usize::MAX);
-
-/// `HighlighterLayer.ADDITIONAL_SYNTAX`.
-const ADDITIONAL_SYNTAX: i32 = 3100;
 
 /// What to preview (`cannotPreviewMessage`).
 #[derive(Clone, Default, PartialEq)]
@@ -341,12 +339,12 @@ impl UsagePreview {
         self.bookmarks = Some(cx.observe(&manager, move |_, manager, cx| show(&manager, cx)));
     }
 
-    /// `EditorColors.SEARCH_RESULT_ATTRIBUTES` over the usages, on `ADDITIONAL_SYNTAX`.
+    /// `EditorColors.SEARCH_RESULT_ATTRIBUTES` over the usages.
     fn highlight(editor: &Entity<Editor>, usages: &[(usize, usize)], cx: &mut Context<Self>) {
         let highlighters = usages
             .iter()
             .filter(|(start, end)| start < end)
-            .map(|&(start, end)| jolt_editor::markup::RangeHighlighter::search_result(start, end, ADDITIONAL_SYNTAX, cx));
+            .map(|&(start, end)| jolt_editor::markup::RangeHighlighter::search_result(start, end, ADDITIONAL_SYNTAX_LAYER, cx));
         let highlighters = highlighters.collect();
         editor.update(cx, |editor, cx| editor.set_highlighters(highlighters, cx));
     }

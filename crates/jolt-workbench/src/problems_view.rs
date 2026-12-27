@@ -752,7 +752,8 @@ impl Render for ProblemsView {
         // The splitter's first component is the toolbar with the tree.
         let first = div().size_full().flex().when(self.vertical, |d| d.flex_col()).child(self.toolbar(cx)).child(
             div()
-                .map(|d| if self.vertical { d.mt(px(TOOLBAR_GAP)) } else { d.ml(px(TOOLBAR_GAP)) })
+                .map(|d| if self.vertical { d.border_t(px(TOOLBAR_GAP)) } else { d.ml(px(TOOLBAR_GAP)) })
+                .border_color(jolt_ui::scrollbar::content_border(tree.read(cx).is_scrolled(), cx.theme()))
                 .flex_1()
                 .min_w_0()
                 .min_h_0()

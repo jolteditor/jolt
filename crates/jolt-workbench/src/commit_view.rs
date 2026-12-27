@@ -21,6 +21,7 @@
 //! tree, and the commit takes what is staged.
 
 mod message_policy;
+mod partial;
 mod progress_panel;
 mod unsaved;
 mod workflow;
@@ -268,6 +269,9 @@ impl CommitView {
             }
         })
         .detach();
+        if let Some(editors) = editors.upgrade() {
+            cx.observe(&editors.read(cx).partial_changes().clone(), |this, _, cx| this.follow_partial_changes(cx)).detach();
+        }
         let staging = VcsSettings::get(cx).staging_area;
         let (message_policy, text) = MessagePolicy::new(root.clone(), staging);
         set_message(&message, &text, cx);
@@ -290,6 +294,7 @@ impl CommitView {
             }
             ChangesTreeEvent::InclusionChanged => {
                 this.nothing_missing(cx);
+                this.include_as_chosen(cx);
                 // Its boxes follow the tree's (`LocalChangeListDiffRequest`'s inclusion).
                 this.update_preview(true, cx);
                 cx.notify();
@@ -437,11 +442,20 @@ impl CommitView {
                         let present: HashSet<&PathBuf> =
                             status.changes.iter().map(|change| &change.path).chain(&status.unversioned).collect();
                         let before = this.included.borrow().len();
-                        this.included.borrow_mut().retain(|path| present.contains(path));
+                        this.included.borrow_mut().retain(|path| present.contains(&path.to_path_buf()));
+                        // One whose rename was committed or undone is another change (`Change.equals`), which isn't included.
+                        let other_changes = partial::renamed_otherwise(&this.status, &status);
+                        for path in &other_changes {
+                            this.included.borrow_mut().set(path, false);
+                        }
+                        if !other_changes.is_empty() {
+                            this.include_as_chosen(cx);
+                        }
                         if this.included.borrow().len() != before {
                             this.nothing_missing(cx);
                         }
                         this.status = status;
+                        this.release_partial_changes(cx);
                         this.error = None;
                     }
                     Ok(Refreshed::Records(records)) => {
@@ -490,20 +504,19 @@ impl CommitView {
                 true => self.stage_request(file.kind, &file.path),
                 false => self.change_request(&file.path),
             };
-            of_file.is_some_and(|of_file| of_file.is_same_change(request))
+            of_file.is_some_and(|of_file| of_file.is_of_same_file(request))
         });
         if let Some(shown) = shown {
             tree.update(cx, |tree, cx| tree.select_shown(|file| *file == shown, cx));
         }
     }
 
-    /// A path from the repository root as an absolute path.
-    /// Tells the view the last active editor's file.
     /// Whether the tool window shows, and so the tree that is in use.
     pub fn set_showing(&mut self, is_showing: bool, cx: &mut Context<Self>) {
         self.changes_tree.update(cx, |tree, _| tree.set_showing(is_showing && !self.staging));
     }
 
+    /// Tells the view the last active editor's file.
     pub fn set_last_active_file(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.last_active_file != file {
             self.last_active_file = file;
@@ -528,6 +541,7 @@ impl CommitView {
         self.status.unversioned.iter().any(|path| path == relative).then(|| node(Kind::Unversioned))
     }
 
+    /// A path from the repository root as an absolute path.
     fn absolute(&self, path: &Path) -> PathBuf {
         match &self.repository {
             Some(repository) => repository.root().join(path),
@@ -1139,8 +1153,13 @@ impl Render for CommitView {
         let commit_panel = self.render_commit_panel(window, cx);
         let toolbar = if self.staging { self.render_stage_toolbar(cx) } else { self.render_toolbar(cx) };
         let tree = if self.staging { self.stage_tree.clone().into_any_element() } else { self.changes_tree.clone().into_any_element() };
-        // The changes view's panel keeps a pixel above its tree.
-        let changes = div().id("changes-tree").flex_1().min_h_0().when(!self.staging, |changes| changes.pt(px(1.))).child(tree);
+        // `ChangesViewPanel`: a line under the toolbar while the tree is scrolled, else the panel's background, which is the trees'.
+        let line = match self.changes_tree.read(cx).is_scrolled(cx) {
+            true => jolt_ui::scrollbar::content_border(true, cx.theme()),
+            false => jolt_ui::current_theme::tree::background(cx.theme()),
+        };
+        let changes = div().id("changes-tree").flex_1().min_h_0();
+        let changes = changes.when(!self.staging, |changes| changes.border_t_1().border_color(line)).child(tree);
         let proportion = if self.staging { STAGE_PROPORTION } else { PROPORTION };
         let this = cx.weak_entity();
         let content = div()

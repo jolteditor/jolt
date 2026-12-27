@@ -2244,8 +2244,7 @@ impl GitLogView {
                             .when(self.branch_no_hits, |field| field.background(no_hits)),
                     ),
             )
-            // The branches panel's tree, a pixel below its search field.
-            .child(div().flex_1().min_h_0().pt(px(1.)).child(self.branches_tree.clone()))
+            .child(under_toolbar(self.branches_tree.clone(), self.branches_tree.read(cx).is_scrolled(), cx.theme()))
             .into_any_element()
     }
 
@@ -3582,7 +3581,7 @@ impl GitLogView {
             .flex_1()
             .min_h_0()
             .border_t_1()
-            .border_color(if scrolled { theme.color_or("Borders.color", 0x323232) } else { gpui::transparent_black() })
+            .border_color(jolt_ui::scrollbar::content_border(scrolled, theme))
             .into_any_element()
     }
 
@@ -3847,7 +3846,8 @@ impl GitLogView {
                     changes_view.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.collapse_all(cx))).ok();
                 },
             ));
-        let browser = div().size_full().flex().flex_col().child(toolbar).child(div().flex_1().min_h_0().pt(px(1.)).child(changes));
+        let is_scrolled = changes.read(cx).is_scrolled(cx);
+        let browser = div().size_full().flex().flex_col().child(toolbar).child(under_toolbar(changes, is_scrolled, cx.theme()));
         // `ShowDetailsAction` off: the changes take the details' place too.
         if !self.show_details {
             return browser.into_any_element();
@@ -3861,6 +3861,11 @@ impl GitLogView {
         )
         .into_any_element()
     }
+}
+
+/// A tree in a scroll pane with a `ScrollableContentBorder` along the top.
+fn under_toolbar(tree: impl IntoElement, is_scrolled: bool, theme: &jolt_ui::Theme) -> gpui::Div {
+    div().flex_1().min_h_0().border_t_1().border_color(jolt_ui::scrollbar::content_border(is_scrolled, theme)).child(tree)
 }
 
 impl Render for GitLogView {

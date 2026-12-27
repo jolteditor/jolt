@@ -59,9 +59,9 @@ fn length(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-/// `StringUtil.convertLineSeparators`.
+/// `StringUtil.convertLineSeparators` with other ones than line feeds.
 fn convert_line_separators(text: &str, separator: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n").replace('\n', separator)
+    jolt_editor::document::convert_line_separators(text).replace('\n', separator)
 }
 
 /// A text in the list (`ContentChooser.Item`).

@@ -3776,6 +3776,12 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - An added or deleted file shows alone, over the whole width (`SimpleOnesideDiffViewer`).
   - A changed file in the Commit window is compared within the ranges the gutter marks: a check box per range, and a bar along
     one that has unchanged lines in it.
+  - Those boxes, the title's, and one at the line under the mouse choose what the commit takes, down to single lines
+    (`diff_viewer/inclusion.rs`, `partial_changes.rs`). Also from the menus: Include and Exclude lines, or whole changes. Lines
+    chosen one by one split a change; what is left out is paler.
+  - The titles name both sides' line separators or encodings where they differ, and the banner over equal texts says that only
+    these do (`diff_viewer/content_formats.rs`). The labels follow a conversion.
+  - After a commit the open comparison goes on from the new one.
   - Comparisons have their own settings for white space, line numbers, gutter icons, indent guides and soft wraps, not the editor's.
   - The header (`DiffHeaderToolbarPanel`) with its tooltips: Previous/Next Difference, Jump to
     Source, Compare Previous/Next File, the commit inclusion count; narrow, it hides actions behind
@@ -3804,6 +3810,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     space at the ends, all of it, empty lines too), and what is marked (lines, words, split changes, characters, nothing). What is
     ignored counts for all comparisons; what is marked for one, and for those opened after it.
   - The comparison stays as it is, with its selection, when the file is included in the commit or its diff is asked for again.
+  - ⇧⌘D's popup has only what can be chosen now, so not Synchronize Scrolling while changes are aligned.
   - Collapse Unchanged Fragments (`diff_viewer/folding.rs`), from the header, the menus and the popups: what is far from any change
     folds into a wavy line across both sides, one level more or less with each click on it, ⌘+ and ⌘-. Settings say how many lines
     stay around a change. What was unfolded stays so for the file, and the part with the caret isn't folded.
@@ -3814,7 +3821,11 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   sides wrap differently; collapsed fragments; split changes; a narrow window; a change at the text's end; clicks, moves, selections
   and typing at the empty rows, with undo; an arrow and its undo; next and previous difference; switched on and off at six places
   from either side; both rows of the settings popup.
-- **Not checked:** Go to Line and ⇧⌘D's popup while aligned; aligned changes left out of a commit that touch others.
+- **Checked:** leaving changes and lines out of a commit against the reference, light and dark: each box clicked and hovered, the
+  bars' tooltip and click on both sides, 12 menus and their entries, typing beside, in and away from ticked changes; changes aligned
+  and not, collapsed fragments, white space ignored, a scrolled text. Titles and banners of six files that differ in line
+  separators, byte order mark or both. In Jolt only: the actions by their ids.
+- **Not checked:** Go to Line while aligned; the same boxes over a dialog; a shortcut in a box's tooltip; the labels in dark.
 - **Checked:** collapsed fragments against the reference, light: folded, hovered on each side and between, clicked with each
   button, by the keys and the gutter's arrows; the text shown for a folded part, on both sides; eight scroll positions; typing,
   Enter, Backspace and undo beside them; Next File and back; Show Diff from an unchanged line; the log's comparisons; the menus;
@@ -3844,21 +3855,22 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   another program meanwhile; the staged side of a renamed file and in dark; tooltips of its arrows.
 - **Not checked:** an added or deleted file that is empty, wide or scrolled, in the window over a dialog, in the staging area and
   in dark; the trees of the staging area and the log following the comparison; tooltips and hints in dark.
+- **Differs:** a click on a bar beside the left side's lines ticks their change; IntelliJ takes the line for one of the right
+  side, and looks for the click beside where it draws the bar. A file with mixed line ends is compared with them, and its label
+  says "Mixed"; IntelliJ names its most frequent ones.
 - **Differs:** the divider's curves (antialiasing). After annotating a side with wrapped lines, IntelliJ's stripe marks stay where
   they were until something redraws them. Two pixels of text show in the panel's lower right corner. A renamed file opens with its first change 11 points higher in IntelliJ, as
   if its view were 32 points lower at that moment; the cause isn't known.
 - **Missing:**
   - Undoing an arrow doesn't put the caret of the side in use back.
   - With two sides that can be edited, Undo takes back what was typed last in the focused side; IntelliJ what was typed last in both.
-  - The Commit view's inclusion check boxes (shown, marked), and the one for a single line under the mouse.
-  - In those menus (marked): Move to Another Changelist, Include and Exclude lines. Show Gutter Icons is kept, but comparisons have no icons yet.
+  - In those menus (marked): Move to Another Changelist. Show Gutter Icons is kept, but comparisons have no icons yet.
   - In the settings popups (marked): Show Diff in Separate Window, Help and
     the unified viewer. Ignore formatting leaves nothing out, as in IntelliJ for a file whose language has no rule for it.
   - Go to Declaration, usages, intentions, refactorings, live templates, Copy Path and the line separators for the
     focused side; Git > Rollback and Add, and Stretch Editor.
   - The names of the class and method on a collapsed part's wavy line, for which there are breadcrumbs now.
   - With Synchronize Scrolling off, sides scrolled far apart draw slowly if there are hundreds of changes between them.
-  - Banners for texts that differ only in charset or line separators.
   - Binary files and images.
   - Go to Changed File popup, unified viewer.
   - Splitting a comparison tab into another group; emptying a preview with no changes left.
@@ -4311,6 +4323,11 @@ Apache 2.0.
     without files changes only the message.
   - Commit All in the staging area with nothing staged: all changes of files under version control.
   - Renamed files (the old name goes too) and finishing a merge, which takes all that is staged.
+  - Only some changes or lines of a file, as chosen in its [comparison](#diff). The tree then shows a third state in the
+    file's box and "3 of 11 changes" beside its name. What was left out stays unticked after the commit. The commit keeps the file's
+    encoding and line separators, also from the gutter's popup.
+  - Names with characters that are patterns to git, as `[id].tsx`: only that file is staged, committed or rolled back.
+  - The line under the toolbar while the tree is scrolled, also in the log and the Problems window.
   - Message history (the clock, or ⌃M in the window): the last 25 messages of commits, amended ones and stashes. Moving
     through the list shows each in the field, typing searches the whole messages, Escape brings back what was there.
   - The message stays after a commit and when the project is opened again. The message that git prepares for a merge or a squash,
@@ -4352,6 +4369,10 @@ Apache 2.0.
     many lines with the scroll bar at both ends (light). Dark by eye, and by use only: searching, choosing by key and mouse,
     undo, copying, and merge, squash and template texts with and without the staging area.
   - Real commits: a failing hook, an unsaved file, amending, a rename, a merge, staged files only, push after the commit.
+  - Commits of parts, whose results are the same in both: single lines with a whole file, three of four changes, a renamed file,
+    amending with unsaved text. In Jolt only: a file in Latin-1 with Windows line separators, byte by byte, also from the
+    gutter's popup; the same with a renamed file.
+  - Clicks on partly ticked files and folders. The line under the toolbars, but for the Problems window's.
 - **Not checked:** the staging area's operation texts and balloons against IntelliJ; a red text that is taller than one line; the
   history's list while searching against IntelliJ, and its edges on screen; the changes trees in dark; the ignore actions from the
   Project view, tabs and the main menu; Remove from Repository's error.
@@ -4365,6 +4386,7 @@ Apache 2.0.
     them after the commit); Rearrange code, Update copyright and Run Configuration aren't there.
   - A changed template file is only noticed when the window refreshes.
   - Stash tab, partial staging, before-commit checks.
+  - Leaving out parts of a file while the staging area is off can't be switched off (the Changelists page).
   - Changelists (also the dialog's Move to Another Changelist), the Merge Conflicts node, and grouping by repository.
   - In the trees' menus: patches, shelving, stashing files, comparing with a revision or branch, Show History, Local History.
   - Errors of rolling back don't have IntelliJ's tab in the Messages tool window.

@@ -4779,6 +4779,7 @@ impl Render for Editor {
                     .pb(if horizontal_space { scrollbar::THICKNESS } else { px(0.) })
                     .child(frame.canvas(gutter, dragging))
                     .children(self.gutter_icons(&gutter, cx))
+                    .children(self.area_bars(&gutter, cx))
                     .children(self.annotation_cursor(&gutter))
                     .children(arrows)
                     // `updateFreePainters`: the pointer's height while it is over the extra right
@@ -5726,14 +5727,14 @@ impl Frame {
                     }
                 }
             }
-            if let (Some(color), TargetArea::Lines { start_line, end_line }) = (highlighter.area_bar, highlighter.target)
+            if let (Some(bar), TargetArea::Lines { start_line, end_line }) = (&highlighter.area_bar, highlighter.target)
                 && start_line < end_line
                 && gutter.width > 0.
             {
                 let (top, bottom) = (line_y(start_line, true), line_y(end_line - 1, false));
                 if visible(top, bottom) {
                     let end = gutter.separator_x;
-                    window.paint_quad(fill(gutter_rect(end - AREA_BAR_WIDTH, end, top, bottom - top), color));
+                    window.paint_quad(fill(gutter_rect(end - AREA_BAR_WIDTH, end, top, bottom - top), bar.color));
                 }
             }
             // The diff marker across the gutter.

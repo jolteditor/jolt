@@ -26,6 +26,7 @@ use std::rc::Rc;
 
 use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
 use jolt_editor::Position;
+use jolt_editor::document::FileFormat;
 use jolt_settings::{DiffSettings, TextDiffSettings};
 use jolt_ui::action_toolbar::{ActionToolbar, BUTTON_HEIGHT};
 use jolt_ui::balloon;
@@ -34,7 +35,8 @@ use jolt_ui::popup_menu::{ActionTexts, ContextMenu};
 use jolt_ui::{ActionButton, ActiveTheme, PerformAction};
 
 use crate::change_diff::{ChangeRequest, Revision};
-use crate::diff_viewer::{ChangeList, Copying, DiffSide, DiffTitle, SimpleDiffViewer, Start};
+use crate::diff_viewer::{ChangeList, Copying, DiffSide, DiffTitle, INCLUDE, INCLUDE_WHOLE, SimpleDiffViewer, Start};
+use crate::partial_changes::PartialChanges;
 
 /// Emitted to show another change of the comparison's chain (`Diff.PrevChange`, `Diff.NextChange`), from its first or last
 /// difference when Next or Previous Difference goes there (`DiffRequestProcessor.runWithScrollPolicy`).
@@ -108,8 +110,8 @@ impl gpui::EventEmitter<JumpToSource> for ClipboardDiff {}
 pub(crate) enum SideContent {
     /// There is no file on this side.
     Missing,
-    /// A revision's text, which can't be changed.
-    Text(String),
+    /// A revision's text, which can't be changed, and what it was written in.
+    Text(String, Option<FileFormat>),
     /// The document of a file, which an editor shows; it can be changed.
     Document(Entity<jolt_editor::Editor>),
     /// The same for a file's text in git's index.
@@ -286,15 +288,16 @@ impl ClipboardDiff {
         let has_document = [&left, &right].iter().any(|content| matches!(content, SideContent::Document(_) | SideContent::Staged(_)));
         let side = |content: SideContent, title: DiffTitle| match content {
             SideContent::Missing => DiffSide::missing(title),
-            SideContent::Text(text) => DiffSide::text(text, false, title),
+            SideContent::Text(text, format) => DiffSide::text(text, false, DiffTitle { format, ..title }),
             SideContent::Document(editor) => DiffSide::document(&editor, title),
             // Not a file of the project (`GitIndexVirtualFile`).
             SideContent::Staged(editor) => DiffSide { inspected: jolt_editor::Inspected::Partly, ..DiffSide::document(&editor, title) },
         };
         // `DiffEditorTitleDetails.getFilePathLabel`.
         let full = |side: usize| revisions[side].as_ref().map(|(_, path)| crate::search_everywhere::user_home_relative(path));
-        let left = side(left, DiffTitle { revision: left_title, path: left_path, full_path: full(0), has_plain_revision });
-        let right = side(right, DiffTitle { revision: right_title, path: right_path, full_path: full(1), has_plain_revision });
+        let left = side(left, DiffTitle { revision: left_title, path: left_path, full_path: full(0), has_plain_revision, format: None });
+        let right =
+            side(right, DiffTitle { revision: right_title, path: right_path, full_path: full(1), has_plain_revision, format: None });
         let mut diff = Self::with_viewer(crate::change_diff::tab_title(&title).into(), [left, right], change_list, window, cx);
         diff.chain = chain;
         diff.counter = counter;
@@ -312,6 +315,18 @@ impl ClipboardDiff {
         (self.chain, self.counter, self.change_list) = (Some(chain), Some(counter), change_list);
         self.viewer.update(cx, |viewer, cx| viewer.set_change_list(change_list, cx));
         cx.notify();
+    }
+
+    /// Has the commit take of the shown file's changes what `changes` says, where the commit can leave some out.
+    pub(crate) fn track(&self, request: &ChangeRequest, changes: &Entity<PartialChanges>, cx: &mut Context<Self>) {
+        if let (ChangeList::Commit(_), Some(path)) = (self.change_list, request.local_path()) {
+            self.viewer.update(cx, |viewer, cx| viewer.track(changes, path, cx));
+        }
+    }
+
+    /// The revisions its sides show whole.
+    pub(crate) fn revisions(&self) -> &[Option<(Revision, PathBuf)>; 2] {
+        &self.revisions
     }
 
     pub(crate) fn viewer(&self) -> &Entity<SimpleDiffViewer> {
@@ -384,7 +399,7 @@ impl ClipboardDiff {
 /// The key context of a comparison (`DiffRequestProcessor`'s main panel).
 pub(crate) const KEY_CONTEXT: &str = "DiffPanel";
 /// The actions whose shortcuts work there: the toolbar's, and the viewer's own.
-pub(crate) const ACTIONS: [&str; 13] = [
+pub(crate) const ACTIONS: [&str; 16] = [
     "PreviousDiff",
     "NextDiff",
     "Diff.PrevChange",
@@ -398,6 +413,9 @@ pub(crate) const ACTIONS: [&str; 13] = [
     "Diff.AppendRightSide",
     "Diff.ShowSettingsPopup",
     "GotoLine",
+    INCLUDE[0].0,
+    INCLUDE[1].0,
+    INCLUDE_WHOLE,
 ];
 
 impl ClipboardDiff {
@@ -433,7 +451,20 @@ impl ClipboardDiff {
                 let takes_caret = id == "Diff.FocusOppositePaneAndScroll";
                 self.viewer.update(cx, |viewer, cx| viewer.focus_opposite(takes_caret, window, cx));
             }
+            INCLUDE_WHOLE => {
+                if self.change_list.included().is_none() {
+                    return false;
+                }
+                self.viewer.update(cx, |viewer, cx| viewer.toggle_selected(viewer.current_side(), cx));
+            }
             _ => {
+                if let Some((_, includes)) = INCLUDE.into_iter().find(|(include, _)| *include == id) {
+                    if self.change_list.included().is_none() {
+                        return false;
+                    }
+                    self.viewer.update(cx, |viewer, cx| viewer.include_selected(viewer.current_side(), includes, cx));
+                    return true;
+                }
                 let Some(copying) = Copying::of_action(id) else { return false };
                 self.viewer.update(cx, |viewer, cx| viewer.copy_selected(copying, window, cx));
             }
@@ -496,7 +527,7 @@ impl ClipboardDiff {
         if viewer.highlight_policy() == jolt_settings::HighlightPolicy::DoNotHighlight && self.change_list.included().is_none() {
             return text("diff.highlighting.disabled.text");
         }
-        let total = viewer.changes()?.len();
+        let (total, included) = viewer.count()?;
         if viewer.ignores_all() {
             return text("diff.all.differences.ignored.text");
         }
@@ -507,11 +538,8 @@ impl ClipboardDiff {
                 .unwrap_or_default()
         };
         let mut text = message("diff.count.differences.status.text", &count);
-        if let Some(included) = self.change_list.included() {
-            let included = if included { total } else { 0 };
-            if included != total {
-                text += &message("diff.included.count.differences.status.text", &included.to_string());
-            }
+        if self.change_list.included().is_some() && included != total {
+            text += &message("diff.included.count.differences.status.text", &included.to_string());
         }
         Some(text)
     }

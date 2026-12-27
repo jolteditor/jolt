@@ -6,7 +6,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use crate::{Commit, Repository, Result};
+use crate::{Commit, Repository, Result, literal};
 
 /// A commit that changed a file, and the file's path in it, from the repository's root (`GitFileRevision`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +45,7 @@ impl Repository {
 
     /// The commits that `git log` tells of a path, each with the letter of what it did to it.
     fn log_of_path(&self, arguments: &[&str], path: &Path) -> Result<Vec<(Commit, String)>> {
+        let path = literal(path);
         let path = path.to_string_lossy();
         let arguments = [&["--name-status"], arguments, &["--", path.as_ref()]].concat();
         // The status follows the commit's own text, as a record of its own.
@@ -67,7 +68,7 @@ impl Repository {
     /// The parents of a commit that has a file which is renamed in it, with its path there (`getParentsAndPathsIfRename`).
     fn renamed_from(&self, commit: &str, path: &Path) -> Result<Vec<(String, PathBuf)>> {
         let mut command = self.git();
-        command.args(["show", "-m", "-M", "--follow", "--name-status", "-z", "--format=%x01%P", commit, "--"]).arg(path);
+        command.args(["show", "-m", "-M", "--follow", "--name-status", "-z", "--format=%x01%P", commit, "--"]).arg(literal(path));
         let output = self.run(&mut command)?;
         let output = String::from_utf8_lossy(&output.stdout);
         // A record for each parent.

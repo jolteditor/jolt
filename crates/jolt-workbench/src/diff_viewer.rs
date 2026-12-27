@@ -23,7 +23,7 @@
 // - platform/diff-impl/src/com/intellij/diff/util/DiffUtil.java (createTitle, getLineDiffType)
 // - platform/diff-impl/src/com/intellij/diff/impl/ui/FilePathDiffTitleCustomizer.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/diff/lst/SimpleLocalChangeListDiffViewer.kt
-// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/diff/lst/LocalTrackerDiffUtil.kt
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/diff/lst/LocalTrackerDiffUtil.kt (handleValidData)
 
 //! The side-by-side comparison of two texts (`SimpleDiffViewer`): an editor for each side, the
 //! left one mirrored, with each change's lines highlighted and joined across the divider
@@ -39,7 +39,9 @@ use gpui::{
     canvas, div, point, prelude::*, px,
 };
 use jolt_diff::{ComparisonPolicy, InnerFragmentsPolicy, Utf16Text};
-use jolt_editor::markup::{DiffGutterMarker, GutterIcon, LineSeparator, PaintMode, RangeHighlighter, SeparatorPlacement, TargetArea};
+use jolt_editor::markup::{
+    ADDITIONAL_SYNTAX_LAYER, DiffGutterMarker, GutterIcon, LineSeparator, PaintMode, RangeHighlighter, SeparatorPlacement, TargetArea,
+};
 use jolt_editor::{Document, EditMenuState, Editor, EditorEvent, EditorKind, Inspected, LineNumbers, Position, RangeMarker};
 use jolt_settings::{HighlightPolicy, IgnorePolicy, TextDiffSettings};
 use jolt_ui::editor_hint::{EditorHint, GutterTooltip};
@@ -48,12 +50,17 @@ use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, MenuEntry, MenuIcon, Men
 use jolt_ui::{ActiveTheme as _, Theme};
 
 use crate::annotate::menu::LineContext;
+use crate::partial_changes::{Taken, touches};
 
 mod aligning;
 mod breadcrumbs;
+mod content_formats;
 mod folding;
+mod inclusion;
 
 pub use folding::FoldStates;
+use inclusion::ToggleableRange;
+pub use inclusion::{INCLUDE, INCLUDE_WHOLE};
 
 /// `HighlighterLayer.SELECTION` and `HighlighterLayer.ERROR`.
 const SELECTION_LAYER: i32 = 6000;
@@ -75,8 +82,6 @@ const ARROW_LEFT: &str = "expui/diff/arrow@14x14.svg";
 /// `AllIcons.Diff.ArrowRightDown` and `ArrowLeftDown` (`DiffUtil.getArrowDownIcon`).
 const ARROW_RIGHT_DOWN: &str = "expui/diff/arrowRightDown@14x14.svg";
 const ARROW_LEFT_DOWN: &str = "expui/diff/arrowLeftDown@14x14.svg";
-const GUTTER_CHECK_BOX: &str = "expui/diff/gutterCheckBox@14x14.svg";
-const GUTTER_CHECK_BOX_SELECTED: &str = "expui/diff/gutterCheckBoxSelected@14x14.svg";
 /// The gutter icons' size.
 const GUTTER_ICON_SIZE: f32 = 14.;
 /// `AllIcons.Ide.Readonly`.
@@ -274,6 +279,8 @@ pub struct Change {
     pub offsets: [Range<usize>; 2],
     /// The changed words within, as each side's characters (`getInnerFragments`).
     pub inner: Option<Vec<[Range<usize>; 2]>>,
+    /// What a commit takes of it.
+    pub taken: Taken,
 }
 
 impl Change {
@@ -359,38 +366,9 @@ fn changes_of(fragments: &[jolt_diff::LineFragment], texts: &[Utf16Text; 2], pol
                     })
                     .collect()
             }),
+            taken: Taken::All,
         })
         .collect()
-}
-
-/// Lines the commit includes or leaves out as one (`LocalTrackerDiffUtil.ToggleableLineRange`), with the changes in them.
-#[derive(Debug, Clone, PartialEq)]
-struct ToggleableRange {
-    lines: [Range<usize>; 2],
-    /// The right side's line with its check box (`getSingleCheckBoxLine`).
-    check_box: usize,
-    /// Whether a bar shows how far it goes, as its changes don't (`shouldShowToggleAreaThumb`).
-    bar: bool,
-}
-
-impl ToggleableRange {
-    fn new(range: jolt_diff::Range, changes: &[Change]) -> Self {
-        let lines = [range.start1..range.end1, range.start2..range.end2];
-        // The changes come in order, so they cover it if each starts where the one before ends.
-        let covered = |side: usize| {
-            let mut line = lines[side].start;
-            for change in changes.iter().map(|change| &change.lines[side]).filter(|lines| !lines.is_empty()) {
-                if change.start > line {
-                    break;
-                }
-                line = change.end;
-            }
-            line == lines[side].end
-        };
-        let bar = !covered(0) || !covered(1);
-        let check_box = changes.first().map_or(lines[1].start, |first| first.lines[1].start);
-        Self { lines, check_box, bar }
-    }
 }
 
 /// What comparing found.
@@ -417,8 +395,8 @@ fn compare_tracked(left: &str, right: &str, policies: Policies) -> Option<Compar
     let mut toggleable = Vec::with_capacity(ranges.len());
     for (range, fragments) in ranges.iter().zip(&fragments) {
         let within = changes_of(fragments, &texts, policies);
-        toggleable.push(ToggleableRange::new(*range, &within));
-        changes.extend(within);
+        changes.extend(within.iter().cloned());
+        toggleable.push(ToggleableRange::new(*range, within));
     }
     Some(Compared { changes, toggleable, equal })
 }
@@ -433,6 +411,8 @@ pub struct DiffTitle {
     pub full_path: Option<String>,
     /// Whether the revision beside the path is in a plain label, not in a text pane (`ContentRevisionLabel`).
     pub has_plain_revision: bool,
+    /// What the side's file is written in (`DocumentContent.getCharset`, `hasBom`, `getLineSeparator`): none for other texts.
+    pub format: Option<jolt_editor::document::FileFormat>,
 }
 
 /// What a side shows: an editor's document, which it changes too, or a text of its own.
@@ -501,10 +481,10 @@ enum DiffNotification {
 }
 
 impl DiffNotification {
-    /// Its status and its text's key in DiffBundle.
-    fn look(self) -> (Status, &'static str) {
+    /// Its status and its text's key in DiffBundle, with what the sides differ in though their texts are equal.
+    fn look(self, differences: content_formats::Differences) -> (Status, &'static str) {
         match self {
-            Self::EqualContents => (Status::Info, "diff.contents.are.identical.message.text"),
+            Self::EqualContents => (Status::Info, differences.message()),
             Self::TooBig => (Status::Warning, "error.can.not.calculate.diff.file.too.big"),
         }
     }
@@ -543,6 +523,9 @@ pub struct SimpleDiffViewer {
     initial_scroll: bool,
     /// The ranges the commit can include or leave out, for a file of a change list.
     toggleable: Vec<ToggleableRange>,
+    tracked: Option<inclusion::Tracked>,
+    /// The side and the line under the mouse that gets a box of its own (`GutterCheckboxMouseMotionListener`).
+    hovered_line: Option<(usize, usize)>,
     /// Where it scrolls to instead.
     start: Option<Start>,
     /// The banner over the sides (`DiffPanelBase.addNotification`).
@@ -712,6 +695,8 @@ impl SimpleDiffViewer {
             initial_scroll: true,
             start: None,
             toggleable: Vec::new(),
+            tracked: None,
+            hovered_line: None,
             notification: None,
             scroll: [Point::default(); 2],
             syncing: false,
@@ -815,7 +800,7 @@ impl SimpleDiffViewer {
             let document = self.editors[side].read(cx).document();
             let (count, length) = (document.line_count().max(1), document.len_chars());
             let on_side = |end: usize| [0, 1].map(|other| if other == side { 0..end } else { 0..0 });
-            let change = Change { lines: on_side(count), offsets: on_side(length), inner: None };
+            let change = Change { lines: on_side(count), offsets: on_side(length), inner: None, taken: Taken::All };
             self.changes = Rc::new(self.policies.compares().then_some(change).into_iter().collect());
             self.ready = true;
             self.install_highlighters(cx);
@@ -843,18 +828,15 @@ impl SimpleDiffViewer {
                 };
                 let Compared { changes, toggleable, equal } = found.unwrap_or_default();
                 this.equal = equal;
-                this.changes = Rc::new(changes);
-                this.toggleable = toggleable;
+                this.hovered_line = None;
+                if tracked {
+                    this.set_ranges(toggleable, cx);
+                } else {
+                    this.changes = Rc::new(changes);
+                }
                 this.ready = true;
                 this.compared = Some(ropes);
-                this.keep_views(
-                    |this, cx| {
-                        this.install_highlighters(cx);
-                        this.realign(cx);
-                        this.install_folds(cx);
-                    },
-                    cx,
-                );
+                this.show_changes(cx);
                 this.try_initial_scroll(cx);
                 cx.emit(());
                 cx.notify();
@@ -863,62 +845,55 @@ impl SimpleDiffViewer {
         }));
     }
 
+    /// Shows the changes found.
+    fn show_changes(&mut self, cx: &mut Context<Self>) {
+        self.keep_views(
+            |this, cx| {
+                this.install_highlighters(cx);
+                this.realign(cx);
+                this.install_folds(cx);
+            },
+            cx,
+        );
+    }
+
     /// `SimpleDiffChangeUi.installHighlighter` for each change, on both sides.
     fn install_highlighters(&mut self, cx: &mut Context<Self>) {
-        let excluded = self.change_list == ChangeList::Commit(false);
         for side in 0..2 {
-            let highlighters = self.side_highlighters(side, excluded, cx);
-            self.editors[side].update(cx, |editor, cx| editor.set_highlighters(highlighters, cx));
+            self.install_side(side, cx);
         }
         cx.notify();
     }
 
-    fn side_highlighters(&self, side: usize, excluded: bool, cx: &mut Context<Self>) -> Vec<RangeHighlighter> {
+    fn install_side(&mut self, side: usize, cx: &mut Context<Self>) {
+        let highlighters = self.side_highlighters(side, cx);
+        self.editors[side].update(cx, |editor, cx| editor.set_highlighters(highlighters, cx));
+    }
+
+    fn side_highlighters(&self, side: usize, cx: &mut Context<Self>) -> Vec<RangeHighlighter> {
         let theme = cx.theme();
-        let document = self.editors[side].read(cx).document().clone();
         let weak = cx.entity().downgrade();
-        let mut highlighters = Vec::new();
+        let mut highlighters = self.inclusion_highlighters(side, cx);
         let aligned = self.aligns(cx);
-        if let Some(included) = self.change_list.included() {
-            for range in &self.toggleable {
-                if side == 1 {
-                    // `createCheckboxToggle`.
-                    let line = range.check_box.min(document.line_count().saturating_sub(1));
-                    let mut check_box = RangeHighlighter::new(TargetArea::Lines { start_line: line, end_line: line }, STRIPE_LAYER);
-                    check_box.gutter_icon = Some(GutterIcon {
-                        path: if included { GUTTER_CHECK_BOX_SELECTED } else { GUTTER_CHECK_BOX }.into(),
-                        size: GUTTER_ICON_SIZE,
-                        tooltip: None,
-                        on_click: Rc::new(|_, _| {}),
-                        unported: true,
-                    });
-                    highlighters.push(check_box);
-                }
-                if range.bar {
-                    let Range { start, end } = range.lines[side];
-                    let mut bar = RangeHighlighter::new(TargetArea::Lines { start_line: start, end_line: end }, LINE_MARKER_LAYER);
-                    // `EditorColors.DIFF_BLOCK_AREA_HIGHLIGHT_MARKER`, which falls back to `DELETED_LINES_COLOR`.
-                    let color = theme.scheme_color("DIFF_BLOCK_AREA_HIGHLIGHT_MARKER");
-                    bar.area_bar = color.or_else(|| theme.scheme_color("DELETED_LINES_COLOR"));
-                    highlighters.push(bar);
-                }
-            }
-        }
         let mut previous: Option<&Change> = None;
         for (index, change) in self.changes.iter().enumerate() {
+            // `MySimpleDiffChangeUi`: one whose lines are included one by one shows as removed and added ones, without an arrow.
+            if let Some(parts) = Self::split_lines(change, side) {
+                let kinds = [DiffType::Deleted, DiffType::Inserted];
+                for (lines, is_included) in parts {
+                    let kind = if lines.is_empty() { kinds[1 - side] } else { kinds[side] };
+                    highlighters.extend(line_highlighters(kind, lines, false, !is_included, aligned, theme));
+                }
+                previous = Some(change);
+                continue;
+            }
             let kind = change.diff_type();
-            let colors = kind.colors(theme);
             let lines = change.lines[side].clone();
             let empty = lines.is_empty();
+            let excluded = self.change_list.included().is_some() && change.taken == Taken::None;
             // `LineHighlighterBuilder.done` with `withIgnored` when there are inner fragments and
             // `withExcludedInGutter` for a change the commit leaves out.
-            let mut line = kind.lines(lines.clone(), change.inner.is_some(), theme);
-            if let Some(marker) = &mut line.gutter {
-                marker.aligned_sides = aligned;
-                if excluded {
-                    marker.gutter_mode = PaintMode::EXCLUDED_GUTTER;
-                }
-            }
+            let mut marks = line_highlighters(kind, lines.clone(), change.inner.is_some(), excluded, aligned, theme);
             // `DiffGutterOperation`: the arrow that copies the change to the other side, when that
             // side can be changed (`createAcceptOperation`), on the change's first line here.
             if self.editable[1 - side] {
@@ -931,7 +906,9 @@ impl SimpleDiffViewer {
                         GutterTooltip { text: self.accept_text(side, cx), appendix: ActionShortcuts::all(action, cx), ..Default::default() }
                     }
                 };
-                line.gutter_icon = Some(GutterIcon {
+                let place = TargetArea::Lines { start_line: lines.start, end_line: lines.start };
+                let mut arrow = RangeHighlighter::new(place, ADDITIONAL_SYNTAX_LAYER);
+                arrow.gutter_icon = Some(GutterIcon {
                     path: copying.icon().into(),
                     size: GUTTER_ICON_SIZE,
                     tooltip: Some(tooltip),
@@ -949,21 +926,9 @@ impl SimpleDiffViewer {
                     }),
                     unported: false,
                 });
+                highlighters.push(arrow);
             }
-            highlighters.push(line);
-            // An empty range is a double line where its neighbors meet, unless there is a gap.
-            if empty && !aligned {
-                let (line, placement) =
-                    if lines.start == 0 { (0, SeparatorPlacement::Top) } else { (lines.start - 1, SeparatorPlacement::Bottom) };
-                let mut separator = RangeHighlighter::new(TargetArea::Lines { start_line: line, end_line: line + 1 }, LINE_MARKER_LAYER);
-                separator.separator = Some(LineSeparator { line, placement, color: colors.color, double: true, in_gutter: false });
-                highlighters.push(separator);
-            }
-            if let Some(marker) = colors.marker {
-                let mut stripe = RangeHighlighter::new(TargetArea::Lines { start_line: lines.start, end_line: lines.end }, STRIPE_LAYER);
-                stripe.stripe_color = Some(marker);
-                highlighters.push(stripe);
-            }
+            highlighters.append(&mut marks);
             // `createInlineHighlighter` for each changed word.
             for inner in change.inner.iter().flatten() {
                 let inner_kind = DiffType::of(inner[0].is_empty(), inner[1].is_empty());
@@ -992,9 +957,9 @@ impl SimpleDiffViewer {
                 stripe.stripe_color = modified.marker;
                 highlighters.push(stripe);
             }
-            let _ = &document;
             previous = Some(change);
         }
+        highlighters.extend(self.hovered_box(side, cx));
         highlighters
     }
 
@@ -1081,7 +1046,7 @@ impl SimpleDiffViewer {
     fn selected_changes(&self, side: usize, cx: &App) -> Vec<usize> {
         let selected = self.editors[side].read(cx).selected_lines();
         let changes = self.changes().unwrap_or_default().iter().enumerate();
-        changes.filter(|(_, change)| is_selected(&change.lines[side], &selected)).map(|(index, _)| index).collect()
+        changes.filter(|(_, change)| touches(&change.lines[side], &selected)).map(|(index, _)| index).collect()
     }
 
     pub fn has_selected_change(&self, side: usize, cx: &App) -> bool {
@@ -1134,22 +1099,11 @@ impl SimpleDiffViewer {
         Copying::ACTIONS.into_iter().filter(|(_, copying)| shown(copying)).map(item).collect()
     }
 
-    /// What is selected of the ranges that the commit includes or leaves out as one, if anything is
-    /// (`PartiallyExcludeSelectedLinesFromCommitAction.update`).
-    pub fn selected_tracked(&self, side: usize, cx: &App) -> Option<SelectedTracked> {
-        let selected = self.editors[side].read(cx).selected_lines();
-        let ranges: Vec<_> = self.toggleable.iter().map(|range| &range.lines[side]).filter(|lines| is_selected(lines, &selected)).collect();
-        let is_covered = |line: usize| selected.iter().any(|own| own.contains(&line));
-        let is_partial = ranges.iter().any(|lines| !(*lines).clone().all(is_covered));
-        let lines: std::collections::HashSet<usize> = selected.iter().cloned().flatten().collect();
-        (!ranges.is_empty()).then(|| SelectedTracked { is_partial, ranges: ranges.len(), lines: lines.len() })
-    }
-
     /// The commit includes the file now, or not any more (`LocalChangeListDiffRequest`'s inclusion listener).
     pub fn set_change_list(&mut self, change_list: ChangeList, cx: &mut Context<Self>) {
         if self.change_list != ChangeList::None && self.change_list != change_list {
             self.change_list = change_list;
-            self.install_highlighters(cx);
+            self.follow_inclusion(cx);
         }
     }
 
@@ -1688,17 +1642,27 @@ impl SimpleDiffViewer {
         let theme = cx.theme();
         let background = jolt_ui::current_theme::editor::background(theme);
         let separator = title_separator_color(theme);
-        let excluded = self.change_list == ChangeList::Commit(false);
+        let has_boxes = self.change_list.included().is_some();
         let aligned = self.aligns(cx);
         let mut polygons = Vec::new();
         let editors = self.editors.each_ref().map(|editor| editor.read(cx));
         let heights = editors.each_ref().map(|editor| f32::from(editor.painted_bounds().size.height));
-        for change in self.changes.iter() {
-            let colors = change.diff_type().colors(theme);
+        let changes = self.changes.iter().flat_map(|change| {
+            let [left, right] = change.lines.clone();
+            // `MySimpleDiffChangeUi.drawDivider`: the lines that are gone, and those that are new.
+            if matches!(change.taken, Taken::Lines(_)) {
+                let parts = [[left.clone(), right.start..right.start], [left.end..left.end, right]];
+                return parts.map(|lines| (!lines.iter().all(Range::is_empty)).then_some((lines, false)));
+            }
+            [Some(([left, right], has_boxes && change.taken == Taken::None)), None]
+        });
+        for (lines, excluded) in changes.flatten() {
+            let kind = DiffType::of(lines[0].is_empty(), lines[1].is_empty());
+            let colors = kind.colors(theme);
             // `ExcludablePainter`: a change the commit leaves out filled with its ignored color
             // and outlined; otherwise `DefaultPainter`'s plain fill, also for any aligned one (`processAligned`).
             let (fill, border) = if excluded && !aligned { (colors.ignored, Some(colors.color)) } else { (colors.color, None) };
-            let range = [0, 1].map(|side| marker_paint_range(editors[side], change.lines[side].clone(), cx));
+            let range = [0, 1].map(|side| marker_paint_range(editors[side], lines[side].clone(), cx));
             // `DividerPaintableHandlerImpl.process`: only changes in view on either side.
             if range[0].1 < 0. && range[1].1 < 0. {
                 continue;
@@ -1707,7 +1671,7 @@ impl SimpleDiffViewer {
                 break;
             }
             let polygon = DividerPolygon { start1: range[0].0, end1: range[0].1, start2: range[1].0, end2: range[1].1, fill, border };
-            polygons.push(if aligned && change.diff_type() != DiffType::Modified { polygon.with_aligned_height() } else { polygon });
+            polygons.push(if aligned && kind != DiffType::Modified { polygon.with_aligned_height() } else { polygon });
         }
         let connectors = self.connectors(cx);
         let titled = title_height > 0.;
@@ -1759,26 +1723,13 @@ impl SimpleDiffViewer {
         let mut row = div().flex().items_center().h(px(TITLE_LABEL_HEIGHT)).whitespace_nowrap().overflow_hidden();
         // `ExcludeAllCheckboxPanel` for a local change: the check box over the gutter's.
         let has_no_ranges = self.ready && !self.too_big && self.equal;
-        if side == 1
-            && !has_no_ranges
-            && let Some(included) = self.change_list.included()
-        {
+        if side == 1 && !has_no_ranges && self.change_list.included().is_some() {
             let gutter = self.editors[1].read(cx).gutter_icons_x(cx);
             let width = (gutter.1 + 2.).max(GUTTER_ICON_SIZE);
             let x = (gutter.0 + 2. - insets.left).min(width - GUTTER_ICON_SIZE).max(0.);
-            let icon = if included { GUTTER_CHECK_BOX_SELECTED } else { GUTTER_CHECK_BOX };
             // `doLayout`: centered by whole pixels.
             let y = ((TITLE_LABEL_HEIGHT - GUTTER_ICON_SIZE) / 2.).floor();
-            row = row.child(jolt_ui::unported::Unported::unported(
-                div()
-                    .relative()
-                    .flex_none()
-                    .self_start()
-                    .mt(px(y))
-                    .w(px(width))
-                    .h(px(GUTTER_ICON_SIZE))
-                    .child(div().absolute().left(px(x)).child(jolt_ui::icon(icon).size(px(GUTTER_ICON_SIZE)))),
-            ));
+            row = row.children(self.check_box_for_all([x, y, width], cx));
         }
         if side == 1 && self.change_list != ChangeList::None {
             row = row.child(div().flex_none().w(px(CHECK_BOX_TITLE_GAP)));
@@ -1808,6 +1759,9 @@ impl SimpleDiffViewer {
             }
             None => row.child(revision),
         };
+        // `createTitle`: the labels take their room first.
+        let row = div().flex().items_center().h(px(TITLE_LABEL_HEIGHT)).w_full().whitespace_nowrap().child(row.flex_1().min_w_0());
+        let row = row.children(self.format_labels(side, foreground, window, cx));
         div()
             .flex_none()
             .w_full()
@@ -1849,18 +1803,38 @@ fn title_separator_color(theme: &Theme) -> Hsla {
     theme.scheme_color("TEARLINE_COLOR").unwrap_or_else(|| theme.color_or("Borders.color", 0x393B40))
 }
 
-/// What is selected of the ranges of a file that a commit takes in or leaves out as one.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct SelectedTracked {
-    /// Whether not all lines of some of them are.
-    pub is_partial: bool,
-    pub ranges: usize,
-    pub lines: usize,
-}
-
-/// `DiffUtil.isSelectedByLine` for a `BitSet`: an empty range is selected with the line after it.
-fn is_selected(lines: &Range<usize>, selected: &[Range<usize>]) -> bool {
-    selected.iter().any(|own| own.start < lines.end.max(lines.start + 1) && lines.start < own.end)
+/// `LineHighlighterBuilder.done`: the marks of a change's lines on one side, that of the lines themselves first. `ignored` with
+/// changed words in them, and `excluded` when the commit leaves them out.
+fn line_highlighters(
+    kind: DiffType,
+    lines: Range<usize>,
+    ignored: bool,
+    excluded: bool,
+    aligned: bool,
+    theme: &Theme,
+) -> Vec<RangeHighlighter> {
+    let colors = kind.colors(theme);
+    let mut line = kind.lines(lines.clone(), ignored, theme);
+    if let Some(marker) = &mut line.gutter {
+        marker.aligned_sides = aligned;
+        if excluded {
+            marker.gutter_mode = PaintMode::EXCLUDED_GUTTER;
+        }
+    }
+    let mut marks = vec![line];
+    // An empty range is a double line where its neighbors meet, unless there is a gap.
+    if lines.is_empty() && !aligned {
+        let (line, placement) = if lines.start == 0 { (0, SeparatorPlacement::Top) } else { (lines.start - 1, SeparatorPlacement::Bottom) };
+        let mut separator = RangeHighlighter::new(TargetArea::Lines { start_line: line, end_line: line + 1 }, LINE_MARKER_LAYER);
+        separator.separator = Some(LineSeparator { line, placement, color: colors.color, double: true, in_gutter: false });
+        marks.push(separator);
+    }
+    if let Some(marker) = colors.marker {
+        let mut stripe = RangeHighlighter::new(TargetArea::Lines { start_line: lines.start, end_line: lines.end }, STRIPE_LAYER);
+        stripe.stripe_color = Some(marker);
+        marks.push(stripe);
+    }
+    marks
 }
 
 /// `BaseSyncScrollable.transferLine`: a line between two pairs of lines that belong together, on the other side.
@@ -2067,7 +2041,7 @@ impl Render for SimpleDiffViewer {
         let title_height = insets.top + TITLE_LABEL_HEIGHT + insets.bottom + if islands { 1. } else { 0. };
         // `DiffContentLayout`.
         let [left_breadcrumbs, right_breadcrumbs] = [self.breadcrumbs(0, cx), self.breadcrumbs(1, cx)];
-        let panel = |title: gpui::AnyElement, [above, below]: [Option<gpui::Div>; 2], editor: Entity<Editor>| {
+        let panel = |title: gpui::AnyElement, [above, below]: [Option<gpui::Div>; 2], editor: gpui::AnyElement| {
             let editor = div().flex_1().min_h_0().flex().child(editor);
             div().size_full().flex().flex_col().bg(background).child(title).children(above).child(editor).children(below)
         };
@@ -2075,16 +2049,32 @@ impl Render for SimpleDiffViewer {
             return div().size_full().child(panel(
                 self.title(side, window, cx),
                 if side == 0 { left_breadcrumbs } else { right_breadcrumbs },
-                self.editors[side].clone(),
+                self.editors[side].clone().into_any_element(),
             ));
         }
         let [left_title, right_title] = [self.title(0, window, cx), self.title(1, window, cx)];
+        // `GutterCheckboxMouseMotionListener`.
+        let over = |side: usize, cx: &mut Context<Self>| {
+            let moved = cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                if event.pressed_button.is_none() {
+                    this.mouse_over(Some((side, event.position)), cx);
+                }
+            });
+            // The other side may have it already.
+            let left = cx.listener(move |this, is_over: &bool, _, cx| {
+                if !is_over && this.hovered_line.is_some_and(|(at, _)| at == side) {
+                    this.mouse_over(None, cx);
+                }
+            });
+            div().id(("diff-side", side)).size_full().flex().on_mouse_move(moved).on_hover(left).child(self.editors[side].clone())
+        };
+        let [left_editor, right_editor] = [over(0, cx).into_any_element(), over(1, cx).into_any_element()];
         let divider = self.divider(title_height, self.breadcrumbs_beside_divider(cx), cx).into_any_element();
         let right = self.editors[1].clone();
         let banner = self.notification.map(|notification| {
             use jolt_ui::popup_menu::ActionTexts;
             let text = |key: &str, cx: &App| ActionTexts::message("messages.DiffBundle", key, &[], cx).unwrap_or_default();
-            let (status, key) = notification.look();
+            let (status, key) = notification.look(self.format_differences(cx));
             // `DiffNotifications.createNotification`: "Hide" takes it away until the next comparison.
             let hide = cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
                 this.notification = None;
@@ -2100,8 +2090,8 @@ impl Render for SimpleDiffViewer {
             "diff-splitter",
             false,
             0.5,
-            panel(left_title, left_breadcrumbs, self.editors[0].clone()),
-            panel(right_title, right_breadcrumbs, self.editors[1].clone()),
+            panel(left_title, left_breadcrumbs, left_editor),
+            panel(right_title, right_breadcrumbs, right_editor),
         )
         .divider(
             jolt_editor::diff_line_separator::DIVIDER_WIDTH,
@@ -2149,7 +2139,8 @@ mod tests {
         let Compared { changes, toggleable: ranges, .. } = compare_tracked(before, after, Policies::default()).unwrap();
         // The closing brace is in both, so that it splits the one range in two changes.
         assert_eq!(changes.iter().map(|change| change.lines.clone()).collect::<Vec<_>>(), [[0..6, 0..6], [7..7, 7..9]]);
-        assert_eq!(ranges, [ToggleableRange { lines: [0..7, 0..9], check_box: 0, bar: true }]);
+        let ranges: Vec<_> = ranges.iter().map(|range| (range.lines.clone(), range.check_box, range.bar)).collect();
+        assert_eq!(ranges, [([0..7, 0..9], 0, true)]);
 
         let (before, after) = ("a\nb\nc\nd\ne\n", "a\nB\nc\nd\ne\nf\n");
         let Compared { changes, toggleable: ranges, .. } = compare_tracked(before, after, Policies::default()).unwrap();

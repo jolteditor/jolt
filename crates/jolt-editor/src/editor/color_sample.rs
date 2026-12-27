@@ -17,13 +17,12 @@ use jolt_theme::EditorColorsScheme;
 
 use super::diagnostics::{Folded, PaintedDiagnostic, Place};
 use super::*;
+use crate::markup::ADDITIONAL_SYNTAX_LAYER as LAYER;
 
 /// `settings.setRightMargin(60)`.
 pub(super) const RIGHT_MARGIN: usize = 60;
 /// `SimpleEditorPreview.BLINK_COUNT`, without the turn that ends it.
 const BLINKS: usize = 3 * 2 - 1;
-/// `HighlighterLayer.ADDITIONAL_SYNTAX`.
-const LAYER: i32 = 3000;
 
 /// A place with the attributes of a key in place of the syntax's (`HighlightData`).
 #[derive(Clone, Debug, PartialEq)]

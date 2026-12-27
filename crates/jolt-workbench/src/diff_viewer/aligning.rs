@@ -163,9 +163,10 @@ impl DividerPolygon {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::partial_changes::Taken;
 
     fn change(left: Range<usize>, right: Range<usize>) -> Change {
-        Change { lines: [left, right], offsets: [0..0, 0..0], inner: None }
+        Change { lines: [left, right], offsets: [0..0, 0..0], inner: None, taken: Taken::All }
     }
 
     /// Each side's gaps: the line, the rows and whether they are filled.

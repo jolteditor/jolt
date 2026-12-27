@@ -9,7 +9,8 @@ use super::files::Stored;
 use super::staged_documents::Staged;
 use super::*;
 use crate::change_diff::{ChangeRequest, Revision};
-use crate::clipboard_diff::SideContent;
+use crate::clipboard_diff::{ClipboardDiff, SideContent};
+use jolt_editor::document::FileFormat;
 use jolt_editor::{Document, DocumentChange};
 use std::sync::Arc;
 
@@ -24,7 +25,7 @@ impl EditorArea {
     }
 
     /// The files with a document (comparisons have none of their own).
-    pub(super) fn document_paths(&self) -> Vec<PathBuf> {
+    pub(crate) fn document_paths(&self) -> Vec<PathBuf> {
         self.tabs.iter().chain(&self.documents).filter(|tab| tab.is_file()).map(|tab| tab.path.clone()).collect()
     }
 
@@ -239,17 +240,35 @@ impl EditorArea {
             });
             let (made, staged) = made.unwrap_or_default();
             let local = cached.or(made);
-            let content = |side: &Option<(Revision, PathBuf)>, text: Option<String>| {
+            let content = |side: &Option<(Revision, PathBuf)>, text: Option<(String, Option<FileFormat>)>| {
                 let editor = match side {
                     Some((Revision::Local, _)) => local.clone().map(SideContent::Document),
                     Some((Revision::Staged, _)) => staged.clone().map(SideContent::Staged),
                     _ => None,
                 };
-                editor.unwrap_or_else(|| text.map_or(SideContent::Missing, SideContent::Text))
+                editor.unwrap_or_else(|| text.map_or(SideContent::Missing, |(text, format)| SideContent::Text(text, format)))
             };
             let [before, after] = texts;
             Ok([content(&request.before, before), content(&request.after, after)])
         })
+    }
+
+    /// Tells the comparison what the files whose documents it shows are written in now.
+    pub(crate) fn update_formats(&self, diff: &Entity<ClipboardDiff>, cx: &mut Context<Self>) {
+        let formats = diff.read(cx).revisions().each_ref().map(|side| match side {
+            Some((Revision::Local, path)) => Some(self.entry(path)?.file.as_ref()?.format),
+            Some((Revision::Staged, path)) => self.staged_format(path),
+            _ => None,
+        });
+        diff.read(cx).viewer().clone().update(cx, |viewer, cx| viewer.set_formats(formats, cx));
+    }
+
+    /// The same for the comparisons in tabs.
+    pub(super) fn update_shown_formats(&self, cx: &mut Context<Self>) {
+        let shown: Vec<_> = self.tabs.iter().filter_map(|tab| Some(tab.diff()?.clone())).collect();
+        for diff in shown {
+            self.update_formats(&diff, cx);
+        }
     }
 
     /// Lets go of the documents that comparisons made and no longer show, but for those that were changed
