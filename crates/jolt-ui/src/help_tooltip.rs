@@ -124,6 +124,11 @@ impl HelpTooltip {
         }
     }
 
+    /// Its first line.
+    pub fn title_text(&self) -> SharedString {
+        self.title.clone()
+    }
+
     /// An action button's tooltip (`ActionButton.updateToolTipText`): the action's text at
     /// `place` and its first keyboard shortcut.
     pub fn for_action(id: &str, place: Option<&str>, cx: &App) -> Self {

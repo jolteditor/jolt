@@ -354,6 +354,8 @@ pub struct ItemStyle {
     pub tooltip: Option<SharedString>,
     /// Its color, also in the box; the selected row in the list keeps the selection's.
     pub color: Option<gpui::Hsla>,
+    /// It can't be chosen (`LcrInitParams.selectable`), and is gray.
+    pub disabled: bool,
 }
 
 pub enum ComboBoxEvent {
@@ -411,6 +413,8 @@ pub struct ComboBox {
     prototype: Option<SharedString>,
     /// How wide a grouped renderer's items are.
     item_width: f32,
+    /// See [`Self::set_may_be_narrow`].
+    may_be_narrow: bool,
     /// Whether the popup opens with no items too (`TextFieldWithHistory`).
     opens_empty: bool,
     completed: Option<Completed>,
@@ -498,6 +502,7 @@ impl ComboBox {
             editor_columns: None,
             prototype: None,
             item_width: 0.,
+            may_be_narrow: false,
             opens_empty: false,
             completed: None,
             popup_hint: None,
@@ -509,6 +514,12 @@ impl ComboBox {
             list: None,
             bounds: Default::default(),
         }
+    }
+
+    /// Lets it be narrower than its look and feel's least width, for short items: a `ComboBox` on its own
+    /// (`isUsePreferredSizeAsMinimum`), where one of the UI DSL's `Row.comboBox` isn't.
+    pub fn set_may_be_narrow(&mut self) {
+        self.may_be_narrow = true;
     }
 
     /// Shows the items in a list popup of its own, with a speed search (`setSwingPopup(false)`).
@@ -643,6 +654,11 @@ impl ComboBox {
             };
             if let Some(style) = self.styles.get(index).cloned() {
                 (entry.bold, entry.indent, entry.tooltip, entry.color) = (style.bold, style.indent, style.tooltip, style.color);
+                entry.enabled = !style.disabled;
+                if style.disabled {
+                    // `greyForeground`.
+                    entry.color = entry.color.or(Some(cx.theme().color_or("Label.infoForeground", 0x73767C)));
+                }
             }
             if let Some(row) = self.left_right_row(index, cx) {
                 let render = move |selected, _: &mut Window, _: &mut App| {
@@ -1153,7 +1169,8 @@ impl ComboBox {
         let padding = padding(cx);
         let (left, right) = (f32::from(padding.left), f32::from(padding.right));
         let arrow_button = height + f32::from(padding.top + padding.bottom);
-        (width + left + right + 2. * INSETS + arrow_button + left).max(minimum_width(cx))
+        let width = width + left + right + 2. * INSETS + arrow_button + left;
+        if self.may_be_narrow { width } else { width.max(minimum_width(cx)) }
     }
 
     /// The preferred width with a label renderer (`DarculaComboBoxUI.getSizeWithButton` over
@@ -1536,13 +1553,15 @@ impl Render for ComboBox {
                         let value_x = value_x + self.renderer.text_inset();
                         let text_x = if icon.is_some() { value_x + ICON_SIZE + LCR_GAP } else { value_x };
                         let style = self.styles.get(self.selected);
-                        let color = style.and_then(|style| style.color).filter(|_| self.enabled).unwrap_or(colors.text);
+                        let disabled = style.is_some_and(|style| style.disabled);
+                        let own_color = style.and_then(|style| style.color).or(disabled.then_some(grey));
+                        let color = own_color.filter(|_| self.enabled).unwrap_or(colors.text);
                         area.children(icon.map(|icon| {
                             div()
                                 .absolute()
                                 .left(px(value_x))
                                 .top(px((height - ICON_SIZE) / 2.))
-                                .child(crate::icon(icon).disabled(!self.enabled))
+                                .child(crate::icon(icon).disabled(!self.enabled || disabled))
                         }))
                         .child(
                             text(self.items.get(self.selected).cloned().unwrap_or_default(), text_x, value_baseline, color)

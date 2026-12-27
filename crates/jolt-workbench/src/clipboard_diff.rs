@@ -616,20 +616,11 @@ impl ClipboardDiff {
         // The tool chooser (`DiffToolChooser.createComponent`): the side-by-side viewer, and the
         // unified one, which isn't ported.
         let segments = vec![
-            Segment {
-                icon: "expui/diff/sideBySide.svg".into(),
-                help: Some(HelpTooltip::new(text("side.by.side.viewer"))),
-                on_select: None,
-                unported: false,
-            },
-            Segment {
-                icon: "expui/diff/unified.svg".into(),
-                help: Some(HelpTooltip::new(text("unified.viewer"))),
-                on_select: None,
-                unported: true,
-            },
+            Segment::icon("expui/diff/sideBySide.svg").help(HelpTooltip::new(text("side.by.side.viewer"))),
+            Segment::icon("expui/diff/unified.svg").help(HelpTooltip::new(text("unified.viewer"))).unported(),
         ];
-        let (chooser_width, chooser_height) = SegmentedButton::size(segments.len(), cx);
+        let chooser = SegmentedButton::new("diff-tool-chooser", segments, Some(0));
+        let (chooser_width, chooser_height) = chooser.preferred_size(window, cx);
         let chooser_padding = SegmentedButton::VISUAL_PADDING;
 
         let status = self.status_text(cx);
@@ -686,7 +677,6 @@ impl ClipboardDiff {
             .absolute()
             .size_full()
         });
-        let chooser = SegmentedButton::new("diff-tool-chooser", segments, Some(0));
         div()
             .relative()
             .flex_none()

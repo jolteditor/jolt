@@ -2380,6 +2380,26 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`Workbench::render_tool_window`).
 - **Fork:** shorten the name first and keep the arrow.
 
+### The arrow keys select a disabled segment
+
+- **IntelliJ:** `SegmentedButtonComponent.moveSelection` goes to the next segment without looking whether it is enabled, though a click
+  can't select it and `SegmentedButtonImpl.setSelectedItem` refuses it.
+- **Jolt:** `moved` in `segmented_button.rs` does the same.
+- **Fork:** pass over disabled segments.
+
+### A press doesn't focus a segmented button
+
+- **IntelliJ:** its segments are toolbar buttons (`ActionButton`), which don't take the focus, so only Tab gets it to the segmented
+  button. After a click the arrow keys still go to what was focused before. Check boxes, combo boxes and switches take it.
+- **Jolt:** `segmented_button.rs` does the same.
+- **Fork:** focus it when a segment is pressed.
+
+### On/off switches don't react to the mouse
+
+- **IntelliJ:** `DarculaOnOffButtonUI` has icons for on, off, focused and disabled, but none for hovered or pressed.
+- **Jolt:** `on_off_button.rs` does the same.
+- **Fork:** give them a hovered and a pressed look, and slide the notch.
+
 ### The spinner turns into another one while it fades out
 
 - **IntelliJ:** once the loading is over, `LoadingDecorator` stops the spinner, which then shows an older drawing

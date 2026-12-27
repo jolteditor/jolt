@@ -4,8 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Bounds, ClickEvent, Div, InteractiveElement as _, ParentElement as _, Pixels, Point, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
+    App, AppContext as _, Bounds, ClickEvent, Div, ParentElement as _, Pixels, Point, SharedString, Styled as _, Window, canvas, div, px,
 };
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::button::{Button, HelpButton, OptionButton};
@@ -18,7 +17,7 @@ use jolt_ui::linked_label::{LabelPart, LinkedLabel};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
 use jolt_ui::on_off_button::OnOffButton;
 use jolt_ui::pill_button::PillButton;
-use jolt_ui::segmented_button::{Segment, SegmentedButton};
+use jolt_ui::segmented_button::{Segment, SegmentedButton, SegmentedChoice};
 use jolt_ui::toolbar_combo::ToolbarCombo;
 use jolt_ui::toolbar_decorator::{DecoratorButton, ToolbarDecorator};
 use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme as _, current_theme, icon};
@@ -201,31 +200,65 @@ pub fn toolbars(_: &mut Window, cx: &mut App) -> Content {
     })
 }
 
-pub fn other_buttons(_: &mut Window, _: &mut App) -> Content {
-    let chosen = kept(0);
-    let switches = kept([true, false, true, false]);
+const SHOWN_AS: [(&str, &str); 3] =
+    [("List", "expui/general/show.svg"), ("Tree", "expui/general/edit.svg"), ("Table", "expui/general/settings.svg")];
+
+pub fn other_buttons(_: &mut Window, cx: &mut App) -> Content {
+    let chosen = kept([Some(0), Some(0), Some(1), Some(0), None]);
+    let switches = kept([true, false]);
+    // One for the look and one for the list, as a combo box has one place.
+    let many = ["many", "many-open"].map(|id| {
+        cx.new(|cx| {
+            let named = |name: &'static str| Segment::text(name).enabled(name != "Table");
+            let segments = ["List", "Tree", "Table", "Grid", "Board", "Chart", "Map"].map(named);
+            SegmentedChoice::new(id, segments.into(), Some(0), cx)
+        })
+    });
     Content::new(move |_, _| {
-        let segment = |index: usize, icon: &'static str| {
-            let chosen = chosen.clone();
-            Segment {
-                icon: icon.into(),
-                help: None,
-                on_select: Some(Rc::new(move |window, _| set(&chosen, index, window))),
-                unported: false,
-            }
+        let segments = |icons: bool, texts: bool| -> Vec<Segment> {
+            SHOWN_AS
+                .map(|(text, icon)| match (icons, texts) {
+                    (true, false) => Segment::icon(icon).help(HelpTooltip::new(text)),
+                    (true, true) => Segment::text(text).with_icon(icon),
+                    _ => Segment::text(text),
+                })
+                .into()
         };
-        let switch = |id: &'static str, index: usize, focused: bool| {
+        let segmented = |id: &'static str, index: usize, segments: Vec<Segment>| {
+            let chosen = chosen.clone();
+            SegmentedButton::new(id, segments, chosen.get()[index]).on_select(move |segment, window, _| {
+                let mut all = chosen.get();
+                all[index] = Some(segment);
+                set(&chosen, all, window);
+            })
+        };
+        let mut last_disabled = segments(false, true);
+        last_disabled[2] = Segment::text(SHOWN_AS[2].0).enabled(false);
+        let switch = |id: &'static str, index: usize| {
             let switches = switches.clone();
-            div().id(id).child(OnOffButton::new(switches.get()[index]).focused(focused)).on_click(move |_, window, _| {
+            OnOffButton::new(id, switches.get()[index]).on_toggle(move |turned, window, _| {
                 let mut on = switches.get();
-                on[index] = !on[index];
+                on[index] = turned;
                 set(&switches, on, window);
             })
         };
-        let segments =
-            vec![segment(0, "expui/general/show.svg"), segment(1, "expui/general/edit.svg"), segment(2, "expui/general/settings.svg")];
         vec![
-            section("Segmented button", vec![control("Three segments", SegmentedButton::new("segmented", segments, Some(chosen.get())))]),
+            section(
+                "Segmented button",
+                vec![
+                    // The mouse is on the second segment.
+                    control("Three segments", segmented("segmented-icons", 0, segments(true, false))).mouse_at(75., 11.),
+                    control("Texts", segmented("segmented-texts", 1, segments(false, true))).mouse_at(87., 11.),
+                    control("Texts and icons", segmented("segmented-both", 2, segments(true, true))).mouse_at(114., 11.),
+                    control("One disabled", segmented("segmented-one-disabled", 3, last_disabled)).mouse_at(87., 11.),
+                    control("None chosen", segmented("segmented-none", 4, segments(false, true))).mouse_at(87., 11.),
+                    control("Disabled", SegmentedButton::new("segmented-disabled", segments(false, true), Some(0)).enabled(false)),
+                    control("Icons, disabled", SegmentedButton::new("segmented-off", segments(true, false), Some(0)).enabled(false)),
+                    control("More than six", many[0].clone()),
+                    opens("More than six, open", many[1].clone()),
+                ],
+            )
+            .note("Tab reaches it, and Left and Right select. With more than six choices a form shows a combo box."),
             section(
                 "Pill button",
                 vec![
@@ -240,12 +273,10 @@ pub fn other_buttons(_: &mut Window, _: &mut App) -> Content {
             section(
                 "On/off switch",
                 vec![
-                    still("On", switch("on", 0, false)),
-                    still("Off", switch("off", 1, false)),
-                    still("On, focused", switch("on-focused", 2, true)),
-                    still("Off, focused", switch("off-focused", 3, true)),
-                    still("On, disabled", OnOffButton::new(true).enabled(false)),
-                    still("Off, disabled", OnOffButton::new(false).enabled(false)),
+                    control("On", switch("on", 0)),
+                    control("Off", switch("off", 1)),
+                    control("On, disabled", OnOffButton::new("on-disabled", true).enabled(false)),
+                    control("Off, disabled", OnOffButton::new("off-disabled", false).enabled(false)),
                 ],
             ),
         ]

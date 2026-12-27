@@ -119,7 +119,7 @@ fn lcr_row(left: Vec<Part>, right: Vec<Part>, window: &Window, cx: &App) -> Cell
                 .absolute()
                 .left(px(*x))
                 .top(px(((row_height - on_off_button::HEIGHT) / 2.).floor()))
-                .child(OnOffButton::new(*on))
+                .child(OnOffButton::shown(*on))
                 .into_any_element(),
             Part::Text(fragment, matches) => div()
                 .absolute()

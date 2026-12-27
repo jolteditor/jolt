@@ -2382,7 +2382,8 @@ impl Render for ListPopup {
                     let selected = self.selected == Some(index) && item.enabled;
                     let expanded = self.expandable.expanded() == Some(&index);
                     let color = if !item.enabled {
-                        disabled
+                        // A renderer's own color for it, as a row that can't be selected keeps it.
+                        item.color.unwrap_or(disabled)
                     } else if selected && (colored || cells.is_some() || self.style.flat) {
                         selected_foreground
                     } else if selected {

@@ -244,6 +244,7 @@ impl SchemesPanel {
             indent: scheme.indent,
             tooltip: scheme.description.clone(),
             color: (self.style.marks_changed && scheme.restorable && scheme.differs).then_some(modified),
+            disabled: false,
         };
         let styles = self.schemes.iter().map(style).collect();
         self.combo.update(cx, |combo, cx| combo.set_styles(styles, cx));
