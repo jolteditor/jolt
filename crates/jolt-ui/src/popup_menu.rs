@@ -20,10 +20,13 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, anchored, deferred, div, point,
-    px,
+    AnyElement, App, AppContext as _, Context, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Point, Render, SharedString, Styled, Window, div, point, px,
 };
+
+mod mouse;
+
+pub(crate) use mouse::owner_mouse;
 
 use crate::keep_popup::{KeepPopup, Toggles};
 use crate::mnemonic::Mnemonic;
@@ -529,6 +532,11 @@ pub fn choose_open(id: &str, cx: &mut App) -> bool {
     true
 }
 
+/// Whether a popup menu shows (`MenuSelectionManager.getSelectedPath`).
+pub fn is_any_open(cx: &App) -> bool {
+    OPEN_MENUS.with_borrow(|menus| menus.iter().any(|menu| menu.upgrade().is_some_and(|menu| !menu.read(cx).is_closed)))
+}
+
 /// Closes the popup menus that are open, and says whether there were any.
 pub(crate) fn dismiss_open(cx: &mut App) -> bool {
     let menus = OPEN_MENUS.with_borrow(|menus| menus.iter().filter_map(|menu| menu.upgrade()).collect::<Vec<_>>());
@@ -616,6 +624,8 @@ pub struct PopupMenu {
     pub(crate) toggles: Option<Toggles<MenuEntry>>,
     /// See [`ContextMenu::follow_mouse`].
     on_mouse_move: Option<std::rc::Rc<dyn Fn(Point<Pixels>, &mut App)>>,
+    mouse: mouse::MenuMouse,
+    is_closed: bool,
 }
 
 /// How near to its edge the mouse scrolls a menu taller than the screen, how far at once and how often
@@ -652,12 +662,7 @@ impl PopupMenu {
             menus.retain(|menu| menu.upgrade().is_some());
             menus.push(cx.weak_entity());
         });
-        cx.on_release(|menu, cx| {
-            for window in menu.windows.drain(..) {
-                window.close(cx);
-            }
-        })
-        .detach();
+        cx.on_release(Self::close_windows).detach();
         let entries = tidy(shown_icons(entries, cx), false);
         Self {
             entries,
@@ -672,6 +677,17 @@ impl PopupMenu {
             bar_item: None,
             toggles: None,
             on_mouse_move: None,
+            mouse: Default::default(),
+            is_closed: false,
+        }
+    }
+
+    /// Closes the menu for good. Without that its windows go with the menu, which the last frame holds.
+    fn close_windows(&mut self, cx: &mut App) {
+        self.is_closed = true;
+        self.pending_submenu = None;
+        for window in self.windows.drain(..) {
+            window.close(cx);
         }
     }
 
@@ -703,15 +719,21 @@ impl PopupMenu {
         cx.notify();
     }
 
-    /// The mouse left the menus: the deepest level's item is disarmed unless it opened a
-    /// submenu (`BasicMenuItemUI.Handler.mouseExited`).
-    pub(crate) fn mouse_out(&mut self, cx: &mut Context<Self>) {
-        self.pending_submenu = None;
+    /// The mouse left the item that it was over: it is disarmed (`BasicMenuItemUI`'s `mouseExited`), unless it has a submenu, which
+    /// still opens (`BasicMenuUI`'s).
+    fn mouse_out(&mut self, cx: &mut Context<Self>) {
         let level = self.armed.len() - 1;
-        if self.armed[level].is_some() {
+        let Some(index) = self.armed[level] else { return };
+        if !self.is_group(level, index) {
             self.armed[level] = None;
             cx.notify();
         }
+    }
+
+    /// Whether an entry opens a submenu.
+    fn is_group(&self, level: usize, index: usize) -> bool {
+        let entry = self.level_entries(level).and_then(|entries| entries.get(index));
+        matches!(entry, Some(MenuEntry::Item(MenuItem { submenu: Some(_), enabled: true, .. })))
     }
 
     /// Whether an entry of the menu is armed.
@@ -732,28 +754,51 @@ impl PopupMenu {
     }
 
     /// Arm immediately. Only the submenu waits for the mouse to rest on the item
-    /// (IdeaMenuUI inherits BasicMenuUI's mouseEntered and setupPostTimer).
-    fn hover_item(&mut self, level: usize, index: usize, cx: &mut Context<Self>) {
+    /// (IdeaMenuUI inherits BasicMenuUI's mouseEntered and setupPostTimer), or opens at once under a dragged mouse
+    /// (`menuDragMouseDragged`).
+    fn hover_item(&mut self, level: usize, index: usize, dragging: bool, cx: &mut Context<Self>) {
         let Some(&armed) = self.armed.get(level) else { return };
+        let is_group = self.is_group(level, index);
+        if dragging && is_group {
+            if armed != Some(index) || self.armed[level + 1..] != [None] {
+                self.open_submenu(level, index, cx);
+            }
+            return;
+        }
         if armed == Some(index) {
+            // Back from its submenu, which stays.
+            if self.armed.len() > level + 1 {
+                self.mouse_out(cx);
+            }
             return;
         }
         self.pending_submenu = None;
         self.armed.truncate(level + 1);
         self.armed[level] = Some(index);
-        if let Some(MenuEntry::Item(MenuItem { submenu: Some(_), enabled: true, .. })) =
-            self.level_entries(level).and_then(|entries| entries.get(index))
-        {
-            self.pending_submenu = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(SUBMENU_DELAY).await;
-                this.update(cx, |menu, cx| {
-                    menu.armed.push(None);
-                    cx.notify();
-                })
-                .ok();
-            }));
+        if is_group {
+            self.open_submenu_later(cx);
         }
         cx.notify();
+    }
+
+    fn open_submenu(&mut self, level: usize, index: usize, cx: &mut Context<Self>) {
+        self.pending_submenu = None;
+        self.armed.truncate(level + 1);
+        self.armed[level] = Some(index);
+        self.armed.push(None);
+        cx.notify();
+    }
+
+    /// Opens the submenu of the deepest armed item in a while (`setupPostTimer`).
+    fn open_submenu_later(&mut self, cx: &mut Context<Self>) {
+        self.pending_submenu = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SUBMENU_DELAY).await;
+            this.update(cx, |menu, cx| {
+                menu.armed.push(None);
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     fn shift(&self, level: usize) -> f32 {
@@ -781,12 +826,12 @@ impl PopupMenu {
         cx.notify();
     }
 
-    /// The mouse is at `y` in a level's window, or left it: near an edge it scrolls the level (`actionPerformed`).
-    fn mouse_at(&mut self, level: usize, y: Option<f32>, cx: &mut Context<Self>) {
+    /// The mouse is at `y` in a level's window: near an edge it scrolls the level (`actionPerformed`).
+    fn mouse_at_edge(&mut self, level: usize, y: f32, cx: &mut Context<Self>) {
         let height = self.windows.get(level).map_or(0., |window| f32::from(window.place.bounds.size.height));
         let step = match y {
-            Some(y) if (y - height).abs() < EDGE => EDGE_STEP,
-            Some(y) if y.abs() < EDGE => -EDGE_STEP,
+            y if (y - height).abs() < EDGE => EDGE_STEP,
+            y if y.abs() < EDGE => -EDGE_STEP,
             _ => {
                 self.edge_scroll = None;
                 return;
@@ -809,22 +854,22 @@ impl PopupMenu {
     /// `clicked` has the modifiers of a click; none for a key.
     fn choose(&mut self, level: usize, index: usize, clicked: Option<gpui::Modifiers>, cx: &mut Context<Self>) {
         let Some(MenuEntry::Item(item)) = self.level_entries(level).and_then(|entries| entries.get(index)).cloned() else { return };
-        if !item.enabled {
-            return;
-        }
         if item.submenu.is_some() {
-            self.pending_submenu = None;
-            self.armed.truncate(level + 1);
-            self.armed[level] = Some(index);
-            self.armed.push(None);
-            cx.notify();
+            if item.enabled {
+                self.open_submenu(level, index, cx);
+            }
             return;
         }
-        // `BegMenuItemUI.doClick`.
+        // `BegMenuItemUI.doClick`: a disabled item closes the menu too.
         let is_toggle = matches!(item.icon, MenuIcon::Checked | MenuIcon::Unchecked);
         match &self.toggles {
-            Some(toggles) if KeepPopup::of(&item.id, is_toggle).stays(clicked, cx) => toggles.perform(item.id, Self::set_entries, cx),
-            _ => cx.emit(PopupMenuEvent::Chosen(item.id)),
+            Some(toggles) if KeepPopup::of(&item.id, is_toggle).stays(clicked, cx) => {
+                if item.enabled {
+                    toggles.perform(item.id, Self::set_entries, cx);
+                }
+            }
+            _ if item.enabled => cx.emit(PopupMenuEvent::Chosen(item.id)),
+            _ => cx.emit(PopupMenuEvent::Dismissed),
         }
     }
 
@@ -965,7 +1010,6 @@ impl PopupMenu {
                 MenuEntry::Separator => rows.push(
                     div()
                         .relative()
-                        .on_mouse_move(cx.listener(|this, _, _, cx| this.mouse_out(cx)))
                         .h(px(separator.height))
                         .w(px(width))
                         .child(
@@ -979,12 +1023,9 @@ impl PopupMenu {
                         )
                         .into_any_element(),
                 ),
-                MenuEntry::Header(text) => rows.push(
-                    div()
-                        .on_mouse_move(cx.listener(|this, _, _, cx| this.mouse_out(cx)))
-                        .child(crate::list_popup::render_header(text.clone(), index == 0, width, cx))
-                        .into_any_element(),
-                ),
+                MenuEntry::Header(text) => {
+                    rows.push(div().child(crate::list_popup::render_header(text.clone(), index == 0, width, cx)).into_any_element())
+                }
                 MenuEntry::Item(item) => {
                     let selected = armed == Some(index) && item.enabled && self.look != ItemLook::Aqua;
                     let foreground = if !item.enabled {
@@ -1076,13 +1117,7 @@ impl PopupMenu {
                         let x = width - item_inset - f32::from(painter_string_width(shortcut, &painter, size, window));
                         row = row.child(text(shortcut.clone(), x, shortcut_color));
                     }
-                    rows.push(
-                        row.on_mouse_move(cx.listener(move |this, _, _, cx| this.hover_item(level, index, cx)))
-                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                                this.choose(level, index, Some(event.modifiers()), cx)
-                            }))
-                            .into_any_element(),
-                    );
+                    rows.push(row.into_any_element());
                 }
             }
         }
@@ -1107,14 +1142,6 @@ impl PopupMenu {
             .overflow_hidden()
             .child(div().relative().top(px(-shift)).children(rows))
             .children(fades.into_iter().flatten())
-            .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                this.mouse_at(level, Some(f32::from(event.position.y)), cx);
-            }))
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if !hovered {
-                    this.mouse_at(level, None, cx);
-                }
-            }))
             .on_scroll(cx.listener(move |this, event: &gpui::ScrollEvent, _, cx| {
                 let turned = this.wheel.turn(&event.delta);
                 this.scroll_level(level, turned as f32 * WHEEL_STEP, cx);
@@ -1150,13 +1177,14 @@ impl Render for MenuLevel {
         let level = self.level;
         let menu = self.menu.upgrade();
         let on_mouse_move = menu.as_ref().and_then(|menu| menu.read(cx).on_mouse_move.clone());
+        let mouse = menu.as_ref().map(|menu| mouse::own_mouse(menu.downgrade()));
         let panel = menu.and_then(|menu| {
             menu.update(cx, |menu, cx| {
                 let entries = menu.level_entries(level)?.to_vec();
                 Some(menu.render_level(level, &entries, window, cx))
             })
         });
-        div().size_full().children(on_mouse_move.map(crate::popup_window::mouse_listener)).children(panel)
+        div().size_full().children(on_mouse_move.map(crate::popup_window::mouse_listener)).children(mouse).children(panel)
     }
 }
 
@@ -1227,6 +1255,9 @@ impl PopupMenu {
 
     /// Opens the windows of the levels that show, and closes the others'.
     fn update_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_closed || self.waits_for_release(window) {
+            return;
+        }
         let places = self.places(window, cx);
         let keep = self.windows.iter().zip(&places).take_while(|(shown, place)| shown.place == **place).count();
         for closed in self.windows.drain(keep..) {
@@ -1334,13 +1365,15 @@ fn level_height(entries: &[MenuEntry], look: ItemLook, cx: &App) -> f32 {
 
 /// The height of a run of entries.
 fn rows_height(entries: &[MenuEntry], look: ItemLook, cx: &App) -> f32 {
-    let (item_height, separator_height) = (look.height(cx), look.separator().height);
-    let height = |(index, entry): (usize, &MenuEntry)| match entry {
-        MenuEntry::Item(_) => item_height,
-        MenuEntry::Separator => separator_height,
+    entries.iter().enumerate().map(|(index, entry)| entry_height(index, entry, look, cx)).sum()
+}
+
+fn entry_height(index: usize, entry: &MenuEntry, look: ItemLook, cx: &App) -> f32 {
+    match entry {
+        MenuEntry::Item(_) => look.height(cx),
+        MenuEntry::Separator => look.separator().height,
         MenuEntry::Header(_) => crate::list_popup::header_height(index == 0, cx),
-    };
-    entries.iter().enumerate().map(height).sum()
+    }
 }
 
 /// A menu shown at a point (`JPopupMenu.show`): moved inside the screen
@@ -1467,7 +1500,12 @@ pub fn shown_icons(mut entries: Vec<MenuEntry>, cx: &App) -> Vec<MenuEntry> {
 #[derive(Default)]
 pub struct ContextMenu {
     open: Option<OpenPopup>,
+    /// The button whose popup closed last, and when.
+    closed: Option<(SharedString, std::time::Instant)>,
 }
+
+/// `ide.popup.hide.show.threshold`.
+const RECENTLY: std::time::Duration = std::time::Duration::from_millis(200);
 
 type PopupCallback = std::rc::Rc<dyn Fn(&mut App)>;
 
@@ -1480,11 +1518,12 @@ enum Toggling {
 
 struct OpenPopup {
     window: gpui::AnyWindowHandle,
-    /// What shows in the window; none for a popup in a window of its own.
-    view: Option<gpui::AnyView>,
+    /// The menu, for one, which the window's mouse closes and chooses in.
+    menu: Option<gpui::Entity<PopupMenu>>,
     dismiss: PopupCallback,
-    mouse_out: Option<PopupCallback>,
     previous: Option<FocusHandle>,
+    /// See [`ContextMenu::set_button`].
+    button: Option<SharedString>,
     /// Runs once it has closed, before what was chosen.
     closed: Option<PopupCallback>,
     toggling: Toggling,
@@ -1611,7 +1650,13 @@ impl ContextMenu {
         if entries.is_empty() {
             return;
         }
-        let popup = cx.new(|cx| PopupMenu { look, ..PopupMenu::new(entries, position, cx) });
+        let from = window.bounds().origin + position;
+        let popup = cx.new(|cx| {
+            let mut popup = PopupMenu { look, ..PopupMenu::new(entries, position, cx) };
+            popup.begin_drag_session(from, cx);
+            popup.wait_for_release();
+            popup
+        });
         let on_choose = std::rc::Rc::new(on_choose);
         let perform = Self::performer(&on_choose, window, cx);
         let subscription = Self::subscribe(&popup, window, cx, move |view, event, window, cx| {
@@ -1622,14 +1667,13 @@ impl ContextMenu {
             Self::closed(view, menu, chosen, on_choose.as_ref(), window, cx);
         });
         let dismiss = popup.clone();
-        let out = popup.clone();
         let open = OpenPopup {
             window: window.window_handle(),
-            view: Some(popup.clone().into()),
+            menu: Some(popup.clone()),
             _menu: None,
             dismiss: std::rc::Rc::new(move |cx| dismiss.update(cx, |_, cx| cx.emit(PopupMenuEvent::Dismissed))),
-            mouse_out: Some(std::rc::Rc::new(move |cx| out.update(cx, |menu, cx| menu.mouse_out(cx)))),
             previous: None,
+            button: None,
             closed: None,
             toggling: Toggling::Menu(popup.downgrade()),
             perform,
@@ -1737,11 +1781,11 @@ impl ContextMenu {
         let dismiss = popup.clone();
         let open = OpenPopup {
             window: window.window_handle(),
-            view: None,
+            menu: None,
             _menu: None,
             dismiss: std::rc::Rc::new(move |cx| dismiss.update(cx, |_, cx| cx.emit(ListPopupEvent::Dismissed))),
-            mouse_out: None,
             previous: window.focused(cx),
+            button: None,
             closed: None,
             toggling: Toggling::List(popup.downgrade()),
             perform,
@@ -1788,11 +1832,11 @@ impl ContextMenu {
         let dismiss = popup.clone();
         let open = OpenPopup {
             window: window.window_handle(),
-            view: None,
+            menu: None,
             _menu: None,
             dismiss: std::rc::Rc::new(move |cx| dismiss.update(cx, |_, cx| cx.emit(InputPopupEvent::Dismissed))),
-            mouse_out: None,
             previous: None,
+            button: None,
             closed: None,
             toggling: Toggling::None,
             perform: std::rc::Rc::new(|_, _| {}),
@@ -1808,6 +1852,9 @@ impl ContextMenu {
         if let Some(before) = self.open.replace(open) {
             cx.defer(move |cx| {
                 (before.dismiss)(cx);
+                if let Some(menu) = before.menu {
+                    menu.update(cx, |menu, cx| menu.close_windows(cx));
+                }
                 if let Some(closed) = before.closed {
                     closed(cx);
                 }
@@ -1824,6 +1871,10 @@ impl ContextMenu {
         cx: &mut Context<V>,
     ) {
         let Some(open) = menu(view).open.take() else { return };
+        menu(view).closed = open.button.map(|button| (button, std::time::Instant::now()));
+        if let Some(menu) = open.menu {
+            menu.update(cx, |menu, cx| menu.close_windows(cx));
+        }
         if let Some(previous) = open.previous {
             window.focus(&previous, cx);
         }
@@ -1847,6 +1898,19 @@ impl ContextMenu {
         self.open.is_some()
     }
 
+    /// The popup just shown is that of the button with this ID, for [`Self::is_recently_closed`].
+    pub fn set_button(&mut self, button: impl Into<SharedString>) {
+        if let Some(open) = &mut self.open {
+            open.button = Some(button.into());
+        }
+    }
+
+    /// Whether the button's popup just closed, as by the press of the same click, which then doesn't open it again
+    /// (`PopupState.isRecentlyHidden`).
+    pub fn is_recently_closed(&self, button: &str) -> bool {
+        self.closed.as_ref().is_some_and(|(closed, at)| closed == button && at.elapsed() < RECENTLY)
+    }
+
     /// Closes the popup without a choice (`JBPopup.cancel`), as when what it belongs to goes.
     pub fn close(&self, cx: &mut App) {
         if let Some(dismiss) = self.open.as_ref().map(|open| open.dismiss.clone()) {
@@ -1854,68 +1918,14 @@ impl ContextMenu {
         }
     }
 
-    /// The popup over the window while it shows.
+    /// What an open menu needs in the window that it belongs to. The menu itself is in windows of its own.
     pub fn render(&self, window: &Window) -> Option<AnyElement> {
-        self.open.as_ref().filter(|open| open.window == window.window_handle()).and_then(|open| {
-            let view = open.view.clone()?;
-            let dismiss = open.dismiss.clone();
-            let out = open.mouse_out.clone();
-            Some(window_overlay(
-                view.into_any_element(),
-                move |cx| dismiss(cx),
-                move |cx| {
-                    if let Some(out) = &out {
-                        out(cx)
-                    }
-                },
-                window,
-            ))
-        })
+        let open = self.open.as_ref().filter(|open| open.window == window.window_handle())?;
+        let menu = open.menu.clone()?;
+        let dismiss = open.dismiss.clone();
+        let mouse = owner_mouse(Some(menu.downgrade()), |_| false, move |cx| dismiss(cx));
+        Some(div().absolute().size_0().child(menu).child(mouse).into_any_element())
     }
-}
-
-/// A popup menu over the whole window (`JPopupMenu.show`): a click anywhere outside it closes it
-/// (`MenuSelectionManager.clearSelectedPath`).
-pub fn overlay(menu: &gpui::Entity<PopupMenu>, window: &Window) -> impl IntoElement + use<> {
-    let dismiss = menu.clone();
-    let out = menu.clone();
-    window_overlay(
-        menu.clone().into_any_element(),
-        move |cx| dismiss.update(cx, |_, cx| cx.emit(PopupMenuEvent::Dismissed)),
-        move |cx| out.update(cx, |menu, cx| menu.mouse_out(cx)),
-        window,
-    )
-}
-
-/// What catches the owner window's mouse while a menu is open, the menu itself in a window of its
-/// own (its view `content`, rendered here, only opens it): a press calls `on_dismiss`, and the mouse
-/// moving `on_mouse_out`. Not a way to show a popup in the frame.
-pub(crate) fn window_overlay(
-    content: AnyElement,
-    on_dismiss: impl Fn(&mut App) + Clone + 'static,
-    on_mouse_out: impl Fn(&mut App) + 'static,
-    window: &Window,
-) -> AnyElement {
-    let dismiss = |on_dismiss: Box<dyn Fn(&mut App)>| move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| on_dismiss(cx);
-    let catcher = div()
-        .size_full()
-        .on_mouse_down(MouseButton::Left, dismiss(Box::new(on_dismiss.clone())))
-        .on_mouse_down(MouseButton::Right, dismiss(Box::new(on_dismiss)))
-        .on_mouse_move(move |_, _, cx| on_mouse_out(cx));
-    let viewport = window.viewport_size();
-    deferred(
-        anchored().position(point(px(0.), px(0.))).position_mode(gpui::AnchoredPositionMode::Window).child(
-            div()
-                .w(viewport.width)
-                .h(viewport.height)
-                .occlude()
-                .relative()
-                .child(div().absolute().top_0().left_0().size_full().child(catcher))
-                .child(div().absolute().top_0().left_0().size_full().child(content)),
-        ),
-    )
-    .with_priority(10)
-    .into_any_element()
 }
 
 /// The item's preferred width (`BegMenuItemUI.getPreferredSize`): the text, the shortcut and 7
@@ -2109,10 +2119,12 @@ mod tests {
         // Not above its first item, nor past its last.
         menu.update(cx, |menu, cx| menu.scroll_level(0, -30., cx));
         assert_eq!(shown(cx), (0., 1));
-        menu.update(cx, |menu, cx| menu.mouse_at(0, Some(screen - 4.), cx));
+        let bounds = menu.read_with(cx, |menu, _| menu.windows[0].place.bounds);
+        let near_bottom = bounds.bottom_left() + point(px(20.), px(-4.));
+        menu.update(cx, |menu, cx| menu.mouse_moved(near_bottom, false, cx));
         wait(cx);
         assert_eq!(shown(cx), (3. * EDGE_STEP, 1));
-        menu.update(cx, |menu, cx| menu.mouse_at(0, None, cx));
+        menu.update(cx, |menu, cx| menu.mouse_moved(bounds.bottom_left() + point(px(20.), px(-40.)), false, cx));
         wait(cx);
         assert_eq!(shown(cx), (3. * EDGE_STEP, 1));
         menu.update(cx, |menu, cx| menu.scroll_level(0, full, cx));

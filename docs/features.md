@@ -657,6 +657,21 @@ chooses its viewer with one.
   check boxes; the check box trees' pixels, dark and light.
 - **Missing:** `CheckBoxList`, which nothing in Jolt needs yet.
 
+#### The mouse in menus
+
+`popup_menu/mouse.rs`, `menu_bar.rs`: context menus and the menu bar.
+
+- **Works:**
+  - Press, drag to an item and let go, also from a name in the menu bar. With the right button, at least 10 pixels and 100 ms, on
+    macOS and Linux. A submenu opens at once under the dragged mouse.
+  - On the way to a submenu the mouse may cross other items; they are taken once it goes elsewhere for 50 ms.
+  - Any button chooses on macOS and Linux, the left one on Windows. A click on a disabled item closes the menu.
+  - A press outside closes the menu and counts there too, so a right click elsewhere opens the menu there. The wheel closes it too.
+  - On Windows a context menu opens when the button is let go.
+  - A tool window's options button closes its own menu. No hover popup shows in an editor while a menu is open.
+- **Checked** against the reference: about 60 presses, moves and releases, as tests.
+- **Not checked:** with a real mouse; on Windows and Linux.
+
 #### Keyboard focus
 
 - **Works:**

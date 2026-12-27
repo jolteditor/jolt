@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter, InteractiveElement, IntoElement, Keystroke, MouseButton,
-    ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, point, px, size,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, point,
+    px, size,
 };
 
 use crate::current_theme::{main_menu, main_toolbar};
@@ -106,6 +107,8 @@ pub struct MenuBar {
     open: Option<Open>,
     /// The name under the pointer, of those in the header.
     hovered: Option<usize>,
+    /// While the button is held that was pressed on a menu's name.
+    is_pressed: bool,
 }
 
 /// The selected menu (`MenuSelectionManager.getSelectedPath`).
@@ -123,7 +126,7 @@ impl EventEmitter<MenuBarEvent> for MenuBar {}
 
 impl MenuBar {
     pub fn new(source: MenuSource) -> Self {
-        Self { source, menus: Vec::new(), is_outdated: false, header: None, open: None, hovered: None }
+        Self { source, menus: Vec::new(), is_outdated: false, header: None, open: None, hovered: None, is_pressed: false }
     }
 
     /// The header the window has now; none without one.
@@ -439,7 +442,7 @@ impl MenuBar {
                 div().absolute().left(px(text_x + x)).top(px(baseline as f32 + 1.)).w(px(width)).h(px(1.)).bg(foreground)
             }))
             // Over the header, which moves the window.
-            .when(self.open.is_none(), |item| item.occlude())
+            .occlude()
             .on_hover(cx.listener(move |bar, entered, _, cx| {
                 let left = bar.hovered == Some(index);
                 if *entered || left {
@@ -453,6 +456,7 @@ impl MenuBar {
                 cx.listener(move |bar, _, window, cx| {
                     cx.stop_propagation();
                     bar.press(index, window, cx);
+                    bar.is_pressed = bar.open.is_some();
                 }),
             )
             .into_any_element()
@@ -469,11 +473,12 @@ impl MenuBar {
         });
         let at = |at: Point<Pixels>, width: Pixels| div().absolute().left(at.x).top(at.y).w(width).h(size.height);
         let panel = at(origin, width)
+            .occlude()
             .overflow_hidden()
             .bg(header.background)
             .children(gradient)
             .child(div().absolute().right_0().top_0().bottom_0().w(px(PANEL_BORDER)).bg(header.background));
-        let shadow = at(point(origin.x + width, origin.y), size.width - width).bg(header.background.opacity(SHADOW_ALPHA));
+        let shadow = at(point(origin.x + width, origin.y), size.width - width).occlude().bg(header.background.opacity(SHADOW_ALPHA));
         [panel.into_any_element(), shadow.into_any_element()]
     }
 }
@@ -486,6 +491,7 @@ impl Render for MenuBar {
             return div();
         }
         let unfolded = self.open.as_ref().filter(|open| open.unfolded).map(|_| self.render_header(&header, &bounds, window, cx));
+        let names = bounds.clone();
         let bounds = bounds.into_iter().map(|bounds| bounds - header.bounds.origin).enumerate();
         let items: Vec<_> = bounds.map(|(index, bounds)| self.render_item(index, bounds, &header, window, cx)).collect();
         // A bar wider than the header is cut off there.
@@ -513,12 +519,33 @@ impl Render for MenuBar {
         let content = content.size_full().when_some(popup.clone(), |content, popup| content.child(popup));
         let bar = cx.weak_entity();
         let dismiss = move |cx: &mut App| _ = bar.update(cx, |bar, cx| bar.close(cx));
-        let mouse_out = move |cx: &mut App| {
-            if let Some(popup) = &popup {
-                popup.update(cx, |popup, cx| popup.mouse_out(cx));
-            }
+        // A press on a menu's name is the bar's (`press`).
+        let spared = names.clone();
+        let spares = move |at: Point<Pixels>| spared.iter().any(|name| name.contains(&at));
+        let mouse = crate::popup_menu::owner_mouse(popup.as_ref().map(Entity::downgrade), spares, dismiss);
+        let bar = cx.weak_entity();
+        // `BasicMenuUI`'s `mouseReleased`: dragged from a name to nothing of the menu's.
+        let released = move |at: Point<Pixels>, on_screen: Point<Pixels>, cx: &mut App| {
+            let is_on_name = names.iter().any(|name| name.contains(&at));
+            let is_taken = is_on_name || popup.as_ref().is_some_and(|popup| popup.read(cx).takes(on_screen, cx));
+            let release = |bar: &mut Self, cx: &mut Context<Self>| {
+                if std::mem::take(&mut bar.is_pressed) && !is_taken {
+                    bar.close(cx);
+                }
+            };
+            bar.update(cx, release).ok();
         };
-        div().child(crate::popup_menu::window_overlay(content.into_any_element(), dismiss, mouse_out, window))
+        let listen = move |_: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture && event.button == MouseButton::Left {
+                    released(event.position, window.bounds().origin + event.position, cx);
+                }
+            });
+        };
+        let release = gpui::canvas(|_, _, _| (), listen).absolute().size_0();
+        let viewport = window.viewport_size();
+        let content = content.relative().w(viewport.width).h(viewport.height).child(mouse).child(release);
+        div().child(gpui::deferred(gpui::anchored().position(Point::default()).child(content)).with_priority(10))
     }
 }
 
@@ -739,5 +766,89 @@ mod tests {
         // "File" is 23 wide, and IntelliJ's item 35.
         assert_eq!(odd(23. + 2. * GAP + 2. * item_insets(false).0), 35.);
         assert_eq!(odd(24. + 2. * GAP + 2. * item_insets(false).0), 37.);
+    }
+
+    /// As `BasicMenuUI` has it; the menus' own part is in `popup_menu/mouse.rs`.
+    #[gpui::test]
+    fn a_name_is_dragged_from_to_an_entry(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let menus = || -> Vec<BarMenu> {
+            let menu = |name: &str, entries: &[&str]| BarMenu {
+                id: name.to_owned().into(),
+                text: name.to_owned().into(),
+                mnemonic: None,
+                entries: entries
+                    .iter()
+                    .map(|entry| MenuEntry::Item(crate::popup_menu::MenuItem::new(entry.to_string(), entry.to_string())))
+                    .collect(),
+            };
+            vec![menu("File", &["Open", "Save"]), menu("Edit", &["Undo", "Redo"])]
+        };
+        let names = Rc::new(menus());
+        let (bar, cx) = cx.add_window_view(|_, cx| {
+            let mut bar = MenuBar::new(Rc::new(move |_| menus()));
+            let bounds = Bounds::new(Point::default(), size(px(400.), px(40.)));
+            let names = Some(Names { menus: names, count: 2, opacity: 1. });
+            let background = cx.theme().color_or("List.background", 0x191A1C);
+            bar.set_header(Some(Header { bounds, background, gradient: None, colored: false, merged: false, names }));
+            bar
+        });
+        cx.run_until_parked();
+        let chosen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = chosen.clone();
+        let _events = cx.update(|_, cx| cx.subscribe(&bar, move |_, MenuBarEvent::Chosen(id), _| log.borrow_mut().push(id.to_string())));
+        let places = cx.update(|window, cx| {
+            let bar = bar.read(cx);
+            item_bounds(bar.header.as_ref(), bar.shown(), window, cx).into_iter().map(|name| name.center()).collect::<Vec<_>>()
+        });
+        let [file, edit] = [places[0], places[1]];
+        let nothing = point(px(300.), px(400.));
+        let left = MouseButton::Left;
+        let press = |position, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_event(gpui::MouseDownEvent { button: left, position, click_count: 1, ..Default::default() });
+        };
+        let drag = |position, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_event(gpui::MouseMoveEvent { position, pressed_button: Some(left), ..Default::default() });
+        };
+        let release = |position, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_event(MouseUpEvent { button: left, position, click_count: 1, ..Default::default() });
+        };
+        // The open menu, with its window, and whether an entry is armed.
+        let state = |cx: &mut gpui::VisualTestContext| {
+            let windows = cx.update(|_, cx| cx.windows().len()) - 1;
+            bar.read_with(cx, |bar, cx| {
+                let open = bar.open.as_ref()?;
+                Some((open.index, windows, open.popup.as_ref().is_some_and(|(popup, _)| popup.read(cx).has_armed())))
+            })
+        };
+        // The first entry of the open menu: under its name.
+        let entry = |name: Point<Pixels>| point(name.x, px(40. + 6. + 10.));
+
+        press(file, cx);
+        assert_eq!(state(cx), Some((0, 1, false)));
+        drag(edit, cx);
+        assert_eq!(state(cx), Some((1, 1, false)));
+        drag(entry(edit), cx);
+        assert_eq!(state(cx), Some((1, 1, true)));
+        release(entry(edit), cx);
+        assert_eq!((state(cx), chosen.take()), (None, vec!["Undo".to_owned()]));
+        // A click leaves the menu open, and another one closes it.
+        press(file, cx);
+        release(file, cx);
+        assert_eq!(state(cx), Some((0, 1, false)));
+        press(file, cx);
+        release(file, cx);
+        assert_eq!(state(cx), None);
+        // Let go beside the menus.
+        press(file, cx);
+        drag(nothing, cx);
+        assert_eq!(state(cx), Some((0, 1, false)));
+        release(nothing, cx);
+        assert_eq!(state(cx), None);
+        // A press elsewhere, once it is open.
+        press(file, cx);
+        release(file, cx);
+        press(nothing, cx);
+        assert_eq!((state(cx), chosen.take()), (None, Vec::new()));
     }
 }

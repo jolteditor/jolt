@@ -1873,6 +1873,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `render_preview` in `crates/jolt-editor/src/editor/stripe_hover.rs`.
 - **Fork:** draw both at the same place.
 
+### A click on a disabled item closes the menu
+
+- **IntelliJ:** `BegMenuItemUI.doClick` closes the menu for any item, and a disabled one does nothing then. The system's menus stay
+  open.
+- **Jolt:** the same (`PopupMenu::choose`).
+- **Fork:** leave the menu open.
+
 ### The arrow keys don't scroll a menu taller than the screen
 
 - **IntelliJ:** `JBPopupMenu` scrolls such a menu by the wheel and with the mouse at its edges only. The arrow keys go on to items

@@ -161,9 +161,10 @@ impl Editor {
             self.hover.pending = None;
             return;
         }
-        // `isPopupDisabled`: another app, or a popup, has the focus.
+        // `isPopupDisabled`: another app, or a popup, has the focus, or a menu shows.
+        let is_disabled = !window.is_window_active() || jolt_ui::popup_menu::is_any_open(cx);
         let offset = Some(event)
-            .filter(|event| window.is_window_active() && event.pressed_button.is_none() && !event.modifiers.modified())
+            .filter(|event| !is_disabled && event.pressed_button.is_none() && !event.modifiers.modified())
             .and_then(|event| self.offset_under(event.position, window, cx));
         let Some(offset) = offset else { return self.close_hover(cx) };
         let (problem, element) = (self.problem_at(offset, cx), self.hovered_word(offset));
@@ -299,6 +300,10 @@ impl Editor {
     fn show_hover(&mut self, hover: Hover, window: &mut Window, cx: &mut Context<Self>) {
         self.close_popup(cx);
         let Hover { offset, documentation, fix, keep, stripe } = hover;
+        // `forceShowing`: one asked for by a key shows anyway.
+        if !keep && jolt_ui::popup_menu::is_any_open(cx) {
+            return;
+        }
         let problem = stripe.as_ref().map(|(problem, _)| problem.clone()).or_else(|| self.problem_at(offset, cx));
         if problem.is_none() && documentation.is_none() {
             return;

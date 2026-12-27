@@ -4221,7 +4221,11 @@ impl Workbench {
                         let button =
                             ActionButton::new(SharedString::from(format!("{id}-options")), general::MORE_VERTICAL).tooltip("Options");
                         button.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                            this.tool_options(id, ToolMenu::Gear, event.position(), window, cx)
+                            // `ActionButton.showActionGroupPopup`: the press on the button closed its own menu.
+                            if !this.context_menu.is_recently_closed(id) {
+                                this.tool_options(id, ToolMenu::Gear, event.position(), window, cx);
+                                this.context_menu.set_button(id);
+                            }
                         }))
                     })
                     .child(
