@@ -275,7 +275,11 @@ impl RenderOnce for EditorNotificationPanel {
                 .items_start()
                 .cursor_pointer()
                 .child(icon("expui/general/close.svg"))
-                .on_click(move |event, window, cx| handler(event, window, cx));
+                .on_click(move |event, window, cx| {
+                    if !crate::press::is_close_click(event) {
+                        handler(event, window, cx)
+                    }
+                });
             HelpTooltip::new("Close").install_on(button, id, window, cx)
         });
         div()

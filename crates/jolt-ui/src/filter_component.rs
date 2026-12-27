@@ -257,6 +257,7 @@ impl RenderOnce for FilterComponent {
                 }
             })
             .map(crate::popup_window::opens_popup)
+            .map(crate::press::left_focuses)
             .on_click(move |event, window, cx| {
                 if enabled && event.modifiers().shift {
                     if let Some(reset) = &shift_reset {

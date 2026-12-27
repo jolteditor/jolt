@@ -11,8 +11,7 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, Styled as _, Subscription, Window, canvas, div, point,
-    px,
+    KeyDownEvent, MouseDownEvent, ParentElement as _, Pixels, Render, Styled as _, Subscription, Window, canvas, div, point, px,
 };
 use jolt_theme::Color;
 
@@ -193,8 +192,8 @@ impl Render for ColorPanel {
             .child(place)
             .when(takes_input, |element| {
                 element
-                    .on_mouse_down(
-                        MouseButton::Left,
+                    // `onPressed`, for any mouse button.
+                    .on_any_mouse_down(
                         // After the field has taken the focus.
                         cx.listener(|_, _: &MouseDownEvent, window, cx| cx.defer_in(window, |this, window, cx| this.open(window, cx))),
                     )

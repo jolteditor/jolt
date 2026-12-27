@@ -1596,6 +1596,7 @@ impl Render for ComboBox {
             // Tab goes to an editable box's field, and passes over a disabled box and one with a component.
             .track_focus(&self.focus_handle.clone().tab_stop(self.enabled && !editable))
             .map(|combo| Self::with_copy_keys(combo, cx))
+            .map(crate::press::left_focuses)
             .relative()
             .flex_none()
             .w(px(width))

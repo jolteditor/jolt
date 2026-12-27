@@ -306,7 +306,7 @@ impl RenderOnce for SegmentedButton {
         }
         let mut whole = div().id(id).relative().flex_none().w(px(width)).h(px(height)).child(painter).child(row);
         // Only the keyboard focuses it: neither it nor its segments (`ActionButton`) take the focus when pressed.
-        whole = whole.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+        whole = whole.on_any_mouse_down(|_, window, _| window.prevent_default());
         if let Some(focus) = focus {
             let on_select = self.on_select;
             whole = whole.track_focus(&focus).on_key_down(move |event: &KeyDownEvent, window, cx| {

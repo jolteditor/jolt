@@ -7,7 +7,7 @@
 //! has two pixels on each side, and its underline is two pixels below the baseline.
 
 use gpui::{
-    App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce, SharedString,
+    App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
@@ -83,7 +83,7 @@ impl RenderOnce for HyperlinkLabel {
         let group = SharedString::from(format!("hyperlink-{:?}", self.id));
         // Only the text is the link (`isOnLink`).
         let link = div()
-            .id(self.id)
+            .id(self.id.clone())
             .group(group.clone())
             .absolute()
             .left(px(self.text_offset))
@@ -94,7 +94,7 @@ impl RenderOnce for HyperlinkLabel {
             .text_color(color)
             .hover(|style| style.text_color(hovered))
             .active(|style| style.text_color(pressed))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .child(
                 div()
                     .absolute()
@@ -120,7 +120,14 @@ impl RenderOnce for HyperlinkLabel {
                     .group_active(group, |style| style.bg(pressed)),
             );
         let link = match self.on_click {
-            Some(handler) => link.on_click(handler),
+            Some(handler) => {
+                let (link, stayed) = crate::press::ends_outside(link, &self.id, window, cx);
+                link.on_click(move |event, window, cx| {
+                    if stayed.get() && !crate::press::is_close_click(event) {
+                        handler(event, window, cx)
+                    }
+                })
+            }
             None => link,
         };
         div().relative().flex_none().w(px(self.text_offset + text_width + TEXT_END)).h(px(metrics.height as f32)).child(link)

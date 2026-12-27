@@ -7,6 +7,7 @@ use gpui::{
     App, AppContext as _, Bounds, ClickEvent, Div, ParentElement as _, Pixels, Point, SharedString, Styled as _, Window, canvas, div, px,
 };
 use jolt_ui::action_toolbar::ActionToolbar;
+use jolt_ui::browser_link::BrowserLink;
 use jolt_ui::button::{Button, HelpButton, OptionButton};
 use jolt_ui::disclosure_button::DisclosureButton;
 use jolt_ui::drop_down_link::DropDownLink;
@@ -377,10 +378,7 @@ pub fn links(_: &mut Window, _: &mut App) -> Content {
                 vec![
                     control("Regular", LinkLabel::new("link", "Configure…").on_click(pressed("Configure…"))),
                     control("Action link", LinkLabel::new("action", "Reset to defaults").action().on_click(pressed("Reset to defaults"))),
-                    control(
-                        "External",
-                        LinkLabel::new("external", "Learn more").icon_after("expui/ide/externalLink.svg").on_click(pressed("Learn more")),
-                    ),
+                    control("To a web page", BrowserLink::new("external", "Learn more", "https://jolteditor.com")),
                     control("Disabled", LinkLabel::new("disabled", "Configure…").disabled(true)),
                 ],
             ),

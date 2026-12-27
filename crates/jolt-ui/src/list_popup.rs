@@ -1610,7 +1610,11 @@ impl ListPopup {
             .items_center()
             // It takes the press, so that it doesn't move the popup.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(ListPopupEvent::Chosen(PIN.into()))))
+            .on_click(cx.listener(|_, event, _, cx| {
+                if !crate::press::is_close_click(event) {
+                    cx.emit(ListPopupEvent::Chosen(PIN.into()))
+                }
+            }))
             .child(icon("expui/general/openInToolWindow.svg"));
         crate::help_tooltip::HelpTooltip::new(name.unwrap_or_default()).install_on(button, "list-popup-pin-tooltip", window, cx)
     }

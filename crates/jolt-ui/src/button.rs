@@ -483,7 +483,7 @@ pub type DownHandler = Box<dyn Fn(&mut Window, &mut App) + 'static>;
 /// (`BasicOptionButtonUI`'s show popup shortcut).
 pub fn with_focus(button: gpui::Stateful<gpui::Div>, focus: FocusHandle, on_down: Option<DownHandler>) -> gpui::Stateful<gpui::Div> {
     let pressed = focus.clone();
-    button
+    crate::press::left_focuses(button)
         .track_focus(&focus)
         .capture_key_down(move |event, window, cx| {
             if event.keystroke.modifiers.modified() {
@@ -501,8 +501,10 @@ pub fn with_focus(button: gpui::Stateful<gpui::Div>, focus: FocusHandle, on_down
             }
         })
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            window.prevent_default();
-            window.focus(&pressed, cx);
+            if !window.default_prevented() {
+                window.prevent_default();
+                window.focus(&pressed, cx);
+            }
         })
 }
 
@@ -619,11 +621,43 @@ pub struct OptionButton {
     on_arrow: Option<ArrowHandler>,
     /// As [`Button`]'s: the focus handle its owner focuses, if it has one.
     focus: Option<FocusHandle>,
+    /// `optionTooltipText`, of both of its parts.
+    tooltip: Option<SharedString>,
+    /// Where the arrow is, told as it draws.
+    arrow_place: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
 }
 
 impl OptionButton {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), label: label.into(), default: false, enabled: true, on_click: None, on_arrow: None, focus: None }
+        Self {
+            id: id.into(),
+            label: label.into(),
+            default: false,
+            enabled: true,
+            on_click: None,
+            on_arrow: None,
+            focus: None,
+            tooltip: None,
+            arrow_place: Default::default(),
+        }
+    }
+
+    pub fn tooltip(mut self, tooltip: Option<SharedString>) -> Self {
+        self.tooltip = tooltip;
+        self
+    }
+
+    /// The tooltip of one in a dialog, which names the shortcut that opens the options there (`JBOptionButton.getDefaultTooltip`,
+    /// [`crate::dialog::ShowOptions`]).
+    pub fn default_tooltip(cx: &App) -> Option<SharedString> {
+        let shortcut = crate::keymap_text::shortcut_text(&[(false, true, true, false, "enter")]);
+        crate::popup_menu::ActionTexts::message("messages.UIBundle", "option.button.tooltip.shortcut.text", &[&shortcut], cx)
+    }
+
+    /// Keeps the arrow's bounds in `place`, for its owner to open the options from the keyboard.
+    pub fn arrow_place(mut self, place: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>) -> Self {
+        self.arrow_place = place;
+        self
     }
 
     /// Takes the focus through `handle`, which its owner can focus (`requestFocus`).
@@ -766,16 +800,26 @@ impl RenderOnce for OptionButton {
             }
             if let Some(handler) = self.on_arrow {
                 let handler: SharedArrow = std::rc::Rc::from(handler);
-                let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+                let bounds = self.arrow_place;
                 let recorded = bounds.clone();
                 let (down_bounds, down_handler) = (bounds.clone(), handler.clone());
                 on_down = Some(Box::new(move |window, cx| down_handler(down_bounds.get(), window, cx)));
                 arrow = arrow
                     .child(gpui::canvas(move |b, _, _| recorded.set(b), |_, _, _, _| {}).absolute().size_full())
-                    .on_click(move |_, window, cx| handler(bounds.get(), window, cx));
+                    // `createArrowButtonMouseListener`.
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| handler(bounds.get(), window, cx));
                 arrow = crate::popup_window::opens_popup(arrow);
             }
         }
+        // The parts aren't focusable, and the button itself gets no presses.
+        let tooltip = self.tooltip.map(crate::help_tooltip::HelpTooltip::new);
+        let parts = [(main, "main-tooltip"), (arrow, "arrow-tooltip")].map(|(part, key)| {
+            let part = part.on_any_mouse_down(|_, window, _| window.prevent_default());
+            match &tooltip {
+                Some(tooltip) => tooltip.clone().install_on(part, (id.clone(), key), window, cx),
+                None => part,
+            }
+        });
         let mut button = div().id(id).relative().flex_none().w(px(width)).h(px(height(cx)));
         button = match focus {
             Some(focus) => with_focus(button, focus, on_down),
@@ -815,8 +859,7 @@ impl RenderOnce for OptionButton {
                     .top(px(rect_y + ((rect_height - 16.) / 2.).floor()))
                     .child(chevron),
             )
-            .child(main)
-            .child(arrow)
+            .children(parts)
     }
 }
 
@@ -861,6 +904,30 @@ pub(crate) mod tests {
             window.focus(&focus, cx);
             Host { content: Box::new(content), focus, done: "" }
         })
+    }
+
+    #[gpui::test]
+    fn an_option_button_opens_its_options_on_press(cx: &mut TestAppContext) {
+        let content = |host: &Entity<Host>, focus: &FocusHandle| {
+            let (clicked, opened) = (host.clone(), host.clone());
+            let button = OptionButton::new("options", "Merge").focus_handle(focus.clone());
+            let button = button.on_click(move |_, _, cx| clicked.update(cx, |host, _| host.done = "Merge"));
+            button.on_arrow(move |_, _, cx| opened.update(cx, |host, _| host.done = "Options")).into_any_element()
+        };
+        let (host, cx) = shown(content, cx);
+        let focused = |cx: &mut VisualTestContext| {
+            let focus = host.read_with(cx, |host, _| host.focus.clone());
+            cx.update(|window, _| focus.is_focused(window))
+        };
+        cx.update(|window, cx| window.blur(cx));
+        let width = cx.update(|window, cx| OptionButton::width("Merge", window, cx));
+        let arrow = gpui::point(px(width - 15.), px(15.));
+        cx.simulate_mouse_down(arrow, MouseButton::Left, gpui::Modifiers::none());
+        assert_eq!(host.read_with(cx, |host, _| host.done), "Options");
+        cx.simulate_mouse_up(arrow, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_click(gpui::point(px(20.), px(15.)), gpui::Modifiers::none());
+        assert_eq!(host.read_with(cx, |host, _| host.done), "Merge");
+        assert!(!focused(cx));
     }
 
     #[gpui::test]

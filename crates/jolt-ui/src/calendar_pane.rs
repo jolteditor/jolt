@@ -17,8 +17,8 @@ use std::sync::Arc;
 
 use chrono::{Datelike, Months, NaiveDate, Weekday};
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
+    RenderImage, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::button::Button;
@@ -531,7 +531,7 @@ impl Render for CalendarPane {
             .id("calendar-pane")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.key_down(event, cx)))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .font(regular.clone())
             .text_size(size)
             .pt(px(top))

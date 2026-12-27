@@ -181,7 +181,7 @@ impl RenderOnce for CollapsibleSeparator {
             .cursor_pointer()
             .when_some(focus, |separator, focus| separator.track_focus(&focus))
             // The label takes no focus from a press.
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .on_mouse_up(MouseButton::Left, move |_, window, cx| on_toggle(!expanded, window, cx))
             // `CollapsiblePanel-toggle`.
             .on_key_down(move |event, window, cx| {

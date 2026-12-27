@@ -630,7 +630,7 @@ impl TabRow {
             .h(px(strip.size.height))
             .when(style.focusable, |strip| strip.track_focus(&self.focus))
             // A press doesn't focus the tabs, but on the selected one.
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+            .on_any_mouse_down(|_, window, _| window.prevent_default());
         let Some((shown, button)) = &strip.hidden else {
             return strip_div.child(line).children(tabs).into_any_element();
         };

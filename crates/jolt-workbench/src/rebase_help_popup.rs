@@ -2,7 +2,6 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - plugins/git4idea/backend/src/rebase/GitRebaseHelpPopupPanel.kt
 // - plugins/git4idea/backend/src/rebase/GitRebaseDialog.kt (createOntoHelpButton, showRebaseHelpPopup)
-// - platform/platform-api/src/com/intellij/ui/components/BrowserLink.kt
 
 //! What `--onto` does, in a popup under the Rebase dialog (`GitRebaseHelpPopupPanel`): a picture of the branches before and
 //! after, and a link to git's documentation, which Space opens.
@@ -11,13 +10,13 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render, RenderImage, SharedString, Size, Styled as _, Window, div, img,
-    px, size,
+    AnyElement, App, AppContext as _, Bounds, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement as _, Render, RenderImage, Size, Styled as _, Window, div, img, px, size,
 };
+use jolt_ui::browser_link::{self, BrowserLink};
 use jolt_ui::form_layout::COMPONENT_GAP;
 use jolt_ui::link_label::{ACTION_FOCUS_INSET, LinkLabel};
-use jolt_ui::popup_menu::{ContextMenu, MenuEntry, MenuIcon, MenuItem};
+use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme as _, FontMetrics};
 
@@ -36,10 +35,6 @@ const IMAGES: [[&[u8]; 2]; 2] = [
     [include_bytes!("../images/rebase-branch.png"), include_bytes!("../images/rebase-branch@2x.png")],
     [include_bytes!("../images/rebase-branch-dark.png"), include_bytes!("../images/rebase-branch-dark@2x.png")],
 ];
-
-/// The context menu of a `BrowserLink`.
-const OPEN_LINK: &str = "OpenLinkInBrowser";
-const COPY_LINK: &str = "CopyLinkAction";
 
 struct Closed;
 
@@ -127,30 +122,16 @@ impl RebaseHelp {
         shown.as_ref().and_then(|(_, image)| image.clone())
     }
 
-    /// `BrowserLink`'s menu.
-    fn show_menu(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let item = |id: &'static str, text: &'static str, icon: &'static str| {
-            MenuEntry::Item(MenuItem { icon: MenuIcon::Path(icon.into()), ..MenuItem::new(id, text) })
-        };
-        let entries = vec![
-            item(OPEN_LINK, "Open Link in Browser", "expui/nodes/ppWeb.svg"),
-            item(COPY_LINK, "Copy Link Address", "expui/general/copy.svg"),
-        ];
-        let chosen = |_: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| match id.as_ref() {
-            OPEN_LINK => cx.open_url(LINK),
-            _ => jolt_ui::clipboard::write(LINK.to_owned(), cx),
-        };
-        ContextMenu::show(self, |this| &mut this.menu, entries, event.position, chosen, window, cx);
-    }
-
     fn render_link(&self, top: f32, cx: &mut Context<Self>) -> AnyElement {
-        let link = LinkLabel::new("git-rebase", LINK_TEXT).action().icon_after("expui/ide/externalLink.svg");
+        let show_menu = |this: &mut Self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| {
+            browser_link::show_menu(this, |this| &mut this.menu, LINK.into(), event.position, window, cx)
+        };
         div()
             .absolute()
             .left(px(FLOW_GAP + ACTION_FOCUS_INSET))
             .top(px(top))
-            .child(link.on_click(|_: &ClickEvent, _, cx| cx.open_url(LINK)))
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, event, window, cx| this.show_menu(event, window, cx)))
+            .child(BrowserLink::label("git-rebase", LINK_TEXT, LINK))
+            .on_mouse_down(MouseButton::Right, cx.listener(show_menu))
             .into_any_element()
     }
 }

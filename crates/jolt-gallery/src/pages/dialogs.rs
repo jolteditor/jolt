@@ -52,11 +52,13 @@ pub fn dialogs(_: &mut Window, cx: &mut App) -> Content {
                 cx.notify();
             });
         });
-        let dialog = |name: &'static str, error: bool| {
+        let dialog = |name: &'static str, error: bool, options: &'static [&'static str]| {
             opened(name, move |_, window, cx| {
+                let ok = DialogButton::default("OK").enabled_when(move |_| !error);
+                let ok = options.iter().fold(ok, |ok, option| ok.option(*option, |_| true));
                 let content = cx.new(|_| Message("The dialog's content, which its owner draws."));
                 let options = DialogOptions {
-                    buttons: vec![DialogButton::new("Cancel"), DialogButton::default("OK").enabled_when(move |_| !error)],
+                    buttons: vec![DialogButton::new("Cancel"), ok],
                     help: Some("remotes"),
                     error: error.then(|| std::rc::Rc::new(|_: &App| Some("Name is empty".into())) as _),
                     modal: false,
@@ -86,7 +88,14 @@ pub fn dialogs(_: &mut Window, cx: &mut App) -> Content {
                 .show(window, |result, cx| say(format!("Closed the dialog: {result:?}"), cx), cx);
         });
         vec![
-            section("Dialogs", vec![dialog("Regular", false), dialog("With an error", true)]),
+            section(
+                "Dialogs",
+                vec![
+                    dialog("Regular", false, &[]),
+                    dialog("With an error", true, &[]),
+                    dialog("With more behind OK", false, &["OK and Fetch", "OK and Push"]),
+                ],
+            ),
             section(
                 "Messages",
                 vec![

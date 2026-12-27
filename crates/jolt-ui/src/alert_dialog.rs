@@ -500,7 +500,11 @@ impl Render for AlertDialog {
                 .hover(move |style| style.bg(hover))
                 // `InplaceButton.paintComponent`: at the corner, however large the button is.
                 .child(crate::icon("expui/windows/closeActive.svg").size(px(CLOSE_SIZE.1)))
-                .on_click(cx.listener(|this, _, window, cx| this.close(None, window, cx)))
+                .on_click(cx.listener(|this, event, window, cx| {
+                    if !crate::press::is_close_click(event) {
+                        this.close(None, window, cx)
+                    }
+                }))
         });
         let title = not_draggable(div())
             .absolute()

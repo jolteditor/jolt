@@ -622,9 +622,25 @@ chooses its viewer with one.
 
 `LinkLabel::action`, `DropDownLink`: `ActionLink`, a button that looks like a link.
 
-- **Works:** a Tab stop with a focus ring; Space presses it, ↓ too where it opens a list; a press doesn't take the focus.
+- **Works:** a Tab stop with a focus ring; Space presses it, ↓ too where it opens a list; a press doesn't take the focus. The
+  context menu of a link to the web opens the page or copies its address (`BrowserLink`).
 - **Checked** against the reference: "Modify options", plain and focused, both densities.
 - **Missing:** links in notifications, the search bar and the live templates' contexts aren't Tab stops yet.
+
+#### Presses
+
+`press.rs`: which presses count on buttons and links.
+
+- **Works:**
+  - Only the left button presses a button, and focuses one that takes the focus.
+  - An action button looks pressed only while the mouse is over it, and no other one lights up until the button is released. ⌘-click
+    does nothing.
+  - A plain link and a hyperlink label let a press go once the mouse leaves; an action link and a button don't.
+  - Small buttons for closing and pinning ignore a click with Shift.
+  - An option button's arrow opens its list on press. Clicks leave the focus where it is. In a dialog ⌥⇧⏎ opens the next one's
+    list, and the tooltip says so.
+- **Checked:** tests, and the source of each rule; the pictures at rest against the reference.
+- **Differs:** a right or middle press on a list, a tree or a table takes the focus. IntelliJ's only selects there.
 
 #### Keyboard focus
 

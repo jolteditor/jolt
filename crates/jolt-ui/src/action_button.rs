@@ -4,13 +4,13 @@
 //! An icon-only toolbar button. Until the action system is ported it takes a click handler
 //! directly instead of an `AnAction`.
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::current_theme::action_button;
+use crate::press::{PopState, action_press};
 use crate::{ActiveTheme, icon};
 
 /// A component opening a popup underneath itself needs its laid-out bounds, even
@@ -353,6 +353,10 @@ impl ActionButton {
         if let Some(help) = help {
             button = help.install_on(button, self.id.clone(), window, cx);
         }
+        let mut state = PopState::Free;
+        if !self.disabled {
+            (button, state) = action_press(button, &self.id, window, cx);
+        }
         let disabled = self.disabled;
         // `IconLook.getIconPosition`, and the default size's icon by the flex layout.
         let icon_place = self.area.map(|area| {
@@ -386,8 +390,7 @@ impl ActionButton {
             (Some((background, foreground)), _) => {
                 look = look.bg(background);
                 if let Some((hovered, pressed)) = self.selected_states {
-                    look =
-                        look.group_hover(group.clone(), move |style| style.bg(hovered)).group_active(group, move |style| style.bg(pressed));
+                    look = state.paint(look, group, hovered, pressed);
                 }
                 if let Some(foreground) = foreground {
                     icon = icon.stroke(foreground);
@@ -397,7 +400,7 @@ impl ActionButton {
                 look = look.bg(background).border_1().border_color(border);
             }
             (None, None) => {
-                look = look.group_hover(group.clone(), move |style| style.bg(hover)).group_active(group, move |style| style.bg(pressed));
+                look = state.paint(look, group, hover, pressed);
             }
         }
         button = button.child(look);
@@ -405,14 +408,22 @@ impl ActionButton {
             button = button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         }
         if let Some(handler) = self.on_click {
-            button = button.on_click(move |event, window, cx| handler(event, window, cx));
+            button = button.on_click(move |event, window, cx| {
+                if !crate::press::skips(event) {
+                    handler(event, window, cx)
+                }
+            });
         }
         if let Some(handler) = self.on_click_bounds {
             let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
             let painted = bounds.clone();
             button = button
                 .child(gpui::canvas(move |area, _, _| painted.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
-                .on_click(move |_, window, cx| handler(&bounds.get(), window, cx));
+                .on_click(move |event, window, cx| {
+                    if !crate::press::skips(event) {
+                        handler(&bounds.get(), window, cx)
+                    }
+                });
         }
         crate::popup_window::opens_popup(button.child(with_mark(icon)).children(label))
     }
@@ -507,26 +518,14 @@ impl ActionButtonWithText {
         let foreground = toggle.foreground.unwrap_or_else(|| theme.color_or("Label.foreground", 0xD1D3D9));
         let group = SharedString::from(format!("action-button-text-{}", self.id));
         let hover = action_button::hover_background(theme);
-        let pressed = crate::current_theme::action_button::pressed_background(theme);
+        let pressed = action_button::pressed_background(theme);
         let radius = action_button::radius(theme);
-        let mut button = div()
-            .id(self.id)
-            .group(group.clone())
-            .relative()
-            .flex_none()
-            .w(px(width))
-            .h(px(height))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(bl))
-                    .right(px(br))
-                    .top(px(bt))
-                    .bottom(px(bb))
-                    .rounded(radius)
-                    .when(toggle.selected, |d| d.bg(pressed))
-                    .when(!toggle.selected, |d| d.group_hover(group.clone(), move |s| s.bg(hover))),
-            )
+        let button = div().id(self.id.clone()).group(group.clone()).relative().flex_none().w(px(width)).h(px(height));
+        let look = div().id("look").absolute().left(px(bl)).right(px(br)).top(px(bt)).bottom(px(bb)).rounded(radius);
+        let (button, state) = action_press(button, &self.id, window, cx);
+        let theme = cx.theme();
+        let mut button = button
+            .child(if toggle.selected { look.bg(pressed) } else { state.paint(look, group, hover, pressed) })
             .child(
                 div()
                     .absolute()
@@ -543,9 +542,11 @@ impl ActionButtonWithText {
                 div().absolute().left(px(text_x + x)).top(px(text_y + metrics.ascent as f32 + 1.)).w(px(w)).h(px(1.)).bg(foreground)
             }));
         if let Some(handler) = self.on_click {
-            button = button
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(move |event, window, cx| handler(event, window, cx));
+            button = button.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()).on_click(move |event, window, cx| {
+                if !crate::press::skips(event) {
+                    handler(event, window, cx)
+                }
+            });
         }
         button
     }
@@ -597,25 +598,14 @@ impl RenderOnce for ActionButtonWithText {
         let underline = self.mnemonic.and_then(|index| crate::mnemonic::underline(&self.text, index, &font, size, window));
         let foreground = theme.color_or("Label.foreground", 0xD1D3D9);
         let group = SharedString::from(format!("action-button-text-{}", self.id));
-        let hover = action_button::hover_background(theme);
+        let (hover, pressed) = (action_button::hover_background(theme), action_button::pressed_background(theme));
         let radius = action_button::radius(theme);
-        let mut button = div()
-            .id(self.id)
-            .group(group.clone())
-            .relative()
-            .flex_none()
-            .w(px(width))
-            .h(px(height))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(inset_x))
-                    .right(px(inset_x))
-                    .top(px(inset_y))
-                    .bottom(px(inset_y))
-                    .rounded(radius)
-                    .group_hover(group.clone(), move |s| s.bg(hover)),
-            )
+        let button = div().id(self.id.clone()).group(group.clone()).relative().flex_none().w(px(width)).h(px(height));
+        let look = div().id("look").absolute().left(px(inset_x)).right(px(inset_x)).top(px(inset_y)).bottom(px(inset_y)).rounded(radius);
+        let (button, state) = action_press(button, &self.id, window, cx);
+        let theme = cx.theme();
+        let mut button = button
+            .child(state.paint(look, group, hover, pressed))
             .child(
                 div()
                     .absolute()
@@ -633,9 +623,11 @@ impl RenderOnce for ActionButtonWithText {
             }))
             .child(div().absolute().left(px(arrow_x)).top(px(arrow_y)).child(icon(DOWN_ARROW)));
         if let Some(handler) = self.on_click {
-            button = button
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(move |event, window, cx| handler(event, window, cx));
+            button = button.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()).on_click(move |event, window, cx| {
+                if !crate::press::skips(event) {
+                    handler(event, window, cx)
+                }
+            });
         }
         crate::popup_window::opens_popup(button)
     }

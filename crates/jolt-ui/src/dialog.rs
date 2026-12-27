@@ -42,7 +42,7 @@ const ERROR_TOP: f32 = 16.;
 const ERROR_BOTTOM: f32 = 8.;
 const ERROR_SIDE: f32 = 1.;
 
-actions!(dialog, [CancelDialog, ConfirmDialog, FocusNextComponent, FocusPreviousComponent]);
+actions!(dialog, [CancelDialog, ConfirmDialog, FocusNextComponent, FocusPreviousComponent, ShowOptions]);
 
 const KEY_CONTEXT: &str = "Dialog";
 
@@ -196,6 +196,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-enter", ConfirmDialog, Some(KEY_CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-enter", ConfirmDialog, Some(KEY_CONTEXT)),
+        // `JBOptionButton.getDefaultShowPopupShortcut`.
+        KeyBinding::new("alt-shift-enter", ShowOptions, Some(KEY_CONTEXT)),
         KeyBinding::new("tab", FocusNextComponent, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-tab", FocusPreviousComponent, Some(KEY_CONTEXT)),
     ]);
@@ -378,6 +380,10 @@ pub struct DialogWrapper {
     fixed_min_size: bool,
     /// The open options popup of an option button: the button's index.
     options_popup: crate::popup_menu::ContextMenu,
+    /// Where the option buttons' arrows are, by the button's index, and the button whose options the keyboard showed last
+    /// (`myCurrentOptionsButtonIndex`).
+    option_arrows: std::collections::HashMap<usize, ButtonBounds>,
+    options_shown: Option<usize>,
     error: Option<std::rc::Rc<ErrorCheck>>,
     before_close: Option<std::rc::Rc<CloseCheck>>,
     keep_place: Option<KeptPlace>,
@@ -690,6 +696,8 @@ impl DialogWrapper {
                 set_min_size: min_size,
                 fixed_min_size: options.window_min_size.is_some(),
                 options_popup: Default::default(),
+                option_arrows: Default::default(),
+                options_shown: None,
                 error,
                 before_close,
                 keep_place,
@@ -827,6 +835,19 @@ impl DialogWrapper {
             window,
             cx,
         );
+    }
+
+    /// `expandNextOptionButton`: shows the options of the next enabled button that has some.
+    fn show_next_options(&mut self, _: &ShowOptions, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.buttons.len();
+        let first = self.options_shown.map_or(0, |shown| shown + 1);
+        let has_options = |index: &usize| !self.buttons[*index].options.is_empty() && self.buttons[*index].is_enabled(cx);
+        self.options_shown = (0..count).map(|by| (first + by) % count).find(has_options);
+        if let Some(index) = self.options_shown
+            && let Some(arrow) = self.option_arrows.get(&index).map(|arrow| arrow.get())
+        {
+            self.show_options(index, arrow, window, cx);
+        }
     }
 
     /// `registerKeyboardShortcuts`: the keys that nothing in the dialog took.
@@ -1062,6 +1083,8 @@ impl Render for DialogWrapper {
                         .focus_handle(self.button_focus[self.left_buttons.len() + index].clone())
                         .default_button(button.default)
                         .enabled(button.is_enabled(cx))
+                        .tooltip(crate::button::OptionButton::default_tooltip(cx))
+                        .arrow_place(self.option_arrows.entry(index).or_default().clone())
                         .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Button(index), window, cx)))
                         .on_arrow({
                             let dialog = cx.weak_entity();
@@ -1084,6 +1107,7 @@ impl Render for DialogWrapper {
             .on_any_mouse_down(keep_focus(&self.focus_handle))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::show_next_options))
             .on_action(|_: &FocusNextComponent, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPreviousComponent, window, cx| window.focus_prev(cx))
             .on_modifiers_changed(|_, _, cx| _ = crate::menu_bar::alt_alone(cx))
@@ -1162,5 +1186,38 @@ mod tests {
         assert_eq!(ButtonOrder::Reversed.elsewhere(&[false, false, true]), [2, 1, 0]);
         assert_eq!(ButtonOrder::AsGiven.elsewhere(&[false, false, true]), [0, 1, 2]);
         assert_eq!(ButtonOrder::DefaultFirst.elsewhere(&[false, false]), [0, 1]);
+    }
+
+    struct Content;
+
+    impl gpui::Render for Content {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    #[gpui::test]
+    fn the_keyboard_shows_a_buttons_options(cx: &mut gpui::TestAppContext) {
+        let chosen = std::rc::Rc::new(std::cell::Cell::new(None));
+        let result = chosen.clone();
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            let ok = DialogButton::default("OK").option("OK and Fetch", |_| true).option("OK and Push", |_| true);
+            let content = cx.new(|_| Content);
+            let options =
+                DialogOptions { buttons: vec![DialogButton::new("Cancel"), ok], ..DialogOptions::new("Edit", content, size(340., 60.)) };
+            DialogWrapper::open_alone(options, move |closed, _| result.set(Some(closed)), cx);
+        });
+        cx.run_until_parked();
+        let dialog = cx.windows()[0];
+        let mut input = gpui::VisualTestContext::from_window(dialog, cx);
+        input.simulate_keystrokes("alt-shift-enter");
+        input.run_until_parked();
+        assert_eq!((input.windows().len(), chosen.get()), (2, None));
+        // The first option is selected; the popup has the keyboard.
+        let popup = input.windows().into_iter().find(|window| *window != dialog).expect("the options");
+        gpui::VisualTestContext::from_window(popup, &input).simulate_keystrokes("down enter");
+        input.run_until_parked();
+        assert_eq!(chosen.get(), Some(DialogResult::Option(1, 1)));
     }
 }

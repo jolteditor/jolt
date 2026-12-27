@@ -353,7 +353,10 @@ impl RenderOnce for InlineBanner {
             let tooltip = ActionTexts::message("messages.IdeBundle", "editor.banner.close.tooltip", &[], cx);
             let (place, button) = top_button("close", "expui/general/close.svg", tooltip.unwrap_or_else(|| "Close".into()));
             let (state, close) = (state.clone(), self.on_close);
-            banner = banner.child(place.child(button.on_click(move |_, window, cx| {
+            banner = banner.child(place.child(button.on_click(move |event, window, cx| {
+                if crate::press::is_close_click(event) {
+                    return;
+                }
                 state.update(cx, |state, cx| state.click("close", cx));
                 if let Some(close) = &close {
                     close(window, cx);
@@ -379,7 +382,10 @@ impl RenderOnce for InlineBanner {
         if let Some((tooltip, run)) = self.gear {
             let (place, button) = top_button("gear", "expui/general/settings.svg", tooltip);
             let state = state.clone();
-            banner = banner.child(place.child(button.on_click(move |_, window, cx| {
+            banner = banner.child(place.child(button.on_click(move |event, window, cx| {
+                if crate::press::is_close_click(event) {
+                    return;
+                }
                 state.update(cx, |state, cx| state.click("gear", cx));
                 run(window, cx);
             })));

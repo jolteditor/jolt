@@ -9,7 +9,7 @@
 //! (`getUnderlineShift`), from the text's left to a pixel past its right (`drawLine`).
 
 use gpui::{
-    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
+    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 
@@ -269,7 +269,7 @@ impl RenderOnce for LinkLabel {
                 div().absolute().left(px(text_width + gap)).top(px(top as f32 + lower)).child(icon)
             }));
         let mut link = div()
-            .id(self.id)
+            .id(self.id.clone())
             .group(group)
             .relative()
             .flex_none()
@@ -283,22 +283,42 @@ impl RenderOnce for LinkLabel {
             .mr(px(-right))
             .when(!disabled, |link| link.cursor_pointer())
             .child(label);
-        link = link.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
-        let handler = self.on_click.filter(|_| !disabled);
+        link = link.on_any_mouse_down(|_, window, _| window.prevent_default());
+        let mut handler = self.on_click.filter(|_| !disabled);
+        if !self.action {
+            let stayed;
+            (link, stayed) = crate::press::ends_outside(link, &self.id, window, cx);
+            handler = handler.map(|handler| -> ClickHandler {
+                std::rc::Rc::new(move |event, window, cx| {
+                    if stayed.get() {
+                        handler(event, window, cx)
+                    }
+                })
+            });
+        }
         if let Some(focus) = focus {
             let opens = handler.clone().filter(|_| self.opens_popup);
+            let down = window.use_keyed_state((self.id.clone(), "down"), cx, |_, _| std::rc::Rc::new(std::cell::Cell::new(false)));
+            let down = down.read(cx).clone();
+            let pressed = down.clone();
             link = link.track_focus(&focus).capture_key_down(move |event, window, cx| match event.keystroke.key.as_str() {
                 _ if event.keystroke.modifiers.modified() => {}
                 // The dialog's default button takes it.
                 "enter" => window.prevent_default(),
-                "down" => {
-                    if let Some(open) = &opens {
-                        cx.stop_propagation();
-                        open(&ClickEvent::default(), window, cx);
-                    }
+                "down" if self.opens_popup => {
+                    pressed.set(true);
+                    cx.stop_propagation();
                 }
                 _ => {}
             });
+            // Down is another Space (`DropDownLink`'s input map): the link clicks as it comes up.
+            if let Some(open) = opens {
+                link = link.on_key_up(move |event, window, cx| {
+                    if event.keystroke.key == "down" && down.take() {
+                        open(&ClickEvent::default(), window, cx);
+                    }
+                });
+            }
             if focused {
                 link =
                     link.child(focus_ring(cx.theme().color_chain(&["Link.focusedBorderColor", "Component.focusedBorderColor"], 0x466D94)));
