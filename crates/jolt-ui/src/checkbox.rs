@@ -3,11 +3,13 @@
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaCheckBoxUI.java
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaCheckBoxBorder.java
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaRadioButtonUI.java
+// - platform/util/ui/src/com/intellij/util/ui/ThreeStateCheckBox.java
 
 //! A check box (`DarculaCheckBoxUI`): the theme's 24 pixel box icon at its top left, then the text
 //! 4 pixels after it, so 28 pixels in, on a baseline 17 pixels down; 25 pixels tall with insets
 //! (4, 4, 4, 0) around the visible box and text. A radio button (`DarculaRadioButtonUI`) is laid
-//! out the same way with the theme's radio icons.
+//! out the same way with the theme's radio icons. One with a third state (`ThreeStateCheckBox`), for something of which only a
+//! part is on, has a line in its box: a click goes from checked to clear, to the third state, and back to checked.
 //!
 //! Of the radio buttons of a [`RadioGroup`], Tab reaches the selected one, and the arrow keys select and focus the one before
 //! or after it that is enabled, going round.
@@ -46,6 +48,24 @@ pub fn icon_path(radio: bool, checked: bool, enabled: bool, focused: bool) -> St
     format!("dark/{base}{state}.svg")
 }
 
+/// The icon of a box with a third state, none being that one (`JButton.selectedState` of `indeterminate`).
+pub fn three_state_icon_path(state: Option<bool>, enabled: bool, focused: bool) -> String {
+    match state {
+        Some(checked) => icon_path(false, checked, enabled, focused),
+        None => icon_path(false, true, enabled, focused).replace("checkBox", "checkBoxIndeterminate"),
+    }
+}
+
+/// `ThreeStateCheckBox.nextState`: what a click makes of a state, where none is the third one.
+pub fn next_state(state: Option<bool>, third_state_enabled: bool) -> Option<bool> {
+    match state {
+        Some(true) => Some(false),
+        Some(false) if third_state_enabled => None,
+        Some(false) | None => Some(true),
+    }
+}
+
+type StateHandler = Rc<dyn Fn(Option<bool>, &mut Window, &mut App) + 'static>;
 type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
 
 /// A radio button of a group that can be selected.
@@ -92,6 +112,11 @@ pub struct CheckBox {
     id: ElementId,
     label: SharedString,
     checked: bool,
+    /// The box has three states, and is in the third one.
+    partly: bool,
+    /// What a click on a box with three states makes of it.
+    next: Option<Option<bool>>,
+    on_state: Option<StateHandler>,
     enabled: bool,
     focused: bool,
     /// `setFocusable`.
@@ -130,6 +155,9 @@ impl CheckBox {
             id: id.into(),
             label: label.into(),
             checked,
+            partly: false,
+            next: None,
+            on_state: None,
             enabled: true,
             focused: false,
             focusable: true,
@@ -142,6 +170,25 @@ impl CheckBox {
             note: None,
             on_toggle: None,
         }
+    }
+
+    /// A box with three states, none being the third one (`State.DONT_CARE`); [`CheckBox::on_state`] hears what the user makes
+    /// of it.
+    pub fn three_state(id: impl Into<ElementId>, label: impl Into<SharedString>, state: Option<bool>) -> Self {
+        Self { partly: state.is_none(), next: Some(next_state(state, true)), ..Self::new(id, label, state == Some(true)) }
+    }
+
+    /// `setThirdStateEnabled(false)`: the user only gets from the third state to the others.
+    pub fn without_third_state(mut self) -> Self {
+        let state = (!self.partly).then_some(self.checked);
+        self.next = Some(next_state(state, false));
+        self
+    }
+
+    /// Hears what the user makes of a box with three states.
+    pub fn on_state(mut self, handler: impl Fn(Option<bool>, &mut Window, &mut App) + 'static) -> Self {
+        self.on_state = Some(Rc::new(handler));
+        self
     }
 
     /// A radio button: selecting it reports `true`; a selected one does not report.
@@ -278,7 +325,10 @@ impl CheckBox {
         }
         let width = ICON_SIZE + TEXT_GAP + pieces.last().map_or(0., |((_, _, x, width), _)| x + width);
         let theme = cx.theme();
-        let icon = icon_path(self.radio, self.checked, self.enabled, focused);
+        let icon = match self.partly {
+            true => three_state_icon_path(None, self.enabled, focused),
+            false => icon_path(self.radio, self.checked, self.enabled, focused),
+        };
         let color = match self.enabled {
             true => self.color.unwrap_or_else(|| theme.color_or("CheckBox.foreground", 0xD1D3D9)),
             false => theme.color_or("CheckBox.disabledText", 0x4C4F56),
@@ -337,6 +387,10 @@ impl CheckBox {
             None => check.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()),
         };
         if self.enabled
+            && let Some((next, handler)) = self.next.zip(self.on_state)
+        {
+            check = check.on_click(move |_, window, cx| handler(next, window, cx));
+        } else if self.enabled
             && !(self.radio && self.checked)
             && let Some(handler) = self.on_toggle
         {
@@ -352,5 +406,29 @@ impl RenderOnce for CheckBox {
         let unported = self.unported;
         let element = self.render_inner(window, cx).into_any_element();
         crate::unported::wrap(element, unported)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_click_goes_through_three_states() {
+        assert_eq!(next_state(Some(true), true), Some(false));
+        assert_eq!(next_state(Some(false), true), None);
+        assert_eq!(next_state(None, true), Some(true));
+        assert_eq!(next_state(Some(false), false), Some(true));
+        assert_eq!(next_state(None, false), Some(true), "the third state is left but not reached");
+    }
+
+    #[test]
+    fn every_state_has_an_icon() {
+        for state in [Some(true), Some(false), None] {
+            for (enabled, focused) in [(true, false), (true, true), (false, false)] {
+                let path = three_state_icon_path(state, enabled, focused);
+                assert!(jolt_icons::load(&path, true).is_some(), "missing {path}");
+            }
+        }
     }
 }

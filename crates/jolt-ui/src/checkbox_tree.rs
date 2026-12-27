@@ -14,7 +14,7 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 
-use crate::checkbox::ICON_SIZE;
+use crate::checkbox::{ICON_SIZE, three_state_icon_path};
 use crate::colored_text::{ColoredCell, Fragment};
 use crate::tree::{Tree, TreeId, TreeLayout, TreeNode, TreeRow};
 use crate::{ActiveTheme, icon};
@@ -25,11 +25,7 @@ pub const CHECKBOX_WIDTH: f32 = 24.;
 /// A row's cell with its check box before it: checked, clear, or the third state for none. `listen` adds what the
 /// box listens to, in all the room that it has in the row.
 pub fn checkbox_cell(checked: Option<bool>, cell: ColoredCell, row_height: f32, listen: impl FnOnce(Div) -> AnyElement) -> AnyElement {
-    let checkbox_icon = match checked {
-        Some(true) => "dark/checkBoxSelected.svg",
-        Some(false) => "dark/checkBox.svg",
-        None => "dark/checkBoxIndeterminateSelected.svg",
-    };
+    let checkbox_icon = three_state_icon_path(checked, true, false);
     let checkbox = div()
         .absolute()
         .top_0()

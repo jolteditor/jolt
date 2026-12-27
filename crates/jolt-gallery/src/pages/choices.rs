@@ -14,12 +14,21 @@ use crate::specimen::{control, focusable, opens, section, still};
 
 pub fn checkboxes(_: &mut Window, _: &mut App) -> Content {
     let (on, off, chosen) = (kept(true), kept(false), kept(0));
+    let states = kept([Some(true), None, Some(false)]);
     let group = RadioGroup::default();
     Content::new(move |_, cx| {
         let info = current_theme::window::info_foreground(cx.theme());
         let checkbox = |id: &'static str, text: &'static str, value: &std::rc::Rc<std::cell::Cell<bool>>| {
             let value = value.clone();
             CheckBox::new(id, text, value.get()).on_toggle(move |on, window, _| set(&value, on, window))
+        };
+        let three = |id: &'static str, index: usize| {
+            let states = states.clone();
+            CheckBox::three_state(id, "Show in the tree", states.get()[index]).on_state(move |state, window, _| {
+                let mut all = states.get();
+                all[index] = state;
+                set(&states, all, window);
+            })
         };
         let radio = |index: usize, text: &'static str| {
             let chosen = chosen.clone();
@@ -37,6 +46,18 @@ pub fn checkboxes(_: &mut Window, _: &mut App) -> Content {
                     control("Unchecked, disabled", CheckBox::new("unchecked-disabled", "Show whitespace", false).enabled(false)),
                 ],
             ),
+            section(
+                "Three states",
+                vec![
+                    control("All", three("all", 0)),
+                    control("Some", three("some", 1)),
+                    control("None", three("none", 2)),
+                    control("All, disabled", CheckBox::three_state("all-disabled", "Show in the tree", Some(true)).enabled(false)),
+                    control("Some, disabled", CheckBox::three_state("some-disabled", "Show in the tree", None).enabled(false)),
+                    control("None, disabled", CheckBox::three_state("none-disabled", "Show in the tree", Some(false)).enabled(false)),
+                ],
+            )
+            .note("A click goes from checked to clear, to the third state, and back to checked."),
             section(
                 "Text",
                 vec![

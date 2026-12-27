@@ -416,6 +416,14 @@ actions has the small one in its corner.
 - **Checked:** the gallery's Icons page against the reference in Islands Light and Dark, 24 pictures: only glyph edges differ. The settings
   page before and after: the pill is a pixel narrower, as in the reference.
 
+#### Check boxes with a third state
+
+`CheckBox::three_state` in `jolt-ui` (`ThreeStateCheckBox`), for something of which a part is on. Check box trees show the same icon.
+
+- **Works:** the three looks, focused and disabled too; a click or Space from checked to clear, to the third state, and back to checked;
+  one whose third state the user can leave but not reach (`setThirdStateEnabled(false)`).
+- **Checked:** the gallery's page against the reference in Islands Light and Dark, 24 pictures: only glyph edges differ.
+
 #### Lists of elements to mark
 
 `elements_chooser.rs` in `jolt-ui`; used by Search Everywhere's filter, whose popup never has the focus.
