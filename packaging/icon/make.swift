@@ -40,18 +40,20 @@ func lines(_ size: CGFloat, width: CGFloat? = nil, fitted lines: (height: CGFloa
 }
 
 /// Drawings for the sizes that are too small to fit the logo to. A letter is a pixel's color; the lines are 1 apart.
-func drawn(_ top: CGFloat, height: CGFloat, _ rows: [String]) -> [Line] {
-    rows.enumerated().map { index, row in
+func drawn(_ top: CGFloat, heights: [CGFloat], _ rows: [String]) -> [Line] {
+    var y = top
+    return zip(heights, rows).map { height, row in
         var words: [Word] = [], x = 0
         for run in row.split(separator: ".", omittingEmptySubsequences: false) {
             if !run.isEmpty { words.append(Word(x: CGFloat(x), width: CGFloat(run.count), color: run.first == "y" ? yellow : white)) }
             x += run.count + 1
         }
-        return Line(y: top + CGFloat(index) * (height + 1), height: height, words: words)
+        defer { y += height + 1 }
+        return Line(y: y, height: height, words: words)
     }
 }
 /// Wider than the logo, whose bolt would be lost in lines this thin.
-let drawn16 = drawn(1, height: 1, [
+let drawn16 = drawn(1, heights: [1, 1, 1, 1, 1, 1, 1], [
     ".......yy.www...",
     "......www.yy....",
     ".....ww.ww......",
@@ -60,13 +62,15 @@ let drawn16 = drawn(1, height: 1, [
     ".....yy.www.....",
     "...www.ww.......",
 ])
-/// Five lines, as seven that are 2 high would fill it from edge to edge.
-let drawn20 = drawn(3, height: 2, [
-    "...........yy.www...",
+/// Only the lines in the middle are 2 high: seven of them would fill it from edge to edge.
+let drawn20 = drawn(2, heights: [1, 1, 2, 2, 2, 1, 1], [
+    ".........yy.wwww....",
     "........www.yy......",
-    "...yyyy.wwwwwwwww...",
-    ".........www.yy.....",
-    ".....wwwww..........",
+    "......ww.wwww.......",
+    "....yyyyy.wwwwww....",
+    "........wwww.yy.....",
+    "......yy.wwww.......",
+    ".....www.ww.........",
 ])
 
 /// The lines of an icon of `size` pixels.
