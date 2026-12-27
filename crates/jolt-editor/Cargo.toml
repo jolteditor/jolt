@@ -14,11 +14,13 @@ chrono.workspace = true
 encoding_rs.workspace = true
 jolt-diff.workspace = true
 gpui.workspace = true
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 jolt-icons.workspace = true
 jolt-syntax.workspace = true
 jolt-theme.workspace = true
 jolt-ui.workspace = true
 log.workspace = true
+percent-encoding = "2"
 regex.workspace = true
 ropey.workspace = true
 roxmltree.workspace = true

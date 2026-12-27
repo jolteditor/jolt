@@ -135,24 +135,13 @@ impl Offered {
             let text = if tag == 0 { tags[0].clone() } else { format!("{} {TAG} '{}'", tags[0], tags[tag]) };
             let shortcut = command.shortcut.and_then(|action| ActionShortcuts::text(action, cx)).filter(|text| !text.is_empty());
             CompletionItem {
-                text: text.into(),
-                tail: "".into(),
                 type_text: shortcut.map_or("".into(), |shortcut| format!(" ({shortcut})").into()),
                 icon: Some(command.icon.into()),
-                bold: false,
-                strikeout: false,
                 match_text: tags[0].clone().into(),
-                sort_text: None,
                 before: None,
-                after: (0, 0),
                 insert: "".into(),
-                is_snippet: false,
-                is_callable: false,
-                is_word: false,
-                template: None,
-                postfix: None,
                 command: Some(Rc::new(Entry { command: command.clone(), tags: tags.to_vec(), tag })),
-                details: Rc::new(|_| None),
+                ..CompletionItem::new(text)
             }
         };
         let of_command = |command| {

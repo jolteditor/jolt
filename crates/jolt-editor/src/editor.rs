@@ -83,6 +83,7 @@ mod on_save;
 mod overwriting;
 pub(crate) mod parameter_info;
 mod paste_text;
+pub(crate) mod path_suggestions;
 pub(crate) mod postfix;
 mod projection;
 pub(crate) mod renaming;
@@ -617,6 +618,7 @@ pub struct Editor {
     /// What the kill ring's actions put in the clipboard, until the caret moves.
     kill: Option<text_actions::Kill>,
     other_texts: Option<expand_word::OtherTexts>,
+    project_files: Option<path_suggestions::ProjectFiles>,
     writing: writing::Writing,
     expanded: Option<expand_word::Expansion>,
     expanded_from: Option<expand_word::ExpandedFrom>,
@@ -1621,6 +1623,7 @@ impl Editor {
             sticky_start: None,
             kill: None,
             other_texts: None,
+            project_files: None,
             writing: Default::default(),
             expanded: None,
             expanded_from: None,

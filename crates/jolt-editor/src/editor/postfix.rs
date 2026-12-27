@@ -46,28 +46,17 @@ fn item(form: Rc<Form>, typed: usize) -> CompletionItem {
         description: String::new(),
         ..Documentation::default()
     };
+    let key = form.key.to_string();
     CompletionItem {
-        text: form.key.to_string().into(),
-        tail: "".into(),
         type_text: form.example.to_string().into(),
         icon: Some(jolt_ui::icons::nodes::TEMPLATE.into()),
-        bold: false,
-        strikeout: false,
-        match_text: form.key.to_string().into(),
-        sort_text: None,
         before: Some(typed),
-        after: (0, 0),
-        insert: form.key.to_string().into(),
-        is_snippet: false,
-        is_callable: false,
-        is_word: false,
-        template: None,
         postfix: Some(form),
-        command: None,
         details: Rc::new(move |_| {
             let documentation = Some(documentation.clone());
             Some(gpui::Task::ready(CompletionDetails { documentation, ..CompletionDetails::default() }))
         }),
+        ..CompletionItem::new(key)
     }
 }
 

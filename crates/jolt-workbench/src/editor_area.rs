@@ -877,6 +877,23 @@ impl EditorArea {
     fn load(path: &Path, window: &mut Window, cx: &mut Context<Self>) -> TabContent {
         Self::build_content(jolt_editor::document::open(path), window, cx)
     }
+    /// What completes paths of files knows of the project.
+    fn set_project_files(editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        // The area may be the one that makes the editor right now.
+        let (area, editor) = (cx.weak_entity(), editor.downgrade());
+        cx.defer(move |cx| {
+            let Some((root, editor)) = area.read_with(cx, |area, _| area.root.clone()).ok().zip(editor.upgrade()) else { return };
+            let (listed, recent) = (root.clone(), area.clone());
+            let files = jolt_editor::ProjectFiles {
+                root,
+                list: std::sync::Arc::new(move || crate::search_everywhere::project_files(&listed)),
+                open: std::rc::Rc::new(move |cx| area.read_with(cx, |area, cx| area.open_text_files(cx)).unwrap_or_default()),
+                recent: std::rc::Rc::new(move |cx| recent.read_with(cx, |area, _| area.history.recent.clone()).unwrap_or_default()),
+            };
+            editor.update(cx, |editor, _| editor.set_project_files(Some(files)));
+        });
+    }
+
     fn build_content(opened: Opened, window: &mut Window, cx: &mut Context<Self>) -> TabContent {
         match opened {
             Opened::Text(document) => {
@@ -893,6 +910,7 @@ impl EditorArea {
                     editors.map(|editor| editor.read(cx).document().clone()).collect()
                 };
                 editor.update(cx, |editor, _| editor.set_other_texts(std::rc::Rc::new(others)));
+                Self::set_project_files(&editor, cx);
                 // The status bar shows the caret position.
                 let mut line = 0;
                 cx.observe(&editor, move |this, editor, cx| {

@@ -3135,6 +3135,16 @@ What the language servers tell about a declaration, in a row of its own above it
     file's name, path, line and the like are filled in. Undo and Redo keep the snippet going.
   - At every caret where the same text is typed.
   - Words of the file: in plain text and comments when asked for, and in code without a server while typing too.
+  - Names of files in paths (`paths.rs` in `jolt-syntax`, `editor/path_suggestions.rs`): what is in the folder that the path
+    leads to, with a picture's size. They replace what a language server says of files, except in strings.
+    - Where: addresses in HTML (`href`, `src`, `srcset`, `action`, `poster` and the like), what XML files include, `url()` and
+      `@import` in CSS, links and pictures in Markdown, `./a` between backticks and `@a` there, `$schema` in JSON, absolute
+      paths in shell scripts, strings in code (only when asked for).
+    - Files of the project by their paths for `@name`, `/name` and `./name` in Markdown's paragraphs, those opened last first.
+    - Asking again searches the whole project, for files of the type that fits there; a third time for files of any type. The
+      one chosen is inserted with its path.
+    - Names are written as the place needs it: `b%20c.png` in an address, `a\(b\).txt` in Markdown, `a\ b` in a shell.
+    - A `/` goes on with the next folder. Tab replaces the name at the caret and keeps the rest of the path.
   - Cyclic Expand Word (⌥/, and ⌥⇧/ backward): the words of the file that start so, nearest first, then those of the other
     open files. The word it came from is highlighted until the next key.
   - While a server takes longer than two seconds the list asked for shows empty, with a spinner; typing goes on in it. Then a
@@ -3157,7 +3167,9 @@ What the language servers tell about a declaration, in a row of its own above it
   - Parentheses in TypeScript and JavaScript: their server sends only a function's name, and has no option for more.
   - Quick Definition of an item: servers don't say where a suggestion is declared. The light bulb with an item's own
     actions (⌥⏎ in the list) is there for live templates; IntelliJ has other such actions only for Java.
-  - Suggestions without a server: file names, text of other strings.
+  - Suggestions without a server: text of other strings.
+  - Paths: a second ⌃Space after a single name was inserted at once (IntelliJ takes that back and searches the project); in
+    code, the folders of the language's own sources; `~` in Python; names after `#`; classes and ids in HTML.
   - Snippets: transformations are left out, as in IntelliJ; several carets get plain text; code actions' snippets show
     the names of variables, not their values.
   - The type of a suggestion in the row where a server gives it only for the selected one (TypeScript).
@@ -3166,14 +3178,19 @@ What the language servers tell about a declaration, in a row of its own above it
   functions with parameters, imports, undo, documentation. Keys as macOS sends them; three carets. Words of a text file:
   19 lists. Snippets: 20 steps with repeated places, choices, variables, undo and leaving a place, and their pixels. Cyclic
   Expand Word: 240 runs with one other file open, its highlight and stripe mark. Calls: chosen by Enter, Tab, `(`, `.`, `;` and
-  `,` with rust-analyzer, gopls, clangd, ty and TypeScript, at two carets, with each setting. A color's icon in CSS.
-- **Differs:** in a list both longer than eleven rows and cut at 500 pixels, IntelliJ draws the types
+  `,` with rust-analyzer, gopls, clangd, ty and TypeScript, at two carets, with each setting. A color's icon in CSS. Paths: about
+  100 cases in HTML, Markdown, XML and shell scripts by their lists and what typing, Enter and Tab write, nine lists by their pixels.
+- **Differs:** in paths, a `/` lists the next folder in HTML too, where IntelliJ keeps an empty list or shows none; pictures of SVG
+  count as pictures; `@name` and `/name` in Markdown find any file of the project, where IntelliJ stops after 1,000 names, those of
+  libraries among them; strings in code start from the file's folder and the project's, not from source roots.
+  In a list both longer than eleven rows and cut at 500 pixels, IntelliJ draws the types
   14 pixels further right, under the scroll bar. A word that starts with digits (`12ab`) replaces all
   that is typed of it; IntelliJ leaves the digits and inserts them again. The list moves along when the editor scrolls.
   Typing in a snippet's earlier place keeps what was typed in later ones; IntelliJ puts their first texts back. The rules for
   calls are those IntelliJ has for Java; from a language server it inserts the text as it comes.
-- **Not checked:** the shadow and edges on the screen (it was locked), the selected row's gray look
-  against the reference, the list above its line, 1x screens, other servers, Windows and Linux.
+- **Not checked:** paths in dark, and against the reference those in CSS, JSON, Rust and Python (tried in Jolt); the shadow and
+  edges on the screen (it was locked), the selected row's gray look against the reference, the list above its line, 1x screens,
+  other servers, Windows and Linux.
 
 #### Commands after a dot
 

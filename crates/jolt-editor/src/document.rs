@@ -340,6 +340,12 @@ impl Document {
         Some(self.byte_to_char(name.start)..self.byte_to_char(name.end))
     }
 
+    /// The path of a file that the text at a place is for, and what it is in, by its characters.
+    pub(crate) fn path_at(&self, offset: usize) -> Option<jolt_syntax::PathPlace> {
+        let place = self.syntax.as_ref()?.path_at(&self.code(), self.char_to_byte(offset))?;
+        Some(jolt_syntax::PathPlace { range: self.byte_to_char(place.range.start)..self.byte_to_char(place.range.end), ..place })
+    }
+
     /// The start of the element that a fold is a part of.
     pub(crate) fn folded_start(&self, fold: std::ops::Range<usize>) -> usize {
         let Some(syntax) = &self.syntax else { return fold.start };

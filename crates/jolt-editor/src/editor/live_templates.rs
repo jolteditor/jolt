@@ -43,27 +43,15 @@ fn item(template: &LiveTemplate, typed: usize, argument: Option<String>) -> Comp
     let documentation =
         Documentation { definition: Some(template.text.clone()), description: template.description.clone(), ..Documentation::default() };
     CompletionItem {
-        text: key.clone(),
-        tail: "".into(),
         type_text: template.description.clone().into(),
         icon: Some(jolt_ui::icons::nodes::TEMPLATE.into()),
-        bold: false,
-        strikeout: false,
-        match_text: key.clone(),
-        sort_text: None,
         before: Some(typed),
-        after: (0, 0),
-        insert: key,
-        is_snippet: false,
-        is_callable: false,
-        is_word: false,
         template: Some(TemplateItem { template, argument }),
-        postfix: None,
-        command: None,
         details: Rc::new(move |_| {
             let documentation = Some(documentation.clone());
             Some(gpui::Task::ready(CompletionDetails { documentation, ..CompletionDetails::default() }))
         }),
+        ..CompletionItem::new(key)
     }
 }
 

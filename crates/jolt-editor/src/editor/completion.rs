@@ -19,6 +19,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use jolt_syntax::{PathKind, PathPlace};
 use jolt_ui::documentation_pane::Documentation;
 use jolt_ui::lookup_popup::{Anchor, Lookup, LookupContents, LookupEvent, LookupItem, LookupKind};
 use jolt_ui::name_matcher::{MatcherBuilder, MatchingMode, MinusculeMatcher};
@@ -41,6 +42,8 @@ use crate::settings::CompletionSettings;
 const MAX_PREFERRED_COUNT: usize = 5;
 /// `ide.completion.auto.insert.item.timeout`: the list asked for shows then, whether there is anything in it or not.
 const LONGEST_WAIT: Duration = Duration::from_millis(2000);
+/// `LookupImpl.mayBeNoticed`.
+const NOTICED_AFTER: Duration = Duration::from_millis(300);
 /// `CompletionBundle`'s text.
 const NO_SUGGESTIONS: &str = "No suggestions";
 
@@ -55,6 +58,8 @@ pub struct CompletionItem {
     pub strikeout: bool,
     /// What the typed text is compared to.
     pub match_text: SharedString,
+    /// The same, if that doesn't match as well (`withLookupString`).
+    pub also: Option<SharedString>,
     pub sort_text: Option<SharedString>,
     /// How many characters before the place it replaces; else the identifier there.
     pub before: Option<usize>,
@@ -66,6 +71,17 @@ pub struct CompletionItem {
     pub is_callable: bool,
     /// It is a word of the text, not a server's.
     pub is_word: bool,
+    /// It matches what is typed in any case.
+    pub any_case: bool,
+    /// Its place among those that match as well and were chosen as often (`ProximityWeigher`).
+    pub rank: u8,
+    /// How many characters before the place asked about and after the caret it replaces, if that is more than what it is
+    /// compared to.
+    pub replaces: Option<(usize, usize)>,
+    /// It is a file or folder that a server names.
+    pub is_file: bool,
+    /// It is a folder, after which there is a slash and what is in it is suggested.
+    pub opens: bool,
     /// The live template to expand instead.
     pub template: Option<TemplateItem>,
     /// The postfix template to expand instead (`PostfixTemplateLookupElement`).
@@ -77,6 +93,37 @@ pub struct CompletionItem {
 }
 
 impl CompletionItem {
+    /// One that shows and inserts `text`, at the place asked about.
+    pub fn new(text: impl Into<SharedString>) -> Self {
+        let text = text.into();
+        Self {
+            text: text.clone(),
+            tail: "".into(),
+            type_text: "".into(),
+            icon: None,
+            bold: false,
+            strikeout: false,
+            match_text: text.clone(),
+            also: None,
+            sort_text: None,
+            before: Some(0),
+            after: (0, 0),
+            insert: text,
+            is_snippet: false,
+            is_callable: false,
+            is_word: false,
+            any_case: false,
+            rank: u8::MAX,
+            replaces: None,
+            is_file: false,
+            opens: false,
+            template: None,
+            postfix: None,
+            command: None,
+            details: Rc::new(|_| None),
+        }
+    }
+
     /// One that does something else than to put its text there (`LiveTemplateLookupElement` and commands).
     fn is_template(&self) -> bool {
         self.template.is_some() || self.postfix.is_some() || self.command.is_some()
@@ -156,6 +203,8 @@ pub(crate) const PLAIN_TEXT: &str = "text";
 pub(super) struct Completion {
     /// The last item chosen, while its text can still take that back.
     choice: Option<Choice>,
+    /// Where nothing was found, and how often that was asked for.
+    unanswered: Option<(usize, usize)>,
     provider: Option<Rc<dyn CompletionProvider>>,
     session: Option<Session>,
     /// The session changes the text or the caret itself (`performGuardedChange`).
@@ -168,6 +217,10 @@ pub(super) struct Session {
     pub explicit: bool,
     /// `CompletionType.SMART`.
     is_smart: bool,
+    /// How often it was asked for in a row (`getInvocationCount`); not at all by typing.
+    presses: usize,
+    /// The path that it is about.
+    path: Option<PathPlace>,
     /// `LookupFocusDegree.FOCUSED`, else `SEMI_FOCUSED`.
     focused: bool,
     touched: bool,
@@ -189,6 +242,8 @@ pub(super) struct Session {
     pub list: CompletionList,
     arranged: Arranged,
     lookup: Option<Lookup>,
+    /// When the list showed first.
+    opened: Option<std::time::Instant>,
     details: HashMap<usize, (CompletionDetails, usize)>,
     /// The item whose documentation shows or will.
     documented: Option<usize>,
@@ -351,7 +406,7 @@ fn arrange(items: &[CompletionItem], typed: impl Fn(&CompletionItem) -> Option<S
     let How { choices, touched, again, explicit, only_commands, groups, settings } = *how;
     let of_commands = |item: &CompletionItem| item.command.is_some() || item.postfix.is_some() && groups.postfixes;
     let mut command_matcher: Option<Option<PrefixMatcher>> = None;
-    let mut matchers: HashMap<Option<usize>, Option<PrefixMatcher>> = HashMap::new();
+    let mut matchers: HashMap<(Option<usize>, bool), Option<PrefixMatcher>> = HashMap::new();
     // How well each matches: `middleMatching`, the server's order and `prefix`.
     struct Match {
         index: usize,
@@ -367,10 +422,11 @@ fn arrange(items: &[CompletionItem], typed: impl Fn(&CompletionItem) -> Option<S
         if only_commands && !of_commands(item) {
             continue;
         }
-        let new_matcher = || typed(item).map(|typed| PrefixMatcher::new(typed, settings.case));
+        let case = if item.any_case { MatchingMode::IgnoreCase } else { settings.case };
+        let new_matcher = || typed(item).map(|typed| PrefixMatcher::new(typed, case));
         let matcher = match &item.command {
             Some(_) => command_matcher.get_or_insert_with(new_matcher),
-            None => matchers.entry(item.before).or_insert_with(new_matcher),
+            None => matchers.entry((item.before, item.any_case)).or_insert_with(new_matcher),
         };
         let Some(matcher) = matcher else { continue };
         if item.is_word && !explicit && matcher.prefix.is_empty() {
@@ -381,7 +437,7 @@ fn arrange(items: &[CompletionItem], typed: impl Fn(&CompletionItem) -> Option<S
         let matches = match (&item.command, &item.postfix) {
             (Some(command), _) => command.matches(matcher),
             (_, Some(_)) => name.starts_with(&matcher.prefix),
-            _ => matcher.matches(name),
+            _ => matcher.matches(name) || item.also.as_ref().is_some_and(|also| matcher.matches(also)),
         };
         if !matches {
             continue;
@@ -392,8 +448,8 @@ fn arrange(items: &[CompletionItem], typed: impl Fn(&CompletionItem) -> Option<S
             index,
             exact,
             whole,
-            start_match: matcher.is_start_match(name),
-            degree: matcher.degree(name),
+            start_match: matcher.is_start_match(name) || item.also.as_ref().is_some_and(|also| matcher.is_start_match(also)),
+            degree: item.also.iter().map(|also| matcher.degree(also)).fold(matcher.degree(name), i32::max),
             name: item.text.clone(),
         });
     }
@@ -438,6 +494,7 @@ fn arrange(items: &[CompletionItem], typed: impl Fn(&CompletionItem) -> Option<S
             .then_with(|| b.degree.cmp(&a.degree))
             // `StatisticsWeigher`.
             .then_with(|| choices.weight(&items[b.index].match_text).cmp(&choices.weight(&items[a.index].match_text)))
+            .then_with(|| items[a.index].rank.cmp(&items[b.index].rank))
     });
     let by_relevance: Vec<usize> = found.iter().map(|found| found.index).collect();
     let mut model: Vec<usize> = Vec::new();
@@ -542,6 +599,7 @@ impl Editor {
 
     /// `StatisticsUpdate.DocumentChangeListener`: a change in the text of the last choice takes it back.
     pub(super) fn choice_changed(&mut self, change: &crate::DocumentChange, cx: &mut Context<Self>) {
+        self.completion.unanswered = None;
         let Some(choice) = &mut self.completion.choice else { return };
         let is_inside = choice.range.start < change.range.start && change.range.start < choice.range.end;
         match crate::apply_change(choice.range.clone(), change).filter(|_| !is_inside) {
@@ -574,6 +632,7 @@ impl Editor {
     /// The same, for Type-Matching Completion with `is_smart`: servers have nothing else to say then, but what Jolt adds to it
     /// is left out, as those add it to `CompletionType.BASIC` only.
     fn complete_for(&mut self, explicit: bool, is_smart: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let presses = if explicit { self.count_presses(is_smart) } else { 0 };
         self.close_completion(cx);
         if explicit {
             CompletionStatistics::settle(cx);
@@ -596,7 +655,7 @@ impl Editor {
         self.open_session(caret, explicit || settings.select_by_characters, window, cx);
         if let Some(session) = &mut self.completion.session {
             (session.explicit, session.request, session.documents) = (explicit, Some(request), settings.documentation);
-            session.is_smart = is_smart;
+            (session.is_smart, session.presses) = (is_smart, presses);
             session._longest_wait = explicit.then(|| {
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(LONGEST_WAIT).await;
@@ -620,32 +679,9 @@ impl Editor {
         }
         self.close_completion(cx);
         self.open_session(place.start, true, window, cx);
-        let item = |text: String| {
-            let text = SharedString::from(text);
-            CompletionItem {
-                text: text.clone(),
-                tail: "".into(),
-                type_text: "".into(),
-                icon: None,
-                bold: false,
-                strikeout: false,
-                match_text: text.clone(),
-                sort_text: None,
-                before: Some(0),
-                after: (0, 0),
-                insert: text,
-                is_snippet: false,
-                is_callable: false,
-                is_word: false,
-                template: None,
-                postfix: None,
-                command: None,
-                details: Rc::new(|_| None),
-            }
-        };
         if let Some(session) = &mut self.completion.session {
             session.is_choice = true;
-            session.list.items = choices.into_iter().map(item).collect();
+            session.list.items = choices.into_iter().map(CompletionItem::new).collect();
         }
         self.show_completion(true, window, cx);
     }
@@ -697,6 +733,8 @@ impl Editor {
         self.completion.session = Some(Session {
             explicit: false,
             is_smart: false,
+            presses: 0,
+            path: None,
             focused,
             touched: false,
             is_choice: false,
@@ -711,6 +749,7 @@ impl Editor {
             list: CompletionList::default(),
             arranged: Arranged::default(),
             lookup: None,
+            opened: None,
             details: HashMap::new(),
             documented: None,
             _documentation: None,
@@ -734,29 +773,42 @@ impl Editor {
             let asked = this.update_in(cx, |this, window, cx| {
                 if is_smart {
                     let asked = provider.and_then(|provider| provider.suggest(caret, false, cx));
-                    return (asked, None, Vec::new(), (Vec::new(), false), false);
+                    return (asked, None, Vec::new(), (Vec::new(), false), (None, false), false);
                 }
                 this.offer_commands(window, cx);
                 // With two dots there is nothing else to wait for.
                 let is_filtered = this.completion.session.as_ref().is_some_and(|session| this.wants_only_commands(session));
                 let asked = provider.filter(|_| !is_filtered).and_then(|provider| provider.suggest(caret, !explicit, cx));
-                let wanted = if is_filtered { Words::None } else { this.words_to_suggest(asked.is_some(), explicit) };
+                let path = if is_filtered { None } else { this.path_to_suggest(explicit) };
+                let is_path = path.as_ref().is_some_and(|path| path.kind != PathKind::Text);
+                let wanted = if is_filtered || is_path { Words::None } else { this.words_to_suggest(asked.is_some(), explicit) };
                 let text = this.document.rope().clone();
-                let templates = if is_filtered { Vec::new() } else { this.suggested_templates(caret, explicit, cx) };
+                let templates = if is_filtered || is_path { Vec::new() } else { this.suggested_templates(caret, explicit, cx) };
                 let postfixes = this.suggested_postfixes(caret, cx);
                 let has_others = asked.is_some() && this.has_server_postfixes();
                 // There are words to add once a part of one is typed.
                 let is_incomplete = !explicit && wanted == Words::Typed && this.identifier_start(caret) == caret;
                 let words = (wanted != Words::None).then(|| cx.background_spawn(async move { suggestions(&text, caret, wanted) }));
-                (asked, words, templates, (postfixes, has_others), is_incomplete)
+                let presses = this.completion.session.as_ref().map_or(0, |session| session.presses);
+                let files = path.as_ref().and_then(|path| this.suggested_files(path, presses, cx));
+                if let Some(session) = &mut this.completion.session {
+                    session.path = path;
+                }
+                (asked, words, templates, (postfixes, has_others), (files, is_path), is_incomplete)
             });
-            let (asked, words, templates, (postfixes, has_others), is_incomplete) = asked.unwrap_or_default();
+            let (asked, words, templates, (postfixes, has_others), (files, is_path), is_incomplete) = asked.unwrap_or_default();
             let mut found = match asked {
                 Some(asked) => asked.await,
                 None => CompletionList::default(),
             };
             // The server's own instead, unless it knows nothing here (yet).
             let postfixes = if has_others && !found.items.is_empty() { Vec::new() } else { postfixes };
+            // Where the text can only be a path a server has nothing to add to the files. In a string it knows what that is for.
+            if let Some(files) = files.filter(|files| is_path || found.items.is_empty() || files.is_extended) {
+                found.items.retain(|item| !item.is_file && !files.is_all);
+                found.is_incomplete |= files.is_incomplete;
+                found.items.extend(files.items().await);
+            }
             if let Some(words) = words {
                 found.items.extend(words.await.into_iter().map(super::word_completion::item));
             }
@@ -889,11 +941,13 @@ impl Editor {
             }
             // A new list for the text since the last one.
             let tell = session.explicit && (is_new || session.shows_empty);
+            let unanswered = (session.caret, session.presses);
             if session.list.is_incomplete && session.asked_at != session.caret && self.ask_again(window, cx) {
                 return;
             }
             self.close_completion(cx);
             if tell {
+                self.completion.unanswered = Some(unanswered);
                 self.information_hint(NO_SUGGESTIONS, cx);
             }
             return;
@@ -1002,7 +1056,8 @@ impl Editor {
                 });
                 let (font, size) = self.font(cx);
                 let lookup = Lookup::open(contents, anchor, font, size, on_event, window, cx);
-                self.completion.session.as_mut().expect("just seen").lookup = Some(lookup);
+                let session = self.completion.session.as_mut().expect("just seen");
+                (session.lookup, session.opened) = (Some(lookup), Some(std::time::Instant::now()));
             }
         }
         self.document_completion(window, cx);
@@ -1071,7 +1126,29 @@ impl Editor {
             return Rc::default();
         }
         let is_inside = self.document.rope().get_char(session.caret).is_some_and(is_identifier_part);
-        completion_tips(is_inside, session.explicit, self.one_line, settings, cx)
+        let tips = completion_tips(is_inside, session.explicit, self.one_line, settings, cx);
+        // `FilePathCompletionContributor`.
+        let is_extendable = session.presses == 1 && self.project_files.is_some();
+        let finds_more = is_extendable && session.path.as_ref().is_some_and(|path| path.kind != PathKind::Shell);
+        match ActionShortcuts::text("CodeCompletion", cx).filter(|shortcut| finds_more && !shortcut.is_empty()) {
+            Some(shortcut) => {
+                let tip = format!("Press {shortcut} again to search for all matching project files").into();
+                Rc::new([tip].into_iter().chain(tips.iter().cloned()).collect())
+            }
+            None => tips,
+        }
+    }
+
+    /// `isRepeatedInvocation`, `nextInvocationCount`: how often the list has been asked for, with this time.
+    fn count_presses(&mut self, is_smart: bool) -> usize {
+        let caret = self.caret_offset();
+        let unanswered = self.completion.unanswered.take().filter(|(at, _)| *at == caret).map(|(_, presses)| presses);
+        let session = self.completion.session.as_ref().filter(|session| {
+            // `mayBeNoticed`.
+            let may_be_noticed = || session.opened.is_some_and(|opened| opened.elapsed() > NOTICED_AFTER);
+            session.is_smart == is_smart && !session.is_choice && (session.explicit || may_be_noticed())
+        });
+        session.map(|session| session.presses).or(unanswered).map_or(1, |before| (before + 1).max(2))
     }
 
     fn on_completion_event(&mut self, event: LookupEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1310,7 +1387,9 @@ impl Editor {
             let explicit = session.explicit;
             return self.complete(explicit, window, cx);
         }
-        if !goes_on && (left || !added.chars().all(|character| is_identifier_part(character) || character == '-')) {
+        let is_path = session.path.is_some();
+        let is_part = |character: char| is_identifier_part(character) || character == '-' || character == '.' && is_path;
+        if !goes_on && (left || !added.chars().all(is_part)) {
             return self.close_completion(cx);
         }
         if caret < session.asked_at && session.asked_at - caret > 0 && session.request.is_some() && session.lookup.is_none() {
@@ -1364,6 +1443,12 @@ impl Editor {
                     })
                 };
                 if session.arranged.items.iter().any(matches) { Typed::AddToPrefix } else { Typed::Hide }
+            }
+            // `FileReferenceCharFilter`.
+            '.' if session.path.is_some() => Typed::AddToPrefix,
+            // `XmlCharFilter`.
+            '"' | '\'' if session.focused && session.path.as_ref().is_some_and(|path| path.kind == PathKind::Address) => {
+                Typed::SelectAndFinish
             }
             // `LiveTemplateCharFilter`.
             _ if session.is_choice && !CompletionSettings::get(cx).select_by_characters => Typed::Hide,
@@ -1498,6 +1583,7 @@ impl Editor {
         } else {
             self.completion.provider.as_ref().is_some_and(|provider| provider.suggests_after(character, cx))
                 || character == '.' && (self.has_postfixes(cx) || self.has_commands(cx))
+                || matches!(character, '/' | '.' | '@') && self.path_to_suggest(false).is_some()
         };
         if asks && CompletionSettings::get(cx).auto_popup {
             self.complete(false, window, cx);
@@ -1555,8 +1641,14 @@ impl Editor {
             self.choose_command(command, session.invocation, session.offered, window, cx);
             return false;
         }
-        let end = if replace { (caret + item.after.1).max(self.identifier_end(caret)) } else { caret + item.after.0 };
-        let end = end.min(self.document.len_chars());
+        let end = match item.replaces {
+            Some((_, after)) => caret + after,
+            None if replace => (caret + item.after.1).max(self.identifier_end(caret)),
+            None => caret + item.after.0,
+        };
+        let has_slash = item.opens && self.document.rope().get_char(end) == Some('/');
+        let end = (end + usize::from(has_slash)).min(self.document.len_chars());
+        let start = item.replaces.map_or(typed.start, |(before, _)| session.asked_at.saturating_sub(before));
         let place = self.position_of(end);
         let rest = self.document.line_slice(place.line, place.column, self.document.line_len(place.line));
         let takes_nothing = calls::takes_nothing(&item.tail, &item.type_text);
@@ -1565,23 +1657,24 @@ impl Editor {
             .then(|| calls::inserted(&item.insert, takes_nothing, &rest, character, &CompletionSettings::get(cx)))
             .flatten();
         let is_snippet = item.is_snippet && call.is_none();
-        let snippet = if is_snippet { Snippet::parse(&item.insert, self.snippet_variables(typed.start..end)) } else { Snippet::default() };
+        let snippet = if is_snippet { Snippet::parse(&item.insert, self.snippet_variables(start..end)) } else { Snippet::default() };
         let insert = match &call {
             Some(call) => call.text.clone(),
             None if is_snippet => snippet.text.clone(),
+            None if item.opens => format!("{}/", item.insert),
             None => item.insert.to_string(),
         };
         // Among what follows if it goes past a parenthesis there.
         let length = insert.chars().count();
         let inside = call.as_ref().map_or(length, |call| call.caret.min(length));
-        let main = typed.start..end;
+        let main = start..end;
 
         // The other carets, where the same is typed.
-        let prefix = self.document.text(typed.start, caret);
+        let prefix = self.document.text(start, caret);
         let mut changes = vec![Change { range: main.clone(), text: insert.clone(), caret: Some(inside), selects: None }];
         for (_, other) in self.secondary.clone() {
             let other = self.char_index(other);
-            let start = other.checked_sub(typed.len()).filter(|start| self.document.text(*start, other) == prefix).unwrap_or(other);
+            let start = other.checked_sub(caret - start).filter(|start| self.document.text(*start, other) == prefix).unwrap_or(other);
             let change = Change { range: start..other, text: insert.clone(), caret: Some(inside), selects: None };
             if changes.iter().all(|known| known.range.end <= change.range.start || change.range.end <= known.range.start) {
                 changes.push(change);
@@ -1629,6 +1722,10 @@ impl Editor {
         let takes_character = call.is_some_and(|call| call.takes_character);
         // As inserting a method does in IntelliJ's own languages (`ParenthesesInsertHandler`'s callers).
         self.show_parameters_automatically(window, cx);
+        if item.opens && CompletionSettings::get(cx).auto_popup {
+            // `scheduleAutoPopup`.
+            self.complete(false, window, cx);
+        }
         let run = |details: CompletionDetails, window: &mut Window, cx: &mut Context<Self>| {
             if let Some(run) = details.run {
                 window.defer(cx, move |window, cx| run(window, cx));
@@ -1680,26 +1777,7 @@ mod tests {
     use super::*;
 
     fn item(text: &str, sort: &str) -> CompletionItem {
-        CompletionItem {
-            text: text.to_owned().into(),
-            tail: "".into(),
-            type_text: "".into(),
-            icon: None,
-            bold: false,
-            strikeout: false,
-            match_text: text.to_owned().into(),
-            sort_text: Some(sort.to_owned().into()),
-            before: None,
-            after: (0, 0),
-            insert: text.to_owned().into(),
-            is_snippet: false,
-            is_callable: false,
-            is_word: false,
-            template: None,
-            postfix: None,
-            command: None,
-            details: Rc::new(|_| None),
-        }
+        CompletionItem { sort_text: Some(sort.to_owned().into()), before: None, ..CompletionItem::new(text.to_owned()) }
     }
 
     /// A press in the documentation beside the list brings it the focus, and the list stays; Escape there closes only that.

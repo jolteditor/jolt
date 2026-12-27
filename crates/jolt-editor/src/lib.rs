@@ -80,6 +80,7 @@ pub use editor::navigation::{NAVIGATION, NavigationProvider, USAGES};
 pub use editor::occurrences::{Occurrence, OccurrenceProvider};
 pub use editor::offered_commands::{CommandPreview, CommandProvider, CommandRequest, FoundCommand};
 pub use editor::parameter_info::ParameterInfoProvider;
+pub use editor::path_suggestions::ProjectFiles;
 pub use editor::postfix::Expressions;
 pub use editor::renaming::{REFACTORINGS, RefactoringProvider, Refactorings};
 pub use editor::semantic::SemanticProvider;

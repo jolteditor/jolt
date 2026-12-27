@@ -85,27 +85,7 @@ pub(super) fn suggestions(text: &ropey::Rope, caret: usize, wanted: Words) -> Ve
 
 /// `createWordSuggestion`.
 pub(super) fn item((word, before): (String, usize)) -> CompletionItem {
-    let text = SharedString::from(word);
-    CompletionItem {
-        text: text.clone(),
-        tail: "".into(),
-        type_text: "".into(),
-        icon: Some(jolt_ui::icons::nodes::WORD.into()),
-        bold: false,
-        strikeout: false,
-        match_text: text.clone(),
-        sort_text: None,
-        before: Some(before),
-        after: (0, 0),
-        insert: text,
-        is_snippet: false,
-        is_callable: false,
-        is_word: true,
-        template: None,
-        postfix: None,
-        command: None,
-        details: Rc::new(|_| None),
-    }
+    CompletionItem { icon: Some(jolt_ui::icons::nodes::WORD.into()), before: Some(before), is_word: true, ..CompletionItem::new(word) }
 }
 
 #[cfg(test)]

@@ -1325,19 +1325,11 @@ impl CompletionProvider for MadeUpSuggestions {
                 icon: kind.and_then(completion_icon).map(Into::into),
                 bold: kind == Some(CompletionItemKind::KEYWORD),
                 strikeout: kind == Some(CompletionItemKind::VALUE),
-                match_text: text.clone(),
-                sort_text: None,
                 before: None,
-                after: (0, 0),
                 insert: snippet.clone().unwrap_or_else(|| text.clone()),
                 is_snippet: snippet.is_some(),
                 is_callable: kind.is_some_and(|kind| CALLABLE.contains(&kind)),
-                is_word: false,
-                template: None,
-                postfix: None,
-                command: None,
-                details: Rc::new(|_| None),
-                text,
+                ..CompletionItem::new(text)
             }
         });
         let found = CompletionList { items: items.collect(), is_incomplete: false };
@@ -1370,9 +1362,8 @@ const CALLABLE: [CompletionItemKind; 6] = [
 fn completion_item(client: &Client, path: &Path, suggestion: jolt_lsp::Suggestion) -> CompletionItem {
     let text = |text: Option<&str>| gpui::SharedString::from(text.unwrap_or_default().to_owned());
     let kind = suggestion.kind();
-    let (client, path) = (client.clone(), path.to_owned());
+    let (client, path, label) = (client.clone(), path.to_owned(), text(Some(suggestion.label())));
     CompletionItem {
-        text: text(Some(suggestion.label())),
         tail: text(suggestion.tail()),
         type_text: text(suggestion.type_text()),
         icon: kind.and_then(completion_icon).map(Into::into),
@@ -1384,11 +1375,8 @@ fn completion_item(client: &Client, path: &Path, suggestion: jolt_lsp::Suggestio
         after: suggestion.after,
         insert: suggestion.text.clone().into(),
         is_snippet: suggestion.is_snippet,
+        is_file: matches!(kind, Some(CompletionItemKind::FILE | CompletionItemKind::FOLDER)),
         is_callable: kind.is_some_and(|kind| CALLABLE.contains(&kind)),
-        is_word: false,
-        template: None,
-        postfix: None,
-        command: None,
         details: Rc::new(move |cx| {
             let asked = client.suggestion_details(&path, &suggestion)?;
             let client = client.clone();
@@ -1408,6 +1396,7 @@ fn completion_item(client: &Client, path: &Path, suggestion: jolt_lsp::Suggestio
                 CompletionDetails { documentation: Some(shown_documentation(details.documentation)), edits: details.edits, run }
             }))
         }),
+        ..CompletionItem::new(label)
     }
 }
 

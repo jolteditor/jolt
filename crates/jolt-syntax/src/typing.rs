@@ -159,7 +159,7 @@ impl Syntax {
     }
 }
 
-fn collect(node: Node, range: &Range<usize>, found: &mut Vec<(Range<usize>, Literal)>) {
+pub(crate) fn collect(node: Node, range: &Range<usize>, found: &mut Vec<(Range<usize>, Literal)>) {
     let Some(kind) = literal(node) else {
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {

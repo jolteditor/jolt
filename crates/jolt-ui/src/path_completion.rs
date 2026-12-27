@@ -51,7 +51,7 @@ pub struct FileTypes {
 impl gpui::Global for FileTypes {}
 
 impl FileTypes {
-    fn get(cx: &App) -> Self {
+    pub fn get(cx: &App) -> Self {
         cx.try_global::<Self>().copied().unwrap_or(Self { icon: |_| "fileTypes/text.svg", is_ignored: |_| false })
     }
 }
