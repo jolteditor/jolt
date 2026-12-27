@@ -128,6 +128,10 @@ struct State {
     /// The tabs as laid out last, for the keys.
     strip: Rc<Cell<Option<Strip>>>,
     menu: ContextMenu,
+    /// Around the page.
+    page: FocusHandle,
+    /// The tab whose page was shown last.
+    shown: usize,
 }
 
 impl TabbedPane {
@@ -203,7 +207,7 @@ impl TabbedPane {
         self
     }
 
-    /// Told the tab the user chose. Where the page had the focus, the owner gives it to the new one.
+    /// Told the tab the user chose.
     pub fn on_select(mut self, on_select: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.style.on_select = Some(Rc::new(on_select));
         self
@@ -482,6 +486,16 @@ impl State {
     }
 }
 
+/// `requestFocusForVisibleComponent`: the page's first component is the next to get the focus, and without one the tabs keep it. A
+/// page that had the focus hands it on like this when another is shown.
+fn pass_focus_to_page(tabs: &FocusHandle, page: &FocusHandle, window: &mut Window, cx: &mut App) {
+    window.focus(page, cx);
+    window.focus_next(cx);
+    if page.is_focused(window) || !page.contains_focused(window, cx) {
+        window.focus(tabs, cx);
+    }
+}
+
 impl RenderOnce for TabbedPane {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| State {
@@ -490,23 +504,32 @@ impl RenderOnce for TabbedPane {
             button: Default::default(),
             strip: Default::default(),
             menu: ContextMenu::default(),
+            page: cx.focus_handle(),
+            shown: self.style.selected,
         });
         let (kept, strip) = (state.read(cx).focus.clone(), state.read(cx).strip.clone());
         let focus = self.focus.unwrap_or(kept).tab_stop(self.style.enabled && self.style.focusable);
         let menu = state.read(cx).menu.render(window);
+        let page_focus = state.read(cx).page.clone();
+        if std::mem::replace(&mut state.as_mut(cx).shown, self.style.selected) != self.style.selected
+            && page_focus.contains_focused(window, cx)
+        {
+            let (focus, page) = (focus.clone(), page_focus.clone());
+            window.defer(cx, move |window, cx| pass_focus_to_page(&focus, &page, window, cx));
+        }
         let style = self.style;
         let row = TabRow { style: style.clone(), state, focus: focus.clone(), drawn: None };
         let theme = cx.theme();
         let side = style.placement.is_side();
         let keys = {
-            let (style, focus) = (style.clone(), focus.clone());
+            let (style, focus, page_focus) = (style.clone(), focus.clone(), page_focus.clone());
             move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
                 let key = event.keystroke.key.as_str();
                 let (modifiers, focused) = (event.keystroke.modifiers, focus.is_focused(window));
                 let pages = matches!(key, "pageup" | "pagedown");
                 match (modifiers.control && modifiers.number_of_modifiers() == 1, key) {
                     // `requestFocusForVisibleComponent`: the page's first component is the next to get the focus.
-                    (true, "down") if focused => window.focus_next(cx),
+                    (true, "down") if focused => pass_focus_to_page(&focus, &page_focus, window, cx),
                     // `requestFocus`.
                     (true, "up") if style.focusable => window.focus(&focus, cx),
                     // The tabs' own keys, or those that work in the page as well.
@@ -544,6 +567,7 @@ impl RenderOnce for TabbedPane {
             .when(side, |page| page.h_full().min_w_0())
             .when(!side, |page| page.w_full().min_h_0())
             .overflow_hidden()
+            .track_focus(&page_focus)
             .bg(theme.color_or("Panel.background", 0x2B2D30))
             .pt(insets.top)
             .pr(insets.right)
@@ -727,6 +751,7 @@ impl Element for TabRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::AppContext as _;
 
     /// The widths of tabs named "General", "Code Style", "Inspections", "Compiler", "Debugger" and "Terminal".
     const MANY: [f32; 6] = [70., 88., 91., 76., 82., 75.];
@@ -843,5 +868,61 @@ mod tests {
         assert_eq!(go("left", 130., Left, None), [3, 4, 5, 0, 1, 2]);
         assert_eq!(go("down", 130., Right, None), [1, 2, 0, 4, 5, 3]);
         assert_eq!(go("right", 130., Right, None), [3, 4, 5, 0, 1, 2]);
+    }
+
+    /// Pages with two fields, one and none.
+    struct Pages {
+        selected: usize,
+        fields: Vec<gpui::Entity<crate::text_field::TextField>>,
+        tabs: FocusHandle,
+    }
+
+    impl gpui::Render for Pages {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let fields = match self.selected {
+                0 => &self.fields[..2],
+                1 => &self.fields[2..],
+                _ => &[],
+            };
+            TabbedPane::new("pane", ["A", "B", "C"].map(Tab::new).into(), self.selected)
+                .focus_handle(self.tabs.clone())
+                .page(div().children(fields.iter().cloned()))
+        }
+    }
+
+    #[gpui::test]
+    fn a_page_hands_its_focus_to_the_next_one(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let window = cx.add_window(|_, cx| Pages {
+            selected: 0,
+            fields: (0..3).map(|_| cx.new(crate::text_field::TextField::new)).collect(),
+            tabs: cx.focus_handle(),
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let focus = |pages: &Pages, cx: &App| -> Vec<FocusHandle> {
+            pages.fields.iter().map(|field| gpui::Focusable::focus_handle(field, cx)).chain([pages.tabs.clone()]).collect()
+        };
+        let mut show = |selected: usize, focused: Option<usize>| {
+            window
+                .update(&mut cx, |pages, window, cx| {
+                    pages.selected = selected;
+                    if let Some(focused) = focused {
+                        window.focus(&focus(pages, cx)[focused], cx);
+                    }
+                    cx.notify();
+                })
+                .unwrap();
+            for _ in 0..3 {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.run_until_parked();
+            }
+            window.update(&mut cx, |pages, window, cx| focus(pages, cx).iter().position(|handle| handle.is_focused(window))).unwrap()
+        };
+        assert_eq!(show(0, Some(1)), Some(1));
+        assert_eq!(show(1, None), Some(2));
+        assert_eq!(show(0, None), Some(0));
+        // Without a component to take it, the tabs have it, and keep it on the next page.
+        assert_eq!(show(2, None), Some(3));
+        assert_eq!(show(1, None), Some(3));
     }
 }

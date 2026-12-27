@@ -469,8 +469,8 @@ without a page (`TabbedPaneHeader`).
 - **Works:** tabs at any side of the page, with icons and tooltips; hovered, selected and disabled looks; tabs that don't fit go into more
   rows, the selected one's beside the page, or stay in one row with a button that lists the hidden ones; choosing with the mouse and with
   the arrow keys, Ctrl+Page Up and Ctrl+Page Down (within the row, round its ends, and from row to row); a click on the selected tab, or
-  Ctrl+Up in the page, focuses the tabs, and Ctrl+Down goes to the page.
-- **Missing:** a page that had the focus doesn't hand it to the next one by itself.
+  Ctrl+Up in the page, focuses the tabs, and Ctrl+Down goes to the page. A page that had the focus hands it to the next one's first
+  component, or to the tabs where that page has none (`requestFocusForVisibleComponent`).
 - **Checked:** the gallery's Tabbed panes page against the reference in Islands Light and Dark, 38 pictures in all: they differ only in
   glyph and pill edges, but for the names of scrolled tabs, which IntelliJ puts in the wrong place (`fork-candidates.md`). Rows for 80
   widths and the keys from each tab match the reference's too. The list of the hidden tabs, as it is on macOS and as on Windows and
