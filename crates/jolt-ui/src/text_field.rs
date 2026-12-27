@@ -27,12 +27,14 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use crate::clipboard::system_selection;
 use crate::mouse_drag::MouseDrag;
 use crate::scrollbar::{Axis, ScrollRange, Scrollbar};
 use gpui::{
     App, AppContext as _, Bounds, Context, CursorStyle, Edges, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, Font, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
-    Point, Render, SharedString, Styled, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, px, size,
+    Focusable, Font, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, SharedString, Styled, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point,
+    px, size,
 };
 
 use crate::text_metrics::{java_advances_width, java_string_width};
@@ -56,7 +58,7 @@ pub struct TextFieldKey {
 /// The field's key context, under the editor keymap's "Editor": its bindings come first.
 const KEY_CONTEXT: &str = "TextField";
 /// What a text area has besides, one that takes tabs, and one that takes Enter.
-const AREA_KEY_CONTEXT: &str = "TextArea";
+pub(crate) const AREA_KEY_CONTEXT: &str = "TextArea";
 const TABS_KEY_CONTEXT: &str = "TextAreaTabs";
 const BREAKS_KEY_CONTEXT: &str = "TextAreaBreaks";
 /// `JTextArea.getTabSize` and `PlainDocument`'s: from one tab stop to the next, in widths of an "m".
@@ -367,6 +369,10 @@ pub struct TextField {
     pressed: Option<Point<Pixels>>,
     /// A press that goes on selecting, and where what it selects starts.
     drag: Option<(MouseDrag, usize)>,
+    /// The middle button went down here.
+    middle_pressed: bool,
+    /// What it last told the system is selected.
+    shared: (usize, usize),
     undo: Vec<Edit>,
     redo: Vec<Edit>,
     /// See [`Self::was_edited`].
@@ -446,6 +452,8 @@ impl TextField {
             area: Bounds::default(),
             pressed: None,
             drag: None,
+            middle_pressed: false,
+            shared: (0, 0),
             undo: Vec::new(),
             redo: Vec::new(),
             edited: false,
@@ -1272,6 +1280,28 @@ impl TextField {
         cx.notify();
     }
 
+    /// `DefaultCaret.updateSystemSelection`: what is selected in the field with the focus can be pasted with the middle button.
+    fn share_selection(&mut self, cx: &mut Context<Self>) {
+        let (start, end) = self.selection();
+        if start < end && self.shared != (start, end) && !self.is_password {
+            let text = self.text.chars().skip(start).take(end - start).collect();
+            // Drawing is no time to change what others may show.
+            cx.defer(move |cx| system_selection::write(text, cx));
+        }
+        self.shared = (start, end);
+    }
+
+    /// `DefaultCaret.mouseClicked` with the middle button: puts the caret there, and what is selected anywhere after it.
+    fn paste_selection(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.middle_pressed)
+            && !self.read_only
+            && let Some(text) = system_selection::read(cx)
+        {
+            let index = self.index_at(event.position);
+            self.replace(index, index, &text, cx);
+        }
+    }
+
     /// Escape takes the text away while there is one, as in every search field (`SearchTextField.toClearTextOnEscape`).
     pub fn clear_on_escape(&mut self) {
         self.clears_on_escape = true;
@@ -1377,6 +1407,9 @@ impl Render for TextField {
             self.caret_visible = true;
             self.blink_epoch += 1;
         }
+        if focused && system_selection::EXISTS {
+            self.share_selection(cx);
+        }
         let caret_visible = self.caret_visible;
         let caret_hidden = self.caret_hidden;
         let left_margin = self.left_margin;
@@ -1414,6 +1447,18 @@ impl Render for TextField {
                             }
                         }))
                         .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                        .when(system_selection::EXISTS, |field| {
+                            field
+                                .on_mouse_down(
+                                    MouseButton::Middle,
+                                    cx.listener(|this, _, window, _| {
+                                        window.prevent_default();
+                                        this.middle_pressed = true;
+                                    }),
+                                )
+                                .on_mouse_up(MouseButton::Middle, cx.listener(Self::paste_selection))
+                                .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, _, _, _| this.middle_pressed = false))
+                        })
                         .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
                             let row = this.layout.as_ref().map_or(px(16.), |layout| layout.line_height);
                             let Some([vertical, horizontal]) = this.bars.as_ref() else { return };
@@ -1844,6 +1889,35 @@ mod tests {
 
     fn drag(at: (f32, f32), cx: &mut VisualTestContext) {
         cx.simulate_mouse_move(point(px(at.0), px(at.1)), MouseButton::Left, Modifiers::default());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn the_middle_button_pastes_what_is_selected(cx: &mut TestAppContext) {
+        let (field, mut cx) = line("one two", cx);
+        let cx = &mut cx;
+        cx.update(|window, _| window.activate_window());
+        field.update(cx, |field, cx| field.select_range(4, 7, cx));
+        cx.run_until_parked_with_frame();
+        cx.update(|_, cx| assert_eq!(system_selection::read(cx).as_deref(), Some("two")));
+        // Without a selection, the last one stays.
+        field.update(cx, |field, cx| field.select_range(7, 7, cx));
+        cx.run_until_parked_with_frame();
+        let start = cx.update(|window, cx| field.read(cx).bounds_at(0, window, cx).expect("a caret").center());
+        cx.simulate_mouse_down(start, MouseButton::Middle, Modifiers::none());
+        cx.simulate_mouse_up(start, MouseButton::Middle, Modifiers::none());
+        assert_eq!(field.read_with(cx, |field, _| (field.text().to_string(), field.caret)), ("twoone two".into(), 3));
+        // Not let go on the field.
+        cx.simulate_mouse_down(start, MouseButton::Middle, Modifiers::none());
+        cx.simulate_mouse_up(point(px(5000.), px(5000.)), MouseButton::Middle, Modifiers::none());
+        assert_eq!(field.read_with(cx, |field, _| field.text().to_string()), "twoone two");
+        // A password isn't given away.
+        field.update(cx, |field, cx| {
+            field.is_password = true;
+            field.select_range(0, 5, cx);
+        });
+        cx.run_until_parked_with_frame();
+        cx.update(|_, cx| assert_eq!(system_selection::read(cx).as_deref(), Some("two")));
     }
 
     #[gpui::test]

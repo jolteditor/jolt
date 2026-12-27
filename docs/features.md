@@ -556,6 +556,8 @@ chooses its viewer with one.
     field's caret is fainter and doesn't blink. The empty text of a form's field hides while the field has the focus.
   - Owners that handle keys (popup lists, Search Everywhere, speed search, find bar) claim them
     first.
+  - On Linux a middle click pastes what was selected last in any program (`Toolkit.getSystemSelection`), and what is selected in a
+    field can be pasted that way elsewhere. By a test only.
   - Search fields show the hand over their clickable icons.
   - Search history (`search_history.rs`, `SearchTextField`): the last five searches. A press on the icon, ⌥↓ or Show Search History
     lists them, ⌥↑ goes back through them; one is remembered as the field loses the focus or its list opens. Kept between runs for
@@ -566,7 +568,8 @@ chooses its viewer with one.
   scroll, for each place of the caret.
   A field with a history and its list against the reference in Islands Light and Dark: 12 pictures without differences; the order of
   ⌥↑, what is remembered, the list's place. Not checked: the list on screen.
-- **Missing:** field tooltips (but for the settings' search), camel-hump word
+- **Missing:** dropping text dragged from an editor or another program (gpui tells only of files); the middle click in editors on
+  Linux (`EditorPasteFromX11`); field tooltips (but for the settings' search), camel-hump word
   moves, kill ring actions, the word iterator for ideographs and kana. The browse button's chooser starts in the folder used last,
   not at the field's path.
 

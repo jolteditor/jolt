@@ -250,6 +250,33 @@ pub fn read(cx: &App) -> Option<String> {
     item(cx)?.text()
 }
 
+/// The text selected last in any program (`Toolkit.getSystemSelection`), which a middle click pastes. Only Linux has it.
+pub mod system_selection {
+    use super::*;
+
+    pub const EXISTS: bool = cfg!(any(target_os = "linux", target_os = "freebsd"));
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn write(text: String, cx: &mut App) {
+        if !cx.has_global::<Private>() {
+            cx.write_clipboard(gpui::ClipboardKind::Primary, ClipboardItem::new_string(text));
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn read(cx: &App) -> Option<String> {
+        cx.read_clipboard(gpui::ClipboardKind::Primary).filter(|_| !cx.has_global::<Private>())?.text()
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    pub fn write(_: String, _: &mut App) {}
+
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    pub fn read(_: &App) -> Option<String> {
+        None
+    }
+}
+
 /// What was said of the text by [`write_copied`], if an editor copied it.
 pub fn copied(cx: &App) -> Option<Copied> {
     copied_with(&item(cx)?)
