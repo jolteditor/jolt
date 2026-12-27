@@ -103,7 +103,7 @@ fn rectangle(doc: &Document, start: Place, end: Place) -> Vec<Span> {
 
 impl Editor {
     /// The place under the mouse, which may be past the line's end (`xyToLogicalPosition`).
-    pub(super) fn place_at(&self, point: Point<Pixels>, window: &Window, cx: &App) -> Place {
+    pub(super) fn place_at(&self, point: Point<Pixels>, on_character: bool, window: &Window, cx: &App) -> Place {
         let metrics = self.metrics(cx);
         let bounds = self.painted.get();
         let projection = self.projection(cx);
@@ -112,7 +112,7 @@ impl Editor {
         let line = row.min(doc.line_count() - 1);
         let line = projection.as_ref().map_or(line, |view| view.text_row(line));
         let x = point.x - self.text_left(bounds, &self.gutter(cx), cx) + self.scroll.x;
-        let freedom = caret_moves::Freedom { past_end: true, ..self.freedom(cx) };
+        let freedom = caret_moves::Freedom { past_end: true, on_character, ..self.freedom(cx) };
         let spot = self.free_spot_in_row(line, x, freedom, window, cx);
         let past = spot.place.column.saturating_sub(doc.line_len(line));
         let visual = Position { line, column: spot.place.column - past };
@@ -130,7 +130,7 @@ impl Editor {
         let press = Press {
             button: event.button,
             in_gutter,
-            from: self.place_at(event.position, window, cx),
+            from: self.place_at(event.position, false, window, cx),
             before: if gesture.toggle { self.carets() } else { Vec::new() },
             created,
             dragged: false,
@@ -142,7 +142,7 @@ impl Editor {
             return false;
         }
         self.drag = Some(Granularity::Character);
-        let position = self.position_at(event.position, window, cx);
+        let position = self.place_in_text(self.place_under(event.position, window, cx));
         if gesture.rectangle_to {
             // From the first caret's selection to here.
             let anchor = self.carets()[0].lead;
@@ -199,7 +199,7 @@ impl Editor {
             }
             return false;
         }
-        let place = self.place_at(self.dragged_to(event.position, cx), window, cx);
+        let place = self.place_at(self.dragged_to(event.position, cx), self.has_block_caret(cx), window, cx);
         let press = self.press.as_mut().unwrap();
         press.target = Some((place, gesture.rectangle || gesture.add_rectangle));
         if press.dragged || place != press.from {

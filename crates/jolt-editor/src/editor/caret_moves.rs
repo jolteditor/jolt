@@ -23,6 +23,8 @@ pub(super) struct Freedom {
     pub past_end: bool,
     /// `isCaretInsideTabs`.
     pub inside_tabs: bool,
+    /// Only on the character under a point, not after it: so a block caret covers what was clicked (`EditorImpl.getTargetPosition`).
+    pub on_character: bool,
 }
 
 /// A place for a caret.
@@ -80,7 +82,26 @@ impl Spot {
             let past = (x - display.x_past_hints(end, shaped, metrics)) / px(metrics.space_width);
             spot.place.column += past.round().max(0.) as usize;
         }
+        // `VisualPosition.leansRight`: else the point is in the half before the place.
+        let hints: f32 = display.gaps.iter().filter(|gap| gap.column == spot.place.column).take(spot.past_hints).map(|gap| gap.width).sum();
+        let place_x = display.x_for_column(spot.place.column, shaped, metrics) + px(hints + spot.in_tab as f32 * metrics.space_width);
+        if freedom.on_character && x <= place_x {
+            spot = spot.a_column_back((document, line), display, freedom);
+        }
         spot
+    }
+
+    fn a_column_back(self, (document, line): (&Document, usize), display: &DisplayLine, freedom: Freedom) -> Self {
+        if self.in_tab > 0 {
+            return Self { in_tab: self.in_tab - 1, ..self };
+        }
+        if self.past_hints > 0 {
+            return Self { past_hints: self.past_hints - 1, ..self };
+        }
+        let Some(column) = self.place.column.checked_sub(1) else { return self };
+        let is_tab = freedom.inside_tabs && document.char_at(line, column) == Some('\t');
+        let in_tab = if is_tab { document.visual_column(line, column + 1) - document.visual_column(line, column) - 1 } else { 0 };
+        Self { place: Position { column, ..self.place }, past_hints: display.gaps_at(column), in_tab }
     }
 }
 
@@ -93,13 +114,13 @@ impl Editor {
 
     pub(super) fn freedom(&self, cx: &App) -> Freedom {
         if self.column_mode {
-            return Freedom { past_end: true, inside_tabs: false };
+            return Freedom { past_end: true, ..Freedom::default() };
         }
         if self.one_line || self.embedded.is_some() || self.document.is_template() {
             return Freedom::default();
         }
         let settings = crate::GeneralSettings::get(cx);
-        Freedom { past_end: settings.virtual_space, inside_tabs: settings.caret_inside_tabs }
+        Freedom { past_end: settings.virtual_space, inside_tabs: settings.caret_inside_tabs, on_character: false }
     }
 
     /// The place in the text for a caret at `at` (`Caret.getOffset`).
@@ -144,12 +165,21 @@ impl Editor {
         document.visual_column(line, column + 1) - document.visual_column(line, column)
     }
 
+    /// Whether the caret is as wide as a character (`EditorUtil.isBlockLikeCaret`).
+    pub(super) fn has_block_caret(&self, cx: &App) -> bool {
+        EditorSettings::get(cx).block_caret && self.embedded.is_none()
+    }
+
     /// The place under `x`, from the text's left, in a row shown.
     pub(super) fn spot_in_row(&self, row: usize, x: Pixels, window: &Window, cx: &App) -> Spot {
-        let view = self.projection(cx);
-        let wrapped = view.as_ref().is_some_and(|view| view.row_end(row).1);
+        self.free_spot_in_row(row, x, self.freedom_in_row(row, cx), window, cx)
+    }
+
+    /// A wrapped row has no space past its end.
+    pub(super) fn freedom_in_row(&self, row: usize, cx: &App) -> Freedom {
+        let wrapped = self.projection(cx).is_some_and(|view| view.row_end(row).1);
         let freedom = self.freedom(cx);
-        self.free_spot_in_row(row, x, Freedom { past_end: freedom.past_end && !wrapped, ..freedom }, window, cx)
+        Freedom { past_end: freedom.past_end && !wrapped, ..freedom }
     }
 
     pub(super) fn free_spot_in_row(&self, row: usize, x: Pixels, freedom: Freedom, window: &Window, cx: &App) -> Spot {
@@ -444,6 +474,31 @@ mod tests {
             (editor.document.contents(), shown.split(" of").next().unwrap_or_default().to_owned())
         };
         window.update(cx, update).unwrap()
+    }
+
+    #[gpui::test]
+    fn a_block_caret_covers_the_character_clicked(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            cx.set_global(crate::GeneralSettings { virtual_space: true, caret_inside_tabs: true, ..Default::default() });
+        });
+        let document = Arc::new(Document::from_text("a\tbc"));
+        let window = cx.add_window(|window, cx| Editor::new(document, window, cx));
+        let clicked = |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
+            let space = editor.metrics(cx).space_width;
+            let at = |columns: f32, on_character| {
+                let freedom = Freedom { on_character, ..editor.freedom_in_row(0, cx) };
+                let spot = editor.free_spot_in_row(0, px(columns * space), freedom, window, cx);
+                (spot.place.column, spot.in_tab)
+            };
+            // In the character's left half, in its right half, and at its start.
+            assert_eq!([0.3, 0.7, 0.].map(|x| at(x, true)), [(0, 0); 3]);
+            assert_eq!([0.3, 0.7].map(|x| at(x, false)), [(0, 0), (1, 0)]);
+            // In a tab, and after the text.
+            assert_eq!([1.7, 2.3, 3.9, 4.4].map(|x| at(x, true)), [(1, 0), (1, 1), (1, 2), (2, 0)]);
+            assert_eq!([5.9, 6.2, 8.7].map(|x| at(x, true)), [(3, 0), (4, 0), (6, 0)]);
+        };
+        window.update(cx, clicked).unwrap();
     }
 
     #[gpui::test]

@@ -7,6 +7,7 @@
 use super::inlay_hints::ShownHints;
 use super::projection::Projection;
 use super::*;
+use crate::char_widths::{CharWidths, next_tab_stop};
 use std::collections::HashMap;
 
 /// What an editor shows, whose lines have widths.
@@ -106,6 +107,27 @@ fn widest(laid_out: &HashMap<usize, f32>, shown: &Shown) -> f32 {
 }
 
 impl Editor {
+    /// How far a place shown is from the text's left, without laying out its line (`visualPositionToXY`): after the hints before
+    /// it, but not those right at it.
+    pub(super) fn x_of_shown(&self, shown: Position, cx: &App) -> f32 {
+        let (view, metrics, (font, size)) = (self.projection(cx), self.metrics(cx), self.font(cx));
+        let document = view.as_ref().map_or(&self.document, |view| &view.doc);
+        let widths = CharWidths::of(&font, size, &metrics, cx);
+        let gaps = self.gaps(shown.line, cx);
+        let mut gaps = gaps.iter().peekable();
+        let tab_width = document.tab_size() as f32 * metrics.space_width;
+        // A wrapped row's text starts at a whole pixel.
+        let start = view.as_ref().and_then(|view| view.text_start(shown.line)).filter(|(column, _)| *column <= shown.column);
+        let (first, mut x) = start.unwrap_or((0, 0.));
+        for (column, character) in document.line(shown.line).chars().enumerate().take(shown.column).skip(first) {
+            while let Some(gap) = gaps.next_if(|gap| gap.column <= column) {
+                x += gap.width;
+            }
+            x = if character == '\t' { next_tab_stop(x, metrics.space_width, tab_width) } else { x + widths.width(character) };
+        }
+        x + shown.column.saturating_sub(document.line_len(shown.line)) as f32 * metrics.space_width
+    }
+
     /// How wide the text is, without the columns to scroll past it.
     pub(super) fn text_width(&self, cx: &App) -> Pixels {
         px(self.with_line_widths(|widths, shown| widths.text_width(shown), cx))
@@ -160,6 +182,17 @@ mod tests {
             assert_eq!(editor.text_width(cx), columns(400.));
             editor.set_scroll_position(point(px(1000.), px(18.)), cx);
             assert_eq!(editor.scroll_position().x, px(1000.));
+        });
+    }
+
+    #[gpui::test]
+    fn places_are_where_the_laid_out_line_has_them(cx: &mut gpui::TestAppContext) {
+        with_editor(cx, "a\tb\u{a0}\t漢字\t\u{0}é\tx", |editor, window, cx| {
+            for column in 0..=editor.document.line_len(0) {
+                let place = Position { line: 0, column };
+                let laid_out = f32::from(editor.x_of(place, window, cx) - editor.x_of(Position { line: 0, column: 0 }, window, cx));
+                assert!((editor.x_of_shown(place, cx) - laid_out).abs() < 0.01, "{column}: {} {laid_out}", editor.x_of_shown(place, cx));
+            }
         });
     }
 

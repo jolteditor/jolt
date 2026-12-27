@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock};
 use ropey::{Rope, RopeSlice};
 
 use crate::line_actions::{advance, visual_column};
+use crate::special_characters;
 
 /// Stands for a line with nothing on it.
 const BLANK: u32 = u32::MAX;
@@ -51,10 +52,11 @@ fn length(line: RopeSlice, tab: usize) -> u32 {
     let mut column = 0;
     for chunk in line.chunks() {
         let text = chunk.trim_end_matches(['\n', '\r']);
-        if text.contains('\t') {
-            column = text.chars().fold(column, |column, ch| advance(column, ch, tab));
+        if text.bytes().all(|byte| (b' '..=b'~').contains(&byte)) {
+            column += text.len();
         } else {
-            column += text.chars().count();
+            let after = |column, ch| if ch == '\t' { advance(column, ch, tab) } else { column + special_characters::columns(ch) };
+            column = text.chars().fold(column, after);
         }
     }
     column as u32
@@ -66,7 +68,7 @@ impl LineColumns {
         Self { of: indent, known: OnceLock::new() }
     }
 
-    /// The columns that lines take, without their breaks.
+    /// How many columns' room lines take, without their breaks.
     pub fn lengths() -> Self {
         Self { of: length, known: OnceLock::new() }
     }
@@ -119,6 +121,8 @@ mod tests {
             all
         };
         assert_eq!(all(&lengths, &rope), [5, 0, 5]);
+        // A character that is shown by its code, as wide as that.
+        assert_eq!(all(&LineColumns::lengths(), &Rope::from_str("é\u{a0}\0b\ta")), [13]);
         for (start, end, text) in [(3, 4, "é"), (0, 1, ""), (2, 5, ""), (0, 0, "\n\tx\n"), (1, 2, "abc")] {
             let change = lengths.before_change(&rope, start, end).unwrap();
             rope.remove(start..end);

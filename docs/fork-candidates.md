@@ -35,6 +35,13 @@ be rediscovered.
   (`EditorUtil.columnsNumber`), so that one can count too many, which is one more step for Right with the caret inside tabs.
 - **Jolt only:** its places are exact, so that these are a point or a step apart.
 
+### Lines wrap too early at characters that may show a name
+
+- **IntelliJ:** a character that has a name for when it can't be seen, such as a joiner, counts as wide as its name where lines are
+  wrapped, also between letters or emoji, where it is shown as it is and takes no room (`TextFonts.measure`).
+- **Jolt:** the same (`CharWidths::width` in `crates/jolt-editor/src/char_widths.rs`).
+- **Fork:** ask `shown_as` with the characters beside it.
+
 ### UI text without kerning
 
 - **IntelliJ:** Java2D lays UI text out from the glyphs' advances alone, so with no kerning, since

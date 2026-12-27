@@ -96,7 +96,7 @@ impl Excerpt {
         let area = width - self.gutter(cx).width - f32::from(scrollbar::THICKNESS);
         let theme = cx.theme();
         let room = projection::Room::new(area, &metrics, &theme.editor_font(), theme.editor_font_size, cx);
-        (projection::wrapped_lines(document, room, projection::wrap_indent(cx)) as i32 * metrics.line_height) as f32
+        (projection::wrapped_lines(document, &room, projection::wrap_indent(cx)) as i32 * metrics.line_height) as f32
     }
 
     /// An editor for it.

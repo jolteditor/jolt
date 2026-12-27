@@ -121,9 +121,13 @@ impl Editor {
         }
         let (end, wrapped) = view.row_end(row);
         let x = point.x - self.text_left(bounds, &self.gutter(cx), cx) + self.scroll.x;
-        let column = view.doc.visual_column(row, end.column);
-        let hints = self.hints_width_before(end, cx);
-        (wrapped && f32::from(x) - hints >= (column as f32 - 0.5) * metrics.space_width).then_some(end)
+        if !wrapped {
+            return None;
+        }
+        let end_x = self.x_of_shown(end, cx);
+        let last = Position { column: end.column.saturating_sub(1), ..end };
+        let half = if self.has_block_caret(cx) { 0. } else { (end_x - self.x_of_shown(last, cx)) / 2. };
+        (f32::from(x) >= end_x - half).then_some(end)
     }
 }
 

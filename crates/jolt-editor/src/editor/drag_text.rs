@@ -117,7 +117,7 @@ impl Editor {
         let Some((start, end)) = self.selection().filter(|_| !in_gutter) else { return false };
         // `isPointAfterSelectionEnd`.
         let after = event.position.x > self.x_of(self.visual_end(end, cx), window, cx)
-            && self.place_at(event.position, window, cx) > (end.line, crate::column::logical(&self.document, end));
+            && self.place_at(event.position, false, window, cx) > (end.line, crate::column::logical(&self.document, end));
         if at < start || at > end || at == end && after {
             return false;
         }

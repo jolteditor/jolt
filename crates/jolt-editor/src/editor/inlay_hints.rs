@@ -550,10 +550,9 @@ impl Editor {
     }
 
     /// The hints' places and widths in columns, for wrapping lines.
-    pub(super) fn hint_columns(&self, cx: &App) -> Vec<projection::Hint> {
+    pub(super) fn hint_widths(&self, cx: &App) -> Vec<projection::Hint> {
         let shown = self.shown_hints(cx);
-        let space = self.metrics(cx).space_width;
-        shown.hints.iter().zip(&*shown.widths).map(|(hint, width)| (hint.offset, (width / space).ceil() as usize)).collect()
+        shown.hints.iter().zip(&*shown.widths).map(|(hint, width)| (hint.offset, *width)).collect()
     }
 
     /// The hints in a line shown.
@@ -561,11 +560,6 @@ impl Editor {
         let hints = self.shown_hints(cx);
         let view = self.projection(cx);
         hints.gaps(line, &self.document, view.as_ref().map_or(&self.document, |view| &view.doc), view.as_deref())
-    }
-
-    /// How much the hints before a place shown move it to the right, not counting those right at it.
-    pub(super) fn hints_width_before(&self, shown: Position, cx: &App) -> f32 {
-        self.gaps(shown.line, cx).iter().filter(|gap| gap.column < shown.column).map(|gap| gap.width).sum()
     }
 
     /// How many of the hints at the caret's place are before it.

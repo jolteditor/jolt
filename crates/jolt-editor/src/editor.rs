@@ -123,6 +123,7 @@ use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, hsla};
 use crate::annotation::{AnnotatedLine, GutterAnnotation, ShownAnnotation};
 use crate::gutter::Annotations;
 
+use crate::char_widths::next_tab_stop;
 use crate::document::Document;
 use crate::error_stripe::{self, ErrorStripe};
 use crate::gutter::{GutterLayout, string_width};
@@ -130,6 +131,7 @@ use crate::letter_spacing::{self, Spacers};
 use crate::metrics::{EditorMetrics, Spacing};
 use crate::replacement::ReplacementPreview;
 use crate::search::{MATCHES_LIMIT, Search, SearchOptions, first_from};
+use crate::special_characters::{self, Brackets};
 use indent_guides::indent_guides;
 use inlay_hints::{Gap, Gaps};
 use jolt_ui::balloon::Position as HintPosition;
@@ -2621,9 +2623,7 @@ impl Editor {
         let xy = |offset: usize| {
             let position = self.position_of(offset);
             let position = view.as_ref().map_or(position, |p| p.visual(position));
-            let column = view.as_ref().map_or(&self.document, |p| &p.doc).visual_column(position.line, position.column);
-            let x = column as f32 * metrics.space_width + self.hints_width_before(position, cx);
-            (x.trunc(), (position.line as i32 * metrics.line_height) as f32)
+            (self.x_of_shown(position, cx).trunc(), (position.line as i32 * metrics.line_height) as f32)
         };
         let (start, end) = (xy(preview.start), xy(preview.end));
         let (gutter, scroll, line_height) = (px(self.gutter(cx).width), self.scroll, metrics.line_height_px());
@@ -2825,10 +2825,9 @@ impl Editor {
         let width = bounds.size.width - px(self.gutter(cx).width);
         let view = self.projection(cx);
         let caret = self.shown_caret(view.as_deref());
-        let visual = crate::column::logical(view.as_ref().map_or(&self.document, |p| &p.doc), caret) + self.in_tab();
         // `visualPositionToXY`, in whole pixels.
-        let hints = self.hints_width_before(caret, cx);
-        let x = self.text_x(cx) + px((visual as f32 * metrics.space_width + hints).trunc()) - self.scroll.x;
+        let in_tab = self.in_tab() as f32 * metrics.space_width;
+        let x = self.text_x(cx) + px((self.x_of_shown(caret, cx) + in_tab).trunc()) - self.scroll.x;
         let y = metrics.line_height_px() * (caret.line + 1) as f32 - self.scroll.y;
         if x < left || x >= left + width || y < px(0.) || y - metrics.line_height_px() >= bounds.size.height {
             return bounds.origin + point(left + width / 3., bounds.size.height / 2.);
@@ -2917,10 +2916,7 @@ impl Editor {
         let view = self.projection(cx);
         let position = self.position_of(offset.min(self.document.len_chars()));
         let position = view.as_ref().map_or(position, |p| p.visual(position));
-        let column = view.as_ref().map_or(&self.document, |p| &p.doc).visual_column(position.line, position.column);
-        let hints = self.hints_width_before(position, cx);
-        let x = (column as f32 * metrics.space_width + hints).trunc();
-        (x, (position.line as i32 * metrics.line_height) as f32)
+        (self.x_of_shown(position, cx).trunc(), (position.line as i32 * metrics.line_height) as f32)
     }
 
     fn render_hint(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -2967,12 +2963,19 @@ impl Editor {
 
     /// The text position under a window point.
     fn position_at(&self, point: Point<Pixels>, window: &Window, cx: &App) -> Position {
-        let place = self.place_under(point, window, cx).place;
-        if self.column_mode { place } else { self.in_text(place) }
+        self.place_in_text(self.spot_under(point, false, window, cx))
+    }
+
+    fn place_in_text(&self, spot: caret_moves::Spot) -> Position {
+        if self.column_mode { spot.place } else { self.in_text(spot.place) }
     }
 
     /// Where a click at a window point puts the caret (`EditorImpl.getTargetPosition`).
     fn place_under(&self, point: Point<Pixels>, window: &Window, cx: &App) -> caret_moves::Spot {
+        self.spot_under(point, self.has_block_caret(cx), window, cx)
+    }
+
+    fn spot_under(&self, point: Point<Pixels>, on_character: bool, window: &Window, cx: &App) -> caret_moves::Spot {
         let metrics = self.metrics(cx);
         let bounds = self.painted.get();
         let gutter = self.gutter(cx);
@@ -2983,7 +2986,8 @@ impl Editor {
         // `yToVisualLine`: what is above a line belongs to it.
         let line = projection.as_ref().map_or(line, |view| view.text_row(line));
         let x = point.x - self.text_left(bounds, &gutter, cx) + self.scroll.x;
-        let spot = self.spot_in_row(line, x, window, cx);
+        let freedom = caret_moves::Freedom { on_character, ..self.freedom_in_row(line, cx) };
+        let spot = self.free_spot_in_row(line, x, freedom, window, cx);
         caret_moves::Spot { place: projection.map_or(spot.place, |view| view.logical(spot.place)), ..spot }
     }
 
@@ -2993,7 +2997,8 @@ impl Editor {
             return;
         }
         let position = event.position;
-        let (target, spot) = (self.position_at(position, window, cx), self.place_under(position, window, cx));
+        let spot = self.place_under(position, window, cx);
+        let target = self.place_in_text(spot);
         window.focus(&self.focus_handle, cx);
         if self.annotation_popup(position, cx) {
             // Its menu shows.
@@ -3053,7 +3058,8 @@ impl Editor {
             self.press_placeholder(event.position, window, cx);
         }
         self.press_link(event, window, cx);
-        let (position, spot) = (self.position_at(event.position, window, cx), self.place_under(event.position, window, cx));
+        let spot = self.place_under(event.position, window, cx);
+        let position = self.place_in_text(spot);
         self.whole_occurrence = false;
         self.wrap_occurrence = false;
         if self.press_carets(event, window, cx) {
@@ -3443,7 +3449,7 @@ impl Editor {
         self.folds_changed(self.document.rope().clone(), start, end, text.chars().count());
         let replaced = self.document.text(start, end);
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
-        let hints = self.hint_columns(cx);
+        let hints = self.hint_widths(cx);
         let (above, gaps) = (self.lens_places(), self.gaps.places());
         let beside = projection::Beside { hints: &hints, above: &above, gaps: &gaps, below: self.gaps.below() };
         self.layout.rewrap(&self.document, start, end, text, projection::wrap_indent(cx), beside);
@@ -5329,8 +5335,7 @@ impl Frame {
                     }
                 }
                 let baseline = f32::from(line_top(line)) as i32 + self.metrics.ascent;
-                let origin = point(x, text_metrics.top_for_baseline(baseline));
-                shaped.paint(origin, text_metrics.line_height(), window, cx);
+                shaped.paint(x, baseline, &text_metrics, window, cx);
                 if let Some(style) = &self.hint_style {
                     for (gap, left) in display.placed_gaps(&shaped, &self.metrics) {
                         let (left, top) = (f32::from(text_x + left), f32::from(line_top(line)));
@@ -5934,7 +5939,7 @@ impl Frame {
             underline: None,
             strikethrough: None,
         };
-        let shaped = display.shape(self.font_size, &[run], window);
+        let shaped = display.shape(self.font_size, &[run], &self.font, window);
         (display, shaped)
     }
 
@@ -6125,14 +6130,39 @@ struct DisplayLine {
     first_column: usize,
     /// The byte offset in `text` of each source character from `first_column`, and the end.
     starts: Vec<usize>,
+    /// Where characters are shown by their codes, in `text`.
+    codes: Vec<std::ops::Range<usize>>,
+    brackets: Brackets,
+    /// The tabs in `text` with other text before them, and the widths of a space and a tab.
+    tabs: Vec<std::ops::Range<usize>>,
+    space_width: f32,
+    tab_width: f32,
     long: bool,
     gaps: Gaps,
     letter_spacing: f32,
 }
 
-/// A line's text laid out: the pieces between its hints, each with where it starts in the text and in the line.
+/// A part of a line's text.
+struct Piece {
+    /// Where it starts in the text and in the line.
+    start: usize,
+    x: Pixels,
+    width: Pixels,
+    line: ShapedLine,
+    of: PieceOf,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PieceOf {
+    Text,
+    /// A character shown by its code, with the brackets around it in their color.
+    Code(Brackets, Hsla),
+    Tab,
+}
+
+/// A line's text laid out: the pieces between its hints, the characters shown by their codes and tabs.
 struct LaidOut {
-    pieces: Vec<(usize, Pixels, ShapedLine)>,
+    pieces: Vec<Piece>,
     /// The pieces to paint, where the letters are spaced and so not at the left of their cells.
     drawn: Vec<ShapedLine>,
     width: Pixels,
@@ -6141,19 +6171,29 @@ struct LaidOut {
 }
 
 impl LaidOut {
-    fn paint(&self, origin: Point<Pixels>, line_height: Pixels, window: &mut Window, cx: &mut App) {
-        for (i, (_, x, piece)) in self.pieces.iter().enumerate() {
-            let piece = self.drawn.get(i).unwrap_or(piece);
-            piece.paint(point(origin.x + *x + self.moved.1, origin.y), line_height, TextAlign::Left, None, window, cx).ok();
+    /// Paints it from `x` on, over the baseline at `y`.
+    fn paint(&self, x: Pixels, y: i32, metrics: &FontMetrics, window: &mut Window, cx: &mut App) {
+        for (i, piece) in self.pieces.iter().enumerate() {
+            let x = x + piece.x + self.moved.1;
+            let line = self.drawn.get(i).unwrap_or(&piece.line);
+            line.paint(point(x, metrics.top_for_baseline(y)), metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+            if let PieceOf::Code(brackets, color) = piece.of {
+                brackets.paint(point(x, px(y as f32)), piece.width, color, window);
+            }
         }
     }
 
     /// The x of a byte of the text, before or after the hints there.
     fn x_for_index(&self, index: usize, past_hints: bool) -> Pixels {
-        let after = self.pieces.partition_point(|(start, ..)| if past_hints { *start <= index } else { *start < index });
-        let (start, x, piece) = &self.pieces[after.saturating_sub(1)];
+        let after = self.pieces.partition_point(|piece| if past_hints { piece.start <= index } else { piece.start < index });
+        let piece = &self.pieces[after.saturating_sub(1)];
         let moved = if index >= self.moved.0 { self.moved.1 } else { px(0.) };
-        *x + piece.x_for_index(index - start) + moved
+        let within = match index - piece.start {
+            0 => px(0.),
+            _ if piece.of != PieceOf::Text => piece.width,
+            within => piece.line.x_for_index(within),
+        };
+        piece.x + within + moved
     }
 }
 
@@ -6177,28 +6217,51 @@ impl DisplayLine {
         let source = document.line_slice(line, first_column, end);
         let mut text = String::with_capacity(source.len());
         let mut starts = Vec::with_capacity(source.len() + 1);
+        let (mut codes, mut tabs) = (Vec::new(), Vec::new());
         let (mut column, tab) = (0, document.tab_size());
-        for ch in source.chars() {
+        let mut before = None;
+        let mut rest = source.chars().peekable();
+        while let Some(ch) = rest.next() {
             starts.push(text.len());
+            let code = special_characters::shown_as(ch, before.replace(ch), rest.peek().copied());
             if ch == '\t' {
                 let spaces = tab - column % tab;
+                // Tabs after nothing but blanks are as wide as their spaces.
+                let is_after_text = gaps.first().is_some_and(|gap| gap.column < first_column + starts.len());
+                if is_after_text || text.bytes().any(|byte| byte != b' ') {
+                    tabs.push(text.len()..text.len() + spaces);
+                }
                 text.extend(std::iter::repeat_n(' ', spaces));
                 column += spaces;
             } else {
-                text.push(ch);
+                match code {
+                    Some(code) => {
+                        codes.push(text.len()..text.len() + code.len());
+                        text.push_str(code);
+                    }
+                    None => text.push(ch),
+                }
                 column += 1;
             }
         }
         starts.push(text.len());
         let x = px(first_column as f32 * metrics.space_width);
-        Self { text, x, first_column, starts, long, gaps, letter_spacing: metrics.letter_spacing }
+        let brackets = Brackets::new(metrics);
+        let (letter_spacing, space_width) = (metrics.letter_spacing, metrics.space_width);
+        let tab_width = tab as f32 * space_width;
+        Self { text, x, first_column, starts, codes, brackets, tabs, space_width, tab_width, long, gaps, letter_spacing }
     }
 
-    /// Lays the text out, a wrapped row's from its place on.
-    fn shape(&self, size: Pixels, runs: &[TextRun], window: &Window) -> LaidOut {
-        let mut shaped = self.shape_pieces(size, runs, window);
-        if let Some((column, x)) = self.gaps.text_start.filter(|(column, _)| self.first_column == 0 && *column < self.starts.len()) {
-            let from = self.starts[column];
+    /// Where a wrapped row's text starts in `text`, and its place.
+    fn row_start(&self) -> Option<(usize, f32)> {
+        let (column, x) = self.gaps.text_start.filter(|_| self.first_column == 0)?;
+        Some((*self.starts.get(column)?, x))
+    }
+
+    /// Lays the text out, a wrapped row's from its place on. Codes are in the `plain` font.
+    fn shape(&self, size: Pixels, runs: &[TextRun], plain: &Font, window: &Window) -> LaidOut {
+        let mut shaped = self.shape_pieces(size, runs, plain, window);
+        if let Some((from, x)) = self.row_start() {
             let by = px(x) - shaped.x_for_index(from, false);
             shaped.moved = (from, by);
             shaped.width += by;
@@ -6206,13 +6269,13 @@ impl DisplayLine {
         shaped
     }
 
-    /// Lays the text out, apart where hints are.
-    fn shape_pieces(&self, size: Pixels, runs: &[TextRun], window: &Window) -> LaidOut {
+    /// Lays the text out, apart where hints, codes and tabs are.
+    fn shape_pieces(&self, size: Pixels, runs: &[TextRun], plain: &Font, window: &Window) -> LaidOut {
         let spacers = (self.letter_spacing != 0.).then(|| Spacers::of(runs.iter().map(|run| &run.font), size, window));
         let mut drawn = Vec::new();
-        let mut spaced = |line: ShapedLine| {
+        let mut spaced = |line: ShapedLine, spaces: bool| {
             let Some(spacers) = &spacers else { return line };
-            match letter_spacing::space_out(&line, self.letter_spacing, spacers) {
+            match letter_spacing::space_out(&line, self.letter_spacing, spacers).filter(|_| spaces) {
                 Some(spaced) => {
                     drawn.push(spaced.drawn);
                     spaced.cells
@@ -6223,26 +6286,54 @@ impl DisplayLine {
                 }
             }
         };
-        if self.gaps.is_empty() {
-            let piece = spaced(window.text_system().shape_line(self.text.clone().into(), size, runs, None));
-            return LaidOut { width: piece.width, pieces: vec![(0, px(0.), piece)], drawn, moved: Default::default() };
+        if self.gaps.is_empty() && self.codes.is_empty() && self.tabs.is_empty() {
+            let line = spaced(window.text_system().shape_line(self.text.clone().into(), size, runs, None), true);
+            let (width, piece) = (line.width, Piece { start: 0, x: px(0.), width: line.width, line, of: PieceOf::Text });
+            return LaidOut { width, pieces: vec![piece], drawn, moved: Default::default() };
         }
-        let mut shape = |from: usize, to: usize| {
-            spaced(window.text_system().shape_line(self.text[from..to].to_owned().into(), size, &runs_within(runs, from, to), None))
-        };
-        let mut pieces = Vec::new();
+        // Where the text is parted, and by how much.
+        let hints = self.gaps.iter().map(|gap| (self.starts[gap.column.min(self.starts.len() - 1)], Some(gap.width)));
+        let row_start = self.row_start();
+        let others = self.codes.iter().chain(&self.tabs).flat_map(|part| [(part.start, None), (part.end, None)]);
+        let mut parts: Vec<_> = hints.chain(others).chain(row_start.map(|(at, _)| (at, None))).collect();
+        parts.sort_by_key(|(at, _)| *at);
+        let mut pieces: Vec<Piece> = Vec::new();
         let (mut from, mut x) = (0, px(0.));
-        for gaps in self.gaps.chunk_by(|a, b| a.column == b.column) {
-            let to = self.starts[gaps[0].column.min(self.starts.len() - 1)];
-            let piece = shape(from, to);
-            let next = x + piece.width + px(gaps.iter().map(|gap| gap.width).sum());
-            pieces.push((from, x, piece));
-            (from, x) = (to, next);
+        let mut row_x = self.x;
+        let is_one = |of: &[std::ops::Range<usize>], from| of.binary_search_by_key(&from, |part| part.start).is_ok();
+        let mut add = |from: usize, to: usize, x: Pixels, row_x: Pixels| {
+            let mut runs = runs_within(runs, from, to);
+            if to > from && is_one(&self.tabs, from) {
+                let line = window.text_system().shape_line(self.text[from..to].to_owned().into(), size, &runs, None);
+                let at = f32::from(row_x + x);
+                let stop = next_tab_stop(at, self.space_width, self.tab_width);
+                pieces.push(Piece { start: from, x, width: px(stop - at), line: spaced(line, false), of: PieceOf::Tab });
+            } else if to == from || !is_one(&self.codes, from) {
+                let line = spaced(window.text_system().shape_line(self.text[from..to].to_owned().into(), size, &runs, None), true);
+                pieces.push(Piece { start: from, x, width: line.width, line, of: PieceOf::Text });
+            } else {
+                runs.iter_mut().for_each(|run| run.font = plain.clone());
+                let color = runs[0].color;
+                let line = spaced(window.text_system().shape_line(self.text[from..to].to_owned().into(), size, &runs, None), false);
+                // `calculateCodeWidth`.
+                let width = px(string_width(f32::from(line.width)));
+                pieces.push(Piece { start: from, x, width, line, of: PieceOf::Code(self.brackets, color) });
+            }
+            x + pieces[pieces.len() - 1].width
+        };
+        for parted in parts.chunk_by(|a, b| a.0 == b.0) {
+            let (to, hints) = (parted[0].0, parted.iter().filter_map(|(_, width)| *width));
+            // The caret has a place before hints, also at the line start.
+            if to > from || parted.iter().any(|(_, width)| width.is_some()) {
+                x = add(from, to, x, row_x);
+            }
+            if let Some((_, start)) = row_start.filter(|(at, _)| *at == to) {
+                row_x = px(start) - x;
+            }
+            (from, x) = (to, x + px(hints.sum()));
         }
-        let last = shape(from, self.text.len());
-        let width = x + last.width;
-        pieces.push((from, x, last));
-        LaidOut { pieces, width, drawn, moved: Default::default() }
+        x = add(from, self.text.len(), x, row_x);
+        LaidOut { pieces, width: x, drawn, moved: Default::default() }
     }
 
     /// The hints and where each starts, from the line start.
@@ -6279,14 +6370,20 @@ impl DisplayLine {
     /// The column nearest to `x`, from the line start, and how many of the hints there are left of it.
     fn column_for_x(&self, x: Pixels, shaped: &LaidOut) -> (usize, usize) {
         let x = x - self.x - shaped.moved.1;
-        for (index, (start, left, piece)) in shaped.pieces.iter().enumerate() {
+        for (index, Piece { start, x: left, width, line, of }) in shaped.pieces.iter().enumerate() {
             let next = shaped.pieces.get(index + 1);
-            let at = self.column_of(start + jolt_ui::text_metrics::closest_index(piece, x - *left));
-            let Some((next_start, next_left, _)) = next else {
+            let within = match of {
+                PieceOf::Text => jolt_ui::text_metrics::closest_index(line, x - *left),
+                // `xToVisualColumn` of `SpecialCharacterFragment` and `TabFragment`.
+                _ if x - *left <= *width / 2. => 0,
+                _ => line.len(),
+            };
+            let at = self.column_of(start + within);
+            let Some(Piece { start: next_start, x: next_left, .. }) = next else {
                 let past = if index > 0 && at == self.column_of(*start) { self.gaps_at(at) } else { 0 };
                 return (at, past);
             };
-            let end = *left + piece.width;
+            let end = *left + *width;
             if x < end {
                 let past = if index > 0 && at == self.column_of(*start) && start != next_start { self.gaps_at(at) } else { 0 };
                 return (at, past);
@@ -6305,6 +6402,13 @@ impl DisplayLine {
             }
         }
         (self.first_column, 0)
+    }
+
+    /// The code that the character at `column` is shown by.
+    fn code_at(&self, column: usize) -> Option<&str> {
+        let start = *self.starts.get(column.checked_sub(self.first_column)?)?;
+        let at = self.codes.binary_search_by_key(&start, |code| code.start).ok()?;
+        Some(&self.text[self.codes[at].clone()])
     }
 
     fn gaps_at(&self, column: usize) -> usize {
@@ -6345,13 +6449,13 @@ fn plain_line(
     let display = DisplayLine::new(document, line, x, px(0.), metrics, gaps);
     let run = TextRun {
         len: display.text.len(),
-        font,
+        font: font.clone(),
         color: hsla(jolt_theme::Color::from_rgb(0)),
         background_color: None,
         underline: None,
         strikethrough: None,
     };
-    let shaped = display.shape(size, &[run], window);
+    let shaped = display.shape(size, &[run], &font, window);
     (display, shaped)
 }
 
@@ -6460,13 +6564,12 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        // Where an input method puts its candidate window: the start of the range, by columns.
+        // Where an input method puts its candidate window: the start of the range.
         let position = self.position_of(self.document.utf16_to_char(range_utf16.start));
+        let position = self.projection(cx).map_or(position, |view| view.visual(position));
         let metrics = self.metrics(cx);
         let gutter = self.gutter(cx);
-        let x = self.text_left(element_bounds, &gutter, cx)
-            + px(position.column as f32 * metrics.space_width + self.hints_width_before(position, cx))
-            - self.scroll.x;
+        let x = self.text_left(element_bounds, &gutter, cx) + px(self.x_of_shown(position, cx)) - self.scroll.x;
         let y = element_bounds.origin.y + metrics.line_height_px() * position.line as f32 - self.scroll.y;
         Some(Bounds::new(point(x, y), size(px(metrics.space_width), metrics.line_height_px())))
     }

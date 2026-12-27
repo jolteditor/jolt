@@ -26,6 +26,7 @@ use jolt_ui::ActiveTheme as _;
 use jolt_ui::java2d;
 
 use crate::letter_spacing::{self, Spacers};
+use crate::special_characters::Brackets;
 
 use super::{DisplayLine, Editor, Frame, LaidOut, Position, highlighting};
 use crate::settings::{CaretEasing, EditorSettings};
@@ -442,12 +443,20 @@ const CARET_DIRECTION_MARK_SIZE: f32 = 3.;
 /// `CaretRectangle.MIN_WIDTH`.
 const MIN_WIDTH: f32 = 2.;
 
+/// The text under a block caret.
+struct Covered {
+    text: String,
+    font: Font,
+    /// It is the code of a character.
+    is_code: bool,
+}
+
 /// A caret in a line that is drawn.
 pub(super) struct DrawnCaret {
     pub shown: Position,
     pub x: Pixels,
-    /// How wide a block is there, and the text that it covers with its font.
-    block: Option<(f32, Option<(String, Font)>)>,
+    /// How wide a block is there, and what it covers.
+    block: Option<(f32, Option<Covered>)>,
 }
 
 impl Frame {
@@ -471,12 +480,15 @@ impl Frame {
             let most = if beside_hint { self.metrics.space_width.ceil() } else { f32::INFINITY };
             let width = to_next.unwrap_or(self.metrics.space_width).min(most).max(MIN_WIDTH);
             let text = character(column).map(|_| {
+                if let Some(code) = display.code_at(column) {
+                    return Covered { text: code.to_owned(), font: self.font.clone(), is_code: true };
+                }
                 // With those drawn as one with it: accents, an emoji's skin tone.
                 let after = |column| display.x_past_hints(column, shaped, &self.metrics);
                 let joined = (column + 1..).take_while(|&next| character(next).is_some() && after(next + 1) == after(next));
                 let text: String = std::iter::once(column).chain(joined).filter_map(character).collect();
                 let offset = self.document.char_index(line, column);
-                (text, self.styled_font(styles.iter().find(|style| style.contains(offset))))
+                Covered { text, font: self.styled_font(styles.iter().find(|style| style.contains(offset))), is_code: false }
             });
             (width, text)
         });
@@ -560,23 +572,28 @@ impl Frame {
                         Bounds::from_corners(point(px(snapped(left)), px(top)), point(px(snapped(left + width)), px(top + height)));
                     window.paint_quad(fill(bounds, caret_color));
                     // `paintCaretText`: in black or white, as the caret isn't.
-                    if let Some((text, font)) = text {
+                    if let Some(Covered { text, font, is_code }) = text {
                         let lightness = if jolt_ui::color_util::is_dark(self.colors.caret) { 1. } else { 0. };
+                        let color = hsla(0., 0., lightness, opacity);
                         let run = TextRun {
                             len: text.len(),
                             font: font.clone(),
-                            color: hsla(0., 0., lightness, opacity),
+                            color,
                             background_color: None,
                             underline: None,
                             strikethrough: None,
                         };
                         let text = window.text_system().shape_line(text.clone().into(), self.font_size, &[run], None);
                         let spacing = self.metrics.letter_spacing;
-                        let spaced = (spacing != 0.).then(|| letter_spacing::space_out(&text, spacing, &Spacers::default())).flatten();
+                        let spaced =
+                            (spacing != 0. && !is_code).then(|| letter_spacing::space_out(&text, spacing, &Spacers::default())).flatten();
                         let text = spaced.map_or(text, |spaced| spaced.drawn);
                         let baseline = (top + overhang) as i32 + self.metrics.ascent;
                         let origin = point(px(left), text_metrics.top_for_baseline(baseline));
                         text.paint(origin, text_metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                        if *is_code {
+                            Brackets::new(&self.metrics).paint(point(px(left), px(baseline as f32)), px(*width), color, window);
+                        }
                     }
                     return;
                 }

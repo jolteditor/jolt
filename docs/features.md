@@ -1252,6 +1252,7 @@ chooses its viewer with one.
 | [Find and replace](#find-and-replace) | Search bar in the editor | Partial |
 | [Folding](#folding) | Collapsing regions | Partial |
 | [Soft wraps](#soft-wraps) | Wrapping long lines | Partial |
+| [Invisible characters](#invisible-characters) | Control codes, special spaces and the like shown by their names | Partial |
 | [Indent guides, whitespace and sticky lines](#indent-guides-whitespace-and-sticky-lines) | Editor decorations | Partial |
 | [Breadcrumbs](#breadcrumbs-of-the-editor) | The bar with what the caret is in | Partial |
 | [Line operations](#line-operations) | Move, duplicate, join, split, sort and change case | Partial |
@@ -1897,12 +1898,32 @@ chooses its viewer with one.
   - A line whose first row is above the view keeps its number at the view's top.
   - End goes to the row's end, then the line's; Home to the row's text, the start of its indentation, then the line's text.
     The caret can stand at a row's end, or in the space around a wrap, as when moving up and down.
-- **Checked:** where rows break and start against the reference, in a `.txt` file; indented lists; 754 moves in wrapped lines (3 differed,
+  - Rows break by the characters' widths (`char_widths.rs`): Chinese, Japanese, emoji, names of invisible characters, hints.
+- **Checked:** where rows break and start against the reference, in a `.txt` file; indented lists; Japanese text, emoji and tabs
+    after them, names of invisible characters; 754 moves in wrapped lines (3 differed,
     by Extend Selection's caret, which stays now), clicks and drags; the signs' places; switching wrapping on and off, light.
 - **Differs:** files over 2.5 MB don't wrap by themselves. The sign at a row's end can be one point off where the row ends on a
   whole pixel: IntelliJ's sums of character widths fall just below it there.
 - **Missing:** showing whitespace in wrapped rows marks their indentation too; an edit in wrapped lines in a split
-  editor wraps the whole text again.
+  editor wraps the whole text again. Bold text in a font that isn't monospaced counts as wide as plain text.
+- **Not checked:** a font that isn't monospaced; where completion and other popups open in lines with wide characters.
+
+#### Invisible characters
+
+- **Works** (`special_characters.rs`, from `SpecialCharacterFragment`):
+  - Control codes, no-break and other special spaces, joiners, direction marks and the byte order mark show by their names in
+    brackets, such as `NBSP`, in the text's color and the plain font.
+  - Joiners between letters or emoji, and spaces before a combining mark, stay as they are.
+  - The caret goes past a name in one step; a click goes to the nearer side; the block caret covers all of it.
+  - Tabs end at the same stops whatever is before them: names, wide characters or hints.
+- **Checked:** all kinds of names, brackets beside each other, tabs after names, Chinese and accents, and colored and italic code
+  against the reference, light; clicks at 120 places with the bar and at 321 with the block caret; selections; wrapped lines.
+- **Differs:** Java draws emoji smaller, and an accent over a wide space elsewhere. Kana beside each other are kerned by the system,
+  up to 0.8 points a pair, IntelliJ's aren't.
+- **Missing:**
+  - The advanced setting that turns the names off (`editor.show.special.chars`): there is no Advanced Settings page yet.
+  - Text that runs from right to left isn't laid out so, and there is no banner about it.
+- **Not checked:** dark, letter spacing, comparisons, lines too long to lay out at once.
 
 #### Inlay hints
 
@@ -2279,6 +2300,7 @@ What the language servers tell about a declaration, in a row of its own above it
   - The bold weight chosen on the Font page.
   - The caret past a line's end and inside tabs (`editor/caret_moves.rs`), each if its option on Editor > General is on: by keys,
     clicks, drags and Clone Caret. What is typed, pasted or completed there gets the missing spaces before it.
+  - A click with the block caret on goes to the character under the mouse, not to the nearest gap; a drag's end too.
   - Up and Down keep the caret's place in pixels, so they stay in line in tabs and wide characters.
   - Scrolling sideways reaches the longest line of the file, on screen or not (`editor/line_widths.rs`, from
     `EditorSizeManager`). A line that wasn't shown yet counts with its estimated width.

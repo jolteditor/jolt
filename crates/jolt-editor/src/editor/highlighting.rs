@@ -443,7 +443,7 @@ impl Frame {
         if done < display.text.len() || runs.is_empty() {
             runs.push(run(display.text.len() - done, None));
         }
-        display.shape(self.font_size, &runs, window)
+        display.shape(self.font_size, &runs, &self.font, window)
     }
 }
 

@@ -214,7 +214,7 @@ impl Document {
         self.indents.get(&self.rope, self.tab_size())
     }
 
-    /// Goes over the columns that each line takes.
+    /// Goes over how many columns' room each line takes.
     pub(crate) fn each_line_length(&self, visit: impl FnMut((usize, u32))) {
         self.lengths.each(&self.rope, self.tab_size(), visit);
     }
