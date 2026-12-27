@@ -663,6 +663,7 @@ impl PopupMenu {
             menus.push(cx.weak_entity());
         });
         cx.on_release(Self::close_windows).detach();
+        cx.observe_self(Self::close_left_levels).detach();
         let entries = tidy(shown_icons(entries, cx), false);
         Self {
             entries,
@@ -1253,6 +1254,23 @@ impl PopupMenu {
         places
     }
 
+    /// Closes the windows of the submenus that the menu moved on from, in the same step. They have nothing to show any more, and would
+    /// be drawn empty before the next `update_windows`: on Windows as a white line, the edge of a hidden title bar.
+    fn close_left_levels(&mut self, cx: &mut Context<Self>) {
+        let is_open = |(level, shown): &(usize, &LevelWindow)| self.armed.len() > *level && shown.place.path == self.armed[..*level];
+        let keep = self.windows.iter().enumerate().take_while(is_open).count();
+        self.close_levels(keep, cx);
+    }
+
+    /// Closes the windows of the levels from `keep` on.
+    fn close_levels(&mut self, keep: usize, cx: &mut App) {
+        for closed in self.windows.drain(keep..) {
+            closed.close(cx);
+        }
+        self.shifts.truncate(keep);
+        self.edge_scroll.take_if(|scroll| scroll.level >= keep);
+    }
+
     /// Opens the windows of the levels that show, and closes the others'.
     fn update_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_closed || self.waits_for_release(window) {
@@ -1260,11 +1278,7 @@ impl PopupMenu {
         }
         let places = self.places(window, cx);
         let keep = self.windows.iter().zip(&places).take_while(|(shown, place)| shown.place == **place).count();
-        for closed in self.windows.drain(keep..) {
-            closed.close(cx);
-        }
-        self.shifts.truncate(keep);
-        self.edge_scroll.take_if(|scroll| scroll.level >= keep);
+        self.close_levels(keep, cx);
         let display_id = window.display(cx).map(|display| display.id());
         for (level, place) in places.into_iter().enumerate().skip(keep) {
             let options = gpui::WindowOptions {
@@ -2093,6 +2107,39 @@ mod tests {
         let tidy = tidy(entries, false);
         assert_eq!(tidy.len(), 3);
         assert!(matches!(tidy[1], MenuEntry::Separator));
+    }
+
+    /// Its window would be drawn empty otherwise.
+    #[gpui::test]
+    fn a_submenu_that_is_left_closes_before_the_next_frame(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let group = |name: &str| {
+            let children = vec![MenuEntry::Item(MenuItem::new("child", "child"))];
+            MenuEntry::Item(MenuItem { submenu: Some(children), ..MenuItem::new(name.to_owned(), name.to_owned()) })
+        };
+        let items = vec![group("first"), group("second"), MenuEntry::Item(MenuItem::new("plain", "plain"))];
+        let (menu, mut cx) = cx.add_window_view(|_, cx| PopupMenu::new(items, point(px(10.), px(10.)), cx));
+        let cx = &mut cx;
+        // The menu's own windows, of all with its owner's.
+        let windows = |cx: &mut gpui::VisualTestContext| {
+            (menu.read_with(cx, |menu, _| menu.windows.len()), cx.update(|_, cx| cx.windows().len() - 1))
+        };
+        let open_first = |cx: &mut gpui::VisualTestContext| {
+            menu.update(cx, |menu, cx| menu.open_submenu(0, 0, cx));
+            for _ in 0..3 {
+                cx.run_until_parked_with_frame();
+            }
+        };
+        open_first(cx);
+        assert_eq!(windows(cx), (2, 2));
+        // To an item without a submenu.
+        menu.update(cx, |menu, cx| menu.hover_item(0, 2, false, cx));
+        assert_eq!(windows(cx), (1, 1));
+        // To another submenu, which opens in a window of its own.
+        open_first(cx);
+        assert_eq!(windows(cx), (2, 2));
+        menu.update(cx, |menu, cx| menu.open_submenu(0, 1, cx));
+        assert_eq!(windows(cx), (1, 1));
     }
 
     #[gpui::test]
