@@ -132,19 +132,16 @@ async fn capture_specimen(
             save("", usual)
         }
         Kind::Opened | Kind::OpenedAtEnd | Kind::Rested => {
-            let mut center = placed.bounds.center();
-            if placed.kind == Kind::OpenedAtEnd {
-                center.x = placed.bounds.right() - placed.bounds.size.height / 2.;
-            }
+            let at = placed.mouse();
             let (before, scale) = picture(gallery.into(), None, cx)?;
             // Without a hold on its view, which a popup may look at while it opens.
             let own = AnyWindowHandle::from(gallery);
             own.update(cx, |_, window, cx| {
                 if placed.kind == Kind::Rested {
-                    return mouse(window, center, None, cx);
+                    return mouse(window, at, None, cx);
                 }
-                mouse(window, center, Some(true), cx);
-                mouse(window, center, Some(false), cx);
+                mouse(window, at, Some(true), cx);
+                mouse(window, at, Some(false), cx);
                 // Not over the component, whose tooltip would show too.
                 mouse(window, AWAY, None, cx);
             })?;
@@ -233,10 +230,10 @@ fn mouse(window: &mut Window, position: Point<Pixels>, down: Option<bool>, cx: &
 }
 
 fn enter(window: AnyWindowHandle, placed: &Placed, state: State, cx: &mut AsyncApp) -> Result<()> {
-    let center = placed.bounds.center();
+    let at = placed.mouse();
     window.update(cx, |_, window, cx| match state {
-        State::Hovered => mouse(window, center, None, cx),
-        State::Pressed => mouse(window, center, Some(true), cx),
+        State::Hovered => mouse(window, at, None, cx),
+        State::Pressed => mouse(window, at, Some(true), cx),
         State::Focused => {
             window.focus(&placed.focus, cx);
             draw_now(window, cx);

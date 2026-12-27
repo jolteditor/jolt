@@ -355,6 +355,20 @@ Remotes, Actions on Save. The Git log has no header and drags its columns over i
 - **Missing:** dragging with the other mouse buttons; sorting by a click on a name, which no table with a header does yet.
 - **Differs:** in IntelliJ a double click sometimes does nothing; in Jolt it always fits the column.
 
+#### Tabbed panes
+
+`jolt_ui::tabbed_pane` (`JBTabbedPane` with `DarculaTabbedPaneUI`), as the Islands themes draw it. Search Everywhere's tabs are one
+without a page (`TabbedPaneHeader`).
+
+- **Works:** tabs at any side of the page, with icons and tooltips; hovered, selected and disabled looks; tabs that don't fit go into more
+  rows, the selected one's beside the page, or stay in one row with a button that lists the hidden ones; choosing with the mouse and with
+  the arrow keys, Ctrl+Page Up and Ctrl+Page Down (within the row, round its ends, and from row to row); a click on the selected tab, or
+  Ctrl+Up in the page, focuses the tabs, and Ctrl+Down goes to the page.
+- **Missing:** titles' mnemonics (`setMnemonicAt`); a page that had the focus doesn't hand it to the next one by itself.
+- **Checked:** the gallery's Tabbed panes page against the reference in Islands Light and Dark, 38 pictures in all: they differ only in
+  glyph and pill edges, but for the names of scrolled tabs, which IntelliJ puts in the wrong place (`fork-candidates.md`). Rows for 80
+  widths and the keys from each tab match the reference's too.
+
 #### Lists of elements to mark
 
 `elements_chooser.rs` in `jolt-ui`; used by Search Everywhere's filter, whose popup never has the focus.

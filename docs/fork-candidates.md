@@ -2492,3 +2492,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   stay on the part of the ⋮ menu that covers the balloon and go on the rest of it. The ⋮ button doesn't look pressed meanwhile.
 - **Jolt:** the same (`NotificationBalloons::mouse_moved` in `notification_balloon.rs`).
 - **Fork:** the buttons stay as long as the menu is open, with the ⋮ button looking pressed.
+
+### Tabs don't show the focus, nor that one can't be chosen
+
+- **IntelliJ:** a tabbed pane with the focus looks like one without it, though the arrow keys work in it: `DarculaTabbedPaneUI` leaves the
+  painting to `IslandsUICustomization.paintTab`, which isn't told of the focus. A tab switched off by `setEnabledAt` keeps the color of the
+  others, as `JBTabbedPane` puts a label of its own into each tab, and it even gets the hover background.
+- **Jolt:** the same (`tabbed_pane.rs`).
+- **Fork:** a focus ring around the selected tab's pill, and the disabled text color without a hover background for a tab that is off.
+
+### The names of scrolled tabs are in the wrong place
+
+- **IntelliJ:** in a tabbed pane with one scrolling row (`SCROLL_TAB_LAYOUT`), the tabs' labels are moved by the scrolled distance twice:
+  `DarculaTabbedPaneUI.getTabBounds` takes it off the place of a tab, and the labels are inside the part that scrolls. So once it has
+  scrolled, a name is beside its tab, or nowhere. Set before the tabs are added, the policy shows no names at all.
+- **Jolt:** the names stay in their tabs (`tabbed_pane.rs`). In the part of the strip under the button for the hidden tabs, the line to the
+  page is missing as in IntelliJ, and with the tabs below or at the right of the page the line is on the far side of them.
+- **Fork:** the line beside the page, all along.
