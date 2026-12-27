@@ -19,8 +19,7 @@
 
 use gpui::{
     AnyElement, App, Div, Edges, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder as _, px,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
 };
 use jolt_settings::{AppearanceOptions, MainMenuMode};
 use jolt_ui::current_theme::{main_toolbar, popup, run_widget, window as window_theme};
@@ -800,7 +799,7 @@ impl<'a> TextMeasures<'a> {
 /// `width` is the toolbar's.
 fn compressed_texts(model: &MainToolbarModel, width: Pixels, window: &Window, cx: &App) -> CompressedTexts {
     let measures = TextMeasures::new(window, cx);
-    let (measure, fractional) = (|text: &str| measures.toolbar(text), |text: &str| measures.selector(text));
+    let fractional = |text: &str| measures.selector(text);
     let widths = ToolbarWidths::new(model, window, cx);
     let (fixed, resizable) = widths.fixed();
     let ToolbarWidths { combos, preferred, minimum, run_buttons, icon_buttons } = widths;
@@ -851,8 +850,6 @@ pub fn shorten_file_name(name: &str) -> String {
     name.chars().take(MOST - SUFFIX - DOTS.len()).chain(DOTS.chars()).chain(name.chars().skip(count - SUFFIX)).collect()
 }
 
-/// `DefaultCutStrategy.MIN_TEXT_LENGTH`.
-const CUT_MIN_LENGTH: usize = 4;
 /// The characters the run configuration selector keeps at its narrowest, and its ellipsis
 /// (`StringUtil.ELLIPSIS`).
 const SELECTOR_MIN_LENGTH: usize = 5;
