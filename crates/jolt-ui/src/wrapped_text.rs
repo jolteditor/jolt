@@ -455,7 +455,7 @@ fn is_kanji(c: char) -> bool {
 /// dashes ending a word when another word follows ("8:" | "36"), before opening punctuation that
 /// follows a word, and between ideographs; never next to a no-break space, nor at an apostrophe or
 /// dollar sign, which join the words around them.
-fn breaks_between(before: Option<char>, previous: char, next: char, wide: bool) -> bool {
+pub(crate) fn breaks_between(before: Option<char>, previous: char, next: char, wide: bool) -> bool {
     if is_glue(previous) || is_glue(next) {
         return false;
     }

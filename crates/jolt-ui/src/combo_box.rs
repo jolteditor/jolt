@@ -936,6 +936,7 @@ impl ComboBox {
             field.claim_keys(&["up", "down"]);
             if editor_kind == EditorKind::EditorTextField {
                 field.set_baseline(Some(EDITOR_TEXT_FIELD_BASELINE));
+                field.set_is_editor(true);
             }
             field
         });

@@ -23,12 +23,14 @@ use std::ops::Range;
 
 use crate::scrollbar::{Axis, ScrollRange, Scrollbar};
 use gpui::{
-    App, AppContext as _, Bounds, Context, CursorStyle, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    App, AppContext as _, Bounds, Context, CursorStyle, Edges, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     Focusable, Font, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
-    Point, Render, ShapedLine, SharedString, Styled, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point,
-    px, size,
+    Point, Render, SharedString, Styled, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, px, size,
 };
 
+use crate::text_metrics::java_advances_width;
+pub use crate::text_rows::LineWrap;
+use crate::text_rows::{Row, Rows};
 use crate::{ActiveTheme, FontMetrics, PerformAction};
 
 pub enum TextFieldEvent {
@@ -46,6 +48,10 @@ pub struct TextFieldKey {
 
 /// The field's key context, under the editor keymap's "Editor": its bindings come first.
 const KEY_CONTEXT: &str = "TextField";
+/// The same in a text area that takes tabs.
+const AREA_KEY_CONTEXT: &str = "TextField TextArea";
+/// `JTextArea.getTabSize` and `PlainDocument`'s: from one tab stop to the next, in widths of an "m".
+const TAB_SIZE: f32 = 8.;
 /// `TextField.caretBlinkRate`.
 const BLINK_RATE: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -147,6 +153,11 @@ const KEYS: &[(&str, &str)] = &[
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys(
         KEYS.iter().map(|&(key, action)| KeyBinding::new(key, TextFieldKey { key: key.into(), action: action.into() }, Some(KEY_CONTEXT))),
+    );
+    // `TextArea.focusInputMap`, and Control Tab, which alone goes on from an area (`BasicTextUI`'s focus traversal keys).
+    cx.bind_keys(
+        [("tab", "insert-tab"), ("ctrl-tab", "focus-next")]
+            .map(|(key, action)| KeyBinding::new(key, TextFieldKey { key: key.into(), action: action.into() }, Some("TextArea"))),
     );
 }
 
@@ -254,9 +265,19 @@ fn scroll_to_caret(scroll: Pixels, caret: Pixels, text_width: Pixels, room: Pixe
 /// The text as last painted.
 struct Layout {
     bounds: Bounds<Pixels>,
-    /// Each line's first byte in the text, and its glyphs.
-    lines: Vec<(usize, ShapedLine)>,
+    rows: Vec<Row>,
     line_height: Pixels,
+}
+
+impl Layout {
+    /// The row with a caret in front of that byte of the text.
+    fn row_of(&self, byte: usize) -> usize {
+        row_of(&self.rows, byte)
+    }
+}
+
+fn row_of(rows: &[Row], byte: usize) -> usize {
+    rows.partition_point(|row| row.start <= byte).saturating_sub(1)
 }
 
 pub struct TextField {
@@ -272,10 +293,16 @@ pub struct TextField {
     /// Holds several lines, as a `JTextArea` (see [`Self::set_multiline`]).
     multiline: bool,
     scroll_y: Pixels,
-    /// A text area's insets above and below its text, scrolled with it.
-    insets: (Pixels, Pixels),
+    /// A text area's insets around its text, scrolled with it.
+    insets: Edges<Pixels>,
+    /// See [`Self::set_line_wrap`].
+    wrap: LineWrap,
+    /// See [`Self::set_takes_tabs`].
+    takes_tabs: bool,
     /// A text area's scroll bars, vertical and horizontal (its owner places them).
     bars: Option<[Entity<Scrollbar>; 2]>,
+    /// Whether the text needs its bars, as it was painted last.
+    scrolls: [bool; 2],
     /// The caret moved: the next paint scrolls to it.
     reveal: bool,
     /// Where moves up and down keep to (`Caret.setMagicCaretPosition`).
@@ -305,6 +332,8 @@ pub struct TextField {
     read_only: bool,
     /// See [`Self::set_left_margin`].
     left_margin: Option<Pixels>,
+    /// See [`Self::set_is_editor`].
+    is_editor: bool,
     /// The placeholder is a `JBTextField`'s empty text, see [`Self::set_empty_text`].
     empty_text: bool,
     /// The text's baseline below the top, when the owner places it.
@@ -342,8 +371,11 @@ impl TextField {
             scroll_x: px(0.),
             multiline: false,
             scroll_y: px(0.),
-            insets: (px(0.), px(0.)),
+            insets: Edges::default(),
+            wrap: LineWrap::None,
+            takes_tabs: false,
             bars: None,
+            scrolls: [false, false],
             reveal: false,
             magic_x: None,
             style: None,
@@ -364,6 +396,7 @@ impl TextField {
             filter: None,
             read_only: false,
             left_margin: None,
+            is_editor: false,
             empty_text: false,
             baseline: None,
             caret_hidden: false,
@@ -396,8 +429,27 @@ impl TextField {
         self.bars.clone()
     }
 
-    pub(crate) fn set_insets(&mut self, insets: (Pixels, Pixels)) {
+    /// Whether there is more text than shows below and to the right.
+    pub(crate) fn scrolls(&self) -> [bool; 2] {
+        self.scrolls
+    }
+
+    pub(crate) fn set_insets(&mut self, insets: Edges<Pixels>) {
         self.insets = insets;
+    }
+
+    /// Whether a text area goes on with a long line in another row.
+    pub fn set_line_wrap(&mut self, wrap: LineWrap, cx: &mut Context<Self>) {
+        if self.wrap != wrap {
+            self.wrap = wrap;
+            cx.notify();
+        }
+    }
+
+    /// Lets Tab type a tab, as in a `JTextArea`, which leaves going to the next component to Control Tab. One that can only be read
+    /// doesn't take it.
+    pub fn set_takes_tabs(&mut self, takes: bool) {
+        self.takes_tabs = takes;
     }
 
     /// How many lines the text has (`JTextArea.getLineCount`).
@@ -422,15 +474,51 @@ impl TextField {
         (start, end)
     }
 
-    /// `NextVisualPositionAction` up or down: to the next line, keeping to where the first such move started.
+    /// The row around the character `index`, which is its line where that isn't wrapped: its first character and the last place for a
+    /// caret (`Utilities.getRowStart`, `getRowEnd`).
+    fn row_at(&self, index: usize) -> (usize, usize) {
+        match &self.layout {
+            Some(layout) if self.wrap != LineWrap::None => {
+                let row = &layout.rows[layout.row_of(self.byte(index))];
+                (self.character(row.start), self.character(row.last_caret()))
+            }
+            _ => self.line_at(index),
+        }
+    }
+
+    /// The character that a byte of the text as it was drawn is in.
+    fn character(&self, byte: usize) -> usize {
+        self.text[..self.text.floor_char_boundary(byte)].chars().count()
+    }
+
+    /// `NextVisualPositionAction` up or down: to the next row, keeping to where the first such move started.
     fn move_line(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
         let byte = self.byte(self.caret);
         let Some(layout) = &self.layout else { return };
-        let line = layout.lines.iter().rposition(|(start, _)| *start <= byte).unwrap_or(0);
-        let x = self.magic_x.unwrap_or_else(|| layout.lines[line].1.x_for_index(byte - layout.lines[line].0));
-        let next = if down { line + 1 } else { line.wrapping_sub(1) };
-        let target = layout.lines.get(next).map(|(start, shaped)| start + crate::text_metrics::closest_index(shaped, x));
-        let target = target.map_or(self.caret, |byte| self.text[..byte.min(self.text.len())].chars().count());
+        let row = layout.row_of(byte);
+        let x = self.magic_x.unwrap_or_else(|| layout.rows[row].x(byte));
+        let next = if down { row + 1 } else { row.wrapping_sub(1) };
+        let target = layout.rows.get(next).map_or(self.caret, |row| self.character(row.closest(x)));
+        self.move_to(target, extend, cx);
+        self.magic_x = Some(x);
+    }
+
+    /// `VerticalPageAction`: as many whole rows up or down as show at a time, and the text with the caret; beyond the first and the last
+    /// row to the text's ends.
+    fn move_page(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
+        let byte = self.byte(self.caret);
+        let Some(layout) = &self.layout else { return };
+        let row = layout.row_of(byte);
+        let x = self.magic_x.unwrap_or_else(|| layout.rows[row].x(byte));
+        let page = ((layout.bounds.size.height / layout.line_height).floor() as usize).max(1);
+        let next = if down { row.checked_add(page) } else { row.checked_sub(page) };
+        let target = match next.map(|next| layout.rows.get(next)) {
+            Some(Some(row)) => self.character(row.closest(x)),
+            Some(None) => self.len(),
+            None => 0,
+        };
+        let distance = layout.line_height * page as f32;
+        self.scroll_y = (self.scroll_y + if down { distance } else { -distance }).max(px(0.));
         self.move_to(target, extend, cx);
         self.magic_x = Some(x);
     }
@@ -538,8 +626,13 @@ impl TextField {
         self.read_only = read_only;
     }
 
+    /// Has it stand in for an editor of one line (`EditorTextField`), whose selection is only as wide as its text.
+    pub fn set_is_editor(&mut self, is_editor: bool) {
+        self.is_editor = is_editor;
+    }
+
     /// Scrolls the text as a `JTextField` with this margin before its text does, which keeps as much in view after the
-    /// caret (`MarginAwareCaret`). Without one the text scrolls as a text area in a scroll pane.
+    /// caret (`MarginAwareCaret`).
     pub fn set_left_margin(&mut self, margin: Pixels) {
         self.left_margin = Some(margin);
     }
@@ -702,7 +795,7 @@ impl TextField {
 
     /// A key of the field's input map (`TextField.focusInputMap`), as `DefaultEditorKit` and
     /// Aqua's actions do it.
-    fn on_key(&mut self, key: &TextFieldKey, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, key: &TextFieldKey, window: &mut Window, cx: &mut Context<Self>) {
         if self.line_count() == 1 && self.claimed.iter().any(|claimed| *claimed == key.key.as_ref()) {
             cx.propagate();
             return;
@@ -711,7 +804,7 @@ impl TextField {
         let (start, end) = self.selection();
         let has_selection = start != end;
         let len = self.len();
-        let (line_start, line_end) = self.line_at(self.caret);
+        let (line_start, line_end) = self.row_at(self.caret);
         match key.action.as_ref() {
             // `NextVisualPositionAction`: a selection collapses to the side moved toward.
             "caret-backward" if has_selection => self.move_to(start, false, cx),
@@ -727,6 +820,15 @@ impl TextField {
             // A text area's Up and Down (`TextArea.focusInputMap`).
             _ if self.multiline && matches!(key.key.as_ref(), "up" | "down" | "shift-up" | "shift-down") => {
                 self.move_line(key.key.ends_with("down"), key.key.starts_with("shift"), cx);
+                return;
+            }
+            _ if self.multiline && matches!(key.key.as_ref(), "pageup" | "pagedown" | "shift-pageup" | "shift-pagedown") => {
+                self.move_page(key.key.ends_with("down"), key.key.starts_with("shift"), cx);
+                return;
+            }
+            "insert-tab" => self.replace(start, end, "\t", cx),
+            "focus-next" => {
+                window.focus_next(cx);
                 return;
             }
             "caret-begin-line" => self.move_to(line_start, false, cx),
@@ -854,6 +956,10 @@ impl TextField {
                 self.move_line(id.starts_with("EditorDown"), id.ends_with("Selection"), cx);
                 return;
             }
+            id @ ("EditorPageUp" | "EditorPageDown" | "EditorPageUpWithSelection" | "EditorPageDownWithSelection") if self.multiline => {
+                self.move_page(id.starts_with("EditorPageDown"), id.ends_with("Selection"), cx);
+                return;
+            }
             "EditorLineStart" => self.move_to(line_start, false, cx),
             "EditorLineStartWithSelection" => self.move_to(line_start, true, cx),
             "EditorLineEnd" => self.move_to(line_end, false, cx),
@@ -948,10 +1054,9 @@ impl TextField {
 
     fn index_at(&self, position: Point<Pixels>) -> usize {
         let Some(layout) = &self.layout else { return self.caret };
-        let row = ((position.y - layout.bounds.origin.y - self.insets.0 + self.scroll_y) / layout.line_height).floor().max(0.) as usize;
-        let (start, shaped) = &layout.lines[row.min(layout.lines.len() - 1)];
-        let byte = start + crate::text_metrics::closest_index(shaped, position.x - layout.bounds.origin.x + self.scroll_x);
-        self.text[..byte.min(self.text.len())].chars().count()
+        let row = ((position.y - layout.bounds.origin.y - self.insets.top + self.scroll_y) / layout.line_height).floor().max(0.) as usize;
+        let row = &layout.rows[row.min(layout.rows.len() - 1)];
+        self.character(row.closest(position.x - layout.bounds.origin.x + self.scroll_x))
     }
 
     /// Puts the caret where the mouse was pressed once the field shows, for a cell's editor that the press opened
@@ -985,7 +1090,7 @@ impl TextField {
                 self.show_caret(cx);
             }
             count if count >= 3 => {
-                let (start, end) = self.line_at(index);
+                let (start, end) = self.row_at(index);
                 self.anchor = Some(start);
                 self.caret = end;
                 self.show_caret(cx);
@@ -1033,13 +1138,13 @@ impl Render for TextField {
         let (start, end) = self.selection();
         let (start_byte, end_byte, caret_byte) = (self.byte(start), self.byte(end), self.byte(self.caret));
         let scroll_x = self.scroll_x;
-        let (top_inset, bottom_inset) = self.insets;
+        let (insets, wrap) = (self.insets, self.wrap);
         let ranges = self.bars.as_ref().map(|bars| [bars[0].read(cx).range(), bars[1].read(cx).range()]);
         let (multiline, scroll_y, reveal) = (self.multiline, self.scroll_y, std::mem::take(&mut self.reveal));
         // The press that opened a cell's editor lands on its text as it is before any scrolling.
         let awaits_press = self.pressed.is_some();
         let align = self.align;
-        let empty_text = self.empty_text;
+        let (empty_text, is_editor) = (self.empty_text, self.is_editor);
         let fixed_baseline = self.baseline;
         // `StatusText.DEFAULT_ATTRIBUTES`: grayed (`NamedColorUtil.getInactiveTextColor`).
         let empty_text_color = theme.color_or("Component.infoForeground", 0x73767C);
@@ -1059,7 +1164,8 @@ impl Render for TextField {
         let marked = self.marked.map(|(start, end)| (self.byte(start), self.byte(end)));
         // The keymap's editor actions ("Editor") come before the field's input map ("TextField"),
         // as `IdeKeyEventDispatcher` takes a key for an enabled action first.
-        div().size_full().when(enabled, |outer| outer.key_context(KEY_CONTEXT)).child(
+        let context = if self.takes_tabs && !self.read_only { AREA_KEY_CONTEXT } else { KEY_CONTEXT };
+        div().size_full().when(enabled, |outer| outer.key_context(context)).child(
             div()
                 .id("text-field")
                 .size_full()
@@ -1128,11 +1234,9 @@ impl Render for TextField {
                             };
                             // Text being composed is underlined (the input method's highlight).
                             let marked = marked.filter(|_| !text.is_empty());
-                            let mut lines = Vec::new();
-                            let mut line_start = 0;
-                            let parts: Vec<&str> = if multiline { shown.split('\n').collect() } else { vec![&shown] };
-                            for part in parts {
-                                let clamp = |byte: usize| byte.clamp(line_start, line_start + part.len()) - line_start;
+                            let shape = |range: Range<usize>| {
+                                let part = &shown[range.clone()];
+                                let clamp = |byte: usize| byte.clamp(range.start, range.end) - range.start;
                                 let (from, to) = marked.map_or((0, 0), |(from, to)| (clamp(from), clamp(to)));
                                 let underline = UnderlineStyle { thickness: px(1.), color: Some(color), wavy: false };
                                 let runs = if from < to {
@@ -1141,12 +1245,19 @@ impl Render for TextField {
                                     vec![run(part.len(), None)]
                                 };
                                 let runs: Vec<_> = runs.into_iter().filter(|run| run.len > 0 || part.is_empty()).collect();
-                                let shaped = window.text_system().shape_line(part.to_owned().into(), style.font_size, &runs, None);
-                                lines.push((line_start, shaped));
-                                line_start += part.len() + 1;
-                            }
-                            let widest = lines.iter().map(|(_, shaped)| shaped.width).fold(px(0.), Pixels::max);
-                            let caret_line = lines.iter().rposition(|(start, _)| *start <= caret_byte).unwrap_or(0);
+                                window.text_system().shape_line(part.to_owned().into(), style.font_size, &runs, None)
+                            };
+                            let advance = |character: char| {
+                                java_advances_width(character.encode_utf8(&mut [0; 4]), &style.font, style.font_size, window)
+                            };
+                            let rows = Rows { text: &shown, shape: &shape, advance: &advance, tab: advance('m') * TAB_SIZE };
+                            let lines = match multiline && !text.is_empty() {
+                                // A pixel stays free for the caret.
+                                true => rows.wrapped(wrap, bounds.size.width - insets.left - insets.right - px(1.)),
+                                false => rows.lines(multiline),
+                            };
+                            let widest = lines.iter().map(|row| row.width).fold(px(0.), Pixels::max);
+                            let caret_line = row_of(&lines, caret_byte);
                             let height = f32::from(bounds.size.height) as i32;
                             let baseline = match fixed_baseline {
                                 Some(baseline) => baseline,
@@ -1167,55 +1278,60 @@ impl Render for TextField {
                             // The view scrolls to keep the caret, a pixel wide, in it
                             // (`JTextField.scrollRectToVisible` through its visibility model), and no
                             // further than the text needs.
-                            let (caret_start, caret_shaped) = &lines[caret_line];
-                            let caret_x = if text.is_empty() { px(0.) } else { caret_shaped.x_for_index(caret_byte - caret_start) };
-                            let room = bounds.size.width - px(1.);
-                            let mut scroll_x = scroll_x.min((widest + px(1.) - bounds.size.width).max(px(0.)));
+                            let caret_x = if text.is_empty() { px(0.) } else { lines[caret_line].x(caret_byte) };
+                            // As wide as `JBTextArea.getPreferredSize` has it, the insets included, or the caret needs.
+                            let text_width = match wrap {
+                                LineWrap::None => (widest.round() + insets.left + insets.right).max(widest + px(1.)),
+                                LineWrap::Words | LineWrap::Anywhere => bounds.size.width,
+                            };
+                            let mut scroll_x = scroll_x.min((text_width - bounds.size.width).max(px(0.)));
                             if awaits_press || multiline && !reveal {
                                 scroll_x = scroll_x.max(px(0.));
-                            } else if let Some(margin) = left_margin.filter(|_| !multiline) {
+                            } else if multiline {
+                                // `JViewport.scrollRectToVisible`, the caret's rectangle rounded out.
+                                let caret = insets.left + caret_x;
+                                scroll_x = scroll_x.max((caret + px(1.)).ceil() - bounds.size.width).min(caret.floor()).max(px(0.));
+                            } else {
+                                let margin = left_margin.unwrap_or(px(0.));
                                 scroll_x = scroll_to_caret(scroll_x, caret_x, widest, bounds.size.width, margin);
-                            } else if caret_x - scroll_x > room {
-                                scroll_x = caret_x - room;
-                            } else if caret_x < scroll_x {
-                                scroll_x = caret_x;
                             }
                             // `modelToView` gives the caret's rectangle in whole pixels.
                             let caret_x = caret_x.floor();
-                            let x = bounds.origin.x + align - scroll_x;
+                            let x = bounds.origin.x + insets.left + align - scroll_x;
                             // The rows below each other, `JTextArea.getRowHeight` apart, scrolled to the caret's after
                             // it moved.
                             let row_height = px(metrics.height as f32);
                             let mut scroll_y = scroll_y;
                             if reveal {
-                                let row = top_inset + row_height * caret_line as f32;
+                                let row = insets.top + row_height * caret_line as f32;
                                 scroll_y = scroll_y.min(row).max(row + row_height - bounds.size.height);
                             }
-                            let content = top_inset + row_height * lines.len() as f32 + bottom_inset;
+                            let content = insets.top + row_height * lines.len() as f32 + insets.bottom;
                             let last = (content - bounds.size.height).max(px(0.));
                             let scroll_y = if lines.len() > 1 { scroll_y.clamp(px(0.), last) } else { px(0.) };
-                            let (top, line_top) = (top + top_inset - scroll_y, line_top + top_inset - scroll_y);
+                            let (top, line_top) = (top + insets.top - scroll_y, line_top + insets.top - scroll_y);
+                            let scrolls = [content > bounds.size.height, text_width > bounds.size.width];
                             if let Some([vertical, horizontal]) = &ranges {
                                 vertical.set(ScrollRange { content, viewport: bounds.size.height, offset: scroll_y });
-                                horizontal.set(ScrollRange { content: widest + px(1.), viewport: bounds.size.width, offset: scroll_x });
+                                horizontal.set(ScrollRange { content: text_width, viewport: bounds.size.width, offset: scroll_x });
                             }
                             if focused && start_byte != end_byte && !text.is_empty() {
                                 // `FieldView.modelToView`: the line's rectangle, as tall as the font
                                 // (`FontMetrics.getHeight`, with its leading).
-                                for (row, (start, shaped)) in lines.iter().enumerate() {
-                                    let line_end = start + shaped.len();
-                                    if end_byte < *start || start_byte > line_end {
+                                for (index, row) in lines.iter().enumerate() {
+                                    // `DefaultHighlighter.paintLayeredHighlights`: a line break selected on its own doesn't show.
+                                    let begins = row.start < start_byte && row.end() > start_byte;
+                                    if !begins && !(start_byte..end_byte).contains(&row.start) {
                                         continue;
                                     }
-                                    let x0 = shaped.x_for_index(start_byte.max(*start) - start);
-                                    // A line whose break is selected too is filled to the right edge.
-                                    let x1 = if end_byte > line_end {
-                                        (bounds.origin.x + bounds.size.width - x).max(x0)
-                                    } else {
-                                        shaped.x_for_index(end_byte - start)
+                                    // Each row's text and a caret after it, rounded out (`DefaultHighlightPainter.paintLayer`), also
+                                    // where the line break is selected too.
+                                    let (x0, x1) = match is_editor {
+                                        true => (row.x(start_byte), row.x(end_byte)),
+                                        false => (row.x(start_byte).floor(), (row.x(end_byte) + px(1.)).ceil()),
                                     };
                                     window.paint_quad(fill(
-                                        Bounds::new(point(x + x0, line_top + row_height * row as f32), size(x1 - x0, row_height)),
+                                        Bounds::new(point(x + x0, line_top + row_height * index as f32), size(x1 - x0, row_height)),
                                         style.selection,
                                     ));
                                 }
@@ -1234,16 +1350,18 @@ impl Render for TextField {
                                     size(bounds.size.width + px(2. * IPAD_X), bounds.size.height),
                                 );
                                 window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
-                                    lines[0].1.paint(origin, metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                                    lines[0].paint(origin, metrics.line_height(), window, cx);
                                 });
                             } else if show_placeholder && style.top_aligned {
                                 // A text area's empty text (`StatusText`) is a colored component's,
                                 // its text border a pixel below the first line's top.
-                                lines[0].1.paint(point(x, top + px(1.)), metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                                lines[0].paint(point(x, top + px(1.)), metrics.line_height(), window, cx);
                             } else {
-                                for (row, (_, shaped)) in lines.iter().enumerate() {
-                                    let origin = point(x, top + row_height * row as f32);
-                                    shaped.paint(origin, metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                                // Those in view.
+                                let rows = lines.iter().enumerate().map(|(index, row)| (top + row_height * index as f32, row));
+                                let (from, to) = (bounds.top() - row_height, bounds.bottom() + row_height);
+                                for (top, row) in rows.filter(|(top, _)| *top > from && *top < to) {
+                                    row.paint(point(x, top), metrics.line_height(), window, cx);
                                 }
                             }
                             if focused && caret_visible && !caret_hidden {
@@ -1257,13 +1375,16 @@ impl Render for TextField {
                                     style.caret,
                                 ));
                             }
-                            let text_bounds = Bounds::new(point(bounds.origin.x + align, bounds.origin.y), bounds.size);
-                            let layout = (!text.is_empty()).then_some(Layout { bounds: text_bounds, lines, line_height: row_height });
+                            let text_bounds = Bounds::new(point(bounds.origin.x + insets.left + align, bounds.origin.y), bounds.size);
+                            let layout = (!text.is_empty()).then_some(Layout { bounds: text_bounds, rows: lines, line_height: row_height });
                             entity.update(cx, |this, cx| {
                                 this.layout = layout;
                                 this.painted = text_bounds;
                                 this.scroll_x = scroll_x;
                                 this.scroll_y = scroll_y;
+                                if std::mem::replace(&mut this.scrolls, scrolls) != scrolls && this.multiline {
+                                    cx.notify();
+                                }
                                 if let Some(position) = this.pressed.take() {
                                     this.move_to(this.index_at(position), false, cx);
                                 }
@@ -1341,13 +1462,12 @@ impl EntityInputHandler for TextField {
     ) -> Option<Bounds<Pixels>> {
         let layout = self.layout.as_ref()?;
         let byte = self.byte(utf16_to_char(&self.text, range.start));
-        let row = layout.lines.iter().rposition(|(start, _)| *start <= byte)?;
-        let (start, shaped) = &layout.lines[row];
-        let x = element_bounds.origin.x + shaped.x_for_index(byte - start) - self.scroll_x;
-        if layout.lines.len() == 1 {
+        let row = layout.row_of(byte);
+        let x = element_bounds.origin.x + self.insets.left + layout.rows[row].x(byte) - self.scroll_x;
+        if layout.rows.len() == 1 && !self.multiline {
             return Some(Bounds::new(point(x, element_bounds.origin.y), size(px(1.), element_bounds.size.height)));
         }
-        let y = element_bounds.origin.y + self.insets.0 + layout.line_height * row as f32 - self.scroll_y;
+        let y = element_bounds.origin.y + self.insets.top + layout.line_height * row as f32 - self.scroll_y;
         Some(Bounds::new(point(x, y), size(px(1.), layout.line_height)))
     }
 
@@ -1373,6 +1493,92 @@ fn utf16_to_char(text: &str, utf16: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+
+    /// A text area with `text`, 200 wide and 100 high, which has the focus.
+    fn area<'a>(text: &str, wrap: LineWrap, cx: &'a mut TestAppContext) -> (Entity<TextField>, &'a mut VisualTestContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            bind_keys(cx);
+        });
+        struct Area(Entity<TextField>);
+        impl Render for Area {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(200.)).h(px(100.)).child(self.0.clone())
+            }
+        }
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            let field = crate::text_area::TextArea::form_field(cx);
+            field.update(cx, |field, cx| {
+                field.set_line_wrap(wrap, cx);
+                field.set_text(text, cx);
+                field.select_range(0, 0, cx);
+            });
+            TextField::focus(&field, window, cx);
+            Area(field)
+        });
+        (area.read_with(cx, |area, _| area.0.clone()), cx)
+    }
+
+    /// The first character of each row, the caret, and what is selected.
+    fn state(field: &Entity<TextField>, cx: &VisualTestContext) -> (Vec<usize>, usize, (usize, usize)) {
+        field.read_with(cx, |field, _| {
+            let rows = field.layout.as_ref().map_or(Vec::new(), |layout| layout.rows.iter().map(|row| row.start).collect());
+            (rows, field.caret, field.selection())
+        })
+    }
+
+    #[gpui::test]
+    fn the_caret_goes_by_rows(cx: &mut TestAppContext) {
+        let text = format!("{}\nEnd", "words and ".repeat(9));
+        let (field, cx) = area(&text, LineWrap::Words, cx);
+        let (rows, ..) = state(&field, cx);
+        assert!(rows.len() > 3 && rows[1..rows.len() - 1].iter().all(|start| text.as_bytes()[start - 1] == b' '), "{rows:?}");
+        let mut after = |keys: &str| {
+            cx.simulate_keystrokes(keys);
+            state(&field, cx).1
+        };
+        assert_eq!(after("down"), rows[1]);
+        assert_eq!(after("up"), 0);
+        if cfg!(target_os = "macos") {
+            // The space it broke after belongs to the row, but a caret behind that is in the next one.
+            assert_eq!(after("cmd-right"), rows[1] - 1);
+            assert_eq!(after("cmd-left"), 0);
+            assert_eq!(after("pagedown"), text.len());
+            assert_eq!(after("pageup"), 0);
+        }
+        cx.simulate_event(MouseDownEvent {
+            position: point(px(2.), px(2.)),
+            click_count: 3,
+            button: MouseButton::Left,
+            ..Default::default()
+        });
+        assert_eq!(state(&field, cx).2, (0, rows[1] - 1), "a third press selects the row");
+        cx.simulate_event(gpui::MouseUpEvent { position: point(px(2.), px(2.)), button: MouseButton::Left, ..Default::default() });
+        // Right of the row's text.
+        cx.simulate_click(point(px(199.), px(2.)), Modifiers::default());
+        assert_eq!(state(&field, cx).1, rows[1] - 1);
+    }
+
+    #[gpui::test]
+    fn an_area_takes_tabs(cx: &mut TestAppContext) {
+        let (field, cx) = area("ab", LineWrap::None, cx);
+        cx.simulate_keystrokes("tab");
+        field.read_with(cx, |field, _| assert_eq!((field.text(), field.caret()), ("\tab", 1)));
+        field.update(cx, |field, cx| field.set_text("a\tb", cx));
+        cx.run_until_parked();
+        field.read_with(cx, |field, _| {
+            let row = &field.layout.as_ref().expect("a layout").rows[0];
+            let (after, tab) = (row.x(2), row.x(1));
+            assert!(after > tab + px(40.), "{after:?} {tab:?}");
+            // On the nearer side of the tab.
+            assert_eq!([row.closest(tab + px(2.)), row.closest(after - px(2.)), row.closest(after + px(100.))], [1, 2, 3]);
+        });
+        field.update(cx, |field, _| field.set_read_only(true));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        field.read_with(cx, |field, _| assert_eq!(field.text(), "a\tb"));
+    }
 
     /// The digits of a color field, 48 pixels wide inside its margins of 9 and 6: how far IntelliJ scrolls them.
     #[test]

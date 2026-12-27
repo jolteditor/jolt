@@ -317,7 +317,9 @@ impl RenderOnce for SearchTextArea {
         }
         let clear_slot = (self.clear.is_some() || style.reserve_clear).then(|| div().w(px(BUTTON)).h(px(BUTTON)).children(self.clear));
         // The scroll pane: an opaque bar takes its room from the viewport, an overlay one lies over it.
-        self.editor.update(cx, |field, _| field.set_insets((px(self.rows.insets.0), px(self.rows.insets.1))));
+        self.editor.update(cx, |field, _| {
+            field.set_insets(gpui::Edges { top: px(self.rows.insets.0), bottom: px(self.rows.insets.1), ..Default::default() })
+        });
         let mut pane = div().relative().size_full();
         let mut viewport = div().absolute().top_0().left_0().right_0().bottom_0();
         if let Some([vertical, horizontal]) = self.editor.read(cx).bars() {

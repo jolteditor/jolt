@@ -23,12 +23,12 @@ use jolt_ui::search_field::{self, SearchFieldWithExtension};
 use jolt_ui::search_text_area::{self, FieldBorder, Frame, Rows, SearchTextArea, Style};
 use jolt_ui::spinner::Spinner;
 use jolt_ui::text_area::TextArea;
-use jolt_ui::text_field::TextField;
+use jolt_ui::text_field::{LineWrap, TextField};
 use jolt_ui::{ActionButton, ActiveTheme as _, FontMetrics};
 
 use super::{kept, open_list, set, text_field};
 use crate::gallery::Content;
-use crate::specimen::{control, focusable, opens, rested, section};
+use crate::specimen::{Specimen, control, focusable, opens, rested, section};
 
 const WIDTH: f32 = 200.;
 
@@ -41,11 +41,14 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
     });
     texts[1].update(cx, |field, _| field.set_read_only(true));
     texts[2].update(cx, |field, cx| field.set_enabled(false, cx));
+    let selected = text_field("Some of it", cx);
+    selected.update(cx, |field, cx| field.select_range(2, 7, cx));
     let extended = text_field("/usr/local/bin/git", cx);
     let numbers = ["15", "900", "4", "900"].map(|text| text_field(text, cx));
     numbers[2].update(cx, |field, cx| field.set_enabled(false, cx));
     let spinners = ["4", "0.5", "4"].map(|text| text_field(text, cx));
-    let areas = ["", "fn main() {\n    println!(\"A line that is wider than the area\");\n}\n\n// One\n// Two\n// Three"].map(|text| {
+    let code = "fn main() {\n    println!(\"A line that is wider than the area\");\n}\n\n// One\n// Two\n// Three";
+    let areas = ["", code].map(|text| {
         let area = TextArea::field(cx);
         area.update(cx, |field, cx| {
             field.set_empty_text("Comment");
@@ -53,6 +56,7 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
         });
         area
     });
+    let form_areas = form_areas(cx);
     Content::new(move |window, cx| {
         let [regular, read_only, disabled, warning, error] = texts.clone();
         let field = |field: Entity<TextField>| BorderedField::new(field, WIDTH);
@@ -66,6 +70,7 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
                 vec![
                     focusable("Regular", field(regular)),
                     focusable("Empty, with a placeholder", field(empty.clone())),
+                    focusable("Selected", field(selected.clone())),
                     focusable("Read only", field(read_only).editable(false)),
                     focusable("Disabled", field(disabled).enabled(false)),
                     focusable("Warning", field(warning).outline(Some(Outline::Warning))),
@@ -73,8 +78,9 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
                     focusable("Browse button", BrowseField::new(extended.clone(), WIDTH, Browse::File)),
                 ],
             ),
+            section("Text areas", form_areas.iter().map(FormArea::specimen).collect()),
             section(
-                "Text areas",
+                "Text areas in the editor's font",
                 ["Empty, with a placeholder", "Scrolled"]
                     .into_iter()
                     .zip(areas.clone())
@@ -310,4 +316,68 @@ pub fn colors(_: &mut Window, cx: &mut App) -> Content {
                 .note("A field opens it when pressed."),
         ]
     })
+}
+
+/// A text area as in a form.
+struct FormArea {
+    name: &'static str,
+    field: Entity<TextField>,
+    height: f32,
+    outline: Option<Outline>,
+    pane: bool,
+}
+
+impl FormArea {
+    fn specimen(&self) -> Specimen {
+        let area = TextArea::in_form(self.field.clone()).outline(self.outline);
+        if self.pane {
+            focusable(self.name, div().w(px(AREA_WIDTH)).h(px(self.height)).child(area))
+        } else {
+            focusable(self.name, div().w(px(63.)).h(px(34.)).child(TextArea::new(self.field.clone()).without_pane()))
+        }
+    }
+}
+
+const AREA_WIDTH: f32 = 254.;
+
+fn form_areas(cx: &mut App) -> Vec<FormArea> {
+    const LONG: &str = "A sentence that is longer than the area is wide goes on in the next line.\nShort\n\n\
+        AWordThatIsLongerThanTheWholeAreaIsWideHasNowhereToBreakSoItIsCut and more";
+    const WIDE: &str = "First line\nA line that is much wider than the area, which doesn't wrap it, so it scrolls\n\nLast line";
+    let mut areas = Vec::new();
+    let mut add = |name, text: &str, height, cx: &mut App, change: &dyn Fn(&mut TextField, &mut gpui::Context<TextField>)| {
+        let field = TextArea::form_field(cx);
+        field.update(cx, |field, cx| {
+            field.set_empty_text("Type some text here");
+            field.set_text(text, cx);
+            field.select_range(0, 0, cx);
+            change(field, cx);
+        });
+        areas.push(FormArea { name, field, height, outline: None, pane: true });
+    };
+    add("Regular", "First line\nSecond line", 100., cx, &|_, _| {});
+    add("Empty", "", 100., cx, &|_, _| {});
+    add("Disabled", "First line\nSecond line", 100., cx, &|field, cx| field.set_enabled(false, cx));
+    add("Error", "First line", 100., cx, &|_, _| {});
+    add("Warning", "First line", 100., cx, &|_, _| {});
+    add("Wrapped at words", LONG, 200., cx, &|field, cx| field.set_line_wrap(LineWrap::Words, cx));
+    add("Wrapped anywhere", LONG, 200., cx, &|field, cx| field.set_line_wrap(LineWrap::Anywhere, cx));
+    add("Wrapped and scrolled", &format!("{LONG}\n{LONG}"), 100., cx, &|field, cx| field.set_line_wrap(LineWrap::Words, cx));
+    add("Wrapped and selected", LONG, 200., cx, &|field, cx| {
+        field.set_line_wrap(LineWrap::Words, cx);
+        field.select_range(10, 100, cx);
+    });
+    add("Selected lines", WIDE, 100., cx, &|field, cx| field.select_range(3, 95, cx));
+    add("Scrolled sideways", WIDE, 100., cx, &|field, cx| field.select_range(50, 50, cx));
+    add("Tabs", "a\tb\n\tc\nlonger text\td\n12345678901234\te", 100., cx, &|_, _| {});
+    add("Without a pane", "Some text\nNew line", 34., cx, &|_, _| {});
+    for area in &mut areas {
+        area.outline = match area.name {
+            "Error" => Some(Outline::Error),
+            "Warning" => Some(Outline::Warning),
+            _ => None,
+        };
+        area.pane = area.name != "Without a pane";
+    }
+    areas
 }

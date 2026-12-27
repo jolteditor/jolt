@@ -3486,6 +3486,14 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     background for tool windows.
   - Checked against the reference: a menu, Search Everywhere's actions and the Keymap page without icons; the backgrounds, dark
     and light. The toggles and drags only in Jolt.
+- **Text areas** (`text_area.rs`, `text_rows.rs` in `jolt-ui`), so far only in the crash dialog:
+  - Works: a form's and one in the editor's font; long lines cut or wrapped, at words or anywhere; tabs with their stops; error, warning,
+    disabled, empty text, without a scroll pane; keys, clicks and the selection by rows; Page Up/Down; Tab types a tab and Control Tab
+    goes on.
+  - The find fields and all text fields have the same rows: a selection ends a pixel after its text, and tabs show.
+  - Missing: a selection dragged out of the area scrolls it only while the mouse moves; ⌥↑ and ⌥↓ (to a row's start and the next one).
+  - Checked against the reference in Islands Light and Dark: 46 pictures, in which one glyph edge differs; the breaks of ten texts, the
+    keys and the clicks by their numbers. In the app before and after: the find bar and Find in Files. Not checked: bars that take room.
 - **Sliders** (`slider.rs` in `jolt-ui`), so far only on the Diff & Merge page:
   - Works: any range, horizontal and vertical; small and large ticks; numbers at the large ticks, or texts of its own; dragging, a press on
     the track, held too; arrows, Page Up/Down, Home and End; only the values at the ticks; the focus ring; disabled. The wheel does

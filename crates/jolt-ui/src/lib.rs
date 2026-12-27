@@ -114,6 +114,7 @@ pub mod text_effect;
 pub mod text_field;
 pub mod text_icon;
 pub mod text_metrics;
+mod text_rows;
 pub mod title_panel;
 pub mod titled_separator;
 pub mod tool_window_balloon;

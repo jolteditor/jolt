@@ -2400,6 +2400,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `on_off_button.rs` does the same.
 - **Fork:** give them a hovered and a pressed look, and slide the notch.
 
+### A selected line break shows as one pixel
+
+- **IntelliJ:** Swing's text areas mark each row up to its text's end and the caret after it, so that an empty line in a selection is a
+  line one pixel wide, and a line break selected on its own doesn't show at all.
+- **Jolt:** `TextField`'s painting does the same.
+- **Fork:** mark the room for a line break, as the editor does.
+
 ### A slider's numbers are in macOS's old font
 
 - **IntelliJ:** the interface's fonts replace the look and feel's for a list of components that leaves out sliders, so `Slider.font` is
