@@ -3493,6 +3493,12 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     looking pressed.
   - Missing: a disabled one. IntelliJ draws its text twice, as Swing's oldest look did, and nothing disables one.
   - Checked against the reference in Islands Light and Dark: 82 pictures without differences.
+- **Password fields** (`TextField::password` in `jolt-ui`), so far only in the gallery, as nothing in Jolt asks for a password yet:
+  - Works: a dot for each character (an asterisk on Windows and Linux), showing the text instead, "<hidden>" for a stored one, an empty
+    text; no copying, cutting or undo; moving by words goes to the ends, a double click selects all.
+  - Differs: input methods work, and what they compose shows as dots; IntelliJ turns them off.
+  - Missing: macOS's secure input, which keeps other programs from reading what is typed; IntelliJ doesn't turn it on either.
+  - Checked against the reference in Islands Light and Dark: 36 pictures without differences but for one pixel of a letter's edge.
 - **Text areas** (`text_area.rs`, `text_rows.rs` in `jolt-ui`), so far only in the crash dialog:
   - Works: a form's and one in the editor's font; long lines cut or wrapped, at words or anywhere; tabs with their stops; error, warning,
     disabled, empty text, without a scroll pane; keys, clicks and the selection by rows; Page Up/Down; Tab types a tab and Control Tab

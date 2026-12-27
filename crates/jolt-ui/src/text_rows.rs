@@ -36,6 +36,8 @@ pub(crate) struct Row {
     last: usize,
     /// The text before, between and after its tabs.
     pieces: Vec<Piece>,
+    /// See [`Rows::echo`].
+    echo: Option<Pixels>,
 }
 
 struct Piece {
@@ -66,6 +68,11 @@ impl Row {
 
     /// The byte of the text that a caret closest to `x` is in front of.
     pub fn closest(&self, x: Pixels) -> usize {
+        // `PasswordView.viewToModel`, as the reference does it: in front of the one it is over, also at its right half.
+        if let Some(width) = self.echo {
+            let over = (x / width).floor().max(0.) as usize;
+            return self.pieces.get(over).map_or(self.end(), |piece| self.start + piece.start);
+        }
         let mut at = self.len;
         for (index, piece) in self.pieces.iter().enumerate() {
             let end = piece.x + piece.width;
@@ -101,6 +108,8 @@ pub(crate) struct Rows<'a> {
     pub advance: &'a dyn Fn(char) -> Pixels,
     /// From one tab stop to the next.
     pub tab: Pixels,
+    /// How wide each character is of a text that stands for another, a password's (`PasswordView.drawEchoCharacter`).
+    pub echo: Option<Pixels>,
 }
 
 impl Rows<'_> {
@@ -148,7 +157,15 @@ impl Rows<'_> {
     fn row(&self, range: Range<usize>, goes_on: bool) -> Row {
         let mut x = px(0.);
         let mut pieces = Vec::new();
-        for part in self.parts(range.clone()) {
+        if let Some(width) = self.echo {
+            for (at, character) in self.text[range.clone()].char_indices() {
+                let start = range.start + at;
+                pieces.push(Piece { start: at, x, line: (self.shape)(start..start + character.len_utf8()), width });
+                x += width;
+            }
+        }
+        let parts: Vec<_> = if self.echo.is_some() { Vec::new() } else { self.parts(range.clone()).collect() };
+        for part in parts {
             if part.start > range.start {
                 x = next_stop(x, self.tab);
             }
@@ -158,7 +175,7 @@ impl Rows<'_> {
             x += width;
         }
         let last = self.text[range.clone()].char_indices().next_back().map_or(0, |(at, _)| at);
-        Row { start: range.start, len: range.len(), goes_on, width: x, last, pieces }
+        Row { start: range.start, len: range.len(), goes_on, width: x, last, pieces, echo: self.echo }
     }
 
     /// Up to the end of its last character.

@@ -4,8 +4,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Bounds, Entity, FontWeight, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, Window, div,
-    point, px,
+    App, AppContext as _, Bounds, Context, Entity, FontWeight, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, Window,
+    div, point, px,
 };
 use jolt_theme::Color;
 use jolt_ui::browse_field::{Browse, BrowseField};
@@ -36,7 +36,7 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
     let texts = ["Regular", "Read only", "Disabled", "main", "feature/old"].map(|text| text_field(text, cx));
     let empty = cx.new(|cx| {
         let mut field = TextField::new(cx);
-        field.set_placeholder("Name");
+        field.set_empty_text("Name");
         field
     });
     texts[1].update(cx, |field, _| field.set_read_only(true));
@@ -57,6 +57,7 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
         area
     });
     let form_areas = form_areas(cx);
+    let passwords = passwords(cx);
     Content::new(move |window, cx| {
         let [regular, read_only, disabled, warning, error] = texts.clone();
         let field = |field: Entity<TextField>| BorderedField::new(field, WIDTH);
@@ -78,6 +79,7 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
                     focusable("Browse button", BrowseField::new(extended.clone(), WIDTH, Browse::File)),
                 ],
             ),
+            section("Password fields", passwords.iter().map(|(name, field, outline)| password_field(name, field, *outline)).collect()),
             section("Text areas", form_areas.iter().map(FormArea::specimen).collect()),
             section(
                 "Text areas in the editor's font",
@@ -109,6 +111,35 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
             ),
         ]
     })
+}
+
+fn passwords(cx: &mut App) -> Vec<(&'static str, Entity<TextField>, Option<Outline>)> {
+    let mut all = Vec::new();
+    let mut add = |name: &'static str, text: &str, outline: Option<Outline>, with: fn(&mut TextField, &mut Context<TextField>)| {
+        let field = cx.new(|cx| {
+            let mut field = TextField::password(cx);
+            field.set_text(text, cx);
+            field.move_to_end(cx);
+            with(&mut field, cx);
+            field
+        });
+        all.push((name, field, outline))
+    };
+    add("Regular", "Some text", None, |_, _| ());
+    add("Empty", "", None, |_, _| ());
+    add("With a placeholder", "", None, |field, _| field.set_empty_text("Type some text"));
+    add("Stored", "", None, |field, cx| field.set_password_is_stored(true, cx));
+    add("Long", "A password much longer than its field is", None, |_, _| ());
+    add("Selected", "Some text", None, |field, cx| field.select_range(2, 6, cx));
+    add("Shown", "Some text", None, |field, cx| field.show_password(true, cx));
+    add("Read only", "Some text", None, |field, _| field.set_read_only(true));
+    add("Disabled", "Some text", None, |field, cx| field.set_enabled(false, cx));
+    add("Error", "Some text", Some(Outline::Error), |_, _| ());
+    all
+}
+
+fn password_field(name: &'static str, field: &Entity<TextField>, outline: Option<Outline>) -> Specimen {
+    focusable(name, BorderedField::new(field.clone(), WIDTH).editable(name != "Read only").outline(outline))
 }
 
 /// What is typed into a find bar's field, its options (match case, words, regex), and where it is.

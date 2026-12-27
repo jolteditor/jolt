@@ -2,6 +2,9 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaTextFieldUI.java
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/TextFieldWithPopupHandlerUI.java
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaPasswordFieldUI.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/NextPrevWordHandler.java
+// - platform/platform-api/src/com/intellij/ui/components/JBPasswordField.java
 // - platform/util/ui/src/com/intellij/util/ui/SwingUndoUtil.java
 
 //! A single-line text field (`JTextField` under `DarculaTextFieldUI`): text with a caret and a
@@ -18,7 +21,10 @@
 //! (`claim_keys`), as its listener would take them first in Swing. Keys the field doesn't bind
 //! (Enter, Escape, ...) go on to the owner as the keymap's actions, and the owner also hears
 //! [`TextFieldEvent`]s.
+//!
+//! It is a password field too ([`TextField::password`]).
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::scrollbar::{Axis, ScrollRange, Scrollbar};
@@ -28,7 +34,7 @@ use gpui::{
     Point, Render, SharedString, Styled, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, px, size,
 };
 
-use crate::text_metrics::java_advances_width;
+use crate::text_metrics::{java_advances_width, java_string_width};
 pub use crate::text_rows::LineWrap;
 use crate::text_rows::{Row, Rows};
 use crate::{ActiveTheme, FontMetrics, PerformAction};
@@ -53,6 +59,10 @@ const AREA_KEY_CONTEXT: &str = "TextField TextArea";
 const TABS_KEY_CONTEXT: &str = "TextField TextArea TextAreaTabs";
 /// `JTextArea.getTabSize` and `PlainDocument`'s: from one tab stop to the next, in widths of an "m".
 const TAB_SIZE: f32 = 8.;
+/// What a password field shows for each character: `DarculaPasswordFieldUI.installDefaults` on macOS, `JPasswordField`'s own elsewhere.
+const ECHO: char = if cfg!(target_os = "macos") { '•' } else { '*' };
+/// The part of its color that the caret of a text has that is only read, as the reference draws it.
+const READ_ONLY_CARET: f32 = 64. / 255.;
 /// `TextField.caretBlinkRate`.
 const BLINK_RATE: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -255,7 +265,7 @@ pub fn describe_focused(window: &Window, cx: &App) -> Option<String> {
             Some(anchor) => (anchor.min(field.caret), anchor.max(field.caret)),
             None => (field.caret, field.caret),
         };
-        format!("selectionStart={start} selectionEnd={end} caretPos={} text='{}'", field.caret, field.text)
+        format!("selectionStart={start} selectionEnd={end} caretPos={} text='{}'", field.caret, field.shown())
     })
 }
 
@@ -292,6 +302,11 @@ impl Layout {
     fn row_of(&self, byte: usize) -> usize {
         row_of(&self.rows, byte)
     }
+}
+
+/// `FontMetrics.charWidth`, a whole number.
+fn echo_width(echo: char, font: &Font, size: Pixels, window: &Window) -> Pixels {
+    java_string_width(echo.encode_utf8(&mut [0; 4]), font, size, window)
 }
 
 fn row_of(rows: &[Row], byte: usize) -> usize {
@@ -352,6 +367,10 @@ pub struct TextField {
     left_margin: Option<Pixels>,
     /// See [`Self::set_is_editor`].
     is_editor: bool,
+    /// See [`Self::password`].
+    is_password: bool,
+    /// See [`Self::show_password`].
+    echo: Option<char>,
     /// The placeholder is a `JBTextField`'s empty text, see [`Self::set_empty_text`].
     empty_text: bool,
     /// The text's baseline below the top, when the owner places it.
@@ -415,10 +434,32 @@ impl TextField {
             read_only: false,
             left_margin: None,
             is_editor: false,
+            is_password: false,
+            echo: None,
             empty_text: false,
             baseline: None,
             caret_hidden: false,
         }
+    }
+
+    /// One for a password (`JBPasswordField`): it shows a dot for each character, doesn't let the text be copied or cut, and has no
+    /// undo. Moving by words goes to its ends, and a double click selects all of it.
+    pub fn password(cx: &mut Context<Self>) -> Self {
+        Self { is_password: true, echo: Some(ECHO), ..Self::new(cx) }
+    }
+
+    /// Whether a password field shows its text (`JPasswordField.setEchoChar`).
+    pub fn show_password(&mut self, shows: bool, cx: &mut Context<Self>) {
+        self.echo = (self.is_password && !shows).then_some(ECHO);
+        cx.notify();
+    }
+
+    /// Says that there is a password that isn't shown (`JBPasswordField.setPasswordIsStored`).
+    pub fn set_password_is_stored(&mut self, stored: bool, cx: &mut Context<Self>) {
+        let hidden = || crate::popup_menu::ActionTexts::message("messages.IdeBundle", "text.password.hidden", &[], cx);
+        let text = if stored { hidden().unwrap_or_default() } else { SharedString::default() };
+        self.set_empty_text(text);
+        cx.notify();
     }
 
     /// Keeps line breaks and shows each line on its own, as a `JTextArea`.
@@ -497,21 +538,40 @@ impl TextField {
     fn row_at(&self, index: usize) -> (usize, usize) {
         match &self.layout {
             Some(layout) if self.wrap != LineWrap::None => {
-                let row = &layout.rows[layout.row_of(self.byte(index))];
+                let row = &layout.rows[layout.row_of(self.shown_byte(index))];
                 (self.character(row.start), self.character(row.last_caret()))
             }
             _ => self.line_at(index),
         }
     }
 
+    /// The text as it is drawn.
+    fn shown(&self) -> Cow<'_, str> {
+        match self.echo {
+            Some(echo) => std::iter::repeat_n(echo, self.len()).collect::<String>().into(),
+            None => self.text.as_str().into(),
+        }
+    }
+
     /// The character that a byte of the text as it was drawn is in.
     fn character(&self, byte: usize) -> usize {
-        self.text[..self.text.floor_char_boundary(byte)].chars().count()
+        match self.echo {
+            Some(echo) => (byte / echo.len_utf8()).min(self.len()),
+            None => self.text[..self.text.floor_char_boundary(byte)].chars().count(),
+        }
+    }
+
+    /// Where a character is in the text as it is drawn.
+    fn shown_byte(&self, character: usize) -> usize {
+        match self.echo {
+            Some(echo) => character.min(self.len()) * echo.len_utf8(),
+            None => self.byte(character),
+        }
     }
 
     /// `NextVisualPositionAction` up or down: to the next row, keeping to where the first such move started.
     fn move_line(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
-        let byte = self.byte(self.caret);
+        let byte = self.shown_byte(self.caret);
         let Some(layout) = &self.layout else { return };
         let row = layout.row_of(byte);
         let x = self.magic_x.unwrap_or_else(|| layout.rows[row].x(byte));
@@ -524,7 +584,7 @@ impl TextField {
     /// `VerticalPageAction`: as many whole rows up or down as show at a time, and the text with the caret; beyond the first and the last
     /// row to the text's ends.
     fn move_page(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
-        let byte = self.byte(self.caret);
+        let byte = self.shown_byte(self.caret);
         let Some(layout) = &self.layout else { return };
         let row = layout.row_of(byte);
         let x = self.magic_x.unwrap_or_else(|| layout.rows[row].x(byte));
@@ -722,8 +782,11 @@ impl TextField {
         }
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
-        let before = crate::text_metrics::java_text_width(&self.text[..self.byte(character)], &font, theme.ui_font_size, window);
-        let (x, bounds) = (px(before) - self.scroll_x, self.painted);
+        let before = match self.echo {
+            Some(echo) => echo_width(echo, &font, theme.ui_font_size, window) * character.min(self.len()) as f32,
+            None => px(crate::text_metrics::java_text_width(&self.text[..self.byte(character)], &font, theme.ui_font_size, window)),
+        };
+        let (x, bounds) = (before - self.scroll_x, self.painted);
         // At whole pixels, as Swing has it.
         Some(Bounds::new(point((bounds.origin.x + x).floor(), bounds.origin.y), size(px(1.), bounds.size.height)))
     }
@@ -750,10 +813,10 @@ impl TextField {
             }
         }
         let (start_byte, end_byte) = (self.byte(start), self.byte(end));
-        if end > start {
+        if end > start && !self.is_password {
             self.undo.push(Edit::Remove { offset: start, text: self.text[start_byte..end_byte].to_owned() });
         }
-        if !text.is_empty() {
+        if !text.is_empty() && !self.is_password {
             self.undo.push(Edit::Insert { offset: start, text: text.clone() });
         }
         if end > start || !text.is_empty() {
@@ -823,7 +886,26 @@ impl TextField {
         let has_selection = start != end;
         let len = self.len();
         let (line_start, line_end) = self.row_at(self.caret);
-        match key.action.as_ref() {
+        let action = match key.action.as_ref() {
+            action if self.is_password => match action {
+                // `PasswordField.focusInputMap`: Basic's goes to the ends where a field's goes by words, Aqua's has nothing there.
+                "caret-previous-word" | "caret-next-word" | "selection-previous-word" | "selection-next-word"
+                    if cfg!(target_os = "macos") =>
+                {
+                    "none"
+                }
+                "caret-previous-word" => "caret-begin-line",
+                "caret-next-word" => "caret-end-line",
+                "selection-previous-word" => "selection-begin-line",
+                "selection-next-word" => "selection-end-line",
+                "delete-previous-word" | "delete-next-word" | "undo" | "redo" => "none",
+                // `JPasswordField.copy`, `cut`.
+                "copy-to-clipboard" | "cut-to-clipboard" => "none",
+                action => action,
+            },
+            action => action,
+        };
+        match action {
             // `NextVisualPositionAction`: a selection collapses to the side moved toward.
             "caret-backward" if has_selection => self.move_to(start, false, cx),
             "caret-forward" if has_selection => self.move_to(end, false, cx),
@@ -865,7 +947,7 @@ impl TextField {
             "copy-to-clipboard" | "cut-to-clipboard" if has_selection => {
                 let text: String = chars[start..end].iter().collect();
                 crate::clipboard::write(text, cx);
-                if key.action.as_ref() == "cut-to-clipboard" {
+                if action == "cut-to-clipboard" {
                     self.replace(start, end, "", cx);
                 }
             }
@@ -966,6 +1048,13 @@ impl TextField {
         let next_word = |from: usize| words.next(from, len, CaretStop::End);
         let previous_word = |from: usize| words.previous(from, 0, CaretStop::Start);
         match action.id.as_ref() {
+            // Not out of a password field, nor by its owner's.
+            "$Copy" | "$Cut" | "EditorCutLineEnd" | "EditorCutLineBackward" | "$Undo" | "$Redo" if self.is_password => {}
+            // `NextPrevWordHandler`, for `EditorUtil.isPasswordEditor`.
+            id @ ("EditorNextWord" | "EditorNextWordWithSelection") if self.is_password => self.move_to(len, id.ends_with("Selection"), cx),
+            id @ ("EditorPreviousWord" | "EditorPreviousWordWithSelection") if self.is_password => {
+                self.move_to(0, id.ends_with("Selection"), cx)
+            }
             "EditorNextWord" => self.move_to(next_word(self.caret), false, cx),
             "EditorNextWordWithSelection" => self.move_to(next_word(self.caret), true, cx),
             "EditorPreviousWord" => self.move_to(previous_word(self.caret), false, cx),
@@ -1102,7 +1191,8 @@ impl TextField {
         match event.click_count {
             2 => {
                 let chars: Vec<char> = self.text.chars().collect();
-                let (start, end) = word_at(&chars, index);
+                // `BasicPasswordFieldUI.installKeyboardActions` has `select-line` for this too.
+                let (start, end) = if self.is_password { (0, chars.len()) } else { word_at(&chars, index) };
                 self.anchor = Some(start);
                 self.caret = end;
                 self.show_caret(cx);
@@ -1151,10 +1241,10 @@ impl Render for TextField {
         let enabled = self.enabled;
         let focused = enabled && self.has_focus(window);
         let entity = cx.entity();
-        let text = self.text.clone();
+        let text = self.shown().into_owned();
         let placeholder = self.placeholder.clone();
         let (start, end) = self.selection();
-        let (start_byte, end_byte, caret_byte) = (self.byte(start), self.byte(end), self.byte(self.caret));
+        let (start_byte, end_byte, caret_byte) = (self.shown_byte(start), self.shown_byte(end), self.shown_byte(self.caret));
         let scroll_x = self.scroll_x;
         let (insets, wrap) = (self.insets, self.wrap);
         let ranges = self.bars.as_ref().map(|bars| [bars[0].read(cx).range(), bars[1].read(cx).range()]);
@@ -1162,7 +1252,7 @@ impl Render for TextField {
         // The press that opened a cell's editor lands on its text as it is before any scrolling.
         let awaits_press = self.pressed.is_some();
         let align = self.align;
-        let (empty_text, is_editor) = (self.empty_text, self.is_editor);
+        let (empty_text, is_editor, echo) = (self.empty_text, self.is_editor, self.echo);
         let fixed_baseline = self.baseline;
         // `StatusText.DEFAULT_ATTRIBUTES`: grayed (`NamedColorUtil.getInactiveTextColor`).
         let empty_text_color = theme.color_or("Component.infoForeground", 0x73767C);
@@ -1179,7 +1269,9 @@ impl Render for TextField {
         let caret_visible = self.caret_visible;
         let caret_hidden = self.caret_hidden;
         let left_margin = self.left_margin;
-        let marked = self.marked.map(|(start, end)| (self.byte(start), self.byte(end)));
+        // The runtime's own look for a text that can't be typed into.
+        style.caret = if self.read_only { style.caret.opacity(READ_ONLY_CARET) } else { style.caret };
+        let marked = self.marked.map(|(start, end)| (self.shown_byte(start), self.shown_byte(end)));
         // The keymap's editor actions ("Editor") come before the field's input map ("TextField"),
         // as `IdeKeyEventDispatcher` takes a key for an enabled action first.
         let context = match self.multiline {
@@ -1272,7 +1364,8 @@ impl Render for TextField {
                             let advance = |character: char| {
                                 java_advances_width(character.encode_utf8(&mut [0; 4]), &style.font, style.font_size, window)
                             };
-                            let rows = Rows { text: &shown, shape: &shape, advance: &advance, tab: advance('m') * TAB_SIZE };
+                            let echo = echo.filter(|_| !text.is_empty()).map(|echo| echo_width(echo, &style.font, style.font_size, window));
+                            let rows = Rows { text: &shown, shape: &shape, advance: &advance, tab: advance('m') * TAB_SIZE, echo };
                             let lines = match multiline && !text.is_empty() {
                                 // A pixel stays free for the caret.
                                 true => rows.wrapped(wrap, bounds.size.width - insets.left - insets.right - px(1.)),
@@ -1430,7 +1523,7 @@ impl EntityInputHandler for TextField {
         let start = utf16_to_char(&self.text, range.start);
         let end = utf16_to_char(&self.text, range.end);
         *adjusted = Some(char_to_utf16(&self.text, start)..char_to_utf16(&self.text, end));
-        Some(self.text.chars().skip(start).take(end - start).collect())
+        Some(self.shown().chars().skip(start).take(end - start).collect())
     }
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
@@ -1483,7 +1576,7 @@ impl EntityInputHandler for TextField {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let layout = self.layout.as_ref()?;
-        let byte = self.byte(utf16_to_char(&self.text, range.start));
+        let byte = self.shown_byte(utf16_to_char(&self.text, range.start));
         let row = layout.row_of(byte);
         let x = element_bounds.origin.x + self.insets.left + layout.rows[row].x(byte) - self.scroll_x;
         if layout.rows.len() == 1 && !self.multiline {
@@ -1602,6 +1695,52 @@ mod tests {
     }
 
     /// The digits of a color field, 48 pixels wide inside its margins of 9 and 6: how far IntelliJ scrolls them.
+    #[gpui::test]
+    fn a_password_stays_in_its_field(cx: &mut TestAppContext) {
+        let (field, cx) = area("", LineWrap::None, cx);
+        field.update(cx, |field, cx| {
+            (field.multiline, field.takes_tabs, field.is_password, field.echo) = (false, false, true, Some(ECHO));
+            field.set_text("one twö three", cx);
+            field.select_range(6, 6, cx);
+        });
+        cx.update(|window, cx| {
+            crate::clipboard::write("before".into(), cx);
+            assert!(!describe_focused(window, cx).expect("a focused field").contains("one"));
+        });
+        let perform = |id: &'static str, cx: &mut VisualTestContext| {
+            cx.dispatch_action(PerformAction { id: id.into() });
+            state(&field, cx)
+        };
+        assert_eq!(perform("EditorPreviousWordWithSelection", cx).2, (0, 6));
+        assert_eq!(perform("EditorNextWord", cx).1, 13);
+        assert_eq!(perform("$SelectAll", cx).2, (0, 13));
+        for id in ["$Copy", "$Cut", "EditorCutLineBackward"] {
+            perform(id, cx);
+        }
+        for keys in if cfg!(target_os = "macos") { ["cmd-c", "cmd-x"] } else { ["ctrl-c", "ctrl-x"] } {
+            cx.simulate_keystrokes(keys);
+        }
+        cx.update(|_, cx| assert_eq!(crate::clipboard::read(cx).as_deref(), Some("before")));
+        // The dots are as wide as each other, and longer than most letters in bytes.
+        let at = |character: usize, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| field.read(cx).bounds_at(character, window, cx).expect("a caret").center())
+        };
+        let (middle, next) = (at(7, cx), at(8, cx));
+        assert!((next.x - middle.x).as_f32().fract() == 0. && next.x > middle.x + px(2.));
+        cx.simulate_click(middle, Modifiers::default());
+        assert_eq!(state(&field, cx).1, 7);
+        cx.simulate_click(next - point(px(1.), px(0.)), Modifiers::default());
+        assert_eq!(state(&field, cx).1, 7, "in front of the one it is on, also at its end");
+        cx.simulate_keystrokes("backspace");
+        field.update(cx, |field, cx| {
+            assert_eq!(field.text(), "one tw three");
+            field.undo(cx);
+            assert_eq!(field.text(), "one tw three", "nothing keeps what was removed");
+        });
+        cx.simulate_event(MouseDownEvent { position: middle, click_count: 2, button: MouseButton::Left, ..Default::default() });
+        assert_eq!(state(&field, cx).2, (0, 12));
+    }
+
     #[test]
     fn scrolls_as_a_swing_text_field() {
         let digit = 7.18;

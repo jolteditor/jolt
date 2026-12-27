@@ -206,6 +206,8 @@ fn text_field(text: &str, cx: &mut App) -> Entity<TextField> {
     cx.new(|cx| {
         let mut field = TextField::new(cx);
         field.set_text(text, cx);
+        // Where a `JTextField` made with a text has it.
+        field.move_to_end(cx);
         field
     })
 }

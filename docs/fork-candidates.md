@@ -2407,6 +2407,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `DisclosureButton::preferred_size` does the same.
 - **Fork:** add them once.
 
+### A password shows where its words are
+
+- **IntelliJ:** moving by words goes to the ends of a password (`NextPrevWordHandler`), but Delete to Word Start and End
+  (`EditorActionUtil`) stop at its words, so that they show how many there are and how long.
+- **Jolt:** `TextField` does the same.
+- **Fork:** delete everything on that side of the caret.
+
+### A click on a password's dot always goes before it
+
+- **IntelliJ:** Swing's password view puts the caret in front of the dot that was clicked, also at its right half, where a click in any other
+  text goes to the nearer side.
+- **Jolt:** `Row::closest` does the same.
+- **Fork:** go to the nearer side.
+
 ### A selected line break shows as one pixel
 
 - **IntelliJ:** Swing's text areas mark each row up to its text's end and the caret after it, so that an empty line in a selection is a
