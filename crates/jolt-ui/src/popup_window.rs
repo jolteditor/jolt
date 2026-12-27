@@ -513,15 +513,17 @@ impl FocusedByPress {
         Self { owner, focus: cx.focus_handle(), was_pressed: false }
     }
 
-    /// A press in the popup's `window`. `close` is called once the popup has lost the focus it gets.
+    /// A press in the popup's `window`. `close` is called once the popup has lost the focus it gets, unless it `stays` open for a
+    /// popup of its own.
     pub fn press<T: 'static>(
         &mut self,
         window: &mut Window,
         cx: &mut Context<T>,
+        stays: impl Fn(&T, &App) -> bool + Copy + 'static,
         close: impl Fn(&mut T, &mut Context<T>) + Copy + 'static,
     ) {
         if !std::mem::replace(&mut self.was_pressed, true) {
-            close_on_focus_lost(Owned::now_by(self.owner), window, cx, |_, _| false, close);
+            close_on_focus_lost(Owned::now_by(self.owner), window, cx, stays, close);
         }
         if !window.is_window_active() {
             window.activate_window();

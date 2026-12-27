@@ -1570,10 +1570,26 @@ const ADJUST_FONT_SIZE: &str = "javadoc.adjust.font.size";
 const RESTORE_SIZE: &str = "javadoc.restore.size";
 const COPY: &str = "QuickDocCopy";
 const EDIT_SOURCE: &str = "Documentation.EditSource";
+const SHOW_IN_COMPLETION: &str = "Documentation.ToggleAutoShow";
+const DO_NOT_SHOW_IN_COMPLETION: &str = "Documentation.ToggleAutoShow.off";
+
+/// What the menu of a popup with documentation depends on.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MenuState {
+    /// `isShowQuickDocOnMouseOverElement`.
+    pub shows_on_hover: bool,
+    /// Beside a list of suggestions, whether it shows there by itself (`AUTO_POPUP_JAVADOC_INFO`).
+    pub shows_in_completion: Option<bool>,
+    /// Whether the user has resized it.
+    pub resized: bool,
+    /// Whether some of its text is selected.
+    pub selected: bool,
+}
 
 /// What the menu of a popup with documentation can do.
 pub enum MenuChoice {
     ShowOnHover(bool),
+    ShowInCompletion(bool),
     /// Shows [`crate::documentation_font_size::FontSizePopup`].
     AdjustFontSize,
     RestoreSize,
@@ -1586,6 +1602,8 @@ impl MenuChoice {
         match id {
             SHOW_ON_HOVER => Some(Self::ShowOnHover(true)),
             DO_NOT_SHOW_ON_HOVER => Some(Self::ShowOnHover(false)),
+            SHOW_IN_COMPLETION => Some(Self::ShowInCompletion(true)),
+            DO_NOT_SHOW_IN_COMPLETION => Some(Self::ShowInCompletion(false)),
             ADJUST_FONT_SIZE => Some(Self::AdjustFontSize),
             RESTORE_SIZE => Some(Self::RestoreSize),
             COPY => Some(Self::Copy),
@@ -1627,8 +1645,9 @@ fn primary_actions(selected: bool, source: bool, cx: &App) -> Vec<PrimaryAction>
     copy.into_iter().chain([back, forward]).chain(source).collect()
 }
 
-/// The menu (`gearActions` of `DocumentationPopupUI`), for a popup that the user may have resized, with text selected or not.
-pub fn menu(shows_on_hover: bool, resized: bool, selected: bool, cx: &App) -> Vec<ListEntry> {
+/// The menu (`gearActions` of `DocumentationPopupUI`).
+pub fn menu(state: MenuState, cx: &App) -> Vec<ListEntry> {
+    let MenuState { shows_on_hover, shows_in_completion, resized, selected } = state;
     let code_insight = |key: &str| ActionTexts::message("messages.CodeInsightBundle", key, &[], cx).unwrap_or_default();
     let open = ListItem::new("OpenInToolWindow", code_insight("action.Documentation.OpenInToolWindow.text"));
     let open = ListItem { shortcut: ActionShortcuts::text("QuickJavaDoc", cx), ..open };
@@ -1638,8 +1657,13 @@ pub fn menu(shows_on_hover: bool, resized: bool, selected: bool, cx: &App) -> Ve
         ListEntry::Item(open.unported()),
         ListEntry::Item(in_popup.toggle(true).unported()),
         ListEntry::Item(ListItem::new(on_hover, code_insight(SHOW_ON_HOVER)).toggle(shows_on_hover)),
-        ListEntry::Item(ListItem::new(ADJUST_FONT_SIZE, code_insight(ADJUST_FONT_SIZE))),
     ];
+    // `ToggleAutoShowAction`.
+    entries.extend(shows_in_completion.map(|shows| {
+        let id = if shows { DO_NOT_SHOW_IN_COMPLETION } else { SHOW_IN_COMPLETION };
+        ListEntry::Item(ListItem::new(id, action_text(SHOW_IN_COMPLETION, cx)).toggle(shows))
+    }));
+    entries.push(ListEntry::Item(ListItem::new(ADJUST_FONT_SIZE, code_insight(ADJUST_FONT_SIZE))));
     if resized {
         entries.push(ListEntry::Item(ListItem::new(RESTORE_SIZE, code_insight(RESTORE_SIZE))));
     }

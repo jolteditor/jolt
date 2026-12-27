@@ -113,6 +113,8 @@ impl Suggestions {
                 self.update(window, cx);
             }
             LookupEvent::Document => self.document(window, cx),
+            LookupEvent::DocumentsByItself(shows) => self.contents.documents = shows,
+            LookupEvent::DocumentsOnHover(shows) => self.contents.documents_on_hover = shows,
             LookupEvent::DocumentationClosed => self.shown.iter().for_each(|shown| shown.lookup.show_documentation(None, window, cx)),
             LookupEvent::Settings => {
                 self.close(cx);

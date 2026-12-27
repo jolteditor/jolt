@@ -33,6 +33,9 @@ const ICON_TEXT_GAP: f32 = 2.;
 /// its text flows short of (`BasicTextUI.getVisibleEditorRect` takes the caret margin off).
 pub(crate) const CARET_WIDTH: f32 = 1.;
 
+/// The registry's `vcs.log.max.branches.shown` and `vcs.log.max.tags.shown`.
+const MAX_REFERENCES: usize = 100;
+
 /// A reference on the commit, as the details label it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DetailsRef {
@@ -248,10 +251,11 @@ pub fn render_in(
     let message_lines = wrapped_text::layout(&message_runs, message_width, editor_size, false, window, cx);
     let author_lines = wrapped_text::layout(&author_runs, message_width, size, true, window, cx);
 
-    let selectable = |part: &'static str| {
+    let selectable_as = |part: &str, kind: SelectableKind| {
         let id = gpui::SharedString::from(format!("commit-{}-{part}", details.hash));
-        Selectable { scroll: Some(scroll.clone()), ..Selectable::new(id, SelectableKind::EditorPane) }
+        Selectable { scroll: Some(scroll.clone()), ..Selectable::new(id, kind) }
     };
+    let selectable = |part: &str| selectable_as(part, SelectableKind::EditorPane);
 
     // The panel's rows, each with its preferred height (a MigLayout column, `flowY`).
     let mut rows: Vec<(AnyElement, f32)> = Vec::new();
@@ -303,35 +307,25 @@ pub fn render_in(
     ));
 
     // The reference panels (`ReferencesPanel`): labels in a wrapping flow.
-    let flow = |references: &[DetailsRef], bottom: f32| -> (AnyElement, f32) {
+    let flow = |kind: &str, references: &[DetailsRef], bottom: f32| -> (AnyElement, f32) {
         let left = SIDE_BORDER - H_GAP;
         let room = width - left;
         let mut x = H_GAP;
         let mut rows = 1;
         let mut placed = Vec::new();
-        let groups = group_by_color(references);
-        for (color, group) in &groups {
-            for (index, reference) in group.iter().enumerate() {
-                let text = if index + 1 < group.len() { format!("{},", reference.name) } else { reference.name.clone() };
-                // `createIcon`: the group's first label has the type's icon, doubled for a group of several.
-                let colors: Vec<Hsla> = if index == 0 {
-                    let color = color.color(theme);
-                    if group.len() > 1 { vec![color, color] } else { vec![color] }
-                } else {
-                    Vec::new()
-                };
-                let icon_width = if colors.is_empty() { 0. } else { label_icon_width(label_height, colors.len()).ceil() + ICON_TEXT_GAP };
-                // The labels are copyable (`JBLabel.setCopyable`): their text is a text component,
-                // whose preferred width keeps a pixel for the caret.
-                let text_width = f32::from(jolt_ui::text_metrics::java_string_width(&text, &label_font, size, window)) + CARET_WIDTH;
-                let label_width = icon_width + text_width;
-                if x > H_GAP && x + label_width > room {
-                    x = H_GAP;
-                    rows += 1;
-                }
-                placed.push((x, (rows - 1) as f32 * label_height, colors, text, icon_width));
-                x += label_width + H_GAP;
+        for (icons, text) in reference_labels(references) {
+            let colors: Vec<Hsla> = icons.iter().map(|color| color.color(theme)).collect();
+            let icon_width = if colors.is_empty() { 0. } else { label_icon_width(label_height, colors.len()).ceil() + ICON_TEXT_GAP };
+            // The labels are copyable (`JBLabel.setCopyable`): their text is a text component,
+            // whose preferred width keeps a pixel for the caret.
+            let text_width = f32::from(jolt_ui::text_metrics::java_string_width(&text, &label_font, size, window)) + CARET_WIDTH;
+            let label_width = icon_width + text_width;
+            if x > H_GAP && x + label_width > room {
+                x = H_GAP;
+                rows += 1;
             }
+            placed.push((x, (rows - 1) as f32 * label_height, colors, text, icon_width));
+            x += label_width + H_GAP;
         }
         let label_font = label_font.clone();
         let mut panel = div().relative().ml(px(left)).h(px(rows as f32 * label_height));
@@ -350,18 +344,10 @@ pub fn render_in(
                     .h(px(label_height)),
                 );
             }
-            let baseline = metrics.label_baseline(y as i32, label_height as i32);
-            panel = panel.child(
-                div()
-                    .absolute()
-                    .left(px(x + icon_width))
-                    .top(metrics.top_for_baseline(baseline))
-                    .line_height(metrics.line_height())
-                    .whitespace_nowrap()
-                    .font(label_font.clone())
-                    .text_color(foreground)
-                    .child(text),
-            );
+            // A text of its own each, so that one name is selected at a time.
+            let label = selectable_as(&format!("{kind}-{text}"), SelectableKind::Label);
+            let text = WrappedText::new(vec![Run::new(text, label_font.clone(), foreground)], f32::MAX, size);
+            panel = panel.child(div().absolute().left(px(x + icon_width)).top(px(y)).child(text.selectable(label)));
         }
         let element = div().pb(px(bottom)).child(panel).into_any_element();
         (element, rows as f32 * label_height + bottom)
@@ -372,10 +358,10 @@ pub fn render_in(
         rows.push((div().into_any_element(), 0.));
     }
     if !details.branches.is_empty() {
-        rows.push(flow(&details.branches, refs.branches_bottom));
+        rows.push(flow("branch", &details.branches, refs.branches_bottom));
     }
     if !details.tags.is_empty() {
-        rows.push(flow(&details.tags, INTERNAL_BORDER));
+        rows.push(flow("tag", &details.tags, INTERNAL_BORDER));
     }
 
     if details.containing_shown {
@@ -492,6 +478,25 @@ fn branches_text(branches: Option<&[String]>, available: f32, measure: &dyn Fn(&
 
 /// `ContainerUtil.groupBy(references, VcsRef::getType)`: the references by type, in the order the
 /// types first appear.
+/// The labels of `ReferencesPanel.update`, each with the colors of its icon.
+fn reference_labels(references: &[DetailsRef]) -> Vec<(Vec<RefColor>, String)> {
+    let shown = references.len().min(MAX_REFERENCES);
+    let mut labels = Vec::new();
+    for (color, group) in group_by_color(&references[..shown]) {
+        for (index, reference) in group.iter().enumerate() {
+            let text = if index + 1 < group.len() { format!("{},", reference.name) } else { reference.name.clone() };
+            // `createIcon`: the group's first label has the type's icon, doubled for a group of several.
+            let icons = if index > 0 { 0 } else { group.len().min(2) };
+            labels.push((vec![color; icons], text));
+        }
+    }
+    // `createRestLabel`, with VcsLogBundle's `vcs.log.details.references.more.label`.
+    if references.len() > shown {
+        labels.push((Vec::new(), format!("... {} more", references.len() - shown)));
+    }
+    labels
+}
+
 fn group_by_color(references: &[DetailsRef]) -> Vec<(RefColor, Vec<DetailsRef>)> {
     let mut groups: Vec<(RefColor, Vec<DetailsRef>)> = Vec::new();
     for reference in references {
@@ -501,4 +506,32 @@ fn group_by_color(references: &[DetailsRef]) -> Vec<(RefColor, Vec<DetailsRef>)>
         }
     }
     groups
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn references(color: RefColor, count: usize) -> Vec<DetailsRef> {
+        (1..=count).map(|number| DetailsRef { name: format!("name{number}"), color }).collect()
+    }
+
+    #[test]
+    fn a_group_has_one_icon_and_commas() {
+        let mut names = references(RefColor::LocalBranch, 2);
+        names.extend(references(RefColor::RemoteBranch, 1));
+        let labels = reference_labels(&names);
+        let (local, remote) = (RefColor::LocalBranch, RefColor::RemoteBranch);
+        let expected = [(vec![local; 2], "name1,"), (Vec::new(), "name2"), (vec![remote], "name1")];
+        assert_eq!(labels, expected.map(|(icons, text)| (icons, text.to_string())));
+    }
+
+    #[test]
+    fn the_names_after_the_first_hundred_are_counted() {
+        assert_eq!(reference_labels(&references(RefColor::Tag, 100)).len(), 100);
+        let labels = reference_labels(&references(RefColor::Tag, 103));
+        assert_eq!(labels.len(), 101);
+        assert_eq!(labels[99].1, "name100");
+        assert_eq!(labels[100], (Vec::new(), "... 3 more".to_string()));
+    }
 }

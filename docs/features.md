@@ -371,7 +371,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Enable mnemonics in controls (Appearance) turns them off.
 - **Checked** against the reference, light and dark: buttons, check boxes and radio buttons with and without Alt, and what each key does
   in a panel. With keys as macOS sends them: the replace bar.
-- **Missing:** the letters of tabs (`setMnemonicAt`).
+- The titles of tabs have no letters in IntelliJ either: only its painting would know them (`getDisplayedMnemonicIndexAt`).
 - **Not checked:** labels' lines (Windows and Linux only); a real keyboard on Windows and Linux.
 
 #### Help of dialogs
@@ -468,7 +468,7 @@ without a page (`TabbedPaneHeader`).
   rows, the selected one's beside the page, or stay in one row with a button that lists the hidden ones; choosing with the mouse and with
   the arrow keys, Ctrl+Page Up and Ctrl+Page Down (within the row, round its ends, and from row to row); a click on the selected tab, or
   Ctrl+Up in the page, focuses the tabs, and Ctrl+Down goes to the page.
-- **Missing:** titles' mnemonics (`setMnemonicAt`); a page that had the focus doesn't hand it to the next one by itself.
+- **Missing:** a page that had the focus doesn't hand it to the next one by itself.
 - **Checked:** the gallery's Tabbed panes page against the reference in Islands Light and Dark, 38 pictures in all: they differ only in
   glyph and pill edges, but for the names of scrolled tabs, which IntelliJ puts in the wrong place (`fork-candidates.md`). Rows for 80
   widths and the keys from each tab match the reference's too. The list of the hidden tabs, as it is on macOS and as on Windows and
@@ -987,10 +987,10 @@ chooses its viewer with one.
   details can be selected and copied: by a drag, a double or triple click and ⇧-click, and with the keys of a text field. A drag that
   begins on a link selects, a click follows it. A notification's text can't be selected while it is folded, and a long one scrolls
   with the drag. On Linux the middle button pastes what is selected. In dialogs Tab goes to these texts too, elsewhere it passes over
-  them. So can the text of [Quick Documentation](#quick-documentation).
+  them. So can the text of [Quick Documentation](#quick-documentation). Each name of a branch or tag in a commit's details is a
+  text of its own.
 - **Differs:** Select All copies the text alone; IntelliJ puts a line break in front of it.
-- **Missing:** the same in the names of branches and tags of a commit's details, and in the crash report's texts; ⌘T and ⌘Space,
-  which go through the links of a text and open them.
+- **Missing:** ⌘T and ⌘Space, which go through the links of a text and open them.
 - **Checked:** against the reference: clicks and drags in and around the text, which keys move the caret, the look in both themes with
   a part selected, with and without the focus, and a banner whose text is cut off. In Jolt by tests.
 - **Not checked:** a real mouse; Windows and Linux.
@@ -3538,7 +3538,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     close it.
   - Tab and ⇧Tab go round its links, with a dotted line around the one chosen, and scroll to it. Enter opens it.
   - A drag on its text selects, also over several paragraphs and cells, and ⌘C and ⌘A copy and select all of it.
-  - The ⋮ menu, here and in the popup shown on hover: Show on Mouse Move, Adjust Font Size…, Restore Size.
+  - The ⋮ menu, here and in the popup shown on hover: Show on Mouse Move, Adjust Font Size…, Restore Size. Beside
+    completion's list also Show Automatically During Completion. Both switches leave the menu open, and the list too.
   - The font size (`documentation_font_size.rs` in `jolt-ui`), one for all documentation, and saved: a slider in a small popup, or
     ⌘ (Ctrl elsewhere) with the wheel where the editor's size changes with it. Gaps, icons and list marks grow with it, and the
     popup changes its size. It also grows with the interface's font.
@@ -3565,7 +3566,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   In Search Everywhere: a file with a short and a long path, a modified, an added and an unversioned one, a folder, the pencil with
   the mouse on it and its tooltip, the ⋮ menu, all dark; a modified file, light: only letter edges differ. The size of ⋮'s tooltip.
   Escape in the search. In Jolt: following the selection, F1 twice, Escape in it, no result left, resizing the search, a symbol of
-  rust-analyzer, each way to the source.
+  rust-analyzer, each way to the source. The ⋮ menu beside completion's list, dark: its place, size, entries and pixels, and which
+  popup each Escape closes.
 - **Not checked:** beside Search Everywhere on a screen, where it goes to the right or left (by a test only), and a click from it to
   another window; a press elsewhere while the slider has the focus, with a real mouse; its edges on the screen; a real mouse in its text; opening a link by Enter in the browser itself.
 
@@ -3635,7 +3637,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     - An inspection's description (Show Inspection Description in the ⋮ menu is disabled).
   - Moving and resizing the popup.
   - Documentation: the tool window, links to other symbols with Back and Forward,
-    images. The ⋮ menu beside completion's list does nothing.
+    images.
   - Configure Inspections in the widget's menu; its popup has no progress bars.
   - A hint when there is nothing to go to; the pale counts while a server is working.
   - Typos (IntelliJ's spelling checker).
@@ -4418,6 +4420,7 @@ Apache 2.0.
     merged.
   - Reselecting shows loaded details and changes at once; the details keep their scroll position.
   - "Commit details" until a selection change leaves nothing selected, then "No commits selected".
+  - The first 100 branches and the first 100 tags on a commit, then how many more there are.
   - Changes: multiple selection; Diff shows the selected ones; a double click, Enter or Diff opens
     the diff preview (see Diff).
   - Open Repository Version opens the selected files as the commit left them ([Files at a revision](#files-at-a-revision)).

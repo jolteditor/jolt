@@ -299,6 +299,8 @@ impl TextCompletion {
             focused,
             by_name: settings.sort_by_name,
             documents: settings.documentation,
+            // For the menu of documentation, which there is none of.
+            documents_on_hover: false,
             calculating: false,
             limits: settings.limits,
             kind: LookupKind::Suggestions,
@@ -462,7 +464,11 @@ impl TextCompletion {
                 cx.defer(move |cx| open(cx));
             }
             // An item has neither documentation nor actions.
-            LookupEvent::Document | LookupEvent::DocumentationClosed | LookupEvent::Action(..) => {}
+            LookupEvent::Document
+            | LookupEvent::DocumentsByItself(_)
+            | LookupEvent::DocumentsOnHover(_)
+            | LookupEvent::DocumentationClosed
+            | LookupEvent::Action(..) => {}
         }
     }
 

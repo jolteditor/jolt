@@ -274,7 +274,7 @@ impl Render for Panel {
             .child(label)
             .child(div().absolute().left(px(2. * GAP + label_width)).top_0().w(px(slider.0)).h(px(slider.1)).child(self.slider.clone()));
         let pressed = cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
-            this.focused.press(window, cx, |this, cx| (this.on_end.clone())(End::FocusLost, cx));
+            this.focused.press(window, cx, |_, _| false, |this, cx| (this.on_end.clone())(End::FocusLost, cx));
         });
         div()
             .size_full()

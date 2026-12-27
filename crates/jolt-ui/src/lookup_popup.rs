@@ -20,14 +20,14 @@ use gpui::{
     canvas, div, point, px, size,
 };
 
-use crate::documentation_font_size::DocumentationFontSize;
-use crate::documentation_pane::{self, Documentation, DocumentationPane, OpenLink, PaneState, PlacedPane};
+use crate::documentation_font_size::{DocumentationFontSize, FontSizePopup};
+use crate::documentation_pane::{self, Documentation, DocumentationPane, MenuChoice, MenuState, OpenLink, PaneState, PlacedPane};
 use crate::expandable_items::{ExpandableDetails, ExpandableItemsHandler, ExpandedItem, ItemPainter};
 use crate::help_tooltip::HelpTooltip;
 use crate::highlight_hover_popup::Highlight;
 use crate::list_popup::{self, ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle, PopupWindow};
-use crate::popup_menu::ActionShortcuts;
-use crate::popup_window::{self, FocusedByPress, PopupHost};
+use crate::popup_menu::{ActionShortcuts, ContextMenu};
+use crate::popup_window::{self, FocusedByPress, PopupHost, Side};
 use crate::press::Click;
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use crate::spinning_icon::SpinningIcon;
@@ -55,8 +55,6 @@ const ELLIPSIS: &str = "\u{2026}";
 /// `DocumentationHtmlUtil.lookupDocPopupWidth` and `lookupDocPopupMinHeight`.
 const DOCUMENTATION_WIDTH: f32 = 450.;
 const DOCUMENTATION_MIN_HEIGHT: f32 = 300.;
-/// `PositionAdjuster.DEFAULT_GAP`.
-const POPUP_GAP: f32 = 5.;
 
 /// `Advertiser.Item` ends with these.
 const TIP_END: &str = "  ";
@@ -106,6 +104,9 @@ pub enum LookupEvent {
     SortByName(bool),
     /// "Quick Documentation" of the menu.
     Document,
+    /// Whether documentation shows by itself, beside this list and under the mouse, from its menu.
+    DocumentsByItself(bool),
+    DocumentsOnHover(bool),
     /// The documentation beside it was closed: Escape was pressed there, or it has lost the focus it had.
     DocumentationClosed,
     /// "Code Completion Settings" of the menu.
@@ -158,6 +159,8 @@ pub struct LookupContents {
     pub by_name: bool,
     /// Whether documentation shows by itself (`AUTO_POPUP_JAVADOC_INFO`), so that the menu has no item for it.
     pub documents: bool,
+    /// Whether it shows under the mouse, which the documentation's menu has an entry for.
+    pub documents_on_hover: bool,
     /// More may come.
     pub calculating: bool,
     /// The most that it takes (`UISettings.maxLookupWidth`, `maxLookupListHeight`).
@@ -495,6 +498,7 @@ struct Beside {
     host: Rc<PopupHost>,
     place: Rc<Place>,
     shown: RefCell<Option<(PopupHost, f32)>>,
+    documentation: RefCell<Option<Entity<BesideLookup>>>,
 }
 
 /// Where the list goes (`LookupUi.calculatePosition`).
@@ -612,7 +616,13 @@ impl Lookup {
         let bounds = view.read(cx).bounds(&place, cx);
         let shown = Rc::new(PopupHost::open(view.clone(), bounds, Some(parent.window_handle()), cx));
         *host.borrow_mut() = Some(shown.clone());
-        let documentation = Beside { view: view.clone(), host: shown.clone(), place: place.clone(), shown: RefCell::default() };
+        let documentation = Beside {
+            view: view.clone(),
+            host: shown.clone(),
+            place: place.clone(),
+            shown: RefCell::default(),
+            documentation: RefCell::default(),
+        };
         Self { view, host: shown, place, documentation: Rc::new(documentation) }
     }
 
@@ -686,8 +696,9 @@ impl Lookup {
                 beside.follow(cx);
             });
             let documentation = (documentation.clone(), highlight);
-            let view = cx.new(|cx| BesideLookup::new(documentation, parent, on_event, on_height, cx));
+            let view = cx.new(|cx| BesideLookup::new(documentation, beside.view.clone(), parent, on_event, on_height, cx));
             let height = view.read(cx).pane.height;
+            *beside.documentation.borrow_mut() = Some(view.clone());
             let host = PopupHost::open_focusable(view, beside.bounds(height, cx), Some(parent.window_handle()), cx);
             *beside.shown.borrow_mut() = Some((host, height));
         }
@@ -698,8 +709,14 @@ impl Lookup {
         }
     }
 
-    /// Whether a press has brought the documentation the focus.
+    /// Whether a press has brought the documentation the focus, or a popup of its own.
     pub fn documentation_has_focus(&self, cx: &mut App) -> bool {
+        if !self.shows_documentation() {
+            return false;
+        }
+        if self.documentation.documentation.borrow().as_ref().is_some_and(|view| view.read(cx).has_popup(cx)) {
+            return true;
+        }
         let window = self.documentation.shown.borrow().as_ref().and_then(|(host, _)| host.window());
         window.is_some_and(|window| window.update(cx, |_, window, _| window.is_window_active()).unwrap_or(false))
     }
@@ -1261,18 +1278,13 @@ impl Beside {
         let border = 2. * popup_window::border_inset(popup_window::default_content_border(cx));
         let height = px(height + border).min(px(DOCUMENTATION_MIN_HEIGHT).max(list.size.height));
         let size = size(px(DOCUMENTATION_WIDTH + border), height);
-        let right = list.right() + px(POPUP_GAP);
-        let left = list.left() - px(POPUP_GAP) - size.width;
-        let fits_right = self.place.screen.is_none_or(|screen| right + size.width <= screen.right());
-        let x = match self.place.screen {
-            Some(screen) if !fits_right && list.left() - screen.left() > screen.right() - list.right() => left.max(screen.left()),
-            _ => right,
-        };
-        let mut y = if self.place.above.get() { list.bottom() - height } else { list.top() };
-        if let Some(screen) = self.place.screen {
-            y = y.min(screen.bottom() - height).max(screen.top());
+        // Anywhere, where the screen isn't known.
+        let screen = self.place.screen.unwrap_or_else(|| list.dilate(px(DOCUMENTATION_WIDTH * 2.)));
+        let mut bounds = popup_window::beside(list, &[Side::Right, Side::Left], size, screen);
+        if self.place.above.get() {
+            bounds.origin.y = list.bottom() - bounds.size.height;
         }
-        Bounds::new(point(x, y), size)
+        bounds
     }
 }
 
@@ -1281,6 +1293,9 @@ struct BesideLookup {
     pane: PlacedPane,
     scroll: PaneState,
     focused: FocusedByPress,
+    list: Entity<LookupView>,
+    menu: ContextMenu,
+    font_size: FontSizePopup,
     on_event: OnLookupEvent,
     _subscriptions: [gpui::Subscription; 2],
 }
@@ -1289,6 +1304,7 @@ impl BesideLookup {
     /// `on_height` gets the height it takes when that changes.
     fn new(
         documentation: (Documentation, Highlight),
+        list: Entity<LookupView>,
         owner: &Window,
         on_event: OnLookupEvent,
         on_height: Rc<dyn Fn(f32, &mut App)>,
@@ -1329,15 +1345,53 @@ impl BesideLookup {
             }
         });
         let scroll = PaneState::new(cx).focused_by(focused.focus.clone());
-        Self { pane, scroll, focused, on_event, _subscriptions: [keys, font] }
+        let (menu, font_size) = (ContextMenu::default(), FontSizePopup::default());
+        Self { pane, scroll, focused, list, menu, font_size, on_event, _subscriptions: [keys, font] }
+    }
+
+    /// Whether a popup of its own shows, which has the focus then.
+    fn has_popup(&self, cx: &App) -> bool {
+        self.menu.is_open() || self.scroll.menu_is_open(cx) || self.font_size.has_focus(cx)
+    }
+
+    /// The menu under the button in the corner.
+    fn show_menu(&mut self, button: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = |this: &Self, cx: &App| {
+            let contents = &this.list.read(cx).contents;
+            let (shows_on_hover, shows_in_completion) = (contents.documents_on_hover, Some(contents.documents));
+            documentation_pane::menu(
+                MenuState { shows_on_hover, shows_in_completion, resized: false, selected: this.scroll.has_selection(cx) },
+                cx,
+            )
+        };
+        let shown = entries(self, cx);
+        // `AbstractPopup.defaultPointUnderneathOf`.
+        let at = point(button.left() + px(2.), button.bottom());
+        let chosen = |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| match MenuChoice::of(&id) {
+            Some(MenuChoice::ShowOnHover(shows)) => {
+                this.list.update(cx, |list, _| list.contents.documents_on_hover = shows);
+                (this.on_event.clone())(LookupEvent::DocumentsOnHover(shows), cx);
+            }
+            Some(MenuChoice::ShowInCompletion(shows)) => {
+                this.list.update(cx, |list, _| list.contents.documents = shows);
+                (this.on_event.clone())(LookupEvent::DocumentsByItself(shows), cx);
+            }
+            Some(MenuChoice::AdjustFontSize) => FontSizePopup::show(this, |this| &mut this.font_size, Self::closed, window, cx),
+            Some(MenuChoice::Copy) => this.scroll.copy(cx),
+            Some(MenuChoice::RestoreSize) | None => {}
+        };
+        ContextMenu::show_list(self, |this| &mut this.menu, None, shown, at, chosen, window, cx);
+        ContextMenu::keep_list_for_toggles(self, |this| &mut this.menu, move |this, _, cx| entries(this, cx), window, cx);
     }
 
     fn key(&mut self, stroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.scroll.menu_is_open(cx) {
+        if self.menu.is_open() || self.scroll.menu_is_open(cx) {
             return false;
         }
         if stroke.key == "escape" && !stroke.modifiers.modified() {
-            self.closed(cx);
+            if !self.font_size.close(cx) {
+                self.closed(cx);
+            }
             return true;
         }
         let taken = self.pane.key(&self.scroll, stroke, &Self::open_link(), window, cx);
@@ -1348,6 +1402,7 @@ impl BesideLookup {
     }
 
     fn closed(&mut self, cx: &mut Context<Self>) {
+        self.font_size.close(cx);
         (self.on_event.clone())(LookupEvent::DocumentationClosed, cx);
     }
 
@@ -1364,8 +1419,14 @@ impl Render for BesideLookup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let border = popup_window::default_content_border(cx);
         self.pane.height = f32::from(window.viewport_size().height) - 2. * popup_window::border_inset(border);
-        let content = self.pane.render(&self.scroll, &Self::open_link(), None, window, cx);
-        let pressed = cx.listener(|this, _: &MouseDownEvent, window, cx| this.focused.press(window, cx, Self::closed));
+        let this = cx.weak_entity();
+        let menu: documentation_pane::OpenMenu =
+            Rc::new(move |button, window, cx| drop(this.update(cx, |this, cx| this.show_menu(button, window, cx))));
+        let content = self.pane.render(&self.scroll, &Self::open_link(), Some(&menu), window, cx);
+        let pressed = cx.listener(|this, _: &MouseDownEvent, window, cx| {
+            this.font_size.close(cx);
+            this.focused.press(window, cx, Self::has_popup, Self::closed)
+        });
         div().size_full().track_focus(&self.focused.focus).capture_any_mouse_down(pressed).child(popup_window::bordered(border, content))
     }
 }
@@ -1443,5 +1504,47 @@ mod tests {
         assert_eq!(took(&mut cx), [LookupEvent::Selected(1)]);
         release(one, 2, &mut cx);
         assert_eq!(took(&mut cx), [LookupEvent::Chosen(1)]);
+    }
+
+    /// Its menu sets both ways that documentation shows by itself, stays for that and keeps the list open.
+    #[gpui::test]
+    fn the_menu_beside_the_list_switches_the_documentation(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let owner = cx.add_window(|_, _| Empty);
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let events = log.clone();
+        let open = |_: &mut Empty, window: &mut Window, cx: &mut Context<Empty>| {
+            let items = Rc::new(vec![LookupItem { text: "item".into(), ..Default::default() }]);
+            let contents = LookupContents { items, documents_on_hover: true, ..Default::default() };
+            let font = crate::fonts::ui_font(&cx.theme().ui_font_family);
+            let anchor = Anchor { at: point(px(20.), px(40.)), line_height: px(20.) };
+            let on_event: OnLookupEvent = Rc::new(move |event, _| events.borrow_mut().push(event));
+            let lookup = Lookup::open(contents, anchor, font, px(13.), on_event, window, cx);
+            let documentation = Documentation { description: "What it is.".into(), ..Default::default() };
+            lookup.show_documentation(Some((&documentation, |_, _, _| Vec::new())), window, cx);
+            lookup
+        };
+        let lookup = owner.update(cx, open).expect("the window");
+        cx.run_until_parked();
+        let before = cx.windows();
+        let beside = lookup.documentation.documentation.borrow().clone().expect("the documentation");
+        let window = lookup.documentation.shown.borrow().as_ref().and_then(|(host, _)| host.window());
+        let mut cx = VisualTestContext::from_window(window.expect("its window"), cx);
+        assert!(!cx.update(|_, cx| lookup.documentation_has_focus(cx)));
+        cx.update(|window, cx| beside.update(cx, |beside, cx| beside.show_menu(Bounds::default(), window, cx)));
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| lookup.documentation_has_focus(cx)));
+        let menu = cx.windows().into_iter().find(|window| !before.contains(window)).expect("the menu");
+        let mut menu = VisualTestContext::from_window(menu, &cx);
+        menu.run_until_parked();
+        for keys in ["down down enter", "down enter", "enter"] {
+            menu.simulate_keystrokes(keys);
+        }
+        let by_itself = LookupEvent::DocumentsByItself;
+        assert_eq!(*log.borrow(), [LookupEvent::DocumentsOnHover(false), by_itself(true), by_itself(false)]);
+        menu.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(cx.windows(), before);
+        assert!(lookup.shows_documentation());
     }
 }

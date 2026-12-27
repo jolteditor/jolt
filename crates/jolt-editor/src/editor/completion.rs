@@ -36,7 +36,7 @@ use crate::completion_statistics::{Choice, Choices, CompletionStatistics};
 use crate::feature_usage::{self, FeatureUsage};
 use crate::live_templates::{ExpandKey, LiveTemplates};
 use crate::postfix::{Form, PostfixSettings};
-use crate::settings::CompletionSettings;
+use crate::settings::{CodeEditingSettings, CompletionSettings};
 
 /// `BaseCompletionLookupArranger.MAX_PREFERRED_COUNT`.
 const MAX_PREFERRED_COUNT: usize = 5;
@@ -1025,6 +1025,7 @@ impl Editor {
             focused: session.focused,
             by_name: settings.sort_by_name,
             documents: settings.documentation,
+            documents_on_hover: CodeEditingSettings::get(cx).documentation_on_hover,
             calculating: waiting || session.offered.is_waiting(),
             kind: match () {
                 () if session.is_choice => LookupKind::Choice,
@@ -1164,6 +1165,11 @@ impl Editor {
                 self.show_completion(false, window, cx);
             }
             LookupEvent::Document => self.document_now(window, cx),
+            LookupEvent::DocumentsByItself(documentation) => {
+                let settings = CompletionSettings { documentation, ..CompletionSettings::get(cx) };
+                cx.set_global(settings);
+            }
+            LookupEvent::DocumentsOnHover(shown) => CodeEditingSettings::show_documentation_on_hover(shown, cx),
             LookupEvent::DocumentationClosed => {
                 let documents = CompletionSettings::get(cx).documentation;
                 if let Some(session) = &mut self.completion.session {

@@ -25,7 +25,9 @@ use gpui::{
 use jolt_editor::{CodeEditingSettings, Editor};
 use jolt_settings::window_state;
 use jolt_ui::documentation_font_size::{DocumentationFontSize, FontSizePopup};
-use jolt_ui::documentation_pane::{self, Documentation, DocumentationPane, EditSource, MenuChoice, OpenLink, PaneState, PlacedPane};
+use jolt_ui::documentation_pane::{
+    self, Documentation, DocumentationPane, EditSource, MenuChoice, MenuState, OpenLink, PaneState, PlacedPane,
+};
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionTexts, ContextMenu};
 use jolt_ui::popup_window::{self, GivenSize, PopupCornerType, Side};
 use jolt_ui::window_mouse::{self, WindowMouse, resize_zones};
@@ -531,8 +533,9 @@ impl DocumentationPopup {
     /// The menu under the button in the corner.
     fn show_menu(&mut self, button: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let entries = |this: &Self, cx: &App| {
-            let on_hover = CodeEditingSettings::get(cx).documentation_on_hover;
-            documentation_pane::menu(on_hover, this.resized, this.state.has_selection(cx), cx)
+            let shows_on_hover = CodeEditingSettings::get(cx).documentation_on_hover;
+            let (resized, selected) = (this.resized, this.state.has_selection(cx));
+            documentation_pane::menu(MenuState { shows_on_hover, resized, selected, ..MenuState::default() }, cx)
         };
         let shown = entries(self, cx);
         // `AbstractPopup.defaultPointUnderneathOf`.
@@ -542,7 +545,8 @@ impl DocumentationPopup {
             Some(MenuChoice::AdjustFontSize) => FontSizePopup::show(this, |this| &mut this.font_size, Self::close, window, cx),
             Some(MenuChoice::RestoreSize) => this.restore_size(window, cx),
             Some(MenuChoice::Copy) => this.state.copy(cx),
-            None => {}
+            // Only beside a list of suggestions.
+            Some(MenuChoice::ShowInCompletion(_)) | None => {}
         };
         ContextMenu::show_list(self, |this| &mut this.menu, None, shown, at, chosen, window, cx);
         ContextMenu::keep_list_for_toggles(self, |this| &mut this.menu, move |this, _, cx| entries(this, cx), window, cx);

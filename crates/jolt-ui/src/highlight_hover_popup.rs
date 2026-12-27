@@ -20,7 +20,9 @@ use gpui::{
 };
 
 use crate::documentation_font_size::{DocumentationFontSize, FontSizePopup};
-use crate::documentation_pane::{self, CodeSpan, Documentation, DocumentationPane, MenuChoice, OpenLink, OpenMenu, PaneState, PlacedPane};
+use crate::documentation_pane::{
+    self, CodeSpan, Documentation, DocumentationPane, MenuChoice, MenuState, OpenLink, OpenMenu, PaneState, PlacedPane,
+};
 use crate::html::{self, HtmlStyle};
 use crate::hyperlink_label::HyperlinkLabel;
 use crate::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, PopupWindow};
@@ -503,11 +505,16 @@ impl HighlightHoverPopup {
     }
 
     fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.focused.press(window, cx, |this, cx| {
-            if !this.font_size.has_focus(cx) {
-                (this.on_event.clone())(PopupEvent::Closed, cx);
-            }
-        });
+        self.focused.press(
+            window,
+            cx,
+            |_, _| false,
+            |this, cx| {
+                if !this.font_size.has_focus(cx) {
+                    (this.on_event.clone())(PopupEvent::Closed, cx);
+                }
+            },
+        );
     }
 
     /// What it does with a key while it has the focus; whether it is one of its own.
@@ -567,11 +574,14 @@ impl HighlightHoverPopup {
     /// The menu of the documentation, under its button.
     fn show_documentation_menu(&mut self, button: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.documentation.as_ref().is_some_and(|(_, state)| state.has_selection(cx));
-        let entries = documentation_pane::menu(self.documents_on_hover, false, selected, cx);
+        let state = move |this: &Self| MenuState { shows_on_hover: this.documents_on_hover, selected, ..MenuState::default() };
+        let entries = documentation_pane::menu(state(self), cx);
         let event = |id: &str| match MenuChoice::of(id)? {
             MenuChoice::ShowOnHover(shown) => Some(PopupEvent::ShowOnHover(shown)),
             // The popup does those itself.
             MenuChoice::AdjustFontSize | MenuChoice::RestoreSize | MenuChoice::Copy => None,
+            // Only beside a list of suggestions.
+            MenuChoice::ShowInCompletion(_) => None,
         };
         self.show_list(entries, point(button.left() + px(2.), button.bottom()), event, window, cx);
         let (this, shown) = (cx.weak_entity(), cx.weak_entity());
@@ -588,7 +598,7 @@ impl HighlightHoverPopup {
                     on_event(event, cx);
                 }
             },
-            move |cx| shown.read_with(cx, |this, cx| documentation_pane::menu(this.documents_on_hover, false, selected, cx)).ok(),
+            move |cx| shown.read_with(cx, |this, cx| documentation_pane::menu(state(this), cx)).ok(),
         );
         if let Some((list, _)) = &self.menu {
             list.update(cx, |list, _| list.set_toggles(toggles));
