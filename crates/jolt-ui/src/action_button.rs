@@ -27,9 +27,12 @@ pub fn with_bounds(element: gpui::Div, click: impl Fn(&gpui::Bounds<Pixels>, &mu
 /// A combo opens on press (ContentComboLabel.handleMouseClick).
 pub fn on_press_with_bounds(element: gpui::Div, press: impl Fn(&gpui::Bounds<Pixels>, &mut Window, &mut App) + 'static) -> gpui::Div {
     let (element, bounds) = capture_bounds(element);
-    crate::popup_window::opens_popup(element).on_mouse_down(MouseButton::Left, move |_, window, cx| {
+    crate::popup_window::opens_popup(element).on_mouse_down(MouseButton::Left, move |event, window, cx| {
         cx.stop_propagation();
-        press(&bounds.get(), window, cx)
+        // `UIUtil.isActionClick`.
+        if !crate::press::is_close_press(event) {
+            press(&bounds.get(), window, cx)
+        }
     })
 }
 

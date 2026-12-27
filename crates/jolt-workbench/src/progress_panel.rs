@@ -213,9 +213,13 @@ impl ProgressPanel {
                     let area = HelpTooltip::new(tooltip.clone())
                         .install_on(area, "progress-task", window, cx)
                         .group_hover(GROUP, move |style| style.text_color(hover_foreground))
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.toggle_popup(window, cx)))
-                        // `UIUtil.isCloseClick`.
-                        .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.cancel(id, cx)))
+                        .on_any_mouse_down(cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                            if jolt_ui::press::is_close_press(event) {
+                                this.cancel(id, cx);
+                            } else if event.button == MouseButton::Left {
+                                this.toggle_popup(window, cx);
+                            }
+                        }))
                         .child(content);
                     panel.child(area)
                 }

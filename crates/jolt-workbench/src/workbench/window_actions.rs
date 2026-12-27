@@ -18,13 +18,30 @@
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/MaximizeToolWindowAction.java
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/ActiveStack.java
 // - platform/platform-impl/src/com/intellij/toolWindow/ToolWindowPane.kt (stretch, setMaximized)
+// - platform/platform-impl/src/com/intellij/toolWindow/ToolWindowHeader.kt (the mouse listeners)
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/ToolWindowContentUi.java (processHide, hideWindow)
 
-//! The Window and View menus' actions on the tool windows and the frame.
+//! The Window and View menus' actions on the tool windows and the frame, and the clicks on the tool windows' headers.
 
 use super::*;
 use crate::main_menu::{ActiveToolWindow, HideAll, TabsState, WindowState};
 use crate::tab_navigation::TabStep;
 use jolt_ui::popup_menu::{MenuEntry, MenuItem};
+
+/// Where a tool window's header was clicked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HeaderPart {
+    /// Its title and tabs (`ToolWindowContentUi.getTabComponent`).
+    Tabs,
+    /// The empty rest of it (`WestPanel`).
+    Rest,
+}
+
+/// Whether a close click hides all tool windows on the side, not only the clicked one. The header itself hears of a click on its empty
+/// part too, and takes that for the whole side unless Alt is held. Java tells it so for the middle button: `BUTTON2_MASK` is `ALT_MASK`.
+fn hides_side(part: HeaderPart, button: MouseButton, modifiers: gpui::Modifiers) -> bool {
+    modifiers.control || part == HeaderPart::Rest && button == MouseButton::Left && !modifiers.alt
+}
 
 /// Before the ids of the active tool window's options (`tool_options_entries`) in the main menu.
 const TOOL_OPTION: &str = "ToolWindowOption:";
@@ -325,6 +342,24 @@ impl Workbench {
         true
     }
 
+    /// A middle or Shift-click on the header of `id` (`ToolWindowContentUi.hideWindow`, `ToolWindowHeader`'s own listener).
+    pub(super) fn header_close_click(
+        &mut self,
+        id: &'static str,
+        part: HeaderPart,
+        event: &gpui::MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let docked = self.tool_windows.iter().find(|tool| tool.id == id && self.is_docked_open(tool)).map(|tool| tool.anchor);
+        match docked {
+            Some(anchor) if hides_side(part, event.button, event.modifiers) => {
+                self.hide_tool_windows(|tool| tool.anchor == anchor, window, cx);
+            }
+            _ => self.hide_tool_window(id, window, cx),
+        }
+    }
+
     fn hide_tool_windows(&mut self, which: impl Fn(&ToolWindowInfo) -> bool, window: &mut Window, cx: &mut Context<Self>) {
         let ids: Vec<_> = self.tool_windows.iter().filter(|tool| self.is_docked_open(tool) && which(tool)).map(|tool| tool.id).collect();
         for id in ids {
@@ -470,4 +505,31 @@ pub(super) fn tool_window_digit(action: &str, cx: &App) -> u32 {
         .filter(|stroke| [gpui::Modifiers::command(), gpui::Modifiers::alt()].contains(&stroke.modifiers))
         .find_map(|stroke| stroke.key.parse::<u32>().ok().filter(|digit| *digit < 10))
         .unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::Modifiers;
+
+    use super::*;
+
+    /// As the reference does with two tool windows at the bottom.
+    #[test]
+    fn close_clicks_on_a_header() {
+        let (none, shift) = (Modifiers::none(), Modifiers::shift());
+        let with = |modifiers: Modifiers, control: bool, alt: bool| Modifiers { control, alt, ..modifiers };
+        let sides = |part| {
+            let clicks = [
+                (MouseButton::Middle, none),
+                (MouseButton::Left, shift),
+                (MouseButton::Middle, with(none, true, false)),
+                (MouseButton::Left, with(shift, true, false)),
+                (MouseButton::Middle, with(none, false, true)),
+                (MouseButton::Left, with(shift, false, true)),
+            ];
+            clicks.map(|(button, modifiers)| hides_side(part, button, modifiers))
+        };
+        assert_eq!(sides(HeaderPart::Tabs), [false, false, true, true, false, false]);
+        assert_eq!(sides(HeaderPart::Rest), [false, true, true, true, false, false]);
+    }
 }

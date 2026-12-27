@@ -918,6 +918,9 @@ chooses its viewer with one.
   - The macOS window buttons sit where the Java runtime puts them, in the frame and floating windows, normal and compact.
   - The line under a header, and the paler header in light themes. A view's name that doesn't fit the Project window's header ends
     in "...".
+  - A middle or ⇧-click closes a tab where it can be closed, pinned ones too, and hides the window from its title or its only tab.
+    On the empty part of a header ⇧-click hides all windows on the side, as ⌃ with either does anywhere on it. A double click there
+    maximizes the window or restores it. ⌥-click on a tab or its button closes the other tabs.
   - Hide All (⇧⌘F12), which brings them back when chosen again, also after a restart; Hide Side, Bottom and Active (⇧Esc);
     Jump to Last (F12); Close Active Tab (⌃⇧F4); Maximize (⇧⌘') and Stretch (⌃⌥ and an arrow).
   - View | Appearance | Tool Window Bars hides the bars. ⌘ pressed twice and held shows them for as long.
@@ -940,7 +943,8 @@ chooses its viewer with one.
   from 640×480 to 1200×800, after switching between arrangements and layouts. Every drop area in four arrangements. The Layouts
   menu's entries; the New, Rename and Delete dialogs with and without their errors.
   The bars with and without names, at both width limits, normal and compact, light and dark: buttons, slots in 16 drags, menus,
-  tooltips, the balloon on each bar and without one.
+  tooltips, the balloon on each bar and without one. Clicks on the titles, tabs and empty parts of headers with either button and
+  every modifier; the Find and Hierarchy windows' tabs by a test only.
 - **Not checked:** the held ⌘ against the reference; maximizing a floating window; the window buttons at other zoom levels and in
   real full screen; Windows and Linux.
 - **Missing:**
@@ -949,6 +953,7 @@ chooses its viewer with one.
     Show on Double-Click, Configure Local Changes.
   - Windows: IntelliJ's own undecorated frame.
   - Dragged away from stripes the image stays the button's (IntelliJ shows a thumbnail).
+  - A middle or ⇧-click on the first row of the background processes' popup cancels that process in IntelliJ.
   - Escape doesn't cancel a drag; a floating window can't be dragged onto a stripe.
 - **Differs:**
   - The system's continuous corner curves vs Jolt's circular ones (a few pixels).

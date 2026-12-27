@@ -44,6 +44,7 @@ use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::icons::general;
 use jolt_ui::ide_scale::{area_from_screen, area_to_screen, factor};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
+use jolt_ui::press::CloseClicks;
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, toolbar_separator};
 
 use crate::commit_view::CommitView;
@@ -4039,6 +4040,15 @@ impl Workbench {
                             .text_color(tool_window::header_foreground(theme))
                             .whitespace_nowrap()
                             .child(title)
+                            // The Project window's title chooses among several contents, none of which can be closed.
+                            .when(!is_project, |label| {
+                                label.relative().h_full().child(CloseClicks::new(
+                                    SharedString::from(format!("header-title-clicks-{id}")),
+                                    cx.listener(move |this, event, window, cx| {
+                                        this.header_close_click(id, window_actions::HeaderPart::Tabs, event, window, cx)
+                                    }),
+                                ))
+                            })
                             .when(is_project, |d| {
                                 jolt_ui::on_press_with_bounds(
                                     d.h_full(),
@@ -4079,7 +4089,13 @@ impl Workbench {
                                         }),
                                     )
                                     .child(
-                                        ContentTab::new("vcs-tab-log", self.log_view.read(cx).display_name()).selected(true).active(active),
+                                        ContentTab::new("vcs-tab-log", self.log_view.read(cx).display_name())
+                                            .selected(true)
+                                            .active(active)
+                                            // It can't be closed: the tool window goes, as it is the only one.
+                                            .on_close_click(cx.listener(move |this, event, window, cx| {
+                                                this.header_close_click(id, window_actions::HeaderPart::Tabs, event, window, cx)
+                                            })),
                                     ),
                             )
                             .child(
@@ -4110,7 +4126,30 @@ impl Workbench {
                     .when(id == layout::HIERARCHY, |header| {
                         header.child(self.content_tabs(layout::HIERARCHY, &self.hierarchy_views, active, cx))
                     })
-                    .when(id == layout::PROBLEMS, |header| header.child(self.problems_tabs(active, cx))),
+                    .when(id == layout::PROBLEMS, |header| header.child(self.problems_tabs(active, cx)))
+                    // `WestPanel`, as far as the title and the tabs leave it empty.
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("header-rest-{id}")))
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(CloseClicks::new(
+                                SharedString::from(format!("header-rest-clicks-{id}")),
+                                cx.listener(move |this, event, window, cx| {
+                                    this.header_close_click(id, window_actions::HeaderPart::Rest, event, window, cx)
+                                }),
+                            ))
+                            // `DoubleClickListener`. In the title bar row the window zooms instead.
+                            .when(!merged, |rest| {
+                                rest.on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                                    if event.click_count() % 2 == 0 {
+                                        this.toggle_maximized(id, window, cx);
+                                    }
+                                }))
+                            }),
+                    ),
             )
             // The header toolbar shows while the tool window is active or under the mouse. Swing
             // places it at a whole pixel: (header height - button size) / 2, rounded down.

@@ -10,11 +10,15 @@
 //! header tab insets, over the Islands tab pill that `TabContentLayout.paintComponent` paints for
 //! it, and the button that closes or unpins the tab.
 
-use gpui::{App, ClickEvent, ElementId, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled, Window, div, prelude::*, px};
+use gpui::{
+    App, ClickEvent, ElementId, IntoElement, MouseUpEvent, ParentElement as _, RenderOnce, SharedString, Styled, Window, div, prelude::*,
+    px,
+};
 
 use crate::current_theme::tool_window;
 use crate::help_tooltip::HelpTooltip;
 use crate::popup_menu::{ActionShortcuts, ActionTexts};
+use crate::press::CloseClicks;
 use crate::{ActiveTheme as _, islands_tab};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -39,6 +43,7 @@ pub struct ContentTab {
     pinned: bool,
     on_close: Option<ClickHandler>,
     on_click: Option<ClickHandler>,
+    close_clicks: Option<CloseClicks>,
 }
 
 /// The width of the cell between the title and the number.
@@ -60,6 +65,7 @@ impl ContentTab {
             pinned: false,
             on_close: None,
             on_click: None,
+            close_clicks: None,
         }
     }
 
@@ -98,6 +104,12 @@ impl ContentTab {
 
     pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(handler));
+        self
+    }
+
+    /// What a middle or Shift-click on the tab does (`ToolWindowContentUi.processHide`), after its own click.
+    pub fn on_close_click(mut self, handler: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.close_clicks = Some(CloseClicks::new((self.id.clone(), "close-clicks"), handler));
         self
     }
 }
@@ -176,7 +188,65 @@ impl RenderOnce for ContentTab {
                 div().relative().pl(COUNTER_GAP).whitespace_nowrap().text_color(color).child(counter)
             }))
             .children(close)
+            .children(self.close_clicks)
             .when_some(self.on_click, |d, handler| d.on_click(handler));
         if cut { HelpTooltip::new(self.title).wrap(tab, "content-tab-help").into_any_element() } else { tab.into_any_element() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::{Context, Modifiers, MouseButton, Render, TestAppContext, point};
+
+    use super::*;
+
+    type Log = Rc<RefCell<Vec<&'static str>>>;
+
+    struct Tabs(Log);
+
+    impl Render for Tabs {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let says = |text: &'static str| {
+                let log = self.0.clone();
+                move || log.borrow_mut().push(text)
+            };
+            let (click, button, close) = (says("select"), says("button"), says("close"));
+            let tab = ContentTab::new("tab", "A tab with a name")
+                .closeable(false, move |_, _, _| button())
+                .on_click(move |_, _, _| click())
+                .on_close_click(move |_, _, _| close());
+            div().size_full().flex().items_start().child(tab)
+        }
+    }
+
+    /// `ContentTabLabel` with `ToolWindowContentUi`'s listener: the close click comes with the release, after the tab's own.
+    #[gpui::test]
+    fn clicks_on_a_tab(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let log = Log::default();
+        let (_, mut cx) = cx.add_window_view(|_, _| Tabs(log.clone()));
+        let cx = &mut cx;
+        let (inside, outside) = (point(px(20.), px(20.)), point(px(20.), px(300.)));
+        let taken = || std::mem::take(&mut *log.borrow_mut());
+        cx.simulate_click(inside, Modifiers::none());
+        assert_eq!(taken(), ["select"]);
+        cx.simulate_click(inside, Modifiers::shift());
+        assert_eq!(taken(), ["select", "close"]);
+        cx.simulate_mouse_down(inside, MouseButton::Middle, Modifiers::none());
+        assert!(taken().is_empty(), "it waits for the release");
+        cx.simulate_mouse_up(outside, MouseButton::Middle, Modifiers::none());
+        assert_eq!(taken(), ["close"], "wherever that is");
+        cx.simulate_mouse_down(outside, MouseButton::Middle, Modifiers::none());
+        cx.simulate_mouse_up(inside, MouseButton::Middle, Modifiers::none());
+        cx.simulate_mouse_down(inside, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(inside, MouseButton::Right, Modifiers::none());
+        assert!(taken().is_empty());
+        // Shift counts as it is when the button is let go.
+        cx.simulate_mouse_down(inside, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::shift());
+        assert_eq!(taken(), ["close"]);
     }
 }

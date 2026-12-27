@@ -2829,3 +2829,12 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   code of its own for it (`EditorImpl.replaceInputMethodText`, `ide.mac.pressAndHold.workaround`).
 - **Jolt:** the same, as macOS does it.
 - **Fork:** a setting that lets held letters repeat, for Jolt alone (`ApplePressAndHoldEnabled` in its own defaults).
+
+### A middle click and ⇧-click on a tool window's header hide different things
+
+- **IntelliJ:** on the empty part of a header ⇧-click hides every tool window on that side, but a middle click only this one: the header
+  spares the others while Alt is held (`ToolWindowHeader`), and Java reports the middle button as Alt (`BUTTON2_MASK` is `ALT_MASK`).
+  On the title and the tabs both hide or close just that. Nothing says that either does something. A tab that was pressed closes as the
+  button is let go, even after the mouse has left it (`ToolWindowContentUi.initMouseListeners`).
+- **Jolt:** the same (`window_actions.rs`, `hides_side`; `press.rs`, `CloseClicks`).
+- **Fork:** the same for both buttons everywhere on the header, the whole side with a modifier only; no closing once the mouse has left.

@@ -27,7 +27,7 @@ impl Workbench {
         let contents = manager.read(cx).contents();
         let (count, selected) = (contents.tabs.len(), contents.selected);
         let tab = |(index, tab): (usize, &Content<M::View>)| {
-            let (click, close) = (manager.downgrade(), manager.downgrade());
+            let (click, close, hide, view) = (manager.downgrade(), manager.downgrade(), manager.downgrade(), tab.view.clone());
             let pinned = tab.pinned;
             div()
                 .flex_none()
@@ -46,13 +46,25 @@ impl Workbench {
                         .selected(index == selected)
                         .active(active)
                         .multiple(count > 1)
-                        .closeable(pinned, move |_, _, cx| {
+                        .closeable(pinned, move |event, _, cx| {
+                            // Alt closes the others, here too (`ContentTabLabel.handleMouseClick`).
+                            let others = event.modifiers().alt;
                             close
                                 .update(cx, |manager, cx| match pinned {
+                                    _ if others => manager.close_others(index, cx),
                                     true => manager.toggle_pinned(index, cx),
                                     false => manager.close(index, cx),
                                 })
                                 .ok();
+                        })
+                        // A pinned one closes too. Its own click may have moved it.
+                        .on_close_click(move |_, _, cx| {
+                            let close = |manager: &mut M, cx: &mut Context<M>| {
+                                if let Some(index) = manager.contents().position(&view) {
+                                    manager.close(index, cx);
+                                }
+                            };
+                            hide.update(cx, close).ok();
                         })
                         .on_click(move |event, window, cx| {
                             // `ContentTabLabel`: Alt closes the others.

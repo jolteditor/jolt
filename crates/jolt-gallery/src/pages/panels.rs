@@ -57,7 +57,8 @@ pub fn tabs(_: &mut Window, cx: &mut App) -> Content {
                         header(
                             ContentTab::new("closeable", "Update Info")
                                 .multiple(true)
-                                .closeable(false, |_, _, cx| say("Closed the tab", cx)),
+                                .closeable(false, |_, _, cx| say("Closed the tab", cx))
+                                .on_close_click(|_, _, cx| say("Closed the tab", cx)),
                         ),
                     ),
                     control(
