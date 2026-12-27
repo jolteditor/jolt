@@ -187,7 +187,8 @@ pub(crate) fn show(text: &str, files: Vec<(String, PathBuf)>, area: WeakEntity<E
                 div().relative().size_full().child(text.text_color(color).child(name.clone())).into_any_element()
             }) as jolt_ui::tree::CellPainter
         };
-        let mut list = JbList::new(rows, height, renderer, cx).with_default_border();
+        let copied = names.clone();
+        let mut list = JbList::new(rows, height, renderer, cx).with_default_border().with_text(move |item| copied[item].to_string());
         list.set_cell_width(move |row, window, cx| {
             let row = row.row;
             let theme = cx.theme();

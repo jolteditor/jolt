@@ -95,7 +95,7 @@ impl RemotesDialog {
                         .get(row)
                         .map_or_else(String::new, |remote| if column == 0 { remote.name.clone() } else { remote.url.clone() })
                 };
-                let cell_remotes = remotes.clone();
+                let (cell_remotes, copied) = (remotes.clone(), remotes.clone());
                 let mut table = Table::new(
                     vec![TableColumn::new("Name", 0.), TableColumn::new("URL", 0.)],
                     move |row, column, state, _, cx| {
@@ -112,6 +112,7 @@ impl RemotesDialog {
                         .append(Fragment::new(text(&remotes, row, column), foreground))
                         .preferred_width(window, cx)
                 });
+                table.set_cell_text(move |row, column, _| text(&copied, row, column));
                 table
             })
         };

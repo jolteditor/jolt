@@ -102,7 +102,7 @@ impl PatternsPanel {
         };
         let row_height = ColoredCell::preferred_height(cx);
         let list = cx.new(|cx| {
-            let (rows, widths) = (model.clone(), model.clone());
+            let (rows, widths, copied) = (model.clone(), model.clone(), model.clone());
             let mut list = JbList::new(
                 0,
                 row_height,
@@ -115,7 +115,8 @@ impl PatternsPanel {
                 },
                 cx,
             )
-            .without_top_border();
+            .without_top_border()
+            .with_text(move |item| copied.borrow().patterns.get(item).map(ToString::to_string).unwrap_or_default());
             list.set_cell_width(move |row, window, cx| {
                 let row = row.row;
                 cell(&widths.borrow(), row, false, row_height, cx).map_or(0., |cell| cell.preferred_width(window, cx))

@@ -28,6 +28,7 @@ pub mod combo_box_button;
 pub mod component_popup;
 pub mod content_tab;
 pub mod content_tab_strip;
+mod copied_rows;
 pub mod current_theme;
 pub mod darcula;
 pub mod date_format;
@@ -137,8 +138,9 @@ pub mod tree_state;
 pub mod tree_table;
 // Kept close to gpui's source, whose own lints allow these.
 mod theme;
-mod ui_settings;
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+mod type_ahead;
+mod ui_settings;
 pub mod uniform_list;
 pub mod unported;
 pub mod validation_popup;

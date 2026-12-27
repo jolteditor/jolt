@@ -28,6 +28,7 @@ use gpui::{
 };
 
 use crate::colored_text::ColoredCell;
+use crate::copied_rows::CopiesRows;
 use crate::current_theme::table;
 use crate::list_selection::{self, ListSelection, TableKey};
 use crate::name_matcher::MinusculeMatcher;
@@ -55,19 +56,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", SelectNextRow, Some(KEY_CONTEXT)),
         KeyBinding::new("enter", Enter, Some(KEY_CONTEXT)),
     ]);
-    let keys = [
-        ("pageup", "scrollUpChangeSelection"),
-        ("pagedown", "scrollDownChangeSelection"),
-        ("ctrl-home", "selectFirstRow"),
-        ("ctrl-end", "selectLastRow"),
-        ("shift-up", "selectPreviousRowExtendSelection"),
-        ("shift-down", "selectNextRowExtendSelection"),
-        ("shift-pageup", "scrollUpExtendSelection"),
-        ("shift-pagedown", "scrollDownExtendSelection"),
-        ("ctrl-shift-home", "selectFirstRowExtendSelection"),
-        ("ctrl-shift-end", "selectLastRowExtendSelection"),
-    ];
-    cx.bind_keys(keys.map(|(key, action)| KeyBinding::new(key, TableKey { action: action.into() }, Some(KEY_CONTEXT))));
+    let keys =
+        [("pageup", "scrollUpChangeSelection"), ("pagedown", "scrollDownChangeSelection")].into_iter().chain(list_selection::TABLE_KEYS);
+    cx.bind_keys(keys.map(|(key, action)| KeyBinding::new(key, TableKey { action: action.into() }, Some(KEY_CONTEXT))).collect::<Vec<_>>());
 }
 
 /// The default renderer's `JLabel` border merged with `JBTableHeader`'s indent
@@ -162,6 +153,9 @@ type Renderer = dyn Fn(usize, usize, CellState, &mut Window, &mut App) -> crate:
 /// A cell's renderer's preferred width, from its row and column.
 type CellWidth = dyn Fn(usize, usize, &mut Window, &mut App) -> f32;
 
+/// What a cell says, by its row and column.
+type CellText = dyn Fn(usize, usize, &App) -> String;
+
 /// A row's text for the speed search (`getElementText`).
 type SearchText = dyn Fn(usize, &App) -> Option<String>;
 
@@ -200,6 +194,8 @@ pub struct Table {
     renderer: Rc<Renderer>,
     cell_width: Option<Rc<CellWidth>>,
     search_text: Option<Rc<SearchText>>,
+    /// See [`Self::set_cell_text`].
+    cell_text: Option<Rc<CellText>>,
     /// Whether a row is one cell, the first column's, across all the columns.
     spanning: Option<Rc<dyn Fn(usize) -> bool>>,
     /// Where the mouse last was over a row: GPUI repeats its place when the rows change under it.
@@ -349,6 +345,7 @@ impl Table {
             renderer: Rc::new(renderer),
             cell_width: None,
             search_text: None,
+            cell_text: None,
             spanning: None,
             mouse: None,
             speed_search: SpeedSearch::new(Comparator::DEFAULT),
@@ -407,6 +404,12 @@ impl Table {
 
     /// Typing over the table searches its rows' texts (`SpeedSearchBase` with a comparator that
     /// matches anywhere and not by humps).
+    /// What a cell says, by its row and column, for Copy: a row's cells with tabs between them (`BasicTableUI`'s transfer handler).
+    /// Without it a row's text to search is copied.
+    pub fn set_cell_text(&mut self, text: impl Fn(usize, usize, &App) -> String + 'static) {
+        self.cell_text = Some(Rc::new(text));
+    }
+
     pub fn set_search_text(&mut self, text: impl Fn(usize, &App) -> Option<String> + 'static) {
         self.search_text = Some(Rc::new(text));
     }
@@ -1085,6 +1088,9 @@ impl Table {
         if !self.enabled || !self.look.selectable {
             return;
         }
+        if key.action == "selectAll" && self.multiple && self.select_all_found(cx) {
+            return;
+        }
         self.perform_action(&key.action, cx);
         if let Some(lead) = self.selection.lead().filter(|_| !self.multiple) {
             self.set_selection(ListSelection::single(lead), cx);
@@ -1516,6 +1522,19 @@ fn resize_columns(columns: &[(i64, std::ops::RangeInclusive<i64>)], target: i64)
     widths
 }
 
+impl CopiesRows for Table {
+    fn copied_rows(&self, cx: &App) -> Vec<String> {
+        let row_text = |place: usize| match &self.cell_text {
+            Some(text) => {
+                let row = self.row_at_place(place);
+                Some(self.order.iter().map(|&column| text(row, column, cx)).collect::<Vec<_>>().join("\t"))
+            }
+            None => self.element_text(place, cx),
+        };
+        self.selection.rows().filter(|&place| place < self.row_count).filter_map(row_text).collect()
+    }
+}
+
 impl SpeedSearchHost for Table {
     fn speed_search(&mut self) -> &mut SpeedSearch {
         &mut self.speed_search
@@ -1535,6 +1554,14 @@ impl SpeedSearchHost for Table {
 
     fn selected_element(&self) -> Option<usize> {
         self.selection.min()
+    }
+
+    fn selected_rows(&self) -> Option<&ListSelection> {
+        Some(&self.selection)
+    }
+
+    fn set_selected_rows(&mut self, selection: ListSelection, cx: &mut Context<Self>) {
+        self.set_selection(selection, cx);
     }
 
     /// `setSelectionInterval` and `TableUtil.scrollSelectionToVisible`.
@@ -1636,11 +1663,12 @@ impl Table {
             .flex_col()
             .bg(background)
             .key_context(KEY_CONTEXT)
-            .track_focus(&self.focus_handle)
+            .when(self.enabled, |table| table.track_focus(&self.focus_handle))
             .on_action(cx.listener(Self::select_previous_row))
             .on_action(cx.listener(Self::select_next_row))
             .on_action(cx.listener(Self::enter))
             .on_action(cx.listener(Self::table_key))
+            .map(|table| Self::with_copy_keys(table, cx))
             .on_mouse_move(move |_, _, cx| scrollbar.update(cx, |bar, cx| bar.pane_mouse_moved(cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1859,6 +1887,38 @@ mod tests {
         assert!(!focused(cx));
         cx.simulate_click(point(px(50.), px(40.)), Modifiers::none());
         assert!(focused(cx));
+    }
+
+    #[gpui::test]
+    fn all_rows_are_selected_and_copied(cx: &mut TestAppContext) {
+        let (table, cx) = shown(|_| {}, cx);
+        cx.update(|_, cx| bind_keys(cx));
+        table.update_in(cx, |table, window, cx| {
+            table.set_multiple_selection();
+            table.set_cell_text(|row, column, _| format!("{row}:{column}"));
+            window.focus(&table.focus_handle, cx);
+            cx.notify();
+        });
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-a cmd-c" } else { "ctrl-a ctrl-c" });
+        assert_eq!(cx.read(crate::clipboard::read).as_deref(), Some("0:0\t0:1\t0:2\n1:0\t1:1\t1:2\n2:0\t2:1\t2:2"));
+        // The columns as they are shown.
+        drag(50., &[60., 230.], cx);
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "ctrl-home cmd-c" } else { "ctrl-home ctrl-c" });
+        let (shown, _) = columns(&table, cx);
+        let expected: Vec<_> = shown.iter().map(|column| format!("0:{column}")).collect();
+        assert_ne!(shown, [0, 1, 2]);
+        assert_eq!(cx.read(crate::clipboard::read), Some(expected.join("\t")));
+    }
+
+    #[gpui::test]
+    fn a_disabled_table_takes_no_focus(cx: &mut TestAppContext) {
+        let (table, cx) = shown(|_| {}, cx);
+        table.update(cx, |table, cx| table.set_enabled(false, cx));
+        cx.run_until_parked();
+        table.update_in(cx, |table, window, cx| {
+            window.focus_next(cx);
+            assert!(!table.focus_handle.is_focused(window));
+        });
     }
 
     fn click(x: f32, count: usize, cx: &mut VisualTestContext) {

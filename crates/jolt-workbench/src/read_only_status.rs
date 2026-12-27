@@ -295,9 +295,11 @@ impl ReadOnlyStatusDialog {
         cell_width.set(cells.iter().map(|cell| cell.width()).fold(0., f32::max));
         let height = cells.first().map_or(0., |cell| cell.height());
         let widths: Vec<_> = cells.iter().map(|cell| cell.width()).collect();
+        let names: Vec<_> = files.iter().map(|path| presentation(path).text).collect();
         cx.new(|cx| {
             let paint = move |row: &jolt_ui::jb_list::ListRow, _: &mut Window, _: &mut App| cells[row.item].painter(row);
-            let mut list = JbList::new(widths.len(), height, paint, cx).with_least_height(LIST_SIZE.1 as f32).with_default_border();
+            let list = JbList::new(widths.len(), height, paint, cx).with_text(move |item| names[item].clone());
+            let mut list = list.with_least_height(LIST_SIZE.1 as f32).with_default_border();
             list.set_cell_width(move |row, _, _| widths[row.item]);
             list
         })

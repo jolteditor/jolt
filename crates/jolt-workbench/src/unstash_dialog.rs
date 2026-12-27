@@ -122,7 +122,13 @@ impl UnstashDialog {
     pub fn refresh_stash_list(&mut self, cx: &mut Context<Self>) {
         self.stashes = self.repository.stash_list().unwrap_or_default();
         let count = self.stashes.len();
+        let text = |stash: &StashInfo| {
+            let branch = stash.branch.as_ref().map(|branch| format!("{branch}: ")).unwrap_or_default();
+            format!("{}: {branch}{}", stash.stash, stash.message)
+        };
+        let texts: Vec<String> = self.stashes.iter().map(text).collect();
         self.list.update(cx, |list, cx| {
+            list.set_text(move |item| texts.get(item).cloned().unwrap_or_default());
             list.set_rows(count, cx);
             list.select(Some(0), cx);
         });

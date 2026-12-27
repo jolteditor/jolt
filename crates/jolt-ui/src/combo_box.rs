@@ -19,8 +19,10 @@ use gpui::{
     ParentElement, Render, SharedString, Styled, Window, actions, div, px,
 };
 
+use crate::copied_rows::CopiesRows;
 use crate::text_field::TextField;
 use crate::text_metrics::java_string_width;
+use crate::type_ahead::TypeAhead;
 use crate::{ActiveTheme, FontMetrics, PerformAction};
 
 /// The focus room around the body (`DarculaComboBoxBorder`).
@@ -357,23 +359,6 @@ impl Move {
     }
 }
 
-/// `ComboBox.timeFactor`: how long after a letter the next one goes on with it.
-const TYPING_PAUSE: std::time::Duration = std::time::Duration::from_millis(1000);
-
-/// The item that typed letters choose (`JComboBox.KeySelectionManager`): the next one that starts with them, from `selected`
-/// on. A letter typed again goes on to the next item with it.
-fn typed_item(items: &[SharedString], typed: &str, selected: usize) -> Option<usize> {
-    let mut letters = typed.chars();
-    let first = letters.next()?;
-    let (prefix, start) = match letters.next() {
-        Some(_) if typed.chars().all(|letter| letter == first) => (first.to_string(), selected + 1),
-        Some(_) => (typed.to_owned(), selected),
-        None => (typed.to_owned(), selected + 1),
-    };
-    let prefix = prefix.to_lowercase();
-    (0..items.len()).map(|index| (start + index) % items.len()).find(|&index| items[index].to_lowercase().starts_with(&prefix))
-}
-
 /// `DarculaJBPopupComboPopup.getMaximumRowCount`: `max(10, getMaximumRowCount())`, 8 by default.
 const LIST_POPUP_ROWS: usize = 10;
 
@@ -465,7 +450,7 @@ pub struct ComboBox {
     /// See [`Self::set_popup_hint`].
     popup_hint: Option<SharedString>,
     /// The letters typed to choose an item, and when.
-    typed: Option<(String, std::time::Instant)>,
+    typed: TypeAhead,
     /// Whether the mouse button that opened the popup is still down.
     pressed: bool,
     /// Whether the popup may open now (`setPopupVisible` overridden).
@@ -495,6 +480,13 @@ struct Completed {
 }
 
 impl EventEmitter<ComboBoxEvent> for ComboBox {}
+
+/// `ComboBox.installComboBoxCopyAction`, for a box that isn't editable.
+impl CopiesRows for ComboBox {
+    fn copied_rows(&self, cx: &App) -> Vec<String> {
+        vec![self.selected_text(cx).to_string()]
+    }
+}
 
 impl Focusable for ComboBox {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -552,7 +544,7 @@ impl ComboBox {
             opens_empty: false,
             completed: None,
             popup_hint: None,
-            typed: None,
+            typed: TypeAhead::default(),
             pressed: false,
             may_open: None,
             is_cell_editor: false,
@@ -886,21 +878,12 @@ impl ComboBox {
 
     /// Chooses an item by its first letters (`JComboBox.selectWithKeyChar`), whether the key is such a letter.
     fn type_letter(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
-        let modifiers = keystroke.modifiers;
-        let Some(letter) = keystroke.key_char.as_ref().filter(|text| !text.is_empty() && text.chars().all(|c| !c.is_control())) else {
-            return false;
-        };
         // An editor has the focus, which the box alone would answer.
-        if modifiers.control || modifiers.platform || modifiers.alt || self.editor.is_some() || self.component.is_some() {
-            return false;
-        }
-        let now = std::time::Instant::now();
-        let before = self.typed.take().filter(|(_, at)| now.duration_since(*at) < TYPING_PAUSE);
-        let typed = before.map(|(typed, _)| typed).unwrap_or_default() + letter;
-        if let Some(index) = typed_item(&self.items, &typed, self.selected).filter(|index| *index != self.selected) {
+        let Some(letter) = TypeAhead::letter(keystroke).filter(|_| self.editor.is_none() && self.component.is_none()) else { return false };
+        let text = |index: usize| self.items.get(index).map(ToString::to_string);
+        if let Some(index) = self.typed.find(letter, self.items.len(), Some(self.selected), text).filter(|index| *index != self.selected) {
             self.select_shown(index, cx);
         }
-        self.typed = Some((typed, now));
         true
     }
 
@@ -1606,6 +1589,7 @@ impl Render for ComboBox {
             .key_context("ComboBox")
             // Tab goes to an editable box's field, and passes over a disabled box and one with a component.
             .track_focus(&self.focus_handle.clone().tab_stop(self.enabled && !editable))
+            .map(|combo| Self::with_copy_keys(combo, cx))
             .relative()
             .flex_none()
             .w(px(width))
@@ -1892,19 +1876,6 @@ fn flat_chevron(x: f32, button_width: f32, height: f32, enabled: bool, cx: &App)
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn letters_choose_the_next_item_that_starts_with_them() {
-        let items: Vec<SharedString> = ["Space", "Tab", "Enter", "Shift", "Custom..."].map(Into::into).into();
-        assert_eq!(typed_item(&items, "s", 1), Some(3));
-        assert_eq!(typed_item(&items, "s", 3), Some(0));
-        // A letter typed twice goes on, as different ones make a longer start.
-        assert_eq!(typed_item(&items, "ss", 3), Some(0));
-        assert_eq!(typed_item(&items, "sh", 0), Some(3));
-        assert_eq!(typed_item(&items, "sp", 0), Some(0));
-        assert_eq!(typed_item(&items, "x", 0), None);
-        assert_eq!(typed_item(&[], "x", 0), None);
-    }
 
     #[test]
     fn moves_stay_in_the_items() {

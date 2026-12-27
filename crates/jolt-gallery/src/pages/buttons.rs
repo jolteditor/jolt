@@ -177,7 +177,9 @@ pub fn action_buttons(_: &mut Window, _: &mut App) -> Content {
 pub fn toolbars(_: &mut Window, cx: &mut App) -> Content {
     let list = cx.new(|cx| {
         let height = f32::from(current_theme::list::row_height(cx.theme()));
-        JbList::new(3, height, |row, _, cx| jb_list::paint_text(["*.log", "target", "node_modules"][row.item], row, cx), cx)
+        const IGNORED: [&str; 3] = ["*.log", "target", "node_modules"];
+        JbList::new(IGNORED.len(), height, |row, _, cx| jb_list::paint_text(IGNORED[row.item], row, cx), cx)
+            .with_text(|item| IGNORED[item].to_owned())
             .with_first_selected(cx)
     });
     Content::new(move |_, cx| {

@@ -110,12 +110,12 @@ impl BodyForm {
         let count = body.conditions.len();
         let types = Rc::new(RefCell::new(body.conditions));
         let list = cx.new(|cx| {
-            let (rows, widths) = (types.clone(), types.clone());
+            let (rows, widths, copied) = (types.clone(), types.clone(), types.clone());
             let name = |types: &RefCell<Vec<Condition>>, row: usize| types.borrow().get(row).map(|condition| condition.presentable_name());
             let renderer = move |row: &ListRow, _: &mut Window, cx: &mut App| {
                 name(&rows, row.row).map_or_else(jolt_ui::tree::paint_nothing, |name| paint_text(name, row, cx))
             };
-            let list = JbList::new(count, 0., renderer, cx);
+            let list = JbList::new(count, 0., renderer, cx).with_text(move |item| name(&copied, item).unwrap_or_default());
             let mut list = list.without_border().with_panel_rows().with_visible_rows(VISIBLE_TYPES).empty_text(NOTHING_TO_SHOW);
             list.set_cell_width(move |row, window, cx| name(&widths, row.row).map_or(0., |name| text_width(name, window, cx)));
             list

@@ -382,7 +382,7 @@ impl SearchEverywhere {
         let field = cx.new(|cx| {
             let mut field = TextField::new(cx);
             // The results move on Up and Down, their groups on Page Up and Page Down.
-            field.claim_keys(&["up", "down", "pageup", "pagedown"]);
+            field.claim_keys(&["up", "down", "pageup", "pagedown", "alt-up", "alt-down"]);
             field
         });
         // `SeTextField.configure`: the text it was opened with, else the tab's last search, selected.

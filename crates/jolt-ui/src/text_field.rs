@@ -73,8 +73,10 @@ const BLINK_RATE: std::time::Duration = std::time::Duration::from_millis(500);
 const KEYS: &[(&str, &str)] = &[
     ("alt-backspace", "delete-previous-word"),
     ("alt-delete", "delete-next-word"),
+    ("alt-down", "caret-end-line-and-down"),
     ("alt-left", "caret-previous-word"),
     ("alt-right", "caret-next-word"),
+    ("alt-up", "caret-begin-line-and-up"),
     ("ctrl-a", "caret-begin-line"),
     ("ctrl-b", "caret-backward"),
     ("ctrl-c", "copy-to-clipboard"),
@@ -893,7 +895,9 @@ impl TextField {
     /// A key of the field's input map (`TextField.focusInputMap`), as `DefaultEditorKit` and
     /// Aqua's actions do it.
     fn on_key(&mut self, key: &TextFieldKey, window: &mut Window, cx: &mut Context<Self>) {
-        if self.line_count() == 1 && self.claimed.iter().any(|claimed| *claimed == key.key.as_ref()) {
+        // In a text of several lines the owner still takes those that aren't moves in it, such as a history's.
+        let is_move = !key.key.starts_with("alt-");
+        if (self.line_count() == 1 || !is_move) && self.claimed.iter().any(|claimed| *claimed == key.key.as_ref()) {
             cx.propagate();
             return;
         }
@@ -950,6 +954,11 @@ impl TextField {
             }
             "caret-begin-line" => self.move_to(line_start, false, cx),
             "caret-end-line" => self.move_to(line_end, false, cx),
+            // Aqua's: to the end of the line, and from there on to the next one's.
+            "caret-begin-line-and-up" if self.caret > line_start => self.move_to(line_start, false, cx),
+            "caret-begin-line-and-up" => self.move_to(self.row_at(self.caret.saturating_sub(1)).0, false, cx),
+            "caret-end-line-and-down" if self.caret < line_end => self.move_to(line_end, false, cx),
+            "caret-end-line-and-down" => self.move_to(self.row_at((self.caret + 1).min(len)).1, false, cx),
             "selection-begin-line" => self.move_to(line_start, true, cx),
             "selection-end-line" => self.move_to(line_end, true, cx),
             "caret-begin" => self.move_to(0, false, cx),
@@ -1692,6 +1701,20 @@ mod tests {
         // Right of the row's text.
         cx.simulate_click(point(px(199.), px(2.)), Modifiers::default());
         assert_eq!(state(&field, cx).1, rows[1] - 1);
+    }
+
+    /// As in the reference, from each end of a line and from its middle.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn alt_and_the_arrows_go_by_line_ends(cx: &mut TestAppContext) {
+        let (field, cx) = area("one\ntwo\nthree", LineWrap::None, cx);
+        let mut after = |caret: usize, keys: &str| {
+            field.update(cx, |field, cx| field.select_range(caret, caret, cx));
+            cx.simulate_keystrokes(keys);
+            state(&field, cx).1
+        };
+        assert_eq!([after(5, "alt-up"), after(4, "alt-up"), after(0, "alt-up")], [4, 0, 0]);
+        assert_eq!([after(5, "alt-down"), after(7, "alt-down"), after(13, "alt-down")], [7, 13, 13]);
     }
 
     #[gpui::test]

@@ -44,11 +44,14 @@ pub fn colors(_: &mut Window, cx: &mut App) -> Content {
             })
         };
         let mut table = Table::new(columns, render, cx);
-        let (searched, measured) = (keys.clone(), keys.clone());
+        let text = |(key, color): &(String, Color), column: usize| {
+            if column == 0 { key.clone() } else { format!("#{}", color.to_hex(color.a != 0xFF)) }
+        };
+        let (searched, measured, copied) = (keys.clone(), keys.clone(), keys.clone());
+        table.set_cell_text(move |row, column, _| text(&copied[row], column));
         table.set_cell_width(move |row, column, window, cx| {
-            let (key, color) = &measured[row];
-            let text = if column == 0 { key.to_string() } else { format!("#{}", color.to_hex(color.a != 0xFF)) };
-            let cell = ColoredCell::new(Table::row_height(cx)).append(Fragment::new(text, current_theme::table::foreground(cx.theme())));
+            let cell = ColoredCell::new(Table::row_height(cx))
+                .append(Fragment::new(text(&measured[row], column), current_theme::table::foreground(cx.theme())));
             cell.preferred_width(window, cx) + if column == 0 { 0. } else { SWATCH_LEFT + SWATCH }
         });
         table.set_search_text(move |row, _| Some(searched[row].0.clone()));

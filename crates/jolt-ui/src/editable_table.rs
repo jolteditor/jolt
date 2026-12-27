@@ -131,6 +131,7 @@ impl EditableTable {
         let editing: Rc<RefCell<Option<Editing>>> = Default::default();
         let (shown, edited) = (model.clone(), editing.clone());
         let (measured, measured_editing) = (model.clone(), editing.clone());
+        let copied = model.clone();
         let cell_height = row_height - GRID;
         let table = cx.new(|cx| {
             let renderer = move |row: usize, column: usize, state: CellState, window: &mut Window, cx: &mut App| {
@@ -179,6 +180,13 @@ impl EditableTable {
                 let theme = cx.theme();
                 let font = crate::fonts::ui_font(&theme.ui_font_family);
                 f32::from(java_string_width(&model.text(row, column), &font, theme.ui_font_size, window)) + 2. * CELL_INSET
+            });
+            table.set_cell_text(move |row, column, _| {
+                let model = copied.borrow();
+                match model.kind(column) {
+                    CellKind::CheckBox => model.is_checked(row, column).to_string(),
+                    _ => model.text(row, column),
+                }
             });
             table.set_row_count(rows, cx);
             table

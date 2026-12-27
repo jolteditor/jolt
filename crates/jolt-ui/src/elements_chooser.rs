@@ -50,7 +50,7 @@ impl ElementsChooser {
     pub fn new(elements: Vec<Element>, cx: &mut Context<Self>) -> Self {
         let count = elements.len();
         let elements = Rc::new(RefCell::new(elements));
-        let (shown, measured) = (elements.clone(), elements.clone());
+        let (shown, measured, copied) = (elements.clone(), elements.clone(), elements.clone());
         let this = cx.weak_entity();
         let table = cx.new(|cx| {
             let mut table = Table::new(
@@ -85,6 +85,10 @@ impl ElementsChooser {
                 Some(element) if column > 0 => element_cell(element, false, table::foreground(cx.theme()), cx).preferred_width(window, cx),
                 _ => 0.,
             });
+            table.set_cell_text(move |row, column, _| {
+                let elements: &[Element] = &copied.borrow();
+                elements.get(row).map_or_else(String::new, |it| if column == 0 { it.marked.to_string() } else { it.text.to_string() })
+            });
             table.set_row_count(count, cx);
             table
         });
@@ -117,7 +121,10 @@ impl ElementsChooser {
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let gpui::Keystroke { key, modifiers, .. } = &event.keystroke;
         let action = match key.as_str() {
-            "space" if !modifiers.modified() => return self.toggle_selected(cx),
+            "space" if !modifiers.modified() => {
+                cx.stop_propagation();
+                return self.toggle_selected(cx);
+            }
             "home" if !modifiers.modified() => "selectFirstRow",
             "end" if !modifiers.modified() => "selectLastRow",
             "home" if *modifiers == gpui::Modifiers::shift() => "selectFirstRowExtendSelection",
@@ -125,6 +132,7 @@ impl ElementsChooser {
             "a" if *modifiers == gpui::Modifiers::secondary_key(cx) => "selectAll",
             _ => return,
         };
+        cx.stop_propagation();
         self.table.update(cx, |table, cx| table.perform_action(action, cx));
     }
 

@@ -60,6 +60,7 @@ impl EventEmitter<SearchHistoryEvent> for SearchHistory {}
 impl SearchHistory {
     pub fn new(field: &Entity<TextField>, texts: Vec<String>, cx: &mut App) -> Entity<Self> {
         let field = field.clone();
+        field.update(cx, |field, _| field.claim_keys(&["alt-up", "alt-down"]));
         cx.new(|_| Self {
             field,
             texts,

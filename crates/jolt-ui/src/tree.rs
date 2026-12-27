@@ -40,6 +40,7 @@ use gpui::{
     actions, canvas, div, point, px,
 };
 
+use crate::copied_rows::CopiesRows;
 use crate::current_theme::tree;
 use crate::icons::general;
 use crate::list_selection::position_adjustment;
@@ -89,6 +90,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("right", ExpandSelected, Some(KEY_CONTEXT)),
         KeyBinding::new("left", CollapseSelected, Some(KEY_CONTEXT)),
         KeyBinding::new("enter", ActivateSelected, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-up", crate::PerformAction { id: "Tree-selectPreviousExtendSelection".into() }, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-down", crate::PerformAction { id: "Tree-selectNextExtendSelection".into() }, Some(KEY_CONTEXT)),
         // `Tree.ancestorInputMap`'s selectAll: Cmd+A in the Aqua look and feel, Ctrl+A elsewhere.
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-a", SelectAll, Some(KEY_CONTEXT)),
@@ -2288,6 +2291,7 @@ impl<T: TreeId> Tree<T> {
             .key_context(KEY_CONTEXT)
             .children(search_popup)
             .when(self.enabled, |tree| tree.track_focus(&self.focus_handle))
+            .map(|tree| Self::with_copy_keys(tree, cx))
             .map(|tree| self.droppable(tree, cx))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
@@ -2394,6 +2398,14 @@ impl<T: TreeId> Tree<T> {
             // takes its room from the rows (`JBScrollPane.Layout`: `overlapWidth`, but no `overlapHeight`).
             .child(scrollbar::overlay(&self.scrollbar, Axis::Vertical, false).bottom(horizontal_room))
             .child(scrollbar::overlay(&self.horizontal_scrollbar, Axis::Horizontal, vertical_shows))
+    }
+}
+
+/// `BasicTreeUI`'s transfer handler.
+impl<T: TreeId> CopiesRows for Tree<T> {
+    fn copied_rows(&self, cx: &App) -> Vec<String> {
+        let Some(text) = &self.search_text else { return Vec::new() };
+        self.rows.iter().filter(|row| self.is_selected(&row.id)).map(|row| text(&row.id, cx)).collect()
     }
 }
 
@@ -2507,6 +2519,36 @@ mod tests {
                 assert!(!tree.is_expanded(&"editor"));
             });
         }
+    }
+
+    #[gpui::test]
+    fn the_selected_rows_are_copied(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            bind_keys(cx);
+        });
+        let (tree, cx) = cx.add_window_view(|window, cx| {
+            let mut tree = Tree::new(TreeLayout::from_theme(cx), |_, _, _, _| paint_nothing(), cx);
+            tree.set_roots(["docs", "src", "target"].map(TreeNode::leaf).to_vec(), cx);
+            tree.set_multiple_selection(true);
+            tree.set_search_text(|id| format!("the {id}"));
+            tree.select(Some("docs"), cx);
+            window.focus(&tree.focus_handle(cx), cx);
+            tree
+        });
+        let copy = if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" };
+        cx.simulate_keystrokes("shift-down");
+        cx.simulate_keystrokes(copy);
+        assert_eq!(cx.read(crate::clipboard::read).as_deref(), Some("the docs\nthe src"));
+        cx.simulate_keystrokes("shift-up");
+        assert_eq!(tree.read_with(cx, |tree, _| tree.selected().copied()), Some("docs"));
+        // The keymap's action comes first, and goes on to the tree's key if nothing handles it.
+        cx.update(|_, cx| {
+            crate::clipboard::write(String::new(), cx);
+            cx.bind_keys([KeyBinding::new(copy, crate::PerformAction { id: "$Copy".into() }, None)]);
+        });
+        cx.simulate_keystrokes(copy);
+        assert_eq!(cx.read(crate::clipboard::read).as_deref(), Some("the docs"));
     }
 
     fn layout(inset_left: f32) -> TreeLayout {

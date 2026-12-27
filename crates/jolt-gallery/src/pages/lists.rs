@@ -27,7 +27,8 @@ pub fn list(_: &mut Window, cx: &mut App) -> Content {
     fn branches(count: usize, change: impl FnOnce(JbList, &mut Context<JbList>) -> JbList, cx: &mut App) -> Entity<JbList> {
         cx.new(|cx| {
             let height = f32::from(current_theme::list::row_height(cx.theme()));
-            let mut list = JbList::new(count, height, |row, _, cx| jb_list::paint_text(BRANCHES[row.item], row, cx), cx);
+            let list = JbList::new(count, height, |row, _, cx| jb_list::paint_text(BRANCHES[row.item], row, cx), cx);
+            let mut list = list.with_text(|item| BRANCHES[item].to_owned());
             list.set_cell_width(|row, window, cx| jb_list::text_width(BRANCHES[row.item], window, cx));
             change(list, cx)
         })
@@ -101,6 +102,7 @@ fn commits(rows: usize, change: impl FnOnce(&mut Table, &mut Context<Table>), cx
         table.set_look(commits_look(cx));
         table.set_cell_width(commit_width);
         table.set_search_text(|row, _| Some(COMMITS[row][0].to_owned()));
+        table.set_cell_text(|row, column, _| COMMITS[row][column].to_owned());
         table.set_row_count(rows, cx);
         change(&mut table, cx);
         table

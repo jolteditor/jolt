@@ -25,14 +25,18 @@ use std::time::Duration;
 
 use crate::ActiveTheme as _;
 use crate::colored_text::{ColoredCell, Fragment, TEXT_BORDER};
+use crate::copied_rows::CopiesRows;
 use crate::list_filter::ListFilter;
 use crate::list_selection::{self, KeyMove, ListSelection, RowShape, TABLE_KEY_CONTEXT, TableKey, Viewport};
 use crate::scrollbar::{self, Scrollbar};
 use crate::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
+use crate::type_ahead::TypeAhead;
 
 actions!(jb_list, [SelectPreviousRow, SelectNextRow, SelectFirstRow, SelectLastRow, ScrollUp, ScrollDown]);
 
 const KEY_CONTEXT: &str = "JBList";
+/// Around a list in which several rows can be selected.
+const MULTIPLE_KEY_CONTEXT: &str = "MultipleJBList";
 /// A list that filters has the speed search's keys as well.
 const FILTER_KEY_CONTEXT: &str = "JBList ListWithFilter";
 
@@ -60,6 +64,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("end", SelectLastRow, Some(KEY_CONTEXT)),
         KeyBinding::new("pageup", ScrollUp, Some(KEY_CONTEXT)),
         KeyBinding::new("pagedown", ScrollDown, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-home", TableKey { action: "selectFirstRowExtendSelection".into() }, Some(MULTIPLE_KEY_CONTEXT)),
+        KeyBinding::new("shift-end", TableKey { action: "selectLastRowExtendSelection".into() }, Some(MULTIPLE_KEY_CONTEXT)),
     ]);
     crate::speed_search::bind_keys("ListWithFilter", cx);
 }
@@ -125,6 +131,9 @@ pub struct JbList {
     drag: Option<Drag>,
     filter: Option<Filter>,
     search: Option<Search>,
+    /// What an item says, to copy and to type (`itemToText`).
+    text: Option<Rc<dyn Fn(usize) -> String>>,
+    typed: TypeAhead,
     key_hook: Option<KeyHook>,
     _keys: Option<gpui::Subscription>,
     row_height: f32,
@@ -194,12 +203,14 @@ impl JbList {
             drag: None,
             filter: None,
             search: None,
+            text: None,
+            typed: TypeAhead::default(),
             key_hook: None,
             _keys: None,
             row_height,
             renderer: Box::new(renderer),
             cell_width: None,
-            focus_handle: cx.focus_handle(),
+            focus_handle: cx.focus_handle().tab_stop(true),
             hovered: None,
             expandable: Default::default(),
             expandable_seen: (None, 0),
@@ -242,6 +253,17 @@ impl JbList {
     pub fn with_multiple_selection(mut self) -> Self {
         self.multiple = true;
         self
+    }
+
+    /// Tells what an item says, which Copy copies and a letter goes to. A list with a speed search or a filter has that text already.
+    pub fn with_text(mut self, text: impl Fn(usize) -> String + 'static) -> Self {
+        self.set_text(text);
+        self
+    }
+
+    /// The same, as items change.
+    pub fn set_text(&mut self, text: impl Fn(usize) -> String + 'static) {
+        self.text = Some(Rc::new(text));
     }
 
     /// Typing finds the rows by their items' `text` (`TreeUIHelper.installListSpeedSearch`).
@@ -614,7 +636,30 @@ impl JbList {
         }
     }
 
+    /// The text of the item in `row`.
+    fn row_text(&self, row: usize) -> Option<String> {
+        let search = self.search.as_ref().map(|search| &search.text);
+        let text = self.text.as_ref().or(search).or(self.filter.as_ref().map(|filter| &filter.text))?;
+        Some(text(self.item(row)))
+    }
+
+    /// `BasicListUI`'s typing, where no speed search takes it: goes to the next row that starts with what is typed.
+    fn type_ahead(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let is_plain = self.focus_handle.is_focused(window) && !self.can_search() && self.text.is_some();
+        let Some(letter) = TypeAhead::letter(&event.keystroke).filter(|_| is_plain) else { return };
+        let mut typed = std::mem::take(&mut self.typed);
+        let found = typed.find(letter, self.row_count(), self.selection.lead(), |row| self.row_text(row));
+        self.typed = typed;
+        if let Some(row) = found {
+            self.select_visible(row, cx);
+        }
+        cx.stop_propagation();
+    }
+
     fn table_key(&mut self, key: &TableKey, _: &mut Window, cx: &mut Context<Self>) {
+        if key.action == "selectAll" && self.search.is_some() && self.select_all_found(cx) {
+            return;
+        }
         self.change(cx, |selection, viewport| _ = list_selection::perform(&key.action, selection, viewport));
     }
 
@@ -916,7 +961,10 @@ impl JbList {
         if !self.multiple || self._keys.is_some() {
             return list.into_any_element();
         }
-        div().size_full().key_context(TABLE_KEY_CONTEXT).on_action(cx.listener(Self::table_key)).child(list).into_any_element()
+        let mut keys = gpui::KeyContext::default();
+        keys.add(TABLE_KEY_CONTEXT);
+        keys.add(MULTIPLE_KEY_CONTEXT);
+        div().size_full().key_context(keys).on_action(cx.listener(Self::table_key)).child(list).into_any_element()
     }
 
     /// The scroll pane inside its border, `area` large.
@@ -944,6 +992,12 @@ impl JbList {
     }
 }
 
+impl CopiesRows for JbList {
+    fn copied_rows(&self, _: &App) -> Vec<String> {
+        self.selection.rows().filter(|&row| row < self.row_count()).filter_map(|row| self.row_text(row)).collect()
+    }
+}
+
 impl SpeedSearchHost for JbList {
     fn speed_search(&mut self) -> &mut SpeedSearch {
         match (&mut self.search, &mut self.filter) {
@@ -967,6 +1021,16 @@ impl SpeedSearchHost for JbList {
 
     fn selected_element(&self) -> Option<usize> {
         self.selected()
+    }
+
+    fn selected_rows(&self) -> Option<&ListSelection> {
+        Some(&self.selection)
+    }
+
+    fn set_selected_rows(&mut self, selection: ListSelection, cx: &mut Context<Self>) {
+        self.selection = selection;
+        cx.emit(ListSelectionChanged(self.selected()));
+        cx.notify();
     }
 
     fn select_element(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1015,6 +1079,8 @@ impl Render for JbList {
                     .on_action(cx.listener(Self::select_last))
                     .on_action(cx.listener(Self::scroll_up))
                     .on_action(cx.listener(Self::scroll_down))
+                    .on_key_down(cx.listener(Self::type_ahead))
+                    .map(|list| Self::with_copy_keys(list, cx))
             })
             .size_full();
         let popup = if self.search.is_some() { self.render_search_popup(self.scroll.bounds().origin, window, cx) } else { None };
@@ -1073,3 +1139,72 @@ impl Render for JbList {
 }
 
 use gpui::prelude::FluentBuilder as _;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    const NAMES: [&str; 4] = ["master", "feature", "fix", "main"];
+
+    /// A list of `NAMES` with the focus.
+    fn shown(change: impl FnOnce(JbList) -> JbList, cx: &mut TestAppContext) -> (Entity<JbList>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            bind_keys(cx);
+            list_selection::bind_keys(cx);
+        });
+        let (list, cx) = cx.add_window_view(|window, cx| {
+            let list = JbList::new(NAMES.len(), 20., |_, _, _| crate::tree::paint_nothing(), cx).with_first_selected(cx);
+            window.focus(&list.focus_handle, cx);
+            change(list)
+        });
+        cx.simulate_resize(gpui::size(px(200.), px(200.)));
+        (list, cx)
+    }
+
+    const SELECT_ALL: &str = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
+    const COPY: &str = if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" };
+
+    fn after(keys: &str, list: &Entity<JbList>, cx: &mut VisualTestContext) -> Vec<usize> {
+        cx.simulate_keystrokes(keys);
+        list.read_with(cx, |list, _| list.selected_items())
+    }
+
+    #[gpui::test]
+    fn the_selected_rows_are_copied(cx: &mut TestAppContext) {
+        let (list, cx) = shown(|list| list.with_text(|item| NAMES[item].to_owned()).with_multiple_selection(), cx);
+        assert_eq!(after("down shift-down", &list, cx), [1, 2]);
+        cx.simulate_keystrokes(COPY);
+        assert_eq!(cx.read(crate::clipboard::read).as_deref(), Some("feature\nfix"));
+        assert_eq!(after("shift-end", &list, cx), [1, 2, 3]);
+        assert_eq!(after("shift-home", &list, cx), [0, 1]);
+    }
+
+    #[gpui::test]
+    fn typing_goes_to_a_row(cx: &mut TestAppContext) {
+        let (list, cx) = shown(|list| list.with_text(|item| NAMES[item].to_owned()), cx);
+        assert_eq!(after("f", &list, cx), [1]);
+        assert_eq!(after("i", &list, cx), [2]);
+        assert_eq!(after("x", &list, cx), [2]);
+    }
+
+    #[gpui::test]
+    fn select_all_takes_what_is_found(cx: &mut TestAppContext) {
+        let (list, cx) = shown(|list| list.with_speed_search(|item| NAMES[item].to_owned()).with_multiple_selection(), cx);
+        assert_eq!(after(SELECT_ALL, &list, cx), [0, 1, 2, 3]);
+        assert_eq!(after("home f", &list, cx), [1]);
+        assert_eq!(after(SELECT_ALL, &list, cx), [1, 2]);
+        assert_eq!(after(SELECT_ALL, &list, cx), [1]);
+    }
+
+    #[gpui::test]
+    fn tab_reaches_a_list(cx: &mut TestAppContext) {
+        let (list, cx) = shown(|list| list, cx);
+        list.update_in(cx, |list, window, cx| {
+            window.blur(cx);
+            window.focus_next(cx);
+            assert!(list.focus_handle.is_focused(window));
+        });
+    }
+}

@@ -43,11 +43,26 @@ pub struct TableKey {
     pub action: SharedString,
 }
 
+/// A table's own keys that select several rows (`BasicTableUI`).
+pub(crate) const TABLE_KEYS: [(&str, &str); 10] = [
+    (if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, "selectAll"),
+    // Basic's, which macOS has as well.
+    ("ctrl-a", "selectAll"),
+    ("ctrl-home", "selectFirstRow"),
+    ("ctrl-end", "selectLastRow"),
+    ("shift-up", "selectPreviousRowExtendSelection"),
+    ("shift-down", "selectNextRowExtendSelection"),
+    ("shift-pageup", "scrollUpExtendSelection"),
+    ("shift-pagedown", "scrollDownExtendSelection"),
+    ("ctrl-shift-home", "selectFirstRowExtendSelection"),
+    ("ctrl-shift-end", "selectLastRowExtendSelection"),
+];
+
 /// The keys of a table with `ScrollingUtil`'s actions: those `maybeInstallDefaultShortcuts` puts in
 /// its focused input map and the plain arrows `installActions` registers, in
 /// `SCROLLING_KEY_CONTEXT`; and the table's own (`BasicTableUI`), as the reference's
 /// `Table.ancestorInputMap` has them, in `TABLE_KEY_CONTEXT`. Only the selection's keys are
-/// bound: copying and pasting go through the keymap's actions, and the column moves don't apply
+/// bound: copying is in `copied_rows`, pasting goes through the keymap's action, and the column moves don't apply
 /// to a table that selects rows.
 pub fn bind_keys(cx: &mut App) {
     let scrolling = [
@@ -60,26 +75,10 @@ pub fn bind_keys(cx: &mut App) {
         ("left", "MOVE_HOME"),
         ("right", "MOVE_END"),
     ];
-    #[cfg(target_os = "macos")]
-    let select_all = "cmd-a";
-    #[cfg(not(target_os = "macos"))]
-    let select_all = "ctrl-a";
-    let table = [
-        (select_all, "selectAll"),
-        ("ctrl-a", "selectAll"),
-        ("ctrl-home", "selectFirstRow"),
-        ("ctrl-end", "selectLastRow"),
-        ("shift-up", "selectPreviousRowExtendSelection"),
-        ("shift-down", "selectNextRowExtendSelection"),
-        ("shift-pageup", "scrollUpExtendSelection"),
-        ("shift-pagedown", "scrollDownExtendSelection"),
-        ("ctrl-shift-home", "selectFirstRowExtendSelection"),
-        ("ctrl-shift-end", "selectLastRowExtendSelection"),
-    ];
     let bindings = scrolling
         .into_iter()
         .map(|(key, action)| KeyBinding::new(key, TableKey { action: action.into() }, Some(SCROLLING_KEY_CONTEXT)))
-        .chain(table.into_iter().map(|(key, action)| KeyBinding::new(key, TableKey { action: action.into() }, Some(TABLE_KEY_CONTEXT))));
+        .chain(TABLE_KEYS.map(|(key, action)| KeyBinding::new(key, TableKey { action: action.into() }, Some(TABLE_KEY_CONTEXT))));
     cx.bind_keys(bindings.collect::<Vec<_>>());
 }
 
@@ -117,6 +116,12 @@ impl ListSelection {
         let mut selection = Self::new();
         selection.set_interval(row, row);
         selection
+    }
+
+    /// These rows added one after the other, and then another anchor (`setAnchorSelectionIndex`).
+    pub fn of(rows: impl IntoIterator<Item = usize>, anchor: usize) -> Self {
+        let rows: BTreeSet<usize> = rows.into_iter().collect();
+        Self { lead: rows.last().copied(), rows, anchor: Some(anchor) }
     }
 
     pub fn is_empty(&self) -> bool {

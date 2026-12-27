@@ -14,6 +14,7 @@ use gpui::{
 
 use super::{Comparator, SearchPopup, is_delete_word_keystroke, starts_search};
 use crate::PerformAction;
+use crate::list_selection::ListSelection;
 use crate::name_matcher::MinusculeMatcher;
 
 actions!(speed_search, [SpeedSearchEscape, SpeedSearchBackspace, SpeedSearchDeleteWord]);
@@ -96,6 +97,31 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
 
     /// `selectElement`.
     fn select_element(&mut self, index: usize, cx: &mut Context<Self>);
+
+    /// The rows selected, of a list or a table in which several can be (`ListSelectionModel`).
+    fn selected_rows(&self) -> Option<&ListSelection> {
+        None
+    }
+
+    fn set_selected_rows(&mut self, _: ListSelection, _: &mut Context<Self>) {}
+
+    /// `MySelectAllAction` of `ListSpeedSearch` and `TableSpeedSearch`, which has Select All's shortcut while the popup shows: selects
+    /// the matches or, if they are what is selected, the anchor alone and then the first match from it. Returns whether the popup shows.
+    fn select_all_found(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(selection) = self.selected_rows().cloned() else { return false };
+        let Some(text) = self.speed_search().text().map(|text| text.trim().to_owned()) else { return false };
+        let matching: Vec<usize> = (0..self.element_count()).filter(|&index| self.element_matches(index, &text, cx)).collect();
+        let Some(&first) = matching.first() else { return true };
+        if selection.rows().eq(matching.iter().copied()) {
+            self.set_selected_rows(ListSelection::single(selection.anchor().unwrap_or(first)), cx);
+            let found = self.find_element(&text, cx);
+            self.update_search_selection(found, cx);
+        } else {
+            let anchor = self.find_element(&text, cx).unwrap_or(first);
+            self.set_selected_rows(ListSelection::of(matching, anchor), cx);
+        }
+        true
+    }
 
     /// `isMatchingElement`.
     fn element_matches(&mut self, index: usize, pattern: &str, cx: &App) -> bool {

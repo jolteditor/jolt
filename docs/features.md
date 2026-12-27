@@ -400,6 +400,7 @@ Remotes, Actions on Save. The Git log has no header and drags its columns over i
 - **Checked** beside the reference in Edit Template Variables and Actions on Save: widths and order after each step, the pictures
   while a column is dragged, the cursor, a drag during editing, F2 after it.
 - **Differs:** in IntelliJ a double click sometimes does nothing; in Jolt it always fits the column.
+- **Differs:** Tab leaves a table whose cells can't be edited; in IntelliJ it goes from cell to cell and ⌃Tab leaves the table.
 
 #### Tabbed panes
 
@@ -493,6 +494,24 @@ chooses its viewer with one.
 - **Checked:** the gallery's page against the reference in Islands Light and Dark, 46 pictures: only glyph edges differ. The clipboard's
   comparison before and after: no difference but for a pressed segment, which now shows it.
 - **Not checked:** an error's and a warning's outline against the reference.
+
+#### Lists
+
+`jb_list.rs` in `jolt-ui` (`JBList`), used by several dialogs, such as Unstash, Files Read-Only and Paste from History.
+
+- **Works:**
+  - The arrows, the page keys, Home and End; where several rows can be selected ⇧ extends the selection, and ⌘A selects all
+    (Ctrl+A on Windows and Linux), or those that a speed search finds.
+  - Tab goes to a list and on to what follows it.
+  - ⌘C (Ctrl+C, also Ctrl+Insert) copies the texts of the selected rows, a line each. Trees, tables (tabs between the cells) and
+    combo boxes that aren't editable have it too (`copied_rows.rs`). A view with a Copy of its own keeps that.
+  - In a list without a speed search typing goes to the next row that starts with it (`type_ahead.rs`).
+- **Missing:**
+  - Left and Right, which scroll a wide list in IntelliJ.
+  - Copying from trees whose rows have no text to search.
+- **Checked:** the keys that lists, tables, trees and combo boxes take, against a list of all input maps in the reference (the
+  gallery prints Jolt's with `--inputs`); what is copied, in unit tests.
+- **Differs:** ⌘C on a stash copies its text; IntelliJ copies the label's HTML.
 
 #### Lists of elements to mark
 
