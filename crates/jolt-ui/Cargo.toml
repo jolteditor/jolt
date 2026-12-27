@@ -21,6 +21,7 @@ smallvec = "1"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 
 [dev-dependencies]
+regex.workspace = true
 dunce.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 tempfile = "3"

@@ -2085,7 +2085,9 @@ impl FindFiles {
         for (i, &(icon, key, option)) in options.iter().enumerate() {
             let active = *option(&mut self.options.clone());
             let i = index * 3 + i;
-            let button = SearchTextArea::option_button(("find-option", i), icon, key, active, &self.option_buttons[i], cx);
+            // The help for regular expressions shows over the field (`FindPopupPanel`).
+            let help = jolt_ui::search_text_area::option_tooltip(key, Some(&self.areas[index]), cx);
+            let button = SearchTextArea::option_button(("find-option", i), icon, key, active, &self.option_buttons[i], cx).help(help);
             area = area.extra(button.on_click(cx.listener(move |this, _, _, cx| {
                 let value = option(&mut this.options);
                 *value = !*value;

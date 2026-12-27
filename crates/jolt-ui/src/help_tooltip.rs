@@ -187,7 +187,7 @@ impl HelpTooltip {
 
     /// A link below the description (`setLink`), running `action` when clicked; without one its
     /// action isn't ported.
-    pub fn link(mut self, text: impl Into<SharedString>, action: Option<LinkAction>) -> Self {
+    pub fn link(mut self, text: impl Into<SharedString>, action: Option<TooltipAction>) -> Self {
         self.link = Some(TooltipLink { text: text.into(), action });
         self
     }
@@ -323,13 +323,15 @@ impl HelpTooltip {
 /// `DefaultLinkButtonUI.focusInsets`: a link's text a pixel in from either side.
 const LINK_FOCUS_INSET: f32 = 1.;
 
-/// What a tooltip's link runs.
-pub type LinkAction = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
+/// What a tooltip's link runs, with the place of the tooltip's owner in its window.
+pub type TooltipAction = std::rc::Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
+
+type LinkAction = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Clone)]
 pub struct TooltipLink {
     text: SharedString,
-    action: Option<LinkAction>,
+    action: Option<TooltipAction>,
 }
 
 impl HelpTooltip {
@@ -681,10 +683,14 @@ impl gpui::Render for TooltipWindow {
         // The link's action hides the tooltip first (`MyActionLink.hidePopup`).
         let on_link = tooltip.link.as_ref().map(|link| {
             let (action, state) = (link.action.clone(), self.state.clone());
-            std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
-                state.update(cx, |state, cx| state.hide_popup(true, cx)).ok();
-                if let Some(action) = &action {
-                    action(window, cx);
+            std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+                let owner = state.update(cx, |state, cx| {
+                    state.hide_popup(true, cx);
+                    Some((state.owner_window?, state.owner))
+                });
+                if let (Some(action), Ok(Some((owner_window, owner)))) = (action.clone(), owner) {
+                    // The tooltip's own window is handling the click.
+                    cx.defer(move |cx| _ = owner_window.update(cx, |_, window, cx| action(owner, window, cx)));
                 }
             }) as LinkAction
         });

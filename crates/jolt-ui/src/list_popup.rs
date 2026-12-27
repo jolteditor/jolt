@@ -1556,20 +1556,11 @@ impl ListPopup {
     /// `AbstractPopup.init`'s `InplaceButton` with the pin callback.
     fn render_pin(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let name = crate::popup_menu::ActionTexts::message("messages.IdeBundle", "show.in.find.window.button.name", &[], cx);
-        let button = div()
-            .id("list-popup-pin")
-            .w(px(ICON_SIZE))
-            .h_full()
-            .flex()
-            .items_center()
-            // It takes the press, so that it doesn't move the popup.
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|_, event, _, cx| {
-                if !crate::press::is_close_click(event) {
-                    cx.emit(ListPopupEvent::Chosen(PIN.into()))
-                }
-            }))
-            .child(icon("expui/general/openInToolWindow.svg"));
+        let this = cx.weak_entity();
+        let press = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+            this.update(cx, |_, cx| cx.emit(ListPopupEvent::Chosen(PIN.into()))).ok();
+        });
+        let button = TitlePanel::icon_button("list-popup-pin", "expui/general/openInToolWindow.svg", press, cx);
         crate::help_tooltip::HelpTooltip::new(name.unwrap_or_default()).install_on(button, "list-popup-pin-tooltip", window, cx)
     }
 

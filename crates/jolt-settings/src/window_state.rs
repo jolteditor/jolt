@@ -75,29 +75,61 @@ pub fn store_bounds(root: &Path, key: &str, bounds: Bounds<Pixels>, display: &dy
     store_between(root, key, bounds, display, own.as_ref(), cx);
 }
 
-/// [`store_bounds`] for a frame on the display `own`.
-fn store_between(root: &Path, key: &str, bounds: Bounds<Pixels>, display: &dyn PlatformDisplay, own: &dyn PlatformDisplay, cx: &App) {
-    let screens: Vec<_> = displays(cx).iter().map(|display| Screen::new(display.as_ref())).collect();
-    let (screen, own) = (Screen::new(display), Screen::new(own));
-    let state = json!({
+/// What is kept of a window with `bounds` on `screen`.
+fn state_of(bounds: Bounds<Pixels>, screen: &Screen) -> Value {
+    json!({
         "bounds": save_area(area_to_screen(bounds).map(f32::from)),
         "display": screen.id,
         "screen": save_area(screen.visible),
         "timestamp": now(),
-    });
-    let put = |mut states: Value, keys: &[String]| {
-        if !states.is_object() {
-            states = json!({});
-        }
-        for key in keys {
-            states[key] = state.clone();
-        }
-        states
-    };
+    })
+}
+
+/// `states` with `state` as that of `keys`.
+fn with_state(mut states: Value, keys: &[String], state: &Value) -> Value {
+    if !states.is_object() {
+        states = json!({});
+    }
+    for key in keys {
+        states[key] = state.clone();
+    }
+    states
+}
+
+/// [`store_bounds`] for a frame on the display `own`.
+fn store_between(root: &Path, key: &str, bounds: Bounds<Pixels>, display: &dyn PlatformDisplay, own: &dyn PlatformDisplay, cx: &App) {
+    let screens: Vec<_> = displays(cx).iter().map(|display| Screen::new(display.as_ref())).collect();
+    let (screen, own) = (Screen::new(display), Screen::new(own));
+    let state = state_of(bounds, &screen);
+    let put = |states: Value, keys: &[String]| with_state(states, keys, &state);
     let (_, scaled) = keys(key, IdeScale::get(cx));
     let keys = [absolute_key(&scaled, &screens, &own), scaled];
     ProjectProperties::set(root, KEY, put(ProjectProperties::get(root, KEY).unwrap_or_default(), &keys));
     AppProperties::set(KEY, put(AppProperties::get(KEY).unwrap_or_default(), &[screen_key(key, &own)]));
+}
+
+/// The place of the window `key` that is the same in every project (`setDimensionServiceKey` without a project), opened over `parent`.
+pub(crate) fn app_place(key: &'static str, parent: &Window, cx: &App) -> DialogPlace {
+    let own = display_of(parent, cx);
+    let displays = displays(cx);
+    let screens: Vec<_> = displays.iter().map(|display| Screen::new(display.as_ref())).collect();
+    let last = own.as_ref().and_then(|own| {
+        let states = AppProperties::get(KEY).unwrap_or_default();
+        let (in_mode, scaled) = keys(key, IdeScale::get(cx));
+        let own = Screen::new(own.as_ref());
+        let (area, id) = find(&states, &scaled, &screens, &own, now()).or_else(|| find(&states, &in_mode, &screens, &own, now()))?;
+        let index = screens.iter().position(|screen| screen.id == id)?;
+        Some((displays[index].id(), area_from_screen(area.map(px))))
+    });
+    let keep = move |bounds: Bounds<Pixels>, window: &Window, cx: &App| {
+        let (Some(display), Some(own)) = (display_of(window, cx), &own) else { return };
+        let screens: Vec<_> = self::displays(cx).iter().map(|display| Screen::new(display.as_ref())).collect();
+        let state = state_of(bounds, &Screen::new(display.as_ref()));
+        let (_, scaled) = keys(key, IdeScale::get(cx));
+        let keys = [absolute_key(&scaled, &screens, &Screen::new(own.as_ref())), scaled];
+        AppProperties::set(KEY, with_state(AppProperties::get(KEY).unwrap_or_default(), &keys, &state));
+    };
+    DialogPlace { last, keep: Rc::new(keep) }
 }
 
 /// The place of the dialog `key` of the project at `root`, opened over `parent` (`DialogWrapper.getDimensionServiceKey`).

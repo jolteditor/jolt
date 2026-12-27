@@ -104,6 +104,7 @@ pub mod popup_window;
 pub mod press;
 pub mod progress_bar;
 pub mod progress_dialog;
+pub mod regex_help;
 mod row_dragging;
 pub mod scrollbar;
 pub mod search_field;

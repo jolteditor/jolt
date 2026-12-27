@@ -110,6 +110,11 @@ const PLAIN_NUMBERS: i32 = 22;
 const LABEL_BULLETS: i32 = 12;
 /// Its headings' font sizes: Swing's `x-large` to `xx-small`.
 const PLAIN_HEADINGS: [f32; 6] = [24., 18., 14., 12., 10., 8.];
+/// The font size that they are for. In a pane of its own they grow with the text (`StyleSheet.rebaseSizeMap`).
+const PLAIN_HEADINGS_FOR: f32 = 14.;
+/// A table's border in the style sheet (`medium`), which isn't drawn, and the `cellpadding` of one without lines.
+const TABLE_BORDER: f32 = 2.;
+const CELL_PADDING: f32 = 1.;
 /// Around code of its own (`pre`).
 const PLAIN_CODE: i32 = 5;
 /// `div.code-block`'s padding.
@@ -129,19 +134,19 @@ const MORE_BUTTON_MARGIN: (f32, f32) = (4. + 2., 11. + 2.);
 const BAR_GAP: f32 = 3.;
 
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Span {
-    text: String,
-    bold: bool,
-    italic: bool,
-    strikethrough: bool,
+pub(crate) struct Span {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub strikethrough: bool,
     /// Inline code, in its box.
-    code: bool,
-    color: Option<Hsla>,
-    link: Option<SharedString>,
+    pub code: bool,
+    pub color: Option<Hsla>,
+    pub link: Option<SharedString>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum TextKind {
+pub(crate) enum TextKind {
     Paragraph,
     /// A paragraph in a list or a table cell, with no space around it.
     Plain,
@@ -150,8 +155,29 @@ enum TextKind {
     Heading(u8),
 }
 
+/// A row of a table without lines.
 #[derive(Debug, PartialEq)]
-enum Block {
+pub(crate) enum PlainRow {
+    /// Bold cells on another background.
+    Header(Vec<Block>, Hsla),
+    Cells(Vec<Block>),
+    /// One bold cell over all columns, its text in the middle.
+    Title(Block),
+    Blank,
+}
+
+impl PlainRow {
+    fn cells(&self) -> &[Block] {
+        match self {
+            Self::Header(cells, _) | Self::Cells(cells) => cells,
+            Self::Title(title) => std::slice::from_ref(title),
+            Self::Blank => &[],
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Block {
     /// The line above the definition.
     Path(Vec<Span>),
     /// The code above the description.
@@ -166,6 +192,8 @@ enum Block {
     Rule,
     /// Rows of cells; the first is the header.
     Table(Vec<Vec<Block>>),
+    /// A table without lines (`border="0"`), as wide as its cells' texts.
+    PlainTable(Vec<PlainRow>),
 }
 
 struct MarkdownReader<'a> {
@@ -406,6 +434,8 @@ fn read(documentation: &Documentation, highlighter: Highlighter) -> Vec<Block> {
 struct Style {
     /// Whether the text looks as in a plain HTML pane rather than as documentation.
     plain: bool,
+    /// The headings' font sizes in a plain pane.
+    headings: [f32; 6],
     /// Whether it looks as in a label (`BasicHTML`), which is as in a plain pane but for the margins: they are whole pixels.
     label: bool,
     font: Font,
@@ -449,6 +479,7 @@ impl Style {
         let correction = if cfg!(target_os = "windows") { 0.9 } else { 0.96 };
         Self {
             plain: false,
+            headings: PLAIN_HEADINGS,
             label: false,
             bold: font.clone().bold(),
             font,
@@ -614,6 +645,12 @@ struct PlacedText {
     width: f32,
 }
 
+impl PlacedText {
+    fn laid_out(&self) -> LaidOut<'_> {
+        LaidOut { lines: &self.lines, runs: &self.runs, font_size: self.size, at: self.at, width: self.width }
+    }
+}
+
 /// A link where it was placed, which goes on until its block ends or another one starts.
 struct PlacedLink {
     link: SharedString,
@@ -644,6 +681,7 @@ fn is_wide(blocks: &[Block]) -> bool {
         Block::List { items, .. } => items.iter().any(|item| is_wide(item)),
         Block::Quote(blocks) => is_wide(blocks),
         Block::Table(rows) => rows.iter().any(|row| is_wide(row)),
+        Block::PlainTable(rows) => rows.iter().any(|row| is_wide(row.cells())),
         Block::Rule => false,
     })
 }
@@ -665,7 +703,7 @@ impl<'a> Layout<'a> {
                 let level = usize::from(*level).clamp(1, 6) - 1;
                 let usual = (f32::from(style.size) / style.scale).round();
                 let documentation = px(((usual + [8., 6., 4., 3., 2., 1.][level]) * style.scale).round());
-                (if style.plain { px(PLAIN_HEADINGS[level]) } else { documentation }, None, true)
+                (if style.plain { px(style.headings[level]) } else { documentation }, None, true)
             }
             Block::Text(..) if style.plain => (style.size, None, false),
             Block::Text(TextKind::Loose, _) => (style.size, None, false),
@@ -885,6 +923,7 @@ impl<'a> Layout<'a> {
                     y + margin
                 }
                 Block::Table(rows) => self.table(rows, x, y, width),
+                Block::PlainTable(rows) => self.plain_table(rows, x, y, width),
             };
         }
         y
@@ -995,6 +1034,80 @@ impl<'a> Layout<'a> {
         top
     }
 
+    /// The columns of a table without lines, each as wide as the widest of its cells is by `measure`.
+    fn column_widths(rows: &[PlainRow], measure: impl Fn(&Block) -> f32) -> Vec<f32> {
+        let mut widths = Vec::<f32>::new();
+        for row in rows {
+            let (PlainRow::Header(cells, _) | PlainRow::Cells(cells)) = row else { continue };
+            widths.resize(widths.len().max(cells.len()), 0.);
+            for (width, cell) in widths.iter_mut().zip(cells) {
+                *width = width.max(measure(cell) + 2. * CELL_PADDING);
+            }
+        }
+        widths
+    }
+
+    /// The width of a block's widest word, or of the words of a table's columns.
+    fn least_width(&self, block: &Block) -> f32 {
+        if let Block::PlainTable(rows) = block {
+            return Self::column_widths(rows, |cell| self.least_width(cell)).iter().sum::<f32>() + 2. * TABLE_BORDER;
+        }
+        let Some((text, _)) = self.text(block) else { return 0. };
+        // A word may be in several runs.
+        let (mut widest, mut word) = (0f32, 0f32);
+        for run in &text.runs {
+            for (index, part) in run.text.split(' ').enumerate() {
+                if index > 0 {
+                    word = 0.;
+                }
+                word += f32::from(java_string_width(part, &run.font, run.size.unwrap_or(text.size), self.window));
+                widest = widest.max(word);
+            }
+        }
+        widest
+    }
+
+    fn plain_table(&mut self, rows: &[PlainRow], x: f32, y: f32, width: f32) -> f32 {
+        let mut widths = Self::column_widths(rows, |cell| self.natural_width(cell));
+        let (left, room) = (x + TABLE_BORDER, width - 2. * TABLE_BORDER);
+        let wanted = widths.iter().sum::<f32>();
+        if wanted > room {
+            // The columns give what their words leave (`SizeRequirements.calculateTiledPositions`).
+            let least = Self::column_widths(rows, |cell| self.least_width(cell));
+            let share = ((wanted - room) / (wanted - least.iter().sum::<f32>()).max(1.)).min(1.);
+            widths.iter_mut().zip(least).for_each(|(width, least)| *width -= (share * (*width - least)).floor());
+        }
+        let whole = widths.iter().sum::<f32>();
+        let line = crate::FontMetrics::new(&self.style.font.family, self.style.size, self.style.font.weight, self.cx).height as f32;
+        let mut top = y + TABLE_BORDER;
+        for row in rows {
+            let text = top + CELL_PADDING;
+            let bottom = match row {
+                PlainRow::Header(cells, _) | PlainRow::Cells(cells) => {
+                    let (index, mut left, mut bottom) = (self.paints.len(), left, text);
+                    for (cell, width) in cells.iter().zip(&widths) {
+                        bottom = bottom.max(self.place_text(cell, left + CELL_PADDING, text, width - 2. * CELL_PADDING));
+                        left += width;
+                    }
+                    if let PlainRow::Header(_, background) = row {
+                        let area = bounds(point(x + TABLE_BORDER, top), size(whole, bottom + CELL_PADDING - top));
+                        let background = Some(*background);
+                        self.paints.insert(index, (area, Paint::Box { background, border: None, border_width: 0., radius: 0. }));
+                    }
+                    bottom
+                }
+                PlainRow::Title(title) => {
+                    let room = whole - 2. * CELL_PADDING;
+                    let beside = ((room - self.natural_width(title)) / 2.).floor().max(0.);
+                    self.place_text(title, left + CELL_PADDING + beside, text, room - beside)
+                }
+                PlainRow::Blank => text + line,
+            };
+            top = bottom + CELL_PADDING;
+        }
+        top + TABLE_BORDER
+    }
+
     /// The width of a block's text with no line wrapped.
     fn natural_width(&self, block: &Block) -> f32 {
         let Some((text, _)) = self.text(block) else { return 0. };
@@ -1014,7 +1127,7 @@ impl<'a> Layout<'a> {
                 let sides = sides + self.style.css(if first.is_some() { 20 } else { 10 });
                 items.iter().map(|item| self.preferred_width(item, sides)).fold(0., f32::max)
             }
-            Block::Rule => 0.,
+            Block::Rule | Block::PlainTable(_) => 0.,
             Block::Table(rows) => {
                 let cell = |cell: &Block| {
                     let insets = self.cell_insets(false);
@@ -1051,6 +1164,7 @@ fn text_length(blocks: &[Block]) -> usize {
         Block::Quote(blocks) => text_length(blocks),
         Block::List { items, .. } => items.iter().map(|item| text_length(item)).sum(),
         Block::Table(rows) => rows.iter().map(|row| text_length(row)).sum(),
+        Block::PlainTable(rows) => rows.iter().map(|row| text_length(row.cells())).sum(),
         Block::Rule => 2,
     };
     blocks.iter().map(length).sum()
@@ -1269,7 +1383,7 @@ fn remove_link_icons(blocks: &mut [Block]) {
             Block::List { items, .. } => items.iter_mut().for_each(|item| remove_link_icons(item)),
             Block::Quote(blocks) => remove_link_icons(blocks),
             Block::Table(rows) => rows.iter_mut().for_each(|row| remove_link_icons(row)),
-            Block::Rule => {}
+            Block::PlainTable(_) | Block::Rule => {}
         }
     }
 }
@@ -1289,6 +1403,52 @@ impl RenderOnce for MarkdownText {
         let open: OpenLink = Rc::new(|link, _, cx| cx.open_url(link));
         let paints = paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, &open, None, window, cx));
         div().relative().flex_none().w(px(self.width)).h(px(height)).children(paints)
+    }
+}
+
+/// A page in a pane of its own (a `JEditorPane` with `HTMLEditorKitBuilder.simple`), laid out at a width.
+pub(crate) struct Page {
+    paints: Vec<(Bounds<f32>, Paint)>,
+    texts: Vec<PlacedText>,
+    size: gpui::Size<f32>,
+}
+
+impl Page {
+    /// Lays out `blocks` in a border `border` wide. In a pane that is too narrow for a word in them, the page is wider than `width`.
+    pub fn new(blocks: &[Block], border: f32, width: f32, background: Hsla, window: &Window, cx: &App) -> Self {
+        let style = Style::new(background, cx);
+        let size = f32::from(style.size);
+        let headings = PLAIN_HEADINGS.map(|heading| (heading * size / PLAIN_HEADINGS_FOR).floor());
+        let text = cx.theme().color_or("Label.foreground", 0xD1D3D9);
+        // Code is in a `tt` there.
+        let code_font = gpui::font(crate::fonts::MONOSPACED);
+        let style = Style { plain: true, headings, text, code_font, code_text: text, code_size: style.size, ..style };
+        let mut layout = Layout::new(&style, blocks, window, cx);
+        let least = blocks.iter().map(|block| layout.least_width(block)).fold(0., f32::max);
+        let width = width.max(least + 2. * border);
+        let bottom = layout.place(blocks, border, border, width - 2. * border, 0);
+        Self { paints: layout.paints, texts: layout.texts, size: gpui::size(width, bottom + border) }
+    }
+
+    #[cfg(test)]
+    pub fn size(&self) -> gpui::Size<f32> {
+        self.size
+    }
+
+    /// The page, in a pane scrolled by `scroll`. Its text can be selected once it has the focus.
+    pub fn render(&self, scroll: &ScrollHandle, focus: &FocusHandle, open: &OpenLink, window: &mut Window, cx: &mut App) -> gpui::Div {
+        let texts: Vec<_> = self.texts.iter().map(PlacedText::laid_out).collect();
+        let how = Selectable::new("page-text", SelectableKind::EditorPane);
+        let how = Selectable { scroll: Some(scroll.clone()), focus_handle: Some(focus.clone()), ..how };
+        let selection = Selection::new(how, &texts, window, cx);
+        let (window, cx): (&Window, &App) = (window, cx);
+        let (boxes, texts): (Vec<_>, Vec<_>) =
+            self.paints.iter().enumerate().partition(|(_, (_, paint))| matches!(paint, Paint::Box { .. }));
+        let render = |(index, (area, paint)): (usize, &(Bounds<f32>, Paint))| paint.render(index, area, open, Some(&selection), window, cx);
+        let boxes = div().absolute().size_full().children(boxes.into_iter().map(render)).into_any_element();
+        let texts = div().relative().size_full().children(texts.into_iter().map(render)).into_any_element();
+        let page = div().relative().flex_none().w(px(self.size.width)).h(px(self.size.height));
+        selection.wrap(page, Some(boxes), texts, cx)
     }
 }
 
@@ -1602,10 +1762,7 @@ impl PlacedPane {
     /// Without `menu` the button in the corner has nothing to open.
     pub fn render(&self, state: &PaneState, open: &OpenLink, menu: Option<&OpenMenu>, window: &mut Window, cx: &mut App) -> gpui::Div {
         let selection = state.focus.clone().map(|focus| {
-            let texts = self.texts.iter().map(|text| {
-                let PlacedText { lines, runs, size, at, width } = text;
-                LaidOut { lines, runs, font_size: *size, at: *at, width: *width }
-            });
+            let texts = self.texts.iter().map(PlacedText::laid_out);
             let how = Selectable::new("documentation-text", SelectableKind::Documentation);
             let how = Selectable { scroll: Some(state.handle.clone()), focus_handle: Some(focus), ..how };
             Selection::new(how, &texts.collect::<Vec<_>>(), window, cx)

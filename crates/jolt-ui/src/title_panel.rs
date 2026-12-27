@@ -2,12 +2,19 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/util/ui/src/com/intellij/ui/TitlePanel.java
 // - platform/platform-impl/src/com/intellij/ui/popup/AbstractPopup.java (the caption)
+// - platform/platform-api/src/com/intellij/openapi/ui/popup/util/MinimizeButton.java
+// - platform/platform-api/src/com/intellij/ui/InplaceButton.java
 
 //! A popup's title (`TitlePanel` as `setPopupTitle` sets it up in the New UI): the title in bold,
 //! centered between the header's side insets as a `JLabel` centers it, under its top inset, and the
 //! button at its right, if it has one (`CaptionPanel.setButtonComponent`).
 
-use gpui::{AnyElement, App, Div, Edges, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, Div, Edges, FontWeight, InteractiveElement as _, IntoElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled, Window, div, px,
+};
 
 use crate::text_metrics::{java_string_width, java_text_width};
 use crate::{ActiveTheme, FontMetrics};
@@ -56,6 +63,32 @@ impl TitlePanel {
     pub fn button(mut self, button: impl IntoElement) -> Self {
         self.button = Some(button.into_any_element());
         self
+    }
+
+    /// The button that closes the popup by `hide` (`setCancelButton` with a `MinimizeButton`).
+    pub fn hide_button(self, id: &'static str, hide: Rc<dyn Fn(&mut Window, &mut App)>, window: &mut Window, cx: &mut App) -> Self {
+        let tooltip = crate::popup_menu::ActionTexts::message("messages.IdeBundle", "tooltip.hide", &[], cx).unwrap_or_default();
+        let button = Self::icon_button(id, "expui/general/hide.svg", hide, cx);
+        self.button(crate::help_tooltip::HelpTooltip::new(tooltip).install_on(button, id, window, cx))
+    }
+
+    /// An `InplaceButton` for [`button`](Self::button).
+    pub(crate) fn icon_button(id: &'static str, icon: &'static str, press: Rc<dyn Fn(&mut Window, &mut App)>, cx: &App) -> Stateful<Div> {
+        // `CenteredIcon.paintIcon`.
+        let above = (Self::height(cx) as i32 - 2 * BUTTON_BORDER - BUTTON_ICON) / 2;
+        div()
+            .id(id)
+            .w(px(BUTTON_ICON as f32))
+            .h_full()
+            .pt(px(above as f32))
+            // It takes the press, so that it doesn't move the popup.
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |event, window, cx| {
+                if !crate::press::is_close_click(event) {
+                    press(window, cx);
+                }
+            })
+            .child(crate::icon(icon))
     }
 
     /// The width a button takes at the title's right.

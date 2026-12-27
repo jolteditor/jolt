@@ -67,7 +67,7 @@ pub(crate) fn style(fill: Hsla, border: Hsla, insets: (f32, f32, f32, f32), line
 }
 
 /// `HintHint.Status.Info`: `JBUI.CurrentTheme.Editor.Tooltip`'s foreground, background and border.
-fn info_colors(cx: &App) -> (Hsla, Hsla, Hsla) {
+pub(crate) fn info_colors(cx: &App) -> (Hsla, Hsla, Hsla) {
     let theme = cx.theme();
     let dark = theme.is_dark();
     (

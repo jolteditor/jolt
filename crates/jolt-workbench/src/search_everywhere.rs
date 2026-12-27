@@ -32,7 +32,7 @@ mod rows;
 mod shortener;
 mod symbols;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -312,6 +312,8 @@ pub(crate) struct SearchEverywhere {
     /// results, or has none.
     in_progress: bool,
     progress_icon: Entity<jolt_ui::spinning_icon::SpinningIcon>,
+    /// Where the search field was last painted.
+    field_place: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
     results: Rc<RefCell<Results>>,
     table: Entity<Table>,
     loading_icon: Entity<jolt_ui::spinning_icon::SpinningIcon>,
@@ -456,6 +458,7 @@ impl SearchEverywhere {
             loading_icon: cx.new(|_| Default::default()),
             in_progress: false,
             progress_icon: cx.new(|_| Default::default()),
+            field_place: Rc::default(),
             search: None,
             searching: false,
             symbols: None,
@@ -1609,7 +1612,12 @@ impl SearchEverywhere {
                 for (option, on, icon, key) in toggles {
                     let this = cx.weak_entity();
                     let click = move |_: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.toggle_option(option, cx));
-                    extensions.push(Extension::toggle(icon, on, jolt_ui::search_text_area::option_tooltip(key, cx), click));
+                    extensions.push(Extension::toggle(
+                        icon,
+                        on,
+                        jolt_ui::search_text_area::option_tooltip(key, Some(&self.field_place), cx),
+                        click,
+                    ));
                 }
             }
             _ => {}
@@ -1617,13 +1625,21 @@ impl SearchEverywhere {
         if self.in_progress {
             extensions.push(Extension::view(self.progress_icon.clone()));
         }
-        div().flex_none().w_full().h(px(Self::field_row_height())).px(px(FIELD_WRAPPER_X)).py(px(FIELD_WRAPPER_Y)).bg(background).child(
-            SearchFieldWithExtension::new("")
-                .editor(self.field.clone())
-                .background(background)
-                .field_height(FIELD_HEIGHT)
-                .extensions(extensions),
-        )
+        let place = self.field_place.clone();
+        let place = gpui::canvas(move |bounds, _, _| place.set(bounds), |_, _, _, _| {}).absolute().top_0().left_0().size_full();
+        let field = SearchFieldWithExtension::new("")
+            .editor(self.field.clone())
+            .background(background)
+            .field_height(FIELD_HEIGHT)
+            .extensions(extensions);
+        div()
+            .flex_none()
+            .w_full()
+            .h(px(Self::field_row_height()))
+            .px(px(FIELD_WRAPPER_X))
+            .py(px(FIELD_WRAPPER_Y))
+            .bg(background)
+            .child(div().relative().size_full().child(field).child(place))
     }
 
     /// `ExtendedInfoComponent`: what the selected result is, and what else can be done with it.

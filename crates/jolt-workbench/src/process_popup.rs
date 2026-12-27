@@ -12,14 +12,14 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled, Window, div, px,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Window,
+    div, px,
 };
-use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::progress_bar::{self, ProgressBar};
 use jolt_ui::scrollbar::Scrollbar;
@@ -60,11 +60,6 @@ const COMMENT_SMALLER: f32 = if cfg!(target_os = "macos") { 2. } else { 0. };
 const FINISHED_TOP: f32 = 8.;
 const FINISHED_LEFT: f32 = 12.;
 const FINISHED_GAP: f32 = 4.;
-/// The title's button: the icon in a border of 4 (`setButtonComponent`), after an empty label
-/// that is as wide as its icon gap.
-const TITLE_BUTTON_ROOM: f32 = 4. + 4. + 16. + 4.;
-const TITLE_BUTTON_RIGHT: f32 = 10. + 4.;
-
 /// What the popup keeps for a process it shows.
 struct Row {
     bar: Entity<ProgressBar>,
@@ -483,24 +478,11 @@ impl ProcessPopup {
 
     /// The title, which moves the popup, with the button that hides it (`MinimizeButton`).
     fn title(&self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let height = TitlePanel::height(cx);
-        let hide = div()
-            .id("process-popup-hide")
-            .absolute()
-            .top(px(((height - BUTTON) / 2.).floor()))
-            .right(px(TITLE_BUTTON_RIGHT))
-            .size(px(BUTTON))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, _, cx| this.hide(cx)))
-            .child(icon("expui/general/hide.svg"));
-        let hide = HelpTooltip::new(message("tooltip.hide", cx)).install_on(hide, "process-popup-hide", window, cx);
-        let title = TitlePanel::new(message("progress.window.title", cx), true).active(window.is_window_active());
         let this = cx.weak_entity();
-        let bar = div().relative().flex_none().w(px(width)).h(px(height));
-        jolt_ui::popup_window::moved_by_title(bar, move |_, cx| _ = this.update(cx, |this, cx| this.hide(cx)))
-            .child(title.render(width - TITLE_BUTTON_ROOM, window, cx))
-            .child(hide)
-            .into_any_element()
+        let hide = Rc::new(move |_: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.hide(cx)));
+        let title = TitlePanel::new(message("progress.window.title", cx), true).active(window.is_window_active());
+        let title = title.hide_button("process-popup-hide", hide.clone(), window, cx).render(width, window, cx);
+        popup_window::moved_by_title(title.flex_none(), move |window, cx| hide(window, cx)).into_any_element()
     }
 }
 

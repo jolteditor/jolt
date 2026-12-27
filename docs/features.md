@@ -786,7 +786,6 @@ chooses its viewer with one.
   the scope, light and dark: size and pixels.
 - **Not checked** against the reference: when the paths, filters and commits to push show theirs; the tooltips of Stash, Unstash and Tag.
 - **Missing:**
-  - The Regex option's help popup.
   - `masterPopupOpenCondition` (other than a drag).
   - Unchecked: staying up while the pointer is over a link (the debug port can't hover there).
 
@@ -1948,7 +1947,11 @@ chooses its viewer with one.
   - Several lines in the fields: the New Line button and ⇧⌘Enter, up to three rows, then a scroll bar;
     a longer line gets one too. Up and Down then move the caret. Find takes a selection of several lines.
   - A match over several lines is outlined as one shape. ⌘Enter goes from the search field to the editor.
-- **Checked:** the balloon's size and place, the disabled buttons, the filter popup, the frames of
+  - The link in the Regex option's tooltip (here, in Find in Files and in Search Everywhere) shows the syntax in a popup
+    (`RegExHelpPopup`). It stays until Escape, its button, or a middle or Shift click on its title; it can be moved and resized, and
+    keeps its place and size for all projects. Its text can be selected and copied, and its link opens in the browser.
+- **Checked:** the syntax popup: its size, place over the find bar's button, smallest width and, with the reference's first rows in
+  it, every pixel but the letters' edges (Islands Dark). Its keys, selection, wrapping and kept size in Jolt only. The balloon's size and place, the disabled buttons, the filter popup, the frames of
   matches in a selection, the strikeout and the stripe marks (Islands Dark). The More popup on
   screen, with its rim and shadow. The hint above and below: in the frame, not a window. In
   Islands Light, the bar, the matches (their text black), the history list and the More popup. Icons
@@ -1962,7 +1965,10 @@ chooses its viewer with one.
   - Non-Project Files Protection before editing a file outside the project.
   - Undoing a Replace All forgets the exclusions between its matches.
   - Find Next after a search in the selection searches the whole text.
-- **Differs:** regular expressions use Rust's `regex` (lookaround and backreferences differ).
+- **Differs:** regular expressions use Rust's `regex` (lookaround and backreferences differ). The syntax popup describes that one, in
+  words of its own.
+- **Not checked:** whether Find in Files and Search Everywhere stay open in the reference as the syntax popup opens over them, as they
+  do in Jolt.
 
 #### Folding
 

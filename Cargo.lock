@@ -3632,6 +3632,7 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "pulldown-cmark",
  "raw-window-handle",
+ "regex",
  "smallvec",
  "tempfile",
  "windows-sys 0.61.2",

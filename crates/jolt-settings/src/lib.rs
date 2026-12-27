@@ -105,6 +105,9 @@ pub fn init(cx: &mut App) {
             drag_with_alt: options.dnd_with_alt,
         });
     }
+    cx.set_global(jolt_ui::regex_help::RegexHelpPlace(std::rc::Rc::new(|parent, cx| {
+        window_state::app_place("RegExHelpPopup", parent, cx)
+    })));
     sync_tree(cx);
     cx.observe_global::<pages::AppearanceOptions>(sync_tree).detach();
     theme_sync::sync(cx);

@@ -201,7 +201,7 @@ impl SearchTextArea {
         let hovered = theme.color_or("SearchOption.selectedHoveredBackground", 0x5C6164);
         let pressed = theme.color_or("SearchOption.selectedPressedBackground", 0x5C6164);
         Self::button(ActionButton::new(id, icon))
-            .help(option_tooltip(key, cx))
+            .help(option_tooltip(key, None, cx))
             .selected(selected, background, None)
             .selected_states(hovered, pressed)
             .focusable(focus)
@@ -408,8 +408,9 @@ pub fn history_tooltip(search: bool, cx: &App) -> crate::help_tooltip::HelpToolt
 
 /// `FindPopupPanel.MySwitchStateToggleAction`: FindBundle's text, its mnemonic as its shortcut
 /// (`KeymapUtil.getShortcutsForMnemonicCode`: Alt with the letter, and Control on macOS), and
-/// the description `SearchTextArea.setExtraActions` gives the field's buttons.
-pub fn option_tooltip(key: &str, cx: &App) -> crate::help_tooltip::HelpTooltip {
+/// the description `SearchTextArea.setExtraActions` gives the field's buttons. The help for regular expressions, which the regex
+/// option links to, shows in the middle of the component that is at `over`, or of the button.
+pub fn option_tooltip(key: &str, over: Option<&Rc<Cell<Bounds<Pixels>>>>, cx: &App) -> crate::help_tooltip::HelpTooltip {
     let text = crate::popup_menu::ActionTexts::message("messages.FindBundle", key, &[], cx).unwrap_or_default();
     let mnemonic = text.find('&').and_then(|i| text[i + 1..].chars().next()).map(|c| c.to_ascii_lowercase().to_string());
     let shortcut =
@@ -419,11 +420,15 @@ pub fn option_tooltip(key: &str, cx: &App) -> crate::help_tooltip::HelpTooltip {
     if let Some(description) = description {
         tooltip = tooltip.description(description);
     }
-    // The regex option links to the expressions' help (`RegExHelpPopup`, not ported).
+    // The regex option links to the expressions' help.
     if key == "find.regex"
         && let Some(link) = crate::popup_menu::ActionTexts::message("messages.FindBundle", "find.regex.help.link", &[], cx)
     {
-        tooltip = tooltip.link(link, None);
+        let over = over.cloned();
+        let show = move |button: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+            crate::regex_help::show(over.as_ref().map_or(button, |over| over.get()), window, cx)
+        };
+        tooltip = tooltip.link(link, Some(Rc::new(show)));
     }
     tooltip
 }
