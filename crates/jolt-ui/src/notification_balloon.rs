@@ -234,6 +234,8 @@ struct Geometry {
     title_height: f32,
     content: Option<ContentGeometry>,
     actions: Vec<(ActionItem, f32, f32, f32, f32)>,
+    /// Where the panel with the actions ends. It cuts off what reaches past it.
+    actions_end: f32,
     /// The expand or collapse link, when the content is longer than the balloon shows.
     expand: Option<(f32, f32)>,
 }
@@ -376,7 +378,8 @@ fn layout(notification: &Notification, expanded: bool, window: &Window, cx: &App
             ActionItem::More(_) => link_size(more_text, true),
         })
         .collect();
-    // `checkActionWidth`: a button and what is beside it are cut to fit, neither to less than a half.
+    // `checkActionWidth`: a button and what is beside it are cut to fit, neither to less than a half. Two halves leave no room for
+    // the gap between them, so that the second reaches past the end of the panel.
     if let (true, [first, second]) = (notification.suggestion, &mut item_sizes[..]) {
         let (over, half) = (first.0 + ACTION_GAP + second.0 - actions_width, (actions_width / 2.).floor());
         if over > 0. && first.0 > half && second.0 > half {
@@ -452,7 +455,8 @@ fn layout(notification: &Notification, expanded: bool, window: &Window, cx: &App
             placed
         })
         .collect();
-    Geometry { config, card_height, title_y: BORDER_TOP + title_y, title_height, content, actions, expand }
+    let actions_end = center_x + actions_width;
+    Geometry { config, card_height, title_y: BORDER_TOP + title_y, title_height, content, actions, actions_end, expand }
 }
 
 fn foreground(theme: &Theme) -> Hsla {
@@ -969,13 +973,8 @@ impl NotificationBalloons {
             );
         }
         let link_color = theme.color_or("Notification.linkForeground", 0x71A1FE);
-        // What an action's text becomes in a width that is too small for it (`cutWidth`).
-        let fitted = |text: &SharedString, natural: f32, width: f32, window: &Window| {
-            let room = width - (natural - f32::from(java_string_width(text, &font, size, window)));
-            if width < natural { SharedString::from(clip_string(text, room, &font, size, window)) } else { text.clone() }
-        };
         for (item, x, y, width, height) in &geometry.actions {
-            // The text in its tooltip, if that was cut.
+            // The text in its tooltip, if its width was cut (`cutWidth`).
             let mut whole = None;
             let element: AnyElement = match item {
                 ActionItem::Button(index) => {
@@ -1000,9 +999,8 @@ impl NotificationBalloons {
                                 }
                             }),
                     );
-                    let text = fitted(&action.text, Button::width(&action.text, window, cx), *width, window);
-                    whole = Some(action.text.clone()).filter(|whole| *whole != text);
-                    let button = Button::new(("balloon-button", id), text)
+                    whole = Some(action.text.clone()).filter(|text| *width < Button::width(text, window, cx));
+                    let button = Button::new(("balloon-button", id), action.text.clone())
                         .fixed_width(*width)
                         .colors(
                             cx.theme().color_or("Notification.Button.background", 0x33353B),
@@ -1015,8 +1013,8 @@ impl NotificationBalloons {
                 ActionItem::Link(index) => {
                     let action = notification.actions[*index].clone();
                     let unported = action.unported;
-                    let text = fitted(&action.text, LinkLabel::size(&action.text, false, window, cx).0, *width, window);
-                    whole = Some(action.text.clone()).filter(|whole| *whole != text);
+                    whole = Some(action.text.clone()).filter(|text| *width < LinkLabel::size(text, false, window, cx).0);
+                    let text = clip_string(&action.text, *width, &font, size, window);
                     let link = LinkLabel::new(("balloon-link", id * 100 + *index as u64), text)
                         .color(link_color)
                         .reach(ACTION_HOVER)
@@ -1037,7 +1035,11 @@ impl NotificationBalloons {
                         .into_any_element()
                 }
             };
-            let place = div().id(("balloon-action", id * 100 + *x as u64)).absolute().left(px(*x)).top(px(*y)).child(element);
+            let mut place = div().id(("balloon-action", id * 100 + *x as u64)).absolute().left(px(*x)).top(px(*y)).child(element);
+            if x + width > geometry.actions_end {
+                let reach = ACTION_HOVER.1;
+                place = place.left(px(x - reach)).pl(px(reach)).w(px(geometry.actions_end - x + reach)).overflow_x_hidden();
+            }
             card = card.child(match whole {
                 Some(text) => HelpTooltip::new(text).install_on(place, ("balloon-action-tooltip", id * 100 + *x as u64), window, cx),
                 None => place,
@@ -1579,8 +1581,8 @@ mod tests {
         assert_eq!(fitted, natural);
         let (natural, fitted, row) = widths([long, "Two"], cx);
         assert!(fitted[0] < natural[0] && fitted[1] == natural[1]);
-        let (_, halves, _) = widths([long, long], cx);
-        assert_eq!(halves[0], halves[1]);
+        let (_, halves, wide) = widths([long, long], cx);
+        assert!(halves[0] == halves[1] && wide > row, "past the end of the panel by the gap");
         // What is beside the button is cut alone if the button takes less than half.
         let (natural, fitted, same) = widths(["One", long], cx);
         assert!(fitted[0] == natural[0] && fitted[1] < natural[1]);

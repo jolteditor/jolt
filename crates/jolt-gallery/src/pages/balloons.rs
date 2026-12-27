@@ -179,7 +179,7 @@ pub fn notifications(window: &mut Window, cx: &mut App) -> Content {
     );
     let shown = [
         ("Information", new(Notification { actions: vec![action("Update"), action("What's new")], ..information.clone() })),
-        ("Suggestion", new(Notification { actions: vec![action("Update"), action("Later")], suggestion: true, ..information })),
+        ("Suggestion", new(Notification { actions: vec![action("Update"), action("Later")], suggestion: true, ..information.clone() })),
         (
             "Many actions",
             new(Notification {
@@ -190,6 +190,11 @@ pub fn notifications(window: &mut Window, cx: &mut App) -> Content {
         ("Warning", new(warning)),
         ("Error", new(Notification { actions: vec![action("Update project")], ..error })),
     ];
+    let (install, remind) = ("Install it now and restart the application", "Remind me about it at some later time");
+    let mut wide = |button: &'static str, link: &'static str| {
+        new(Notification { actions: vec![action(button), action(link)], suggestion: true, ..information.clone() })
+    };
+    let wide = [("Button", wide(install, "Later")), ("Link", wide("Update", remind)), ("Both", wide(install, remind))];
     // Numbered, a suggestion for each `s`.
     let mut several = |name: &'static str, kinds: &str| {
         let balloons = cx.new(|cx| {
@@ -219,10 +224,13 @@ pub fn notifications(window: &mut Window, cx: &mut App) -> Content {
         // They stack up at the bottom right of what they are in.
         let specimens = shown.iter().map(|(name, balloons)| still(*name, div().relative().w(px(400.)).h(px(140.)).child(balloons.clone())));
         let specimens = specimens.collect();
+        let wide = wide.iter().map(|(name, balloons)| still(*name, div().relative().w(px(400.)).h(px(140.)).child(balloons.clone())));
         let long = long.iter().map(|(name, balloons)| still(*name, div().relative().w(px(400.)).h(px(260.)).child(balloons.clone())));
         let folded = folded.iter().map(|(name, balloons)| still(*name, div().relative().w(px(400.)).h(px(400.)).child(balloons.clone())));
         vec![
             section("Notifications", specimens).note("The buttons at the top right show while the mouse is over one."),
+            section("Too wide actions", wide.collect())
+                .note("A button and a link are shortened to fit. Their tooltips have the whole texts."),
             section("Long texts", long.collect()).note("The arrow shows the whole text, or shortens it. Ten lines show at most."),
             section("More", folded.collect()).note("Three show at once. Older ones are counted under the next of their kind."),
         ]

@@ -1032,7 +1032,8 @@ chooses its viewer with one.
   buttons have tooltips. A button and a link too long for it are shortened, with their texts as tooltips.
 - **Checked:** against the reference, light: a balloon with a button and a link, its links hovered and beside them; the cursor at
   900 points of it and at 296 of the main window.
-- **Not checked:** the underline of links in tool windows' balloons; dark; the tooltips and shortened actions against the reference.
+- **Checked** too: a button, a link and both too long to fit, light and dark, and which of them get a tooltip.
+- **Not checked:** the underline of links in tool windows' balloons; the rest in dark.
 - **Checked** too, in the reference: with the menu of the ⋮ button open, the buttons still react to the mouse, one click on the close
   button closes both, and the menu goes when its balloon does. The buttons stay while the mouse is on the part of the menu over the
   balloon, and go on the rest of it.

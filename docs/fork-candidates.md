@@ -2823,6 +2823,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same text (`notification_balloon.rs`, `fold_for`).
 - **Fork:** name the kind that was folded; a click that unfolds them in place.
 
+### Two long actions of a notification don't fit beside each other
+
+- **IntelliJ:** when the button and the link of a suggestion are both too long, each gets half of the width. The gap between them isn't
+  counted, so the link reaches 16 pixels past the end of its panel, which cuts off its "..."
+  (`NotificationsManagerImpl.CenteredLayoutWithActions`, `checkActionWidth`).
+- **Jolt:** the same (`notification_balloon.rs`, `layout`).
+- **Fork:** take the gap off before halving, or put the actions below each other.
+
 ### A held letter doesn't repeat on macOS
 
 - **IntelliJ:** a letter that is held down shows macOS's menu of accents and doesn't repeat, as in every Mac application. The editor has

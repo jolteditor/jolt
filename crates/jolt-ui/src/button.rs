@@ -16,7 +16,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 
-use crate::text_metrics::java_string_width;
+use crate::text_metrics::{clip_string, java_string_width};
 use crate::{ActiveTheme, FontMetrics, Theme};
 
 /// The focus room around the body (`DarculaButtonPainter.getBorderInsets`).
@@ -255,15 +255,21 @@ impl Button {
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let size = theme.ui_font_size;
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
-        let text_width = f32::from(java_string_width(&self.label, &font, size, window));
         let (inset_x, inset_y) = match (self.got_it, self.small) {
             (true, _) => (0., 0.),
             (false, true) => SMALL_INSETS,
             (false, false) => (INSETS, INSETS),
         };
+        let body_width = width - 2. * inset_x;
+        // A text that doesn't fit is shortened, but only once it takes the whole body: the padding beside
+        // it (`HORIZONTAL_PADDING`) is a part of the preferred size alone.
+        let label = match self.fixed_width {
+            Some(_) => clip_string(&self.label, body_width, &font, size, window).into(),
+            None => self.label,
+        };
+        let text_width = f32::from(java_string_width(&label, &font, size, window));
         // `BasicButtonUI` lays the text out centered in the body (3 in from the sides), halving each
         // width as an int.
-        let body_width = width - 2. * inset_x;
         let text_x = inset_x + ((body_width as i32) / 2 - (text_width as i32) / 2) as f32;
         // ...and its height the same way (`layoutCompoundLabel`).
         let body_height = (height - 2. * inset_y) as i32;
@@ -311,7 +317,7 @@ impl Button {
                     .text_size(size)
                     .text_color(colors.text)
                     .whitespace_nowrap()
-                    .child(self.label),
+                    .child(label),
             );
         button = match focus {
             Some(focus) => with_focus(button, focus, None),
