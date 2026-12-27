@@ -104,6 +104,7 @@ pub mod spinning_icon;
 pub mod splitter;
 pub mod status_text;
 pub mod strings;
+pub mod tabbed_pane;
 pub mod table;
 pub mod table_header;
 pub mod text_area;

@@ -54,9 +54,9 @@ use jolt_ui::list_popup::{ListEntry, ListItem};
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts, ActionTexts, ContextMenu};
 use jolt_ui::search_field::SearchFieldWithExtension;
 use jolt_ui::status_text::StatusLine;
+use jolt_ui::tabbed_pane::{self, TabbedPane};
 use jolt_ui::table::{Table, TableColumn, TableEvent, TableLook};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
-use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme, FontMetrics};
 
@@ -88,13 +88,6 @@ const MIN_WIDTH: f32 = 700.;
 const MIN_RESULTS_HEIGHT: f32 = 100.;
 /// `SeFrontendService.POPUP_LOCATION_SETTINGS_KEY`.
 const POPUP_LOCATION_KEY: &str = "search.everywhere.popup";
-/// `TabbedPane.tabHeight` (the Islands themes' 40), `BigPopup.tabInsets` (12 at each side),
-/// `TabbedPane.tabContentMinWidth` (`IslandsUICustomization.calculateTabWidth`) and
-/// `HeaderTabbedPaneUI.getTabLabelShiftY`.
-const TAB_INSET: f32 = 12.;
-const TAB_LABEL_SHIFT_Y: f32 = 1.;
-/// `JBTabbedPane`'s tab label border (1 around).
-const TAB_LABEL_BORDER: f32 = 1.;
 /// `ExtendableSearchTextField.getPreferredSize`: at least 29 tall.
 const FIELD_HEIGHT: f32 = 29.;
 /// The search field's wrapper border (`JBUI.Borders.empty(3, 5)`).
@@ -1401,19 +1394,10 @@ impl SearchEverywhere {
         lines
     }
 
-    /// `HeaderTabbedPaneUI`: a tab's label width (the text in its border) and the tab's width,
-    /// the label at least the content's least width (`IslandsUICustomization.calculateTabWidth`).
-    fn tab_widths(&self, window: &Window, cx: &App) -> Vec<(f32, f32)> {
-        let theme = cx.theme();
-        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-        let min_content = theme.int("TabbedPane.tabContentMinWidth", 24) as f32;
-        self.tabs
-            .iter()
-            .map(|tab| {
-                let label = f32::from(java_string_width(&tab.name, &font, theme.ui_font_size, window)) + 2. * TAB_LABEL_BORDER;
-                (label, label.max(min_content) + 2. * TAB_INSET)
-            })
-            .collect()
+    /// `SePopupHeaderPane.tabbedPane`: a header in the regular font, which doesn't take the focus.
+    fn tabbed_pane(&self, cx: &App) -> TabbedPane {
+        let tabs = self.tabs.iter().map(|tab| tabbed_pane::Tab::new(tab.name.clone())).collect();
+        TabbedPane::new("se-tabs", tabs, self.selected).header().font_size(cx.theme().ui_font_size).focusable(false)
     }
 
     fn tab_id(&self) -> &'static str {
@@ -1430,7 +1414,7 @@ impl SearchEverywhere {
     fn header_height(cx: &App) -> f32 {
         let theme = cx.theme();
         let insets = theme.insets("SearchEverywhere.Header.insets", jolt_ui::Insets::new(2, 4, 0, 9));
-        f32::from(insets.top) + theme.int("TabbedPane.tabHeight", 40) as f32 + f32::from(insets.bottom) + 1.
+        f32::from(insets.top) + TabbedPane::header_height(cx) + f32::from(insets.bottom) + 1.
     }
 
     /// The search row's height: the field in `SearchFieldWithExtension`'s border and the wrapper's.
@@ -1447,51 +1431,18 @@ impl SearchEverywhere {
     fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let insets = theme.insets("SearchEverywhere.Header.insets", jolt_ui::Insets::new(2, 4, 0, 9));
-        let tab_height = theme.int("TabbedPane.tabHeight", 40) as f32;
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-        let label_height = metrics.height as f32 + 2. * TAB_LABEL_BORDER;
-        let foreground = theme.color_or("Label.foreground", 0xD1D3D9);
-        let mut x = f32::from(insets.left);
-        let mut tabs = Vec::new();
-        for (index, (tab, (label, width))) in self.tabs.iter().zip(self.tab_widths(window, cx)).enumerate() {
-            let selected = index == self.selected;
-            let group = SharedString::from(format!("se-tab-{index}"));
-            // The label centered in the tab, its halves whole, shifted a pixel down.
-            let label_x = ((width - label) / 2.).floor();
-            let label_y = ((tab_height - label_height) / 2.).floor() + TAB_LABEL_SHIFT_Y;
-            tabs.push(
-                div()
-                    .id(("se-tab", index))
-                    .group(group.clone())
-                    .absolute()
-                    .left(px(x))
-                    .top(insets.top)
-                    .w(px(width))
-                    .h(px(tab_height))
-                    // `IslandsTabPainter`: the pill under the tab.
-                    .child(jolt_ui::islands_tab::pill(px(tab_height), false, true, selected, None, group, theme))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(label_x + TAB_LABEL_BORDER))
-                            .top(px(label_y + TAB_LABEL_BORDER) + metrics.top_for_baseline(metrics.ascent))
-                            .line_height(metrics.line_height())
-                            .whitespace_nowrap()
-                            .text_color(foreground)
-                            .child(tab.name.clone()),
-                    )
-                    // `BasicTabbedPaneUI.Handler.mousePressed`.
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            this.select_tab(index, cx);
-                        }),
-                    ),
-            );
-            x += width;
-        }
+        let tab_height = TabbedPane::header_height(cx);
+        let tabs = self.tabbed_pane(cx);
+        let x = f32::from(insets.left) + tabs.width(window, cx);
+        let this = cx.weak_entity();
+        let tabs = tabs.on_select(move |index, _, cx| _ = this.update(cx, |this, cx| this.select_tab(index, cx)));
+        let tabs = div()
+            .absolute()
+            .left(insets.left)
+            .top(insets.top)
+            // The rest of the header moves the window.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(tabs);
         // The tab's filter toolbar (`getHeaderActions`, `BigPopup.headerToolbarInsets`), against the
         // header's right inset, or after the tabs where that doesn't leave it room.
         let toolbar = theme.insets("SearchEverywhere.Header.toolbarInsets", jolt_ui::Insets::new(2, 18, 2, 9));
@@ -1600,7 +1551,7 @@ impl SearchEverywhere {
                 window.prevent_default();
                 mouse.update(cx, |mouse, cx| mouse.press_to_move(event, window, cx));
             })
-            .children(tabs)
+            .child(tabs)
             .child(
                 div()
                     .absolute()

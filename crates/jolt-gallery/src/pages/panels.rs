@@ -11,12 +11,13 @@ use jolt_ui::hover::Hover;
 use jolt_ui::scrollbar;
 use jolt_ui::splitter::Splitter;
 use jolt_ui::status_text::{StatusLine, status_lines};
+use jolt_ui::tabbed_pane::{Placement, Tab, TabbedPane};
 use jolt_ui::title_panel::TitlePanel;
 use jolt_ui::{ActiveTheme as _, current_theme, islands_tab};
 
 use super::{kept, set};
 use crate::gallery::{Content, say};
-use crate::specimen::{control, section, still};
+use crate::specimen::{control, opens, section, still};
 
 pub fn tabs(_: &mut Window, cx: &mut App) -> Content {
     let strip = ContentTabStrip::new(cx);
@@ -71,6 +72,62 @@ pub fn tabs(_: &mut Window, cx: &mut App) -> Content {
                     still("Hovered", pill(true, false, Hover::Shown)),
                 ],
             ),
+        ]
+    })
+}
+
+pub fn tabbed_panes(_: &mut Window, _: &mut App) -> Content {
+    const FEW: [&str; 3] = ["General", "Code Style", "Off"];
+    const MANY: [&str; 6] = ["General", "Code Style", "Inspections", "Compiler", "Debugger", "Terminal"];
+    let chosen: Vec<_> = [0, 0, 1, 0, 4, 3, 0, 0, 0, 0, 0].into_iter().map(kept).collect();
+    Content::new(move |_, cx| {
+        let tabs = |names: &[&'static str]| names.iter().map(|name| Tab::new(*name)).collect::<Vec<_>>();
+        let pane = |id: usize, tabs: Vec<Tab>, width: f32, height: f32, with: &dyn Fn(TabbedPane) -> TabbedPane| {
+            let selected = chosen[id].clone();
+            let pane = with(TabbedPane::new(("tabbed-pane", id), tabs, selected.get()));
+            div().w(px(width)).h(px(height)).child(pane.on_select(move |index, window, _| set(&selected, index, window)))
+        };
+        let icons = ["expui/general/settings.svg", "expui/general/search.svg", "expui/general/filter.svg"];
+        let with_icons = ["General", "Network", "Advanced"].into_iter().zip(icons).map(|(name, icon)| Tab::new(name).icon(icon)).collect();
+        let mut one_off = tabs(&FEW);
+        one_off[2] = Tab::new(FEW[2]).enabled(false).tooltip("Not for this project");
+        let at = |placement: Placement| move |pane: TabbedPane| pane.placement(placement);
+        let regular = cx.theme().ui_font_size;
+        vec![
+            section(
+                "Above a page",
+                vec![
+                    control("A few", pane(0, tabs(&FEW), 320., 100., &|pane| pane)).mouse_at(100., 15.),
+                    control("One that can't be chosen", pane(1, one_off, 320., 100., &|pane| pane)).mouse_at(180., 15.),
+                    control("Disabled", pane(2, tabs(&FEW), 320., 100., &|pane| pane.enabled(false))).mouse_at(30., 15.),
+                    still("With icons", pane(3, with_icons, 320., 100., &|pane| pane)),
+                ],
+            ),
+            section(
+                "Too many for a row",
+                vec![
+                    control("In more rows", pane(4, tabs(&MANY), 320., 130., &|pane| pane)).mouse_at(60., 15.),
+                    still("Scrolled", pane(5, tabs(&MANY), 320., 100., &|pane| pane.scrolls())),
+                    opens("Hidden ones", pane(6, tabs(&MANY), 320., 100., &|pane| pane.scrolls())).mouse_at(304., 20.),
+                ],
+            )
+            .note("The row of the selected tab goes beside the page. The arrow keys go round a row, and from row to row."),
+            section(
+                "At the other sides",
+                vec![
+                    still("Left", pane(7, tabs(&FEW), 320., 130., &at(Placement::Left))),
+                    still("Right, in two columns", pane(8, tabs(&MANY), 320., 130., &at(Placement::Right))),
+                    still("Bottom", pane(9, tabs(&FEW), 320., 130., &at(Placement::Bottom))),
+                ],
+            ),
+            section(
+                "Without a page",
+                vec![
+                    control("A header", pane(10, tabs(&FEW), 240., 40., &|pane| pane.header().font_size(regular).focusable(false)))
+                        .mouse_at(100., 15.),
+                ],
+            )
+            .note("Search Everywhere has one, in the regular font size."),
         ]
     })
 }
