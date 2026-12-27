@@ -9,9 +9,12 @@
 //! that cancels it, and how many others there are. A narrow window has only room for a spinner. A
 //! click shows all tasks in the Processes popup.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Pixels, SharedString, StatefulInteractiveElement as _, Styled, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 use jolt_ui::current_theme::status_bar;
 use jolt_ui::help_tooltip::HelpTooltip;
@@ -22,6 +25,7 @@ use jolt_ui::{ActiveTheme, FontMetrics, Insets, icon};
 
 use crate::background_processes::{BackgroundProcesses, Process, ProcessId};
 use crate::process_popup::ProcessPopup;
+use crate::status_bar::{Stop, focus_ring};
 
 /// `InfoAndProgressPanelImpl`'s border around the panel.
 const LEFT: f32 = 40.;
@@ -42,6 +46,10 @@ const COUNTER_LEFT: f32 = 4.;
 /// The corner arc of a hovered widget (`WidgetEffectRenderer.paintHover`).
 const HOVER_ARC: f32 = 4.;
 const GROUP: &str = "progress-panel";
+/// How far past the button the ring of its focus goes around (`StatusBarProgressButton.getWidgetEffectBounds`).
+const CANCEL_RING: i32 = 3;
+/// `AllIcons.Process.Stop`.
+const STOP: &str = "expui/progress/stop.svg";
 const CANCEL_GROUP: &str = "progress-cancel";
 
 pub(crate) struct ProgressPanel {
@@ -49,6 +57,10 @@ pub(crate) struct ProgressPanel {
     bar: Entity<ProgressBar>,
     spinner: Entity<SpinningIcon>,
     popup: Entity<ProcessPopup>,
+    focus: FocusHandle,
+    /// The focus of its cancel button, and whether there is room for the button.
+    cancel_focus: FocusHandle,
+    cancel_shows: Cell<bool>,
 }
 
 /// The font and what it measures.
@@ -122,7 +134,35 @@ impl ProgressPanel {
         cx.observe(&popup, |_, _, cx| cx.notify()).detach();
         // The popup goes with its frame.
         cx.on_release(|this, cx| this.popup.update(cx, |popup, cx| popup.hide(cx))).detach();
-        Self { processes, bar: cx.new(|_| ProgressBar::default()), spinner: cx.new(|_| SpinningIcon::default()), popup }
+        Self {
+            processes,
+            bar: cx.new(|_| ProgressBar::default()),
+            spinner: cx.new(|_| SpinningIcon::default()),
+            popup,
+            focus: cx.focus_handle(),
+            cancel_focus: cx.focus_handle(),
+            cancel_shows: Cell::new(false),
+        }
+    }
+
+    /// What takes the focus in it (`InlineProgressPanel.getFocusableComponents`): itself, whose key opens the popup, and the button of
+    /// the task it shows.
+    pub fn stops(panel: &Entity<Self>, cx: &App) -> Vec<Stop> {
+        let this = panel.read(cx);
+        let Some(process) = this.shown(cx) else { return Vec::new() };
+        let toggles = panel.downgrade();
+        let press = Rc::new(move |window: &mut Window, cx: &mut App| {
+            _ = toggles.update(cx, |this, cx| this.toggle_popup(window, cx));
+        });
+        let mut stops = vec![Stop { focus: this.focus.clone(), is_enabled: true, press }];
+        if process.has_cancel() && this.cancel_shows.get() {
+            let (cancels, id) = (panel.downgrade(), process.id);
+            let press = Rc::new(move |_: &mut Window, cx: &mut App| {
+                _ = cancels.update(cx, |this, cx| this.cancel(id, cx));
+            });
+            stops.push(Stop { focus: this.cancel_focus.clone(), is_enabled: true, press });
+        }
+        stops
     }
 
     fn update_bar(&mut self, cx: &mut Context<Self>) {
@@ -181,8 +221,14 @@ impl ProgressPanel {
             .rounded(px(HOVER_ARC / 2.))
             .invisible()
             .group_hover(GROUP, move |style| style.visible().bg(hover_background));
+        let ring_insets = Insets { right: hover_insets.right + unused.round() as i32, ..hover_insets };
+        let ring = focus_ring(&self.focus, ring_insets, window, cx);
+        self.cancel_shows.set(false);
         let panel = div()
             .id(GROUP)
+            .track_focus(&self.focus)
+            // `isRequestFocusEnabled`: a click leaves the focus where it is.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .group(GROUP)
             .absolute()
             .left(px(LEFT))
@@ -240,6 +286,7 @@ impl ProgressPanel {
                 .child(line(counter_shown, height, &text.metrics));
             panel.child(count)
         };
+        let panel = panel.children(ring);
         Some((total, div().relative().flex_none().w(px(total)).h(px(height)).child(panel).into_any_element()))
     }
 
@@ -275,14 +322,32 @@ impl ProgressPanel {
         if !process.has_cancel() {
             return row;
         }
-        let button = div().id("progress-cancel").ml(px(BUTTON_GAP)).flex_none().size(px(ICON)).mt(px(((height - ICON) / 2.).floor()));
+        self.cancel_shows.set(true);
+        let around = Insets::new(-CANCEL_RING, -CANCEL_RING, -CANCEL_RING, -CANCEL_RING);
+        let ring = focus_ring(&self.cancel_focus, around, window, cx);
+        let is_focused = ring.is_some();
+        let button = div()
+            .id("progress-cancel")
+            .track_focus(&self.cancel_focus)
+            .relative()
+            .children(ring)
+            .ml(px(BUTTON_GAP))
+            .flex_none()
+            .size(px(ICON))
+            .mt(px(((height - ICON) / 2.).floor()));
         // While the task stops, the button keeps its place (`setPainting`).
         row.child(if process.cancellable() {
             button
                 .group(CANCEL_GROUP)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| this.cancel(id, cx)))
-                .child(cancel_icon(CANCEL_GROUP))
+                // The status bar has the keys.
+                .on_click(cx.listener(move |this, event, _, cx| {
+                    if !matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                        this.cancel(id, cx)
+                    }
+                }))
+                // `StatusBarProgressButton.shouldPaintHover`: the focused one doesn't light up.
+                .child(if is_focused { icon(STOP).into_any_element() } else { cancel_icon(CANCEL_GROUP).into_any_element() })
         } else {
             button
         })
@@ -305,18 +370,9 @@ impl ProgressPanel {
 
 /// `AllIcons.Process.Stop`, or `StopHovered` while the pointer is over the button.
 pub(crate) fn cancel_icon(group: &'static str) -> impl IntoElement {
-    div()
-        .relative()
-        .size(px(ICON))
-        .child(div().absolute().inset_0().group_hover(group, |style| style.invisible()).child(icon("expui/progress/stop.svg")))
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .invisible()
-                .group_hover(group, |style| style.visible())
-                .child(icon("expui/progress/stopHovered.svg")),
-        )
+    div().relative().size(px(ICON)).child(div().absolute().inset_0().group_hover(group, |style| style.invisible()).child(icon(STOP))).child(
+        div().absolute().inset_0().invisible().group_hover(group, |style| style.visible()).child(icon("expui/progress/stopHovered.svg")),
+    )
 }
 
 /// `updateProgressNow`: the text, or the title without one.

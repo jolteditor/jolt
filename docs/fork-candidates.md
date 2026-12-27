@@ -654,6 +654,19 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   from where they are made to where they are drawn, with no escaping or parsing, and lay them out
   with the one text layout.
 
+### Status bar: small oddities of its widgets
+
+- **IntelliJ:** (`IdeStatusBarImpl`, `WidgetEffectRenderer`, `CodeStyleStatusBarPanel`)
+  - The indents' text doesn't brighten under the mouse as the other widgets' texts do, nor turn grey in a read-only file.
+  - A pressed widget looks like a hovered one in the Islands themes.
+  - Each window has an order of its own once it is open: widgets dragged in one keep their places in the others, and the last window in
+    which one is dragged decides for all that open later.
+  - A widget's place counts those that have nothing to show, so it shifts as other widgets are turned on or off.
+  - The ring of the focus stays around the place of a task's cancel button, which is empty while the task stops.
+- **Jolt:** the same (`crates/jolt-workbench/src/status_bar.rs` and `status_bar/`, `progress_panel.rs`).
+- **Fork:** one look for all texts, a pressed look, one order for all windows kept by neighbors rather than by numbers, and the focus passed
+  on as the button goes.
+
 ## Appearance
 
 ### The overlay scroll bar's thumb never hides in a modal dialog

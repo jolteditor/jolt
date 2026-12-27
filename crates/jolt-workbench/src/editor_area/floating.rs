@@ -19,6 +19,7 @@ pub(super) struct Satellite {
     side: usize,
     source: usize,
     title: SharedString,
+    status_bar: Entity<crate::status_bar::StatusBar>,
 }
 
 impl Satellite {
@@ -103,7 +104,7 @@ impl Render for Satellite {
                                 .bg(jolt_ui::current_theme::window::background(theme))
                                 .child(div().size_full().bg(editor_tabs::background(theme)).child(area.pane(side, window, cx))),
                         )
-                        .child(crate::status_bar::render(None, widgets, &owner, None, &Default::default(), window, cx))
+                        .child(crate::status_bar::render(None, widgets, &owner, None, &self.status_bar, window, cx))
                         .children(area.context_menu.render(window))
                         .children(blocker)
                         .child(tab_drag::listener(cx.weak_entity(), Some(source))),
@@ -316,7 +317,15 @@ impl EditorArea {
                 jolt_ui::window_header::on_close(window, cx, move |window, cx| {
                     weak.update(cx, |area, cx| area.close_floating(side, window, cx)).unwrap_or(true)
                 });
-                Satellite { owner, side, source, title }
+                let status_bar = cx.new(crate::status_bar::StatusBar::new);
+                cx.observe(&status_bar, |_, _, cx| cx.notify()).detach();
+                cx.subscribe_in(&status_bar, window, |this: &mut Satellite, _, event, window, cx| match event {
+                    crate::status_bar::StatusBarEvent::FocusEditor => {
+                        _ = this.owner.update(cx, |area, cx| area.focus_active(window, cx));
+                    }
+                })
+                .detach();
+                Satellite { owner, side, source, title, status_bar }
             })
         });
         cx.spawn(async move |_, _| {

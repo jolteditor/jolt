@@ -164,7 +164,7 @@ impl Zone {
 }
 
 /// `JBUI.CurrentTheme.DragAndDrop.Area.BACKGROUND`.
-pub(super) fn drop_area_background(theme: &jolt_ui::Theme) -> Hsla {
+pub(crate) fn drop_area_background(theme: &jolt_ui::Theme) -> Hsla {
     theme.color_or("DragAndDrop.areaBackground", if theme.is_dark() { 0x404A57 } else { 0x3D7DCC })
 }
 

@@ -6,7 +6,7 @@ use gpui::{
 };
 
 /// `handle.contains_focused` tells whether the focus is in `child`.
-pub fn focus_scope(handle: &FocusHandle, child: impl IntoElement) -> impl IntoElement {
+pub fn focus_scope<E: IntoElement>(handle: &FocusHandle, child: E) -> impl IntoElement + use<E> {
     FocusScope { handle: handle.clone(), child: child.into_any_element() }
 }
 

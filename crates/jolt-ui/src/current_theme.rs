@@ -647,6 +647,10 @@ pub mod status_bar {
         t.color_chain(&["StatusBar.Widget.hoverForeground", "Label.foreground"], 0xDFE1E5)
     }
 
+    pub fn widget_pressed_foreground(t: &Theme) -> Hsla {
+        t.color_chain(&["StatusBar.Widget.pressedForeground", "Label.foreground"], 0xDFE1E5)
+    }
+
     pub fn widget_hover_background(t: &Theme) -> Hsla {
         t.color_or("StatusBar.Widget.hoverBackground", 0x393B40)
     }

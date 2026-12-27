@@ -120,7 +120,10 @@ impl EditorArea {
         let Some(tab) = index.and_then(|i| self.tabs.get(i)).filter(|tab| !tab.is_diff()) else { return vec![] };
         let content = side.and_then(|side| tab.mirrors.get(&side)).unwrap_or(&tab.content);
         let (position, indent) = match content {
-            TabContent::Editor(editor) => (editor.read(cx).position_text(), IndentState::of(&tab.path, editor.read(cx).document(), cx)),
+            TabContent::Editor(editor) => {
+                let editor = editor.read(cx);
+                (editor.position_text(), IndentState::of(&tab.path, editor.document(), !tab.is_read_only(), cx))
+            }
             TabContent::Notice(_) | TabContent::Diff(_) => Default::default(),
         };
         let endings = tab.file.as_ref().map(|state| state.format.endings).unwrap_or_default();

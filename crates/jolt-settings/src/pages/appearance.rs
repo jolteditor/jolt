@@ -91,6 +91,8 @@ pub struct AppearanceOptions {
     /// The status bar's widgets turned on or off by id, where that isn't what their factories
     /// say (`StatusBarState.widgets`).
     pub status_bar_widgets: std::collections::BTreeMap<String, bool>,
+    /// The places of the widgets that were dragged to another one (`StatusBarState.widgetOrder`).
+    pub status_bar_widget_order: std::collections::BTreeMap<String, usize>,
 }
 
 /// `NavBarLocation`.
@@ -166,6 +168,7 @@ impl Default for AppearanceOptions {
             main_toolbar: true,
             status_bar: true,
             status_bar_widgets: Default::default(),
+            status_bar_widget_order: Default::default(),
         }
     }
 }
@@ -226,6 +229,8 @@ impl AppearanceOptions {
         map.insert("status_bar".into(), Value::Bool(self.status_bar));
         let widgets = self.status_bar_widgets.iter().map(|(id, on)| (id.clone(), Value::Bool(*on))).collect();
         map.insert("status_bar_widgets".into(), Value::Object(widgets));
+        let order = self.status_bar_widget_order.iter().map(|(id, place)| (id.clone(), Value::from(*place))).collect();
+        map.insert("status_bar_widget_order".into(), Value::Object(order));
         map
     }
 
@@ -255,6 +260,10 @@ impl AppearanceOptions {
         }
         if let Some(widgets) = map.get("status_bar_widgets").and_then(Value::as_object) {
             options.status_bar_widgets = widgets.iter().filter_map(|(id, on)| Some((id.clone(), on.as_bool()?))).collect();
+        }
+        if let Some(order) = map.get("status_bar_widget_order").and_then(Value::as_object) {
+            let places = order.iter().filter_map(|(id, place)| Some((id.clone(), place.as_u64()? as usize)));
+            options.status_bar_widget_order = places.collect();
         }
         if let Some(value) = map.get("compact_mode").and_then(Value::as_bool) {
             options.compact_mode = value;

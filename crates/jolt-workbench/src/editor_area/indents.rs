@@ -36,10 +36,12 @@ pub(crate) struct IndentState {
     pub icon: Option<&'static str>,
     /// Where it comes from (`getHint`).
     pub remark: Option<SharedString>,
+    /// Whether the file can get another one.
+    pub is_enabled: bool,
 }
 
 impl IndentState {
-    pub(super) fn of(path: &std::path::Path, document: &Document, cx: &App) -> Self {
+    pub(super) fn of(path: &std::path::Path, document: &Document, is_enabled: bool, cx: &App) -> Self {
         let style = document.indent_style();
         let (icon, remark) = match editor_config::indent_source(path) {
             IndentSource::EditorConfig(_) => (Some("expui/ide/configFile.svg"), Some(EDITOR_CONFIG.into())),
@@ -50,7 +52,7 @@ impl IndentState {
             }
             IndentSource::Language => (None, None),
         };
-        Self { text: indent_info(style, cx), icon, remark }
+        Self { text: indent_info(style, cx), icon, remark, is_enabled }
     }
 }
 

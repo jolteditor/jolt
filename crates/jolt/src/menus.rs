@@ -42,6 +42,7 @@ const IMPLEMENTED: &[&str] = &[
     "RecentLocations",
     "ShowRecentFindUsagesGroup",
     "ShowNavBar",
+    "FocusStatusBar",
     "NavBarLocationTop",
     "NavBarLocationBottom",
     "NavBarLocationHide",

@@ -1114,7 +1114,11 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
     are, its cancel button, a tooltip; a spinner where there is no room. Without the bar, see
     [View modes](#view-modes).
   - The indents widget: what new lines get and why, and its popup ([EditorConfig](#editorconfig-and-indents)).
-  - In a read-only file the line separator is grey, and neither it nor the indents open a popup.
+  - In a read-only file the line separator is grey, and neither it nor the indents open a popup or light up.
+  - A widget dragged to another place stays there, also after a restart. Its image follows the pointer, an empty place shows where it
+    lands, and Escape puts it back. Settings' "Drag-and-drop with Alt pressed only" goes for it too.
+  - Focus Status Bar goes to the first widget, or the background task before them. Tab and the arrows go round, past those that are
+    disabled; Space and Enter do what a click does; Escape goes back to where the focus was. A widget that goes away passes the focus on.
   - "Column" while the editor selects columns.
   - View | Appearance | Status Bar hides it, and Status Bar Widgets each widget, as the right-click menu does. That one also
     hides the widget under the mouse.
@@ -1122,19 +1126,20 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
     and cancel button. It moves, resizes and keeps its place. Escape, the title's button or the
     last task's end close it; Tab and Space reach the cancel buttons.
 - **Missing:**
-  - The widgets File System Sync, Power Save Mode, Git Branch and Memory Indicator, and Status Text. Dragging a widget to
-    another place.
+  - The widgets File System Sync, Power Save Mode, Git Branch and Memory Indicator, and Status Text.
   - The description of the menu entry under the mouse, which shows there when the navigation bar is elsewhere or hidden.
   - Only language servers and their installation show as background tasks; Git's, search's and
     others don't yet.
   - Auto Show of the Processes popup, pausing tasks, the indexing banner in the popup, progress in
-    the Dock icon, the pressed look of widgets, reaching widgets by Tab.
+    the Dock icon.
 - **Checked:** the task and the popup against the reference, dark and light: one and several
   tasks, hovered, stopping, finished, long text, 1400 to 520 wide, the popup's edges on screen.
-  The hovered widgets, their places as one goes away, and "Column", dark.
+  The hovered widgets, their places as one goes away, and "Column", dark. Each widget hovered and focused, dark and light; pressed (as
+  hovered); in a read-only file; a drag to three places, its image and the drop; the task and its cancel button focused.
 - **Not checked:** "Hide" for the widget under the mouse: the reference's menu leaves it out for made-up mouse events, though its
-  source adds it; the popup's title while focused, dragging and
-  resizing the popup with a real mouse, a popup that scrolls, Windows and Linux.
+  source adds it; the edges and shadow of a dragged widget's image on screen; the way of Tab beside the reference, which can't take the
+  focus while it isn't the active application; the popup's title while focused, dragging and resizing the popup with a real mouse, a popup
+  that scrolls, Windows and Linux.
 
 #### Notifications
 

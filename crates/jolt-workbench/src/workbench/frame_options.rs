@@ -96,8 +96,26 @@ pub(super) fn options(cx: &App) -> AppearanceOptions {
 }
 
 /// Whether the widget `id` of the status bar is turned on.
-pub(crate) fn is_widget_on(id: &str, cx: &App) -> bool {
+fn is_widget_on(id: &str, cx: &App) -> bool {
     WIDGETS.iter().find(|widget| widget.id == id).is_some_and(|widget| widget.is_enabled(&options(cx)))
+}
+
+/// The ids of the widgets that are turned on, in the order of their factories.
+pub(crate) fn widgets_on(cx: &App) -> Vec<&'static str> {
+    let options = options(cx);
+    WIDGETS.iter().filter(|widget| widget.ported && widget.is_enabled(&options)).map(|widget| widget.id).collect()
+}
+
+/// `StatusBarWidgetSettings.getWidgetOrder`.
+pub(crate) fn widget_order(cx: &App) -> status_bar::WidgetOrder {
+    status_bar::WidgetOrder(options(cx).status_bar_widget_order)
+}
+
+/// `StatusBarWidgetSettings.setWidgetOrder`.
+pub(crate) fn keep_widget_order(order: &status_bar::WidgetOrder, cx: &mut App) {
+    let mut options = options(cx);
+    options.status_bar_widget_order = order.0.clone();
+    set_options(options, cx);
 }
 
 /// Whether an option of the frame's (`ToggleAction.isSelected`) is on; none for another action.

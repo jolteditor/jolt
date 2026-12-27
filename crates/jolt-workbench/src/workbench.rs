@@ -85,7 +85,9 @@ use navigation_bar::{choose_nav_bar_option, nav_bar_option};
 mod window_actions;
 mod window_layout;
 pub(crate) use custom_layouts::{is_factory_default_active, layouts_menu};
-pub(crate) use frame_options::{COLUMN_MODE, MENU_MODES, WIDGETS_GROUP, is_widget_on, menu_modes, status_bar_height, widgets_menu};
+pub(crate) use frame_options::{
+    COLUMN_MODE, MENU_MODES, WIDGETS_GROUP, keep_widget_order, menu_modes, status_bar_height, widget_order, widgets_menu, widgets_on,
+};
 pub use frame_options::{choose_frame_option, frame_option};
 pub(crate) use quick_switch::{is_compact, is_enabled as is_quick_switch_enabled};
 mod problems;
@@ -153,7 +155,7 @@ pub struct Workbench {
     /// The window header's height as last drawn.
     header_height: Pixels,
     /// Where the status bar's widgets are.
-    widget_bounds: status_bar::WidgetBounds,
+    status_bar: Entity<status_bar::StatusBar>,
     /// The tab whose title the frame's shows, and the title as last set
     /// (`ProjectFrameHelper.updateTitle`).
     frame_title: Option<(Option<PathBuf>, String)>,
@@ -655,6 +657,12 @@ impl Workbench {
         editors.focus_handle(cx).focus(window, cx);
         let progress_panel = cx.new(|cx| crate::progress_panel::ProgressPanel::new(processes.clone(), root.clone(), cx));
         cx.observe(&progress_panel, |_, _, cx| cx.notify()).detach();
+        let status_bar = cx.new(status_bar::StatusBar::new);
+        cx.observe(&status_bar, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&status_bar, window, |this, _, event, window, cx| match event {
+            status_bar::StatusBarEvent::FocusEditor => this.activate_editor(window, cx),
+        })
+        .detach();
         let island_bounds = StripeBounds::default();
         let process_balloons = cx.new(|cx| {
             let (processes, panel, islands) = (processes.clone(), progress_panel.clone(), island_bounds.clone());
@@ -741,7 +749,7 @@ impl Workbench {
             layout_to_restore: None,
             maximized: None,
             header_height: view_modes::header_height(cx) * jolt_ui::ide_scale::factor(),
-            widget_bounds: Default::default(),
+            status_bar,
             frame_title: None,
             project_title,
             shows_full_paths: false,
@@ -2820,6 +2828,7 @@ impl Workbench {
             "ShowBookmarks" => self.show_line_bookmarks(window, cx),
             "ShowTypeBookmarks" => self.show_sign_bookmarks(window, cx),
             "ShowNavBar" => self.show_nav_bar(window, cx),
+            "FocusStatusBar" => self.status_bar.update(cx, |bar, cx| bar.focus_first(window, cx)),
             crate::file_structure_popup::ACTION => self.show_file_structure(window, cx),
             crate::documentation_popup::ACTION => self.show_documentation(window, cx),
             crate::quick_definition::ACTION | crate::quick_definition::TYPE_ACTION => self.show_definition(id, window, cx),
@@ -4384,8 +4393,7 @@ impl Workbench {
                 MouseButton::Right,
                 cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                     let editor = this.editors.read(cx).column_mode(cx);
-                    let hovered =
-                        this.widget_bounds.borrow().iter().find(|(_, bounds)| bounds.contains(&event.position)).map(|(id, _)| *id);
+                    let hovered = this.status_bar.read(cx).widget_at(event.position);
                     let entries = frame_options::status_bar_menu(editor, hovered, cx);
                     jolt_ui::popup_menu::ContextMenu::show(
                         this,
@@ -4409,7 +4417,7 @@ impl Workbench {
                 widgets,
                 &self.editors,
                 Some(self.progress_panel.clone()),
-                &self.widget_bounds,
+                &self.status_bar,
                 window,
                 cx,
             ))

@@ -11,9 +11,7 @@
 
 use std::rc::Rc;
 
-use gpui::{
-    App, Bounds, Context, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Styled as _, Window, div, px,
-};
+use gpui::{App, Bounds, Context, Hsla, IntoElement, ParentElement as _, Pixels, Styled as _, Window, div, px};
 use jolt_lsp::State;
 
 use jolt_ui::icons::{file_types, nodes};
@@ -22,7 +20,7 @@ use jolt_ui::popup_menu::{ActionTexts, ContextMenu};
 use jolt_ui::{ActiveTheme as _, FontMetrics, IconRow, icon, icon_row, live_indicator, warning_badge};
 
 use crate::language_servers::{Service, lang_message};
-use crate::status_bar::{framed, text_at_baseline, widget_insets};
+use crate::status_bar::{text_at_baseline, widget_insets};
 use crate::workbench::Workbench;
 
 /// `maxIconsInStatusBar`.
@@ -35,6 +33,7 @@ const ICON_TEXT_GAP: f32 = 2.;
 const MIN_WIDTH: f32 = 300.;
 
 /// The widget in the status bar.
+#[derive(Clone)]
 pub(crate) struct StatusIcon {
     /// Whether each icon shown is of a crashed server.
     icons: Vec<bool>,
@@ -57,15 +56,16 @@ fn badge<'a>(services: impl Iterator<Item = &'a Service> + Clone, cx: &App) -> O
 }
 
 impl StatusIcon {
+    pub(crate) fn click(&self) -> Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)> {
+        self.on_click.clone()
+    }
+
+    pub(crate) fn help(&self) -> jolt_ui::help_tooltip::HelpTooltip {
+        jolt_ui::help_tooltip::HelpTooltip::new(self.tooltip.clone())
+    }
+
     /// `WithIconAndArrows.paintComponent`, its text and icon centered.
-    pub(crate) fn render(
-        self,
-        id: impl Into<ElementId>,
-        height: i32,
-        metrics: &FontMetrics,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> gpui::AnyElement {
+    pub(crate) fn content(&self, height: i32, metrics: &FontMetrics, window: &Window, cx: &App) -> gpui::AnyElement {
         let theme = cx.theme();
         let foreground = jolt_ui::current_theme::status_bar::widget_foreground(theme);
         // Dark enough icons would be too noisy in light themes.
@@ -86,17 +86,14 @@ impl StatusIcon {
         let text_width =
             jolt_ui::text_metrics::java_string_width(&self.text, &window.text_style().font(), crate::status_bar::font(cx).0, window);
         let width = (insets + f32::from(text_width) + size.width).max(height as f32) - insets;
-        let content = div()
+        let text = text_at_baseline(self.text.clone().into(), metrics.string_y(height), metrics);
+        div()
             .relative()
             .w(px(width))
             .h_full()
             .child(div().absolute().left(px(icon_x)).top(px((height / 2) as f32 - (size.height / 2.).floor())).child(icons))
-            .child(div().absolute().left(px(text_x)).top_0().child(text_at_baseline(self.text.into(), metrics.string_y(height), metrics)));
-        let on_click = self.on_click;
-        let id = id.into();
-        let item = jolt_ui::with_bounds(div(), move |bounds, window, cx| on_click(*bounds, window, cx)).id(id.clone());
-        let item = jolt_ui::help_tooltip::HelpTooltip::new(self.tooltip).install_on(item, id, window, cx);
-        framed(item, height, content.into_any_element(), cx).into_any_element()
+            .child(div().absolute().left(px(text_x)).top_0().child(text))
+            .into_any_element()
     }
 }
 

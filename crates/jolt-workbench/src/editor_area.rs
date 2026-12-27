@@ -51,7 +51,7 @@ mod staged_documents;
 mod sticky_lines;
 pub(crate) use line_status::{FileChanges, changed_lines, changes_of, line_status_ranges, roll_back_changes};
 pub(crate) mod storage;
-mod tab_drag;
+pub(crate) mod tab_drag;
 mod tab_layout;
 mod tab_rows;
 mod tab_strip;
