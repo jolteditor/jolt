@@ -422,8 +422,6 @@ After a release, `canary.yml` and `published.yml` start the workflows of
   none.
 - **Linux with a graphics card.** Jolt was only tried in a virtual machine that draws without one (`docs/features.md`, "Linux: Wayland
   and X11").
-- **The empty editor's hints** on Linux and Windows: they show the shortcuts of macOS, as they are written in the code
-  (`editor_area.rs`) and not taken from the keymap.
 - **Ubuntu 22.04.** The window stays empty with its software renderer (Mesa 23.2). It isn't known whether a graphics card
   helps. Debian 13, Ubuntu 24.04 and Fedora are fine.
 - **The purple marks** on what isn't ported yet: release builds show them too (`JOLT_UNPORTED_MARKS=0` hides them).
