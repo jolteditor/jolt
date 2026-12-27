@@ -2682,10 +2682,12 @@ pub(super) fn show(popup: Entity<FindFiles>, parent: &mut Window, cx: &mut App) 
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         display_id: display,
+        // `myDialog.setUndecorated(true)`.
         titlebar: None,
+        window_decorations: Some(gpui::WindowDecorations::Client),
         focus: true,
         // A dialog the frame owns: a normal window, which the frame's activation orders above it.
-        kind: gpui::WindowKind::Normal,
+        kind: jolt_ui::owned_window::kind(),
         is_movable: false,
         // The window manager resizes it on Linux (`window_mouse`).
         is_resizable: cfg!(target_os = "linux"),

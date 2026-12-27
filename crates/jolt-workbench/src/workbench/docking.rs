@@ -196,7 +196,7 @@ impl Workbench {
             app_owns_titlebar_drag: merged,
             // A dialog the frame owns (`FloatingDecorator` is a `JDialog`): a normal window, which the
             // frame's activation orders above it.
-            kind: gpui::WindowKind::Normal,
+            kind: jolt_ui::owned_window::kind(),
             ..Default::default()
         };
         let owner = cx.weak_entity();

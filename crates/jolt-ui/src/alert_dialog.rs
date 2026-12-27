@@ -9,7 +9,7 @@
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding,
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowKind, WindowOptions, actions, div, point, px, size,
+    WindowBounds, WindowOptions, actions, div, point, px, size,
 };
 
 use crate::button::Button;
@@ -126,8 +126,9 @@ pub fn open_window<V: Render + 'static>(
         window_bounds: Some(WindowBounds::Windowed(initial_bounds(size, parent, cx))),
         // Undecorated, with a popup's border (`setUndecorated`, `PopupBorder`).
         titlebar: None,
+        window_decorations: Some(gpui::WindowDecorations::Client),
         // `MyDialog` is a modal `JDialog`: a normal window, above the windows it blocks.
-        kind: WindowKind::Normal,
+        kind: crate::owned_window::kind(),
         is_movable: true,
         is_resizable: false,
         is_minimizable: false,

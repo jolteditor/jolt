@@ -656,6 +656,7 @@ impl DialogWrapper {
             window_min_size: Some(min_size),
             display_id: display.map(|display| display.id()),
             is_minimizable: false,
+            kind: crate::owned_window::kind(),
             ..Default::default()
         };
         let DialogOptions {

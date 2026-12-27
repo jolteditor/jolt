@@ -1,7 +1,17 @@
 //! Windows another window owns, as Swing's are (`new JDialog(owner)`): they keep the normal window
 //! level and stay above their owner. `FloatingDecorator`, a floating tool window, is one.
 
-use gpui::{AnyWindowHandle, App, Window};
+use gpui::{AnyWindowHandle, App, Window, WindowKind};
+
+/// The kind of a window that the active one owns, a `JDialog` with an owner. On Linux the system gets to know the owner: it keeps the
+/// window above it and leaves it out of the taskbar, and a tiling window manager has it float. Elsewhere this would put the window
+/// above those of other programs, so it is a normal one ([`order_above_owner`]).
+pub fn kind() -> WindowKind {
+    match cfg!(any(target_os = "linux", target_os = "freebsd")) {
+        true => WindowKind::Floating,
+        false => WindowKind::Normal,
+    }
+}
 
 /// Orders each of `owned` just above `owner`, as the system does for the windows a Swing window
 /// owns when that owner comes to the front.

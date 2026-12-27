@@ -236,6 +236,7 @@ fn open_dialog_now(project: Option<(SharedString, PathBuf)>, filter: &'static st
         // The window floats (the pin is on): `SettingsNonModalDialog`'s float mode is a `JDialog`
         // owned by the IDE frame, which has no minimize button.
         is_minimizable: false,
+        kind: jolt_ui::owned_window::kind(),
         ..Default::default()
     };
     // `SettingsDialog` builds its content in `init`, before it enters the modality.

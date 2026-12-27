@@ -613,6 +613,10 @@ pub(crate) fn configure_mouse(window: &Window, corner: PopupCornerType, border: 
     crate::drag_image::make_popup(window, radius, true, click_through, cx);
     if let Some((popups, radius)) = wayland_popups(cx).zip(radius) {
         (popups.round_corners)(window.window_handle(), px(radius * crate::ide_scale::factor()), border);
+    } else if let Some(popups) = LINUX_POPUPS.get() {
+        // `WindowRoundedCornersManager.isAvailable`: IntelliJ's runtime can't round windows on X11. Undecorated dialogs would
+        // have the corners of a frame.
+        (popups.round_corners)(window.window_handle(), px(0.), None);
     }
     // On Windows one without a border color of its own has the popups' (`AbstractPopup.show`).
     let border = border.or_else(|| (cfg!(target_os = "windows") && corner != PopupCornerType::None).then(|| default_border(cx)));

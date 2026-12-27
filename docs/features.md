@@ -278,6 +278,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     on Wayland dialogs too. On X11 those have the desktop's frame. IntelliJ's are square ([why](fork-candidates.md#square-windows-on-linux)).
     The line around them is that of popups, fainter than IntelliJ's in the dark themes
     ([why](fork-candidates.md#the-line-around-windows-on-linux)).
+  - Dialogs, the settings, Find in Files and floating tool windows belong to the window that they open from, as a `JDialog` does
+    (`owned_window::kind`): they stay above it, and tiling window managers let them float. Alerts keep their size, so those float too
+    when they come before the first project.
+  - Find in Files and alerts have no title bar of the desktop's (`setUndecorated`). They have the corners of popups.
   - A program that owns the clipboard and doesn't answer holds up nothing as a window becomes active, a menu for up to 0.3 seconds, and
     pasting for up to two (`ClipboardSynchronizer`).
   - A project's first window is no larger than the screen (`IdeProjectFrameAllocator.setDefaultSize`), nor is a saved one
@@ -290,6 +294,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Resizing a popup from its left or top edge on Wayland: the opposite edge moves instead.
   - Popups that reach over the frame's edge on Wayland. IntelliJ only has their top left corner in the frame, and the desktop keeps the rest
     on the screen; Jolt's are in the frame with all of them.
+  - Find in Files' height on Wayland doesn't count the desktop's panel: on a screen 800 pixels high its buttons are under that in KDE.
+  - Sway tiles Jolt's dialogs where Jolt runs on X11, which it does only with `WAYLAND_DISPLAY` empty: Sway goes by the window's type there.
   - The faint shadow that GNOME gives IntelliJ's popups on X11. It has none for windows that can be transparent, as gpui's are. The corners
     are square there, as in IntelliJ.
   - A place that Search Everywhere was moved to on X11 isn't right on Wayland, where places count from the frame, and the other way round.
@@ -298,13 +304,17 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   combo box. Typing in them, composing a letter with Ctrl+Shift+U, Escape, and typing in the editor after each. On X11 moving those
   popups, and resizing the branches popup and Search Everywhere. On Wayland also a cut-off tree row's hint, dragging a tab, a maximized
   window and a status bar popup in the corner.
+- **Checked** the same way in KDE Plasma 6 (on Wayland, and X11 through Xwayland), Sway 1.11 and Hyprland 0.53: the popups, typing in them
+  and in the editor after each, the settings, Find in Files, an alert. In KDE also minimizing, maximizing by the button and by a double
+  click, dragging a maximized window loose, a half and a quarter of the screen, and KDE's window buttons.
 - **Checked against IntelliJ** (Islands Dark): the line around the window on both, and on Wayland the shadows of the active and the inactive
   window, a dialog, a popup, and a window beside another half of the screen, pixel by pixel over a white window. That was before the
   corners were round and the line got its own color.
 - **Checked enlarged:** the round corners of the project's window on Wayland and X11, of the settings and of a menu, over dark and white.
   The line around the project's window and the settings on Wayland, in Islands Dark and Light: the theme's color, also in the corners.
-- **Not checked:** the rest against IntelliJ, scaled screens, input methods of other languages, other desktops than GNOME, and a graphics
-  card: the virtual machine's own 3D driver crashes when Jolt draws its first frame, and with OpenGL there icons are in the wrong places.
+- **Not checked:** the rest against IntelliJ, scaled screens, input methods of other languages, IntelliJ on those
+  desktops, and a graphics card: the virtual machine's own 3D driver crashes when Jolt draws its first frame, and with OpenGL there icons
+  are in the wrong places.
 
 #### Popup windows
 
@@ -1272,7 +1282,7 @@ chooses its viewer with one.
   - Windows Server 2025: every button, moving, double click, the icon's menu, Settings; dark and light, beside a window of the system.
   - macOS: the same pixels as before.
   - Windows 11 beside the reference: the buttons' places, icons and colors in the active window.
-- **Not checked:** the reference on Linux, and its hovered, pressed and inactive buttons on Windows; real KDE; snap layouts; screens with other scales; floating
+- **Not checked:** the reference on Linux, and its hovered, pressed and inactive buttons on Windows; snap layouts; screens with other scales; floating
   editors and tool windows there; message dialogs' close button, which was only tried on macOS.
 
 #### Zoom IDE
