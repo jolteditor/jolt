@@ -239,6 +239,21 @@ impl PushDialog {
                 PushNode::Commit(index) => texts.borrow().get(*index).cloned().unwrap_or_default(),
                 PushNode::More => "com.intellij.dvcs.push.ui.VcsLinkedTextComponent".to_owned(),
             });
+            // `PushLog`'s tree: what `CommitNode.getTooltip` tells about a commit, over its text.
+            let commit_of = |view: &gpui::WeakEntity<Self>, node: &PushNode, cx: &App| {
+                let PushNode::Commit(index) = node else { return None };
+                view.upgrade()?.read(cx).commits.as_ref()?.get(*index).cloned()
+            };
+            let (texts, places) = (view.clone(), view.clone());
+            tree.set_tooltips(
+                move |node, cx| commit_of(&texts, node, cx).map(|commit| commit_tooltip(&commit, cx)),
+                move |row, window, cx| {
+                    let Some(commit) = commit_of(&places, &row.id, cx) else { return 0. ..0. };
+                    let start = row_x(row.depth, cx.theme());
+                    let text = Fragment::new(commit_text(&commit), gpui::black());
+                    start..start + 2. * TEXT_BORDER + fragments_width(std::slice::from_ref(&text), window, cx)
+                },
+            );
             tree
         });
         cx.subscribe(&tree, |this, _, event: &TreeEvent<PushNode>, cx| match event {
@@ -367,6 +382,8 @@ impl PushDialog {
     /// `PushController.loadCommitsFromMap`: the outgoing commits, read in the background.
     fn load_commits(&mut self, cx: &mut Context<Self>) {
         let (Some(source), Some(target)) = (self.source.clone(), self.target.clone()) else { return };
+        // `PushLog.setBusyLoading`.
+        self.tree.update(cx, |tree, cx| tree.set_busy(true, cx));
         let repository = self.repository.clone();
         let task = cx.background_spawn(async move {
             repository.outgoing_commits(
@@ -385,6 +402,7 @@ impl PushDialog {
                     .map(|commit| format!("{}({})", commit.hash.chars().take(8).collect::<String>(), commit.subject))
                     .collect();
                 this.commits = Some(commits);
+                this.tree.update(cx, |tree, cx| tree.set_busy(false, cx));
                 this.rebuild(cx);
                 // The selected repository's row now stands for its commits.
                 if this.tree.read(cx).selected() == Some(&PushNode::Repository) {
@@ -585,16 +603,14 @@ impl PushDialog {
         // `BasicTreeUI.getRowX` with the root hidden and no root handles: a level's indent for each
         // level below the top.
         let theme = cx.theme();
-        let indent = (tree::left_child_indent(theme) + tree::right_child_indent(theme)) as f32;
-        let x = (row.depth.saturating_sub(1)) as f32 * indent;
+        let x = row_x(row.depth, theme);
         let foreground = tree::foreground(theme);
         let cell = match &row.id {
             PushNode::Repository => return self.render_repository(x, state, window, cx),
             // `CommitNode.render`: three spaces and the subject.
             PushNode::Commit(index) => {
-                let subject =
-                    self.commits.as_ref().and_then(|commits| commits.get(*index)).map(|commit| commit.subject.clone()).unwrap_or_default();
-                ColoredCell::new(state.row_height).ipad(0., 0.).append(Fragment::new(format!("   {subject}"), foreground))
+                let text = self.commits.as_ref().and_then(|commits| commits.get(*index)).map(commit_text).unwrap_or_default();
+                ColoredCell::new(state.row_height).ipad(0., 0.).append(Fragment::new(text, foreground))
             }
             // `PushController.addMoreCommitsNode`: a link to show more.
             PushNode::More => ColoredCell::new(state.row_height)
@@ -854,6 +870,27 @@ fn zip_changes(changes: Vec<Change>) -> Vec<Change> {
             (None, None) => None,
         })
         .collect()
+}
+
+/// Where a row's node starts (`BasicTreeUI.getRowX`).
+fn row_x(depth: usize, theme: &jolt_ui::Theme) -> f32 {
+    depth.saturating_sub(1) as f32 * (tree::left_child_indent(theme) + tree::right_child_indent(theme)) as f32
+}
+
+/// `CommitNode.render`: three spaces and the subject.
+fn commit_text(commit: &Commit) -> String {
+    format!("   {}", commit.subject)
+}
+
+/// `CommitNode.getTooltip`, and how to see more under it.
+fn commit_tooltip(commit: &Commit, cx: &App) -> SharedString {
+    let text = |key: &str, args: &[&str]| crate::main_menu::message("messages.DvcsBundle", key, args, cx);
+    let date = jolt_ui::date_format::pretty_date(commit.author_time, &chrono::Local::now()) + " ";
+    let author = crate::log_filters::user_name(&commit.author, &commit.author_email);
+    let hash = crate::change_diff::short_hash(&commit.hash);
+    let message = jolt_editor::with_links(&commit.message);
+    let about = text("push.commit.node.tooltip.0.hash.1.date.2.author.3.message", &[&hash, &date, &author, &message]);
+    format!("{about}<p style='font-style:italic;color:gray;'>{}</p>", text("push.select.all.commit.details", &[])).into()
 }
 
 #[cfg(test)]

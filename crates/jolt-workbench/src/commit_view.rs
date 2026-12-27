@@ -1002,6 +1002,9 @@ impl CommitView {
                 this.update(cx, |this, cx| this.set_amend(checked, window, cx)).ok();
             }
         });
+        // `ToggleAmendCommitModeAction.createCustomComponent`.
+        let amend_help = jolt_ui::help_tooltip::HelpTooltip::for_action("Vcs.ToggleAmendCommitMode", None, cx)
+            .description(jolt_ui::popup_menu::ActionTexts::description("Vcs.ToggleAmendCommitMode", cx).unwrap_or_default());
         div()
             .size_full()
             .flex()
@@ -1019,7 +1022,7 @@ impl CommitView {
                     .items_start()
                     // The check box (its icon at its top) and the link, each with a 4 pixel right
                     // inset.
-                    .child(amend)
+                    .child(amend_help.wrap(div().id("amend-help").child(amend), "amend-tooltip"))
                     .child({
                         // `AmendCommitModeDropDownLink`, an `ActionLink` 24 pixels tall: 1 pixel
                         // borders, the text on the label's baseline, the arrow centered 1 pixel

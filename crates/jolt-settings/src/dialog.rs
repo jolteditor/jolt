@@ -717,14 +717,11 @@ fn render_row(
     }
     if project_level {
         // `AllIcons.General.ProjectConfigurable`, 10 pixels from the right edge.
-        item = item.child(
-            div()
-                .absolute()
-                .right(px(RENDERER_INSET))
-                .top(px(2. + ((LABEL_HEIGHT - 9) / 2) as f32))
-                .size(px(9.))
-                .child(icon("expui/general/projectConfigurable.svg").size(px(9.))),
-        );
+        let key = "configurable.current.project.tooltip";
+        let text = jolt_ui::popup_menu::ActionTexts::message("messages.ProjectConceptBundle", key, &[], cx).unwrap_or_default();
+        let badge = jolt_ui::help_tooltip::tipped("project-level", text, icon("expui/general/projectConfigurable.svg").size(px(9.)));
+        item =
+            item.child(div().absolute().right(px(RENDERER_INSET)).top(px(2. + ((LABEL_HEIGHT - 9) / 2) as f32)).size(px(9.)).child(badge));
     }
     let label = text_at(x + RENDERER_INSET + 16. + ICON_GAP + 1., baseline, node.name.clone(), weight, text, &metrics, cx);
     // A page Jolt hasn't ported shows empty.
@@ -1190,8 +1187,8 @@ impl SettingsDialog {
         let ok = Button::new("ok", "OK").default_button(true);
         let ok = ok.on_click(cx.listener(|this, _, window, cx| this.confirm(&ConfirmDialog, window, cx)));
         let buttons = if jolt_ui::dialog::is_mac_like(cx) { [cancel, apply, ok] } else { [ok, cancel, apply] };
-        // `SettingsEditor.setHelpTooltip`.
-        let help = HelpTooltip::new("").description(HelpTopics::description(cx));
+        // `SettingsEditor.setHelpTooltip`, which stays as it is a help button's.
+        let help = HelpTooltip::new("").description(HelpTopics::description(cx)).never_hide_on_timeout();
         div()
             .h(px(jolt_ui::button::height(cx) + 2. * BUTTON_PANEL_Y))
             .w_full()

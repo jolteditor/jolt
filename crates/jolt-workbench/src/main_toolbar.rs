@@ -434,10 +434,20 @@ pub fn render(
                 .flex()
                 .flex_none()
                 .pr(run_widget::TOOLBAR_RIGHT_INSET)
-                .child(clickable(
-                    run_configuration_selector(model.gradient, theme, texts.run_configuration.clone(), texts.run_configuration_width, cx),
-                    ToolbarWidget::RunConfiguration,
-                    &on_click,
+                .child(jolt_ui::help_tooltip::tipped(
+                    "run-configuration-tooltip",
+                    texts.run_configuration_tooltip.clone(),
+                    clickable(
+                        run_configuration_selector(
+                            model.gradient,
+                            theme,
+                            texts.run_configuration.clone(),
+                            texts.run_configuration_width,
+                            cx,
+                        ),
+                        ToolbarWidget::RunConfiguration,
+                        &on_click,
+                    ),
                 ))
                 // Nothing is runnable yet, so Run and Debug show disabled, as they do for a file that
                 // cannot run. The run widget draws its icons as strokes.
@@ -668,6 +678,8 @@ struct CompressedTexts {
     left_width: i32,
     middle_width: i32,
     run_configuration: SharedString,
+    /// The selector's tooltip (`RedesignedRunConfigurationSelector.getToolTipText`), with the name if that is cut.
+    run_configuration_tooltip: SharedString,
     /// The run configuration's text width, as the selector measures it (fractional metrics), and the room its toolbar gives it.
     run_configuration_width: (i32, i32),
 }
@@ -817,6 +829,15 @@ fn compressed_texts(model: &MainToolbarModel, width: Pixels, window: &Window, cx
         true => trim_run_configuration_name(name, widths[selector] - (frame - TEXT_ARROW_SPACE), &fractional).into(),
         false => name.clone().into(),
     };
+    let run_configuration_tooltip = {
+        let bundle = "messages.ExecutionBundle";
+        let is_trimmed = run_configuration.as_ref() != name;
+        let name = jolt_ui::notification_balloon::escape_html(name);
+        match is_trimmed {
+            true => crate::main_menu::message(bundle, "choose.run.configuration.action.new.ui.button.description.long", &[&name], cx),
+            false => crate::main_menu::message(bundle, "choose.run.configuration.action.new.ui.button.description", &[], cx),
+        }
+    };
     let run_configuration_width = (fractional(&run_configuration), widths[selector] - frame);
     let left = 1 + usize::from(model.branch.is_some());
     let left_width = widths[..left].iter().sum();
@@ -827,7 +848,16 @@ fn compressed_texts(model: &MainToolbarModel, width: Pixels, window: &Window, cx
     });
     let middle_width = if model.file.is_some() { widths[left] } else { 0 };
     let branch = model.branch.as_ref().map(|_| widths[1]);
-    CompressedTexts { project: widths[0], branch, file, left_width, middle_width, run_configuration, run_configuration_width }
+    CompressedTexts {
+        project: widths[0],
+        branch,
+        file,
+        left_width,
+        middle_width,
+        run_configuration,
+        run_configuration_tooltip: run_configuration_tooltip.into(),
+        run_configuration_width,
+    }
 }
 
 /// `HorizontalLayout.layoutContainer`: where the middle one of toolbars this wide starts in `width`. It is in the middle,

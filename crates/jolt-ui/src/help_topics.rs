@@ -31,7 +31,7 @@ impl HelpTopics {
     /// The help button for a topic (`createHelpButton`), with the button's own tooltip (`setHelpTooltip`).
     pub fn button(id: &'static str, topic: impl Into<SharedString>, cx: &App) -> AnyElement {
         let text = Self::description(cx);
-        Self::button_with(id, topic, HelpTooltip::by_place(move |_| Some(text.clone())), cx)
+        Self::button_with(id, topic, HelpTooltip::by_place(move |_, _| Some(text.clone())), cx)
     }
 
     pub fn button_with(id: &'static str, topic: impl Into<SharedString>, tooltip: HelpTooltip, cx: &App) -> AnyElement {

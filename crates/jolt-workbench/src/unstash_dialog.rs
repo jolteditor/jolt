@@ -18,10 +18,14 @@ use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::ComboBox;
 use jolt_ui::form::BorderedField;
 use jolt_ui::grid_layout_manager::{GridConstraints as C, GridLayoutManager, GridPanel, Item};
-use jolt_ui::gui_form::{GridForm, bounds, label, label_item, label_size, nested_bounds, place, place_combo};
+use jolt_ui::gui_form::{
+    GridForm, bounds, label, label_item, label_size, label_tipped, nested_bounds, place, place_combo_tipped, place_tipped,
+};
 use jolt_ui::jb_list::{CELL_BORDER, JbList, ListSelectionChanged};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::{ActiveTheme as _, Insets};
+
+use crate::main_menu::git_message;
 
 // GitBundle `common.git.root`, `common.current.branch`, `unstash.stashes`, `unstash.branch.label`,
 // `unstash.view`, `unstash.drop`, `unstash.clear`, `unstash.pop.stash`, `unstash.reinstate.index`,
@@ -385,21 +389,33 @@ impl UnstashDialog {
             }
         });
         let field_bounds = b(7);
+        let field = BorderedField::new(self.branch.clone(), field_bounds.map_or(0., |b| b.width as f32));
         div()
             .relative()
             .size_full()
             .children(label(ROOT_LABEL, b(0), cx))
-            .children(place_combo(b(1), &self.root, cx))
+            .children(place_combo_tipped(b(1), "unstash-root-tip", git_message("common.git.root.tooltip", cx), &self.root, cx))
             .children(label(BRANCH_LABEL, b(2), cx))
-            .children(label(self.current_branch.clone(), b(3), cx))
+            .children(label_tipped(
+                self.current_branch.clone(),
+                b(3),
+                "unstash-branch-tip",
+                git_message("common.current.branch.tooltip", cx),
+                cx,
+            ))
             .children(label(STASHES_LABEL, b(4), cx))
-            .children(place(nested_bounds(&layout, 5, 0), view))
-            .children(place(nested_bounds(&layout, 5, 1), drop))
-            .children(place(nested_bounds(&layout, 5, 2), clear))
+            .children(place_tipped(nested_bounds(&layout, 5, 0), "unstash-view-tip", git_message("unstash.view.tooltip", cx), view))
+            .children(place_tipped(nested_bounds(&layout, 5, 1), "unstash-drop-tip", git_message("unstash.drop.tooltip", cx), drop))
+            .children(place_tipped(nested_bounds(&layout, 5, 2), "unstash-clear-tip", git_message("unstash.clear.tooltip", cx), clear))
             .children(label(NEW_BRANCH_LABEL, b(6), cx))
-            .children(place(field_bounds, BorderedField::new(self.branch.clone(), field_bounds.map_or(0., |b| b.width as f32))))
+            .children(place_tipped(field_bounds, "unstash-new-branch-tip", git_message("unstash.branch.tooltip", cx), field))
             .children(place(b(8), self.list.clone()))
-            .children(place(nested_bounds(&layout, 9, 0), pop))
-            .children(place(nested_bounds(&layout, 9, 1), reinstate))
+            .children(place_tipped(nested_bounds(&layout, 9, 0), "unstash-pop-tip", git_message("unstash.pop.stash.tooltip", cx), pop))
+            .children(place_tipped(
+                nested_bounds(&layout, 9, 1),
+                "unstash-reinstate-tip",
+                git_message("unstash.reinstate.index.tooltip", cx),
+                reinstate,
+            ))
     }
 }

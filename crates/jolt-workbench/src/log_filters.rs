@@ -121,6 +121,16 @@ pub(crate) fn paths_text(paths: &[String]) -> String {
     if paths.len() == 1 { text } else { format!("{text} + {}", paths.len() - 1) }
 }
 
+/// `StructureFilterPopupComponent.getTooltipTextForFiles`: the first ten paths.
+pub(crate) fn paths_tooltip(title: &str, paths: &[String]) -> String {
+    const SHOWN: usize = 10;
+    let mut sorted: Vec<&String> = paths.iter().collect();
+    sorted.sort_by(|a, b| plain_path(a).cmp(plain_path(b)));
+    let shown = sorted.iter().take(SHOWN).map(|path| jolt_ui::notification_balloon::escape_html(path));
+    let more = (paths.len() > SHOWN).then(|| "...".to_owned());
+    std::iter::once(title.to_owned()).chain(shown).chain(more).collect::<Vec<_>>().join("<br>")
+}
+
 /// `VcsLogStructureFilter.getDisplayText`: the files' names.
 fn paths_display_text(paths: &[String]) -> String {
     paths.iter().map(|path| plain_path(path).rsplit('/').next().unwrap_or_default().to_owned()).collect::<Vec<_>>().join(", ")
@@ -624,6 +634,9 @@ mod tests {
     #[test]
     fn paths_read_as_the_first_and_a_count() {
         assert_eq!(paths_text(&["src/".into()]), "src/");
+        assert_eq!(paths_tooltip("Paths:", &["src/".into(), "a&b".into()]), "Paths:<br>a&amp;b<br>src/");
+        let many: Vec<String> = (10..22).map(|name| name.to_string()).collect();
+        assert_eq!(paths_tooltip("Paths:", &many), "Paths:<br>10<br>11<br>12<br>13<br>14<br>15<br>16<br>17<br>18<br>19<br>...");
         assert_eq!(paths_text(&["src/main.rs".into(), "Cargo.toml".into()]), "Cargo.toml + 1");
         assert_eq!(paths_text(&["a/very/long/path/to/some/deep/file.rs".into()]), "a/very.../to/some/deep/file.rs");
         let filters = Filters { paths: Some(vec!["src/".into(), "Cargo.toml".into()]), ..Default::default() };

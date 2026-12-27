@@ -14,6 +14,7 @@
 // - platform/platform-impl/src/com/intellij/ide/ui/html/LafCssProvider.kt
 // - platform/platform-impl/src/com/intellij/ui/components/impl/JBHtmlPaneStyleSheetRulesProvider.kt
 // - platform/util/ui/src/com/intellij/util/ui/UIUtil.java (getCssFontDeclaration)
+// - platform/platform-impl/src/com/intellij/ide/ui/html/LafCssProvider.kt (a label's lists)
 // - platform/util/ui/src/com/intellij/util/ui/html/utils.kt (paintControlBackgroundAndBorder)
 
 //! Documentation as IntelliJ's quick documentation popup shows it: a definition in code, a line, and
@@ -104,6 +105,8 @@ const PLAIN_MARGIN: i32 = 10;
 /// Its lists' left margins: with bullets at any depth (`getCssFontDeclaration`), and with numbers.
 const PLAIN_BULLETS: i32 = 15;
 const PLAIN_NUMBERS: i32 = 22;
+/// A label's list's left margin with bullets (`LafCssProvider`).
+const LABEL_BULLETS: i32 = 12;
 /// Its headings' font sizes: Swing's `x-large` to `xx-small`.
 const PLAIN_HEADINGS: [f32; 6] = [24., 18., 14., 12., 10., 8.];
 /// Around code of its own (`pre`).
@@ -404,6 +407,8 @@ fn read(documentation: &Documentation, highlighter: Highlighter) -> Vec<Block> {
 struct Style {
     /// Whether the text looks as in a plain HTML pane rather than as documentation.
     plain: bool,
+    /// Whether it looks as in a label (`BasicHTML`), which is as in a plain pane but for the margins: they are whole pixels.
+    label: bool,
     font: Font,
     bold: Font,
     code_font: Font,
@@ -432,6 +437,7 @@ impl Style {
         let correction = if cfg!(target_os = "windows") { 0.9 } else { 0.96 };
         Self {
             plain: false,
+            label: false,
             bold: font.clone().bold(),
             font,
             code_font: crate::theme::editor_font(&theme.editor_font_family, false),
@@ -451,6 +457,22 @@ impl Style {
             separator: theme.color_or("ToolTip.separatorColor", if dark { 0x545658 } else { 0xD1D1D1 }),
             grayed: theme
                 .color_chain(&["ToolTip.grayedForeground", if dark { "ColorPalette.Gray8" } else { "ColorPalette.Gray7" }], 0x909090),
+        }
+    }
+}
+
+impl Style {
+    /// A margin of the style sheet's.
+    fn margin(&self, points: i32) -> f32 {
+        if self.label { css(points).trunc() } else { css(points) }
+    }
+
+    /// The left margins of lists with bullets and with numbers.
+    fn list_margins(&self) -> (i32, i32) {
+        match (self.label, self.plain) {
+            (true, _) => (LABEL_BULLETS, PLAIN_NUMBERS),
+            (false, true) => (PLAIN_BULLETS, PLAIN_NUMBERS),
+            (false, false) => (10, 20),
         }
     }
 }
@@ -740,7 +762,7 @@ impl<'a> Layout<'a> {
                 Block::Text(TextKind::Plain | TextKind::Loose, _) => self.place_text(block, x, y, width),
                 Block::Text(TextKind::Paragraph, _) if self.style.plain => {
                     // `textPaneContent` leaves out the space above the first one.
-                    let above = if y == 0. { 0. } else { css(PLAIN_PARAGRAPH) };
+                    let above = if y == 0. { 0. } else { self.style.margin(PLAIN_PARAGRAPH) };
                     self.place_text(block, x, y + above, width)
                 }
                 Block::Text(TextKind::Heading(_), _) if self.style.plain => {
@@ -775,11 +797,11 @@ impl<'a> Layout<'a> {
                 }
                 Block::List { first, items } => {
                     let plain = self.style.plain;
-                    let (bullets, numbers) = if plain { (PLAIN_BULLETS, PLAIN_NUMBERS) } else { (10, 20) };
-                    let margin = css(if plain { PLAIN_MARGIN } else { SPACE });
+                    let (bullets, numbers) = self.style.list_margins();
+                    let margin = self.style.margin(if plain { PLAIN_MARGIN } else { SPACE });
                     // `li`'s padding.
                     let (above, below) = if plain { (0., 0.) } else { (css(4), css(2)) };
-                    let indent = css(if first.is_some() { numbers } else { bullets });
+                    let indent = self.style.margin(if first.is_some() { numbers } else { bullets });
                     let depth = if first.is_some() { depth } else { depth + 1 };
                     y += margin;
                     for (index, item) in items.iter().enumerate() {
@@ -1007,21 +1029,147 @@ impl HtmlText {
 impl RenderOnce for HtmlText {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = Style::new(self.background, cx);
-        let html = HtmlStyle { font: style.font.clone(), bold: style.bold.clone(), color: style.text, link: style.link };
-        let spans = html::runs(&self.html, &html).into_iter().map(|part| Span {
-            bold: part.run.font.weight == style.bold.weight,
-            text: part.run.text.to_string(),
-            code: part.code,
-            link: part.link,
-            ..Span::default()
-        });
-        let block = Block::Text(TextKind::Loose, spans.collect());
+        let block = Block::Text(TextKind::Loose, html_spans(&self.html, &style));
         let mut layout = Layout::new(&style, std::slice::from_ref(&block), window, cx);
         let height = layout.place_text(&block, 0., 0., self.width);
         let paints = layout.paints;
         let open: OpenLink = Rc::new(|link, _, cx| cx.open_url(link));
         let paints = paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, &open, None, window, cx));
         div().relative().w(px(self.width)).h(px(height)).children(paints)
+    }
+}
+
+/// The spans of HTML without paragraphs and lists in it.
+fn html_spans(html: &str, style: &Style) -> Vec<Span> {
+    let fonts = HtmlStyle { font: style.font.clone(), bold: style.bold.clone(), color: style.text, link: style.link };
+    let span = |part: html::HtmlRun| Span {
+        bold: part.run.font.weight == style.bold.weight,
+        italic: part.run.font.style == FontStyle::Italic,
+        text: part.run.text.to_string(),
+        code: part.code,
+        color: (part.run.color != style.text && part.link.is_none()).then_some(part.run.color),
+        link: part.link,
+        ..Span::default()
+    };
+    html::runs(html, &fonts).into_iter().map(span).collect()
+}
+
+/// The blocks of `html` up to the end of the element it is in, which goes with them: text, paragraphs and lists.
+fn html_blocks(html: &mut &str, style: &Style) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    let mut inline = String::new();
+    let flush = |inline: &mut String, blocks: &mut Vec<Block>| {
+        let spans = html_spans(&std::mem::take(inline), style);
+        if spans.iter().any(|span| !span.text.trim().is_empty()) {
+            blocks.push(Block::Text(TextKind::Loose, spans));
+        }
+    };
+    while let Some(start) = html.find('<') {
+        let Some(end) = html[start..].find('>').map(|end| start + end) else { break };
+        let tag = &html[start + 1..end];
+        let name = tag.trim_end_matches('/').split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+        let is_block = matches!(name.trim_start_matches('/'), "ul" | "ol" | "li" | "p");
+        inline.push_str(&html[..if is_block { start } else { end + 1 }]);
+        *html = &html[end + 1..];
+        if !is_block {
+            continue;
+        }
+        flush(&mut inline, &mut blocks);
+        if name.starts_with('/') {
+            return blocks;
+        }
+        let mut children = html_blocks(html, style);
+        match name.as_str() {
+            "ul" | "ol" => {
+                let items = children.into_iter().filter_map(|item| match item {
+                    Block::Quote(blocks) => Some(blocks),
+                    _ => None,
+                });
+                blocks.push(Block::List { first: (name == "ol").then_some(1), items: items.collect() });
+            }
+            // Its list takes it apart again.
+            "li" => blocks.push(Block::Quote(children)),
+            _ => {
+                let slanted = html::attribute(tag, "style").is_some_and(|css| css.contains("italic"));
+                for block in &mut children {
+                    if let Block::Text(kind, spans) = block {
+                        *kind = TextKind::Paragraph;
+                        for span in spans {
+                            span.italic |= slanted;
+                            span.color = span.color.or(html::is_gray(tag).then(html::gray));
+                        }
+                    }
+                }
+                blocks.extend(children);
+            }
+        }
+    }
+    inline.push_str(html);
+    *html = "";
+    flush(&mut inline, &mut blocks);
+    blocks
+}
+
+/// A label's HTML (`BasicHTML`), also with paragraphs and lists in it.
+pub(crate) struct HtmlLabel {
+    blocks: Vec<Block>,
+    style: Style,
+}
+
+/// The same laid out at a width.
+pub(crate) struct PlacedLabel {
+    paints: Vec<(Bounds<f32>, Paint)>,
+    pub size: gpui::Size<f32>,
+    /// How many lines it has.
+    pub lines: usize,
+}
+
+impl HtmlLabel {
+    /// Whether `html` has more in it than text and line breaks.
+    pub fn needed_for(html: &str) -> bool {
+        ["<ul", "<ol", "<p", "<b>", "<code>", "<em>"].iter().any(|tag| html.contains(tag))
+    }
+
+    pub fn new(html: &str, size: Pixels, color: Hsla, cx: &App) -> Self {
+        let style = Style { plain: true, label: true, text: color, code_text: color, code_size: size, size, ..Style::new(color, cx) };
+        let mut rest = html;
+        let mut blocks = Vec::new();
+        while !rest.is_empty() {
+            blocks.extend(html_blocks(&mut rest, &style));
+        }
+        Self { blocks, style }
+    }
+
+    /// Its width without line breaks (`View.getPreferredSpan`).
+    pub fn natural_width(&self, window: &Window, cx: &App) -> f32 {
+        fn width(layout: &Layout, blocks: &[Block]) -> f32 {
+            let widths = blocks.iter().map(|block| match block {
+                Block::List { first, items } => {
+                    let (bullets, numbers) = layout.style.list_margins();
+                    let indent = layout.style.margin(if first.is_some() { numbers } else { bullets });
+                    indent + items.iter().map(|item| width(layout, item)).fold(0., f32::max)
+                }
+                block => layout.natural_width(block),
+            });
+            widths.fold(0., f32::max)
+        }
+        width(&Layout::new(&self.style, &self.blocks, window, cx), &self.blocks)
+    }
+
+    pub fn place(&self, width: f32, window: &Window, cx: &App) -> PlacedLabel {
+        let mut layout = Layout::new(&self.style, &self.blocks, window, cx);
+        let height = layout.place(&self.blocks, 0., 0., width, 0);
+        let lines = layout.texts.iter().map(|text| text.lines.len()).sum();
+        PlacedLabel { paints: layout.paints, size: size(width, height), lines }
+    }
+}
+
+impl PlacedLabel {
+    pub fn render(self, window: &mut Window, cx: &mut App) -> gpui::Div {
+        let open: OpenLink = Rc::new(|link, _, cx| cx.open_url(link));
+        let paints = self.paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, &open, None, window, cx));
+        let paints: Vec<_> = paints.collect();
+        div().relative().flex_none().w(px(self.size.width)).h(px(self.size.height)).children(paints)
     }
 }
 

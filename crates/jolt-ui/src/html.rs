@@ -25,12 +25,17 @@ pub struct HtmlRun {
 }
 
 /// CSS's `gray`.
-fn gray() -> Hsla {
+pub(crate) fn gray() -> Hsla {
     gpui::rgb(0x808080).into()
 }
 
+/// Whether a tag's style has its text gray.
+pub(crate) fn is_gray(tag: &str) -> bool {
+    attribute(tag, "style").is_some_and(|style| style.replace(' ', "").contains("color:gray"))
+}
+
 /// The value of `name` in a tag.
-fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     let value = &tag[tag.find(&format!("{name}="))? + name.len() + 1..];
     let quote = value.chars().next().filter(|quote| matches!(quote, '"' | '\''))?;
     value[1..].split(quote).next()
@@ -66,7 +71,7 @@ fn decoded(text: &str) -> String {
 /// The runs of `html`, `<br>` as a newline. White space collapses; unknown tags are dropped.
 pub fn runs(html: &str, style: &HtmlStyle) -> Vec<HtmlRun> {
     let mut runs: Vec<HtmlRun> = Vec::new();
-    let (mut bold, mut code) = (0, 0);
+    let (mut bold, mut code, mut italic) = (0, 0, 0);
     // The spans' colors, the innermost last.
     let mut spans: Vec<Option<Hsla>> = Vec::new();
     let mut link: Option<SharedString> = None;
@@ -94,17 +99,22 @@ pub fn runs(html: &str, style: &HtmlStyle) -> Vec<HtmlRun> {
         }
         if !text.is_empty() {
             let color = if link.is_some() { style.link } else { spans.iter().rev().find_map(|color| *color).unwrap_or(style.color) };
-            let font = if bold > 0 { &style.bold } else { &style.font };
-            let run = Run::new(decoded(&std::mem::take(&mut text)), font.clone(), color);
+            let mut font = if bold > 0 { style.bold.clone() } else { style.font.clone() };
+            if italic > 0 {
+                font.style = gpui::FontStyle::Italic;
+            }
+            let run = Run::new(decoded(&std::mem::take(&mut text)), font, color);
             runs.push(HtmlRun { run, code: code > 0, link: link.clone() });
         }
         let Some(((tag, name), (_, end))) = name.zip(tag) else { return runs };
         match name.as_str() {
             "b" | "strong" => bold += 1,
             "/b" | "/strong" => bold -= 1,
+            "i" | "em" => italic += 1,
+            "/i" | "/em" => italic -= 1,
             "code" => code += 1,
             "/code" => code -= 1,
-            "span" => spans.push(attribute(tag, "style").filter(|style| style.replace(' ', "").contains("color:gray")).map(|_| gray())),
+            "span" => spans.push(is_gray(tag).then(gray)),
             "/span" => drop(spans.pop()),
             "a" => link = attribute(tag, "href").map(|href| decoded(href).into()),
             "/a" => link = None,

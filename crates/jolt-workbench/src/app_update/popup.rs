@@ -85,7 +85,7 @@ pub(crate) fn button(
     Some(match tooltip {
         // The button's own (`setToolTipText`).
         Some(text) => {
-            let tooltip = jolt_ui::help_tooltip::HelpTooltip::by_place(move |_| Some(text.clone().into()));
+            let tooltip = jolt_ui::help_tooltip::HelpTooltip::by_place(move |_, _| Some(text.clone().into()));
             tooltip.install_on(area, "app-update-tooltip", window, cx).into_any_element()
         }
         None => area.into_any_element(),

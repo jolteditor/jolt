@@ -183,6 +183,7 @@ pub fn init(theme_id: &str, cx: &mut App) -> Result<(), jolt_theme::ThemeError> 
     combo_box::bind_keys(cx);
     dialog::bind_keys(cx);
     alert_dialog::bind_keys(cx);
+    help_tooltip::hide_on_actions(cx);
     Theme::set(theme_id, cx)
 }
 

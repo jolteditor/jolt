@@ -452,7 +452,7 @@ impl EditorArea {
         let shows_icon = options.icons && (!options.tooltips || text_end - geometry.icon_x >= icon_width * 2.);
         let icon_end = geometry.icon_x + icon_width + editor_tabs::ICON_TEXT_GAP;
         let icon_text = icon_description(tab.icon, cx).filter(|_| shows_icon);
-        jolt_ui::help_tooltip::HelpTooltip::by_place(move |place| {
+        jolt_ui::help_tooltip::HelpTooltip::by_place(move |place, _| {
             if button.as_ref().is_some_and(|button| button.contains(&place.x)) {
                 return None;
             }

@@ -242,7 +242,7 @@ impl RenderOnce for EditorNotificationPanel {
                 Some(tooltip) => {
                     let id = SharedString::from(format!("{}-link-{index}-tooltip", self.id));
                     let owner = div().id(id.clone()).w(px(*width)).h(px(metrics.height as f32)).child(link);
-                    HelpTooltip::by_place(move |_| Some(tooltip.clone())).wrap(owner, id).into_any_element()
+                    HelpTooltip::by_place(move |_, _| Some(tooltip.clone())).wrap(owner, id).into_any_element()
                 }
                 None => link,
             };

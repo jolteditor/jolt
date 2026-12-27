@@ -668,7 +668,7 @@ fn linux_button(look: Look, button: WindowButton, height: Pixels, dark: bool, wi
     let element = element.on_click(move |_, window, cx| perform(button, window, cx)).child(content);
     // `setToolTipText`.
     let text = button_text(button, maximized, cx);
-    HelpTooltip::by_place(move |_| Some(text.clone()))
+    HelpTooltip::by_place(move |_, _| Some(text.clone()))
         .install_on(element, ("window-button-tooltip", button as usize), window, cx)
         .into_any_element()
 }

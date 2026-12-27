@@ -476,6 +476,8 @@ pub struct ActionButtonWithText {
     text: SharedString,
     /// The character `setDisplayedMnemonicIndex` underlines.
     mnemonic: Option<usize>,
+    /// Its description's tooltip (`updateToolTipText`).
+    help: Option<crate::help_tooltip::HelpTooltip>,
     on_click: Option<ClickHandler>,
     /// A toggle without the drop-down arrow (`displayTextInToolbar` on a toggle action), laid out
     /// as `getPreferredSize` and `paintComponent` lay it out; none for the drop-down button.
@@ -508,7 +510,7 @@ const DOWN_ARROW_SIZE: f32 = 16.;
 
 impl ActionButtonWithText {
     pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), text: text.into(), mnemonic: None, on_click: None, toggle: None }
+        Self { id: id.into(), text: text.into(), mnemonic: None, help: None, on_click: None, toggle: None }
     }
 
     /// An arrow-less toggle laid out by `toggle`.
@@ -561,6 +563,7 @@ impl ActionButtonWithText {
         let radius = action_button::radius(theme);
         let button = div().id(self.id.clone()).group(group.clone()).relative().flex_none().w(px(width)).h(px(height));
         let look = div().id("look").absolute().left(px(bl)).right(px(br)).top(px(bt)).bottom(px(bb)).rounded(radius);
+        let button = self.help.clone().into_iter().fold(button, |button, help| help.install_on(button, self.id.clone(), window, cx));
         let (button, state) = action_press(button, &self.id, window, cx);
         let theme = cx.theme();
         let mut button = button
@@ -588,6 +591,12 @@ impl ActionButtonWithText {
             });
         }
         button
+    }
+
+    /// The action's description, shown as a tooltip.
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.help = Some(crate::help_tooltip::HelpTooltip::new("").description(description));
+        self
     }
 
     pub fn mnemonic(mut self, index: usize) -> Self {
@@ -641,6 +650,7 @@ impl RenderOnce for ActionButtonWithText {
         let radius = action_button::radius(theme);
         let button = div().id(self.id.clone()).group(group.clone()).relative().flex_none().w(px(width)).h(px(height));
         let look = div().id("look").absolute().left(px(inset_x)).right(px(inset_x)).top(px(inset_y)).bottom(px(inset_y)).rounded(radius);
+        let button = self.help.clone().into_iter().fold(button, |button, help| help.install_on(button, self.id.clone(), window, cx));
         let (button, state) = action_press(button, &self.id, window, cx);
         let theme = cx.theme();
         let mut button = button

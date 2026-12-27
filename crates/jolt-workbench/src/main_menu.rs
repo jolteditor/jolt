@@ -50,6 +50,11 @@ pub(crate) fn message(bundle: &str, key: &str, args: &[&str], cx: &App) -> Strin
     jolt_actions::strip_mnemonic(&ActionTexts::message(bundle, key, args, cx).unwrap_or_default())
 }
 
+/// A tooltip or another plain text of the Git plugin's.
+pub(crate) fn git_message(key: &str, cx: &App) -> String {
+    message("messages.GitBundle", key, &[], cx)
+}
+
 /// The text of a control, with its mnemonic marked (`jolt_ui::mnemonic::MNEMONIC`).
 pub(crate) fn control_text(bundle: &str, key: &str, args: &[&str], cx: &App) -> SharedString {
     jolt_ui::mnemonic::replace_mnemonic_ampersand(&ActionTexts::message(bundle, key, args, cx).unwrap_or_default()).into()

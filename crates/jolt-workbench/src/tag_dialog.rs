@@ -22,9 +22,14 @@ use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::ComboBox;
 use jolt_ui::form::BorderedField;
 use jolt_ui::grid_layout_manager::{GridConstraints as C, GridLayoutManager, GridPanel, Item};
-use jolt_ui::gui_form::{GridForm, bounds, label, label_item, label_size, nested_bounds, place, place_combo};
+use jolt_ui::gui_form::{
+    GridForm, bounds, label, label_item, label_size, label_tipped, nested_bounds, place, place_combo_tipped, place_tipped,
+};
+use jolt_ui::help_tooltip::tipped;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::{ActiveTheme, FontMetrics, Insets};
+
+use crate::main_menu::git_message;
 
 const ROOT_LABEL: &str = "Git \u{1B}Root:";
 const BRANCH_LABEL: &str = "Current Branch:";
@@ -244,30 +249,44 @@ impl TagDialog {
         let button = Button::new("tag-validate", VALIDATE).enabled(!self.commit_text(cx).is_empty()).on_click(move |_, _, cx| {
             this.update(cx, |dialog, cx| dialog.validate_commit(cx)).ok();
         });
-        let commit_field = place(field_bounds, BorderedField::new(self.commit.clone(), field_bounds.map_or(0., |b| b.width as f32)));
-        let validate = place(nested_bounds(&layout, 10, 1), button);
+        let commit_field = BorderedField::new(self.commit.clone(), field_bounds.map_or(0., |b| b.width as f32));
+        let commit_field = place_tipped(field_bounds, "tag-commit-tip", git_message("tag.commit.tooltip", cx), commit_field);
+        let validate = place_tipped(nested_bounds(&layout, 10, 1), "tag-validate-tip", git_message("tag.validate.tooltip", cx), button);
         // The message's scroll pane: its border's line 2 in, the text area inside.
         let message = place(
             b(7),
-            div()
-                .relative()
-                .size_full()
-                .child(div().absolute().inset(px(2.)).rounded(radius).border_1().border_color(border))
-                .child(div().absolute().inset(px(SCROLL_INSET)).child(self.message.clone())),
+            div().relative().size_full().child(div().absolute().inset(px(2.)).rounded(radius).border_1().border_color(border)).child(
+                div().absolute().inset(px(SCROLL_INSET)).child(tipped(
+                    "tag-message-tip",
+                    git_message("tag.message.tooltip", cx),
+                    self.message.clone(),
+                )),
+            ),
         );
         div()
             .relative()
             .size_full()
             .children(label(ROOT_LABEL, b(0), cx))
-            .children(place_combo(b(1), &self.root, cx))
+            .children(place_combo_tipped(b(1), "tag-root-tip", git_message("common.git.root.tooltip", cx), &self.root, cx))
             .children(label(BRANCH_LABEL, b(2), cx))
-            .children(label(self.current_branch.clone(), b(3), cx))
+            .children(label_tipped(
+                self.current_branch.clone(),
+                b(3),
+                "tag-branch-tip",
+                git_message("common.current.branch.tooltip", cx),
+                cx,
+            ))
             .children(label(NAME_LABEL, b(4), cx))
-            .children(place(b(5), BorderedField::new(self.name.clone(), width(5))))
+            .children(place_tipped(
+                b(5),
+                "tag-name-tip",
+                git_message("tag.name.tooltip", cx),
+                BorderedField::new(self.name.clone(), width(5)),
+            ))
             .children(label(MESSAGE_LABEL, b(6), cx))
             .children(message)
             .children(label(COMMIT_LABEL, b(8), cx))
-            .children(place(b(9), force))
+            .children(place_tipped(b(9), "tag-force-tip", git_message("tag.force.tooltip", cx), force))
             .children(commit_field)
             .children(validate)
     }

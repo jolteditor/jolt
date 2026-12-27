@@ -1045,6 +1045,20 @@ impl GitLogView {
         }
     }
 
+    /// `FilterPopupComponent.getToolTip`.
+    fn filter_tooltip(&self, kind: FilterKind, cx: &App) -> Option<SharedString> {
+        let text = match kind {
+            FilterKind::Branch => log_filters::branch_values(self.filters.branch.as_ref()?).join(", "),
+            FilterKind::User => log_filters::localized_users(self.filters.user.as_ref()?).join(", "),
+            FilterKind::Date => return None,
+            FilterKind::Paths => {
+                let title = crate::main_menu::message("messages.VcsLogBundle", "vcs.log.filter.tooltip.folders", &[], cx);
+                log_filters::paths_tooltip(&title, self.filters.paths.as_ref()?)
+            }
+        };
+        Some(text.into())
+    }
+
     /// `FilterPopupComponent.createResetAction`: the filter cleared.
     fn reset_filter(&mut self, kind: FilterKind, cx: &mut Context<Self>) {
         match kind {
@@ -2312,6 +2326,7 @@ impl GitLogView {
         let mut items_width = 0.;
         for kind in FilterKind::ALL {
             let value = self.filter_value(kind);
+            let tooltip = self.filter_tooltip(kind, cx);
             let width = jolt_ui::filter_component::FilterComponent::preferred_width(kind.name(), value.as_deref(), window, cx);
             items_width += width;
             let view = cx.entity().downgrade();
@@ -2319,6 +2334,7 @@ impl GitLogView {
                 let (popup_view, reset_view) = (view.clone(), view.clone());
                 jolt_ui::filter_component::FilterComponent::new(SharedString::from(format!("log-filter-{}", kind.name())), kind.name())
                     .value(value.clone().map(SharedString::from))
+                    .tooltip(tooltip.clone())
                     .on_show_popup(move |bounds, window, cx| {
                         popup_view.update(cx, |this, cx| this.show_filter_popup(kind, bounds, window, cx)).ok();
                     })

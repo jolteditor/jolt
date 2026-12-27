@@ -44,8 +44,10 @@ use crate::copied_rows::CopiesRows;
 use crate::current_theme::tree;
 use crate::icons::general;
 use crate::list_selection::position_adjustment;
+use crate::popup_menu::ActionTexts;
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use crate::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
+use crate::spinning_icon::SpinningIcon;
 use crate::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 use crate::{ActiveTheme, icon};
 
@@ -296,6 +298,12 @@ pub(crate) fn row_above<T>(rows: &[TreeRow<T>], index: usize) -> Option<usize> {
     parent.or_else(|| (index > 0).then(|| above.iter().rposition(|row| row.expanded).unwrap_or(0)))
 }
 
+/// What a tree's rows say under the pointer, and where in a row it has to be.
+struct RowTooltips<T> {
+    text: Rc<dyn Fn(&T, &App) -> Option<SharedString>>,
+    across: Rc<dyn Fn(&TreeRow<T>, &Window, &App) -> std::ops::Range<f32>>,
+}
+
 /// How the tree paints its rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeStyle {
@@ -488,6 +496,12 @@ pub struct Tree<T: TreeId> {
     /// The renderer's preferred width for a row, which makes the tree as wide as its widest row and
     /// scroll sideways when that is wider than the view (`BasicTreeUI.getPreferredSize`).
     cell_width: Option<Rc<CellWidth<T>>>,
+    /// The icon that turns in the corner while there is more to come (`myBusyIcon`).
+    busy_icon: Option<Entity<SpinningIcon>>,
+    /// The rows' tooltips (`getToolTipText`).
+    tooltips: Option<RowTooltips<T>>,
+    /// The row the pointer is on, for its tooltip (`getPathForLocation`).
+    pointed: Option<T>,
     /// The renderers end at the view's right edge however wide they would be, and the tree doesn't
     /// scroll sideways (`RenderingHelper` with `HORIZONTAL_SCROLLBAR_NEVER`); an expanded one is
     /// drawn in full.
@@ -666,6 +680,9 @@ impl<T: TreeId> Tree<T> {
             scrollbar,
             horizontal_scrollbar,
             cell_width: None,
+            busy_icon: None,
+            tooltips: None,
+            pointed: None,
             expandable: Default::default(),
             view_right: None,
             expandable_seen: (None, 0, 0),
@@ -693,6 +710,40 @@ impl<T: TreeId> Tree<T> {
     /// sideways when the view is narrower.
     pub fn set_cell_width(&mut self, width: impl Fn(&TreeRow<T>, &Window, &App) -> f32 + 'static) {
         self.cell_width = Some(Rc::new(width));
+    }
+
+    /// Shows that the tree's nodes are being worked out (`Tree.setPaintBusy`, for one that `shouldShowBusyIconIfNeeded`).
+    pub fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        if self.busy_icon.is_some() != busy {
+            self.busy_icon = busy.then(|| cx.new(|_| SpinningIcon::default()));
+            cx.notify();
+        }
+    }
+
+    /// Gives the rows tooltips (`getToolTipText`), which are HTML. They show over the renderer, `across` saying where that is
+    /// in a row.
+    pub fn set_tooltips(
+        &mut self,
+        text: impl Fn(&T, &App) -> Option<SharedString> + 'static,
+        across: impl Fn(&TreeRow<T>, &Window, &App) -> std::ops::Range<f32> + 'static,
+    ) {
+        self.tooltips = Some(RowTooltips { text: Rc::new(text), across: Rc::new(across) });
+    }
+
+    /// `JTree.getPathForLocation`, for a tree with tooltips.
+    fn row_at_location(&self, at: Point<Pixels>, window: &Window, cx: &App) -> Option<&TreeRow<T>> {
+        let layout = self.layout();
+        let at = (at - self.origin - self.scroll_handle.0.borrow().base_handle.offset()).map(f32::from);
+        let index = ((at.y - layout.inset_top) / layout.row_height).floor();
+        let row = self.rows.get(index as usize).filter(|_| index >= 0.)?;
+        (self.tooltips.as_ref()?.across)(row, window, cx).contains(&at.x).then_some(row)
+    }
+
+    /// The tooltip of the row under the pointer, which the tree has to find first: it takes the mouse's moves before the tooltip.
+    fn row_tooltip(&self, cx: &mut Context<Self>) -> Option<crate::help_tooltip::HelpTooltip> {
+        let text = self.tooltips.as_ref()?.text.clone();
+        let tree = cx.weak_entity();
+        Some(crate::help_tooltip::HelpTooltip::by_place(move |_, cx| text(tree.upgrade()?.read(cx).pointed.as_ref()?, cx)))
     }
 
     /// Shrinks long renderers to the view, for a tree in a scroll pane without a horizontal bar;
@@ -815,7 +866,7 @@ impl<T: TreeId> Tree<T> {
                     .child(icon(path)),
             )
             .on_click(move |_, window, cx| action(window, cx));
-        let tooltip = crate::help_tooltip::HelpTooltip::by_place(move |_| Some(tooltip.clone())).shortcut(shortcut);
+        let tooltip = crate::help_tooltip::HelpTooltip::by_place(move |_, _| Some(tooltip.clone())).shortcut(shortcut);
         Some(tooltip.wrap(button, ("tree-hover-icon-tooltip", state.index)).into_any_element())
     }
 
@@ -2377,7 +2428,9 @@ impl<T: TreeId> Tree<T> {
             popup.set_error(false);
         }
         let search_popup = self.render_search_popup(self.search_origin.unwrap_or(self.origin), window, cx);
-        Self::with_speed_search_keys(div().id("tree"), cx)
+        let tooltip = self.row_tooltip(cx);
+        let pointing = tooltip.is_some().then(|| cx.weak_entity());
+        let tree = Self::with_speed_search_keys(div().id("tree"), cx)
             .relative()
             .size_full()
             .flex()
@@ -2478,6 +2531,16 @@ impl<T: TreeId> Tree<T> {
                         let viewport = bounds.size.width - bar_room;
                         let content = content_width.map_or(viewport, |width| viewport.max(px(width)));
                         horizontal_range.set(ScrollRange { content, viewport, offset: -base.offset().x });
+                        if let Some(tree) = pointing {
+                            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                                if phase.capture() {
+                                    let at = |tree: &mut Self, cx: &mut Context<Self>| {
+                                        tree.pointed = tree.row_at_location(event.position, window, cx).map(|row| row.id.clone());
+                                    };
+                                    tree.update(cx, at).ok();
+                                }
+                            });
+                        }
                     },
                 )
                 .absolute()
@@ -2487,11 +2550,18 @@ impl<T: TreeId> Tree<T> {
             )
             // `StatusText`, over the empty tree.
             .children(status)
+            // `AsyncProcessIcon.calculateBounds`: the view's right top corner. The icon takes the mouse for its tooltip.
+            .children(self.busy_icon.clone().map(|busy| {
+                let text = ActionTexts::message("messages.IdeBundle", "tooltip.text.update.is.in.progress.click.to.cancel", &[], cx);
+                let icon = crate::help_tooltip::tipped("tree-busy", text.unwrap_or_default(), busy);
+                div().absolute().top_0().right(bar_room).occlude().child(icon)
+            }))
             .children(self.drop_outline(cx))
             // While both bars show, the horizontal one leaves the corner to the vertical one, which only stops above it if that
             // takes its room from the rows (`JBScrollPane.Layout`: `overlapWidth`, but no `overlapHeight`).
             .child(scrollbar::overlay(&self.scrollbar, Axis::Vertical, false).bottom(horizontal_room))
-            .child(scrollbar::overlay(&self.horizontal_scrollbar, Axis::Horizontal, vertical_shows))
+            .child(scrollbar::overlay(&self.horizontal_scrollbar, Axis::Horizontal, vertical_shows));
+        tooltip.into_iter().fold(tree, |tree, tooltip| tooltip.install_on(tree, "tree-tooltip", window, cx))
     }
 }
 

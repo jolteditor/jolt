@@ -249,6 +249,13 @@ impl Cell {
     /// A combo box with a plain text renderer: its baseline is a pixel lower than a text field's,
     /// as `BasicComboBoxUI` places the renderer's text (IntelliJ's theme and caret combos sit at
     /// 22).
+    /// Gives the cell's component a tooltip text (`setToolTipText`), its state kept under `id`.
+    pub fn tooltip(mut self, id: &'static str, text: impl Into<SharedString>) -> Self {
+        let element = div().w(px(self.width)).h(px(self.height)).child(self.element);
+        self.element = crate::help_tooltip::tipped(id, text, element).into_any_element();
+        self
+    }
+
     /// Marks the cell's control as shown but not working yet (`crate::unported`).
     pub fn unported(mut self) -> Self {
         self.element = crate::unported::wrap(self.element, true);

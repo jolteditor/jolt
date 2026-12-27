@@ -17,8 +17,12 @@ use jolt_ui::button::Button;
 use jolt_ui::combo_box::ComboBox;
 use jolt_ui::form::BorderedField;
 use jolt_ui::grid_layout_manager::{GridConstraints as C, GridLayoutManager, GridPanel, Item};
-use jolt_ui::gui_form::{GridForm, bounds, label, label_item, label_size, nested_bounds, place, place_combo};
+use jolt_ui::gui_form::{
+    GridForm, bounds, label, label_item, label_size, label_tipped, nested_bounds, place, place_combo_tipped, place_tipped,
+};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
+
+use crate::main_menu::git_message;
 
 const ROOT_LABEL: &str = "Git \u{1B}Root:";
 const BRANCH_LABEL: &str = "Current Branch:";
@@ -151,17 +155,30 @@ impl ResetDialog {
                 this.update(cx, |dialog, cx| dialog.validate_commit(cx)).ok();
             });
         let commit_bounds = nested_bounds(&layout, 8, 0);
+        let commit = BorderedField::new(self.commit.clone(), commit_bounds.map_or(0., |b| b.width as f32));
         div()
             .relative()
             .size_full()
             .children(label(ROOT_LABEL, b(0), cx))
             .children(label(BRANCH_LABEL, b(2), cx))
-            .children(label(self.current_branch.clone(), b(3), cx))
+            .children(label_tipped(
+                self.current_branch.clone(),
+                b(3),
+                "reset-branch-tip",
+                git_message("common.current.branch.tooltip", cx),
+                cx,
+            ))
             .children(label(TYPE_LABEL, b(4), cx))
-            .children(place_combo(b(5), &self.root, cx))
-            .children(place_combo(nested_bounds(&layout, 6, 0), &self.mode, cx))
+            .children(place_combo_tipped(b(5), "reset-root-tip", git_message("common.git.root.tooltip", cx), &self.root, cx))
+            .children(place_combo_tipped(
+                nested_bounds(&layout, 6, 0),
+                "reset-type-tip",
+                git_message("reset.type.tooltip", cx),
+                &self.mode,
+                cx,
+            ))
             .children(label(COMMIT_LABEL, b(7), cx))
-            .children(place(commit_bounds, BorderedField::new(self.commit.clone(), commit_bounds.map_or(0., |b| b.width as f32))))
+            .children(place_tipped(commit_bounds, "reset-commit-tip", git_message("reset.commit.tooltip", cx), commit))
             .children(place(nested_bounds(&layout, 8, 1), validate))
     }
 }

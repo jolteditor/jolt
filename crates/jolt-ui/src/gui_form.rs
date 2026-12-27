@@ -93,6 +93,18 @@ pub fn place(bounds: Option<Rectangle>, element: impl IntoElement) -> Option<Any
     )
 }
 
+/// The same with a tooltip text of the component's (`setToolTipText`).
+pub fn place_tipped(
+    bounds: Option<Rectangle>,
+    id: &'static str,
+    tooltip: impl Into<SharedString>,
+    element: impl IntoElement,
+) -> Option<AnyElement> {
+    let size = bounds?;
+    let element = div().w(px(size.width as f32)).h(px(size.height as f32)).child(element);
+    place(bounds, crate::help_tooltip::tipped(id, tooltip, element))
+}
+
 /// A `JLabel`'s text at its bounds, centered in them as Swing lays a label out.
 pub fn label(text: impl Into<SharedString>, bounds: Option<Rectangle>, cx: &App) -> Option<AnyElement> {
     colored_label(text, bounds, cx.theme().color_or("Label.foreground", 0xD1D3D9), cx)
@@ -100,9 +112,26 @@ pub fn label(text: impl Into<SharedString>, bounds: Option<Rectangle>, cx: &App)
 
 /// The same with the text in `color`.
 pub fn colored_label(text: impl Into<SharedString>, bounds: Option<Rectangle>, color: gpui::Hsla, cx: &App) -> Option<AnyElement> {
+    place(bounds, label_box(text, bounds?.height, color, cx))
+}
+
+/// A `JLabel` with a tooltip text.
+pub fn label_tipped(
+    text: impl Into<SharedString>,
+    bounds: Option<Rectangle>,
+    id: &'static str,
+    tooltip: impl Into<SharedString>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let color = cx.theme().color_or("Label.foreground", 0xD1D3D9);
+    place_tipped(bounds, id, tooltip, label_box(text, bounds?.height, color, cx))
+}
+
+/// A label's text in a box that is `height` tall.
+fn label_box(text: impl Into<SharedString>, height: i32, color: gpui::Hsla, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-    let baseline = metrics.label_baseline(0, bounds.map_or(0, |bounds| bounds.height));
+    let baseline = metrics.label_baseline(0, height);
     let (text, mnemonic) = crate::mnemonic::split(text.into());
     let label = div().relative().size_full().child(
         div()
@@ -117,9 +146,9 @@ pub fn colored_label(text: impl Into<SharedString>, bounds: Option<Rectangle>, c
     match mnemonic {
         Some(index) => {
             let place_of_text = (0., baseline as f32);
-            place(bounds, crate::mnemonic::LetterLabel { label, text, index, place: place_of_text, color, is_enabled: true })
+            crate::mnemonic::LetterLabel { label, text, index, place: place_of_text, color, is_enabled: true }.into_any_element()
         }
-        None => place(bounds, label),
+        None => label.into_any_element(),
     }
 }
 
@@ -127,4 +156,16 @@ pub fn colored_label(text: impl Into<SharedString>, bounds: Option<Rectangle>, c
 pub fn place_combo(bounds: Option<Rectangle>, combo: &Entity<ComboBox>, cx: &mut App) -> Option<AnyElement> {
     combo.update(cx, |combo, _| combo.lay_out(bounds.map_or(0., |bounds| bounds.width as f32)));
     place(bounds, combo.clone())
+}
+
+/// The same with a tooltip text.
+pub fn place_combo_tipped(
+    bounds: Option<Rectangle>,
+    id: &'static str,
+    tooltip: impl Into<SharedString>,
+    combo: &Entity<ComboBox>,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    combo.update(cx, |combo, _| combo.lay_out(bounds.map_or(0., |bounds| bounds.width as f32)));
+    place_tipped(bounds, id, tooltip, combo.clone())
 }

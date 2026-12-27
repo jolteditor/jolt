@@ -201,6 +201,7 @@ impl EditorArea {
             tab.file = Some(state);
             let path = tab.path.clone();
             cx.emit(EditorAreaEvent::Reloaded(path.clone()));
+            cx.emit(EditorAreaEvent::UnsavedChanged);
             if let TabContent::Editor(ed) = &tab.content {
                 let document = ed.read(cx).document().clone();
                 self.bookmarks.update(cx, |bookmarks, cx| bookmarks.text_replaced(&path, &document, cx));

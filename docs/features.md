@@ -657,6 +657,7 @@ chooses its viewer with one.
     the list and the dialog) and when the pointer leaves. It moves with the dialog.
   - Pressing the default button marks every wrong field and gives the first one the focus.
   - A press on a dialog's empty room leaves the focus where it was.
+- **Missing:** links in the messages; none of Jolt's has one.
 - **Checked** against the reference: Rebase and Pull, their fields and the tooltip, light and dark. In Jolt only: New Branch, Define
   Remote, a number field in the settings.
 
@@ -753,20 +754,27 @@ chooses its viewer with one.
 #### Help tooltips
 
 - **Works:** a port of `HelpTooltip`:
-  - Delays: 500 ms (at once on stripe buttons), hidden 150 ms after leaving or after 10 s.
+  - Delays: 500 ms (at once on stripe buttons), hidden 150 ms after leaving or after 10 s, 30 s for longer ones. A dialog's
+    help and the question marks beside settings stay.
   - Placement beside the owner or below the pointer, fitted to the screen.
   - Title, shortcut and description, wrapped at `HelpTooltip.maxWidth`.
   - The question marks beside settings (`ContextHelpLabel`): `form::context_help_for`.
   - A window of its own with the system's outline and shadow.
   - Links below the description keep the tooltip up while hovered.
-  - Plain tooltip texts (`setToolTipText`), also by the place in their owner (`HelpTooltip::by_place`).
+  - Plain tooltip texts (`setToolTipText`), also by the place in their owner (`HelpTooltip::by_place`): half a second after the
+    pointer rests on a part with another text, that one shows. A press, a drag and a shortcut's action hide them.
+  - Titles with paragraphs, lists, and bold, slanted and code texts.
+  - On the fields of the Stash, Unstash, Reset and Tag dialogs, Amend, the run configurations, Search Everywhere's scope, the
+    log's filters, a comparison's paths, the commits to push, the settings of the project and the last check for updates.
 - **Checked:** position and pixels on the Project header, Commit view, Git log, Git tool window
   header, main toolbar, stripes, editor tabs, status bar, Search Everywhere header, branches popup,
   Find in Files field, line status popup, diff toolbar, find bar, the Rollback, Push and Stash
-  dialogs, and the question marks in Settings | Appearance.
+  dialogs, and the question marks in Settings | Appearance. The reset dialog's tooltips, one with a list in it, and that of
+  the scope, light and dark: size and pixels.
+- **Not checked** against the reference: when the paths, filters and commits to push show theirs; the tooltips of Stash, Unstash and Tag.
 - **Missing:**
   - The Regex option's help popup.
-  - HTML titles and `masterPopupOpenCondition` (other than a drag).
+  - `masterPopupOpenCondition` (other than a drag).
   - Unchecked: staying up while the pointer is over a link (the debug port can't hover there).
 
 #### IDE tooltips
@@ -852,12 +860,14 @@ chooses its viewer with one.
   - The changes trees with check boxes: a click anywhere left of the icon ticks a row and selects it.
   - The hint with a cut-off row's text goes with its tree.
   - Hover follows the mouse only (a key press leaves it).
+  - Tooltips for rows (`set_tooltips`), and the icon that turns in the corner while a tree loads (`set_busy`), as the Push
+    dialog's does.
   - A node that collapses closes those under it (IntelliJ's "When collapsing a node, also collapse all expanded nodes under it",
     which is on by default), and is selected if something under it was.
 - **Missing:** that setting itself, on the Advanced Settings page.
 - **Checked:** the Select Paths to Filter by dialog; collapsing over seven selections, against the reference's tree; the keys in the Project, Bookmarks and Keymap trees;
   the keymap's actions on trees, tables and lists with one row and with several to select, against the reference's.
-- **Not checked:** the keys in the Structure, Find and Hierarchy trees.
+- **Not checked:** the keys in the Structure, Find and Hierarchy trees; the turning icon beside the reference's.
 
 #### Tree tables
 
@@ -1076,6 +1086,7 @@ chooses its viewer with one.
 - **Missing:**
   - The widgets File System Sync, Power Save Mode, Git Branch and Memory Indicator, and Status Text. Dragging a widget to
     another place.
+  - The description of the menu entry under the mouse, which shows there when the navigation bar is elsewhere or hidden.
   - Only language servers and their installation show as background tasks; Git's, search's and
     others don't yet.
   - Auto Show of the Processes popup, pausing tasks, the indexing banner in the popup, progress in

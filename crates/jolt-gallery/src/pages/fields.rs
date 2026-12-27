@@ -296,6 +296,7 @@ pub fn search_fields(_: &mut Window, cx: &mut App) -> Content {
             let (chosen, reset) = (value.clone(), value.clone());
             FilterComponent::new(id, name)
                 .value(value.borrow().clone())
+                .tooltip(value.borrow().clone())
                 .on_show_popup(move |bounds, window, cx| {
                     let chosen = chosen.clone();
                     let choose = move |choice, cx: &mut App| {

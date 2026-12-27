@@ -434,6 +434,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `crates/jolt-workbench/src/place_history.rs`.
 - **Fork:** let the places follow edits.
 
+### A loading tree offers to cancel, and doesn't
+
+- **IntelliJ:** the icon that turns in a tree's corner has the tooltip "Update is in progress. Click to cancel"
+  (`Tree.updateBusy`), but no tree listens for the click.
+- **Jolt:** `Tree::set_busy` in `crates/jolt-ui/src/tree.rs`.
+- **Fork:** cancel, or say only that it's loading.
+
 ### A moving pointer keeps a tooltip up for good
 
 - **IntelliJ:** `HelpTooltip` keeps one alarm (`popupAlarm`) for showing and hiding. Once the tooltip
@@ -1135,13 +1142,6 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   the opposite order.
 - **Jolt:** `"Unsplit"` in `crates/jolt-workbench/src/editor_area/groups.rs`.
 - **Fork:** keep their order, and leave them on the side they were on.
-
-### A tab's tooltip stays the icon's
-
-- **IntelliJ:** `HelpTooltipManager` sets the new title when the pointer moves on from a tab's icon to its name, but the
-  tooltip that shows keeps the icon's text.
-- **Jolt:** `HelpTooltip::by_place` in `crates/jolt-ui/src/help_tooltip.rs`.
-- **Fork:** show the new text, or one tooltip with both.
 
 ### An editor drag label uses the dialog color and loses tab actions
 

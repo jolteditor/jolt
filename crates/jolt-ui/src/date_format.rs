@@ -53,6 +53,12 @@ pub fn date_time(time: i64) -> String {
     format!("{}, {}", date.format("%d/%m/%Y"), date.format(TIME_FORMAT))
 }
 
+/// `DateFormatUtil.formatDate` and `formatTimeWithSeconds` after it.
+pub fn date_time_with_seconds(time: i64) -> String {
+    let Some(date) = Local.timestamp_opt(time, 0).single() else { return String::new() };
+    date.format("%d/%m/%Y %-I:%M:%S\u{202F}%P").to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

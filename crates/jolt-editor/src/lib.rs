@@ -100,4 +100,4 @@ pub use settings::{
 };
 pub use text_completion::TextCompletion;
 pub use text_field::{EditorTextField, Outline};
-pub use web_links::links_in;
+pub use web_links::{links_in, with_links};

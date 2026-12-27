@@ -291,8 +291,10 @@ impl ClipboardDiff {
             // Not a file of the project (`GitIndexVirtualFile`).
             SideContent::Staged(editor) => DiffSide { inspected: jolt_editor::Inspected::Partly, ..DiffSide::document(&editor, title) },
         };
-        let left = side(left, DiffTitle { revision: left_title, path: left_path, has_plain_revision });
-        let right = side(right, DiffTitle { revision: right_title, path: right_path, has_plain_revision });
+        // `DiffEditorTitleDetails.getFilePathLabel`.
+        let full = |side: usize| revisions[side].as_ref().map(|(_, path)| crate::search_everywhere::user_home_relative(path));
+        let left = side(left, DiffTitle { revision: left_title, path: left_path, full_path: full(0), has_plain_revision });
+        let right = side(right, DiffTitle { revision: right_title, path: right_path, full_path: full(1), has_plain_revision });
         let mut diff = Self::with_viewer(crate::change_diff::tab_title(&title).into(), [left, right], change_list, window, cx);
         diff.chain = chain;
         diff.counter = counter;

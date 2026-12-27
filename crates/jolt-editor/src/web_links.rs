@@ -70,6 +70,17 @@ pub fn links_in(text: &str) -> Vec<(Range<usize>, String)> {
     links
 }
 
+/// A plain text as HTML with its addresses as links (`IssueLinkHtmlRenderer.formatTextWithLinks`).
+pub fn with_links(text: &str) -> String {
+    let escape = jolt_ui::notification_balloon::escape_html;
+    let (mut html, mut end) = (String::new(), 0);
+    for (range, address) in links_in(text) {
+        html += &format!("{}<a href=\"{}\">{}</a>", escape(&text[end..range.start]), escape(&address), escape(&text[range.clone()]));
+        end = range.end;
+    }
+    html + &escape(&text[end..])
+}
+
 /// The addresses that lead somewhere in the characters `range`, which are whole lines.
 pub(crate) fn web_links(document: &Document, range: Range<usize>) -> Vec<WebLink> {
     let Some(syntax) = document.syntax() else { return Vec::new() };

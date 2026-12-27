@@ -442,7 +442,7 @@ impl RenderOnce for Breadcrumbs {
         let id = ElementId::NamedChild(std::sync::Arc::new(self.id), "tooltip".into());
         let element = div().id(id.clone()).flex_none().child(element);
         let tooltips: Vec<_> = self.crumbs.into_iter().map(|crumb| crumb.tooltip).collect();
-        let tooltip = HelpTooltip::by_place(move |at| tooltips[row.crumb_at(at.x.into(), at.y.into())?].clone());
+        let tooltip = HelpTooltip::by_place(move |at, _| tooltips[row.crumb_at(at.x.into(), at.y.into())?].clone());
         tooltip.known_after_entering().not_html().install_on(element, id, window, cx)
     }
 }

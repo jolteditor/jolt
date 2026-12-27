@@ -293,7 +293,7 @@ pub fn context_help() -> AnyElement {
 /// `ContextHelpLabel.create`: that icon with a tooltip.
 pub fn context_help_for(id: &'static str, description: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyElement {
     use crate::help_tooltip::{Alignment, HelpTooltip};
-    let tooltip = HelpTooltip::new("").description(description).location(Alignment::HelpButton);
+    let tooltip = HelpTooltip::new("").description(description).never_hide_on_timeout().location(Alignment::HelpButton);
     tooltip.install_on(div().id(id).relative().child(context_help()), id, window, cx).into_any_element()
 }
 

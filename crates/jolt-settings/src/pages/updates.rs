@@ -179,11 +179,12 @@ impl Render for UpdatesPage {
                     button = button.on_click(move |_, window, cx| check(window, cx));
                 }
                 let last = last_checked(&options, cx);
-                rows.push(
-                    Row::new(vec![Cell::button(button, label, width), Cell::comment_right(&last, window, cx)])
-                        .top_gap(SMALL_ROW_GAP)
-                        .bottom_gap(SMALL_ROW_GAP),
-                );
+                let last = Cell::comment_right(&last, window, cx);
+                let last = match options.last_checked {
+                    Some(time) => last.tooltip("updates-last-check", jolt_ui::date_format::date_time_with_seconds(time)),
+                    None => last,
+                };
+                rows.push(Row::new(vec![Cell::button(button, label, width), last]).top_gap(SMALL_ROW_GAP).bottom_gap(SMALL_ROW_GAP));
             }
         }
         let (form, width, height) = layout(rows, Some(self.width), window, cx);

@@ -106,7 +106,7 @@ impl GroupDialog {
         });
         let height = jolt_ui::checkbox::HEIGHT;
         let tooltip = SharedString::from(message(BUNDLE, "dialog.group.help.tooltip", &[], cx));
-        let tooltip = HelpTooltip::by_place(move |_| Some(tooltip.clone()));
+        let tooltip = HelpTooltip::by_place(move |_, _| Some(tooltip.clone()));
         let id = "bookmark-list-help";
         let icon = div().absolute().top(px(((height - HELP_ICON) / 2.).floor())).child(jolt_ui::form::context_help());
         let help = div().id(id).relative().w(px(HELP_ICON)).h(px(height)).child(icon);

@@ -1472,6 +1472,7 @@ impl SearchEverywhere {
             let bounds = self.scope_bounds.clone();
             let button = ActionButtonWithText::new("se-scope", text)
                 .when_some(mnemonic, |button, index| button.mnemonic(index))
+                .description(scope_description(cx))
                 .on_click(cx.listener(|this, _, window, cx| this.choose_scope(window, cx)));
             let track = gpui::canvas(move |own, _, _| bounds.set(own), |_, _, _, _| {}).absolute().top_0().left_0().size_full();
             controls.push(div().relative().child(button).child(track).into_any_element());
@@ -1949,6 +1950,12 @@ fn ide_message_with(key: &str, args: &[&str], cx: &App) -> String {
 
 fn find_message(key: &str, cx: &App) -> String {
     message("messages.FindBundle", key, cx)
+}
+
+/// The description of the scope's button (`ScopeChooserAction.update`), with the keys of its letters (`MnemonicHelper`).
+fn scope_description(cx: &App) -> String {
+    let key = |letter: &str| jolt_ui::keymap_text::modifiers_text(cfg!(target_os = "macos"), true, false, false) + letter;
+    crate::main_menu::message("messages.LangBundle", "action.choose.scope.p.toggle.scope.description", &[&key("O"), &key("P")], cx)
 }
 
 #[cfg(test)]

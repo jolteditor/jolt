@@ -44,6 +44,8 @@ pub struct FilterComponent {
     id: ElementId,
     name: SharedString,
     value: Option<SharedString>,
+    /// The whole value, which its text may cut (`getToolTipText`).
+    tooltip: Option<SharedString>,
     enabled: bool,
     focus: Option<FocusHandle>,
     on_show_popup: Option<BoundsHandler>,
@@ -52,12 +54,26 @@ pub struct FilterComponent {
 
 impl FilterComponent {
     pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), name: name.into(), value: None, enabled: true, focus: None, on_show_popup: None, on_reset: None }
+        Self {
+            id: id.into(),
+            name: name.into(),
+            value: None,
+            tooltip: None,
+            enabled: true,
+            focus: None,
+            on_show_popup: None,
+            on_reset: None,
+        }
     }
 
     /// The value the filter is set to (`getCurrentText` with `isValueSelected`), or none.
     pub fn value(mut self, value: Option<SharedString>) -> Self {
         self.value = value;
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: Option<SharedString>) -> Self {
+        self.tooltip = tooltip;
         self
     }
 
@@ -201,7 +217,13 @@ impl RenderOnce for FilterComponent {
         let key_popup = self.on_show_popup.clone();
         let key_bounds = bounds.clone();
         let key_reset = self.on_reset.clone();
-        div()
+        let tooltip = self.tooltip.clone().map(|text| {
+            // The icon is a component of its own.
+            let (component, icon) = (bounds.clone(), px(ICON_SIZE + BORDER_SIZE + INNER_BORDER));
+            crate::help_tooltip::HelpTooltip::by_place(move |at, _| (at.x < component.get().size.width - icon).then(|| text.clone()))
+        });
+        let tooltip_id = ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "tooltip".into());
+        let component = div()
             .id(self.id)
             .group(group.clone())
             .relative()
@@ -269,6 +291,12 @@ impl RenderOnce for FilterComponent {
                 {
                     show(bounds.get(), window, cx);
                 }
-            })
+            });
+        // The tooltip listens to the mouse coming and going too, so it is another element's.
+        let owner = div().id(tooltip_id.clone()).flex_none().child(component);
+        match tooltip {
+            Some(tooltip) => tooltip.install_on(owner, tooltip_id, window, cx),
+            None => owner,
+        }
     }
 }

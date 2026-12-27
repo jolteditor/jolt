@@ -8,6 +8,7 @@
 //! The tooltip that shows once the mouse rests on a component (`HelpTooltip`): a title with its shortcut, a description and a
 //! link, in a window of its own.
 
+use crate::documentation_pane::{HtmlLabel, PlacedLabel};
 use crate::popup_window::PopupCornerType;
 use crate::wrapped_text::{self, Run};
 use crate::{ActiveTheme, Insets};
@@ -29,6 +30,8 @@ const HIDE_DELAY: Duration = Duration::from_millis(150);
 const PANEL_HIDE_DELAY: Duration = Duration::from_millis(500);
 // ide.helptooltip.regular.dismissDelay
 const DISMISS_DELAY: Duration = Duration::from_millis(10000);
+// ide.helptooltip.full.dismissDelay
+const MULTILINE_DISMISS_DELAY: Duration = Duration::from_millis(30000);
 
 /// Where a tooltip shows relative to its owner (`HelpTooltip.Alignment`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -83,6 +86,7 @@ pub struct HelpTooltip {
     alignment: Alignment,
     initial_delay: Duration,
     hide_delay: Duration,
+    never_hides: bool,
 }
 
 /// A popup's content that shows in place of a tooltip's.
@@ -96,19 +100,19 @@ pub struct PopupPanel {
 type PanelOf = std::rc::Rc<dyn Fn(&mut Window, &mut App) -> Option<PopupPanel>>;
 
 /// The title for a point in the owner, or none where it has no tooltip (`JComponent.getToolTipText(MouseEvent)`).
-pub type TitleAt = std::rc::Rc<dyn Fn(Point<Pixels>) -> Option<SharedString>>;
+pub type TitleAt = std::rc::Rc<dyn Fn(Point<Pixels>, &App) -> Option<SharedString>>;
 
 impl HelpTooltip {
-    /// A component's own tooltip text (`setToolTipText`, shown by `HelpTooltipManager`), by the place of the pointer. One that
-    /// shows already keeps its text when the pointer goes on to another part.
-    pub fn by_place(title_at: impl Fn(Point<Pixels>) -> Option<SharedString> + 'static) -> Self {
+    /// A component's own tooltip text (`setToolTipText`, shown by `HelpTooltipManager`), by the place of the pointer. Once the
+    /// pointer rests on a part with another text, that one shows.
+    pub fn by_place(title_at: impl Fn(Point<Pixels>, &App) -> Option<SharedString> + 'static) -> Self {
         Self { title_at: Some(std::rc::Rc::new(title_at)), ..Self::new("") }
     }
 
     /// The tooltip with the pointer at `mouse` in its owner.
-    fn at(&self, mouse: Point<Pixels>) -> Option<std::borrow::Cow<'_, Self>> {
+    fn at(&self, mouse: Point<Pixels>, cx: &App) -> Option<std::borrow::Cow<'_, Self>> {
         match &self.title_at {
-            Some(title_at) => title_at(mouse).map(|title| std::borrow::Cow::Owned(Self { title, title_at: None, ..self.clone() })),
+            Some(title_at) => title_at(mouse, cx).map(|title| std::borrow::Cow::Owned(Self { title, title_at: None, ..self.clone() })),
             None => Some(std::borrow::Cow::Borrowed(self)),
         }
     }
@@ -140,6 +144,7 @@ impl HelpTooltip {
             alignment: Alignment::Cursor,
             initial_delay: INITIAL_RESHOW_DELAY,
             hide_delay: HIDE_DELAY,
+            never_hides: false,
         }
     }
 
@@ -199,6 +204,12 @@ impl HelpTooltip {
         self
     }
 
+    /// It stays for as long as the pointer does (`setNeverHideOnTimeout`), as on a help button.
+    pub fn never_hide_on_timeout(mut self) -> Self {
+        self.never_hides = true;
+        self
+    }
+
     /// How long it stays once the pointer leaves the owner (`setHideDelay`).
     pub fn hide_delay(mut self, delay: Duration) -> Self {
         self.hide_delay = delay;
@@ -229,7 +240,7 @@ impl HelpTooltip {
                 move |hovered, window, cx| {
                     let mouse = window.mouse_position();
                     state.update(cx, |state, cx| match *hovered {
-                        true if tooltip.at(mouse - state.owner.origin).is_none() => {}
+                        true if tooltip.at(mouse - state.owner.origin, cx).is_none() => {}
                         true if tooltip.known_after_entering => state.mouse_moved_in(mouse, cx),
                         true => state.mouse_entered(&tooltip, mouse, cx),
                         false => state.mouse_exited(&tooltip, cx),
@@ -243,7 +254,7 @@ impl HelpTooltip {
                     if event.pressed_button.is_some() {
                         return state.update(cx, |state, cx| state.hide_popup(true, cx));
                     }
-                    state.update(cx, |state, cx| match (tooltip.at(event.position - state.owner.origin).is_some(), state.hovered) {
+                    state.update(cx, |state, cx| match (tooltip.at(event.position - state.owner.origin, cx).is_some(), state.hovered) {
                         (true, true) => state.mouse_moved(event.position, cx),
                         (true, false) if tooltip.title_at.is_some() => state.mouse_moved_in(event.position, cx),
                         (true, false) => state.mouse_entered(&tooltip, event.position, cx),
@@ -346,8 +357,30 @@ impl<E: StatefulInteractiveElement + ParentElement + IntoElement + 'static> gpui
     }
 }
 
+/// Hides components' own tooltips before an action (`IdeTooltipManager`'s `AnActionListener`): one of the keymap, as the mouse's
+/// presses hide them anyway.
+pub(crate) fn hide_on_actions(cx: &mut App) {
+    cx.observe_keystrokes(|event, _, cx| {
+        if event.action.is_none() {
+            return;
+        }
+        let live: Vec<_> = STATES.with(|states| states.borrow().iter().filter_map(|state| state.upgrade()).collect());
+        for state in live {
+            state.update(cx, |state, cx| {
+                let is_own = state.tooltip.as_ref().is_some_and(|tooltip| tooltip.title_at.is_some());
+                if is_own && (state.popup.is_some() || state.initial_show_scheduled) {
+                    state.hide_popup(true, cx);
+                }
+            });
+        }
+    })
+    .detach();
+}
+
 /// A shown tooltip: its owner's bounds and the pointer in them when it showed.
 struct Popup {
+    /// `myToolTipText`: a component's own text, which goes by the place of the pointer.
+    text: Option<SharedString>,
     owner: Bounds<Pixels>,
     mouse: Point<Pixels>,
 }
@@ -416,6 +449,12 @@ impl State {
         self.owner_window.is_some_and(|owner| crate::popup_window::owns_popup(owner.window_id()))
     }
 
+    /// The component's own text where the pointer is (`getToolTipText`).
+    fn own_text(&self, cx: &App) -> Option<SharedString> {
+        let title_at = self.tooltip.as_ref()?.title_at.as_ref()?;
+        title_at(self.pointer - self.owner.origin, cx)
+    }
+
     fn mouse_entered(&mut self, tooltip: &HelpTooltip, mouse: Point<Pixels>, cx: &mut Context<Self>) {
         self.hovered = true;
         self.pointer = mouse;
@@ -462,17 +501,18 @@ impl State {
                     return;
                 }
                 state.initial_show_scheduled = false;
+                // One that shows stays, unless the pointer is at another text by now.
+                let text = state.own_text(cx);
+                let stays = state.popup.as_ref().is_some_and(|popup| text.is_none() || text == popup.text);
                 // A drag in progress keeps the pointer's events with the dragged component.
-                if state.popup.is_some() || cx.has_active_drag() || (state.pressed && state.owns_popup()) {
+                if stays || cx.has_active_drag() || (state.pressed && state.owns_popup()) {
                     return;
                 }
+                state.close_window(cx);
                 // `HelpTooltip`'s popup shows at once (`AbstractPopup` has no fade).
-                state.popup = Some(Popup { owner: state.owner, mouse: mouse - state.owner.origin });
+                state.popup = Some(Popup { text, owner: state.owner, mouse: mouse - state.owner.origin });
                 state.shown += 1;
                 state.open_window(cx);
-                if state.tooltip.as_ref().is_none_or(|tooltip| tooltip.panel.is_none()) {
-                    state.schedule_hide(true, DISMISS_DELAY, cx);
-                }
                 cx.notify();
             });
         })
@@ -516,7 +556,9 @@ impl State {
             return;
         };
         let (owner, mouse, showing) = (popup.owner, popup.mouse, self.shown);
-        let Some(tooltip) = tooltip.at(self.pointer - owner.origin).map(|tooltip| std::rc::Rc::new(tooltip.into_owned())) else { return };
+        let Some(tooltip) = tooltip.at(self.pointer - owner.origin, cx).map(|tooltip| std::rc::Rc::new(tooltip.into_owned())) else {
+            return;
+        };
         let state = cx.weak_entity();
         cx.defer(move |cx| {
             let opened = cx.update_window(owner_window, |_, window, cx| {
@@ -571,11 +613,18 @@ impl State {
                     display_id: window.display(cx).map(|display| display.id()),
                     ..Default::default()
                 };
-                Some((shown_as, options, panel))
+                let dismissal = if layout.multiline { MULTILINE_DISMISS_DELAY } else { DISMISS_DELAY };
+                let dismissal = (panel.is_none() && !tooltip.never_hides).then_some(dismissal);
+                Some((shown_as, options, panel, dismissal))
             });
-            let Ok(Some((shown_as, options, panel))) = opened else { return };
+            let Ok(Some((shown_as, options, panel, dismissal))) = opened else { return };
             if let Some(state) = state.upgrade() {
-                state.update(cx, |state, _| state.shown_as = shown_as);
+                state.update(cx, |state, cx| {
+                    state.shown_as = shown_as;
+                    if let Some(delay) = dismissal {
+                        state.schedule_hide(true, delay, cx);
+                    }
+                });
             }
             let view_state = state.clone();
             let task = cx.open_window(options, move |window, cx| {
@@ -643,7 +692,7 @@ impl gpui::Render for TooltipWindow {
         let (is_panel, hide_delay) = (self.panel.is_some(), tooltip.hide_delay);
         let panel = match &self.panel {
             Some(panel) => (panel.render)(window, cx),
-            None => layout.render_with_link(on_link, unported_link, cx).into_any_element(),
+            None => layout.render_with_link(on_link, unported_link, window, cx).into_any_element(),
         };
         // `OverTipMouseListener`: the pointer over the tooltip keeps it; leaving it hides it.
         let state = self.state.clone();
@@ -693,6 +742,8 @@ pub fn fit_to_screen(rect: &mut Bounds<Pixels>, screen: Bounds<Pixels>) {
 /// then the description's paragraphs (`Paragraph`), in a `VerticalLayout` with
 /// `HelpTooltip.verticalGap` between them, inside the text border.
 struct TipLayout {
+    /// The title, if it has more in it than lines of text.
+    rich: Option<PlacedLabel>,
     rows: Vec<TipRow>,
     /// `isMultiline`: the text border and the corners are a multiline tooltip's.
     multiline: bool,
@@ -768,9 +819,20 @@ impl TipLayout {
         // `HelpTooltip.maxWidth`: a label wider than this wraps in a `<div>` this wide.
         let max_width = px(t.int("HelpTooltip.maxWidth", 250) as f32);
         // `XmlStringUtil.stripHtml`.
-        let title = if not_html { title.as_ref() } else { title.trim_start_matches("<html>").trim_end_matches("</html>") };
+        let title = if not_html { title.to_string() } else { title.trim_start_matches("<html>").trim_end_matches("</html>").to_owned() };
+        // HTML shows a line's end as a space, one with those around it.
+        let title = if !not_html && title.contains('\n') {
+            title.split([' ', '\n']).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
+        } else {
+            title
+        };
+        let title = title.as_str();
         let slanted =
             title.strip_prefix("<i>").filter(|_| !not_html).and_then(|title| title.split_once("</i>")).map(|(slanted, _)| slanted);
+        // A title with paragraphs or a list in it.
+        let label = Some(title).filter(|title| !not_html && HtmlLabel::needed_for(title));
+        let label = label.map(|title| HtmlLabel::new(title, header_size, foreground, cx));
+        let (mut rich, mut wraps) = (None::<PlacedLabel>, false);
         let mut rows = Vec::new();
         let mut width = px(0.);
         let mut multiline = false;
@@ -834,7 +896,7 @@ impl TipLayout {
                     Some(shortcut) => line.strip_suffix(&format!("\u{a0}\u{a0}{shortcut}")).unwrap_or(&line).to_owned(),
                     None => line,
                 };
-                let gap_before = if index == 0 && !rows.is_empty() { gap } else { 0 };
+                let gap_before = if index == 0 && (!rows.is_empty() || label.is_some()) { gap } else { 0 };
                 let slanted = slanted.filter(|slanted| index == 0 && text.starts_with(*slanted));
                 let text = text[slanted.map_or(0, str::len)..].to_owned();
                 let slanted = slanted.map(|slanted| slanted.to_owned().into());
@@ -850,7 +912,12 @@ impl TipLayout {
                 });
             }
         };
-        if !title.is_empty() {
+        if let Some(label) = &label {
+            let natural = label.natural_width(window, cx).ceil();
+            let placed = label.place(natural.min(max_width.into()), window, cx);
+            wraps = natural > f32::from(max_width) || placed.lines > 1;
+            rich = Some(placed);
+        } else if !title.is_empty() {
             let title =
                 title.strip_prefix("<i>").and_then(|title| title.split_once("</i>")).map_or(title.to_string(), |(a, b)| format!("{a}{b}"));
             let text = match shortcut {
@@ -859,11 +926,13 @@ impl TipLayout {
             };
             component(text.split("<br>").map(|line| line.trim().to_owned()).collect(), shortcut, header_size, foreground);
         }
-        // Paragraphs split at `<p>` (`PARAGRAPH_SPLITTER`).
-        let paragraphs: Vec<&str> = description.map(|d| d.split("<p>").filter(|p| !p.is_empty()).collect()).unwrap_or_default();
+        // `PARAGRAPH_SPLITTER`.
+        let split = |text: &'static str| move |part: &str| part.split(text).map(str::to_owned).collect::<Vec<_>>();
+        let paragraphs = description.map(|text| split("<p>")(text).iter().flat_map(|part| split("<p/>")(part)).collect::<Vec<_>>());
+        let paragraphs: Vec<String> = paragraphs.unwrap_or_default().into_iter().filter(|part| !part.is_empty()).collect();
         let several = paragraphs.len() > 1;
         for paragraph in paragraphs {
-            component(html_lines(paragraph), None, description_size, if title.is_empty() { foreground } else { info });
+            component(html_lines(&paragraph), None, description_size, if title.is_empty() { foreground } else { info });
         }
         // The link (`MyActionLink`): the description's font, `ToolTip.linkForeground`.
         if let Some(link) = link {
@@ -878,14 +947,15 @@ impl TipLayout {
             width = width.max(crate::text_metrics::java_string_width(link, &link_font, size, window) + px(2. * LINK_FOCUS_INSET));
         }
         // `textBorder`: a title with a description, or a description with a link, is multiline.
-        multiline |= several || description.is_some_and(|d| !d.is_empty()) && (!title.is_empty() || link.is_some());
+        multiline |= wraps || several || description.is_some_and(|d| !d.is_empty()) && (!title.is_empty() || link.is_some());
         let insets = if multiline {
             t.defaults().insets("HelpTooltip.defaultTextBorderInsets").unwrap_or(Insets::new(12, 16, 16, 16))
         } else {
             t.defaults().insets("HelpTooltip.smallTextBorderInsets").unwrap_or(Insets::new(8, 12, 9, 12))
         };
         let height = rows.iter().map(|row| row.metrics.height + row.gap_before).sum::<i32>();
-        Self { rows, multiline, insets, width, height, shortcut_color: None }
+        let (rich_width, rich_height) = rich.as_ref().map_or((0., 0), |label| (label.size.width, label.size.height as i32));
+        Self { rich, rows, multiline, insets, width: width.max(px(rich_width)), height: height + rich_height, shortcut_color: None }
     }
 
     fn size(&self) -> gpui::Size<Pixels> {
@@ -957,7 +1027,8 @@ impl TipLayout {
     }
 
     /// The panel, its link running `on_link` when clicked, marked unported when it does nothing.
-    fn render_with_link(self, on_link: Option<LinkAction>, unported_link: bool, cx: &App) -> gpui::Div {
+    fn render_with_link(mut self, on_link: Option<LinkAction>, unported_link: bool, window: &mut Window, cx: &mut App) -> gpui::Div {
+        let rich = self.rich.take().map(|label| label.render(window, cx));
         let t = cx.theme();
         let bg = t.color_chain(&["ToolTip.background", "Popup.background"], 0x26282C);
         let insets = self.insets;
@@ -975,6 +1046,7 @@ impl TipLayout {
             .pb(px(insets.bottom as f32))
             .pl(px(insets.left as f32))
             .pr(px(insets.right as f32))
+            .children(rich)
             .child(self.rows_element(on_link, unported_link, cx))
     }
 }
@@ -991,8 +1063,15 @@ impl TipPanel {
 
 impl gpui::Render for TipPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        TipLayout::new(&self.0, false, None, None, None, window, cx).render_with_link(None, false, cx)
+        TipLayout::new(&self.0, false, None, None, None, window, cx).render_with_link(None, false, window, cx)
     }
+}
+
+/// A component with a tooltip text of its own (`setToolTipText`), shown over all of it.
+pub fn tipped(id: impl Into<ElementId>, text: impl Into<SharedString>, component: impl IntoElement) -> WithHelp<gpui::Stateful<gpui::Div>> {
+    let (id, text) = (id.into(), text.into());
+    let owner = div().id(id.clone()).relative().child(component);
+    HelpTooltip::by_place(move |_, _| Some(text.clone())).wrap(owner, id)
 }
 
 /// The help tooltip shared by toolbar buttons and status widgets: a title shown below the pointer.
@@ -1011,6 +1090,98 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+
+    struct Owner(HelpTooltip);
+
+    impl gpui::Render for Owner {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0.clone().install_on(div().id("owner").size_full(), "help", window, cx)
+        }
+    }
+
+    /// For how many seconds a tooltip shows while the pointer rests on its owner, up to 40.
+    fn shown_for(tooltip: HelpTooltip, cx: &mut TestAppContext) -> usize {
+        let (_, mut cx) = cx.add_window_view(|_, _| Owner(tooltip));
+        cx.run_until_parked_with_frame();
+        cx.simulate_mouse_move(point(px(20.), px(20.)), None, gpui::Modifiers::default());
+        cx.advance_clock(INITIAL_RESHOW_DELAY);
+        let mut seconds = 0;
+        while seconds < 40 && cx.windows().len() > 1 {
+            cx.advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            seconds += 1;
+        }
+        cx.update(|window, _| window.remove_window());
+        seconds
+    }
+
+    #[gpui::test]
+    fn longer_tooltips_stay_longer(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        assert_eq!(shown_for(HelpTooltip::new("Build"), cx), 10);
+        assert_eq!(shown_for(HelpTooltip::new("Build").description("Makes it."), cx), 30);
+        assert_eq!(shown_for(HelpTooltip::new("").description("Makes it."), cx), 10);
+        assert_eq!(shown_for(HelpTooltip::new("").description("Makes it.").never_hide_on_timeout(), cx), 40);
+    }
+
+    #[gpui::test]
+    fn another_parts_text_replaces_the_shown_one(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let by_place = HelpTooltip::by_place(|at, _| match f32::from(at.x) {
+            ..20. => Some("One".into()),
+            ..40. => Some("Two".into()),
+            _ => None,
+        });
+        let (_, mut cx) = cx.add_window_view(|_, _| Owner(by_place));
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            let shown = cx.update(|_, cx| describe_shown(cx));
+            shown.first().map(|shown| shown.split('\t').next().unwrap().to_owned())
+        };
+        let move_to = |x: f32, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_mouse_move(point(px(x), px(5.)), None, gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        move_to(5., cx);
+        cx.advance_clock(Duration::from_millis(1300));
+        assert_eq!(shown(cx).as_deref(), Some("One"));
+        move_to(25., cx);
+        assert_eq!(shown(cx).as_deref(), Some("One"));
+        cx.advance_clock(RESHOW_DELAY);
+        assert_eq!(shown(cx).as_deref(), Some("Two"));
+        move_to(45., cx);
+        assert_eq!(shown(cx), None);
+        // Typing leaves it, and an action hides it.
+        cx.update(|_, cx| {
+            cx.bind_keys([gpui::KeyBinding::new("cmd-k", crate::PerformAction { id: "Some".into() }, None)]);
+            cx.on_action(|_: &crate::PerformAction, _| {});
+        });
+        move_to(5., cx);
+        cx.advance_clock(Duration::from_millis(1300));
+        cx.simulate_keystrokes("a");
+        assert_eq!(shown(cx).as_deref(), Some("One"));
+        cx.simulate_keystrokes("cmd-k");
+        assert_eq!(shown(cx), None);
+    }
+
+    #[gpui::test]
+    fn a_title_with_a_list(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let mut cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            let title =
+                "<html>See <code>git reset</code>:<ul><li><b>Mixed</b> resets</li><li><b>Hard</b> as <em>well</em></li></ul></html>";
+            let layout = TipLayout::new(&title.into(), false, None, None, None, window, cx);
+            let label = layout.rich.expect("a label");
+            assert_eq!((label.lines, layout.rows.len()), (3, 0));
+            assert!(layout.multiline);
+            // The lines, and the list's margins above and under it, in whole pixels.
+            let line = crate::FontMetrics::new(&cx.theme().ui_font_family, cx.theme().ui_font_size, gpui::FontWeight::NORMAL, cx).height;
+            assert_eq!(label.size.height, (3 * line + 2 * 13) as f32);
+        });
+    }
 
     #[gpui::test]
     fn a_word_fits_with_the_space_after_it(cx: &mut TestAppContext) {

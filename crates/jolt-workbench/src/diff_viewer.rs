@@ -429,6 +429,8 @@ fn compare_tracked(left: &str, right: &str, policies: Policies) -> Option<Compar
 pub struct DiffTitle {
     pub revision: String,
     pub path: Option<String>,
+    /// The path as its tooltip has it, from the user's home on.
+    pub full_path: Option<String>,
     /// Whether the revision beside the path is in a plain label, not in a text pane (`ContentRevisionLabel`).
     pub has_plain_revision: bool,
 }
@@ -1797,8 +1799,12 @@ impl SimpleDiffViewer {
         row = match &title.path {
             Some(path) => {
                 let caret_width = if title.has_plain_revision { 0. } else { jolt_ui::text_metrics::TEXT_PANE_CARET_WIDTH };
+                let text = SharedString::from(jolt_ui::notification_balloon::escape_html(title.full_path.as_ref().unwrap_or(path)));
+                let tooltip = jolt_ui::help_tooltip::HelpTooltip::by_place(move |_, _| Some(text.clone()));
+                // The label takes the rest of the row.
+                let label = div().id(("diff-path", side)).flex_1().min_w_0().overflow_hidden().text_color(path_color).child(path.clone());
                 row.child(revision.w(px(revision_width + caret_width + REVISION_LABEL_IPAD)))
-                    .child(div().min_w_0().overflow_hidden().text_color(path_color).child(path.clone()))
+                    .child(tooltip.wrap(label, ("diff-path-tooltip", side)))
             }
             None => row.child(revision),
         };

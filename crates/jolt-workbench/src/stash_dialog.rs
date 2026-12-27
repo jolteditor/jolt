@@ -21,6 +21,7 @@ use jolt_ui::form_layout::{Cell, Padding, Row, layout, layout_dialog};
 use jolt_ui::popup_menu::ContextMenu;
 
 use crate::commit_message::{self, CommitMessage};
+use crate::main_menu::git_message;
 use crate::message_history::{self, FieldBounds};
 
 const ROOT_LABEL: &str = "Git \u{1B}Root:";
@@ -145,15 +146,26 @@ impl StashDialog {
         // `CommitMessage` is a panel: the DSL gives it no component gaps.
         message_cell.is_panel = true;
         vec![
-            Row::labeled(ROOT_LABEL, vec![Cell::combo(self.root.clone(), combo_width)]),
-            Row::labeled(BRANCH_LABEL, vec![Cell::label(self.branch.clone(), window, cx)]),
+            Row::labeled(
+                ROOT_LABEL,
+                vec![Cell::combo(self.root.clone(), combo_width).tooltip("stash-root-tip", git_message("common.git.root.tooltip", cx))],
+            ),
+            Row::labeled(
+                BRANCH_LABEL,
+                vec![
+                    Cell::label(self.branch.clone(), window, cx)
+                        .tooltip("stash-branch-tip", git_message("common.current.branch.tooltip", cx)),
+                ],
+            ),
             Row::new(vec![message_label, Cell::new(history, toolbar_width, toolbar_height, Padding::default(), None)]),
             Row::new(vec![message_cell]),
             Row::new(vec![
-                toggle("stash-keep-index", KEEP_INDEX, self.keep_index, |this, checked| this.keep_index = checked),
+                toggle("stash-keep-index", KEEP_INDEX, self.keep_index, |this, checked| this.keep_index = checked)
+                    .tooltip("stash-keep-index-tip", git_message("stash.keep.index.tooltip", cx)),
                 toggle("stash-include-untracked", INCLUDE_UNTRACKED, self.include_untracked, |this, checked| {
                     this.include_untracked = checked
-                }),
+                })
+                .tooltip("stash-include-untracked-tip", git_message("stash.include.untracked.tooltip", cx)),
             ]),
         ]
     }
