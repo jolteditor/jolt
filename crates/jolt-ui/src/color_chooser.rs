@@ -30,16 +30,18 @@ use crate::form::{self, BorderedField};
 use crate::help_tooltip::HelpTooltip;
 use crate::ide_tooltip::{IdeTooltips, TooltipLook};
 use crate::mouse_drag::track_drag;
+use crate::pipette::{self, Look, Pipette, PipetteEvent};
 use crate::popup_menu::ActionTexts;
 use crate::text_field::{Filtered, TextField, TextFieldEvent, TextFilter};
 use crate::text_metrics::java_string_width;
-use crate::unported::Unported as _;
 use crate::wheel::{SCROLL_AMOUNT, Wheel};
 use crate::{ActiveTheme as _, FontMetrics};
 
 const BUNDLE: &str = "messages.IdeBundle";
 /// How long a text rests before it counts (`update`).
 const UPDATE_DELAY: Duration = Duration::from_millis(300);
+/// How long a color that the pipette is over waits before it counts (`updatePipette`).
+const PIPETTE_DELAY: Duration = Duration::from_millis(300);
 /// `ColorPicker`'s border, above and at the sides.
 const BORDER: f32 = 5.;
 /// `ColorPreviewComponent.getPreferredSize`, the pipette's button beside it and the border over the fields.
@@ -104,6 +106,9 @@ pub struct ColorChooser {
     places: [Rc<Cell<Bounds<Pixels>>>; 3],
     turns: Wheel,
     typed: Option<(usize, Task<()>)>,
+    /// The pipette while it picks a color from the screen, and the color that it is over, until it counts.
+    pipette: Option<(Entity<Pipette>, Subscription)>,
+    coming: Option<Task<()>>,
     image: Option<((f32, u32, u8), Arc<RenderImage>)>,
     width: f32,
     /// The fields' widths, from the texts they had when they were laid out.
@@ -235,6 +240,8 @@ impl ColorChooser {
             places: Default::default(),
             turns: Wheel::default(),
             typed: None,
+            pipette: None,
+            coming: None,
             image: None,
             width: 0.,
             field_widths: [0.; 4],
@@ -304,6 +311,34 @@ impl ColorChooser {
         self.hsb = rgb_to_hsb(color);
         self.opacity = color.a;
         self.brightness_value = 255 - (self.hsb[2] * 255.) as i32;
+    }
+
+    /// `setColor`: takes a color from elsewhere, which the wheel shows as well.
+    fn set_color(&mut self, color: Color, cx: &mut Context<Self>) {
+        self.take(color, cx);
+        self.show_on_wheel(color);
+    }
+
+    /// Picks a color from the screen (`myPicker`), or gives the one before back.
+    fn pick_from_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.color();
+        let pipette = Pipette::pick(Look::WithIcon, window, cx);
+        let events = cx.subscribe(&pipette, move |this, _, event: &PipetteEvent, cx| {
+            let color = match *event {
+                PipetteEvent::Updated(color) => {
+                    this.coming = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(PIPETTE_DELAY).await;
+                        this.update(cx, |this, cx| this.set_color(color, cx)).ok();
+                    }));
+                    return;
+                }
+                PipetteEvent::Picked(color) => color,
+                PipetteEvent::Cancelled => before,
+            };
+            (this.pipette, this.coming) = (None, None);
+            this.set_color(color, cx);
+        });
+        self.pipette = Some((pipette, events));
     }
 
     /// `colorChanged`: takes a color from the wheel, a slider or the colors chosen before.
@@ -511,9 +546,8 @@ impl ColorChooser {
         let inner = self.width - 2. * BORDER;
         let color = self.color;
         let mut parts = Vec::new();
-        let pipette = div().absolute().left(px(BORDER)).top(px(BORDER)).w(px(PIPETTE)).h(px(PREVIEW.1));
-        let icon = div().absolute().inset_0().flex().items_center().justify_center().child(crate::icon("expui/image/colorPicker.svg"));
-        parts.push(pipette.child(icon).unported().into_any_element());
+        let pipette = pipette::button("pipette", window, cx).absolute().left(px(BORDER)).top(px(BORDER)).w(px(PIPETTE)).h(px(PREVIEW.1));
+        parts.push(pipette.on_click(cx.listener(|this, _, window, cx| this.pick_from_screen(window, cx))).into_any_element());
         parts.push(
             div()
                 .absolute()
@@ -644,8 +678,7 @@ impl ColorChooser {
                 window.prevent_default();
                 let at = event.position - pressed.get().origin;
                 if let Some(color) = Self::recent_at(&this.recent, f32::from(at.x) - left, at.y.into()) {
-                    this.take(color, cx);
-                    this.show_on_wheel(color);
+                    this.set_color(color, cx);
                 }
             }));
         let recent = self.recent.clone();
@@ -831,6 +864,36 @@ mod tests {
     fn texts(chooser: &Entity<ColorChooser>, cx: &mut VisualTestContext) -> String {
         cx.run_until_parked_with_frame();
         cx.update(|_, cx| chooser.read(cx).fields.iter().map(|field| field.read(cx).text().to_owned()).collect::<Vec<_>>().join(" "))
+    }
+
+    #[gpui::test]
+    fn the_pipette_changes_the_color_as_it_goes(cx: &mut TestAppContext) {
+        use crate::pipette::tests::{Fake, color_at};
+        let screen = Rc::new(Fake::default());
+        screen.pointer.set((10, 20));
+        cx.update(|cx| cx.set_global(pipette::PipetteScreen(screen)));
+        let (chooser, mut cx) = chooser(ColorPickerSettings::default(), cx);
+        let owner = cx.update(|window, _| window.window_handle());
+        let start = |cx: &mut VisualTestContext| {
+            cx.simulate_click(point(px(BORDER + 3.), px(BORDER + 3.)), Modifiers::default());
+            cx.run_until_parked();
+            let window = cx.windows().into_iter().find(|window| *window != owner).expect("the pipette's window");
+            VisualTestContext::from_window(window, cx)
+        };
+        // The pixel in the middle of its picture is two further than the pointer. It counts after a while, on the wheel too.
+        let mut pipette = start(&mut cx);
+        assert_eq!(cx.read(|cx| chooser.read(cx).color), BLUE);
+        cx.advance_clock(PIPETTE_DELAY);
+        cx.run_until_parked();
+        assert_eq!(texts(&chooser, &mut cx), "12 22 7 0C1607");
+        assert_eq!(cx.read(|cx| chooser.read(cx).hsb), rgb_to_hsb(color_at(12, 22)));
+        pipette.simulate_keystrokes("escape");
+        assert_eq!(cx.read(|cx| (chooser.read(cx).color, chooser.read(cx).hsb)), (BLUE, rgb_to_hsb(BLUE)));
+        assert_eq!(cx.windows().len(), 1);
+        let mut pipette = start(&mut cx);
+        // Any button takes it, as it goes down.
+        pipette.simulate_mouse_down(point(px(5.), px(5.)), MouseButton::Right, Modifiers::default());
+        assert_eq!((cx.read(|cx| chooser.read(cx).color), cx.windows().len()), (color_at(12, 22), 1));
     }
 
     fn at(chooser: &Entity<ColorChooser>, part: Part, x: f32, y: f32, cx: &mut VisualTestContext) -> Point<Pixels> {

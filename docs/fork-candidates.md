@@ -3520,6 +3520,17 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`ValidationTooltip::stays` in `crates/jolt-ui/src/validation_popup.rs`).
 - **Fork:** coming back stops the timer.
 
+### The pipette picks a slightly different color, and needs a permission on macOS
+
+- **IntelliJ:** the pipette's window lies under the pointer with 5% of a color of its own (`GraphicalColorPipette`), and `Robot` captures it
+  along with the screen, so the color picked is a little off. On macOS, reading the screen needs the permission for screen recording. The
+  color counts 150 ms after the pointer has come to it, so an option's sample follows it with a delay.
+  The color dialog has another pipette (`DefaultColorPipette`): the pixel it picks is two to the right of the pointer and two below, a
+  color counts after 300 ms, and its picture was meant to be round but is a square.
+- **Jolt:** the window is empty, so the color is the screen's (`pipette.rs`). The rest is the same, in both pipettes (`Look`).
+- **Fork:** one pipette for both, which picks the pixel under the pointer; `NSColorSampler`, the system's own, which needs no permission;
+  arrow keys that move the pointer by a pixel.
+
 ## Changed already
 
 Where Jolt is meant to differ from IntelliJ today.

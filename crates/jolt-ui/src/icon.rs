@@ -216,6 +216,25 @@ fn render_svg(
     image
 }
 
+/// An icon's pixels at a size, row by row, for a picture that something else than a window shows.
+pub(crate) fn pixels(path: &str, side: usize, cx: &mut App) -> Option<Vec<Color>> {
+    let svg = icon_svg(path, Style::default(), true, cx)?;
+    let renderer = cx.svg_renderer();
+    let factor = supersampling(side as i32);
+    let image = renderer
+        .parse_svg(&svg)
+        .and_then(|parsed| {
+            renderer.render_parsed(
+                &parsed,
+                SvgSize::ExactSize(gpui::size(DevicePixels(side as i32 * factor), DevicePixels(side as i32 * factor))),
+            )
+        })
+        .map_err(|error| log::warn!("cannot render icon {path}: {error}"))
+        .ok()?;
+    let image = if factor > 1 { average_down(&image, factor)? } else { image };
+    Some(image.as_bytes(0)?.chunks_exact(4).map(|pixel| Color::rgba(pixel[2], pixel[1], pixel[0], pixel[3])).collect())
+}
+
 /// `BadgeDotProvider`: a badge's dot, in shares of the icon's size.
 #[derive(Clone, Copy)]
 struct Badge {

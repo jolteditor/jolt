@@ -36,7 +36,7 @@ use jolt_ui::{ActionButton, ActiveTheme as _, FontMetrics};
 
 use super::{kept, open_list, set, text_field};
 use crate::gallery::Content;
-use crate::specimen::{Specimen, control, draggable, focusable, opens, rested, section, still};
+use crate::specimen::{Specimen, control, draggable, focusable, hovered, opens, rested, section, still};
 
 const WIDTH: f32 = 200.;
 
@@ -483,6 +483,7 @@ pub fn colors(window: &mut Window, cx: &mut App) -> Content {
     ];
     let [chosen, with_opacity, after_others, in_hsb] = choosers;
     let hints = [(); 2].map(|()| chooser(Color { a: 128, ..color }, true, kept()));
+    let over_pipette = chooser(color, false, kept());
     let of_recent = chooser(color, false, ColorPickerSettings { recent, ..kept() });
     Content::new(move |_, _| {
         let dialog = |name: &'static str, copies: bool| {
@@ -528,9 +529,10 @@ pub fn colors(window: &mut Window, cx: &mut App) -> Content {
                     still("With opacity", with_opacity.clone()),
                     still("With recent colors", after_others.clone()),
                     still("Hue, saturation and brightness", in_hsb.clone()),
+                    hovered("The pipette", over_pipette.clone()).mouse_at(13., 21.),
                 ],
             )
-            .note("What the dialog holds. Its sliders answer the wheel too."),
+            .note("What the dialog holds. Its sliders answer the wheel too. The pipette takes a color from anywhere on the screen."),
             section(
                 "Hints of the color chooser",
                 vec![

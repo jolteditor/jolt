@@ -4550,10 +4550,13 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Color dialog** (`color_chooser.rs`, `ColorPicker.showDialog`): a wheel, sliders for the brightness and the opacity, fields for RGB, HSB
   and the hexadecimal digits, and the colors chosen before. A color field in a dialog without room for the color picker opens it too.
   - Works: presses and drags on the wheel and the sliders, the wheel of the mouse over a slider, a slider's hint with its value, the
-    tooltip of a color chosen before, typing, "Choose" or "Copy", and the format and the last 20 colors kept between runs.
-  - Missing: its pipette (marked).
-  - Checked against the reference in Islands Light and Dark: 10 pictures each, both hints and the tooltip; the colors of nine presses.
-    Not checked: the dialog and the tooltip's place on screen.
+    tooltip of a color chosen before, typing, "Choose" or "Copy", and the format and the last 20 colors kept between runs. Its pipette
+    (`DefaultColorPipette`), which takes a color from anywhere on the screen, with a picture of its own.
+  - Checked against the reference in Islands Light and Dark: 12 pictures each, both hints and the tooltip; the colors of nine presses; the
+    pipette's picture, which only differs at the icon's edges; Escape, Enter and another window's focus while it picks.
+  - Checked on a real screen on macOS, as for the color picker's pipette: its picture in place of the pointer, also while that moves fast,
+    the color picked, and Escape. On macOS its window covers the display, as one that moves under the pointer brings the arrow back.
+  - Not checked: the dialog and the tooltip's place on screen; both pipettes on a real screen on Windows and Linux.
 
 #### Color Scheme pages
 
@@ -4565,7 +4568,7 @@ Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`)
   - Bold, italic, foreground, background, error stripe, the seven effects, opacity, and "Inherit values from" with its link.
   - The gear's menu: Duplicate, Rename (in the row), Restore Defaults, Delete, Export, Import, with the questions and errors.
   - The sample: every option blinks when it is chosen, a click in the text chooses its option. VCS shows change markers and blame.
-  - The color picker with recent colors (`color_picker`).
+  - The color picker with recent colors (`color_picker`) and its pipette, which picks a color from anywhere on the screen (`pipette`).
   - Apply, Cancel, Reset and the question whether to change the theme; schemes are saved as `.icls` files in `colors`.
 - **Missing:**
   - Color Scheme Font, Console Font, Console Colors, Debugger, Diff & Merge, Code Review, By Scope, User-Defined File Types, Images,
@@ -4573,7 +4576,6 @@ Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`)
   - Semantic highlighting (rainbow) on Language Defaults and JSON; the font per option (marked).
   - General: Grammar error, Text style suggestion and Typo; the rendered doc comment in the sample. HTML: the tag tree's levels.
   - Exporting as a plugin `.jar`, importing from a `.jar` or an Eclipse file; the file chooser's filter and texts.
-  - The color picker's pipette.
 - **Checked:** against the reference, light and dark: every page's pixels, all rows of the options trees, scrolling, opening with a
   remembered option, inheriting, each effect, the scheme list, the menu's entries, the questions, the picker, compact mode. In Jolt:
   export, import (also broken files), saving, deleting.

@@ -106,7 +106,7 @@ pub const PAGES: &[Page] = &[
         "color-fields",
         "Color fields",
         INPUTS,
-        ["color_panel", "color_picker/mod", "color_chooser", "color_selection", "check_box_with_color"],
+        ["color_panel", "color_picker/mod", "pipette", "color_chooser", "color_selection", "check_box_with_color"],
         fields::colors
     ),
     page!("tree", "Tree", LISTS, ["tree", "multiline_cell", "speed_search"], trees::tree),

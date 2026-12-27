@@ -123,6 +123,7 @@ pub mod path_completion;
 pub mod path_field;
 pub mod path_insertion;
 pub mod pill_button;
+pub mod pipette;
 pub mod plugin_button;
 pub mod popup_menu;
 pub mod popup_window;

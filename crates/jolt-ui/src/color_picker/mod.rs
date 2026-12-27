@@ -32,9 +32,9 @@ use jolt_theme::Color;
 use crate::balloon::{self, BalloonStyle, Position};
 use crate::color_util::{hsb_to_rgb, rgb_to_hsb};
 use crate::form::{self, BorderedField};
+use crate::pipette::{self, Look, Pipette, PipetteEvent};
 use crate::popup_menu::ActionTexts;
 use crate::text_field::{Filtered, HorizontalAlignment, TextField, TextFieldEvent, TextFilter};
-use crate::unported::Unported as _;
 use crate::wheel::Wheel;
 use crate::{ActiveTheme as _, FontMetrics, Theme, hsla};
 
@@ -45,6 +45,8 @@ const BUNDLE: &str = "messages.IdeBundle";
 const ANIMATION_CYCLE: Duration = Duration::from_millis(150);
 /// `TEXT_FIELDS_UPDATING_DELAY`.
 const UPDATE_DELAY: Duration = Duration::from_millis(300);
+/// How long a color that the pipette is over waits before it counts (`ColorPickerPopupProviderImpl.showPopup`).
+const PIPETTE_DELAY: Duration = Duration::from_millis(150);
 /// `PICKER_TEXT_COLOR`.
 const TEXT_COLOR: u32 = 0xBABABA;
 /// The characters a field takes (`fieldLength`).
@@ -158,6 +160,10 @@ pub struct ColorPicker {
     wheel: Wheel,
     /// A field that was typed into, whose value counts in a moment (`updateAlarm`).
     typed: Option<(usize, Task<()>)>,
+    /// The pipette while it picks a color from the screen.
+    pipette: Option<(Entity<Pipette>, Subscription)>,
+    /// The color that the pipette is over, until it counts.
+    coming: Option<Task<()>>,
     images: HashMap<Part, (ImageKey, Arc<RenderImage>)>,
     /// How far the balloon has faded in, and what fades it.
     shown: f32,
@@ -308,6 +314,8 @@ impl ColorPicker {
             dragging: None,
             wheel: Wheel::default(),
             typed: None,
+            pipette: None,
+            coming: None,
             images: HashMap::new(),
             shown: 0.,
             closing: false,
@@ -371,11 +379,40 @@ impl ColorPicker {
     }
 
     fn pick(&mut self, color: Color, typed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(color, typed, window, cx);
+        self.coming = None;
+        cx.emit(ColorPickerEvent::Changed(color));
+    }
+
+    /// `ColorPickerModel.setColor`.
+    fn show(&mut self, color: Color, typed: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.color = color;
         self.changed = true;
         self.show_values(typed, window, cx);
-        cx.emit(ColorPickerEvent::Changed(color));
         cx.notify();
+    }
+
+    /// Picks a color from the screen (`ColorPipetteButton`), or gives the one before back.
+    fn pick_from_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.color;
+        let pipette = Pipette::pick(Look::Framed, window, cx);
+        let events = cx.subscribe_in(&pipette, window, move |this, _, event: &PipetteEvent, window, cx| {
+            let color = match *event {
+                PipetteEvent::Updated(color) => {
+                    this.show(color, false, window, cx);
+                    this.coming = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(PIPETTE_DELAY).await;
+                        this.update(cx, |_, cx| cx.emit(ColorPickerEvent::Changed(color))).ok();
+                    }));
+                    return;
+                }
+                PipetteEvent::Picked(color) => color,
+                PipetteEvent::Cancelled => before,
+            };
+            this.pipette = None;
+            this.pick(color, false, window, cx);
+        });
+        self.pipette = Some((pipette, events));
     }
 
     fn update_later(&mut self, field: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -559,6 +596,7 @@ impl ColorPicker {
             return;
         }
         self.take_typed(window, cx);
+        self.pipette = None;
         self.closing = true;
         if keep && self.changed {
             let (color, recent) = (self.color, self.recent.clone());
@@ -811,9 +849,13 @@ impl Render for ColorPicker {
                 .child(filling(move |bounds, window, cx| paint::paint_indicator(bounds, color, ring, window, cx)))
                 .into_any_element(),
         );
-        // `ColorPipetteButton`'s icon, in its middle.
-        let pipette = div().absolute().inset_0().flex().items_center().justify_center().child(crate::icon("expui/image/colorPicker.svg"));
-        parts.push(at(places.pipette).child(pipette).unported().into_any_element());
+        // `ColorPipetteButton`.
+        let pipette = pipette::button("pipette", window, cx).size_full();
+        parts.push(
+            at(places.pipette)
+                .child(pipette.on_click(cx.listener(|this, _, window, cx| this.pick_from_screen(window, cx))))
+                .into_any_element(),
+        );
         let keys: &[&str] = if self.hsb {
             &["colorpanel.label.hue", "colorpanel.label.saturation", "colorpanel.label.brightness"]
         } else {
@@ -925,5 +967,72 @@ mod tests {
         assert_eq!(hex_color("CF8E6D"), color);
         assert_eq!(hex_color("CF8E6D80"), Color { a: 0x80, ..color });
         assert_eq!(hex_color("FF"), Color::rgb(0, 0, 255));
+    }
+
+    struct Host(Option<Entity<ColorPicker>>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().children(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn the_pipette_changes_the_color_as_it_goes(cx: &mut gpui::TestAppContext) {
+        use crate::pipette::tests::{Fake, color_at};
+        let screen = Rc::new(Fake::default());
+        screen.pointer.set((10, 20));
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            cx.set_global(crate::pipette::PipetteScreen(screen.clone()));
+        });
+        let owner = cx.add_window(|_, _| Host(None));
+        let before = Color::rgba(1, 2, 3, 100);
+        let changes = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let picker = owner
+            .update(cx, |host, window, cx| {
+                let focus = cx.focus_handle();
+                let picker = ColorPicker::open(Some(before), true, point(px(300.), px(10.)), focus, window, cx);
+                host.0 = Some(picker.clone());
+                cx.notify();
+                picker
+            })
+            .expect("the window");
+        let seen = changes.clone();
+        cx.update(|cx| {
+            let events = cx.subscribe(&picker, move |_, event, _| {
+                if let ColorPickerEvent::Changed(color) = event {
+                    seen.borrow_mut().push(*color);
+                }
+            });
+            events.detach();
+        });
+        let start = |cx: &mut gpui::TestAppContext| {
+            owner.update(cx, |_, window, cx| picker.update(cx, |picker, cx| picker.pick_from_screen(window, cx))).expect("the window");
+            cx.run_until_parked();
+            let window = cx.windows().into_iter().find(|window| *window != *owner).expect("the pipette's window");
+            gpui::VisualTestContext::from_window(window, cx)
+        };
+        // It shows at once, and counts a little later.
+        let mut pipette = start(cx);
+        assert_eq!(cx.read(|cx| picker.read(cx).color), color_at(10, 20));
+        assert!(changes.borrow().is_empty());
+        cx.advance_clock(PIPETTE_DELAY);
+        cx.run_until_parked();
+        assert_eq!(changes.take(), [color_at(10, 20)]);
+        pipette.simulate_keystrokes("escape");
+        assert_eq!((changes.take(), cx.read(|cx| picker.read(cx).color)), (vec![before], before));
+        assert_eq!(cx.windows().len(), 1);
+        let mut pipette = start(cx);
+        pipette.simulate_keystrokes("enter");
+        assert_eq!((changes.take(), cx.read(|cx| picker.read(cx).color)), (vec![color_at(10, 20)], color_at(10, 20)));
+        cx.advance_clock(2 * PIPETTE_DELAY);
+        cx.run_until_parked();
+        assert!(changes.borrow().is_empty());
+        // The picker takes its pipette with it.
+        start(cx);
+        owner.update(cx, |_, window, cx| picker.update(cx, |picker, cx| picker.close(true, window, cx))).expect("the window");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
     }
 }
