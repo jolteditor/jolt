@@ -548,6 +548,17 @@ pub fn debug_view(window: &mut gpui::Window, cx: &mut App) -> Result<String, Str
     Ok(editor.read(cx).view_state(cx))
 }
 
+/// For the debug port: the same of the side of the selected comparison that is at a point.
+pub fn debug_comparison_view(window: &mut gpui::Window, at: gpui::Point<gpui::Pixels>, cx: &mut App) -> Result<String, String> {
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let area = workbench.read(cx).editors.clone();
+    let viewer = area.read(cx).shown_comparison(cx).ok_or("no comparison")?;
+    let mut editors = viewer.read(cx).editors().iter().map(|editor| editor.read(cx));
+    let editor = editors.find(|editor| editor.painted_bounds().contains(&at)).ok_or("no editor there")?;
+    let (scroll, caret) = (editor.scroll_position(), editor.caret());
+    Ok(format!("offset={} x={} caret={}:{}", f32::from(scroll.y), f32::from(scroll.x), caret.line, caret.column))
+}
+
 /// For the debug port: the rows and columns of the selected editor's carets.
 pub fn debug_shown_carets(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
     let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;

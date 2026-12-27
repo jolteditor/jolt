@@ -26,7 +26,7 @@ pub(super) const ACTIONS_BUNDLE: &str = "messages.ActionsBundle";
 /// `TextDiffViewerUtil.ToggleAutoScrollAction` and `ToggleExpandByDefaultAction`, which have no ids there.
 pub(super) const SYNCHRONIZE_SCROLLING: &str = "Diff.SynchronizeScrolling";
 pub(super) const COLLAPSE_UNCHANGED: &str = "Diff.CollapseUnchangedFragments";
-const ALIGN_CHANGES: &str = "Vcs.Diff.ToggleDiffAligningMode";
+pub(super) const ALIGN_CHANGES: &str = "Vcs.Diff.ToggleDiffAligningMode";
 
 /// Which of a side's menus.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -289,10 +289,11 @@ pub(super) fn settings_items(two_sides: bool, cx: &App) -> Vec<MenuEntry> {
 
 /// `SimpleDiffViewer.addTwoSideSettingsActions`.
 pub(super) fn two_side_items(cx: &App) -> Vec<MenuEntry> {
-    let align = toggle(ALIGN_CHANGES, ActionTexts::text(ALIGN_CHANGES, None, cx).unwrap_or_default(), false);
-    let synchronize = message(DIFF_BUNDLE, "synchronize.scrolling", &[], cx);
-    let synchronize = toggle(SYNCHRONIZE_SCROLLING, synchronize, TextDiffSettings::get(cx).sync_scroll);
-    [MenuItem { unported: true, ..align }, synchronize].map(MenuEntry::Item).to_vec()
+    let TextDiffSettings { align_changes, sync_scroll, .. } = TextDiffSettings::get(cx);
+    let align = toggle(ALIGN_CHANGES, ActionTexts::text(ALIGN_CHANGES, None, cx).unwrap_or_default(), align_changes);
+    // `ToggleAutoScrollAction.update`: aligned sides always scroll together.
+    let synchronize = toggle(SYNCHRONIZE_SCROLLING, message(DIFF_BUNDLE, "synchronize.scrolling", &[], cx), sync_scroll || align_changes);
+    [align, MenuItem { enabled: !align_changes, ..synchronize }].map(MenuEntry::Item).to_vec()
 }
 
 /// `SetEditorSettingsActionGroup.AppearanceGroup`, as the context menus have it.

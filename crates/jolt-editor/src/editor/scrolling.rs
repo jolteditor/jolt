@@ -351,15 +351,10 @@ impl Editor {
         let caret = self.shown_caret(projection.as_deref());
         let moved = |from: usize, by: i32| from.saturating_add_signed(by as isize);
         let line = moved(caret.line, down).min(document.line_count().saturating_sub(1));
-        let line = match projection.as_ref() {
-            Some(view) if view.is_empty_row(line) => {
-                if down < 0 {
-                    line.saturating_sub(1)
-                } else {
-                    line + 1
-                }
-            }
-            _ => line,
+        let line = match projection.as_ref().and_then(|view| view.empty_rows(line)) {
+            Some(rows) if down < 0 || rows.end == document.line_count() => rows.start.saturating_sub(1),
+            Some(rows) => rows.end,
+            None => line,
         };
         let column = moved(caret.column, across);
         let column = if self.has_virtual_space(cx) { column } else { column.min(document.line_len(line)) };

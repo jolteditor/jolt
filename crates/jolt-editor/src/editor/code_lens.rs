@@ -289,11 +289,6 @@ impl Editor {
         Some((row, placed))
     }
 
-    /// Whether a point in the window is in a row above a line, which is no text.
-    pub(super) fn is_over_lens_row(&self, at: Point<Pixels>, cx: &App) -> bool {
-        self.lens_under(at, cx).is_some()
-    }
-
     pub(super) fn is_over_lens(&self) -> bool {
         self.code_lenses.hovered.is_some()
     }

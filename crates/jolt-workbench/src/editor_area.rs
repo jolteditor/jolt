@@ -728,6 +728,14 @@ impl EditorArea {
         }
     }
 
+    /// What shows the selected tab's comparison.
+    pub(crate) fn shown_comparison(&self, cx: &App) -> Option<Entity<crate::diff_viewer::SimpleDiffViewer>> {
+        match &self.tabs.get(self.active_diff()?)?.content {
+            TabContent::Diff(diff) => Some(diff.view.read(cx).viewer().clone()),
+            _ => None,
+        }
+    }
+
     /// The selected tab's comparison, in the main window.
     fn active_diff(&self) -> Option<usize> {
         self.active.filter(|&index| self.tabs.get(index).is_some_and(EditorTab::is_diff))

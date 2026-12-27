@@ -1010,12 +1010,9 @@ impl Editor {
         }
         let own = self.document.rope();
         if self.folding.applied || !self.layout.folds.is_empty() {
-            if own.is_instance(source.document.rope()) {
-                return self.layout.folds.clone();
-            }
-            if let Some(first) = source.folding.edits.iter().position(|edit| edit.0.is_instance(own)) {
+            if let Some(edits) = source.edits_since(own) {
                 let mut folds = self.layout.folds.clone();
-                source.folding.edits.range(first..).for_each(|(_, start, end, inserted)| folds.edit(*start, *end, *inserted));
+                edits.into_iter().for_each(|(range, inserted)| folds.edit(range.start, range.end, inserted));
                 return folds;
             }
         }
@@ -1025,6 +1022,15 @@ impl Editor {
         }
         self.folding.applied = source.folding.applied;
         source.layout.folds.clone()
+    }
+
+    /// What was edited since the text was `before`, if that is known: the characters replaced, and by how many.
+    pub(super) fn edits_since(&self, before: &ropey::Rope) -> Option<Vec<(Range<usize>, usize)>> {
+        if before.is_instance(self.document.rope()) {
+            return Some(Vec::new());
+        }
+        let first = self.folding.edits.iter().position(|edit| edit.0.is_instance(before))?;
+        Some(self.folding.edits.range(first..).map(|(_, start, end, inserted)| (*start..*end, *inserted)).collect())
     }
 
     /// The region whose placeholder is at a point in the window (`getFoldingPlaceholderAt`).

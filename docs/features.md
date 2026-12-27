@@ -571,7 +571,6 @@ chooses its viewer with one.
   Find in Files field, line status popup, diff toolbar, find bar, the Rollback, Push and Stash
   dialogs, and the question marks in Settings | Appearance.
 - **Missing:**
-  - Diff gutter arrows and other gutter icons have none.
   - The Regex option's help popup.
   - HTML titles and `masterPopupOpenCondition` (other than a drag).
   - Unchecked: staying up while the pointer is over a link (the debug port can't hover there).
@@ -2586,7 +2585,8 @@ What the language servers tell about a declaration, in a row of its own above it
   - Several files at once (Add Bookmarks…, Bookmark Open Tabs…) and the dialogs for making and choosing a list. A letter or digit
     that is taken asks whether to move it.
   - Editing the description, removing the letter or digit, going to the next and previous one, in the file or in all.
-  - In the gutter: the icons with their tooltip and menu; ⌘-click on a line toggles one, a middle or ⌥-click edits its description.
+  - In the gutter: the icons with their tooltip (gone after a press, a key, scrolling or once the mouse is elsewhere) and menu;
+    ⌘-click on a line toggles one, a middle or ⌥-click edits its description.
     Marks beside the scroll bar.
   - They stay with their line as the text changes, here or on disk, and with a file or folder that is renamed or moved. One whose
     line is gone waits, grey, for its text to come back.
@@ -3275,6 +3275,14 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Collapse Unchanged Fragments (`diff_viewer/folding.rs`), from the header, the menus and the popups: what is far from any change
     folds into a wavy line across both sides, one level more or less with each click on it, ⌘+ and ⌘-. Settings say how many lines
     stay around a change. What was unfolded stays so for the file, and the part with the caret isn't folded.
+  - Align Changes (`diff_viewer/aligning.rs`, `editor/line_gaps.rs` in `jolt-editor`), from the popups and the menus: empty rows keep
+    equal lines beside each other, in the color of what was added or deleted there. The sides then scroll as one. Off by default,
+    kept between runs.
+- **Checked:** aligned changes against the reference, light and dark: 16 files, at the top and scrolled; wrapped lines, also where the
+  sides wrap differently; collapsed fragments; split changes; a narrow window; a change at the text's end; clicks, moves, selections
+  and typing at the empty rows, with undo; an arrow and its undo; next and previous difference; switched on and off at six places
+  from either side; both rows of the settings popup.
+- **Not checked:** Go to Line and ⇧⌘D's popup while aligned; aligned changes left out of a commit that touch others.
 - **Checked:** collapsed fragments against the reference, light: folded, hovered on each side and between, clicked with each
   button, by the keys and the gutter's arrows; the text shown for a folded part, on both sides; eight scroll positions; typing,
   Enter, Backspace and undo beside them; Next File and back; Show Diff from an unchanged line; the log's comparisons; the menus;
@@ -3305,15 +3313,14 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Not checked:** an added or deleted file that is empty, wide or scrolled, in the window over a dialog, in the staging area and
   in dark; the trees of the staging area and the log following the comparison; tooltips and hints in dark.
 - **Differs:** the divider's curves (antialiasing). After annotating a side with wrapped lines, IntelliJ's stripe marks stay where
-  they were until something redraws them. Two pixels of text show in the panel's lower right corner. A renamed file's first scroll was 11 points off once, later ones weren't; the
-  cause isn't known.
+  they were until something redraws them. Two pixels of text show in the panel's lower right corner. A renamed file opens with its first change 11 points higher in IntelliJ, as
+  if its view were 32 points lower at that moment; the cause isn't known.
 - **Missing:**
   - Undoing an arrow doesn't put the caret of the side in use back.
   - With two sides that can be edited, Undo takes back what was typed last in the focused side; IntelliJ what was typed last in both.
   - The Commit view's inclusion check boxes (shown, marked), and the one for a single line under the mouse.
-  - In those menus (marked): Move to Another Changelist, Include and Exclude lines, Align Changes and
-    Breadcrumbs. Show Gutter Icons is kept, but comparisons have no icons yet.
-  - In the settings popups (marked): Show Diff in Separate Window, Align Changes, Breadcrumbs, Help and
+  - In those menus (marked): Move to Another Changelist, Include and Exclude lines, and Breadcrumbs. Show Gutter Icons is kept, but comparisons have no icons yet.
+  - In the settings popups (marked): Show Diff in Separate Window, Breadcrumbs, Help and
     the unified viewer. Ignore formatting leaves nothing out, as in IntelliJ for a file whose language has no rule for it.
   - Go to Declaration, usages, intentions, refactorings, live templates, Copy Path and the line separators for the
     focused side; Git > Rollback and Add, and Stretch Editor.

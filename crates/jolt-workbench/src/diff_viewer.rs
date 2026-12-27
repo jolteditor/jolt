@@ -49,6 +49,7 @@ use jolt_ui::{ActiveTheme as _, Theme};
 
 use crate::annotate::menu::LineContext;
 
+mod aligning;
 mod folding;
 
 pub use folding::FoldStates;
@@ -530,6 +531,10 @@ pub struct SimpleDiffViewer {
     /// Whether the changes are those of the sides' texts.
     ready: bool,
     rediff: Option<Task<()>>,
+    /// The texts that the changes are of.
+    compared: Option<[ropey::Rope; 2]>,
+    /// What the lines beside each other were put there for, if they are.
+    aligned: Option<aligning::Aligned>,
     /// The first comparison still has to scroll to its first change (`InitialScrollHelper`).
     initial_scroll: bool,
     /// The ranges the commit can include or leave out, for a file of a change list.
@@ -675,7 +680,8 @@ impl SimpleDiffViewer {
         // `TextDiffProviderBase.MyListener`: what is ignored is so in all comparisons.
         subscriptions.push(cx.observe_global::<TextDiffSettings>(|this: &mut Self, cx| {
             let ignore = TextDiffSettings::get(cx).ignore;
-            if this.policies.ignore != ignore {
+            // `SimpleAlignedDiffModel.alignModeChanged`.
+            if this.policies.ignore != ignore || this.aligns(cx) != this.aligned.is_some() {
                 this.policies.ignore = ignore;
                 this.schedule_rediff(cx);
             }
@@ -696,6 +702,8 @@ impl SimpleDiffViewer {
             equal: false,
             ready: false,
             rediff: None,
+            compared: None,
+            aligned: None,
             initial_scroll: true,
             start: None,
             toggleable: Vec::new(),
@@ -812,6 +820,7 @@ impl SimpleDiffViewer {
         let texts = self.editors.each_ref().map(|editor| editor.read(cx).text());
         let tracked = self.change_list != ChangeList::None;
         let policies = self.policies;
+        let ropes = self.editors.each_ref().map(|editor| editor.read(cx).document().rope().clone());
         let task = cx.background_spawn(async move {
             if tracked {
                 return compare_tracked(&texts[0], &texts[1], policies);
@@ -832,8 +841,15 @@ impl SimpleDiffViewer {
                 this.changes = Rc::new(changes);
                 this.toggleable = toggleable;
                 this.ready = true;
-                this.install_highlighters(cx);
-                this.install_folds(cx);
+                this.compared = Some(ropes);
+                this.keep_views(
+                    |this, cx| {
+                        this.install_highlighters(cx);
+                        this.realign(cx);
+                        this.install_folds(cx);
+                    },
+                    cx,
+                );
                 this.try_initial_scroll(cx);
                 cx.emit(());
                 cx.notify();
@@ -857,6 +873,7 @@ impl SimpleDiffViewer {
         let document = self.editors[side].read(cx).document().clone();
         let weak = cx.entity().downgrade();
         let mut highlighters = Vec::new();
+        let aligned = self.aligns(cx);
         if let Some(included) = self.change_list.included() {
             for range in &self.toggleable {
                 if side == 1 {
@@ -891,8 +908,11 @@ impl SimpleDiffViewer {
             // `LineHighlighterBuilder.done` with `withIgnored` when there are inner fragments and
             // `withExcludedInGutter` for a change the commit leaves out.
             let mut line = kind.lines(lines.clone(), change.inner.is_some(), theme);
-            if let Some(marker) = line.gutter.as_mut().filter(|_| excluded) {
-                marker.gutter_mode = PaintMode::EXCLUDED_GUTTER;
+            if let Some(marker) = &mut line.gutter {
+                marker.aligned_sides = aligned;
+                if excluded {
+                    marker.gutter_mode = PaintMode::EXCLUDED_GUTTER;
+                }
             }
             // `DiffGutterOperation`: the arrow that copies the change to the other side, when that
             // side can be changed (`createAcceptOperation`), on the change's first line here.
@@ -926,8 +946,8 @@ impl SimpleDiffViewer {
                 });
             }
             highlighters.push(line);
-            // An empty range is a double line where its neighbors meet.
-            if empty {
+            // An empty range is a double line where its neighbors meet, unless there is a gap.
+            if empty && !aligned {
                 let (line, placement) =
                     if lines.start == 0 { (0, SeparatorPlacement::Top) } else { (lines.start - 1, SeparatorPlacement::Bottom) };
                 let mut separator = RangeHighlighter::new(TargetArea::Lines { start_line: line, end_line: line + 1 }, LINE_MARKER_LAYER);
@@ -1308,6 +1328,13 @@ impl SimpleDiffViewer {
     /// editor to its own, past the anchors set for the scroll.
     fn make_visible(&mut self, master: usize, starts: [usize; 2], ends: [usize; 2], _animated: bool, cx: &mut Context<Self>) {
         let offsets = self.target_offsets(starts, ends, cx);
+        if self.aligns(cx) {
+            // `forceSyncVerticalScroll`: the other side scrolls along, and neither to the left.
+            let editor = self.editors[master].clone();
+            let x = editor.read(cx).scroll_position().x;
+            editor.update(cx, |editor, cx| editor.set_scroll_position(point(x, px(offsets[master])), cx));
+            return self.visible_area_changed(master, cx);
+        }
         let current = self.editors.each_ref().map(|editor| f32::from(editor.read(cx).scroll_position().y));
         let slave = 1 - master;
         self.anchor = Some((
@@ -1341,8 +1368,8 @@ impl SimpleDiffViewer {
             let editor = self.editors[side].read(cx);
             let scroll = f32::from(editor.scroll_position().y);
             let line_height = f32::from(editor.line_height(cx));
-            top_offsets[side] = f32::from(editor.line_y(starts[side], true, cx)) + scroll;
-            let bottom = f32::from(editor.line_y(ends[side] + 1, true, cx)) + scroll;
+            top_offsets[side] = f32::from(editor.line_start_y(starts[side], cx)) + scroll;
+            let bottom = f32::from(editor.line_start_y(ends[side] + 1, cx)) + scroll;
             range_heights[side] = bottom - top_offsets[side];
             gap_lines[side] = 2. * line_height;
             editor_heights[side] = f32::from(editor.painted_bounds().size.height);
@@ -1380,7 +1407,8 @@ impl SimpleDiffViewer {
     fn visible_area_changed(&mut self, side: usize, cx: &mut Context<Self>) {
         let position = self.editors[side].read(cx).scroll_position();
         let old = std::mem::replace(&mut self.scroll[side], position);
-        if self.syncing || old == position || !self.ready || self.only.is_some() || !TextDiffSettings::get(cx).sync_scroll {
+        let is_enabled = || self.aligns(cx) || TextDiffSettings::get(cx).sync_scroll;
+        if self.syncing || old == position || !self.ready || self.only.is_some() || !is_enabled() {
             return;
         }
         self.syncing = true;
@@ -1411,6 +1439,8 @@ impl SimpleDiffViewer {
         let view_y = f32::from(master_editor.scroll_position().y) as i32;
         let view_height = f32::from(master_editor.painted_bounds().size.height) as i32;
         let (offset, only_forward, only_backward) = match self.anchor.filter(|(side, _)| *side == master) {
+            // `forceSyncVerticalScroll`.
+            _ if self.aligns(cx) => (view_y, false, false),
             Some((_, anchor)) => {
                 let progress = if anchor.master_start == anchor.master_end || view_y as f32 == anchor.master_end {
                     1.
@@ -1554,7 +1584,7 @@ impl SimpleDiffViewer {
         let content = if self.is_one_sided() { editor.read(cx).painted_bounds() } else { left.union(&right) };
         let middle = content.left() + (content.size.width / 2.).floor();
         editor.update(cx, |editor, cx| {
-            let y = editor.line_y(if next { lines.end } else { lines.start }, true, cx);
+            let y = editor.line_start_y(if next { lines.end } else { lines.start }, cx);
             editor.show_hint_in_view(hint, gpui::point(middle - editor.painted_bounds().left(), y), cx);
         });
     }
@@ -1653,14 +1683,15 @@ impl SimpleDiffViewer {
         let background = jolt_ui::current_theme::editor::background(theme);
         let separator = title_separator_color(theme);
         let excluded = self.change_list == ChangeList::Commit(false);
+        let aligned = self.aligns(cx);
         let mut polygons = Vec::new();
         let editors = self.editors.each_ref().map(|editor| editor.read(cx));
         let heights = editors.each_ref().map(|editor| f32::from(editor.painted_bounds().size.height));
         for change in self.changes.iter() {
             let colors = change.diff_type().colors(theme);
             // `ExcludablePainter`: a change the commit leaves out filled with its ignored color
-            // and outlined; otherwise `DefaultPainter`'s plain fill.
-            let (fill, border) = if excluded { (colors.ignored, Some(colors.color)) } else { (colors.color, None) };
+            // and outlined; otherwise `DefaultPainter`'s plain fill, also for any aligned one (`processAligned`).
+            let (fill, border) = if excluded && !aligned { (colors.ignored, Some(colors.color)) } else { (colors.color, None) };
             let range = [0, 1].map(|side| marker_paint_range(editors[side], change.lines[side].clone(), cx));
             // `DividerPaintableHandlerImpl.process`: only changes in view on either side.
             if range[0].1 < 0. && range[1].1 < 0. {
@@ -1669,7 +1700,8 @@ impl SimpleDiffViewer {
             if range[0].0 > heights[0] && range[1].0 > heights[1] {
                 break;
             }
-            polygons.push(DividerPolygon { start1: range[0].0, end1: range[0].1, start2: range[1].0, end2: range[1].1, fill, border });
+            let polygon = DividerPolygon { start1: range[0].0, end1: range[0].1, start2: range[1].0, end2: range[1].1, fill, border };
+            polygons.push(if aligned && change.diff_type() != DiffType::Modified { polygon.with_aligned_height() } else { polygon });
         }
         let connectors = self.connectors(cx);
         let editor_top = title_height;
@@ -1835,12 +1867,8 @@ fn transfer(line: usize, (start1, start2): (usize, usize), (end1, end2): (usize,
 /// from the editor's top; an empty block sits where its neighbors meet.
 fn marker_paint_range(editor: &Editor, lines: Range<usize>, cx: &App) -> (f32, f32) {
     if lines.is_empty() {
-        let y = if lines.start == 0 {
-            f32::from(editor.line_y(0, true, cx)) + 1.
-        } else {
-            f32::from(editor.line_y(lines.start - 1, false, cx))
-        };
-        (y, y)
+        let y = if lines.start == 0 { editor.line_area_y(0, true, cx) + px(1.) } else { editor.line_area_y(lines.start - 1, false, cx) };
+        (y.into(), y.into())
     } else {
         (f32::from(editor.line_y(lines.start, true, cx)), f32::from(editor.line_y(lines.end - 1, false, cx)))
     }
@@ -2012,6 +2040,7 @@ fn text(key: &str, cx: &App) -> SharedString {
 
 impl Render for SimpleDiffViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.realign(cx);
         if self.initial_scroll && self.ready {
             // Once this frame has laid out the editors.
             cx.defer_in(window, |this, _, cx| {

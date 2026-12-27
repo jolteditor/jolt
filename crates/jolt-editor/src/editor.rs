@@ -68,6 +68,7 @@ pub(crate) mod inlay_hints;
 pub(crate) mod inspection_popup;
 mod light_bulb;
 mod line_ends;
+pub mod line_gaps;
 mod line_widths;
 pub(crate) mod links;
 pub(crate) mod live_templates;
@@ -654,6 +655,7 @@ pub struct Editor {
     beside_wrap: Option<(Position, Position)>,
     inlay_hints: inlay_hints::InlayHints,
     code_lenses: code_lens::CodeLenses,
+    gaps: line_gaps::LineGaps,
     folding: folding::Folding,
     caret_memory: Vec<((Position, Position), each_caret::CaretMemory)>,
     /// An action runs for one of several carets.
@@ -1042,6 +1044,7 @@ struct Frame {
     hints: inlay_hints::ShownHints,
     hint_style: Option<inlay_hints::HintStyle>,
     lenses: Option<code_lens::ShownLenses>,
+    gaps: Vec<line_gaps::ShownGap>,
     /// How many of the hints at the caret's place are before it.
     caret_past_hints: usize,
     caret_in_tab: usize,
@@ -1621,6 +1624,7 @@ impl Editor {
             beside_wrap: None,
             inlay_hints: Default::default(),
             code_lenses: Default::default(),
+            gaps: Default::default(),
             folding: Default::default(),
             in_tab: None,
             far_caret: Cell::new(px(0.)),
@@ -1720,7 +1724,7 @@ impl Editor {
         let source = source.read(cx);
         let view = self.viewport();
         self.renaming = None;
-        let folds = self.synced_folds(source);
+        let (folds, gaps) = (self.synced_folds(source), self.synced_gaps(source));
         self.document = source.document.clone();
         self.diagnostics = source.diagnostics.clone();
         self.take_names(source);
@@ -1733,6 +1737,7 @@ impl Editor {
         let (soft, soft_chosen) = (self.layout.soft, self.layout.soft_chosen);
         self.layout = Default::default();
         (self.layout.soft, self.layout.soft_chosen, self.layout.folds) = (soft, soft_chosen, folds);
+        self.gaps = gaps;
         self.find_again();
         self.restore_viewport(view, cx);
     }
@@ -1786,6 +1791,32 @@ impl Editor {
     /// the editor's view.
     pub fn line_y(&self, line: usize, start: bool, cx: &App) -> Pixels {
         self.metrics(cx).line_height_px() * line_row(&self.document, self.projection(cx).as_deref(), line, start) as f32 - self.scroll.y
+    }
+
+    /// Where a line starts (`Editor.logicalPositionToXY`): ones past the text are below all there is.
+    pub fn line_start_y(&self, line: usize, cx: &App) -> Pixels {
+        let count = self.document.line_count();
+        if line < count {
+            return self.line_y(line, true, cx);
+        }
+        let rows = self.projection(cx).map_or(count, |view| view.doc.line_count());
+        self.metrics(cx).line_height_px() * (rows + line - count) as f32 - self.scroll.y
+    }
+
+    /// The same with the empty rows that belong to the line: those above it, and those below it if it is the last
+    /// (`includeInlays`).
+    pub fn line_area_y(&self, line: usize, start: bool, cx: &App) -> Pixels {
+        let projection = self.projection(cx);
+        let row = line_row(&self.document, projection.as_deref(), line, start);
+        let beside =
+            projection.and_then(|view| view.empty_rows(if start { row.checked_sub(1)? } else { row }.min(view.doc.line_count() - 1)));
+        let row = match beside {
+            Some(rows) if start => rows.start,
+            // Those above the next line are that one's.
+            Some(rows) if line + 1 == self.document.line_count() => rows.end,
+            _ => row,
+        };
+        self.metrics(cx).line_height_px() * row as f32 - self.scroll.y
     }
 
     /// The row where a document line starts, counting folds and wraps (`logicalToVisualPosition`).
@@ -2941,9 +2972,8 @@ impl Editor {
         let (target, spot) = (self.position_at(position, window, cx), self.place_under(position, window, cx));
         window.focus(&self.focus_handle, cx);
         if self.annotation_popup(position, cx) {
-            self.hide_icon_tooltip(window, cx);
+            // Its menu shows.
         } else if self.gutter_area(position, cx).is_some() {
-            self.hide_icon_tooltip(window, cx);
             let bookmark = self.bookmark_under(position, cx);
             cx.emit(EditorEvent::GutterPopup { position, line: bookmark.unwrap_or(target.line), bookmark: bookmark.is_some() });
         } else if self.press_lens(event, cx) {
@@ -3007,9 +3037,6 @@ impl Editor {
         }
         self.gutter_press = None;
         let area = self.gutter_area(event.position, cx);
-        if area.is_some() {
-            self.hide_icon_tooltip(window, cx);
-        }
         if area.is_some_and(|area| self.press_gutter(area, event, cx)) {
             return;
         }
@@ -3386,14 +3413,15 @@ impl Editor {
         let hints_beside = (self.count_hints(start), self.count_hints(end));
         self.move_inlay_hints(start, end, text.chars().count());
         self.move_code_lenses(start, end, text.chars().count());
+        self.gaps.edit(start, end, text.chars().count());
         self.layout.edit(start, end, text);
         self.tab_outs_changed(start, end, text.chars().count());
         self.folds_changed(self.document.rope().clone(), start, end, text.chars().count());
         let replaced = self.document.text(start, end);
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
         let hints = self.hint_columns(cx);
-        let above = self.lens_places();
-        let beside = projection::Beside { hints: &hints, above: &above };
+        let (above, gaps) = (self.lens_places(), self.gaps.places());
+        let beside = projection::Beside { hints: &hints, above: &above, gaps: &gaps, below: self.gaps.below() };
         self.layout.rewrap(&self.document, start, end, text, projection::wrap_indent(cx), beside);
         let inserted_lines = text.matches('\n').count();
         self.changed_lines.changed(first_line, last_line, inserted_lines);
@@ -4175,6 +4203,7 @@ impl Editor {
             hint_style: (!self.inlay_hints().is_empty()).then(|| inlay_hints::HintStyle::new(self, cx)),
             hints: self.shown_hints(cx),
             lenses: self.shown_lenses(cx),
+            gaps: self.shown_gaps(cx),
             caret_past_hints: if self.drop_caret.is_some() { 0 } else { self.past_hints() },
             caret_in_tab: if self.drop_caret.is_some() { 0 } else { self.in_tab() },
             far_caret: self.far_caret.get(),
@@ -4579,12 +4608,12 @@ impl Render for Editor {
                 if !inside {
                     this.on_gutter_hover(false, cx);
                     this.close_folded_text(cx);
-                    this.move_off_icons(window.mouse_position(), window, cx);
                     this.hover_annotation(None, cx);
                     this.update_hovered_lens(None, cx);
                     this.move_over_unchanged(None, cx);
                 }
             }))
+            .child(self.watch_icon_tooltip(cx))
             .child(self.hover_watch(cx))
             .on_mouse_up(
                 MouseButton::Left,
@@ -4872,7 +4901,7 @@ impl Frame {
                 }
             }
         }
-        self.select_lens_rows(&mut layout.selection, first..last, bounds, text_area, window);
+        self.select_rows_between(&mut layout.selection, first..last, bounds, text_area, window);
         for shown in self.placeholders(first..last) {
             let place = |at| {
                 let (line, column) = self.document.position_of(at);
@@ -5405,6 +5434,7 @@ impl Frame {
             }
         });
 
+        self.paint_gaps(bounds, gutter.width, text_area, window);
         self.paint_carets(carets, point(text_x, line_top(0)), self.text_clip(text_area), window, cx);
 
         if !embedded {
@@ -5706,7 +5736,7 @@ impl Frame {
             if line >= self.document.line_count() {
                 break;
             }
-            if self.lens_row(line).is_some() {
+            if self.projection.as_ref().is_some_and(|view| view.is_empty_row(line)) {
                 continue;
             }
             let (display, shaped) = self.measured_line(line, text_area.size.width, window);
@@ -5820,8 +5850,8 @@ impl Frame {
         })
     }
 
-    /// `paintBetweenLines`: the selection in the rows above lines, from the text's left to past the lenses, or to the side.
-    fn select_lens_rows(
+    /// `paintBetweenLines`: the selection in the rows above lines, from the text's left to past what is there, or to the side.
+    fn select_rows_between(
         &self,
         selection: &mut Vec<Row>,
         rows: std::ops::Range<usize>,
@@ -5831,10 +5861,14 @@ impl Frame {
     ) {
         let snap = |value: f32| snap(value, window.scale_factor());
         let left = f32::from(text_area.origin.x - self.scroll.x);
-        for shown in self.lenses.iter().flat_map(|lenses| &lenses.rows) {
-            if rows.contains(&shown.row) && self.block.is_none() && self.is_row_selected(shown.row) {
-                let top = f32::from(bounds.origin.y + self.line_height * shown.row as f32 - self.scroll.y);
-                let right = if self.hugs { left + shown.right() + self.metrics.stub_width } else { f32::from(text_area.right()) };
+        let side = f32::from(text_area.right());
+        let lenses = self.lenses.iter().flat_map(|lenses| &lenses.rows).filter(|shown| rows.contains(&shown.row));
+        let lenses = lenses.map(|shown| (shown.row, left + shown.right()));
+        // A gap goes on to the side.
+        for (row, right) in lenses.chain(self.gap_rows(rows.clone()).map(|row| (row, side))) {
+            if self.block.is_none() && self.is_row_selected(row) {
+                let top = f32::from(bounds.origin.y + self.line_height * row as f32 - self.scroll.y);
+                let right = if self.hugs { right + self.metrics.stub_width } else { side };
                 let bottom = top + f32::from(self.line_height);
                 selection.push(Row { top: snap(top), bottom: snap(bottom), left: snap(left), right: snap(right) });
             }

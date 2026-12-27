@@ -618,6 +618,8 @@ impl State {
                 }
                 // eoffset: the selected editor's scroll offsets and caret.
                 "eoffset" => return jolt_workbench::debug_view(window, cx),
+                // eoffsetat X Y: the scroll offsets and caret of the comparison's side at a point.
+                "eoffsetat" => return jolt_workbench::debug_comparison_view(window, at()?, cx),
                 // visual: the rows and columns of its carets, and how many rows there are.
                 "visual" => return jolt_workbench::debug_shown_carets(window, cx),
                 // folds [START END PLACEHOLDER;…]: what can be folded in the selected editor, with the placeholders of what is;

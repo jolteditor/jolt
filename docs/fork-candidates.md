@@ -500,6 +500,21 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`crates/jolt-workbench/src/diff_viewer/folding.rs`).
 - **Fork:** fold all open comparisons at once.
 
+### Aligned changes slip apart where lines wrap
+
+- **IntelliJ:** the empty rows of Align Changes (`AlignedDiffModel`) are counted by change. Where a change is empty on one side and the
+  lines before it wrap differently, the rows for the change come before those for the wrapping, so the two sides don't meet. A last
+  line that wraps counts as one row.
+- **Jolt:** the same (`gaps` in `crates/jolt-workbench/src/diff_viewer/aligning.rs`).
+- **Fork:** first the rows for the wrapping, then those for the change; count all rows of the last line.
+
+### Aligned changes left out of a commit look included between the sides
+
+- **IntelliJ:** a change left out of the commit has a paler look, but with Align Changes the divider fills it as any other
+  (`DiffDividerDrawUtil`, `processAligned`).
+- **Jolt:** the same (`crates/jolt-workbench/src/diff_viewer.rs`).
+- **Fork:** keep the paler look there.
+
 ### Highlighting that is off reads "Differences ignored" in the Commit window
 
 - **IntelliJ:** a comparison with nothing highlighted says "Differences highlighting is off". One with check boxes for the commit says

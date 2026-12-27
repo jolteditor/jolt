@@ -69,6 +69,7 @@ pub use editor::highlighting::code_spans;
 pub use editor::hover_popup::{DocumentationProvider, HoverDocumentation};
 pub use editor::inlay_hints::{ColorProvider, InlayHint, InlayHintProvider};
 pub use editor::inspection_popup::{HighlightLevel, InspectionWidget, LevelHandler};
+pub use editor::line_gaps::{LineGap, RowsShown};
 pub use editor::links::{LinkProvider, TextLink};
 pub use editor::navigation::{NAVIGATION, NavigationProvider, USAGES};
 pub use editor::occurrences::{Occurrence, OccurrenceProvider};

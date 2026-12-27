@@ -2,6 +2,9 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorGutterComponentImpl.java (processIconsRowForY,
 //   getPointInfo, shouldBeShown, calcLineMarkerAreaWidth, invokeGutterAction, invokePopup, computeTooltipInBackground, showToolTip)
+// - platform/platform-impl/src/com/intellij/ide/IdeTooltipManager.kt (eventDispatched)
+// - platform/platform-impl/src/com/intellij/codeInsight/hint/LineTooltipRenderer.java
+// - platform/platform-impl/src/com/intellij/codeInsight/hint/LocalHintManager.java
 // - platform/bookmarks/src/com/intellij/ide/bookmark/GutterLineBookmarkRenderer.kt
 // - platform/bookmarks/frontend/src/LineBookmarkListener.kt
 
@@ -12,8 +15,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, SharedString, StatefulInteractiveElement as _, Styled, Window, div, point, px,
+    AnyElement, App, Context, HitboxBehavior, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
+    Window, div, point, px,
 };
 use jolt_ui::bookmark_icon::{BookmarkIcon, BookmarkIconSize};
 use jolt_ui::editor_hint::{self, GutterTooltip};
@@ -105,6 +109,16 @@ pub(super) struct IconTooltips {
     /// The texts asked for last, by their keys.
     texts: Vec<(u64, GutterTooltip)>,
     asked: u64,
+    /// What the last one asked for is shown over.
+    over: Option<ShownOver>,
+}
+
+/// The view a tooltip was asked for in, whose changes hide it (`LineTooltipRenderer.show`: `HIDE_BY_SCROLLING`,
+/// `HIDE_BY_TEXT_CHANGE`, `HIDE_BY_ANY_KEY`).
+struct ShownOver {
+    scroll: Point<Pixels>,
+    text: ropey::Rope,
+    _keys: Subscription,
 }
 
 impl Editor {
@@ -356,6 +370,36 @@ impl Editor {
         }
     }
 
+    /// `IdeTooltipManager.eventDispatched`, which hears of the mouse all over the frame: where the mouse isn't over the editor
+    /// itself, a move may hide the tooltip. A press in the editor does (`LocalHintManager`'s `mousePressed`), also one that an
+    /// icon takes.
+    pub(super) fn watch_icon_tooltip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.weak_entity();
+        gpui::canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, editor_area, window, _| {
+                let (moved, exited, area) = (this.clone(), this.clone(), editor_area.clone());
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase.capture() && !area.is_hovered(window) {
+                        moved.update(cx, |editor, cx| editor.move_off_icons(event.position, window, cx)).ok();
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseExitEvent, phase, window, cx| {
+                    if phase.capture() {
+                        exited.update(cx, |editor, cx| editor.move_off_icons(event.position, window, cx)).ok();
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+                    if phase.capture() && editor_area.is_hovered(window) {
+                        this.update(cx, |editor, cx| editor.hide_icon_tooltip(window, cx)).ok();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
     /// The mouse left the gutter for a point, which may be on the tooltip (`IdeTooltipManager`'s `MOUSE_EXITED`).
     pub(super) fn move_off_icons(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if self.icon_tooltips.asked > 0 {
@@ -396,6 +440,13 @@ impl Editor {
         icons.texts.push((key, text));
         let look = if below { editor_hint::gutter_tooltip_below } else { editor_hint::gutter_tooltip_at_right };
         icons.tooltips.show_with(key, middle, size, look, this, window, cx);
+        let (owner, editor) = (window.window_handle(), cx.weak_entity());
+        let keys = cx.intercept_keystrokes(move |_, window, cx| {
+            if window.window_handle() == owner {
+                editor.update(cx, |editor, cx| editor.hide_icon_tooltip(window, cx)).ok();
+            }
+        });
+        icons.over = Some(ShownOver { scroll: self.scroll, text: self.document.rope().clone(), _keys: keys });
     }
 
     /// Whether a tooltip of the gutter covers a point.
@@ -403,14 +454,19 @@ impl Editor {
         self.icon_tooltips.tooltips.is_under(at)
     }
 
-    /// A button goes down in the gutter (`IdeTooltipManager`'s `MOUSE_PRESSED`).
+    /// Hides it, or drops one that is still to show.
     pub(super) fn hide_icon_tooltip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.icon_tooltips.over = None;
         if self.icon_tooltips.asked > 0 {
             self.icon_tooltips.tooltips.hide_now(true, |editor: &mut Self| &mut editor.icon_tooltips.tooltips, window, cx);
         }
     }
 
-    pub(super) fn render_icon_tooltip(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_icon_tooltip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let is_over = |over: &ShownOver| over.scroll == self.scroll && over.text.is_instance(self.document.rope());
+        if self.icon_tooltips.over.as_ref().is_some_and(|over| !is_over(over)) {
+            self.hide_icon_tooltip(window, cx);
+        }
         let key = self.icon_tooltips.tooltips.painted()?;
         let (_, text) = self.icon_tooltips.texts.iter().find(|(at, _)| *at == key)?;
         let this = cx.weak_entity();

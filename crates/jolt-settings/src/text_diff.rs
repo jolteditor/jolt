@@ -101,6 +101,8 @@ pub struct TextDiffSettings {
     pub soft_wraps: bool,
     /// `isEnableSyncScroll`: a side scrolls with the other. Not kept for the next run.
     pub sync_scroll: bool,
+    /// `isEnableAligningChangesMode`: the same lines are beside each other, with empty rows where a side has fewer.
+    pub align_changes: bool,
     pub ignore: IgnorePolicy,
     /// What new comparisons start with: each has its own.
     pub highlight: HighlightPolicy,
@@ -122,6 +124,7 @@ impl Default for TextDiffSettings {
             decorations,
             soft_wraps: false,
             sync_scroll: true,
+            align_changes: false,
             ignore: Default::default(),
             highlight: Default::default(),
             expand_by_default: true,
@@ -147,7 +150,7 @@ impl TextDiffSettings {
     }
 
     /// The options kept, by their names.
-    fn kept(&mut self) -> [(&'static str, &mut bool); 6] {
+    fn kept(&mut self) -> [(&'static str, &mut bool); 7] {
         let Decorations { whitespaces, line_numbers, gutter_icons, indent_guides } = &mut self.decorations;
         [
             ("whitespaces", whitespaces),
@@ -156,6 +159,7 @@ impl TextDiffSettings {
             ("indentGuides", indent_guides),
             ("softWraps", &mut self.soft_wraps),
             ("expandByDefault", &mut self.expand_by_default),
+            ("alignChanges", &mut self.align_changes),
         ]
     }
 
@@ -221,8 +225,9 @@ mod tests {
             settings.context_range = range;
             assert_eq!(TextDiffSettings::from_json(&settings.to_json()), settings);
         }
-        settings.expand_by_default = false;
+        (settings.expand_by_default, settings.align_changes) = (false, true);
         assert_eq!(settings.to_json()["expandByDefault"], json!(false));
+        assert!(TextDiffSettings::from_json(&settings.to_json()).align_changes);
         // Scrolling together is on again in the next run.
         settings.sync_scroll = false;
         assert!(TextDiffSettings::from_json(&settings.to_json()).sync_scroll);

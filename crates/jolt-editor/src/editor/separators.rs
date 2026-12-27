@@ -26,11 +26,10 @@ impl Frame {
         let mut painted = None;
         for at in separators.iter() {
             let line = Position { line: self.source.position_of(*at).0, column: 0 };
-            let mut row = self.projection.as_ref().map_or(line, |projection| projection.visual(line)).line;
+            let row = self.projection.as_ref().map_or(line, |projection| projection.visual(line)).line;
             // `getVisualLineAreaStartY`: above what is between the lines.
-            while row > 0 && self.lens_row(row - 1).is_some() {
-                row -= 1;
-            }
+            let between = self.projection.as_ref().and_then(|view| view.empty_rows(row.checked_sub(1)?));
+            let row = between.map_or(row, |rows| rows.start);
             if painted == Some(row) || !(first..=last).contains(&row) {
                 continue;
             }
