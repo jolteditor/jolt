@@ -96,6 +96,7 @@ pub const PAGES: &[Page] = &[
     page!("input-popup", "Input popup", DIALOGS, ["input_popup"], dialogs::input_popup),
     page!("forms", "Forms", DIALOGS, ["form_layout", "titled_separator"], dialogs::forms),
     page!("progress", "Progress", DIALOGS, ["progress_bar", "spinning_icon"], dialogs::progress),
+    page!("loading", "Loading overlay", DIALOGS, ["loading_decorator"], dialogs::loading),
     page!("tabs", "Tabs", PANELS, ["content_tab", "content_tab_strip", "islands_tab"], panels::tabs),
     page!("tabbed-panes", "Tabbed panes", PANELS, ["tabbed_pane"], panels::tabbed_panes),
     page!("breadcrumbs", "Breadcrumbs", PANELS, ["breadcrumbs"], panels::breadcrumbs),

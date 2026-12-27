@@ -1,6 +1,8 @@
 //! Dialogs, and the forms in them.
 
-use gpui::{App, AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px, size};
+use std::time::Duration;
+
+use gpui::{App, AppContext as _, Context, FontWeight, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px, size};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::CheckBox;
@@ -10,11 +12,12 @@ use jolt_ui::form::{self, BorderedField};
 use jolt_ui::form_layout::{self, Cell, Row};
 use jolt_ui::input_dialog::InputDialogOptions;
 use jolt_ui::input_popup::{self, InputMessage, InputPopup};
+use jolt_ui::loading_decorator::{LoadingDecorator, LoadingLayer, LoadingPlace};
 use jolt_ui::progress_bar::{self, ProgressBar};
 use jolt_ui::progress_dialog::ProgressDialog;
 use jolt_ui::spinning_icon::SpinningIcon;
 use jolt_ui::titled_separator::{CollapsibleSeparator, TitledSeparator};
-use jolt_ui::{ActiveTheme as _, current_theme, fonts};
+use jolt_ui::{ActiveTheme as _, FontMetrics, current_theme, fonts};
 
 use super::{kept, set, text_field};
 use crate::gallery::{Content, say};
@@ -159,6 +162,54 @@ pub fn forms(_: &mut Window, cx: &mut App) -> Content {
                     control("Collapsible", div().w(px(300.)).child(separator)),
                 ],
             ),
+        ]
+    })
+}
+
+/// Something being loaded, `height` high, with this over it.
+fn loaded(height: f32, over: impl IntoElement, cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+    let label = div().mt(metrics.top_for_baseline(metrics.ascent)).line_height(metrics.line_height()).child("What is being loaded");
+    let label = label.font(fonts::ui_font(&theme.ui_font_family)).text_size(theme.ui_font_size);
+    let label = label.text_color(current_theme::window::foreground(theme));
+    div().relative().w(px(300.)).h(px(height)).child(label).child(over)
+}
+
+pub fn loading(_: &mut Window, cx: &mut App) -> Content {
+    use LoadingPlace::{Corner, Middle};
+    let mut start = |place, change: fn(LoadingDecorator) -> LoadingDecorator| {
+        cx.new(|cx| {
+            let mut decorator = change(LoadingDecorator::new(place, cx));
+            decorator.start(cx);
+            decorator
+        })
+    };
+    let overlays = [
+        ("Usual", 120., start(Middle, |decorator| decorator)),
+        ("Text of its own", 120., start(Middle, |decorator| decorator.text(Some("Reading the log\u{2026}".into())))),
+        ("Without a text", 120., start(Middle, |decorator| decorator.text(None))),
+        ("Over a background", 120., start(Middle, |decorator| decorator.covers(true))),
+        ("Too small", 40., start(Middle, |decorator| decorator)),
+        ("At the end of a preview", 120., start(Corner, |decorator| decorator)),
+    ];
+    let tried = cx.new(|cx| LoadingDecorator::new(Middle, cx).delay(Duration::from_millis(300)));
+    Content::new(move |_, cx| {
+        let mut shown: Vec<_> = overlays.iter().map(|(name, height, overlay)| still(*name, loaded(*height, overlay.clone(), cx))).collect();
+        let fading = |place| loaded(120., LoadingLayer::new(place, None).opacity(0.5), cx);
+        shown.push(still("Fading out", fading(Middle)));
+        shown.push(still("Fading out at the end", fading(Corner)));
+        let button = |id: &'static str, name: &'static str, act: fn(&mut LoadingDecorator, &mut Context<LoadingDecorator>)| {
+            let tried = tried.clone();
+            Button::new(id, name).on_click(move |_, _, cx| tried.update(cx, act))
+        };
+        let buttons =
+            div().flex().child(button("start", "Load", LoadingDecorator::start)).child(button("stop", "Stop", LoadingDecorator::stop));
+        let tried = div().flex().flex_col().gap(px(8.)).child(loaded(120., tried.clone(), cx)).child(buttons);
+        vec![
+            section("Loading overlay", shown),
+            section("Try it", vec![still("After a moment, and fading out", tried)])
+                .note("It waits 0.3 seconds here, so that what loads sooner doesn't flicker."),
         ]
     })
 }

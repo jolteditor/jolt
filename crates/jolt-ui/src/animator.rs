@@ -16,6 +16,10 @@ impl Animator {
         Self { frames, cycle_ms }
     }
 
+    pub const fn frames(&self) -> usize {
+        self.frames
+    }
+
     /// Animator.resume delays by an integer number of microseconds between ticks.
     pub fn interval(&self) -> Duration {
         Duration::from_micros(self.cycle_ms * 1000 / self.frames as u64)

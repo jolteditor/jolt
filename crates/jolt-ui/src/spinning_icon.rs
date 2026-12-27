@@ -1,9 +1,10 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/ide-core/src/com/intellij/ui/SpinningProgressIcon.kt
-// - platform/ide-core/src/com/intellij/ui/AnimatedIcon.java (Default)
+// - platform/ide-core/src/com/intellij/ui/AnimatedIcon.java (Default and Big)
+// - platform/util/ui/src/com/intellij/util/ui/AsyncProcessIcon.java (at rest)
 
-//! The spinning progress icon (`AnimatedIcon.Default`): eight bars around a circle, their
+//! The spinning progress icon (`AnimatedIcon.Default`, and `Big` twice as large): eight bars around a circle, their
 //! opacities going round.
 
 use std::time::Duration;
@@ -22,19 +23,36 @@ const BARS: [&str; 8] = [
     r#"x="11" y="7" width="4" height="2" rx="1""#,
     r#"x="12.2383" y="2.3501" width="2" height="4" rx="1" transform="rotate(45 12.2383 2.3501)""#,
 ];
+/// `bigSpinningProgressIcon`'s.
+const BIG_BARS: [&str; 8] = [
+    r#"x="14" y="2" width="4" height="8" rx="2""#,
+    r#"x="4.69922" y="7.52832" width="4" height="8" rx="2" transform="rotate(-45 4.69922 7.52832)""#,
+    r#"x="2" y="14" width="8" height="4" rx="2""#,
+    r#"x="10.35742" y="18.81982" width="4" height="8" rx="2" transform="rotate(45 10.35742 18.81982)""#,
+    r#"x="14" y="22" width="4" height="8" rx="2""#,
+    r#"x="18.82031" y="21.6484" width="4" height="8" rx="2" transform="rotate(-45 18.82031 21.6484)""#,
+    r#"x="22" y="14" width="8" height="4" rx="2""#,
+    r#"x="24.47656" y="4.7002" width="4" height="8" rx="2" transform="rotate(45 24.47656 4.7002)""#,
+];
 const OPACITIES: [f32; 8] = [1.0, 0.93, 0.78, 0.69, 0.62, 0.48, 0.38, 0.3];
 
 /// The icon path a frame is drawn under (`icon`).
 const PATH_PREFIX: &str = "spinning-progress/";
+const BIG_PATH_PREFIX: &str = "big-spinning-progress/";
 
 /// The SVG of the frame an icon path names, if it names one, in `ProgressIcon.color`.
 pub(crate) fn frame_svg(path: &str, theme: &crate::Theme) -> Option<String> {
-    let frame: usize = path.strip_prefix(PATH_PREFIX)?.parse().ok()?;
+    let (frame, bars, size) = match path.strip_prefix(BIG_PATH_PREFIX) {
+        Some(frame) => (frame, BIG_BARS, 32),
+        None => (path.strip_prefix(PATH_PREFIX)?, BARS, 16),
+    };
+    let frame: usize = frame.parse().ok()?;
     let color = theme.color_or("ProgressIcon.color", if theme.is_dark() { 0x6F737A } else { 0xA8ADBD }).to_rgb();
     let hex = |channel: f32| (channel * 255.).round() as u8;
     let fill = format!("#{:02x}{:02x}{:02x}", hex(color.r), hex(color.g), hex(color.b));
-    let mut svg = String::from(r#"<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">"#);
-    for (index, bar) in BARS.iter().enumerate() {
+    let mut svg =
+        format!(r#"<svg width="{size}" height="{size}" viewBox="0 0 {size} {size}" fill="none" xmlns="http://www.w3.org/2000/svg">"#);
+    for (index, bar) in bars.iter().enumerate() {
         let opacity = OPACITIES[(index + frame) % OPACITIES.len()];
         svg.push_str(&format!(r#"<rect fill="{fill}" opacity="{opacity}" {bar} />"#));
     }
@@ -42,12 +60,26 @@ pub(crate) fn frame_svg(path: &str, theme: &crate::Theme) -> Option<String> {
     Some(svg)
 }
 
+/// The icon where nothing goes on any more (`AllIcons.Process.Step_passive`, `Big.Step_passive`).
+pub fn resting(big: bool) -> crate::Icon {
+    let (path, size) = if big { ("process/big/step_passive.svg", 32.) } else { ("process/step_passive.svg", 16.) };
+    crate::icon::icon(path).size(gpui::px(size))
+}
+
 /// The icon, which turns while it is shown.
 #[derive(Default)]
 pub struct SpinningIcon {
+    big: bool,
     frame: usize,
     /// The wait for the next frame, begun by a paint, so that a hidden icon stops.
     next: Option<Task<()>>,
+}
+
+impl SpinningIcon {
+    /// One of 32 pixels.
+    pub fn big() -> Self {
+        Self { big: true, ..Self::default() }
+    }
 }
 
 impl Render for SpinningIcon {
@@ -64,6 +96,7 @@ impl Render for SpinningIcon {
                 .ok();
             }));
         }
-        crate::icon::icon(format!("{PATH_PREFIX}{}", self.frame))
+        let (prefix, size) = if self.big { (BIG_PATH_PREFIX, 32.) } else { (PATH_PREFIX, 16.) };
+        crate::icon::icon(format!("{prefix}{}", self.frame)).size(gpui::px(size))
     }
 }

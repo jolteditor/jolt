@@ -4,7 +4,6 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/preview/IntentionPreviewPopupUpdateProcessor.kt
 // - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/preview/IntentionPreviewComponent.kt
 // - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/preview/IntentionPreviewEditorsPanel.kt
-// - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/preview/IntentionPreviewLoadingDecorator.kt
 // - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/preview/PreviewHandler.java
 // - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/preview/LookupPreviewHandler.java
 
@@ -22,8 +21,8 @@ use gpui::{IntoElement, ParentElement as _, Render, Styled as _, px, size};
 use jolt_diff::{ComparisonPolicy, DiffFragment, LineFragment, Utf16Text, compare_lines, compare_words};
 use jolt_editor::markup::{RangeHighlighter, TargetArea};
 use jolt_editor::{CommandPreview, Document, Editor, Excerpt};
+use jolt_ui::loading_decorator::{LOADING, LoadingDecorator, LoadingPlace};
 use jolt_ui::popup_window::{self, PopupHost};
-use jolt_ui::spinning_icon::SpinningIcon;
 use jolt_ui::wrapped_text::{self, Run, WrappedText};
 use jolt_ui::{ActiveTheme as _, current_theme};
 
@@ -35,16 +34,13 @@ const EDITOR_INSET: f32 = 10.;
 const BELOW_TEXT: f32 = 6.;
 /// `IntentionPreviewComponent.BORDER`: above and below, left and right.
 const MESSAGE_BORDER: (f32, f32) = (6., 10.);
-/// `IntentionPreviewLoadingDecorator`'s delay, its gaps and `AsyncProcessIcon`'s size.
+/// `IntentionPreviewLoadingDecorator`'s delay.
 const LOADING_DELAY: Duration = Duration::from_millis(500);
-const LOADING_GAP: f32 = 2.;
-const LOADING_ICON: f32 = 16.;
 /// `HighlighterLayer.ERROR + 1`.
 const LAYER: i32 = 5001;
 
 /// `CodeInsightBundle`'s texts.
 const NO_PREVIEW: &str = "Some actions have no preview";
-const LOADING: &str = "Loading\u{2026}";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Change {
@@ -220,16 +216,15 @@ struct PreviewView {
     contents: Contents,
     /// The editors with their heights, made once the window is there.
     editors: Vec<(Entity<Editor>, f32)>,
-    /// The next one is taking a while.
-    loading: bool,
-    spinner: Entity<SpinningIcon>,
+    /// Shows once the next one takes a while.
+    loading: Entity<LoadingDecorator>,
 }
 
 impl PreviewView {
     fn show(&mut self, contents: Contents, cx: &mut Context<Self>) {
         self.contents = contents;
         self.editors.clear();
-        self.loading = false;
+        self.loading.update(cx, |loading, cx| loading.stop(cx));
         cx.notify();
     }
 
@@ -290,17 +285,7 @@ impl Render for PreviewView {
                 column
             }
         };
-        let background = current_theme::editor::background(cx.theme());
-        let veil = self.loading.then(|| {
-            let icon = div()
-                .flex_none()
-                .h_full()
-                .p(px(LOADING_GAP))
-                .bg(background)
-                .child(div().size(px(LOADING_ICON)).child(self.spinner.clone()));
-            div().absolute().size_full().flex().child(div().flex_1().bg(background.opacity(0.6))).child(icon)
-        });
-        popup_window::bordered(border, div().relative().size_full().overflow_hidden().child(content).children(veil))
+        popup_window::bordered(border, div().relative().size_full().overflow_hidden().child(content).child(self.loading.clone()))
     }
 }
 
@@ -385,39 +370,21 @@ impl IntentionPreview {
         if let Some(known) = known {
             return self.select(known, cx);
         }
-        match &self.view {
+        let view = match &self.view {
+            Some(view) => view.clone(),
             None => {
-                self.open_view(cx);
+                let view = self.open_view(cx);
                 self.place(&Contents::Message(LOADING.into()), cx);
+                view
             }
-            Some(view) => {
-                // `updatePopup` begins the wait again.
-                view.update(cx, |view, cx| {
-                    view.loading = false;
-                    cx.notify();
-                });
-            }
-        }
+        };
+        view.read(cx).loading.clone().update(cx, |loading, cx| loading.start(cx));
         let changed = match preview {
             Some(CommandPreview::Changed { of, changed, unchanged }) => Some((of, changed(cx), unchanged)),
             _ => None,
         };
         let asked = key.clone();
         let task = cx.spawn(async move |this, cx| {
-            let slow = this.update(cx, |_, cx| {
-                cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
-                    cx.background_executor().timer(LOADING_DELAY).await;
-                    this.update(cx, |this, cx| {
-                        if let Some(view) = &this.view {
-                            view.update(cx, |view, cx| {
-                                view.loading = true;
-                                cx.notify();
-                            });
-                        }
-                    })
-                    .ok();
-                })
-            });
             let (mut found, mut otherwise) = (Vec::new(), None);
             if let Some((document, changed, unchanged)) = changed {
                 otherwise = unchanged;
@@ -425,7 +392,6 @@ impl IntentionPreview {
                     found = cx.background_spawn(async move { places(&document.contents(), &changed) }).await;
                 }
             }
-            drop(slow);
             this.update(cx, |this, cx| {
                 let found = match otherwise {
                     _ if !found.is_empty() => Known::Places(Rc::new(found)),
@@ -442,8 +408,8 @@ impl IntentionPreview {
     }
 
     fn open_view(&mut self, cx: &mut Context<Self>) -> Entity<PreviewView> {
-        let spinner = cx.new(|_| SpinningIcon::default());
-        let view = cx.new(|_| PreviewView { contents: Contents::Message(LOADING.into()), editors: Vec::new(), loading: false, spinner });
+        let loading = cx.new(|cx| LoadingDecorator::new(LoadingPlace::Corner, cx).delay(LOADING_DELAY));
+        let view = cx.new(|_| PreviewView { contents: Contents::Message(LOADING.into()), editors: Vec::new(), loading });
         self.view = Some(view.clone());
         view
     }
@@ -456,7 +422,7 @@ impl IntentionPreview {
             Known::None if self.just_activated => Contents::Message(NO_PREVIEW.into()),
             Known::None => {
                 if let Some(view) = &self.view {
-                    view.update(cx, |view, _| view.loading = false);
+                    view.read(cx).loading.clone().update(cx, |loading, cx| loading.stop(cx));
                 }
                 return self.hide(cx);
             }

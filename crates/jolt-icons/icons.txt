@@ -328,3 +328,7 @@ platform/icons/src/expui/windows/maximizeSmall.svg
 platform/icons/src/expui/windows/restoreSmall.svg
 platform/icons/src/expui/windows/closeSmall.svg
 platform/icons/src/expui/windows/closeActive.svg
+
+# The spinner at rest, small and big (AsyncProcessIcon)
+platform/icons/src/process/step_passive.svg
+platform/icons/src/process/big/step_passive.svg

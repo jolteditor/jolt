@@ -394,6 +394,19 @@ without a page (`TabbedPaneHeader`).
   differ. The app's toolbar before and after: the same pixels in six states; the button's empty border is now part of it under the
   mouse, as in IntelliJ.
 
+#### Loading overlays
+
+`jolt_ui::loading_decorator` (`LoadingDecorator`, `JBLoadingPanel`): a spinner over what is being loaded. The preview of the context
+actions has the small one in its corner.
+
+- **Works:** the big spinner with a text under it, or none; over what was there, or hiding it; in places too small for it; the small one
+  in the corner over a pale editor background; the wait before it shows; fading out, with the spinner at rest.
+- **Missing:** a picture of what was there, grayed (`startLoading(true)`, which nothing in the platform asks for). The places where
+  IntelliJ shows the big one and Jolt nothing yet, such as a commit's details and the changes of a branch comparison.
+- **Checked:** the gallery's Loading overlay page against the reference in Islands Light and Dark, 16 pictures: only glyph edges differ.
+  The wait and the fade by their frames.
+- **Not checked:** the preview's own, in the app, with a language server that takes that long.
+
 #### Lists of elements to mark
 
 `elements_chooser.rs` in `jolt-ui`; used by Search Everywhere's filter, whose popup never has the focus.

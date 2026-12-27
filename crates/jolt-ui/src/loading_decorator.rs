@@ -1,0 +1,316 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-api/src/com/intellij/openapi/ui/LoadingDecorator.kt
+// - platform/platform-api/src/com/intellij/ui/components/JBLoadingPanel.kt
+// - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/preview/IntentionPreviewLoadingDecorator.kt (in the corner)
+
+//! What shows over something that is being loaded: a big spinner with a text under it in the middle (`JBLoadingPanel`), or a small one
+//! in the corner of what was there before. It waits a moment before it shows, and fades out.
+//!
+//! A [`LoadingDecorator`] goes last into a relative element, whose content stays as it is and still gets the mouse.
+
+use std::time::Duration;
+
+use gpui::{
+    AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _, Render, RenderOnce, SharedString, Styled as _, Task,
+    Window, div, px,
+};
+
+use crate::animator::Animator;
+use crate::current_theme::{self, window as window_theme};
+use crate::size_aware::size_aware;
+use crate::spinning_icon::{self, SpinningIcon};
+use crate::text_metrics::{clip_string, java_string_width};
+use crate::{ActiveTheme as _, FontMetrics};
+
+/// `CommonBundle`'s `tree.node.loading`.
+pub const LOADING: &str = "Loading\u{2026}";
+/// `customizeLoadingLayer`'s border and its `VerticalLayout`'s gap.
+const BORDER: i32 = 10;
+const GAP: i32 = 6;
+/// The room after the spinner over a text that ends in three dots, rather than an ellipsis.
+const DOTS_GAP: i32 = 8;
+const BIG_ICON: i32 = 32;
+/// `IntentionPreviewLoadingDecorator`: the gaps around its spinner (`FlowLayout`), and how much its background covers.
+const CORNER_GAP: i32 = 2;
+const CORNER_ICON: i32 = 16;
+const CORNER_VEIL: f32 = 0.6;
+
+/// `LoadingLayerAnimator`.
+const FADING: Animator = Animator::new(10, 500);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadingPlace {
+    /// A big spinner over a text.
+    Middle,
+    /// A small one at the top right, with the editor's background over the rest.
+    Corner,
+}
+
+/// What a [`LoadingDecorator`] shows, over all of its parent.
+#[derive(IntoElement)]
+pub struct LoadingLayer {
+    place: LoadingPlace,
+    text: Option<SharedString>,
+    covers: bool,
+    icon: Option<Entity<SpinningIcon>>,
+    opacity: f32,
+}
+
+impl LoadingLayer {
+    /// One with a spinner of its place's size, at rest without one.
+    pub fn new(place: LoadingPlace, icon: Option<Entity<SpinningIcon>>) -> Self {
+        Self { place, text: Some(LOADING.into()), covers: false, icon, opacity: 1. }
+    }
+
+    pub fn text(mut self, text: Option<SharedString>) -> Self {
+        self.text = text;
+        self
+    }
+
+    /// Whether what is under it is hidden (`overlayBackground` set to `OVERLAY_BACKGROUND`).
+    pub fn covers(mut self, covers: bool) -> Self {
+        self.covers = covers;
+        self
+    }
+
+    /// Of all but the background.
+    pub fn opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self
+    }
+}
+
+/// Where something `size` large goes in the middle of `room`, and how much of it is there (`GridBagLayout`): with too little room it
+/// begins at 0 and loses at its end what would be before.
+fn middle(room: i32, size: i32) -> (i32, i32) {
+    let start = (room - size) / 2;
+    (start.max(0), size + start.min(0))
+}
+
+impl RenderOnce for LoadingLayer {
+    fn render(self, _: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        let theme = cx.theme();
+        let layer = div().absolute().top_0().left_0().size_full().overflow_hidden();
+        let icon = |size: i32| {
+            let resting = self.icon.is_none().then(|| spinning_icon::resting(size == BIG_ICON));
+            div().flex_none().size(px(size as f32)).children(resting).children(self.icon.clone())
+        };
+        if self.place == LoadingPlace::Corner {
+            let background = current_theme::editor::background(theme);
+            let corner = div().flex_none().h_full().p(px(CORNER_GAP as f32)).bg(background).child(icon(CORNER_ICON));
+            let veil = div().flex_1().bg(background.opacity(CORNER_VEIL));
+            return layer.child(div().flex().size_full().opacity(self.opacity).child(veil).child(corner));
+        }
+        let icon = icon(BIG_ICON);
+        let (text, opacity) = (self.text.filter(|text| !text.trim().is_empty()), self.opacity);
+        let panel = size_aware(move |room, window, cx| {
+            let theme = cx.theme();
+            let (font, size) = (crate::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size);
+            let measure = |text: &str| f32::from(java_string_width(text, &font, size, window)) as i32;
+            let dots = if text.as_ref().is_some_and(|text| text.ends_with("...")) { DOTS_GAP } else { 0 };
+            let metrics = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);
+            let wide = text.as_ref().map_or(0, |text| measure(text)).max(BIG_ICON + dots) + 2 * BORDER;
+            let high = BIG_ICON + text.as_ref().map_or(0, |_| GAP + metrics.height) + 2 * BORDER;
+            let (x, width) = middle(f32::from(room.width) as i32, wide);
+            let (y, height) = middle(f32::from(room.height) as i32, high);
+            let at = |x: i32, y: i32| div().absolute().left(px(x as f32)).top(px(y as f32));
+            let inner = width - 2 * BORDER;
+            let label = text.map(|text| {
+                let text = SharedString::from(clip_string(&text, inner as f32, &font, size, window));
+                let left = BORDER + (inner - measure(&text)) / 2;
+                at(left, BORDER + BIG_ICON + GAP)
+                    .mt(metrics.top_for_baseline(metrics.ascent))
+                    .line_height(metrics.line_height())
+                    .whitespace_nowrap()
+                    .text_size(size)
+                    .text_color(window_theme::info_foreground(theme))
+                    .child(text)
+            });
+            let panel = at(x, y).w(px(width as f32)).h(px(height as f32)).overflow_hidden();
+            let icon = at(BORDER + (inner - dots - BIG_ICON) / 2, BORDER).child(icon);
+            div().relative().size_full().opacity(opacity).child(panel.child(icon).children(label))
+        });
+        let background = self.covers.then(|| theme.color_chain(&["BigSpinner.background", "Panel.background"], 0x2B2D30));
+        let layer = match background {
+            Some(background) => layer.bg(background),
+            None => layer,
+        };
+        layer.child(panel)
+    }
+}
+
+enum Phase {
+    Hidden,
+    Loading,
+    /// Which frame of [`FADING`] it is at.
+    Fading(usize, #[allow(dead_code)] Task<()>),
+}
+
+/// Shows a [`LoadingLayer`] while something is loaded (`LoadingDecorator`).
+pub struct LoadingDecorator {
+    place: LoadingPlace,
+    text: Option<SharedString>,
+    covers: bool,
+    delay: Duration,
+    icon: Entity<SpinningIcon>,
+    phase: Phase,
+    /// Asked to show, once a moment has passed (`startRequestJob`). What is fading out goes on doing so meanwhile.
+    wait: Option<Task<()>>,
+}
+
+impl LoadingDecorator {
+    /// One that shows as soon as the loading starts.
+    pub fn new(place: LoadingPlace, cx: &mut Context<Self>) -> Self {
+        let icon = cx.new(|_| if place == LoadingPlace::Middle { SpinningIcon::big() } else { SpinningIcon::default() });
+        Self { place, text: Some(LOADING.into()), covers: false, delay: Duration::ZERO, icon, phase: Phase::Hidden, wait: None }
+    }
+
+    /// Loading that takes less than this doesn't show (`startDelayMs`).
+    pub fn delay(mut self, delay: Duration) -> Self {
+        self.delay = delay;
+        self
+    }
+
+    /// The text under the big spinner, "Loading…" unless set.
+    pub fn text(mut self, text: Option<SharedString>) -> Self {
+        self.text = text;
+        self
+    }
+
+    /// See [`LoadingLayer::covers`].
+    pub fn covers(mut self, covers: bool) -> Self {
+        self.covers = covers;
+        self
+    }
+
+    pub fn set_text(&mut self, text: Option<SharedString>, cx: &mut Context<Self>) {
+        self.text = text;
+        cx.notify();
+    }
+
+    /// Whether it shows, and isn't on its way out.
+    pub fn is_loading(&self) -> bool {
+        matches!(self.phase, Phase::Loading)
+    }
+
+    /// The loading starts (`startLoading`). A wait or a loading under way goes on.
+    pub fn start(&mut self, cx: &mut Context<Self>) {
+        if self.wait.is_some() || self.is_loading() {
+            return;
+        }
+        if self.delay.is_zero() {
+            self.phase = Phase::Loading;
+            return cx.notify();
+        }
+        let delay = self.delay;
+        self.wait = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |this, cx| {
+                this.phase = Phase::Loading;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// The loading is over (`stopLoading`).
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.wait = None;
+        if !self.is_loading() {
+            return;
+        }
+        let fade = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(FADING.interval()).await;
+                let goes_on = this.update(cx, |this, cx| {
+                    let Phase::Fading(frame, _) = &mut this.phase else { return false };
+                    *frame += 1;
+                    let goes_on = *frame < FADING.frames();
+                    if !goes_on {
+                        this.phase = Phase::Hidden;
+                    }
+                    cx.notify();
+                    goes_on
+                });
+                if !goes_on.unwrap_or(false) {
+                    break;
+                }
+            }
+        });
+        self.phase = Phase::Fading(0, fade);
+        cx.notify();
+    }
+}
+
+impl Render for LoadingDecorator {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (icon, opacity) = match self.phase {
+            Phase::Hidden => return div().absolute(),
+            Phase::Loading => (Some(self.icon.clone()), 1.),
+            // `LoadingLayerAnimator.paintNow`, with the spinner at rest (`progress.suspend`).
+            Phase::Fading(frame, _) => (None, 1. - frame as f32 / FADING.frames() as f32),
+        };
+        let layer = LoadingLayer::new(self.place, icon).text(self.text.clone()).covers(self.covers).opacity(opacity);
+        div().absolute().top_0().left_0().size_full().child(layer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[test]
+    fn what_has_too_little_room_begins_at_its_start() {
+        assert_eq!(middle(300, 80), (110, 80));
+        assert_eq!(middle(120, 75), (22, 75));
+        assert_eq!(middle(40, 75), (0, 58));
+    }
+
+    #[gpui::test]
+    fn it_waits_and_fades_out(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let decorator = cx.new(|cx| LoadingDecorator::new(LoadingPlace::Corner, cx).delay(Duration::from_millis(500)));
+        let pass = |cx: &mut TestAppContext, ms: u64| {
+            cx.run_until_parked();
+            cx.background_executor.advance_clock(Duration::from_millis(ms));
+            cx.run_until_parked();
+        };
+        let shows = |cx: &mut TestAppContext| {
+            decorator.read_with(cx, |decorator, _| match decorator.phase {
+                Phase::Loading => Some(0),
+                Phase::Fading(frame, _) => Some(frame + 1),
+                _ => None,
+            })
+        };
+        let start = |cx: &mut TestAppContext| decorator.update(cx, |decorator, cx| decorator.start(cx));
+        let stop = |cx: &mut TestAppContext| decorator.update(cx, |decorator, cx| decorator.stop(cx));
+        // What is done sooner doesn't show.
+        start(cx);
+        pass(cx, 400);
+        stop(cx);
+        pass(cx, 400);
+        assert_eq!(shows(cx), None);
+        // One asked for again meanwhile doesn't wait longer.
+        start(cx);
+        pass(cx, 300);
+        start(cx);
+        pass(cx, 200);
+        assert_eq!(shows(cx), Some(0));
+        stop(cx);
+        pass(cx, 50);
+        assert_eq!(shows(cx), Some(2));
+        // The next one begins to wait, and it still fades.
+        start(cx);
+        pass(cx, 50);
+        assert_eq!(shows(cx), Some(3));
+        for _ in 0..8 {
+            pass(cx, 50);
+        }
+        assert_eq!(shows(cx), None);
+        pass(cx, 50);
+        assert_eq!(shows(cx), Some(0));
+    }
+}

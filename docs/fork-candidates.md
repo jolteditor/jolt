@@ -2380,6 +2380,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`Workbench::render_tool_window`).
 - **Fork:** shorten the name first and keep the arrow.
 
+### The spinner turns into another one while it fades out
+
+- **IntelliJ:** once the loading is over, `LoadingDecorator` stops the spinner, which then shows an older drawing
+  (`AllIcons.Process.Big.Step_passive`: square bars of one gray), and fades that out.
+- **Jolt:** `loading_decorator.rs` does the same.
+- **Fork:** fade out the bars as they last were.
+
 ### A disabled main toolbar button only grays its text
 
 - **IntelliJ:** `ToolbarComboButtonUI` and `ToolbarSplitButtonUI` paint a disabled button's icons and chevron as ever, and only its text
