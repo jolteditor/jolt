@@ -121,6 +121,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Status bar](#status-bar) | Widgets, encoding and line separator | Partial |
 | [Notifications](#notifications) | Balloons for events and errors | Partial |
 | [Crash reports](#crash-reports) | What happened, a report for GitHub, and a restart | Partial |
+| [Log file](#log-file) | What Jolt logs, and Show Log in Finder | Partial |
 | [Trusted projects](#trusted-projects) | The trust question, safe mode and its banner | Partial |
 | [Recent projects](#recent-projects) | Opening and switching projects | Partial |
 | [Compact mode](#compact-mode) | Denser toolbars, tabs and tool windows | Partial |
@@ -1182,6 +1183,16 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
   fails, Copy Details, dark and light, the least size; on Windows, the dialog in front with the focus, Report on
   GitHub and Restart.
 - **Not checked:** against the reference, which has no error to show.
+
+#### Log file
+
+- **Works:**
+  - Jolt logs to `jolt.log` in `~/Library/Logs/Jolt` on macOS and in `log` of the folder for caches elsewhere (canary in its
+    own), as IntelliJ does with `idea.log`: a new file at 10 MB, and 12 old ones (`crates/jolt/src/log_file.rs`).
+  - It begins with the version, the system and the folders, has messages from INFO up, and panics with their backtraces.
+  - Help | Show Log in Finder (Explorer, or the file manager).
+  - A build from source also logs to its terminal, and so does any with `RUST_LOG`, which sets the levels as well.
+- **Missing:** Help | Collect Logs and Diagnostic Data, Debug Log Settings, and the freezes and memory use that IntelliJ logs.
 
 #### Trusted projects
 

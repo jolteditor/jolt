@@ -98,6 +98,16 @@ pub fn config_dir() -> Option<PathBuf> {
     }
 }
 
+/// The folder for the log (`PathManager.getDefaultLogPathFor`): `~/Library/Logs/Jolt` on macOS, `log` in the folder for caches
+/// elsewhere.
+pub fn logs_dir() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Logs").join(folder_name()))
+    } else {
+        Some(caches_dir()?.join("log"))
+    }
+}
+
 /// The folder for what can be made or downloaded again (`PathManager.getDefaultSystemPathFor`): in `~/Library/Caches` on
 /// macOS, the XDG one on Linux, `%LOCALAPPDATA%\Jolt` on Windows.
 pub fn caches_dir() -> Option<PathBuf> {

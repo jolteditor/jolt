@@ -412,7 +412,6 @@ After a release, `canary.yml` and `published.yml` start the workflows of
 - **Ubuntu 22.04.** The window stays empty with its software renderer (Mesa 23.2). It isn't known whether a graphics card
   helps. Debian 13, Ubuntu 24.04 and Fedora are fine.
 - **The purple marks** on what isn't ported yet: release builds show them too (`JOLT_UNPORTED_MARKS=0` hides them).
-- **A log file.** What Jolt logs is lost when it isn't started from a terminal.
 - **`release.yml` and `published.yml`** have only been checked in parts, as they run for the first stable version. Canaries have
   gone all the way: on 2026-12-26, one updated itself to the next, and apt, dnf and Homebrew installed them.
 - **The cask `jolt`** in [jolteditor/homebrew-tap](https://github.com/jolteditor/homebrew-tap), as soon as the first stable

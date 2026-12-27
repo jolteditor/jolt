@@ -156,6 +156,8 @@ pub fn watch() {
             projects: PROJECTS.try_lock().map(|projects| projects.clone()).unwrap_or_default(),
         };
         tell(&crash.to_line());
+        log::error!("{}\n    at {}, thread {}\n{}", crash.message, crash.place, crash.thread, crash.backtrace);
+        log::logger().flush();
     }));
 }
 
@@ -187,24 +189,26 @@ pub fn quitting() {
     }
 }
 
-/// Whether this copy of the program was started to show a crash, and then its exit code.
-pub fn show_if_asked() -> Option<ExitCode> {
-    if std::env::args_os().nth(1)? != SHOW {
-        return None;
-    }
+/// Whether this copy of the program was started to show a crash.
+pub fn is_asked_to_show() -> bool {
+    std::env::args_os().nth(1).is_some_and(|argument| argument == SHOW)
+}
+
+/// Shows the crash that the other program tells of, once that has ended.
+pub fn show() -> ExitCode {
     let mut crashes = Vec::new();
     for line in std::io::stdin().lock().lines() {
         // It isn't UTF-8 only where a path isn't.
         let Ok(line) = line else { break };
         if line == QUIT {
-            return Some(ExitCode::SUCCESS);
+            return ExitCode::SUCCESS;
         }
         crashes.extend(Crash::from_line(&line));
     }
     if let Some(crash) = cause(&crashes) {
         dialog::run(crash.clone());
     }
-    Some(ExitCode::SUCCESS)
+    ExitCode::SUCCESS
 }
 
 /// Before the id of the dialog's process on the command line of the Jolt that it starts, and waits for.

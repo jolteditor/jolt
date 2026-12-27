@@ -7,6 +7,7 @@
 mod crash;
 #[cfg(feature = "debug-port")]
 mod debug_port;
+mod log_file;
 mod menus;
 mod start;
 mod updates;
@@ -26,13 +27,14 @@ fn main() -> ExitCode {
         println!("Jolt {}", updates::VERSION);
         return ExitCode::SUCCESS;
     }
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     if updates::is_canary() {
         jolt_settings::use_canary_folders();
     }
-    if let Some(code) = crash::show_if_asked() {
-        return code;
+    if crash::is_asked_to_show() {
+        log_file::init_console();
+        return crash::show();
     }
+    log_file::init();
     crash::watch();
 
     // The shell's environment, for the programs run later: reading it takes a while.
@@ -53,6 +55,7 @@ fn main() -> ExitCode {
         cx.on_window_closed(|cx, _| cx.defer(crash::remember_projects)).detach();
         cx.on_app_quit(|_| {
             crash::quitting();
+            log_file::end();
             async {}
         })
         .detach();

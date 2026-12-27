@@ -54,8 +54,8 @@ pub use pages::{
     shows_breadcrumbs_for, shows_intention_preview,
 };
 pub use storage::{
-    AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, SearchEverywherePreview, TreePresentation, caches_dir, config_dir, save,
-    saved_theme, search_history, set_editor_settings, set_tab_options, use_canary_folders,
+    AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, SearchEverywherePreview, TreePresentation, caches_dir, config_dir, logs_dir,
+    save, saved_theme, search_history, set_editor_settings, set_tab_options, use_canary_folders,
 };
 pub use text_diff::{BreadcrumbsPlacement, CONTEXT_RANGES, HighlightPolicy, IgnorePolicy, TextDiffSettings};
 pub use theme_sync::ThemeSync;
