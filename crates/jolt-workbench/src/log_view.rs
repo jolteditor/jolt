@@ -153,6 +153,8 @@ impl FilterKind {
 /// The key context of the filters' popups, where the keymap's Delete clears their filter
 /// (`VcsLogPopupComponent.showPopupMenu`'s `registerCustomShortcutSet`).
 pub const FILTER_POPUP_KEY_CONTEXT: &str = "GitLogFilterPopup";
+/// `VcsLogClassicFilterUi.VCS_LOG_TEXT_FILTER_HISTORY`.
+const TEXT_HISTORY_KEY: &str = "Vcs.Log.Text.Filter.History";
 /// The actions bound there.
 pub const FILTER_POPUP_ACTIONS: [&str; 1] = ["$Delete"];
 /// `UserLogSpeedSearchPopup` and `BranchLogSpeedSearchPopup`'s least widths.
@@ -376,6 +378,7 @@ pub struct GitLogView {
     branch_no_hits: bool,
     /// The text filter (`VcsLogTextFilter`) and its regex and match case options.
     text_filter: Entity<jolt_ui::text_field::TextField>,
+    text_history: Entity<jolt_ui::search_history::SearchHistory>,
     /// The text the filter applies (`TextFilterModel`), set on Enter, on leaving the field or by
     /// its clear icon: with `vcs.log.filter.text.on.the.fly` off, typing doesn't filter. The
     /// filter it makes, whose matches the subjects highlight, and whether the field had the
@@ -504,6 +507,10 @@ impl GitLogView {
         let show_details = ProjectProperties::get(&root, SHOW_DETAILS).and_then(|value| value.as_bool()).unwrap_or(true);
         let details_scroll = ScrollHandle::new();
         let table_scroll = UniformListScrollHandle::new();
+        let text_filter = cx.new(jolt_ui::text_field::TextField::new);
+        let text_history = jolt_settings::search_history(&text_filter, TEXT_HISTORY_KEY, cx);
+        // `TextFilterField.onFocusLost` only applies the filter.
+        text_history.update(cx, |history, _| history.remember_on_blur(false));
         let mut view = Self {
             project_root: root,
             branches_tree,
@@ -544,7 +551,8 @@ impl GitLogView {
             details_cache: HashMap::new(),
             changes_cache: HashMap::new(),
             all_commits: Vec::new(),
-            text_filter: cx.new(jolt_ui::text_field::TextField::new),
+            text_filter,
+            text_history,
             applied_filter: String::new(),
             highlight: None,
             filter_focused: Default::default(),
@@ -2242,6 +2250,7 @@ impl GitLogView {
             .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
                 if action.id.as_ref() == "EditorEnter" && this.text_filter.read(cx).is_focused(window) {
                     this.apply_text_filter(cx);
+                    this.text_history.update(cx, |history, cx| history.remember(cx));
                 } else {
                     cx.propagate();
                 }
@@ -2249,7 +2258,7 @@ impl GitLogView {
             .child(
                 SearchFieldWithExtension::new("Text or hash")
                     .editor(self.text_filter.clone())
-                    .history(true)
+                    .history(&self.text_history)
                     // `createTooltipText`: VcsLogBundle `vcs.log.filter.text.hash.tooltip` and the
                     // shortcut of `Vcs.Log.FocusTextFilter`.
                     .tooltip(

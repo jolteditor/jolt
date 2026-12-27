@@ -98,6 +98,7 @@ pub mod progress_bar;
 pub mod progress_dialog;
 pub mod scrollbar;
 pub mod search_field;
+pub mod search_history;
 pub mod search_text_area;
 pub mod segmented_button;
 pub mod shadow;

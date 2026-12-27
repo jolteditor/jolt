@@ -17,6 +17,8 @@ use gpui::{
 use gpui::prelude::FluentBuilder as _;
 
 use crate::field_extensions::{self, Extension};
+use crate::help_tooltip::HelpTooltip;
+use crate::search_history::SearchHistory;
 use crate::text_field::{TextField, TextFieldStyle};
 use crate::{ActiveTheme, FontMetrics};
 
@@ -98,6 +100,8 @@ pub struct BorderedField {
     outline: Option<Outline>,
     enabled: bool,
     editable: bool,
+    history: Option<Entity<SearchHistory>>,
+    tooltip: Option<HelpTooltip>,
 }
 
 impl BorderedField {
@@ -114,7 +118,21 @@ impl BorderedField {
             outline: None,
             enabled: true,
             editable: true,
+            history: None,
+            tooltip: None,
         }
+    }
+
+    /// The field's tooltip, over its extensions too (`setToolTipText`).
+    pub fn tooltip(mut self, tooltip: Option<HelpTooltip>) -> Self {
+        self.tooltip = tooltip;
+        self
+    }
+
+    /// A search field's icon before the text (`SearchTextField`), which lists what was searched for before.
+    pub fn history(mut self, history: &Entity<SearchHistory>, cx: &App) -> Self {
+        self.history = Some(history.clone());
+        self.with_extension(SearchHistory::icon(cx))
     }
 
     /// A field that is only read (`JTextComponent.setEditable`) looks like a disabled one but for its text.
@@ -217,7 +235,13 @@ impl RenderOnce for BorderedField {
         // Each field's extensions have a focus and a tooltip of their own.
         let id = gpui::ElementId::from(("field-extension", self.field.entity_id()));
         let field = self.field.clone();
-        div()
+        let tip = gpui::ElementId::from(("field-tooltip", self.field.entity_id()));
+        let mut extensions = self.extensions;
+        if self.tooltip.is_some() {
+            extensions.iter_mut().for_each(|extension| extension.tooltip = None);
+        }
+        let element = div()
+            .id(tip.clone())
             .relative()
             .flex_none()
             .w(px(width))
@@ -246,10 +270,18 @@ impl RenderOnce for BorderedField {
                     .h(px(body_height))
                     .child(field.clone()),
             )
-            .children(self.extensions.iter().zip(&layout.holders).enumerate().filter_map(|(index, (extension, holder))| {
+            .children(extensions.iter().zip(&layout.holders).enumerate().filter_map(|(index, (extension, holder))| {
                 field_extensions::render_holder((id.clone(), index.to_string()), extension, *holder)
             }))
-            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| TextField::focus(&field, window, cx))
+            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| TextField::focus(&field, window, cx));
+        let element = match &self.history {
+            Some(history) => SearchHistory::install(history, element),
+            None => element,
+        };
+        match self.tooltip {
+            Some(tooltip) => tooltip.install_on(element, tip, window, cx),
+            None => element,
+        }
     }
 }
 

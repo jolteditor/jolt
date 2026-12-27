@@ -395,9 +395,9 @@ mod tests {
         cx.update(|cx| open(Some("search-fields"), true, cx).detach());
         cx.run_until_parked();
         let window = cx.windows()[0].downcast::<Gallery>().expect("the gallery");
-        // The field without text, in the section after the search fields'.
+        // The field without text, in the section after those of the search fields and the ones with a history.
         let field = |cx: &mut TestAppContext| {
-            cx.update(|cx| cx.global::<Specimens>().placed().into_iter().filter(|placed| placed.name == "Empty").nth(1)).expect("the field")
+            cx.update(|cx| cx.global::<Specimens>().placed().into_iter().filter(|placed| placed.name == "Empty").nth(2)).expect("the field")
         };
         let click = |x: f32, cx: &mut TestAppContext| {
             let bounds = field(cx).bounds;

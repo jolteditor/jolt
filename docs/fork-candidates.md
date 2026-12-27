@@ -2688,3 +2688,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the names stay in their tabs (`tabbed_pane.rs`). In the part of the strip under the button for the hidden tabs, the line to the
   page is missing as in IntelliJ, and with the tabs below or at the right of the page the line is on the far side of them.
 - **Fork:** the line beside the page, all along.
+
+### A search field's history goes back from the oldest, and its icon doesn't look clickable
+
+- **IntelliJ:** ⌥↑ in a `SearchTextField` shows the oldest of the remembered searches first (`showPrevHistoryItem`, whose index starts at
+  0 and goes down), then the ones after it up to the last. It keeps its place when another text is typed. The icon opens the list, but
+  has the text cursor and no hover look; without any history a press on it does nothing, and ⌥↓ opens an empty list.
+- **Jolt:** the same (`search_history.rs`).
+- **Fork:** the last search first, starting over after typing; the hand and a hover look over the icon, and no arrow without a history.

@@ -74,7 +74,7 @@ pub const PAGES: &[Page] = &[
         "search-fields",
         "Search fields",
         INPUTS,
-        ["search_field", "field_extensions", "search_text_area", "filter_component"],
+        ["search_field", "search_history", "field_extensions", "search_text_area", "filter_component"],
         fields::search_fields
     ),
     page!("path-field", "Path field", INPUTS, ["path_field", "path_completion"], fields::path_field),

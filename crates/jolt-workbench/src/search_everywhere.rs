@@ -1570,7 +1570,6 @@ impl SearchEverywhere {
         // `addHistoryExtensionToTextField`: the search icon with its history arrow before the text.
         let this = cx.weak_entity();
         let mut search = Extension::search(true);
-        search.unported = false;
         search.on_click = Some(Rc::new(move |window, cx| _ = this.update(cx, |this, cx| this.show_history(window, cx))));
         let mut extensions = vec![search];
         match self.tab_id() {

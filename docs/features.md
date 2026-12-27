@@ -110,7 +110,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Keyboard focus](#keyboard-focus) | Focus rings, Tab order and keys on controls | Partial |
 | [Help tooltips](#help-tooltips) | The tooltips of buttons, stripe buttons and status widgets | Partial |
 | [IDE tooltips](#ide-tooltips) | Custom tooltips of components (`IdeTooltip`) | Partial |
-| [Got It tooltips](#got-it-tooltips) | One-time hints pointing at a control (`GotItTooltip`) | Todo |
+| [Got It tooltips](#got-it-tooltips) | One-time hints pointing at a control (`GotItTooltip`) | Partial |
 | [Expanded item hints](#expanded-item-hints) | A cut-off list, tree or table item shown whole | Partial |
 | [Trees](#trees) | The shared tree (`jolt_ui::tree`, `DefaultTreeUI`) | Partial |
 | [Speed search](#speed-search) | Typing over a tree to find its rows | Partial |
@@ -473,11 +473,16 @@ chooses its viewer with one.
   - Owners that handle keys (popup lists, Search Everywhere, speed search, find bar) claim them
     first.
   - Search fields show the hand over their clickable icons.
+  - Search history (`search_history.rs`, `SearchTextField`): the last five searches. A press on the icon, ⌥↓ or Show Search History
+    lists them, ⌥↑ goes back through them; one is remembered as the field loses the focus or its list opens. Kept between runs for
+    the settings' search, the Keymap page's filter and the log's text filter.
   - Fields for a path have a browse button (`browse_field.rs`, `TextFieldWithBrowseButton`): a click, Tab and Space, or Shift+Enter
     in the field opens the system's chooser, and the path chosen goes into the field. On the Git page and System Settings.
 - **Checked:** 47 keys and double clicks on 29 texts, text, caret and selection after each. How far a color field's digits
   scroll, for each place of the caret.
-- **Missing:** search history popup (and Alt+Up/Down through it), field tooltips, camel-hump word
+  A field with a history and its list against the reference in Islands Light and Dark: 12 pictures without differences; the order of
+  ⌥↑, what is remembered, the list's place. Not checked: the list on screen.
+- **Missing:** field tooltips (but for the settings' search), camel-hump word
   moves, kill ring actions, the word iterator for ideographs and kana. The browse button's chooser starts in the folder used last,
   not at the field's path.
 
@@ -587,13 +592,12 @@ chooses its viewer with one.
   - Used by the Git log's labels.
   - Editor hints (`jolt_ui::editor_hint`): shown at once, hidden by a key, scrolling, a press outside
     or 300 ms after the mouse moves away.
-- **Missing:** side positions as fallbacks, `setToolTipText` tooltips through it, warning and error
-  hints, and the tool window balloon still has its own copy of the shape.
+- **Missing:** side positions as fallbacks, `setToolTipText` tooltips through it, and the tool window balloon still has its own copy of the shape.
 
 #### Got It tooltips
 
-- **Missing:** everything (left for later, 2026-12-21). None shows yet, e.g. the speed search's
-  "Type any symbol to open the search…" after Cmd+F.
+- **Works:** the tooltip itself, in `jolt-ui` (`got_it_tooltip.rs`) and the gallery; see the list of components the gallery shows.
+- **Missing:** the places that show one, e.g. the speed search's "Type any symbol to open the search…" after Cmd+F.
 
 #### Expanded item hints
 
@@ -3694,7 +3698,7 @@ Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`)
   - Mouse shortcuts, abbreviations and double-press modifiers: not shown, added or searched.
   - The Tool Windows, External Tools, External Build Systems and Debugger Actions groups; macros and
     quick lists are empty.
-  - The filter's history popup; synonyms in the filter; the description in the status bar.
+  - Synonyms in the filter; the description in the status bar.
   - The Get more keymaps link does nothing.
 - **Checked:** pixels with the reference, dark: the plain, expanded and filtered tree, the Edit
   Shortcuts popup and menu, the Find Shortcut popup, the tooltip, the keymap row (chosen, naming,
@@ -3954,10 +3958,10 @@ Apache 2.0.
   - Changed filters re-measure the Author and Date columns and keep the first selected or top commit
     in place.
   - Focus ring, hovered selected option, the help tooltip.
+  - Search history (see Text fields); Enter remembers a message, leaving the field doesn't.
 - **Checked:** plain text, other case, leading spaces, short and full hashes, regex characters
   with the option off and on, match case, a common letter, a selected commit kept and filtered
   out, no match; rows, highlights, graph, columns, scroll, details and tab name.
-- **Missing:** search history (see Text fields).
 
 **Branch, User, Date and Paths filters**
 

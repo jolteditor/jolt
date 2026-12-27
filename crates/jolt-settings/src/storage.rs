@@ -31,6 +31,8 @@ use jolt_theme::Color;
 use jolt_ui::color_picker::ColorPickerSettings;
 use jolt_ui::lookup_popup::LookupLimits;
 use jolt_ui::name_matcher::MatchingMode;
+use jolt_ui::search_history::{SearchHistory, SearchHistoryEvent};
+use jolt_ui::text_field::TextField;
 
 use crate::TextDiffSettings;
 use crate::annotations::AnnotationSettings;
@@ -769,6 +771,19 @@ impl AppProperties {
             set_property(&path, key, value);
         }
     }
+}
+
+/// The history of a search field, which is stored under `key` (`SearchTextField(historyPropertyName)`).
+pub fn search_history(field: &gpui::Entity<TextField>, key: &'static str, cx: &mut App) -> gpui::Entity<SearchHistory> {
+    let stored = AppProperties::get(key).and_then(|texts| texts.as_str().map(SearchHistory::from_stored)).unwrap_or_default();
+    let history = SearchHistory::new(field, stored, cx);
+    let store = |history: gpui::Entity<SearchHistory>, event: &SearchHistoryEvent, cx: &mut App| {
+        if matches!(event, SearchHistoryEvent::Changed) {
+            AppProperties::set(key, history.read(cx).stored().into());
+        }
+    };
+    cx.subscribe(&history, move |history, event, cx| store(history, event, cx)).detach();
+    history
 }
 
 /// The properties read so far, by file. As `PropertiesComponent`'s they stay in memory: some are asked for in every frame.

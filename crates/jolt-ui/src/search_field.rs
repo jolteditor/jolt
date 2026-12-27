@@ -15,6 +15,7 @@ use gpui::{AnyElement, App, IntoElement, ParentElement as _, RenderOnce, SharedS
 
 use crate::ActiveTheme as _;
 use crate::field_extensions::{self, Extension};
+use crate::search_history::SearchHistory;
 use crate::text_metrics::FontMetrics;
 
 /// The component's border insets (`DarculaTextBorder.getBorderInsets`): the box is drawn this far in.
@@ -67,7 +68,7 @@ type ClearHandler = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct SearchFieldWithExtension {
     placeholder: SharedString,
-    history: bool,
+    history: Option<gpui::Entity<SearchHistory>>,
     extension: Vec<AnyElement>,
     editor: Option<gpui::Entity<crate::text_field::TextField>>,
     /// Run after the clear icon empties the field (`SearchTextField.onFieldCleared`).
@@ -93,7 +94,7 @@ impl SearchFieldWithExtension {
     pub fn new(placeholder: impl Into<SharedString>) -> Self {
         Self {
             placeholder: placeholder.into(),
-            history: false,
+            history: None,
             on_clear: None,
             extension: Vec::new(),
             editor: None,
@@ -136,9 +137,9 @@ impl SearchFieldWithExtension {
         self
     }
 
-    /// Whether the field keeps a search history, which its icon's arrow opens.
-    pub fn history(mut self, history: bool) -> Self {
-        self.history = history;
+    /// What was searched for in the field before, which its icon lists.
+    pub fn history(mut self, history: &gpui::Entity<SearchHistory>) -> Self {
+        self.history = Some(history.clone());
         self
     }
 
@@ -169,7 +170,11 @@ impl RenderOnce for SearchFieldWithExtension {
         let radius = px(theme.int("Component.arc", 8) as f32 / 2.);
         let info = crate::current_theme::window::info_foreground(theme);
         // The field has no insets of its own; the box's border runs in its content insets.
-        let search = Extension::search(self.history);
+        let mut search = if self.history.is_some() { SearchHistory::icon(cx) } else { Extension::search(false) };
+        if self.tooltip.is_some() {
+            // The field's own shows over the icon too (`JComponent.getToolTipText`).
+            search.tooltip = None;
+        }
         let text = self.editor.as_ref().map(|editor| editor.read(cx).text().to_owned()).unwrap_or_default();
         // `SearchTextField`'s clear extension, while there is text to clear.
         let on_clear = self.on_clear.clone();
@@ -252,8 +257,12 @@ impl RenderOnce for SearchFieldWithExtension {
                             Some(tooltip) => tooltip.install_on(field, "search-field-tooltip", window, cx),
                             None => field,
                         };
+                        let field = field.relative();
+                        let field = match &self.history {
+                            Some(history) => SearchHistory::install(history, field),
+                            None => field,
+                        };
                         field
-                            .relative()
                             .flex_1()
                             .min_w_0()
                             .h_full()

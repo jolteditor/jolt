@@ -15,12 +15,13 @@ use jolt_ui::date_picker::DatePicker;
 use jolt_ui::expandable_field::{ExpandableField, Parts};
 use jolt_ui::field_extensions::Extension;
 use jolt_ui::filter_component::FilterComponent;
-use jolt_ui::form::{self, BorderedField, Outline};
+use jolt_ui::form::{self, BorderedField, FIELD_INSETS, Outline};
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::int_text_field::IntTextField;
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
 use jolt_ui::path_field::PathField;
 use jolt_ui::search_field::{self, SearchFieldWithExtension};
+use jolt_ui::search_history::SearchHistory;
 use jolt_ui::search_text_area::{self, FieldBorder, Frame, Rows, SearchTextArea, Style};
 use jolt_ui::spinner::Spinner;
 use jolt_ui::text_area::TextArea;
@@ -243,6 +244,21 @@ fn find_field(id: &'static str, (field, options, place): &Find, window: &Window,
     div().w(px(WIDTH)).h(px(SearchTextArea::height_with_rows(frame, style, rows))).child(area)
 }
 
+/// A search field (`SearchTextField`) as wide as it asks to be, whose list a capture run shows of those that say so.
+fn history_field(
+    name: &'static str,
+    (field, history): &(Entity<TextField>, Entity<SearchHistory>),
+    window: &Window,
+    cx: &mut App,
+) -> Specimen {
+    let width = 2. * FIELD_INSETS + search_field::field_preferred_width(window, cx);
+    let clear = field.clone();
+    let clear = Extension::clear(!field.read(cx).text().is_empty(), move |_, cx| clear.update(cx, |field, cx| field.set_text("", cx)));
+    let element = BorderedField::new(field.clone(), width).history(history, cx).with_extension(clear);
+    let specimen = if name.starts_with("Opened") { opens(name, element) } else { focusable(name, element) };
+    specimen.mouse_at(16., 17.)
+}
+
 pub fn search_fields(_: &mut Window, cx: &mut App) -> Content {
     let (empty, filled, filter) = (text_field("", cx), text_field("fix", cx), text_field("", cx));
     let finds = ["", "let mut"].map(|text| {
@@ -252,6 +268,20 @@ pub fn search_fields(_: &mut Window, cx: &mut App) -> Content {
         (field, options, Rc::new(Cell::new(Bounds::default())))
     });
     let (case, words) = (kept(false), kept(true));
+    // `SearchTextField.setHistory`.
+    let mut with_history = |text: &str, texts: &[&str]| {
+        let field = text_field(text, cx);
+        let history = SearchHistory::new(&field, texts.iter().map(|text| (*text).to_owned()).collect(), cx);
+        (field, history)
+    };
+    const FEW: [&str; 3] = ["color scheme", "font", "keymap"];
+    const LONG: &str = "a search that goes on for much longer than the field it was typed into is wide";
+    let histories = [
+        ("Empty", with_history("", &FEW)),
+        ("With text", with_history("font", &FEW)),
+        ("Opened", with_history("", &FEW)),
+        ("Opened, with a long text", with_history("", &[LONG, "font", "tabs", "indent", "wrap"])),
+    ];
     let user = Rc::new(RefCell::new(Some(SharedString::from("me"))));
     let branch = Rc::new(RefCell::new(None));
     Content::new(move |window, cx| {
@@ -295,6 +325,8 @@ pub fn search_fields(_: &mut Window, cx: &mut App) -> Content {
                     focusable("Options", boxed(SearchFieldWithExtension::new("Text or hash").editor(filter.clone()).extensions(options))),
                 ],
             ),
+            section("With a history", histories.iter().map(|(name, field)| history_field(name, field, window, cx)).collect())
+                .note("What was searched for before is behind the icon."),
             section(
                 "Find bar",
                 vec![

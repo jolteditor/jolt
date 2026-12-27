@@ -44,8 +44,6 @@ pub struct Extension {
     pub on_click: Option<ClickHandler>,
     /// Text drawn as its icon (`TextIcon`), with that icon's size, in place of `icon`.
     pub text_icon: Option<(crate::text_icon::TextIcon, gpui::Size<f32>)>,
-    /// Shown but not working yet (`crate::unported`): its icon carries the unported mark.
-    pub unported: bool,
     /// A toggle action's button (`ExtendableTextField`'s right actions), on or off.
     pub toggle: Option<Toggle>,
     /// A view drawn as its icon, in place of `icon`: an animated one.
@@ -64,16 +62,10 @@ pub struct Toggle {
 impl Extension {
     /// `SearchExtension`: the magnifier before the text, with the history arrow when the field
     /// keeps a history (`AllIcons.Actions.SearchWithHistory`); `getSearchIconGap` (2) and
-    /// `SearchTextField`'s `JTextField.Search.Gap` (4) after it.
+    /// `SearchTextField`'s `JTextField.Search.Gap` (4) after it. It isn't an action: a press on it is the field's
+    /// ([`crate::search_history`]), so it has no look under the mouse.
     pub fn search(history: bool) -> Self {
         let icon: SharedString = if history { "expui/inline/searchHistory.svg".into() } else { "expui/general/search.svg".into() };
-        let mut search = Self::search_icon(icon);
-        // The history popup (`SearchTextField.showPopup`) isn't ported.
-        search.unported = history;
-        search
-    }
-
-    fn search_icon(icon: SharedString) -> Self {
         Self {
             icon: Some(icon.clone()),
             hovered_icon: Some(icon),
@@ -83,7 +75,6 @@ impl Extension {
             after_icon_offset: 4.,
             on_click: None,
             text_icon: None,
-            unported: false,
             toggle: None,
             view: None,
             tooltip: None,
@@ -102,7 +93,6 @@ impl Extension {
             after_icon_offset: 0.,
             on_click: Some(Rc::new(on_click)),
             text_icon: None,
-            unported: false,
             toggle: None,
             view: None,
             tooltip: None,
@@ -122,7 +112,6 @@ impl Extension {
             after_icon_offset: 0.,
             on_click: None,
             text_icon: None,
-            unported: false,
             toggle: None,
             view: None,
             tooltip: None,
@@ -167,7 +156,6 @@ impl Extension {
             after_icon_offset: 0.,
             on_click: None,
             text_icon: Some((icon, size)),
-            unported: false,
             toggle: None,
             view: None,
             tooltip: None,
@@ -327,11 +315,10 @@ pub fn render_holder(id: impl Into<gpui::ElementId>, extension: &Extension, hold
     let group = SharedString::from(format!("field-extension-{id}"));
     let tip = gpui::ElementId::from(SharedString::from(format!("{id}-tip")));
     let on_click = extension.on_click.clone();
-    if extension.focusable && !extension.unported {
+    if extension.focusable {
         return Some(IconButton { id, icon, hovered, holder, tooltip: extension.tooltip.clone(), on_click }.into_any_element());
     }
-    // The history popup's icon counts too, though it isn't ported.
-    let clickable = on_click.is_some() || extension.unported;
+    let clickable = on_click.is_some();
     // `paintHoverEffect`: the New UI's background under a clickable icon, but the clear one's.
     let highlight = clickable && hovered.as_ref() != CLOSE_HOVERED;
     let (icon_x, icon_y) = (holder.icon_x - holder.x, holder.icon_y - holder.y);
@@ -352,8 +339,7 @@ pub fn render_holder(id: impl Into<gpui::ElementId>, extension: &Extension, hold
         .when_some(on_click, |d, on_click| {
             d.on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_, window, cx| on_click(window, cx))
-        })
-        .when(extension.unported && crate::unported::enabled(), |d| d.child(crate::unported::overlay()));
+        });
     Some(match extension.tooltip.clone() {
         Some(tooltip) => tooltip.wrap(element, tip).into_any_element(),
         None => element.into_any_element(),

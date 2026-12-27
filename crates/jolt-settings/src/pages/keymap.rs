@@ -28,6 +28,7 @@ use jolt_ui::link_label::LinkLabel;
 use jolt_ui::linked_label::{LabelPart, LinkedLabel};
 use jolt_ui::list_popup::from_menu;
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuItem};
+use jolt_ui::search_history::{SearchHistory, SearchHistoryEvent};
 use jolt_ui::shortcut_text::{ShortcutKeys, ShortcutsCell};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::tree::{CellPainter, CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow};
@@ -61,6 +62,8 @@ const ICON_SLOT: f32 = 18.;
 /// `FilterComponent.onChange` and `KeymapPanelUi`'s own alarm after it.
 const CHANGE_DELAY: Duration = Duration::from_millis(100);
 const FILTER_DELAY: Duration = Duration::from_millis(300);
+/// `FilterComponent("KEYMAP", 5)`.
+const FILTER_HISTORY_KEY: &str = "KEYMAP";
 /// The separator between a node's names in its path (`Group.SETTINGS_GROUP_SEPARATOR`).
 const PATH_SEPARATOR: &str = " | ";
 /// `fillConflictsPanel`: how many conflicts are named.
@@ -248,6 +251,7 @@ pub struct KeymapPage {
     frozen: usize,
     schemes: Entity<SchemesPanel>,
     filter: Entity<TextField>,
+    filter_history: Entity<SearchHistory>,
     /// The filter the tree shows (`myFilter`).
     applied_filter: String,
     /// Bumped by each change, which replaces a filtering that waits.
@@ -302,6 +306,13 @@ impl KeymapPage {
         .detach();
         let filter = cx.new(TextField::new);
         cx.subscribe(&filter, |this, _, _: &TextFieldEvent, cx| this.request_filter(CHANGE_DELAY + FILTER_DELAY, cx)).detach();
+        let filter_history = crate::storage::search_history(&filter, FILTER_HISTORY_KEY, cx);
+        cx.subscribe(&filter_history, |this, _, event: &SearchHistoryEvent, cx| {
+            if matches!(event, SearchHistoryEvent::Chosen) {
+                this.request_filter(FILTER_DELAY, cx);
+            }
+        })
+        .detach();
         let filtering = cx.new(ShortcutFilteringPanel::new);
         cx.subscribe(&filtering, |this, _, event: &FilteringEvent, cx| {
             if matches!(event, FilteringEvent::Changed) {
@@ -321,6 +332,7 @@ impl KeymapPage {
             frozen: 0,
             schemes,
             filter,
+            filter_history,
             applied_filter: String::new(),
             filter_request: 0,
             filtering,
@@ -727,7 +739,10 @@ impl KeymapPage {
     /// Up and Down.
     fn filter_action(&mut self, action: &PerformAction, _: &mut Window, cx: &mut Context<Self>) {
         match action.id.as_ref() {
-            "EditorEnter" => self.request_filter(FILTER_DELAY, cx),
+            "EditorEnter" => {
+                self.filter_history.update(cx, |history, cx| history.remember(cx));
+                self.request_filter(FILTER_DELAY, cx)
+            }
             "EditorUp" | "EditorDown" => {}
             _ => cx.propagate(),
         }
@@ -858,7 +873,7 @@ impl KeymapPage {
         let _ = &window;
         let clear = self.filter.clone();
         let field = BorderedField::new(self.filter.clone(), half - right_toolbar_width(cx))
-            .with_extension(Extension::search(true))
+            .history(&self.filter_history, cx)
             .with_extension(Extension::clear(!self.filter.read(cx).text().is_empty(), move |_, cx| {
                 clear.update(cx, |field, cx| field.set_text("", cx));
             }));

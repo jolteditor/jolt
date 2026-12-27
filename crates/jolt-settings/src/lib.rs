@@ -53,7 +53,7 @@ pub use pages::{
 };
 pub use storage::{
     AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, SearchEverywherePreview, TreePresentation, caches_dir, config_dir, save,
-    saved_theme, set_editor_settings, use_canary_folders,
+    saved_theme, search_history, set_editor_settings, use_canary_folders,
 };
 pub use text_diff::{CONTEXT_RANGES, HighlightPolicy, IgnorePolicy, TextDiffSettings};
 pub use theme_sync::ThemeSync;

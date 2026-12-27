@@ -23,8 +23,10 @@ use jolt_ui::dialog::DialogPlace;
 use jolt_ui::dialog::{FocusNextComponent, FocusPreviousComponent};
 use jolt_ui::field_extensions::Extension;
 use jolt_ui::form::BorderedField;
+use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::link_label::{ACTION_FOCUS_INSET, LinkLabel};
 use jolt_ui::scrollbar::{self, Scrollbar};
+use jolt_ui::search_history::SearchHistory;
 use jolt_ui::splitter::Splitter;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow, TreeStyle};
@@ -56,6 +58,8 @@ const ICON_GAP: f32 = 4.;
 const MAX_ROW_WIDTH: f32 = 300.;
 /// The splitter's proportion (`SettingsEditor.SPLITTER_PROPORTION`) and its default.
 const PROPORTION_KEY: &str = "settings.editor.splitter.proportion";
+/// `SettingsSearch`.
+const SEARCH_HISTORY_KEY: &str = "SettingsSearchHistory";
 const PROPORTION: f32 = 0.2;
 /// The least width of the banner with its history buttons.
 const BANNER_MIN_WIDTH: f32 = 74.;
@@ -125,6 +129,7 @@ pub struct SettingsDialog {
     history: Vec<&'static str>,
     history_index: usize,
     search: Entity<TextField>,
+    search_history: Entity<SearchHistory>,
     focus_handle: FocusHandle,
     /// The left panel's minimum width, which grows as rows wider than it are painted
     /// (`SettingsTreeView` raises the tree's minimum for each row it renders).
@@ -173,6 +178,7 @@ impl SettingsDialog {
             field
         });
         let subscriptions = vec![cx.subscribe(&search, |this, _, _: &TextFieldEvent, cx| this.filter_changed(cx))];
+        let search_history = crate::storage::search_history(&search, SEARCH_HISTORY_KEY, cx);
         let page_scroll = ScrollHandle::new();
         let tree_view = cx.new(|cx| {
             // The rows are `SettingsTree.rowHeight` tall from the tree's top, the selection fills
@@ -209,6 +215,7 @@ impl SettingsDialog {
             history_index: 0,
             error: None,
             search,
+            search_history,
             focus_handle: cx.focus_handle(),
             tree_min_width: 0.,
             proportion: AppProperties::get(PROPORTION_KEY).and_then(|value| value.as_f64()).map_or(PROPORTION, |value| value as f32),
@@ -963,7 +970,9 @@ impl SettingsDialog {
                 div().h(px(search_strip(cx))).flex_none().pt(px(SEARCH_PANEL_TOP)).px(px(SEARCH_PANEL_SIDE)).child(
                     BorderedField::new(self.search.clone(), left_width - 2. * SEARCH_PANEL_SIDE)
                         .background(field_background)
-                        .with_extension(Extension::search(true))
+                        // `SettingsSearch.updateToolTipText`.
+                        .tooltip(jolt_ui::popup_menu::ActionShortcuts::text("Find", cx).map(HelpTooltip::new))
+                        .history(&self.search_history, cx)
                         .with_extension(Extension::clear(has_filter, move |_, cx| {
                             search.update(cx, |field, cx| field.set_text("", cx));
                         })),
