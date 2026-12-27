@@ -14,7 +14,8 @@ pub fn label_size(text: &str, window: &Window, cx: &App) -> Size {
     let theme = cx.theme();
     let font = crate::fonts::ui_font(&theme.ui_font_family);
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-    Size::new(f32::from(java_string_width(text, &font, theme.ui_font_size, window)) as i32, metrics.height)
+    let text = crate::mnemonic::without_marker(text);
+    Size::new(f32::from(java_string_width(&text, &font, theme.ui_font_size, window)) as i32, metrics.height)
 }
 
 /// A form's label in the first column: its own size, fixed, at `anchor`.
@@ -101,20 +102,25 @@ pub fn label(text: impl Into<SharedString>, bounds: Option<Rectangle>, cx: &App)
 pub fn colored_label(text: impl Into<SharedString>, bounds: Option<Rectangle>, color: gpui::Hsla, cx: &App) -> Option<AnyElement> {
     let theme = cx.theme();
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-    let height = bounds.map_or(0, |bounds| bounds.height);
-    place(
-        bounds,
-        div().relative().size_full().child(
-            div()
-                .absolute()
-                .left_0()
-                .top(metrics.top_for_baseline(metrics.label_baseline(0, height)))
-                .line_height(metrics.line_height())
-                .whitespace_nowrap()
-                .text_color(color)
-                .child(text.into()),
-        ),
-    )
+    let baseline = metrics.label_baseline(0, bounds.map_or(0, |bounds| bounds.height));
+    let (text, mnemonic) = crate::mnemonic::split(text.into());
+    let label = div().relative().size_full().child(
+        div()
+            .absolute()
+            .left_0()
+            .top(metrics.top_for_baseline(baseline))
+            .line_height(metrics.line_height())
+            .whitespace_nowrap()
+            .text_color(color)
+            .child(text.clone()),
+    );
+    match mnemonic {
+        Some(index) => {
+            let place_of_text = (0., baseline as f32);
+            place(bounds, crate::mnemonic::LetterLabel { label, text, index, place: place_of_text, color, is_enabled: true })
+        }
+        None => place(bounds, label),
+    }
 }
 
 /// A combo box at a layout's bounds, as wide as they are.

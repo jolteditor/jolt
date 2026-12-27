@@ -28,7 +28,7 @@ use super::dialog::with_tooltip;
 use super::{CODE_CLEANUP_KEY, CODE_INSIGHT, LastRun, OPTIMIZE_IMPORTS_KEY, PROCESS_CHANGED_TEXT_KEY, Step};
 use crate::find_files::{SCOPE_COMBO_WIDTH, SCOPE_MIN_WIDTH, SearchSource, changed_files, recent_masks};
 use crate::language_servers::LanguageServers;
-use crate::main_menu::message;
+use crate::main_menu::{control_text, message};
 use crate::read_only_status::ReadonlyStatusHandler;
 use crate::workbench::Workbench;
 
@@ -37,6 +37,10 @@ const LARGE_VGAP: i32 = 12;
 
 fn text(key: &str, cx: &App) -> String {
     message(CODE_INSIGHT, key, &[], cx)
+}
+
+fn box_text(key: &str, cx: &App) -> String {
+    control_text(CODE_INSIGHT, key, &[], cx).to_string()
 }
 
 /// `GridLayoutManager(rows, columns, new Insets(0, 0, 0, 0), -1, -1)`.
@@ -156,7 +160,7 @@ impl FilesDialog {
         ["dialog.reformat.files.reformat.selected.files.label", "dialog.reformat.files.optimize.imports.checkbox"]
             .into_iter()
             .chain(["reformat.option.vcs.changed.region", "reformat.option.code.cleanup"])
-            .map(|key| text(key, cx))
+            .map(|key| box_text(key, cx))
             .collect::<Vec<_>>()
             .try_into()
             .unwrap_or_default()
@@ -294,16 +298,16 @@ impl FolderDialog {
     /// The options, from the top.
     fn options(cx: &App) -> [String; 4] {
         [
-            text("checkbox.reformat.project.include.subdirectories", cx),
-            text("checkbox.optimize.imports", cx),
-            text("radio.button.reformat.only.vcs.changed.text", cx),
-            text("checkbox.reformat.project.cleanup.code", cx),
+            box_text("checkbox.reformat.project.include.subdirectories", cx),
+            box_text("checkbox.optimize.imports", cx),
+            box_text("radio.button.reformat.only.vcs.changed.text", cx),
+            box_text("checkbox.reformat.project.cleanup.code", cx),
         ]
     }
 
     /// Those of the filters.
     fn filters(cx: &App) -> [String; 2] {
-        [text("checkbox.reformat.project.scope", cx), text("checkbox.reformat.project.file.masks", cx)]
+        [box_text("checkbox.reformat.project.scope", cx), box_text("checkbox.reformat.project.file.masks", cx)]
     }
 
     fn form(&self, window: &Window, cx: &App) -> GridForm {
@@ -523,7 +527,7 @@ impl ImportsDialog {
     fn form(&self, window: &Window, cx: &App) -> GridForm {
         let items = vec![
             label_item(0, C::ANCHOR_WEST, &self.heading, window, cx),
-            check_box_item(1, &text("process.scope.changed.files", cx), window, cx),
+            check_box_item(1, &box_text("process.scope.changed.files", cx), window, cx),
         ];
         // `GridBagLayout`, whose rows have no other gap than their insets.
         let layout = GridLayoutManager::with_margin_and_gaps(2, 1, Insets::all(0), 0, LARGE_VGAP);
@@ -532,7 +536,7 @@ impl ImportsDialog {
 
     fn render_at(&mut self, area: gpui::Size<f32>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let layout = self.form(window, cx).layout(area);
-        let changes = text("process.scope.changed.files", cx);
+        let changes = box_text("process.scope.changed.files", cx);
         let changes =
             check_box("optimize-changed", changes, self.only_changes, |this: &mut Self, on, _, _| this.only_changes = Some(on), cx);
         div()

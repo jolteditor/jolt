@@ -964,9 +964,14 @@ impl Render for SearchBar {
         let buttons_enabled = self.replace_buttons_enabled(cx);
         let has_matches = buttons_enabled[0];
         let excluded = self.editor.upgrade().is_some_and(|editor| editor.read(cx).current_excluded());
-        let replace_buttons =
-            ["Replace", "Replace All", if excluded { "Include" } else { "Exclude" }].map(|text| (text, button_width(text)));
-        let replace_toolbar: f32 = replace_buttons.iter().map(|(_, width)| width).sum();
+        // `ButtonAction`'s mnemonics.
+        let replace_buttons = ["Re\u{1B}place", "Replace \u{1B}All", if excluded { "Inc\u{1B}lude" } else { "Exc\u{1B}lude" }];
+        let replace_buttons = replace_buttons.map(|text| {
+            let (text, mnemonic) = jolt_ui::mnemonic::split(text.into());
+            let width = button_width(&text);
+            (text, mnemonic, width)
+        });
+        let replace_toolbar: f32 = replace_buttons.iter().map(|(.., width)| width).sum();
         let right_pref = 6. + if self.replace_mode { find_toolbar.max(replace_toolbar) } else { find_toolbar };
 
         // The fields (`SearchTextArea`), their text 12 columns of "m" growing with the text up
@@ -1220,8 +1225,9 @@ impl Render for SearchBar {
             let mut x = 0.;
             // Below the find toolbar, however many rows the fields have.
             let y = insets.top + jolt_ui::action_toolbar::BUTTON_HEIGHT + insets.bottom + REPLACE_TOOLBAR_Y;
-            for (index, (text, button_width)) in replace_buttons.into_iter().enumerate() {
-                let text_w = text_width(text, small_size, window, cx);
+            for (index, (text, mnemonic, button_width)) in replace_buttons.into_iter().enumerate() {
+                let text_w = text_width(&text, small_size, window, cx);
+                let text_x = swing_center(1., button_width - 2., text_w);
                 let baseline = metrics.label_baseline(0, 30);
                 let enabled = buttons_enabled[index];
                 let handle = &self.replace_buttons[index];
@@ -1231,7 +1237,24 @@ impl Render for SearchBar {
                     true => colors.button_border,
                     false => colors.button_disabled_border,
                 };
-                let button = placed(x, y, button_width, 30.).id(("replace-button", index));
+                let id = gpui::ElementId::from(("replace-button", index));
+                let button = placed(x, y, button_width, 30.).id(id.clone());
+                let this = cx.weak_entity();
+                let press = move |window: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| match index {
+                        0 => this.replace_current(window, cx),
+                        1 => this.replace_all(window, cx),
+                        _ => this.exclude(cx),
+                    })
+                    .ok();
+                };
+                let press: Option<jolt_ui::mnemonic::Press> = enabled.then(|| std::rc::Rc::new(press) as _);
+                let text_color = if enabled { colors.button_text } else { colors.button_disabled_text };
+                let look = (&jolt_ui::fonts::ui_font(&family), small_size, text_color);
+                let underline = mnemonic.filter(|_| enabled);
+                let underline =
+                    underline.and_then(|letter| jolt_ui::mnemonic::button_line(&text, letter, (text_x, baseline as f32), look, window, cx));
+                let button = jolt_ui::mnemonic::install(button, &id, (&text, mnemonic), Some(handle), press.clone(), window, cx);
                 // A disabled one keeps the focus it has, but takes none.
                 let button = if enabled {
                     jolt_ui::button::with_focus(button, handle.clone(), None)
@@ -1258,22 +1281,18 @@ impl Render for SearchBar {
                     .child(
                         div()
                             .absolute()
-                            .left(px(swing_center(1., button_width - 2., text_w)))
+                            .left(px(text_x))
                             .top(metrics.top_for_baseline(baseline))
                             .h(metrics.line_height())
                             .line_height(metrics.line_height())
                             .font(jolt_ui::fonts::ui_font(&family))
                             .text_size(small_size)
-                            .text_color(if enabled { colors.button_text } else { colors.button_disabled_text })
+                            .text_color(text_color)
                             .whitespace_nowrap()
                             .child(text),
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| match index {
-                        _ if !enabled => {}
-                        0 => this.replace_current(window, cx),
-                        1 => this.replace_all(window, cx),
-                        _ => this.exclude(cx),
-                    }));
+                    .children(underline)
+                    .when_some(press, |button, press| button.on_click(move |_, window, cx| press(window, cx)));
                 right = right.child(button);
                 x += button_width;
             }

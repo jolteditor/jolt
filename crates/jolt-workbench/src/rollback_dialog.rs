@@ -43,7 +43,7 @@ const SCROLL_BORDER: f32 = 1.;
 const VIEWPORT: (f32, f32) = (350., 400.);
 /// The browser's `minimumSize`, both ways.
 const BROWSER_MINIMUM: f32 = 100.;
-const DELETE_ADDED: &str = "Delete local copies of added files";
+const DELETE_ADDED: &str = "\u{1B}Delete local copies of added files";
 const DELETE_ADDED_KEY: &str = "delete.locally.added.files";
 
 pub(crate) struct RollbackDialog {

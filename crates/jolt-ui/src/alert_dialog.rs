@@ -59,10 +59,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-enter", crate::dialog::ConfirmDialog, Some(KEY_CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-enter", crate::dialog::ConfirmDialog, Some(KEY_CONTEXT)),
-        // `DialogWrapper.registerKeyboardShortcuts`: Close Active Window's shortcut cancels too, and
-        // Left and Right go round the buttons while one has the focus.
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-w", CancelAlert, Some(KEY_CONTEXT)),
+        // `DialogWrapper.registerKeyboardShortcuts`: Left and Right go round the buttons while one has the focus.
         KeyBinding::new("left", FocusPreviousButton, Some(KEY_CONTEXT)),
         KeyBinding::new("right", FocusNextButton, Some(KEY_CONTEXT)),
         KeyBinding::new("tab", crate::dialog::FocusNextComponent, Some(KEY_CONTEXT)),
@@ -253,7 +250,7 @@ fn button_width(option: &str, window: &Window, cx: &App) -> f32 {
     let font = crate::fonts::ui_font(&theme.ui_font_family);
     let label = crate::mnemonic::dialog_button_text(option);
     let text = f32::from(java_string_width(&label, &font, theme.ui_font_size, window)) as i32;
-    let width = Button::width(&label, window, cx) as i32;
+    let width = Button::width_around(text as f32) as i32;
     let minimum = 72 + 2 * button::INSETS as i32;
     if width < minimum {
         return minimum as f32;
@@ -481,7 +478,7 @@ impl Render for AlertDialog {
         let buttons = order.into_iter().enumerate().flat_map(|(position, index)| {
             let gap = (position > 0).then(|| div().w(px(BUTTON_GAP)).flex_none().into_any_element());
             let width = button_width(&self.options[index], window, cx);
-            let label = crate::mnemonic::dialog_button_label(&self.options[index]);
+            let label = crate::mnemonic::dialog_button_text(&self.options[index]);
             let element = not_draggable(div())
                 .w(px(width))
                 .flex_none()
@@ -538,10 +535,14 @@ impl Render for AlertDialog {
             .on_action(cx.listener(|this, _: &FocusNextButton, window, cx| this.focus_button(true, window, cx)))
             .on_action(|_: &crate::dialog::FocusNextComponent, window, cx| window.focus_next(cx))
             .on_action(|_: &crate::dialog::FocusPreviousComponent, window, cx| window.focus_prev(cx))
-            .on_key_down({
-                let help = self.help;
-                move |event, _, cx| crate::help_topics::HelpTopics::key(help, event, cx)
-            })
+            .on_modifiers_changed(|_, window, cx| crate::mnemonic::keys_changed(window, cx))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                crate::help_topics::HelpTopics::key(this.help, event, cx);
+                if crate::dialog::closes_window(&event.keystroke, cx) {
+                    cx.stop_propagation();
+                    this.close(None, window, cx);
+                }
+            }))
             .size_full()
             .relative()
             .bg(background)

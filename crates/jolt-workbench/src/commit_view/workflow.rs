@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use gpui::{App, AppContext as _, Context, Entity, Window};
+use gpui::{App, AppContext as _, Context, Entity, SharedString, Window};
 use jolt_editor::{Editor, EditorEvent};
 use jolt_git::{FileStatus, StatusRecord};
 use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html};
@@ -23,7 +23,7 @@ use crate::background_processes::Status;
 use crate::commit_message::{self, CommitMessage, message_text, set_message};
 use crate::editor_area::SaveReason;
 use crate::git_operations::VCS_NOTIFICATIONS;
-use crate::main_menu::message;
+use crate::main_menu::{control_text, message};
 use crate::message_history;
 use crate::workbench::{notify, notify_commit_result, notify_error};
 
@@ -88,15 +88,17 @@ impl CommitView {
     }
 
     /// The buttons' texts (`getDefaultCommitActionName`, `getCommitAndPushActionName`).
-    pub(super) fn button_texts(&self, cx: &App) -> (String, String) {
+    pub(super) fn button_texts(&self, cx: &App) -> (SharedString, SharedString) {
         const VCS: &str = "messages.VcsBundle";
         let commit = match (self.amend, self.commits_all()) {
-            (true, _) => message(VCS, "amend.action.name", &[&message(VCS, "commit.dialog.default.commit.operation.name", &[], cx)], cx),
-            (_, true) => message(GIT, "stage.commit.all.text", &[], cx),
-            _ => message(VCS, "commit.dialog.default.commit.operation.name", &[], cx),
+            (true, _) => {
+                control_text(VCS, "amend.action.name", &[&control_text(VCS, "commit.dialog.default.commit.operation.name", &[], cx)], cx)
+            }
+            (_, true) => control_text(GIT, "stage.commit.all.text", &[], cx),
+            _ => control_text(VCS, "commit.dialog.default.commit.operation.name", &[], cx),
         };
         let push = if self.amend { "action.amend.commit.and.push.text" } else { "action.commit.and.push.text" };
-        (commit, message("messages.DvcsBundle", push, &[], cx))
+        (commit, control_text("messages.DvcsBundle", push, &[], cx))
     }
 
     /// `checkCommit`: what the commit lacks. One that amends needs no changes.

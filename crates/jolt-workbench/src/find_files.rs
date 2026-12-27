@@ -722,6 +722,11 @@ fn replace_all_text() -> String {
     shortcut_text(&[(false, true, true, false, "enter")])
 }
 
+/// FindBundle `find.popup.filemask`, `find.open.in.new.tab.checkbox`, `find.popup.replace.all.button`.
+const FILE_MASK: &str = "File mas\u{1B}k:";
+const NEW_TAB: &str = "Open results in new ta\u{1B}b";
+const REPLACE_ALL: &str = "Replace \u{1B}All";
+
 /// FindBundle `find.popup.replace.selected.button`: "Replace", with the count from two selected
 /// usages.
 fn replace_selected_text(selected: usize) -> String {
@@ -2198,25 +2203,7 @@ impl FindFiles {
             self.toggle_recursive(cx);
             return true;
         }
-        match key {
-            // `find.popup.filemask`: "File mas&k:".
-            "k" => self.set_mask_on(!self.mask_on, window, cx),
-            // `find.open.in.new.tab.checkbox`: "Open results in new ta&b". The macOS keymap has
-            // an action on Control+Option+B, which takes the key first.
-            // A mnemonic presses its button, which takes the focus (`BasicButtonListener`).
-            "b" if !modifiers.control => {
-                self.new_tab_box.focus(window, cx);
-                self.set_new_tab(!self.new_tab, cx);
-            }
-            // `find.popup.replace.all.button`: "Replace &All".
-            "a" if self.replace => {
-                if self.has_results {
-                    self.replace_all(window, cx);
-                }
-            }
-            _ => return false,
-        }
-        true
+        false
     }
 
     /// `cbFileFilter`'s item listener: the mask's field takes the focus, or gives it back.
@@ -2411,7 +2398,7 @@ impl FindFiles {
         let filter_x = pin_x - SMALL_GAP - button;
         let combo_padding = jolt_ui::combo_box::INSETS;
         let mask_x = filter_x - DEFAULT_GAP + combo_padding - mask_width;
-        let check_width = CheckBox::width("File mask:", window, cx);
+        let check_width = CheckBox::width(FILE_MASK, window, cx);
         let check_x = mask_x + combo_padding - SMALL_GAP - check_width;
         let button_y = ((row_height - button) / 2.).floor();
         let mask_toggle = cx.listener(|this, on: &bool, window, cx| this.set_mask_on(*on, window, cx));
@@ -2457,7 +2444,7 @@ impl FindFiles {
             )
             .child(
                 held(div()).absolute().left(px(check_x)).top(px(baseline - jolt_ui::checkbox::BASELINE as f32)).child(
-                    CheckBox::new("find-mask", "File mask:", self.mask_on)
+                    CheckBox::new("find-mask", FILE_MASK, self.mask_on)
                         .focus_handle(self.mask_box.clone())
                         .on_toggle(move |on, window, cx| mask_toggle(&on, window, cx)),
                 ),
@@ -2595,7 +2582,7 @@ impl FindFiles {
         let button = jolt_ui::action_toolbar::MINIMUM_BUTTON_SIZE;
         let header_width = f32::from(header.left) + width(title, &bold) + TITLE_RIGHT_GAP + SMALL_GAP + LOADING_ICON + DEFAULT_GAP
             - check_left
-            + CheckBox::width("File mask:", window, cx)
+            + CheckBox::width(FILE_MASK, window, cx)
             + SMALL_GAP
             - check_right
             - padding
@@ -2630,12 +2617,12 @@ impl FindFiles {
         let bottom = bottom_insets(cx);
         let gap = (BUTTON_GAP_LEFT - 2. * jolt_ui::button::INSETS).max(0.);
         let mut bottom_width = f32::from(bottom.left + bottom.right)
-            + CheckBox::width("Open results in new tab", window, cx)
+            + CheckBox::width(NEW_TAB, window, cx)
             + width(&ok_hint_text(), &font)
             + gap
             + Button::width("Open in Find Window", window, cx);
         if self.replace {
-            bottom_width += gap + Button::width("Replace All", window, cx) + gap + Button::width(&replace_selected_text(0), window, cx);
+            bottom_width += gap + Button::width(REPLACE_ALL, window, cx) + gap + Button::width(&replace_selected_text(0), window, cx);
         }
         let bottom_height = f32::from(bottom.top + bottom.bottom) + jolt_ui::button::height(cx);
         let mut results = results_minimum(rows, cx);
@@ -2781,7 +2768,7 @@ impl Render for FindFiles {
         // `myReplaceAllButton`, its tooltip `REPLACE_ALL`'s keystroke.
         let replace_all = self.replace.then(|| {
             let button = div().id("replace-all-tip").child(
-                Button::new("replace-all", "Replace All")
+                Button::new("replace-all", REPLACE_ALL)
                     .focus_handle(self.replace_all_button.clone())
                     .enabled(self.has_results)
                     .on_click(cx.listener(|this, _, window, cx| this.replace_all(window, cx))),
@@ -2862,7 +2849,7 @@ impl Render for FindFiles {
             .pr(bottom.right)
             .bg(theme.color_chain(&["Popup.Advertiser.background", "SearchEverywhere.Advertiser.background"], 0x26282C))
             .child(held(centered(jolt_ui::checkbox::HEIGHT)).child(
-                CheckBox::new("find-new-tab", "Open results in new tab", self.new_tab).focus_handle(self.new_tab_box.clone()).on_toggle({
+                CheckBox::new("find-new-tab", NEW_TAB, self.new_tab).focus_handle(self.new_tab_box.clone()).on_toggle({
                     let this = cx.weak_entity();
                     move |on, _, cx| {
                         this.update(cx, |this, cx| this.set_new_tab(on, cx)).ok();

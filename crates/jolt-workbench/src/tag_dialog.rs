@@ -26,13 +26,13 @@ use jolt_ui::gui_form::{GridForm, bounds, label, label_item, label_size, nested_
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::{ActiveTheme, FontMetrics, Insets};
 
-const ROOT_LABEL: &str = "Git Root:";
+const ROOT_LABEL: &str = "Git \u{1B}Root:";
 const BRANCH_LABEL: &str = "Current Branch:";
-const NAME_LABEL: &str = "Tag Name:";
-const COMMIT_LABEL: &str = "Commit:";
-const MESSAGE_LABEL: &str = "Message:";
-const FORCE: &str = "Force";
-const VALIDATE: &str = "Validate";
+const NAME_LABEL: &str = "Tag \u{1B}Name:";
+const COMMIT_LABEL: &str = "\u{1B}Commit:";
+const MESSAGE_LABEL: &str = "\u{1B}Message:";
+const FORCE: &str = "\u{1B}Force";
+const VALIDATE: &str = "\u{1B}Validate";
 /// The fields' preferred width from the form (`new Dimension(150, -1)`).
 const FIELD_PREFERRED_WIDTH: i32 = 150;
 /// `myMessageTextArea.setRows(4)`, in a scroll pane whose border keeps 3 around it.

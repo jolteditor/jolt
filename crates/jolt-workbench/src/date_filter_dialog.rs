@@ -13,8 +13,8 @@ use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::date_picker::DatePicker;
 
 /// VcsBundle `checkbox.show.changes.after.date` and `checkbox.show.changes.before.date`.
-const AFTER: &str = "After";
-const BEFORE: &str = "Before";
+const AFTER: &str = "\u{1B}After";
+const BEFORE: &str = "\u{1B}Before";
 
 /// `DateFilterComponent`'s panel.
 pub(crate) struct DateFilterContent {

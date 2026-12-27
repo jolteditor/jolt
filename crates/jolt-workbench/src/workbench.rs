@@ -1976,7 +1976,7 @@ impl Workbench {
         };
         // `ComplexPushAction`: Push, with Force Push behind its arrow; on macOS the default action
         // goes last.
-        let push = jolt_ui::dialog::DialogButton::default("Push")
+        let push = jolt_ui::dialog::DialogButton::default("\u{1B}Push")
             .enabled_when(move |cx| allowed.read(cx).can_push())
             .option("Force Push", move |cx| force_allowed.read(cx).can_force_push());
         let options = jolt_ui::dialog::DialogOptions {
@@ -3148,9 +3148,9 @@ impl Workbench {
         let options = jolt_ui::dialog::DialogOptions {
             buttons: vec![
                 jolt_ui::dialog::DialogButton::new("Cancel"),
-                jolt_ui::dialog::DialogButton::new("Preview").enabled_when(|_| false).unported(),
+                jolt_ui::dialog::DialogButton::new("\u{1B}Preview").enabled_when(|_| false).unported(),
                 // `RefactoringDialog.validateButtons`.
-                jolt_ui::dialog::DialogButton::default("Refactor")
+                jolt_ui::dialog::DialogButton::default("\u{1B}Refactor")
                     .enabled_when(move |cx| valid.upgrade().is_some_and(|dialog| dialog.read(cx).error(cx).is_none())),
             ],
             button_order: jolt_ui::dialog::ButtonOrder::Reversed,
@@ -3313,7 +3313,7 @@ impl Workbench {
         let (workbench, owner) = (cx.weak_entity(), window.window_handle());
         let options = jolt_ui::dialog::DialogOptions {
             buttons: vec![
-                jolt_ui::dialog::DialogButton::new("Close"),
+                jolt_ui::dialog::DialogButton::new("\u{1B}Close"),
                 jolt_ui::dialog::DialogButton::default("Rollback")
                     .enabled_when(move |cx| enabled.upgrade().is_some_and(|content| content.read(cx).has_included())),
             ],
@@ -3432,7 +3432,7 @@ impl Workbench {
             content_min_size: Some(form.minimum_size()),
             buttons: vec![
                 // `CommonBundle.getCloseButtonText`.
-                jolt_ui::dialog::DialogButton::new("Close"),
+                jolt_ui::dialog::DialogButton::new("\u{1B}Close"),
                 jolt_ui::dialog::DialogButton::default("Apply Stash")
                     .label_when(move |cx| text.upgrade().map_or_else(|| "Apply Stash".into(), |content| content.read(cx).ok_text(cx)))
                     .enabled_when(move |cx| enabled.upgrade().is_some_and(|content| content.read(cx).can_apply(cx))),
@@ -4698,6 +4698,7 @@ impl Render for Workbench {
             // `ModifierKeyDoubleClickHandler`: double Shift opens Search Everywhere.
             .on_modifiers_changed(cx.listener(|this, event: &gpui::ModifiersChangedEvent, window, cx| {
                 jolt_ui::UiSettings::drag_keys_changed(window, cx);
+                jolt_ui::mnemonic::keys_changed(window, cx);
                 if this.double_shift.modifiers_changed(event.modifiers) {
                     this.show_search_everywhere("AllTab", window, cx);
                 }

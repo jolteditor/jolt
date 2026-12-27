@@ -23,11 +23,11 @@ use jolt_ui::popup_menu::ContextMenu;
 use crate::commit_message::{self, CommitMessage};
 use crate::message_history::{self, FieldBounds};
 
-const ROOT_LABEL: &str = "Git Root:";
+const ROOT_LABEL: &str = "Git \u{1B}Root:";
 const BRANCH_LABEL: &str = "Current Branch:";
-const MESSAGE_LABEL: &str = "Message:";
-const KEEP_INDEX: &str = "Keep index";
-const INCLUDE_UNTRACKED: &str = "Include untracked";
+const MESSAGE_LABEL: &str = "\u{1B}Message:";
+const KEEP_INDEX: &str = "Keep \u{1B}index";
+const INCLUDE_UNTRACKED: &str = "Include \u{1B}untracked";
 /// The message editor's preferred height (`preferredSize = JBUI.size(400, 60)`).
 const MESSAGE_HEIGHT: f32 = 60.;
 /// The editor's border (`EditorTablessBorder`, a `SideBorder` on all sides).

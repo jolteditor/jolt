@@ -76,8 +76,8 @@ pub(crate) struct SafeDeleteContent {
 const CELL_X: f32 = 8.;
 const CELL_Y: f32 = 4.;
 /// The warning's `JLabel` height: the font's.
-const SAFE_DELETE: &str = "Safe delete (with usage search)";
-const SEARCH_IN_COMMENTS: &str = "Search in comments and strings";
+const SAFE_DELETE: &str = "Sa\u{1B}fe delete (with usage search)";
+const SEARCH_IN_COMMENTS: &str = "Search in \u{1B}comments and strings";
 
 impl SafeDeleteContent {
     /// The dialog for deleting files.

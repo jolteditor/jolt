@@ -72,7 +72,7 @@ pub(crate) fn open_modeless<P: SinglePage>(
     let applied = Rc::new(Cell::new(false));
     let was_applied = applied.clone();
     // `ApplyAction.doAction`: `setCancelButtonText`.
-    let cancel = DialogButton::new("Cancel").label_when(move |_| if was_applied.get() { "Close" } else { "Cancel" }.into());
+    let cancel = DialogButton::new("Cancel").label_when(move |_| if was_applied.get() { "\u{1B}Close" } else { "Cancel" }.into());
     let changed = page.clone();
     let options = DialogOptions {
         place: Some(crate::window_state::dialog_place(root, &dimension_key(name), window, cx)),
@@ -81,7 +81,7 @@ pub(crate) fn open_modeless<P: SinglePage>(
         modal: false,
         buttons: vec![
             cancel,
-            DialogButton::new("Apply").enabled_when(move |cx| changed.read(cx).is_modified(cx)),
+            DialogButton::new("\u{1B}Apply").enabled_when(move |cx| changed.read(cx).is_modified(cx)),
             DialogButton::default("OK"),
         ],
         before_close: Some(Rc::new(move |result, window, cx| match result {

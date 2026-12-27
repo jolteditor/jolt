@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput,
-    Point, Window, WindowHandle, point, px,
+    AnyWindowHandle, App, AsyncApp, Bounds, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, PlatformInput, Point, Window, WindowHandle, point, px,
 };
 use image::RgbaImage;
 
@@ -260,6 +260,7 @@ pub fn enter(window: AnyWindowHandle, placed: &Placed, state: State, cx: &mut As
             }
         }
         State::Focused => focus(window, placed, cx),
+        State::Letters => hold(Modifiers::alt(), window, cx),
         State::Typed => {
             focus(window, placed, cx);
             for c in placed.typed.unwrap_or_default().chars() {
@@ -268,6 +269,11 @@ pub fn enter(window: AnyWindowHandle, placed: &Placed, state: State, cx: &mut As
             }
         }
     })
+}
+
+fn hold(modifiers: Modifiers, window: &mut Window, cx: &mut App) {
+    window.dispatch_event(PlatformInput::ModifiersChanged(ModifiersChangedEvent { modifiers, capslock: Default::default() }), cx);
+    draw_now(window, cx);
 }
 
 fn focus(window: &mut Window, placed: &Placed, cx: &mut App) {
@@ -287,6 +293,9 @@ pub fn leave(window: AnyWindowHandle, state: State, cx: &mut AsyncApp) -> Result
     window.update(cx, |_, window, cx| {
         if state == State::Typed {
             window.dispatch_keystroke(gpui::Keystroke::parse("escape").expect("a key"), cx);
+        }
+        if state == State::Letters {
+            hold(Modifiers::default(), window, cx);
         }
         // Let go elsewhere, the press does nothing.
         mouse(window, AWAY, matches!(state, State::Pressed | State::Dragged).then_some(false), cx);

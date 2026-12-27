@@ -22,7 +22,7 @@ use jolt_ui::titled_separator::TitledSeparator;
 use super::{CODE_CLEANUP_KEY, CODE_INSIGHT, LastRun, OPTIMIZE_IMPORTS_KEY, Options, PROCESS_CHANGED_TEXT_KEY, Part, Step, run, selection};
 use crate::editor_area::{FileChanges, changes_of};
 use crate::language_servers::LanguageServers;
-use crate::main_menu::message;
+use crate::main_menu::{control_text, message};
 
 /// `myButtonsPanel.setMinimumSize`.
 const MINIMUM_SIZE: gpui::Size<f32> = gpui::Size { width: 400., height: 222. };
@@ -47,7 +47,7 @@ impl Scope {
             Self::Selected => "selected.text",
             Self::Whole => "whole.file",
         };
-        message(CODE_INSIGHT, &format!("radio.button.reformat.{key}"), &[], cx)
+        control_text(CODE_INSIGHT, &format!("radio.button.reformat.{key}"), &[], cx).to_string()
     }
 }
 
@@ -81,7 +81,7 @@ impl LayoutCodeDialog {
     }
 
     fn texts(cx: &App) -> (String, String) {
-        let text = |key: &str| message(CODE_INSIGHT, key, &[], cx);
+        let text = |key: &str| control_text(CODE_INSIGHT, key, &[], cx).to_string();
         (text("checkbox.optimize.imports"), text("checkbox.code.cleanup"))
     }
 

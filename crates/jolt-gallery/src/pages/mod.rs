@@ -121,6 +121,9 @@ pub const PAGES: &[Page] = &[
     page!("shadows", "Shadows", THEME, ["shadow"], theme::shadows),
 ];
 
+/// What the sections of controls with letters say.
+const LETTERS: &str = "Alt and the underlined letter press a control; the underlines show while Alt is held.";
+
 /// The modules without a page, and why.
 #[cfg(test)]
 const NOT_SHOWN: &[(&str, &str)] = &[
@@ -149,7 +152,7 @@ const NOT_SHOWN: &[(&str, &str)] = &[
     ("java2d", "paints as Java 2D does"),
     ("keep_popup", "keeps a menu open for its toggles"),
     ("list_selection", "which rows are selected"),
-    ("mnemonic", "reads mnemonics"),
+    ("mnemonic", "is on the pages of buttons and check boxes"),
     ("press", "which presses count on buttons and links, and how buttons look meanwhile"),
     ("mouse_drag", "scrolls texts, lists and tables while something is dragged out of them"),
     ("name_matcher", "matches names with what is typed"),

@@ -38,7 +38,7 @@ use super::editor_general::field;
 use crate::AppProperties;
 use crate::commit_message_inspections::{CommitMessageSettings, InspectionProfile, MessageInspection};
 use crate::form::{Cell, MEDIUM_ROW_GAP, Padding, Row, SMALL_GAP, layout, layout_dialog};
-use crate::text::message;
+use crate::text::{control_text, message};
 use crate::vcs_configuration::{CommitOption, is_on, set_on};
 
 pub const ID: &str = "project.propVCSSupport.CommitDialog";
@@ -84,7 +84,7 @@ fn option_text(option: CommitOption, cx: &mut App) -> SharedString {
         CommitOption::ChecksTodo => (VCS, "before.checkin.new.todo.check.no.filter"),
         CommitOption::PostponesChecks => (VCS, "settings.commit.postpone.slow.checks"),
     };
-    message(bundle, key, cx)
+    control_text(bundle, key, cx)
 }
 
 fn inspection_text(inspection: MessageInspection, cx: &mut App) -> SharedString {
@@ -144,7 +144,7 @@ pub struct CommitPage {
 }
 
 pub fn search_hits(cx: &mut App) -> Vec<SharedString> {
-    let mut hits: Vec<_> = OPTIONS.map(|option| option_text(option, cx)).into();
+    let mut hits: Vec<_> = OPTIONS.map(|option| jolt_ui::mnemonic::without_marker(&option_text(option, cx)).into()).into();
     hits.push(message(VCS, "settings.commit.message.inspections", cx));
     hits.extend(MessageInspection::ALL.map(|inspection| inspection_text(inspection, cx)));
     hits

@@ -26,6 +26,7 @@ use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::{Insets, Size};
 
 use crate::editor_area::{EditorArea, storage};
+use crate::main_menu::control_text;
 use crate::target_popup::{TargetCell, TargetPresentation};
 
 const IDE: &str = "messages.IdeBundle";
@@ -260,7 +261,7 @@ struct Texts {
 
 impl Texts {
     fn get(cx: &App) -> Self {
-        let text = |key: &str| -> SharedString { ActionTexts::message(IDE, key, &[], cx).unwrap_or_default().replace('&', "").into() };
+        let text = |key: &str| -> SharedString { control_text(IDE, key, &[], cx) };
         Self {
             file_system: text("radio.button.using.file.system"),
             vcs: text("radio.button.using.version.control.integration"),

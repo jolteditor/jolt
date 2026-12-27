@@ -996,7 +996,7 @@ impl CommitView {
         let is_default = self.is_commit_button_default(window, cx);
         let (can_commit, (commit_text, push_text)) = (self.can_commit(), self.button_texts(cx));
         let amend_link = theme.color_or("Link.activeForeground", 0x71A1FE);
-        let amend = CheckBox::new("amend", "Amend", self.amend).on_toggle({
+        let amend = CheckBox::new("amend", "A\u{1B}mend", self.amend).on_toggle({
             let this = cx.weak_entity();
             move |checked, window, cx| {
                 this.update(cx, |this, cx| this.set_amend(checked, window, cx)).ok();

@@ -860,7 +860,10 @@ impl Render for SettingsDialog {
         div()
             .id("settings")
             .key_context("SettingsDialog")
-            .on_modifiers_changed(|_, _, cx| _ = jolt_ui::menu_bar::alt_alone(cx))
+            .on_modifiers_changed(|_, window, cx| {
+                _ = jolt_ui::menu_bar::alt_alone(cx);
+                jolt_ui::mnemonic::keys_changed(window, cx);
+            })
             .track_focus(&self.focus_handle)
             .on_any_mouse_down(jolt_ui::dialog::keep_focus(&self.focus_handle))
             .on_action(cx.listener(Self::cancel))
@@ -868,7 +871,13 @@ impl Render for SettingsDialog {
             .on_action(|_: &FocusNextComponent, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPreviousComponent, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(Self::perform))
-            .on_key_down(cx.listener(|this, event, _, cx| HelpTopics::key(Some(&help_topic(this.selected)), event, cx)))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                HelpTopics::key(Some(&help_topic(this.selected)), event, cx);
+                if jolt_ui::dialog::closes_window(&event.keystroke, cx) {
+                    cx.stop_propagation();
+                    this.cancel(&Cancel, window, cx);
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -1176,7 +1185,7 @@ impl SettingsDialog {
     /// The help button at the left; Cancel, Apply and OK at the right, 6 pixels apart, or OK, Cancel and Apply on Windows and Linux.
     fn render_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let cancel = Button::new("cancel", "Cancel").on_click(cx.listener(|this, _, window, cx| this.close(window, cx)));
-        let apply = Button::new("apply", "Apply").enabled(self.is_modified(cx));
+        let apply = Button::new("apply", "\u{1B}Apply").enabled(self.is_modified(cx));
         let apply = apply.on_click(cx.listener(|this, _, _, cx| _ = this.apply(cx)));
         let ok = Button::new("ok", "OK").default_button(true);
         let ok = ok.on_click(cx.listener(|this, _, window, cx| this.confirm(&ConfirmDialog, window, cx)));

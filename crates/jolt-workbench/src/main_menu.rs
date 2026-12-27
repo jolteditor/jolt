@@ -35,7 +35,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{App, AppContext as _, Global};
+use gpui::{App, AppContext as _, Global, SharedString};
 use jolt_ui::menu_bar::BarMenu;
 use jolt_ui::mnemonic::Mnemonic;
 use jolt_ui::popup_menu::{ActionTexts, MenuEntry, MenuIcon, MenuItem};
@@ -48,6 +48,11 @@ pub(crate) use files::{FileState, NEEDS_EDITOR, TabsState, separator_of};
 /// A message without its mnemonic.
 pub(crate) fn message(bundle: &str, key: &str, args: &[&str], cx: &App) -> String {
     jolt_actions::strip_mnemonic(&ActionTexts::message(bundle, key, args, cx).unwrap_or_default())
+}
+
+/// The text of a control, with its mnemonic marked (`jolt_ui::mnemonic::MNEMONIC`).
+pub(crate) fn control_text(bundle: &str, key: &str, args: &[&str], cx: &App) -> SharedString {
+    jolt_ui::mnemonic::replace_mnemonic_ampersand(&ActionTexts::message(bundle, key, args, cx).unwrap_or_default()).into()
 }
 
 /// The active project's root and what the menu's actions see there.

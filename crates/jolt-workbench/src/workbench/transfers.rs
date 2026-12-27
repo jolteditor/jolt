@@ -35,7 +35,7 @@ const CANNOT_CREATE_DIRECTORY: &str = "Cannot create directory";
 /// RefactoringBundle `move.target.is.current.directory`.
 const ALREADY_THERE: &str = "Already in this directory. Choose another one.";
 /// RefactoringBundle `open.copy.in.editor`, and whether the dialogs have it checked.
-const OPEN_IN_EDITOR: &str = "Open in editor";
+const OPEN_IN_EDITOR: &str = "\u{1B}Open in editor";
 const OPEN_COPIED: &str = "Copy.OpenInEditor";
 const OPEN_MOVED: &str = "MoveFile.OpenInEditor";
 /// `RefactoringSettings.MOVE_SEARCH_FOR_REFERENCES_FOR_FILE`.
@@ -499,7 +499,7 @@ impl Workbench {
         let options = DialogOptions {
             buttons: vec![
                 DialogButton::new("Cancel"),
-                DialogButton::default("Refactor")
+                DialogButton::default("\u{1B}Refactor")
                     .enabled_when(move |cx| valid.upgrade().is_some_and(|dialog| dialog.read(cx).is_valid(cx))),
             ],
             help: Some("refactoring.moveFile"),

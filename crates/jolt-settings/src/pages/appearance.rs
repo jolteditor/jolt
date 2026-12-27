@@ -29,7 +29,7 @@ use super::color_scheme::{ColorSchemesModel, ColorSchemesPanel};
 use super::{GoToPage, tool_window_preview};
 use crate::font_families::{self, FontList};
 use crate::form::{COLUMNS_GAP, Cell, Row, SMALL_GAP, SMALL_ROW_GAP, layout};
-use crate::text::{message, text};
+use crate::text::{control_text, message, text};
 use crate::theme_sync::ThemeSync;
 
 const IDE: &str = "messages.IdeBundle";
@@ -670,7 +670,7 @@ impl AppearancePage {
     ) -> Cell {
         // The mnemonic options' texts are in `KeyMapBundle`.
         let bundle = if key.starts_with("enable.mnemonic") { "messages.KeyMapBundle" } else { IDE };
-        let text = message(bundle, key, cx);
+        let text = control_text(bundle, key, cx);
         let width = CheckBox::width(&text, window, cx);
         let page = cx.weak_entity();
         let check = CheckBox::new(id, text.clone(), value).unported_when(UNAPPLIED.contains(&id)).on_toggle(move |checked, _, cx| {
@@ -685,7 +685,7 @@ impl AppearancePage {
 }
 
 /// The options saved but not applied yet, marked as unported.
-const UNAPPLIED: &[&str] = &["smooth", "mnemonics-controls", "mnemonics-menu"];
+const UNAPPLIED: &[&str] = &["smooth"];
 
 impl Render for AppearancePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

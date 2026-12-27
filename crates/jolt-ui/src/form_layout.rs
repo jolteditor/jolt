@@ -124,7 +124,7 @@ impl Cell {
 
     /// The text the spotlight looks for in the cell.
     pub fn searchable(mut self, text: impl Into<SharedString>) -> Self {
-        self.search.push(text.into());
+        self.search.push(crate::mnemonic::without_marker(&text.into()).into());
         self
     }
 
@@ -145,12 +145,17 @@ impl Cell {
         let theme = cx.theme();
         let color =
             if enabled { theme.color_or("Label.foreground", 0xD1D3D9) } else { theme.color_or("Label.disabledForeground", 0x6F737A) };
-        Self::label_colored(text, color, window, cx)
+        Self::label_for(text, color, enabled, window, cx)
     }
 
     /// A label in a color of its own.
     pub fn label_colored(text: impl Into<SharedString>, color: gpui::Hsla, window: &Window, cx: &App) -> Self {
-        let text = text.into();
+        Self::label_for(text, color, true, window, cx)
+    }
+
+    /// A label whose mnemonic, if its text has one, leads to the component after it.
+    fn label_for(text: impl Into<SharedString>, color: gpui::Hsla, is_enabled: bool, window: &Window, cx: &App) -> Self {
+        let (text, mnemonic) = crate::mnemonic::split(text.into());
         let text_for_search = text.clone();
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
@@ -164,6 +169,13 @@ impl Cell {
             color,
             cx,
         ));
+        let element = match mnemonic {
+            Some(index) => {
+                let (text, place) = (text_for_search.clone(), (0., metrics.ascent as f32));
+                crate::mnemonic::LetterLabel { label: element, text, index, place, color, is_enabled }.into_any_element()
+            }
+            None => element.into_any_element(),
+        };
         let mut cell = Self::new(element, width, metrics.height as f32, Padding::default(), Some(metrics.ascent));
         cell.is_label = true;
         cell.search.push(text_for_search);

@@ -1475,7 +1475,7 @@ impl SearchEverywhere {
             } else {
                 ("messages.ProjectConceptBundle", "checkbox.include.non.project.items")
             };
-            let label = message(bundle, key, cx).replace('&', "");
+            let label = crate::main_menu::control_text(bundle, key, &[], cx);
             let box_width = CheckBox::width(&label, window, cx) + CHECKBOX_RIGHT;
             width += box_width;
             let this = cx.weak_entity();

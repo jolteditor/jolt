@@ -20,6 +20,7 @@ use jolt_ui::popup_menu::ActionTexts;
 
 use super::popup::SCOPE_KEY;
 use crate::find_files::{SCOPE_COMBO_WIDTH, SCOPE_MIN_WIDTH, SearchSource, opens_new_tab, toggle_new_tab};
+use crate::main_menu::control_text;
 
 /// The focus room around the scope's combo box, which sticks out of the form at its left.
 const FOCUS_ROOM: f32 = 3.;
@@ -35,15 +36,17 @@ struct UsageOptionsDialog {
     new_tab: bool,
 }
 
+const FIND: &str = "messages.FindBundle";
+
 fn message(key: &str, cx: &App) -> SharedString {
-    let text = ActionTexts::message("messages.FindBundle", key, &[], cx).unwrap_or_default();
+    let text = ActionTexts::message(FIND, key, &[], cx).unwrap_or_default();
     text.replace('&', "").into()
 }
 
 impl UsageOptionsDialog {
     /// The form with the scope's chooser `scope_width` wide, and its size.
     fn form(&self, scope_width: f32, window: &Window, cx: &mut Context<Self>) -> (AnyElement, f32, f32) {
-        let (this, usages) = (cx.weak_entity(), message("find.what.usages.checkbox", cx));
+        let (this, usages) = (cx.weak_entity(), control_text(FIND, "find.what.usages.checkbox", &[], cx));
         let width = CheckBox::width(&usages, window, cx);
         let usages = CheckBox::new("find-usages-usages", usages, self.usages).on_toggle(move |checked, window, cx| {
             this.update(cx, |this, cx| {
@@ -78,7 +81,7 @@ impl UsageOptionsDialog {
     /// `createSouthAdditionalPanel`.
     fn render_new_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.weak_entity();
-        let check = CheckBox::new("find-usages-new-tab", message("find.open.in.new.tab.checkbox", cx), self.new_tab);
+        let check = CheckBox::new("find-usages-new-tab", control_text(FIND, "find.open.in.new.tab.checkbox", &[], cx), self.new_tab);
         let check = check.on_toggle(move |checked, _, cx| {
             this.update(cx, |this, cx| {
                 this.new_tab = checked;
@@ -130,7 +133,8 @@ pub(crate) fn show(
         content.update(cx, |dialog, cx| (dialog.size(SCOPE_COMBO_WIDTH + button, window, cx), dialog.size(SCOPE_MIN_WIDTH, window, cx)));
     let (checked, asked, chosen) = (content.clone(), content.clone(), content.clone());
     let south_additional = can_reuse_tab.then(|| SouthAdditional {
-        width: CheckBox::width(&message("find.open.in.new.tab.checkbox", cx), window, cx) + 2. * (NEW_TAB_BORDER + FLOW_GAP),
+        width: CheckBox::width(&control_text(FIND, "find.open.in.new.tab.checkbox", &[], cx), window, cx)
+            + 2. * (NEW_TAB_BORDER + FLOW_GAP),
         height: CheckBox::height(1, cx) + 2. * FLOW_GAP,
         render: std::rc::Rc::new(move |_, cx| asked.update(cx, |dialog, cx| dialog.render_new_tab(cx))),
     });

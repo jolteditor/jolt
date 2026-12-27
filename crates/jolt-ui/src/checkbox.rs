@@ -111,6 +111,8 @@ pub struct CheckBox {
     unported: bool,
     id: ElementId,
     label: SharedString,
+    /// The letter of the text that presses it with Alt (`crate::mnemonic`).
+    mnemonic: Option<usize>,
     checked: bool,
     /// The box has three states, and is in the third one.
     partly: bool,
@@ -149,11 +151,14 @@ impl CheckBox {
         self
     }
 
+    /// `label` may have a mnemonic in it (`crate::mnemonic::MNEMONIC`).
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, checked: bool) -> Self {
+        let (label, mnemonic) = crate::mnemonic::split(label.into());
         Self {
             unported: false,
             id: id.into(),
-            label: label.into(),
+            label,
+            mnemonic,
             checked,
             partly: false,
             next: None,
@@ -304,7 +309,7 @@ impl CheckBox {
     pub fn width(label: &str, window: &impl crate::text_metrics::TextSource, cx: &App) -> f32 {
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
-        ICON_SIZE + TEXT_GAP + f32::from(java_string_width(label, &font, theme.ui_font_size, window))
+        ICON_SIZE + TEXT_GAP + f32::from(java_string_width(&crate::mnemonic::without_marker(label), &font, theme.ui_font_size, window))
     }
 }
 
@@ -355,14 +360,33 @@ impl CheckBox {
                 .whitespace_nowrap()
                 .child(line)
         });
+        let underline = self.mnemonic.filter(|_| crate::mnemonic::shows_letters(window, cx)).and_then(|index| {
+            let place = (ICON_SIZE + TEXT_GAP, BASELINE as f32);
+            crate::mnemonic::label_line(&self.label, index, place, (&font, size, color), window)
+        });
+        let press: Option<crate::mnemonic::Press> = match (self.next.zip(self.on_state.clone()), self.on_toggle.clone()) {
+            _ if !self.enabled => None,
+            (Some((next, handler)), _) => Some(Rc::new(move |window, cx| handler(next, window, cx))),
+            (None, Some(handler)) => {
+                // One that is selected in its group stays so.
+                let (checked, stays) = (self.checked, self.radio && self.checked);
+                Some(Rc::new(move |window, cx| {
+                    if !stays {
+                        handler(!checked, window, cx);
+                    }
+                }))
+            }
+            (None, None) => None,
+        };
         let mut check = div()
-            .id(self.id)
+            .id(self.id.clone())
             .relative()
             .flex_none()
             .w(px(width))
             .h(px(Self::height(lines, cx)))
             .child(div().absolute().left_0().top(px(icon_top)).child(crate::icon(icon).size(px(ICON_SIZE))))
             .children(more)
+            .children(underline)
             .children(pieces.into_iter().map(|((text, weight, x, _), own_color)| {
                 div()
                     .absolute()
@@ -376,6 +400,7 @@ impl CheckBox {
                     .whitespace_nowrap()
                     .child(text)
             }));
+        check = crate::mnemonic::install(check, &self.id, (&self.label, self.mnemonic), focus.as_ref(), press, window, cx);
         check = match focus {
             Some(focus) => {
                 if let Some((group, on_toggle)) = group.zip(self.on_toggle.clone()) {

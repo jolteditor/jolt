@@ -24,6 +24,8 @@ pub enum State {
     Dragged,
     /// With the focus, after something was typed ([`Specimen::typed`]).
     Typed,
+    /// While Alt is held, which shows the letters that press controls.
+    Letters,
 }
 
 impl State {
@@ -35,6 +37,7 @@ impl State {
             Self::Clicked => "clicked",
             Self::Dragged => "dragged",
             Self::Typed => "typed",
+            Self::Letters => "letters",
         }
     }
 }
@@ -103,6 +106,11 @@ pub fn still(name: impl Into<SharedString>, element: impl IntoElement) -> Specim
 pub fn control(name: impl Into<SharedString>, element: impl IntoElement) -> Specimen {
     use State::{Focused, Hovered, Pressed};
     Specimen::new(name, element, Kind::Shown(&[Hovered, Focused, Pressed]))
+}
+
+/// Something that a letter presses, with Alt.
+pub fn lettered(name: impl Into<SharedString>, element: impl IntoElement) -> Specimen {
+    Specimen::new(name, element, Kind::Shown(&[State::Letters]))
 }
 
 /// Something that answers the mouse over it alone.

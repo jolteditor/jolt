@@ -72,9 +72,9 @@ pub(crate) fn megabytes(bytes: u64) -> String {
     (bytes >> 20).max(1).to_string()
 }
 
-/// A bundle's button text without its mnemonic.
+/// A bundle's button text, its mnemonic marked.
 pub(super) fn button(key: &str, cx: &App) -> SharedString {
-    ide(key, &[], cx).replace('&', "").into()
+    jolt_ui::mnemonic::replace_mnemonic_ampersand(&ide(key, &[], cx)).into()
 }
 
 pub(crate) fn show(

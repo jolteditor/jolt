@@ -20,11 +20,11 @@ use jolt_ui::grid_layout_manager::{GridConstraints as C, GridLayoutManager, Grid
 use jolt_ui::gui_form::{GridForm, bounds, label, label_item, label_size, nested_bounds, place, place_combo};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 
-const ROOT_LABEL: &str = "Git Root:";
+const ROOT_LABEL: &str = "Git \u{1B}Root:";
 const BRANCH_LABEL: &str = "Current Branch:";
-const TYPE_LABEL: &str = "Reset Type:";
-const COMMIT_LABEL: &str = "To Commit:";
-const VALIDATE: &str = "Validate";
+const TYPE_LABEL: &str = "Reset \u{1B}Type:";
+const COMMIT_LABEL: &str = "To \u{1B}Commit:";
+const VALIDATE: &str = "\u{1B}Validate";
 /// The commit field's preferred width from the form (`new Dimension(150, -1)`).
 const FIELD_PREFERRED_WIDTH: i32 = 150;
 /// `ResetMode`, in the combo box's order, and the flag each passes.

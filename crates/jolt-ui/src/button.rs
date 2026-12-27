@@ -39,6 +39,8 @@ pub struct Button {
     unported: bool,
     id: ElementId,
     label: SharedString,
+    /// The letter of the text that presses it with Alt (`crate::mnemonic`).
+    mnemonic: Option<usize>,
     /// An icon in place of the text, in a square button (`FixedSizeButton`).
     icon: Option<SharedString>,
     /// A raster icon (an `ImageIcon`) centered in a regular button, already in its enabled or
@@ -76,10 +78,13 @@ impl Button {
         self
     }
 
+    /// `label` may have a mnemonic in it (`crate::mnemonic::MNEMONIC`).
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        let (label, mnemonic) = crate::mnemonic::split(label.into());
         Self {
             id: id.into(),
-            label: label.into(),
+            label,
+            mnemonic,
             icon: None,
             image: None,
             min_width: 0.,
@@ -201,7 +206,12 @@ impl Button {
     pub fn width(label: &str, window: &impl crate::text_metrics::TextSource, cx: &App) -> f32 {
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
-        let text = f32::from(java_string_width(label, &font, theme.ui_font_size, window));
+        let label = crate::mnemonic::without_marker(label);
+        Self::width_around(f32::from(java_string_width(&label, &font, theme.ui_font_size, window)))
+    }
+
+    /// The same for a text of that width.
+    pub(crate) fn width_around(text: f32) -> f32 {
         (14. * 2. + text + 2. * INSETS).max(MIN_WIDTH)
     }
 }
@@ -263,9 +273,9 @@ impl Button {
         let body_width = width - 2. * inset_x;
         // A text that doesn't fit is shortened, but only once it takes the whole body: the padding beside
         // it (`HORIZONTAL_PADDING`) is a part of the preferred size alone.
-        let label = match self.fixed_width {
+        let label: SharedString = match self.fixed_width {
             Some(_) => clip_string(&self.label, body_width, &font, size, window).into(),
-            None => self.label,
+            None => self.label.clone(),
         };
         let text_width = f32::from(java_string_width(&label, &font, size, window));
         // `BasicButtonUI` lays the text out centered in the body (3 in from the sides), halving each
@@ -287,13 +297,18 @@ impl Button {
         } else {
             body_layers(body_width, height - 2. * INSETS, colors.fill, border, ring, cx)
         };
+        // `DarculaButtonUI.paintDisabledText` leaves it out.
+        let underline = self.mnemonic.filter(|_| self.enabled).and_then(|index| {
+            crate::mnemonic::button_line(&label, index, (text_x, baseline as f32), (&font, size, colors.text), window, cx)
+        });
         let mut button = div()
-            .id(self.id)
+            .id(self.id.clone())
             .relative()
             .flex_none()
             .w(px(width))
             .h(px(height))
             .children(body)
+            .children(underline)
             .children(self.icon.clone().map(|icon| {
                 // `BasicButtonUI` centers the icon in the body.
                 let left = INSETS + ((body_width as i32 - 16) / 2) as f32;
@@ -319,17 +334,17 @@ impl Button {
                     .whitespace_nowrap()
                     .child(label),
             );
+        let press: Option<SharedClick> = self.on_click.filter(|_| self.enabled).map(std::rc::Rc::from);
+        button = press_with_letter(button, &self.id, (&self.label, self.mnemonic), focus.as_ref(), press.clone(), window, cx);
         button = match focus {
             Some(focus) => with_focus(button, focus, None),
             None if self.enabled => button.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()),
             None => button,
         };
-        if self.enabled
-            && let Some(handler) = self.on_click
-        {
-            button = clicked(button, handler);
+        match press {
+            Some(press) => clicked(button, press),
+            None => button,
         }
-        button
     }
 }
 
@@ -516,9 +531,23 @@ pub(crate) fn with_keys(button: gpui::Stateful<gpui::Div>, focus: &FocusHandle, 
     })
 }
 
+/// Gives a button its mnemonic, if its text has one.
+fn press_with_letter(
+    button: gpui::Stateful<gpui::Div>,
+    id: &ElementId,
+    text: (&str, Option<usize>),
+    focus: Option<&FocusHandle>,
+    press: Option<SharedClick>,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Stateful<gpui::Div> {
+    let press =
+        press.map(|press| -> crate::mnemonic::Press { std::rc::Rc::new(move |window, cx| press(&ClickEvent::default(), window, cx)) });
+    crate::mnemonic::install(button, id, text, focus, press, window, cx)
+}
+
 /// What a button does, with the mouse and by its keys.
-fn clicked(button: gpui::Stateful<gpui::Div>, handler: ClickHandler) -> gpui::Stateful<gpui::Div> {
-    let handler: SharedClick = std::rc::Rc::from(handler);
+fn clicked(button: gpui::Stateful<gpui::Div>, handler: SharedClick) -> gpui::Stateful<gpui::Div> {
     let press = handler.clone();
     enter_presses(button.on_click(move |event, window, cx| handler(event, window, cx)), press)
 }
@@ -605,7 +634,7 @@ impl RenderOnce for HelpButton {
             button = with_focus(button, focus, None);
         }
         if let Some(handler) = self.on_click {
-            button = clicked(button, handler);
+            button = clicked(button, std::rc::Rc::from(handler));
         }
         match self.tooltip {
             Some(tooltip) => tooltip.install_on(button, (self.id, "tooltip"), window, cx).into_any_element(),
@@ -623,6 +652,7 @@ type ArrowHandler = Box<dyn Fn(gpui::Bounds<gpui::Pixels>, &mut Window, &mut App
 pub struct OptionButton {
     id: ElementId,
     label: SharedString,
+    mnemonic: Option<usize>,
     default: bool,
     enabled: bool,
     on_click: Option<ClickHandler>,
@@ -637,9 +667,11 @@ pub struct OptionButton {
 
 impl OptionButton {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        let (label, mnemonic) = crate::mnemonic::split(label.into());
         Self {
             id: id.into(),
-            label: label.into(),
+            label,
+            mnemonic,
             default: false,
             enabled: true,
             on_click: None,
@@ -793,14 +825,16 @@ impl RenderOnce for OptionButton {
             .w(px(arrow_width))
             .h(px(height(cx)));
         // The keyboard presses the main part (Space) and opens the options (Down).
-        let mut keyboard_click: Option<ClickHandler> = None;
+        let mut keyboard_click: Option<SharedClick> = None;
+        let mut press: Option<SharedClick> = None;
         let mut on_down: Option<DownHandler> = None;
         if self.enabled {
             if let Some(handler) = self.on_click {
                 let handler: SharedClick = std::rc::Rc::from(handler);
                 let main_handler = handler.clone();
                 main = main.on_click(move |event, window, cx| main_handler(event, window, cx));
-                keyboard_click = Some(Box::new(move |event, window, cx| {
+                press = Some(handler.clone());
+                keyboard_click = Some(std::rc::Rc::new(move |event, window, cx| {
                     if event.is_keyboard() {
                         handler(event, window, cx)
                     }
@@ -828,7 +862,11 @@ impl RenderOnce for OptionButton {
                 None => part,
             }
         });
-        let mut button = div().id(id).relative().flex_none().w(px(width)).h(px(height(cx)));
+        let underline = self.mnemonic.filter(|_| self.enabled).and_then(|index| {
+            crate::mnemonic::button_line(&self.label, index, (text_x, baseline as f32), (&font, size, colors.text), window, cx)
+        });
+        let mut button = div().id(id.clone()).relative().flex_none().w(px(width)).h(px(height(cx)));
+        button = press_with_letter(button, &id, (&self.label, self.mnemonic), focus.as_ref(), press, window, cx);
         button = match focus {
             Some(focus) => with_focus(button, focus, on_down),
             None => button.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()),
@@ -838,6 +876,7 @@ impl RenderOnce for OptionButton {
         }
         button
             .children(body)
+            .children(underline)
             .child(
                 div()
                     .absolute()

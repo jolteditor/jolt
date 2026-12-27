@@ -27,7 +27,7 @@ use jolt_ui::{ActiveTheme, FontMetrics};
 use serde_json::{Map, Value};
 
 use crate::form::{Cell, Padding, Row, SMALL_GAP, layout};
-use crate::text::message;
+use crate::text::{control_text, message};
 
 const GIT: &str = "messages.GitBundle";
 const VCS: &str = "messages.VcsBundle";
@@ -360,12 +360,12 @@ impl GitPage {
     fn executable_panel(&self, width: f32, window: &Window, cx: &mut Context<Self>) -> Cell {
         const HGAP: f32 = 10.;
         let field_height = jolt_ui::form::field_height(cx);
-        let label = message(VCS, "executable.select.label", cx).replace("{0}", "Git");
+        let label = control_text(VCS, "executable.select.label", cx).replace("{0}", "Git");
         let test = message(VCS, "executable.test", cx);
         let check_text = message(VCS, "executable.project.override", cx);
         let theme = cx.theme();
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-        let label_width = f32::from(java_string_width(&label, &font, theme.ui_font_size, window));
+        let label_width = f32::from(java_string_width(&jolt_ui::mnemonic::without_marker(&label), &font, theme.ui_font_size, window));
         let label_height = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx).height as f32;
         let test_width = Button::width(&test, window, cx);
         let field_x = label_width + HGAP;

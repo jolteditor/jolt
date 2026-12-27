@@ -26,15 +26,15 @@ use jolt_ui::{ActiveTheme as _, Insets};
 // GitBundle `common.git.root`, `common.current.branch`, `unstash.stashes`, `unstash.branch.label`,
 // `unstash.view`, `unstash.drop`, `unstash.clear`, `unstash.pop.stash`, `unstash.reinstate.index`,
 // their mnemonics dropped.
-const ROOT_LABEL: &str = "Git Root:";
+const ROOT_LABEL: &str = "Git \u{1B}Root:";
 const BRANCH_LABEL: &str = "Current Branch:";
-const STASHES_LABEL: &str = "Stashes:";
-const NEW_BRANCH_LABEL: &str = "As new branch:";
-const VIEW: &str = "View";
-const DROP: &str = "Drop";
-const CLEAR: &str = "Clear";
-const POP: &str = "Pop stash";
-const REINSTATE: &str = "Reinstate index";
+const STASHES_LABEL: &str = "\u{1B}Stashes:";
+const NEW_BRANCH_LABEL: &str = "As new \u{1B}branch:";
+const VIEW: &str = "\u{1B}View";
+const DROP: &str = "\u{1B}Drop";
+const CLEAR: &str = "\u{1B}Clear";
+const POP: &str = "\u{1B}Pop stash";
+const REINSTATE: &str = "Reinstate \u{1B}index";
 /// The branch field's preferred width from the form (`new Dimension(150, -1)`).
 const FIELD_PREFERRED_WIDTH: i32 = 150;
 

@@ -109,7 +109,7 @@ pub(super) fn ask_reload_from_disk(
     let content_size = content.preferred_size(window, cx);
     const LOAD: usize = 0;
     const SHOW_DIFFERENCE: usize = 2;
-    let actions = [("Load File System Changes", OK_ORDER), ("Keep Memory Changes", CANCEL_ORDER), ("Show Difference", 0)];
+    let actions = [("\u{1B}Load File System Changes", OK_ORDER), ("\u{1B}Keep Memory Changes", CANCEL_ORDER), ("\u{1B}Show Difference", 0)];
     let order = south_order(&actions);
     let buttons =
         order.iter().map(|&(text, index)| if index == LOAD { DialogButton::default(text) } else { DialogButton::new(text) }).collect();
@@ -244,7 +244,7 @@ impl Render for SaveFailures {
 pub(super) fn show_save_failures(errors: Vec<String>, window: &mut Window, on_revert: impl FnOnce(&mut App) + 'static, cx: &mut App) {
     let content = SaveFailures { errors: errors.into_iter().map(SharedString::from).collect() };
     let content_size = content.preferred_size(window, cx);
-    let actions = [("Revert Changes", OK_ORDER), ("Close", CANCEL_ORDER)];
+    let actions = [("\u{1B}Revert Changes", OK_ORDER), ("Close", CANCEL_ORDER)];
     let order = south_order(&actions);
     let revert_at = order.iter().position(|&(_, index)| index == 0);
     let options = DialogOptions {

@@ -20,7 +20,7 @@ use std::{
     rc::Rc,
 };
 
-const ENABLE: &str = "Show files with the same names as nested";
+const ENABLE: &str = "\u{1B}Show files with the same names as nested";
 const PARENT_WIDTH: f32 = 125.; // FileNestingInProjectViewDialog.createTable
 
 /// `CombinedNestingRule`: a parent's suffix, and its children's with semicolons between.
@@ -171,7 +171,7 @@ impl ProjectView {
         let options = DialogOptions {
             help: Some("project.view.file.nesting.dialog"),
             focus: Some(dialog.table.focus_handle(cx)),
-            left_buttons: vec![DialogButton::new("Reset to Default")],
+            left_buttons: vec![DialogButton::new("\u{1B}Reset to Default")],
             buttons: vec![
                 DialogButton::new("Cancel"),
                 DialogButton::default("OK").enabled_when(move |cx| valid.read(cx).error().is_none()),

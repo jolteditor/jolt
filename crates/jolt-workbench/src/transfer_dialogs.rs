@@ -36,10 +36,10 @@ const PATH_END: usize = 49;
 pub(crate) const COPY_RECENT: &str = "CopyFile.RECENT_KEYS";
 pub(crate) const MOVE_RECENT: &str = "MoveFile.RECENT_KEYS";
 /// RefactoringBundle `copy.files.new.name.label`, `copy.files.to.directory.label` (and `move.files.to.directory.label`).
-const NEW_NAME: &str = "New name:";
+const NEW_NAME: &str = "\u{1B}New name:";
 const TO_DIRECTORY: &str = "To directory:";
 /// RefactoringBundle `search.for.references`.
-const SEARCH_FOR_REFERENCES: &str = "Search for references";
+const SEARCH_FOR_REFERENCES: &str = "Search for re\u{1B}ferences";
 /// `FormBuilder`'s gap after a label (`UIUtil.DEFAULT_HGAP`) and above its rows (`UIUtil.LARGE_VGAP`), the one above a
 /// tooltip's text and the text's left inset (`addTooltip`).
 const FORM_LABEL_GAP: f32 = 10.;

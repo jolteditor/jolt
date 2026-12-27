@@ -38,7 +38,7 @@ use jolt_ui::toolbar_decorator::{DecoratorButton, ToolbarDecorator};
 use jolt_ui::tree::{CellState, TreeEvent};
 
 use crate::single_page::SinglePage;
-use crate::text::message;
+use crate::text::{control_text, message};
 use description::DescriptionPanel;
 use model::{Model, Node};
 
@@ -375,7 +375,7 @@ impl PostfixTemplatesPage {
     /// The options over the templates, and their height.
     fn render_options(&self, window: &mut Window, cx: &mut Context<Self>) -> (gpui::AnyElement, f32) {
         let option = |key: &'static str, checked: bool, enabled: bool, of: fn(&mut Self) -> &mut bool, cx: &mut Context<Self>| {
-            let text = message(BUNDLE, key, cx);
+            let text = control_text(BUNDLE, key, cx);
             let toggle = cx.listener(move |this: &mut Self, checked: &bool, _, cx| {
                 *of(this) = *checked;
                 this.update_enabled(cx);

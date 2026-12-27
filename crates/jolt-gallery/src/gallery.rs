@@ -339,6 +339,7 @@ impl Render for Gallery {
             .size_full()
             .flex()
             .flex_col()
+            .on_modifiers_changed(|_, window, cx| jolt_ui::mnemonic::keys_changed(window, cx))
             .bg(background(theme))
             .font(fonts::ui_font(&theme.ui_font_family))
             .text_size(theme.ui_font_size)

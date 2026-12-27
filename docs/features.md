@@ -329,7 +329,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 - **Works:** icon, title, wrapped message, "do not ask" check box and buttons, sized and placed as
   `AlertDialog` does; mnemonics size the buttons; the dialog widens to its buttons; focus, Tab,
-  Space, Enter, Left and Right, ⌘W; dragging by the panels. A message of over seven lines or 326 letters scrolls in a pane as tall
+  Space, Enter, Left and Right, the shortcut of Close (⌘W, Ctrl+F4), as in every dialog; dragging by the panels. A message of over seven lines or 326 letters scrolls in a pane as tall
   as eight; the links of one in HTML open in the browser.
 - **Checked on screen:** the Checkout alert and the Remove Remote question, placement included.
 - **Checked** against the reference, light and dark: a message of 20 lines and one with a link; the size of 16 others.
@@ -337,6 +337,20 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Pages for the [help](#help-of-dialogs). Selecting and copying the texts, and their place in the Tab order.
   - Fallback-font measuring off macOS.
   - The File Cache Conflict and Move confirmations aren't ports (their texts and options differ).
+
+#### Letters of controls
+
+- **Works** (`mnemonic.rs`, `MnemonicHelper`): Alt and the letter in a control's text, on macOS also ⌃⌥, press buttons, option buttons,
+  check boxes and radio buttons of dialogs, the settings, the commit tool window, Search Everywhere, Find in Files and the replace bar.
+  - The key going down gives the control the focus, the key going up presses it. Of two with the same letter the one shown last has it.
+    A disabled one has none, and the character isn't typed.
+  - A label's letter leads to the component after it.
+  - Buttons and check boxes underline the letter while Alt is held, labels always, but not on macOS.
+  - Enable mnemonics in controls (Appearance) turns them off.
+- **Checked** against the reference, light and dark: buttons, check boxes and radio buttons with and without Alt, and what each key does
+  in a panel. With keys as macOS sends them: the replace bar.
+- **Missing:** the letters of tabs (`setMnemonicAt`).
+- **Not checked:** labels' lines (Windows and Linux only); a real keyboard on Windows and Linux.
 
 #### Help of dialogs
 
@@ -1867,7 +1881,7 @@ chooses its viewer with one.
   fields and dragging their bars in Jolt only.
   A match that ends where a line wraps, against the reference, light.
 - **Missing:**
-  - Non-Project Files Protection before editing a file outside the project; the Replace buttons' mnemonics.
+  - Non-Project Files Protection before editing a file outside the project.
   - Undoing a Replace All forgets the exclusions between its matches.
   - Find Next after a search in the selection searches the whole text.
 - **Differs:** regular expressions use Rust's `regex` (lookaround and backreferences differ).
@@ -3805,7 +3819,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   [Commit](#commit), Default Exclusions, Actions on Save, Diff & Merge); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap.
-  - Appearance: smooth scrolling and the two mnemonics options are saved but not applied; antialiasing not saved; Background
+  - Appearance: smooth scrolling is saved but not applied; antialiasing not saved; Background
     Image does nothing.
   - Font: the banner that says the color scheme sets the font; `<Font missing: …>` for a font that isn't installed; a
     variant's comparison when its box gets the focus by Tab.

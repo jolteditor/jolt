@@ -42,6 +42,7 @@ use jolt_ui::{ActionButton, ActiveTheme as _, FontMetrics, PerformAction, action
 
 use crate::editor_area::EditorArea;
 use crate::find_files::{Buffers, FileChange, FindRequest, Place, changes, follow_change, usages_at};
+use crate::main_menu::control_text;
 use crate::usage_preview::{Previewed, Replacement, UsagePreview};
 use filters::{FILTERS, Filters};
 use history::UsageHistory;
@@ -142,10 +143,6 @@ impl EventEmitter<UsageViewEvent> for UsageView {}
 
 fn message(key: &str, args: &[&str], cx: &App) -> SharedString {
     ActionTexts::message("messages.UsageViewBundle", key, args, cx).unwrap_or_default()
-}
-
-fn find_message(key: &str, args: &[&str], cx: &App) -> SharedString {
-    ActionTexts::message("messages.FindBundle", key, args, cx).unwrap_or_default()
 }
 
 impl UsageView {
@@ -1048,9 +1045,8 @@ impl UsageView {
         // The usages to replace are the selected ones that aren't excluded; Replace All asks for any
         // usage at all.
         let selected = self.selected_rows(cx).into_iter().filter(|row| !self.model.is_excluded(NodeId::Usage(*row))).count();
-        let without_mnemonic = |text: SharedString| text.replace('&', "");
-        let all_text = without_mnemonic(find_message("find.replace.all.action", &[], cx));
-        let selected_text = without_mnemonic(find_message("find.replace.selected.action", &[&selected.to_string()], cx));
+        let all_text = control_text("messages.FindBundle", "find.replace.all.action", &[], cx);
+        let selected_text = control_text("messages.FindBundle", "find.replace.selected.action", &[&selected.to_string()], cx);
         div()
             .flex_none()
             .w_full()

@@ -17,6 +17,7 @@ use jolt_ui::jb_list::{self, JbList};
 use jolt_ui::link_label::LinkLabel;
 use jolt_ui::linked_label::{LabelPart, LinkedLabel};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
+use jolt_ui::mnemonic::without_marker;
 use jolt_ui::on_off_button::OnOffButton;
 use jolt_ui::pill_button::PillButton;
 use jolt_ui::segmented_button::{Segment, SegmentedButton, SegmentedChoice};
@@ -24,12 +25,13 @@ use jolt_ui::toolbar_combo::ToolbarCombo;
 use jolt_ui::toolbar_decorator::{DecoratorButton, ToolbarDecorator};
 use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme as _, current_theme, icon};
 
-use super::{kept, open_list, say_choice, set};
+use super::{LETTERS, kept, open_list, say_choice, set};
 use crate::gallery::{Content, say};
-use crate::specimen::{Specimen, control, opens, opens_at_end, rested, section, still};
+use crate::specimen::{Specimen, control, lettered, opens, opens_at_end, rested, section, still};
 
 const COMMIT: &[&str] = &["Commit and Push…", "Create Patch…"];
 const MERGE: &[&str] = &["Merge without Fast-Forward", "Squash and Merge"];
+const PUSH: &[&str] = &["Force Push"];
 
 /// Says that the component was pressed.
 fn pressed(name: impl Into<SharedString>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
@@ -44,7 +46,7 @@ fn choose_from(items: &[&'static str], at: Point<Pixels>, style: ListStyle, wind
 }
 
 fn option_button(id: &'static str, label: &'static str, options: &'static [&'static str]) -> OptionButton {
-    OptionButton::new(id, label).on_click(pressed(label)).on_arrow(move |arrow, window, cx| {
+    OptionButton::new(id, label).on_click(pressed(without_marker(label))).on_arrow(move |arrow, window, cx| {
         let (origin, style) = OptionButton::list_place(label, arrow, window, cx);
         let entries = OptionButton::list_entries(options.iter().map(|text| ListItem::new(*text, *text)));
         open_list(None, entries, origin, style, window, say_choice, cx);
@@ -96,6 +98,16 @@ pub fn buttons(_: &mut Window, _: &mut App) -> Content {
                     control("Not working yet", Button::new("unported", "Later").unported()),
                 ],
             ),
+            section(
+                "Letters",
+                vec![
+                    lettered("Regular", Button::new("letter", "\u{1B}Merge").on_click(pressed("Merge"))),
+                    lettered("Default", Button::new("letter-default", "Comm\u{1B}it").default_button(true).on_click(pressed("Commit"))),
+                    lettered("With options", option_button("letter-options", "\u{1B}Push", PUSH)),
+                    lettered("Disabled", Button::new("letter-disabled", "\u{1B}Validate").enabled(false)),
+                ],
+            )
+            .note(LETTERS),
             section(
                 "Option buttons",
                 vec![

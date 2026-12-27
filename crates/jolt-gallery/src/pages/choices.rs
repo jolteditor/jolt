@@ -9,14 +9,15 @@ use jolt_ui::multi_select_combo_box::{MultiSelectComboBox, SelectionChanged};
 use jolt_ui::slider::Slider;
 use jolt_ui::{ActiveTheme as _, current_theme, icon};
 
-use super::{kept, open_list, say_choice, set};
+use super::{LETTERS, kept, open_list, say_choice, set};
 use crate::gallery::{Content, say};
-use crate::specimen::{control, focusable, opens, opens_at_end, section, still};
+use crate::specimen::{control, focusable, lettered, opens, opens_at_end, section, still};
 
 pub fn checkboxes(_: &mut Window, _: &mut App) -> Content {
     let (on, off, chosen) = (kept(true), kept(false), kept(0));
     let states = kept([Some(true), None, Some(false)]);
-    let group = RadioGroup::default();
+    let (letter, chosen_way) = (kept(true), kept(0));
+    let (group, ways) = (RadioGroup::default(), RadioGroup::default());
     Content::new(move |_, cx| {
         let info = current_theme::window::info_foreground(cx.theme());
         let checkbox = |id: &'static str, text: &'static str, value: &std::rc::Rc<std::cell::Cell<bool>>| {
@@ -30,6 +31,12 @@ pub fn checkboxes(_: &mut Window, _: &mut App) -> Content {
                 all[index] = state;
                 set(&states, all, window);
             })
+        };
+        let way = |index: usize, text: &'static str| {
+            let chosen = chosen_way.clone();
+            CheckBox::radio(("way", index), text, chosen.get() == index)
+                .in_group(&ways)
+                .on_toggle(move |_, window, _| set(&chosen, index, window))
         };
         let radio = |index: usize, text: &'static str| {
             let chosen = chosen.clone();
@@ -78,6 +85,16 @@ pub fn checkboxes(_: &mut Window, _: &mut App) -> Content {
                 ],
             )
             .note("Tab reaches the selected one of a group, and the arrow keys select another."),
+            section(
+                "Letters",
+                vec![
+                    lettered("Check box", checkbox("letter", "Open results in new ta\u{1B}b", &letter)),
+                    lettered("Selected radio button", way(0, "\u{1B}First match")),
+                    lettered("Radio button", way(1, "\u{1B}Last match")),
+                    lettered("Disabled", CheckBox::new("letter-disabled", "Whole \u{1B}words", false).enabled(false)),
+                ],
+            )
+            .note(LETTERS),
         ]
     })
 }

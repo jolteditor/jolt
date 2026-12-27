@@ -30,12 +30,12 @@ use crate::find_files::SCOPE_COMBO_WIDTH as SCOPE_WIDTH;
 const SMALL_GAP: f32 = 4.;
 const LARGE_GAP: f32 = 8.;
 
-const SEARCH_FOR_REFERENCES: &str = "Search for references";
+const SEARCH_FOR_REFERENCES: &str = "Search for re\u{1B}ferences";
 /// `RefactoringSettings`' field of what the check box was last.
 fn references_setting(is_directory: bool) -> &'static str {
     if is_directory { "RENAME_SEARCH_FOR_REFERENCES_FOR_DIRECTORY" } else { "RENAME_SEARCH_FOR_REFERENCES_FOR_FILE" }
 }
-const SEARCH_IN_COMMENTS: &str = "Search in comments and strings";
+const SEARCH_IN_COMMENTS: &str = "Search in \u{1B}comments and strings";
 
 pub(crate) struct RenameDialog {
     path: PathBuf,

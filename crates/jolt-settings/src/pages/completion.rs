@@ -22,7 +22,7 @@ use jolt_ui::popup_menu::ActionShortcuts;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 
 use crate::form::{BUTTON_GROUP_HEADER_BOTTOM_GAP, COMMENT_GAP, Cell, Row, SMALL_GAP, SMALL_ROW_GAP, layout};
-use crate::text::message;
+use crate::text::{control_text, message};
 
 pub const ID: &str = "editor.preferences.completion";
 pub const POPUP_ID: &str = "editor.preferences.completion.popup";
@@ -162,7 +162,7 @@ impl CompletionPopupPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Cell {
-        let text = message(bundle, key, cx);
+        let text = control_text(bundle, key, cx);
         let width = CheckBox::width(&text, window, cx);
         let page = cx.weak_entity();
         let check = match group {

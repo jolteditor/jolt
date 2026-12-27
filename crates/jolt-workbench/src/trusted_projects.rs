@@ -363,6 +363,13 @@ impl Render for StartupDialog {
             .on_action(cx.listener(|this, _: &FocusNextButton, window, cx| alert_dialog::focus_button(&this.buttons, true, window, cx)))
             .on_action(|_: &FocusNextComponent, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPreviousComponent, window, cx| window.focus_prev(cx))
+            .on_modifiers_changed(|_, window, cx| jolt_ui::mnemonic::keys_changed(window, cx))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if jolt_ui::dialog::closes_window(&event.keystroke, cx) {
+                    cx.stop_propagation();
+                    this.close(Choice::Cancel, window, cx);
+                }
+            }))
             .size_full()
             .relative()
             .bg(theme.color_or("Panel.background", 0x191A1C))

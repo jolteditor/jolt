@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::AppProperties;
 use crate::form::{Cell, Row, SMALL_ROW_GAP, layout};
-use crate::text::{message, text};
+use crate::text::{control_text, message, text};
 
 const IDE: &str = "messages.IdeBundle";
 /// Where the options are kept: not with the settings, which may be shared between computers (`RoamingType.DISABLED`).
@@ -172,7 +172,7 @@ impl Render for UpdatesPage {
             Some(manager) => rows.push(Row::new(vec![Cell::comment(&manager, window, cx)])),
             None => {
                 rows.push(Row::new(vec![self.checkbox(check.is_some(), window, cx)]));
-                let label = message(IDE, "updates.settings.check.now.button", cx);
+                let label = control_text(IDE, "updates.settings.check.now.button", cx);
                 let width = Button::width(&label, window, cx);
                 let mut button = Button::new("updates-check-now", label.clone()).enabled(check.is_some());
                 if let Some(check) = check {

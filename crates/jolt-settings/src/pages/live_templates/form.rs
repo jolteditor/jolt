@@ -19,7 +19,7 @@ use jolt_ui::button::Button;
 use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::checkbox_tree::{CheckboxTreePopup, PopupClosed, PopupSize};
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
-use jolt_ui::form::{BorderedField, field_height, field_width, text_at};
+use jolt_ui::form::{BorderedField, field_height, field_width, label_at, text_at};
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::link_label::LinkLabel;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
@@ -31,7 +31,7 @@ use super::contexts;
 use super::model::Model;
 use super::variables;
 use crate::pages::editor_general::field;
-use crate::text::message;
+use crate::text::{control_text, message};
 
 const BUNDLE: &str = "messages.CodeInsightBundle";
 
@@ -76,10 +76,10 @@ enum Flag {
 impl Flag {
     fn text(self, cx: &mut App) -> SharedString {
         match self {
-            Self::Reformats => message(BUNDLE, "dialog.edit.template.checkbox.reformat.according.to.style", cx),
+            Self::Reformats => control_text(BUNDLE, "dialog.edit.template.checkbox.reformat.according.to.style", cx),
             // `ShortenToStaticImportProcessor.getOptionName`, `JavaBundle`'s `dialog.edit.template.checkbox.use.static.import`.
-            Self::StaticImport => "Use static import if possible".into(),
-            Self::ShortensNames => message(BUNDLE, "dialog.edit.template.checkbox.shorten.fq.names", cx),
+            Self::StaticImport => "Use static \u{1B}import if possible".into(),
+            Self::ShortensNames => control_text(BUNDLE, "dialog.edit.template.checkbox.shorten.fq.names", cx),
         }
     }
 
@@ -243,10 +243,10 @@ impl TemplateForm {
 
     /// The form's preferred and least width: the fields with their labels, the text beside the options.
     pub fn widths(&self, window: &Window, cx: &mut App) -> (f32, f32) {
-        let names = NAME_LABELS.map(|key| message(BUNDLE, key, cx));
+        let names = NAME_LABELS.map(|key| control_text(BUNDLE, key, cx));
         let labels: f32 = names.iter().map(|label| label_width(label, window, cx)).sum::<f32>() + 8. * INSET;
         let fields = field_width(KEY_COLUMNS, window, cx) + field_width(DESCRIPTION_COLUMNS, window, cx);
-        let edit = message(BUNDLE, "dialog.edit.template.button.edit.variables", cx);
+        let edit = control_text(BUNDLE, "dialog.edit.template.button.edit.variables", cx);
         let column = self.options_width(&self.template(), window, cx).max(Button::width(&edit, window, cx));
         let text = EDITOR_WIDTH + column + 4. * INSET;
         ((labels + fields).max(text), (labels + 2. * MIN_FIELD).max(text))
@@ -310,14 +310,13 @@ impl TemplateForm {
 
     /// `createNorthPanel`.
     fn render_names(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let labels = NAME_LABELS.map(|key| message(BUNDLE, key, cx));
+        let labels = NAME_LABELS.map(|key| control_text(BUNDLE, key, cx));
         let widths = [0, 1].map(|index| label_width(&labels[index], window, cx));
         let taken = widths[0] + widths[1] + 8. * INSET;
         let preferred = [field_width(KEY_COLUMNS, window, cx), field_width(DESCRIPTION_COLUMNS, window, cx)];
         let fields = shared_out(self.width - taken, preferred);
         let color = cx.theme().color_or("Label.foreground", 0xD1D3D9);
         let baseline = metrics(cx).label_baseline(INSET as i32, field_height(cx) as i32);
-        let font_size = cx.theme().ui_font_size;
         let key_x = 3. * INSET + widths[0];
         let description_x = key_x + fields[0] + 2. * INSET;
         let field_x = description_x + widths[1] + 2. * INSET;
@@ -328,16 +327,16 @@ impl TemplateForm {
             .relative()
             .flex_none()
             .h(px(field_height(cx) + 2. * INSET))
-            .child(text_at(labels[0].clone(), INSET, baseline, font_size, color, cx))
+            .child(label_at(labels[0].clone(), INSET, baseline, color, cx))
             .child(placed(key_x, &self.key, fields[0]))
-            .child(text_at(labels[1].clone(), description_x, baseline, font_size, color, cx))
+            .child(label_at(labels[1].clone(), description_x, baseline, color, cx))
             .child(placed(field_x, &self.description, fields[1]))
     }
 
     /// The width of the options' panel.
     fn options_width(&self, template: &LiveTemplate, window: &Window, cx: &mut App) -> f32 {
         let (_, left, _) = TitledSeparator::border_insets(cx);
-        let label = message(BUNDLE, "dialog.edit.template.label.expand.with", cx);
+        let label = control_text(BUNDLE, "dialog.edit.template.label.expand.with", cx);
         let row = label_width(&label, window, cx) + OPTION_GAP + self.expand.read(cx).preferred_width(window, cx) + OPTION_GAP + FILLER;
         let boxes = Flag::shown(template).into_iter().map(|flag| OPTION_GAP + CheckBox::width(&flag.text(cx), window, cx));
         left + boxes.fold(row, f32::max)
@@ -346,7 +345,7 @@ impl TemplateForm {
     /// `createTemplateOptionsPanel`, and its width.
     fn render_options(&self, template: &mut LiveTemplate, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, f32) {
         let (top, left, _) = TitledSeparator::border_insets(cx);
-        let label = message(BUNDLE, "dialog.edit.template.label.expand.with", cx);
+        let label = control_text(BUNDLE, "dialog.edit.template.label.expand.with", cx);
         let label_width = label_width(&label, window, cx);
         let width = self.options_width(template, window, cx);
         let flags = Flag::shown(template);
@@ -427,7 +426,12 @@ fn metrics(cx: &App) -> FontMetrics {
 
 fn label_width(text: &str, window: &Window, cx: &App) -> f32 {
     let theme = cx.theme();
-    f32::from(java_string_width(text, &jolt_ui::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size, window))
+    f32::from(java_string_width(
+        &jolt_ui::mnemonic::without_marker(text),
+        &jolt_ui::fonts::ui_font(&theme.ui_font_family),
+        theme.ui_font_size,
+        window,
+    ))
 }
 
 /// The two fields' widths in `room` (`GridBagLayout.ArrangeGrid`): their preferred ones if there is room for both, else the
@@ -445,7 +449,7 @@ impl Render for TemplateForm {
         let names = self.render_names(window, cx).into_any_element();
         let (options, options_width) = self.render_options(&mut template, window, cx);
         let context = self.render_context(&template, window, cx).into_any_element();
-        let edit = message(BUNDLE, "dialog.edit.template.button.edit.variables", cx);
+        let edit = control_text(BUNDLE, "dialog.edit.template.button.edit.variables", cx);
         let column = options_width.max(Button::width(&edit, window, cx));
         let has_variables = !variable_names(&template.text).is_empty();
         let button = Button::new("edit-variables", edit)
@@ -461,7 +465,7 @@ impl Render for TemplateForm {
         };
         let line = metrics(cx).height;
         let color = cx.theme().color_or("Label.foreground", 0xD1D3D9);
-        let label = message(BUNDLE, "dialog.edit.template.template.text.title", cx);
+        let label = control_text(BUNDLE, "dialog.edit.template.template.text.title", cx);
         let baseline = metrics(cx).label_baseline(0, line);
         let border = cx.theme().color_or("Borders.color", 0x26282C);
         let background = jolt_ui::hsla(cx.theme().editor_scheme().default_background());
@@ -470,14 +474,7 @@ impl Render for TemplateForm {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(div().relative().flex_none().h(px(line as f32 + LABEL_GAP)).child(text_at(
-                label,
-                0.,
-                baseline,
-                cx.theme().ui_font_size,
-                color,
-                cx,
-            )))
+            .child(div().relative().flex_none().h(px(line as f32 + LABEL_GAP)).child(label_at(label, 0., baseline, color, cx)))
             .child(div().relative().flex_1().min_h_0().border_1().border_color(border).bg(background).child(self.editor.clone()));
         let left = div().flex_1().min_w_0().flex().flex_col().p(px(INSET)).gap(px(2. * INSET)).child(text).child(context);
         let right = div().flex_none().p(px(INSET)).flex().flex_col().gap(px(2. * INSET)).child(button).child(options);

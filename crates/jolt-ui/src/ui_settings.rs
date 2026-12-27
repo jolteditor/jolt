@@ -17,6 +17,8 @@ pub struct UiSettings {
     pub icons_in_menus: bool,
     /// `!disableMnemonics`: menus underline the letters that choose their items.
     pub mnemonics_in_menus: bool,
+    /// `!disableMnemonicsInControls`: Alt and a letter of a control's text press it.
+    pub mnemonics_in_controls: bool,
     /// `dndWithPressedAltOnly`.
     pub drag_with_alt: bool,
 }
@@ -24,7 +26,7 @@ pub struct UiSettings {
 impl Default for UiSettings {
     fn default() -> Self {
         let mnemonics_in_menus = !cfg!(target_os = "macos");
-        Self { keep_popups_for_toggles: true, icons_in_menus: true, mnemonics_in_menus, drag_with_alt: false }
+        Self { keep_popups_for_toggles: true, icons_in_menus: true, mnemonics_in_menus, mnemonics_in_controls: true, drag_with_alt: false }
     }
 }
 

@@ -30,8 +30,8 @@ const STRUT: f32 = 10.;
 const SHOW_OPTIONS_KEY: &str = "vcs.update.show.options";
 
 /// `UpdateMethod.getMethodPresentation`'s descriptions, the radio buttons' texts.
-const MERGE_TEXT: &str = "Merge incoming changes into the current branch";
-const REBASE_TEXT: &str = "Rebase the current branch on top of incoming changes";
+const MERGE_TEXT: &str = "\u{1B}Merge incoming changes into the current branch";
+const REBASE_TEXT: &str = "\u{1B}Rebase the current branch on top of incoming changes";
 
 /// Whether Update Project asks first (`UpdateOptionsDialog.isToBeShown`).
 pub(crate) fn show_options(root: &std::path::Path) -> bool {

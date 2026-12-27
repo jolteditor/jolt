@@ -206,6 +206,12 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// Whether `keystroke` closes the active window (`CommonShortcuts.getCloseActiveWindow`), which cancels a dialog as Escape does
+/// (`DialogWrapper.registerKeyboardShortcuts`).
+pub fn closes_window(keystroke: &gpui::Keystroke, cx: &App) -> bool {
+    crate::popup_menu::ActionKeystrokes::matches("CloseContent", keystroke, cx)
+}
+
 /// An action of the south panel (`createActions`).
 #[derive(Clone)]
 pub struct DialogButton {
@@ -801,7 +807,9 @@ impl DialogWrapper {
         let cancelled = match result {
             DialogResult::Cancel => true,
             // It says "Close" once the changes have been applied.
-            DialogResult::Button(index) => self.buttons.get(index).is_some_and(|button| button.label == "Cancel"),
+            DialogResult::Button(index) => {
+                self.buttons.get(index).is_some_and(|button| crate::mnemonic::without_marker(&button.label) == "Cancel")
+            }
             _ => false,
         };
         COMPLETED.store(!cancelled, std::sync::atomic::Ordering::Relaxed);
@@ -856,6 +864,10 @@ impl DialogWrapper {
     /// `registerKeyboardShortcuts`: the keys that nothing in the dialog took.
     fn key_down(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         HelpTopics::key(self.help, event, cx);
+        if closes_window(&event.keystroke, cx) {
+            cx.stop_propagation();
+            return self.close(DialogResult::Cancel, window, cx);
+        }
         let next = match event.keystroke.key.as_str() {
             "left" => false,
             "right" => true,
@@ -1113,7 +1125,10 @@ impl Render for DialogWrapper {
             .on_action(cx.listener(Self::show_next_options))
             .on_action(|_: &FocusNextComponent, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPreviousComponent, window, cx| window.focus_prev(cx))
-            .on_modifiers_changed(|_, _, cx| _ = crate::menu_bar::alt_alone(cx))
+            .on_modifiers_changed(|_, window, cx| {
+                _ = crate::menu_bar::alt_alone(cx);
+                crate::mnemonic::keys_changed(window, cx);
+            })
             .on_key_down(cx.listener(Self::key_down))
             .size_full()
             .flex()
@@ -1197,6 +1212,35 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
         }
+    }
+
+    #[gpui::test]
+    fn letters_and_the_close_shortcut_choose(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            let close = |id: &str| if id == "CloseContent" { vec!["ctrl-f4".to_owned()] } else { Vec::new() };
+            cx.set_global(crate::popup_menu::ActionKeystrokes(std::rc::Rc::new(close)));
+        });
+        let answer = |keys: &str, cx: &mut gpui::TestAppContext| {
+            let chosen = std::rc::Rc::new(std::cell::Cell::new(None));
+            let result = chosen.clone();
+            cx.update(|cx| {
+                let skip = DialogButton::new(crate::mnemonic::replace_mnemonic_ampersand("&Skip"));
+                let buttons = vec![DialogButton::new("Cancel"), skip, DialogButton::default("OK")];
+                let content = cx.new(|_| Content);
+                let options = DialogOptions { buttons, ..DialogOptions::new("Edit", content, size(340., 60.)) };
+                DialogWrapper::open_alone(options, move |closed, _| result.set(Some(closed)), cx);
+            });
+            cx.run_until_parked();
+            let mut input = gpui::VisualTestContext::from_window(cx.windows()[0], cx);
+            input.run_until_parked_with_frame();
+            input.simulate_keystrokes(keys);
+            input.run_until_parked();
+            chosen.get()
+        };
+        assert_eq!(answer("ctrl-f4", cx), Some(DialogResult::Cancel));
+        // Not a letter alone, as in message dialogs.
+        assert_eq!(answer("s alt-s", cx), Some(DialogResult::Button(1)));
     }
 
     #[gpui::test]

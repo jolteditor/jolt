@@ -297,6 +297,17 @@ pub fn context_help_for(id: &'static str, description: impl Into<SharedString>, 
     tooltip.install_on(div().id(id).relative().child(context_help()), id, window, cx).into_any_element()
 }
 
+/// A label placed on a baseline, whose mnemonic, if its text has one, leads to the component after it.
+pub fn label_at(text: impl Into<SharedString>, x: f32, baseline: i32, color: gpui::Hsla, cx: &App) -> AnyElement {
+    let (text, mnemonic) = crate::mnemonic::split(text.into());
+    let theme = cx.theme();
+    let label = text_at(text.clone(), x, baseline, theme.ui_font_size, color, cx);
+    let Some(index) = mnemonic else { return label.into_any_element() };
+    let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+    let place = (0., baseline as f32 - f32::from(metrics.top_for_baseline(baseline)));
+    crate::mnemonic::LetterLabel { label, text, index, place, color, is_enabled: true }.into_any_element()
+}
+
 /// Text placed on a baseline, in the UI font at `size`.
 pub fn text_at(text: impl Into<SharedString>, x: f32, baseline: i32, size: gpui::Pixels, color: gpui::Hsla, cx: &App) -> gpui::Div {
     let theme = cx.theme();

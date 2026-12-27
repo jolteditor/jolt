@@ -2934,3 +2934,18 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   keeps one, and one without a selection gets its first row selected.
 - **Jolt:** `speed_search/host.rs` (`cancel_search`).
 - **Fork:** close the popup and leave the selection.
+
+### Option with a letter presses buttons on macOS
+
+- **IntelliJ:** Alt with a letter presses a control of the window on macOS too (`MnemonicWrapper`, `IdeKeyEventDispatcher.hasMnemonicInWindow`),
+  though Option with a letter types a character there. With the commit tool window open, Option+P, which types "π", is Commit and Push….
+- **Jolt:** the same (`mnemonic.rs`).
+- **Fork:** ⌃⌥ alone on macOS, and Option only where nothing can be typed.
+
+### The line under a check box's letter is off the letter
+
+- **IntelliJ:** check boxes, radio buttons and labels don't set up their graphics (`UISettings.setupAntialiasing`), so the line's place
+  comes from letters of whole pixels, though the text is drawn with fractional ones. Under the "b" of "Open results in new tab" it is
+  5 pixels too far right. Buttons are right.
+- **Jolt:** the same (`label_line` in `mnemonic.rs`).
+- **Fork:** measure them as buttons do.

@@ -23,9 +23,9 @@ use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::validation_popup::ValidationTooltip;
 
 const NAME_LABEL: &str = "Branch Name:";
-const CHECKOUT: &str = "Checkout branch";
-const OVERWRITE: &str = "Overwrite existing branch";
-const UNSET_UPSTREAM: &str = "Unset upstream branch";
+const CHECKOUT: &str = "\u{1B}Checkout branch";
+const OVERWRITE: &str = "Ove\u{1B}rwrite existing branch";
+const UNSET_UPSTREAM: &str = "Unset ups\u{1B}tream branch";
 
 /// What the dialog is for (`GitBranchOperationType`), which picks its options.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
