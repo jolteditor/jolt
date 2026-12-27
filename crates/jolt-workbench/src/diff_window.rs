@@ -1,12 +1,13 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/diff-impl/src/com/intellij/diff/impl/DiffWindow.java
 // - platform/diff-impl/src/com/intellij/diff/impl/DiffWindowBase.java
-// - platform/diff-impl/src/com/intellij/diff/util/DiffUtil.java (getWindowMode)
+// - platform/diff-impl/src/com/intellij/diff/util/DiffUtil.java (getWindowMode, closeWindow)
 // - platform/diff-impl/src/com/intellij/diff/actions/impl/OpenInEditorAction.kt
 // - platform/platform-impl/src/com/intellij/openapi/ui/WindowWrapperBuilder.java
 
 //! A comparison in a window of its own (`DiffWindow`), as Show Diff opens one from a dialog: a modal dialog without buttons over
-//! that one, which Escape closes.
+//! that one, which Escape closes. Jumping to the source closes both.
 
 use std::path::{Path, PathBuf};
 
@@ -77,6 +78,13 @@ impl DiffWindow {
                         cx.subscribe(&diff, |this, _, event: &JumpToSource, cx| {
                             let source = event.clone();
                             this.in_project(cx, |editors, window, cx| editors.open_source(source, window, cx));
+                            // `createAfterNavigateCallback`: the file isn't left behind the dialogs.
+                            let own = cx.entity_id();
+                            cx.defer(move |cx| {
+                                if let Some(window) = DialogWrapper::window_of(own, cx) {
+                                    DialogWrapper::cancel_with_owners(window, cx);
+                                }
+                            });
                         }),
                         cx.subscribe(&diff, |this, _, event: &CompareWithClipboard, cx| {
                             let side = event.0.clone();
@@ -99,7 +107,7 @@ impl DiffWindow {
         .detach();
     }
 
-    /// Opens a file or a comparison in the project's window (`OpenInEditorAction`), behind the dialog, which stays.
+    /// Opens a file or a comparison in the project's window (`OpenInEditorAction`), behind this one.
     fn in_project(&self, cx: &mut Context<Self>, open: impl FnOnce(&mut EditorArea, &mut Window, &mut Context<EditorArea>) + 'static) {
         let root = self.root.clone();
         cx.defer(move |cx| {

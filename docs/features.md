@@ -2071,7 +2071,7 @@ What the language servers tell about a declaration, in a row of its own above it
 | Feature | What it is | Status |
 |---|---|---|
 | [Search Everywhere](#search-everywhere) | Go to File, actions and other contributors | Partial |
-| [Go to Line](#go-to-line) | Jump to a line and column | Partial: not in comparisons and dialogs |
+| [Go to Line](#go-to-line) | Jump to a line and column | Partial: not in the editors of dialogs |
 | [Find in Files](#find-in-files) | Project-wide text search and replace | Partial |
 | [Find tool window](#find-tool-window) | A search's results in a tree, by tab | Partial |
 | [Recent files and locations](#recent-files-and-locations) | Navigation history, Back and Forward | Partial |
@@ -2203,11 +2203,13 @@ What the language servers tell about a declaration, in a row of its own above it
 
 - **Works** (`goto_line_dialog.rs`, `editor/go_to_line.rs`):
   - ⌘L, the Navigate menu and the status bar's caret position open the dialog, with the caret's place in it, selected.
+  - In a comparison it goes to a line of the side with the focus, and the other side follows; also in a comparison over a dialog.
   - `line:column`, a line or a column alone, `+N` and `-N` from the caret's line; spaces, commas and other signs between them too.
     A number past the end goes to the last line or the line's end. What can't be read leaves the dialog open.
-- **Checked** against the reference, light: the dialog as it opens and resized; 16 texts typed, with the caret after each.
+- **Checked** against the reference, light: the dialog as it opens and resized; 16 texts typed, with the caret after each. In a
+  comparison: the dialog and four places from both sides.
 - **Not checked:** relative lines with folded text (unit test only).
-- **Missing:** the editors in comparisons and dialogs.
+- **Missing:** the editors in dialogs, such as the previews.
 
 #### Go to Declaration
 
@@ -3237,7 +3239,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     going to the other side at the same line have no key of their own, as in IntelliJ.
   - The arrows' tooltips with the shortcut; with Control held they append the text instead of replacing it.
   - Undo and Redo from the side that can't be edited, and the main menu's state for the focused side.
-  - Jump to Source from either side, also from a revision: the same line in the file as it is now, and the same column.
+  - Jump to Source from either side, also from a revision: the same line in the file as it is now, and the same column. A click on a
+    line number with ⌘ or the middle button goes to that line. From a comparison over a dialog both close.
   - A file opens again where it was left, with the side that had the focus.
   - An added or deleted file shows alone, over the whole width (`SimpleOnesideDiffViewer`).
   - A changed file in the Commit window is compared within the ranges the gutter marks: a check box per range, and a bar along
@@ -3295,6 +3298,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   names; the caret after five jumps from both sides, from the Commit window and the log; both hints; the tree through 16 files, and
   after a refresh. In Jolt only: the comparison with the clipboard. A chain of 16 files in light, one after the other: added,
   deleted, renamed, moved, too big and with ranges in parts; stepping on and back by file and by difference.
+- **Checked:** line numbers clicked on both sides, in a file with one side that is gone, and over a dialog. The backgrounds of words that
+  changed at the same place in lines one below the other, which make one shape with rounded corners.
 - **Checked:** the staged side, light: arrows from both sides, with undo and redo, their questions and what is staged after each.
 - **Not checked:** leaving a comparison with an unsaved staged side by Next File or by closing its tab; the index changed by
   another program meanwhile; the staged side of a renamed file and in dark; tooltips of its arrows.
@@ -3311,8 +3316,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     Breadcrumbs. Show Gutter Icons is kept, but comparisons have no icons yet.
   - In the settings popups (marked): Show Diff in Separate Window, Align Changes, Breadcrumbs, Help and
     the unified viewer. Ignore formatting leaves nothing out, as in IntelliJ for a file whose language has no rule for it.
-  - A click with ⌘ on a line number, which jumps to the source.
-  - Go to Line, Go to Declaration, usages, intentions, refactorings, live templates, Copy Path and the line separators for the
+  - Go to Declaration, usages, intentions, refactorings, live templates, Copy Path and the line separators for the
     focused side; Git > Rollback and Add, and Stretch Editor.
   - The names of the class and method on a collapsed part's wavy line, which come with breadcrumbs.
   - With Synchronize Scrolling off, sides scrolled far apart draw slowly if there are hundreds of changes between them.

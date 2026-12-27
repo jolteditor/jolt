@@ -131,6 +131,7 @@ use jolt_ui::balloon::Position as HintPosition;
 use jolt_ui::editor_hint::EditorHint;
 use jolt_ui::label_balloon::LabelBalloons;
 
+use crate::background_styles::{BackgroundLayer, BackgroundStyles};
 use crate::search_bar::{FindSettings, SearchBar, SearchBarEvent};
 use crate::selection_outline::{Row, Segment, corner_radius, rounded, shapes, snap};
 use crate::settings::EditorSettings;
@@ -489,6 +490,8 @@ pub enum EditorEvent {
     OverUnchanged(Option<usize>),
     /// A click on one.
     UnchangedClicked(usize),
+    /// A line's number was clicked in a way that goes to declarations, in a comparison.
+    LineNumberClicked(usize),
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -4548,6 +4551,9 @@ impl Render for Editor {
             .on_mouse_up(
                 MouseButton::Middle,
                 cx.listener(|this, event, window, cx| {
+                    if this.release_over_numbers(event, cx) {
+                        return;
+                    }
                     this.release_over_icon(event, cx);
                     this.end_drag();
                     this.release_link(event, window, cx);
@@ -4583,6 +4589,9 @@ impl Render for Editor {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
+                    if this.release_over_numbers(event, cx) {
+                        return;
+                    }
                     // The listeners of a drag come with the next frame, which a quick click doesn't wait for.
                     this.release_kept(cx);
                     this.release_over_icon(event, cx);
@@ -5554,42 +5563,51 @@ impl Frame {
             Bounds::new(point(self.gutter_x(bounds, x1, x2 - x1), top), size(px(x2 - x1), height))
         };
 
+        let mut styles = BackgroundStyles::default();
         for painted in &self.highlighters {
             let highlighter = &painted.highlighter;
-            // The background.
-            if let Some(color) = highlighter.background {
-                match highlighter.target {
-                    TargetArea::Lines { start_line, end_line } if start_line < end_line => {
-                        let (top, bottom) = (line_y(start_line, true), line_y(end_line - 1, false));
-                        if visible(top, bottom) {
-                            window.paint_quad(fill(
-                                Bounds::from_corners(point(self.line_left(text_area), top), point(text_area.right(), bottom)),
-                                color,
-                            ));
-                        }
+            let Some(color) = highlighter.background else { continue };
+            let mut add = |is_exact, rows: Vec<Row>| {
+                let layer = BackgroundLayer { color, layer: highlighter.layer, is_exact };
+                styles.add(layer, highlighter.affected_area(&self.source), rows);
+            };
+            match (highlighter.target, painted.exact) {
+                (TargetArea::Lines { start_line, end_line }, _) if start_line < end_line => {
+                    let (top, bottom) = (line_y(start_line, true), line_y(end_line - 1, false));
+                    if visible(top, bottom) {
+                        let (left, right) = (f32::from(self.line_left(text_area)), f32::from(text_area.right()));
+                        add(false, vec![Row { top: f32::from(top), bottom: f32::from(bottom), left, right }]);
                     }
-                    TargetArea::Exact { .. } => {
-                        if let Some((start, end)) = painted.exact {
-                            if start == end {
-                                if (first..last).contains(&start.line) {
-                                    let rows = self.rows(start, end, first, last, bounds, text_area, true, window);
-                                    if let Some(row) = rows.first() {
-                                        window.with_content_mask(Some(ContentMask { bounds: self.text_clip(text_area) }), |window| {
-                                            window.paint_quad(fill(
-                                                Bounds::new(point(px(row.left - 1.), px(row.top)), size(px(2.), line_height)),
-                                                color,
-                                            ));
-                                        });
-                                    }
-                                }
-                            } else {
-                                let rows = self.rows(start, end, first, last, bounds, text_area, true, window);
-                                self.fill_rows(&rows, color, text_area, window);
-                            }
-                        }
-                    }
-                    TargetArea::Lines { .. } => {}
                 }
+                (TargetArea::Exact { .. }, Some((start, end))) if start != end => {
+                    add(true, self.rows(start, end, first, last, bounds, text_area, true, window));
+                }
+                _ => {}
+            }
+        }
+        for (style, rows) in styles.from_the_bottom() {
+            if style.is_exact {
+                self.fill_rows(&rows, style.color, text_area, window);
+                continue;
+            }
+            for row in rows {
+                let place = Bounds::from_corners(point(px(row.left), px(row.top)), point(px(row.right), px(row.bottom)));
+                window.paint_quad(fill(place, style.color));
+            }
+        }
+
+        for painted in &self.highlighters {
+            let highlighter = &painted.highlighter;
+            // `DiffEmptyHighlighterRenderer`: a place between two characters.
+            if let (Some(color), Some((start, end))) = (highlighter.background, painted.exact)
+                && start == end
+                && (first..last).contains(&start.line)
+                && let Some(row) = self.rows(start, end, first, last, bounds, text_area, true, window).first()
+            {
+                window.with_content_mask(Some(ContentMask { bounds: self.text_clip(text_area) }), |window| {
+                    let place = Bounds::new(point(px(row.left - 1.), px(row.top)), size(px(2.), line_height));
+                    window.paint_quad(fill(place, color));
+                });
             }
             // The separator line: one pixel above the line's area end, or at its start.
             if let Some(separator) = highlighter.separator {

@@ -623,12 +623,11 @@ fn present_action(
 }
 
 /// What works in the editor of a file only, and not yet in a comparison's sides.
-const NOT_IN_COMPARISONS: [&str; 18] = [
+const NOT_IN_COMPARISONS: [&str; 17] = [
     "CompareClipboardWithSelection",
     "CopyReference",
     "ShowIntentionActions",
     "Generate",
-    "GotoLine",
     "GotoDeclaration",
     "GotoImplementation",
     "GotoTypeDeclaration",

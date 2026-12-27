@@ -356,6 +356,8 @@ pub struct DialogWrapper {
     button_order: Vec<usize>,
     title: SharedString,
     content: AnyView,
+    /// The window it opened over.
+    owner: Option<gpui::AnyWindowHandle>,
     buttons: Vec<DialogButton>,
     help: bool,
     content_border: bool,
@@ -670,6 +672,7 @@ impl DialogWrapper {
             let dialog = cx.new(|cx| Self {
                 title,
                 content,
+                owner,
                 button_order: button_order.from_left(&buttons, cx),
                 buttons,
                 help,
@@ -758,12 +761,29 @@ impl DialogWrapper {
         }
     }
 
+    /// Cancels the dialog in `window` and those it opened over, up to the first window that isn't one, or to one that stays
+    /// (`DiffUtil.closeWindow` with `recursive`).
+    pub fn cancel_with_owners(window: gpui::AnyWindowHandle, cx: &mut App) {
+        let mut next = Some(window);
+        while let Some(dialog) = next.take().and_then(|window| window.downcast::<Self>()) {
+            let closed = dialog.update(cx, |dialog, window, cx| (dialog.closes(DialogResult::Cancel, window, cx), dialog.owner));
+            if let Ok((true, owner)) = closed {
+                next = owner;
+            }
+        }
+    }
+
     /// Closes the dialog with a result (`DialogWrapper.close`).
     pub fn close(&mut self, result: DialogResult, window: &mut Window, cx: &mut Context<Self>) {
+        self.closes(result, window, cx);
+    }
+
+    /// Closes the dialog unless it has a reason not to: whether it did.
+    fn closes(&mut self, result: DialogResult, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(before_close) = self.before_close.clone()
             && !before_close(result, window, cx)
         {
-            return;
+            return false;
         }
         let cancelled = match result {
             DialogResult::Cancel => true,
@@ -779,6 +799,7 @@ impl DialogWrapper {
             on_close(result, cx);
         }
         window.remove_window();
+        true
     }
 
     /// Shows an option button's options (`OptionButton::list_place`): a popup here stays inside the dialog's window, where

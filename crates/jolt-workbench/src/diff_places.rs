@@ -14,9 +14,6 @@ use crate::change_diff::ChangeRequest;
 use crate::clipboard_diff::ClipboardDiff;
 use crate::diff_viewer::{FoldStates, Start, VisiblePositions};
 
-/// How many files' places are kept (`CacheDiffRequestProcessor.myRequestCache`: five hard and five soft references).
-const KEPT: usize = 10;
-
 /// How a file was left: its place, and the sides whose lines were annotated (`AnnotateDiffViewerAction`'s
 /// `ANNOTATIONS_SHOWN_KEY`), and what was folded (`FoldingModelSupport.CACHE_KEY`).
 #[derive(Clone, Default)]
@@ -29,7 +26,8 @@ struct Left {
 #[derive(Default)]
 pub(crate) struct DiffPlaces {
     shown: Option<ChangeRequest>,
-    /// The files left, the last one at the end.
+    /// The files left, the last one at the end. `CacheDiffRequestProcessor.myRequestCache` holds ten requests, and the others as long
+    /// as there is memory for them; a place takes next to none.
     left: Vec<(ChangeRequest, Left)>,
     /// What is marked within lines that differ, once chosen (`TextDiffSettings.highlightPolicy`, one for the comparison's files).
     highlight: Option<HighlightPolicy>,
@@ -59,9 +57,6 @@ impl DiffPlaces {
     fn keep(&mut self, request: ChangeRequest, place: Left) {
         self.left.retain(|(left, _)| !left.is_same_change(&request));
         self.left.push((request, place));
-        if self.left.len() > KEPT {
-            self.left.remove(0);
-        }
     }
 
     /// `diff` shows `request` now (`processContextHints`): from `start` if there is one, else where it was left.
@@ -93,7 +88,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keeps_the_places_of_the_last_files() {
+    fn keeps_the_place_of_each_file() {
         let request = |name: &str| ChangeRequest { after: Some((crate::change_diff::Revision::Local, name.into())), ..Default::default() };
         let mut places = DiffPlaces::default();
         for index in 0..12 {
@@ -102,6 +97,6 @@ mod tests {
         // One left again is the last one, included in the commit or not.
         places.keep(ChangeRequest { included: Some(true), ..request("5") }, Left::default());
         let names: Vec<_> = places.left.iter().map(|(left, _)| left.local_path().unwrap().to_string_lossy().into_owned()).collect();
-        assert_eq!(names, ["2", "3", "4", "6", "7", "8", "9", "10", "11", "5"]);
+        assert_eq!(names, ["0", "1", "2", "3", "4", "6", "7", "8", "9", "10", "11", "5"]);
     }
 }

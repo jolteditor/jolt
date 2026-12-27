@@ -14,6 +14,7 @@ mod extend_selection;
 pub mod feature_usage;
 #[cfg(feature = "debug-port")]
 pub use error_stripe::AnimationTrace;
+mod background_styles;
 mod braces;
 pub mod code_style;
 mod comments;

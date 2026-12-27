@@ -137,7 +137,7 @@ pub(super) struct ClipboardDiff {
     settings_popup: Option<jolt_ui::list_popup::PopupChain>,
     /// Where it is in its window.
     bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl ClipboardDiff {
@@ -150,7 +150,14 @@ impl ClipboardDiff {
     ) -> Self {
         let viewer = cx.new(|cx| SimpleDiffViewer::new(sides, change_list, window, cx));
         let [left, right] = Self::listen_for_menus(&viewer, cx);
-        let subscriptions = [cx.observe(&viewer, |_, _, cx| cx.notify()), left, right];
+        let open_line = cx.subscribe(&viewer, |this: &mut Self, viewer, event: &crate::diff_viewer::OpenLine, cx| {
+            // Only a side with a file of its own opens it.
+            if this.source_paths[event.side].is_some() {
+                let place = viewer.read(cx).place_in_source(event.side, Position { line: event.line, column: 0 }, cx);
+                this.open_source(place, cx);
+            }
+        });
+        let subscriptions = [cx.observe(&viewer, |_, _, cx| cx.notify()), left, right, open_line];
         Self {
             title,
             chain: None,
@@ -375,7 +382,7 @@ impl ClipboardDiff {
 /// The key context of a comparison (`DiffRequestProcessor`'s main panel).
 pub(crate) const KEY_CONTEXT: &str = "DiffPanel";
 /// The actions whose shortcuts work there: the toolbar's, and the viewer's own.
-pub(crate) const ACTIONS: [&str; 12] = [
+pub(crate) const ACTIONS: [&str; 13] = [
     "PreviousDiff",
     "NextDiff",
     "Diff.PrevChange",
@@ -388,6 +395,7 @@ pub(crate) const ACTIONS: [&str; 12] = [
     "Diff.ApplyRightSide",
     "Diff.AppendRightSide",
     "Diff.ShowSettingsPopup",
+    "GotoLine",
 ];
 
 impl ClipboardDiff {
@@ -410,6 +418,10 @@ impl ClipboardDiff {
                 }
             }
             "EditSource" => self.jump_to_source(cx),
+            "GotoLine" => {
+                let editor = self.viewer.read(cx).current_editor().clone();
+                crate::goto_line_dialog::show(&editor, window, cx);
+            }
             "Diff.ShowSettingsPopup" => {
                 let diff = cx.weak_entity();
                 window.defer(cx, move |window, cx| Self::show_actions(&diff, window, cx));
@@ -430,9 +442,13 @@ impl ClipboardDiff {
     /// `OpenInEditorAction`.
     fn jump_to_source(&self, cx: &mut Context<Self>) {
         let place = self.viewer.read(cx).source_place(self.source_paths.each_ref().map(Option::is_some), cx);
-        if let Some((side, place, text)) = place
-            && let Some(path) = self.source_paths[side].clone()
-        {
+        if let Some(place) = place {
+            self.open_source(place, cx);
+        }
+    }
+
+    fn open_source(&self, (side, place, text): (usize, Position, Option<String>), cx: &mut Context<Self>) {
+        if let Some(path) = self.source_paths[side].clone() {
             cx.emit(JumpToSource { path, place, text });
         }
     }

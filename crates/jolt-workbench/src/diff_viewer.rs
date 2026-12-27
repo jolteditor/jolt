@@ -551,6 +551,14 @@ pub struct SimpleDiffViewer {
 
 impl gpui::EventEmitter<()> for SimpleDiffViewer {}
 
+/// Emitted to open a line of a side in its file (`OpenInEditorWithMouseAction`).
+pub struct OpenLine {
+    pub side: usize,
+    pub line: usize,
+}
+
+impl gpui::EventEmitter<OpenLine> for SimpleDiffViewer {}
+
 impl SimpleDiffViewer {
     /// Shows both texts in the language of the file at `path`.
     pub fn set_language(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
@@ -619,6 +627,7 @@ impl SimpleDiffViewer {
                     EditorEvent::DocumentChanged(change) => this.side_changed(side, &editor, change.clone(), cx),
                     EditorEvent::OverUnchanged(over) => this.hover_unchanged(side, *over, cx),
                     EditorEvent::UnchangedClicked(id) => this.click_unchanged(*id, cx),
+                    EditorEvent::LineNumberClicked(line) => cx.emit(OpenLine { side, line: *line }),
                     _ => {}
                 }
                 // The file's editor knows whom to ask.
@@ -1622,17 +1631,19 @@ impl SimpleDiffViewer {
             place.line = self.transfer_line(side, place.line, cx);
             side = 1 - side;
         }
-        if !has_file[side] {
-            return None;
-        }
+        has_file[side].then(|| self.place_in_source(side, place, cx))
+    }
+
+    /// A place of a side in its file: the side, the place in its text, and that text unless it is the file's own document.
+    pub fn place_in_source(&self, side: usize, mut place: Position, cx: &App) -> (usize, Position, Option<String>) {
         let Some(source) = self.sources[side].as_ref().and_then(WeakEntity::upgrade) else {
-            return Some((side, place, Some(self.editors[side].read(cx).document().contents())));
+            return (side, place, Some(self.editors[side].read(cx).document().contents()));
         };
         // `DocumentFragmentContent.getNavigatable`.
         if let Some(range) = self.parts[side].as_ref().and_then(|part| part.range()) {
             place.line += source.read(cx).document().position_of(range.start).0;
         }
-        Some((side, place, None))
+        (side, place, None)
     }
 
     /// The divider between the editors (`MyDividerPainter`): the left gutter's background, and a

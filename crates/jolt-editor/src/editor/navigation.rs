@@ -16,6 +16,7 @@ use jolt_ui::popup_menu::ActionClicks;
 use jolt_ui::tool_window_balloon::MessageType;
 
 use super::*;
+use crate::gutter::GutterArea;
 
 /// The actions that lead somewhere from a place in the text.
 pub const NAVIGATION: [&str; 5] = ["GotoDeclaration", "GotoDeclarationOnly", "GotoTypeDeclaration", "GotoImplementation", "GotoRelated"];
@@ -59,6 +60,8 @@ pub(super) struct Navigation {
     pending: Option<(&'static str, usize, Task<()>)>,
     /// The button pressed over text, and the keys that were down.
     pressed: Option<(Modifiers, MouseButton)>,
+    /// The same, wherever that was in the editor.
+    pressed_with: Option<(Modifiers, MouseButton)>,
     /// Whether the action performed last was so while a hint showed.
     over_hint: bool,
 }
@@ -192,8 +195,24 @@ impl Editor {
 
     pub(super) fn press_link(&mut self, event: &MouseDownEvent, window: &Window, cx: &App) {
         let single = event.click_count == 1 && self.embedded.is_none();
+        self.navigation.pressed_with = Some((event.modifiers, event.button));
         self.navigation.pressed =
             (single && self.offset_under(event.position, window, cx).is_some()).then_some((event.modifiers, event.button));
+    }
+
+    /// A button released over the line numbers with the keys that Go to Declaration has for clicks: a comparison opens the line in
+    /// the file (`OpenInEditorWithMouseAction`), and the editor has nothing more to do with the release.
+    pub(super) fn release_over_numbers(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) -> bool {
+        let Some((modifiers, button)) = self.navigation.pressed_with.take().filter(|_| self.kind == EditorKind::Diff) else { return false };
+        let goes = ActionClicks::actions(modifiers, button, event.click_count as u8, cx).iter().any(|action| action == "GotoDeclaration");
+        if !goes || self.gutter_area(event.position, cx) != Some(GutterArea::LineNumbers) {
+            return false;
+        }
+        self.end_drag();
+        self.folding.pressed_at = None;
+        cx.emit(EditorEvent::LineNumberClicked(self.line_start_at(event.position.y, cx).line));
+        cx.notify();
+        true
     }
 
     /// `IdeMouseEventDispatcher.dispatchMouseEvent`: the button's release performs the action of the
