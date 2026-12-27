@@ -2468,6 +2468,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `inline_banner.rs` does the same (`arrange`).
 - **Fork:** show as many as fit, and put buttons that don't into the menu too.
 
+### A swipe that interrupts another jumps back
+
+- **IntelliJ:** `JBCardLayout.swipe` first ends a running swipe (`stopSwipeIfNeeded`): the card that came in vanishes and the one that went
+  out is back at its place, from where it slides out again. Whoever waited for the first swipe to end never hears of it. Pressing Next
+  twice in a wizard brings the first step back for a moment.
+- **Jolt:** `sliding_panel.rs` does the same (`SlidingPanel::stop`).
+- **Fork:** go on from where the cards are, and tell the first one that it was interrupted.
+
 ### A selected line break shows as one pixel
 
 - **IntelliJ:** Swing's text areas mark each row up to its text's end and the caret after it, so that an empty line in a selection is a

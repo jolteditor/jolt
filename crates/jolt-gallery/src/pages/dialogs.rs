@@ -15,9 +15,10 @@ use jolt_ui::input_popup::{self, InputMessage, InputPopup};
 use jolt_ui::loading_decorator::{LoadingDecorator, LoadingLayer, LoadingPlace};
 use jolt_ui::progress_bar::{self, ProgressBar};
 use jolt_ui::progress_dialog::ProgressDialog;
+use jolt_ui::shimmer_label::ShimmerLabel;
 use jolt_ui::spinning_icon::SpinningIcon;
 use jolt_ui::titled_separator::{CollapsibleSeparator, TitledSeparator};
-use jolt_ui::{ActiveTheme as _, FontMetrics, current_theme, fonts};
+use jolt_ui::{ActiveTheme as _, FontMetrics, current_theme, fonts, icon};
 
 use super::{kept, set, text_field};
 use crate::gallery::{Content, say};
@@ -225,10 +226,26 @@ pub fn progress(_: &mut Window, cx: &mut App) -> Content {
     let bars = [("At the start", Some(0)), ("Under way", Some(40)), ("Done", Some(100)), ("Unknown", None)]
         .map(|(name, value)| (name, bar(value)));
     let spinning = cx.new(|_| SpinningIcon::default());
+    let working = |id: &'static str| ShimmerLabel::new(id, "Analyzing the project\u{2026}");
+    let command = |id: &'static str| ShimmerLabel::new(id, "cargo build --release --locked").icon(icon("expui/fileTypes/shell.svg"));
     Content::new(move |_, _| {
         let bars = bars.iter().map(|(name, bar)| still(*name, div().w(px(progress_bar::PREFERRED_WIDTH)).child(bar.clone()))).collect();
         vec![
             section("Progress bars", bars),
+            section(
+                "Labels of what goes on",
+                vec![
+                    still("The light comes in", working("in").at(0.1)),
+                    still("A quarter later", working("later").at(0.35)),
+                    still("In the middle", working("middle").at(0.5)),
+                    still("The light goes out", working("out").at(0.9)),
+                    still("With an icon", command("icon").at(0.5)),
+                    still("Cut off", div().w(px(160.)).child(command("cut").room(160.).at(0.6))),
+                    still("Done", working("done").shimmering(false)),
+                    still("Under way", working("under way")),
+                ],
+            )
+            .note("The light passes once a second. All but the last stand still."),
             section("Spinning icon", vec![still("Work going on", div().w(px(16.)).h(px(16.)).child(spinning.clone()))]),
         ]
     })

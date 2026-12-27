@@ -1,10 +1,11 @@
 //! What other components are in.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement as _, ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window,
-    div, px, size,
+    App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px, size,
 };
 use jolt_ui::breadcrumbs::{Breadcrumbs, Crumb};
+use jolt_ui::button::Button;
 use jolt_ui::content_tab::ContentTab;
 use jolt_ui::content_tab_strip::ContentTabStrip;
 use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
@@ -12,11 +13,13 @@ use jolt_ui::hover::Hover;
 use jolt_ui::inline_banner::InlineBanner;
 use jolt_ui::list_popup::{ListEntry, ListItem};
 use jolt_ui::scrollbar;
+use jolt_ui::sliding_panel::{SlidingPanel, SwipeDirection};
 use jolt_ui::splitter::Splitter;
 use jolt_ui::status_text::{StatusLine, status_lines};
 use jolt_ui::tabbed_pane::{Placement, Tab, TabbedPane};
+use jolt_ui::text_metrics::{centered, java_string_width};
 use jolt_ui::title_panel::TitlePanel;
-use jolt_ui::{ActiveTheme as _, current_theme, islands_tab};
+use jolt_ui::{ActiveTheme as _, FontMetrics, current_theme, fonts, islands_tab};
 
 use super::{kept, set};
 use crate::gallery::{Content, say};
@@ -155,6 +158,63 @@ pub fn splitter(_: &mut Window, _: &mut App) -> Content {
                 vec![still("Side by side", split("across", false, &across)), still("One over the other", split("down", true, &down))],
             )
             .note("Drag the line, or double-click it for equal halves."),
+        ]
+    })
+}
+
+pub fn sliding_panel(_: &mut Window, cx: &mut App) -> Content {
+    const WIDTH: f32 = 480.;
+    const HEIGHT: f32 = 160.;
+    // A text in the middle of a card, as a label there has it.
+    let card = |text: &'static str| {
+        move |window: &mut Window, cx: &mut App| {
+            let theme = cx.theme();
+            let (font, size) = (fonts::ui_font(&theme.ui_font_family), theme.ui_font_size);
+            let metrics = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);
+            let left = centered(WIDTH, f32::from(java_string_width(text, &font, size, window)));
+            let top = metrics.top_for_baseline(metrics.label_baseline(0, HEIGHT as i32));
+            let label = div().absolute().left(px(left)).top(top).line_height(metrics.line_height()).whitespace_nowrap();
+            let label = label.font(font).text_size(size).text_color(current_theme::window::foreground(theme)).child(text);
+            div().relative().w(px(WIDTH)).h(px(HEIGHT)).child(label).into_any_element()
+        }
+    };
+    let mut panel = |change: &dyn Fn(&mut SlidingPanel, &mut Context<SlidingPanel>)| {
+        cx.new(|cx| {
+            let mut panel = SlidingPanel::default();
+            for (id, text) in [("1", "Step 1 of 3"), ("2", "Step 2 of 3"), ("3", "Step 3 of 3")] {
+                panel.add(id, card(text), cx);
+            }
+            change(&mut panel, cx);
+            panel
+        })
+    };
+    let still_ones = [
+        ("At rest", panel(&|_, _| {})),
+        ("Forward", panel(&|panel, cx| panel.hold("2", SwipeDirection::Forward, 0.4, cx))),
+        ("Backward", panel(&|panel, cx| panel.hold("3", SwipeDirection::Backward, 0.7, cx))),
+    ];
+    let (tried, step) = (panel(&|_, _| {}), kept(1));
+    Content::new(move |_, cx| {
+        let line = current_theme::window::separator(cx.theme());
+        let framed = |panel: &Entity<SlidingPanel>| div().w(px(WIDTH)).h(px(HEIGHT)).child(panel.clone());
+        let swipe = |id: &'static str, to: i32, direction: SwipeDirection| {
+            let (panel, step) = (tried.clone(), step.clone());
+            Button::new(id, id).enabled((1..=3).contains(&to)).on_click(move |_, window, cx| {
+                step.set(to);
+                let done = move |_: &mut Window, cx: &mut App| say(format!("Step {to} is there"), cx);
+                panel.update(cx, |panel, cx| panel.swipe(&to.to_string(), direction, done, window, cx));
+                cx.refresh_windows();
+            })
+        };
+        let buttons = div().flex().child(swipe("Back", step.get() - 1, SwipeDirection::Backward)).child(swipe(
+            "Next",
+            step.get() + 1,
+            SwipeDirection::Forward,
+        ));
+        let shown = div().border_1().border_color(line).child(framed(&tried));
+        vec![
+            section("Sliding panel", still_ones.iter().map(|(name, panel)| still(*name, framed(panel))).collect()),
+            section("Try it", vec![still("Steps", div().flex().flex_col().gap(px(8.)).child(shown).child(buttons))]),
         ]
     })
 }

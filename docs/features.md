@@ -3554,6 +3554,18 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Missing: selecting and copying the text; the look that promotes a product.
   - Checked against the reference in Islands Light and Dark: 44 pictures without differences; where the menu and the list open. Not
     checked: the menu and the list on screen; 1x and fractional scales.
+- **Shimmering labels** (`shimmer_label.rs` in `jolt-ui`), so far only in the gallery:
+  - Works: a light that passes over the text once a second while what it says goes on, beginning anew each time that starts; an icon
+    before it; a text cut off; the usual look when it is over.
+  - Missing: standing still in Power Save Mode and in remote sessions; the underlined letter of a shortcut on Windows and Linux.
+  - Checked against the reference in Islands Light and Dark: 14 pictures with the light at five places without differences but for the
+    edges of letters.
+- **Sliding panels** (`sliding_panel.rs` in `jolt-ui`), so far only in the gallery:
+  - Works: cards of which one shows, all as large as the largest; one slides in within 0.2 seconds, from the right, the left or by its
+    place among them, and tells when it is there; the next, the previous or another one at once; the focus goes on from a card that hides.
+  - Differs: a line around it stays while cards slide; in IntelliJ they pass over it.
+  - Checked against the reference in Islands Light and Dark: 6 pictures, at rest and part way, without differences; 32 places of the
+    cards while they slid; a swipe that interrupts another.
 - **Sliders** (`slider.rs` in `jolt-ui`), so far only on the Diff & Merge page:
   - Works: any range, horizontal and vertical; small and large ticks; numbers at the large ticks, or texts of its own; dragging, a press on
     the track, held too; arrows, Page Up/Down, Home and End; only the values at the ticks; the focus ring; disabled. The wheel does
