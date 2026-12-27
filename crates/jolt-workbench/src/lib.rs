@@ -218,7 +218,14 @@ pub fn init(cx: &mut App) {
 /// `OpenFileAction` on macOS: the native chooser of a folder, whose project then opens (or
 /// comes to the front where it is open already). Without a project open, cancelling it quits.
 pub fn open_project_with_chooser(cx: &mut App) {
-    let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: None,
+        // `getPathToSelect`.
+        directory: std::env::home_dir(),
+    });
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = paths.await
             && let Some(path) = paths.into_iter().next()

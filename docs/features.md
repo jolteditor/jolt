@@ -217,7 +217,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The status bar's "... has been copied", and paths from a source root. The Copy popup's Copy Reference is
     the path and line, never a symbol's name. Its Toolbox URL is left out on purpose.
   - Repair IDE on File in the Project view menu.
-  - Titled separators (Configure Local Changes' "Display as") show as plain lines.
   - Mark Directory As's source roots and Checkout Revision are listed but marked.
   - Main menu on Windows and Linux: none in full screen but by its keys' actions (`FloatingMenuBarFlavor` is missing); the button
     can't be focused; a toggle with an icon has a check mark in place of a framed icon.
@@ -595,7 +594,8 @@ chooses its viewer with one.
     lists them, ⌥↑ goes back through them; one is remembered as the field loses the focus or its list opens. Kept between runs for
     the settings' search, the Keymap page's filter and the log's text filter.
   - Fields for a path have a browse button (`browse_field.rs`, `TextFieldWithBrowseButton`): a click, Tab and Space, or Shift+Enter
-    in the field opens the system's chooser, and the path chosen goes into the field. On the Git page and System Settings.
+    in the field opens the system's chooser in the folder of the field's path, or in the closest one above it, and the path chosen
+    goes into the field. On the Git page and System Settings.
     The path is completed (`path_completion.rs`): ⌃Space, and typing after that, lists the folders, and the files where one can be
     chosen, that go on with it. `~` is the user's home. Without path variables (`$HOME$`).
 - **Checked:** 47 keys and double clicks on 29 texts, text, caret and selection after each. How far a color field's digits
@@ -606,8 +606,7 @@ chooses its viewer with one.
   folder with hidden, ignored and linked files. Not checked: Windows' hidden files.
 - **Missing:** dropping text dragged from an editor or another program (gpui tells only of files); the middle click in editors on
   Linux (`EditorPasteFromX11`); field tooltips (but for the settings' search), camel-hump word
-  moves, kill ring actions, the word iterator for ideographs and kana. The browse button's chooser starts in the folder used last,
-  not at the field's path.
+  moves, kill ring actions, the word iterator for ideographs and kana.
 
 #### Combo boxes
 

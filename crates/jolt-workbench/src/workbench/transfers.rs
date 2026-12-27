@@ -712,7 +712,7 @@ impl Workbench {
     /// `CompareFilesAction` with one file or folder: the system's chooser has the other one.
     fn compare_with(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let is_folder = path.is_dir();
-        let options = gpui::PathPromptOptions { files: !is_folder, directories: is_folder, multiple: false, prompt: None };
+        let options = gpui::PathPromptOptions { files: !is_folder, directories: is_folder, multiple: false, prompt: None, directory: None };
         let chosen = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(chosen))) = chosen.await else { return };

@@ -19,7 +19,7 @@ use gpui::{
 use jolt_actions::strip_mnemonic;
 use jolt_editor::charset::Charset;
 use jolt_ui::ActiveTheme as _;
-use jolt_ui::browse_field::{Browse, choose_paths};
+use jolt_ui::browse_field::{Browse, choose_paths, initial_folder};
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::combo_box::ComboBox;
@@ -468,7 +468,9 @@ impl FileEncodingsPage {
         let chosen = move |paths: Vec<PathBuf>, _: &mut Window, cx: &mut App| {
             page.update(cx, |page, cx| page.add_files(paths, cx)).ok();
         };
-        choose_paths(Browse::Any, true, None, window, cx, chosen);
+        let selected = self.table.read(cx).table().read(cx).selected_rows().first().copied();
+        let directory = selected.and_then(|row| initial_folder(&self.mappings.borrow().rows.get(row)?.path));
+        choose_paths(Browse::Any, true, None, directory, window, cx, chosen);
     }
 
     /// `doAddFiles`.

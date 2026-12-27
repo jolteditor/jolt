@@ -1463,7 +1463,7 @@ impl FindFiles {
     /// under; then the combo box takes the focus, and the folder if one was chosen.
     fn choose_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.choosing = true;
-        let options = gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
+        let options = gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None, directory: None };
         let paths = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |this, cx| {
             let chosen = paths.await.ok().and_then(Result::ok).flatten().and_then(|paths| paths.into_iter().next());

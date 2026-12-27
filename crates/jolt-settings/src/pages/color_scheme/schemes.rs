@@ -200,7 +200,7 @@ impl ColorSchemesPanel {
 
     /// `importScheme`: from a file that the user chooses.
     fn import(&mut self, cx: &mut Context<Self>) {
-        let options = gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None };
+        let options = gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None, directory: None };
         let chosen = cx.prompt_for_paths(options);
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = chosen.await else { return };

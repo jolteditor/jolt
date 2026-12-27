@@ -7,7 +7,7 @@
 //! A text field for a path, with a button in it that opens the system's chooser (`TextFieldWithBrowseButton`), completed as it
 //! is typed.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{App, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, RenderOnce, SharedString, Window, div};
 
@@ -27,17 +27,19 @@ pub enum Browse {
     Any,
 }
 
-/// Opens the system's chooser for one path, or for `several`; `chosen` gets them, unless it is cancelled.
+/// Opens the system's chooser for one path, or for `several`, in `directory` or else in the folder that the system chooses;
+/// `chosen` gets them, unless it is cancelled.
 pub fn choose_paths(
     what: Browse,
     several: bool,
     prompt: Option<SharedString>,
+    directory: Option<PathBuf>,
     window: &mut Window,
     cx: &mut App,
     chosen: impl FnOnce(Vec<PathBuf>, &mut Window, &mut App) + 'static,
 ) {
     let folder = what == Browse::Folder || what == Browse::Any && cx.can_select_mixed_files_and_dirs();
-    let options = gpui::PathPromptOptions { files: what != Browse::Folder, directories: folder, multiple: several, prompt };
+    let options = gpui::PathPromptOptions { files: what != Browse::Folder, directories: folder, multiple: several, prompt, directory };
     let paths = cx.prompt_for_paths(options);
     window
         .spawn(cx, async move |cx| {
@@ -45,6 +47,12 @@ pub fn choose_paths(
             cx.update(|window, cx| chosen(paths, window, cx)).ok();
         })
         .detach();
+}
+
+/// Where a chooser starts to have `path` chosen (`BrowseFolderRunnable.getInitialFile`): there if it is a folder, else in the
+/// closest one above it that there is.
+pub fn initial_folder(path: &Path) -> Option<PathBuf> {
+    path.ancestors().find(|folder| folder.is_dir()).filter(|_| path.is_absolute()).map(Into::into)
 }
 
 /// `BrowseFolderRunnable`: opens the system's chooser, with `prompt` on its button, and puts the path chosen into `field`; `then`
@@ -57,6 +65,7 @@ pub fn browse(
     cx: &mut App,
     then: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
+    let directory = initial_folder(expand_user_home(field.read(cx).text().trim()).as_ref());
     let field = field.clone();
     let chosen = move |paths: Vec<PathBuf>, window: &mut Window, cx: &mut App| {
         let Some(path) = paths.into_iter().next() else { return };
@@ -66,7 +75,7 @@ pub fn browse(
         });
         then(window, cx);
     };
-    choose_paths(what, false, prompt, window, cx, chosen);
+    choose_paths(what, false, prompt, directory, window, cx, chosen);
 }
 
 /// The path in the field of a [`BrowseField`], where `~` is the user's home (`TextFieldWithBrowseButton.getText`).
@@ -231,6 +240,17 @@ mod tests {
         cx.run_until_parked_with_frame();
         cx.simulate_keystrokes("enter");
         assert_eq!(texts(&fields, cx)[0], folder.join("git-tool").display().to_string());
+
+        // The chooser starts in the folder of the field's path, or in the closest one above it.
+        for path in ["git-tool", "missing/folder", ""] {
+            first.update(cx, |field, cx| field.set_text(&folder.join(path).display().to_string(), cx));
+            cx.simulate_click(button(0.), Modifiers::default());
+            cx.platform().simulate_path_prompt_response(|options| {
+                assert_eq!(options.directory.as_ref(), Some(&folder), "for {path}");
+                None
+            });
+        }
+        assert_eq!(["", "src"].map(|path| initial_folder(path.as_ref())), [None, None]);
 
         // A disabled field's button does nothing.
         first.update(cx, |field, cx| field.set_enabled(false, cx));
