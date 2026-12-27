@@ -112,6 +112,7 @@ impl Suggestions {
                 self.update(window, cx);
             }
             LookupEvent::Document => self.document(window, cx),
+            LookupEvent::DocumentationClosed => self.shown.iter().for_each(|shown| shown.lookup.show_documentation(None, window, cx)),
             LookupEvent::Settings => {
                 self.close(cx);
                 say("Asked for the settings of the completion", cx);
@@ -151,6 +152,10 @@ impl Owner for Suggestions {
         if let Some(shown) = self.shown.take() {
             shown.lookup.close(cx);
         }
+    }
+
+    fn has_focus(&self, cx: &mut App) -> bool {
+        self.shown.as_ref().is_some_and(|shown| shown.lookup.documentation_has_focus(cx))
     }
 }
 

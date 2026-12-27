@@ -462,7 +462,7 @@ impl TextCompletion {
                 cx.defer(move |cx| open(cx));
             }
             // An item has neither documentation nor actions.
-            LookupEvent::Document | LookupEvent::Action(..) => {}
+            LookupEvent::Document | LookupEvent::DocumentationClosed | LookupEvent::Action(..) => {}
         }
     }
 

@@ -71,6 +71,10 @@ fn rounded(value: f64) -> f64 {
     (value * 1000.).round() / 1000.
 }
 
+/// Escape takes back what was typed into a field with a value, before it closes the dialog (`FormattedTextField.focusInputMap`
+/// of the runtime's own look and feel, which macOS's hasn't).
+pub(crate) const ESCAPE_REVERTS: bool = !cfg!(target_os = "macos");
+
 /// What a spinner keeps between frames.
 #[derive(Default)]
 struct State {
@@ -164,11 +168,13 @@ impl RenderOnce for Spinner {
         let id = ("spinner", field.entity_id().as_u64());
         let state = window.use_keyed_state(id, cx, |_, _| State::default());
         let focused = field.read(cx).has_focus(window);
-        let value = numbers.parse(field.read(cx).text());
+        let (value, edited) = (numbers.parse(field.read(cx).text()), field.read(cx).was_edited());
         let (was_focused, pressed, last) = state.update(cx, |state, _| {
             let before = (state.focused, state.pressed, state.value);
-            if !focused {
+            if !focused || !edited {
                 state.value = value.or(state.value);
+            }
+            if !focused {
                 state.pressed = false;
             }
             state.focused = focused;
@@ -245,7 +251,7 @@ impl RenderOnce for Spinner {
                 show(&wheel_field, (value + f64::from(units)).clamp(numbers.min, numbers.max), cx);
             }
         };
-        let (key_field, enter_field) = (field.clone(), field.clone());
+        let (key_field, enter_field, escape_field, escape_state) = (field.clone(), field.clone(), field.clone(), state.clone());
         let arrow_buttons = [arrow("spinner-up", 1., half, 1.), arrow("spinner-down", half, field_height(cx) - half, -1.)];
         div()
             .id(id)
@@ -265,6 +271,16 @@ impl RenderOnce for Spinner {
                 if let Some(value) = value {
                     show(&enter_field, value, cx);
                 }
+            })
+            // `JFormattedTextField.CancelAction`.
+            .when(ESCAPE_REVERTS, |spinner| {
+                spinner.capture_action(move |_: &crate::dialog::CancelDialog, window, cx| {
+                    let field = escape_field.read(cx);
+                    if let Some(value) = escape_state.read(cx).value.filter(|_| field.is_focused(window) && field.was_edited()) {
+                        show(&escape_field, value, cx);
+                        cx.stop_propagation();
+                    }
+                })
             })
             // `Spinner.ancestorInputMap`: on macOS the text field takes these keys itself.
             .when(!cfg!(target_os = "macos") && enabled, |spinner| {
@@ -369,5 +385,10 @@ mod tests {
         assert_eq!(state(cx), ("12".to_owned(), ""));
         cx.simulate_keystrokes("enter");
         assert_eq!(state(cx), ("12".to_owned(), "OK"));
+        cx.simulate_input("3");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(state(cx), if ESCAPE_REVERTS { ("12".to_owned(), "OK") } else { ("312".to_owned(), "Cancel") });
+        cx.simulate_keystrokes("escape");
+        assert_eq!(state(cx).1, "Cancel");
     }
 }

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use jolt_ui::documentation_pane::Documentation;
 use jolt_ui::highlight_hover_popup::{self, Contents, Fix, MouseMovementTracker, PopupEvent, SHOW_ACTIONS, ShownPopup};
 use jolt_ui::popup_menu::ActionKeystrokes;
+use jolt_ui::popup_window;
 
 use super::context_actions::{ContextAction, ShowQuickFixes};
 use super::*;
@@ -96,6 +97,14 @@ struct Hover {
     keep: bool,
     /// The error stripe's problems, and the place at its side.
     stripe: Option<(Problem, Point<Pixels>)>,
+    /// It has the focus, as the popup it replaces did.
+    focused: bool,
+}
+
+impl Hover {
+    fn at(offset: usize) -> Self {
+        Self { offset, documentation: None, fix: FirstFix::None, keep: false, stripe: None, focused: false }
+    }
 }
 
 /// `HoverPopupContext` with its popup.
@@ -203,7 +212,7 @@ impl Editor {
                 None => None,
             };
             let fix = FirstFix::within(fix, DOCUMENTATION_WAIT.saturating_sub(waiting.elapsed()), &executor).await;
-            let hover = Hover { offset, documentation, fix, keep: false, stripe: None };
+            let hover = Hover { documentation, fix, ..Hover::at(offset) };
             this.update_in(cx, |this, window, cx| this.show_hover(hover, window, cx)).ok();
         });
         let this = cx.weak_entity();
@@ -282,7 +291,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let documentation = Some(HoverDocumentation { range: offset..offset, documentation });
-        self.show_hover(Hover { offset, documentation, fix: FirstFix::None, keep: false, stripe: None }, window, cx);
+        self.show_hover(Hover { documentation, ..Hover::at(offset) }, window, cx);
     }
 
     /// The place in the window of a visual position's left (`visualPositionToXY`).
@@ -299,7 +308,7 @@ impl Editor {
     /// `showInfoTooltip`: shows the problem at an offset, its quick fix and the documentation.
     fn show_hover(&mut self, hover: Hover, window: &mut Window, cx: &mut Context<Self>) {
         self.close_popup(cx);
-        let Hover { offset, documentation, fix, keep, stripe } = hover;
+        let Hover { offset, documentation, fix, keep, stripe, focused } = hover;
         // `forceShowing`: one asked for by a key shows anyway.
         if !keep && jolt_ui::popup_menu::is_any_open(cx) {
             return;
@@ -352,11 +361,18 @@ impl Editor {
             None => highlight_hover_popup::Place::Under { at, line_height },
         };
         let popup = highlight_hover_popup::show(&contents, place, on_event, window, cx);
+        if focused {
+            popup.focus(cx);
+        }
         self.hover.tracker.reset();
         // Any key (`MyActionListener`, `beforeEditorTyping`, Escape) and another window taking the focus.
         let this = cx.weak_entity();
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             let handled = this.update(cx, |this, cx| {
+                // It takes those in its own window itself (`contextPopup == currentHint`).
+                if this.hover.current.as_ref().is_some_and(|current| current.popup.is_in(window.window_handle())) {
+                    return false;
+                }
                 let handled = window.window_handle() == owner && this.on_popup_key(&event.keystroke, window, cx);
                 if !handled {
                     this.close_hover(cx);
@@ -367,11 +383,8 @@ impl Editor {
                 cx.stop_propagation();
             }
         });
-        let activation = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
-                this.close_hover(cx);
-            }
-        });
+        let has_focus = |this: &Self, cx: &mut App| this.hover.current.as_ref().is_some_and(|current| current.popup.has_focus(cx));
+        let activation = popup_window::close_unless_focused(window, cx, has_focus, Self::close_hover);
         let blur = cx.on_release(|this, cx| {
             if let Some(current) = this.hover.current.take() {
                 current.popup.close(cx);
@@ -413,7 +426,8 @@ impl Editor {
     /// `TooltipReloader.reload`: shows the popup anew with this fix.
     fn reload_hover(&mut self, fix: FirstFix, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Current { popup, offset, documentation, keep, stripe, .. }) = self.hover.current.take() {
-            self.show_hover(Hover { offset, documentation, fix, keep, stripe }, window, cx);
+            let focused = popup.has_focus(cx);
+            self.show_hover(Hover { offset, documentation, fix, keep, stripe, focused }, window, cx);
             popup.close(cx);
         }
     }
@@ -426,7 +440,7 @@ impl Editor {
                     current.keep = true;
                 }
             }
-            PopupEvent::LinkOpened => self.close_hover(cx),
+            PopupEvent::LinkOpened | PopupEvent::Closed => self.close_hover(cx),
             PopupEvent::ShowOnHover(shown) => CodeEditingSettings::show_documentation_on_hover(shown, cx),
             PopupEvent::RunFix => self.run_first_fix(window, cx),
             PopupEvent::ShowActions => self.show_actions_of_problem(window, cx),
@@ -503,7 +517,7 @@ impl Editor {
     pub(super) fn show_error_description(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.hover.pending = None;
         let offset = self.caret_offset();
-        let hover = move |fix| Hover { offset, documentation: None, fix, keep: true, stripe: None };
+        let hover = move |fix| Hover { fix, keep: true, ..Hover::at(offset) };
         let Some(asked) = self.first_fix(offset, cx) else { return self.show_hover(hover(FirstFix::None), window, cx) };
         let task = cx.spawn_in(window, async move |this, cx| {
             let fix = FirstFix::within(Some(asked), DOCUMENTATION_WAIT, &cx.background_executor().clone()).await;
@@ -544,7 +558,7 @@ impl Editor {
     ) {
         self.close_hover(cx);
         let offset = problem.0.start;
-        let hover = move |fix| Hover { offset, documentation: None, fix, keep: false, stripe: Some((problem, left_of)) };
+        let hover = move |fix| Hover { fix, stripe: Some((problem, left_of)), ..Hover::at(offset) };
         let asked = if fixable { self.first_fix(offset, cx) } else { None };
         let Some(asked) = asked else { return self.show_hover(hover(FirstFix::None), window, cx) };
         let task = cx.spawn_in(window, async move |this, cx| {

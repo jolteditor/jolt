@@ -22,6 +22,7 @@ use crate::calendar_pane::{CalendarEvent, CalendarPane};
 
 use crate::button::Button;
 use crate::form::BorderedField;
+use crate::spinner::ESCAPE_REVERTS;
 use crate::text_field::TextField;
 
 /// The bundled icons (`Resource`'s PNGs).
@@ -255,12 +256,16 @@ impl DatePicker {
     /// `COMMIT_OR_REVERT`: a text that isn't a date goes back to the date's.
     fn commit_or_revert(&mut self, cx: &mut Context<Self>) {
         if self.edited(cx) && !self.commit(cx) {
-            let text = self.date.map(format_date).unwrap_or_default();
-            self.field.update(cx, |field, cx| {
-                field.set_text(&text, cx);
-                field.move_to_end(cx);
-            });
+            self.revert(cx);
         }
+    }
+
+    fn revert(&mut self, cx: &mut Context<Self>) {
+        let text = self.date.map(format_date).unwrap_or_default();
+        self.field.update(cx, |field, cx| {
+            field.set_text(&text, cx);
+            field.move_to_end(cx);
+        });
     }
 
     /// The field's width for `date`: its text's with the field's insets and the caret
@@ -332,6 +337,13 @@ impl Render for DatePicker {
             .capture_action(cx.listener(|this, _: &crate::dialog::ConfirmDialog, window, cx| {
                 if this.field.read(cx).is_focused(window) && this.edited(cx) {
                     this.commit(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            // `JFormattedTextField.CancelAction`.
+            .capture_action(cx.listener(|this, _: &crate::dialog::CancelDialog, window, cx| {
+                if ESCAPE_REVERTS && this.field.read(cx).is_focused(window) && this.edited(cx) {
+                    this.revert(cx);
                     cx.stop_propagation();
                 }
             }))

@@ -332,6 +332,18 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
         if self.can_search() && !modifiers.alt && !modifiers.shift && matches!(event.keystroke.key.as_str(), "pageup" | "pagedown") {
             self.hide_search(cx);
         }
+        if crate::list_popup::is_paste(&event.keystroke, cx) && self.paste_in_search(cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// The field's `paste` while the popup shows: a line's end becomes a space (`filterNewlines`). Whether there was text for it.
+    fn paste_in_search(&mut self, cx: &mut Context<Self>) -> bool {
+        let text = crate::clipboard::read(cx).filter(|text| !text.is_empty());
+        let Some((popup, text)) = self.speed_search().popup.as_mut().zip(text) else { return false };
+        popup.compose(&text.replace(['\n', '\r'], " "), false);
+        self.search_text_changed(true, cx);
+        true
     }
 
     /// The keymap's navigation actions while the popup shows (`getNavigationKeyCode`): caret up and
@@ -347,6 +359,10 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
             if !self.speed_search().is_active() {
                 self.start_search("", window, cx);
             }
+            return;
+        }
+        // Files are for the component (`PasteAction.update`).
+        if action.id == "$Paste" && crate::clipboard::files(cx).is_empty() && self.paste_in_search(cx) {
             return;
         }
         let key = match action.id.as_ref() {

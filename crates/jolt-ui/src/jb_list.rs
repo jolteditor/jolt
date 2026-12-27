@@ -1246,6 +1246,16 @@ mod tests {
     }
 
     #[gpui::test]
+    fn pastes_into_an_open_search(cx: &mut TestAppContext) {
+        let (list, mut cx) = shown(|list| list.with_speed_search(|item| NAMES[item].to_owned()), cx);
+        let cx = &mut cx;
+        cx.update(|_, cx| crate::clipboard::keep_private(Some(NAMES[2][1..].to_owned()), cx));
+        assert_eq!(after("secondary-v", &list, cx), [0]);
+        assert_eq!(after("f", &list, cx), [1]);
+        assert_eq!(after("secondary-v", &list, cx), [2]);
+    }
+
+    #[gpui::test]
     fn select_all_takes_what_is_found(cx: &mut TestAppContext) {
         let (list, mut cx) = shown(|list| list.with_speed_search(|item| NAMES[item].to_owned()).with_multiple_selection(), cx);
         let cx = &mut cx;

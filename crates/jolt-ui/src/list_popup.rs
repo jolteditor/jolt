@@ -2631,7 +2631,7 @@ impl Render for ListPopup {
 }
 
 /// A list's `paste` (`BasicListUI`'s input map).
-fn is_paste(keystroke: &gpui::Keystroke, cx: &App) -> bool {
+pub(crate) fn is_paste(keystroke: &gpui::Keystroke, cx: &App) -> bool {
     keystroke.key == "v" && keystroke.modifiers == gpui::Modifiers::secondary_key(cx)
         || cfg!(not(target_os = "macos")) && keystroke.key == "insert" && keystroke.modifiers == gpui::Modifiers::shift()
 }

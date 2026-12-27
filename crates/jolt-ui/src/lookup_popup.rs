@@ -26,7 +26,7 @@ use crate::help_tooltip::HelpTooltip;
 use crate::highlight_hover_popup::Highlight;
 use crate::list_popup::{self, ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle, PopupWindow};
 use crate::popup_menu::ActionShortcuts;
-use crate::popup_window::{self, PopupHost};
+use crate::popup_window::{self, FocusedByPress, PopupHost};
 use crate::press::Click;
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use crate::spinning_icon::SpinningIcon;
@@ -105,6 +105,8 @@ pub enum LookupEvent {
     SortByName(bool),
     /// "Quick Documentation" of the menu.
     Document,
+    /// The documentation beside it was closed: Escape was pressed there, or it has lost the focus it had.
+    DocumentationClosed,
     /// "Code Completion Settings" of the menu.
     Settings,
     Resized(LookupLimits),
@@ -666,8 +668,9 @@ impl Lookup {
             let pane = DocumentationPane::new(documentation, background, &|language, code| highlight(language, code, cx), parent, cx);
             let pane = pane.place(DOCUMENTATION_WIDTH, parent, cx);
             let height = pane.height;
-            let view = cx.new(|cx| BesideLookup { pane, scroll: PaneState::new(cx) });
-            let host = PopupHost::open(view, self.documentation_bounds(height, cx), Some(parent.window_handle()), cx);
+            let on_event = self.view.read(cx).on_event.clone();
+            let view = cx.new(|cx| BesideLookup::new(pane, parent.window_handle().window_id(), on_event, cx));
+            let host = PopupHost::open_focusable(view, self.documentation_bounds(height, cx), Some(parent.window_handle()), cx);
             *self.documentation.borrow_mut() = Some((host, height));
         }
         self.documentation_placed(cx);
@@ -675,6 +678,12 @@ impl Lookup {
         if let Some((host, _)) = shown {
             host.close(cx);
         }
+    }
+
+    /// Whether a press has brought the documentation the focus.
+    pub fn documentation_has_focus(&self, cx: &mut App) -> bool {
+        let window = self.documentation.borrow().as_ref().and_then(|(host, _)| host.window());
+        window.is_some_and(|window| window.update(cx, |_, window, _| window.is_window_active()).unwrap_or(false))
     }
 
     pub fn shows_documentation(&self) -> bool {
@@ -1250,19 +1259,60 @@ impl Render for LookupView {
 struct BesideLookup {
     pane: PlacedPane,
     scroll: PaneState,
+    focused: FocusedByPress,
+    on_event: OnLookupEvent,
+    _keys: gpui::Subscription,
+}
+
+impl BesideLookup {
+    fn new(pane: PlacedPane, owner: gpui::WindowId, on_event: OnLookupEvent, cx: &mut Context<Self>) -> Self {
+        let focused = FocusedByPress::new(owner, cx);
+        let this = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            let taken = this.update(cx, |this, cx| {
+                // Only this popup has it focused.
+                this.focused.focus.is_focused(window) && this.key(&event.keystroke, window, cx)
+            });
+            if taken.unwrap_or(false) {
+                cx.stop_propagation();
+            }
+        });
+        let scroll = PaneState::new(cx).focused_by(focused.focus.clone());
+        Self { pane, scroll, focused, on_event, _keys: keys }
+    }
+
+    fn key(&mut self, stroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if stroke.key == "escape" && !stroke.modifiers.modified() {
+            self.closed(cx);
+            return true;
+        }
+        let taken = self.pane.key(&self.scroll, stroke, &Self::open_link(), window, cx);
+        if taken {
+            cx.notify();
+        }
+        taken
+    }
+
+    fn closed(&mut self, cx: &mut Context<Self>) {
+        (self.on_event.clone())(LookupEvent::DocumentationClosed, cx);
+    }
+
+    fn open_link() -> OpenLink {
+        Rc::new(|link, _, cx| {
+            if documentation_pane::is_absolute(link) {
+                cx.open_url(link);
+            }
+        })
+    }
 }
 
 impl Render for BesideLookup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let border = popup_window::default_content_border(cx);
         self.pane.height = f32::from(window.viewport_size().height) - 2. * popup_window::border_inset(border);
-        let open: OpenLink = Rc::new(|link, _, cx| {
-            if documentation_pane::is_absolute(link) {
-                cx.open_url(link);
-            }
-        });
-        let content = self.pane.render(&self.scroll, &open, None, window, cx);
-        div().size_full().child(popup_window::bordered(border, content))
+        let content = self.pane.render(&self.scroll, &Self::open_link(), None, window, cx);
+        let pressed = cx.listener(|this, _: &MouseDownEvent, window, cx| this.focused.press(window, cx, Self::closed));
+        div().size_full().track_focus(&self.focused.focus).capture_any_mouse_down(pressed).child(popup_window::bordered(border, content))
     }
 }
 

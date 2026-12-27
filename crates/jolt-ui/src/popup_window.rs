@@ -407,6 +407,12 @@ impl Owned {
         Self::by(owner)
     }
 
+    /// [`Self::by`] for a popup that shows already and gets the focus now.
+    fn now_by(owner: WindowId) -> Self {
+        OWNERS.with_borrow_mut(|owners| owners.push(owner));
+        Self(owner, None)
+    }
+
     /// Held by the popup's content while that shows in `window`.
     pub fn hold_in<T: 'static>(self, window: &mut Window, cx: &mut Context<T>) {
         let held = move |_: &mut T, _: &mut Window, _: &mut Context<T>| _ = &self;
@@ -463,7 +469,7 @@ pub fn close_on_focus_lost<T: 'static>(
         }
         // Which window is active is known once that settles.
         cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(50)).await;
+            cx.background_executor().timer(FOCUS_SETTLES).await;
             this.update(cx, |this, cx| {
                 if !stays(this, cx) && cx.active_window() != Some(own) {
                     close(this, cx);
@@ -474,6 +480,65 @@ pub fn close_on_focus_lost<T: 'static>(
         .detach();
     })
     .detach();
+}
+
+/// The focus of a popup that shows without it, leaving it with its owner, and takes it with a press in it: one that doesn't
+/// request it, though its window could have it (`Window.setFocusableWindowState` once it shows).
+pub struct FocusedByPress {
+    owner: WindowId,
+    pub focus: FocusHandle,
+    was_pressed: bool,
+}
+
+impl FocusedByPress {
+    pub fn new(owner: WindowId, cx: &App) -> Self {
+        Self { owner, focus: cx.focus_handle(), was_pressed: false }
+    }
+
+    /// A press in the popup's `window`. `close` is called once the popup has lost the focus it gets.
+    pub fn press<T: 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<T>,
+        close: impl Fn(&mut T, &mut Context<T>) + Copy + 'static,
+    ) {
+        if !std::mem::replace(&mut self.was_pressed, true) {
+            close_on_focus_lost(Owned::now_by(self.owner), window, cx, |_, _| false, close);
+        }
+        if !window.is_window_active() {
+            window.activate_window();
+        }
+        window.focus(&self.focus, cx);
+    }
+}
+
+/// How long it takes at most for the focus to settle in another window.
+const FOCUS_SETTLES: Duration = Duration::from_millis(50);
+
+/// Has `close` called once `window` has lost the focus, but not to the popup of its own that `has_focus` tells of
+/// ([`FocusedByPress`]).
+pub fn close_unless_focused<T: 'static>(
+    window: &mut Window,
+    cx: &mut Context<T>,
+    has_focus: impl Fn(&T, &mut App) -> bool + Copy + 'static,
+    close: impl Fn(&mut T, &mut Context<T>) + Copy + 'static,
+) -> gpui::Subscription {
+    cx.observe_window_activation(window, move |_, window, cx| {
+        if window.is_window_active() {
+            return;
+        }
+        // Which window has the focus is known once that settles.
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(FOCUS_SETTLES).await;
+            this.update_in(cx, |this, window, cx| {
+                if !window.is_window_active() && !has_focus(this, cx) {
+                    close(this, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    })
 }
 
 /// Whether a popup of `window`'s has the focus.
@@ -551,7 +616,7 @@ pub(crate) fn configure_mouse(window: &Window, corner: PopupCornerType, border: 
     }
 }
 
-/// A popup's window that never takes the focus and that can move and change its size while it shows.
+/// A popup's window that shows without the focus and that can move and change its size while it shows.
 pub struct PopupHost(std::rc::Rc<RefCell<HostState>>);
 
 type OpenWindow = dyn Fn(Bounds<Pixels>, &mut App) -> gpui::Task<anyhow::Result<AnyWindowHandle>>;
@@ -579,11 +644,32 @@ impl PopupHost {
         Self::open_with_border(content, bounds, root_border(cx), owner, cx)
     }
 
+    /// One that can take the focus, as [`FocusedByPress`] does.
+    pub fn open_focusable<V: gpui::Render + 'static>(
+        content: gpui::Entity<V>,
+        bounds: Bounds<Pixels>,
+        owner: Option<AnyWindowHandle>,
+        cx: &mut App,
+    ) -> Self {
+        Self::open_as(content, bounds, root_border(cx), true, owner, cx)
+    }
+
     /// One with a border of its own color.
     pub fn open_with_border<V: gpui::Render + 'static>(
         content: gpui::Entity<V>,
         bounds: Bounds<Pixels>,
         border: Option<Hsla>,
+        owner: Option<AnyWindowHandle>,
+        cx: &mut App,
+    ) -> Self {
+        Self::open_as(content, bounds, border, false, owner, cx)
+    }
+
+    fn open_as<V: gpui::Render + 'static>(
+        content: gpui::Entity<V>,
+        bounds: Bounds<Pixels>,
+        border: Option<Hsla>,
+        focusable: bool,
         owner: Option<AnyWindowHandle>,
         cx: &mut App,
     ) -> Self {
@@ -602,7 +688,9 @@ impl PopupHost {
             let content = content.clone();
             let task = cx.open_window(options, move |window, cx| {
                 configure(window, PopupCornerType::RoundedWindow, border, cx);
-                make_unfocusable(window);
+                if !focusable {
+                    make_unfocusable(window);
+                }
                 content
             });
             cx.spawn(async move |_| task.await.map(Into::into))

@@ -130,7 +130,7 @@ impl Popups {
         match event {
             // In an editor the popup stays from then on when the mouse leaves.
             PopupEvent::Pressed => {}
-            PopupEvent::LinkOpened => self.close(cx),
+            PopupEvent::LinkOpened | PopupEvent::Closed => self.close(cx),
             PopupEvent::RunFix => {
                 self.close(cx);
                 say(format!("Chose {FIX}"), cx);
@@ -164,6 +164,10 @@ impl Owner for Popups {
         if let Some(shown) = self.shown.take() {
             shown.popup.close(cx);
         }
+    }
+
+    fn has_focus(&self, cx: &mut App) -> bool {
+        self.shown.as_ref().is_some_and(|shown| shown.popup.has_focus(cx))
     }
 }
 

@@ -671,18 +671,23 @@ impl Editor {
                 cx.stop_propagation();
             }
         });
-        let activation = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
-                this.close_completion(cx);
-            }
-        });
+        let has_focus = |this: &Self, cx: &mut App| {
+            let lookup = this.completion.session.as_ref().and_then(|session| session.lookup.as_ref());
+            lookup.is_some_and(|lookup| lookup.documentation_has_focus(cx))
+        };
+        let activation = jolt_ui::popup_window::close_unless_focused(window, cx, has_focus, Self::close_completion);
         let origin = window.bounds().origin;
         let moved = cx.observe_window_bounds(window, move |this, window, cx| {
             if window.bounds().origin != origin {
                 this.close_completion(cx);
             }
         });
-        let blur = cx.on_blur(&self.focus_handle.clone(), window, |this, _, cx| this.close_completion(cx));
+        // The window losing the focus isn't one here.
+        let blur = cx.on_blur(&self.focus_handle.clone(), window, |this, window, cx| {
+            if window.is_window_active() {
+                this.close_completion(cx);
+            }
+        });
         let invocation = self.command_invocation(cx);
         let release = cx.on_release(|this, cx| {
             if let Some(lookup) = this.completion.session.take().and_then(|session| session.lookup) {
@@ -1082,6 +1087,13 @@ impl Editor {
                 self.show_completion(false, window, cx);
             }
             LookupEvent::Document => self.document_now(window, cx),
+            LookupEvent::DocumentationClosed => {
+                let documents = CompletionSettings::get(cx).documentation;
+                if let Some(session) = &mut self.completion.session {
+                    session.documents = documents;
+                    session.lookup.iter().for_each(|lookup| lookup.show_documentation(None, window, cx));
+                }
+            }
             LookupEvent::Resized(limits) => {
                 let settings = CompletionSettings { limits, ..CompletionSettings::get(cx) };
                 cx.set_global(settings);
@@ -1688,6 +1700,57 @@ mod tests {
             command: None,
             details: Rc::new(|_| None),
         }
+    }
+
+    /// A press in the documentation beside the list brings it the focus, and the list stays; Escape there closes only that.
+    #[gpui::test]
+    fn the_list_stays_while_its_documentation_has_the_focus(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let settle = |cx: &mut gpui::TestAppContext| {
+            cx.run_until_parked();
+            cx.advance_clock(Duration::from_millis(60));
+            cx.run_until_parked();
+        };
+        let window = cx.add_window(|window, cx| Editor::new(Arc::new(Document::from_text("")), window, cx));
+        let open = |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
+            window.activate_window();
+            window.focus(&editor.focus_handle.clone(), cx);
+            let documentation = Documentation { description: "Some words".into(), ..Default::default() };
+            let details = CompletionDetails { documentation: Some(documentation), ..Default::default() };
+            let details = Rc::new(move |_: &mut App| Some(gpui::Task::ready(details.clone())));
+            editor.open_session(0, true, window, cx);
+            editor.completion.session.as_mut().unwrap().list.items = vec![CompletionItem { details, ..item("one", "1") }];
+            editor.show_completion(true, window, cx);
+        };
+        window.update(cx, open).unwrap();
+        settle(cx);
+        window.update(cx, |editor, window, cx| editor.document_now(window, cx)).unwrap();
+        settle(cx);
+        let state = |cx: &mut gpui::TestAppContext| {
+            let shown = |editor: &mut Editor, _: &mut Window, _: &mut Context<Editor>| {
+                let lookup = editor.completion.session.as_ref().and_then(|session| session.lookup.as_ref());
+                lookup.map(Lookup::shows_documentation)
+            };
+            window.update(cx, shown).unwrap()
+        };
+        assert_eq!(state(cx), Some(true));
+        let beside = *cx.windows().last().expect("the documentation's window");
+        let mut beside_cx = gpui::VisualTestContext::from_window(beside, cx);
+        beside_cx.simulate_mouse_down(point(px(30.), px(18.)), MouseButton::Left, Default::default());
+        settle(cx);
+        assert!(cx.update(|cx| cx.active_window()) == Some(beside));
+        assert_eq!(state(cx), Some(true));
+        beside_cx.simulate_keystrokes("down");
+        assert_eq!(state(cx), Some(true));
+        beside_cx.simulate_keystrokes("escape");
+        window.update(cx, |_, window, _| window.activate_window()).unwrap();
+        settle(cx);
+        assert_eq!(state(cx), Some(false));
+        // Another window with the focus ends it.
+        let other = cx.add_window(|window, cx| Editor::new(Arc::new(Document::from_text("")), window, cx));
+        other.update(cx, |_, window, _| window.activate_window()).unwrap();
+        settle(cx);
+        assert_eq!(state(cx), None);
     }
 
     fn how(settings: &CompletionSettings) -> How<'_> {

@@ -8,7 +8,7 @@
 // - platform/platform-impl/src/com/intellij/ui/popup/AbstractPopup.java (guessBestPopupLocation)
 
 //! The popup with a problem's message over the editor, the documentation of what is there under it,
-//! or that alone: a window that leaves the focus where it is.
+//! or that alone: a window that leaves the focus where it is until a press in it.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -24,7 +24,7 @@ use crate::html::{self, HtmlStyle};
 use crate::hyperlink_label::HyperlinkLabel;
 use crate::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, PopupWindow};
 use crate::popup_menu::ActionShortcuts;
-use crate::popup_window::{self, PopupCornerType};
+use crate::popup_window::{self, FocusedByPress, PopupCornerType};
 use crate::wrapped_text::{self, Run, WrappedText};
 use crate::{ActiveTheme, FontMetrics};
 
@@ -111,6 +111,8 @@ pub struct HighlightHoverPopup {
     /// The menu of its button while it shows.
     menu: Option<(Entity<ListPopup>, PopupWindow)>,
     on_event: OnEvent,
+    focused: FocusedByPress,
+    _keys: gpui::Subscription,
 }
 
 /// Colors code in a language that a text names.
@@ -135,6 +137,8 @@ pub struct Contents<'a> {
 pub enum PopupEvent {
     Pressed,
     LinkOpened,
+    /// Escape was pressed in it, or it has lost the focus it had.
+    Closed,
     /// Runs the quick fix (`TooltipAction.execute`).
     RunFix,
     /// Shows all actions there (`TooltipAction.showAllActions`).
@@ -150,6 +154,8 @@ pub type OnEvent = Rc<dyn Fn(PopupEvent, &mut App)>;
 struct Slot {
     window: Option<WindowHandle<HighlightHoverPopup>>,
     closed: bool,
+    /// It gets the focus as it opens, in place of one that had it.
+    focused: bool,
 }
 
 /// A popup that shows until it is dropped.
@@ -170,6 +176,26 @@ impl ShownPopup {
             })
         });
         taken.is_some_and(|taken| taken.unwrap_or(false))
+    }
+
+    /// Whether `window` is its window, whose keys are its own.
+    pub fn is_in(&self, window: gpui::AnyWindowHandle) -> bool {
+        self.slot.borrow().window.is_some_and(|own| gpui::AnyWindowHandle::from(own) == window)
+    }
+
+    /// Whether a press has brought it the focus.
+    pub fn has_focus(&self, cx: &mut App) -> bool {
+        let window = self.slot.borrow().window;
+        window.is_some_and(|own| own.update(cx, |_, window, _| window.is_window_active()).unwrap_or(false))
+    }
+
+    /// Gives it the focus that the one it replaces had.
+    pub fn focus(&self, cx: &mut App) {
+        self.slot.borrow_mut().focused = true;
+        let window = self.slot.borrow().window;
+        if let Some(window) = window {
+            window.update(cx, |this, window, cx| this.take_focus(window, cx)).ok();
+        }
     }
 
     pub fn close(self, cx: &mut App) {
@@ -359,14 +385,34 @@ pub fn show(contents: &Contents, place: Place, on_event: OnEvent, parent: &mut W
         ..Default::default()
     };
     let (has_fix, shows_fix, documents_on_hover) = (contents.fix.is_some(), contents.shows_fix, contents.documents_on_hover);
-    let slot = Rc::new(RefCell::new(Slot { window: None, closed: false }));
+    let slot = Rc::new(RefCell::new(Slot { window: None, closed: false, focused: false }));
+    let owner = parent.window_handle().window_id();
     let task = cx.open_window(options, move |window, cx| {
         popup_window::configure(window, PopupCornerType::RoundedWindow, popup_window::root_border(cx), cx);
-        popup_window::make_unfocusable(window);
-        let documentation = pane.map(|pane| (pane, PaneState::new(cx)));
+        let own = window.window_handle();
         cx.new(|cx| {
             cx.on_release(|this: &mut HighlightHoverPopup, cx| this.close_menu(cx)).detach();
-            HighlightHoverPopup { message, documentation, has_fix, shows_fix, documents_on_hover, menu: None, on_event }
+            let this = cx.weak_entity();
+            let keys = cx.intercept_keystrokes(move |event, window, cx| {
+                let taken =
+                    window.window_handle() == own && this.update(cx, |this, cx| this.key(&event.keystroke, window, cx)).unwrap_or(false);
+                if taken {
+                    cx.stop_propagation();
+                }
+            });
+            let focused = FocusedByPress::new(owner, cx);
+            let documentation = pane.map(|pane| (pane, PaneState::new(cx).focused_by(focused.focus.clone())));
+            HighlightHoverPopup {
+                message,
+                documentation,
+                has_fix,
+                shows_fix,
+                documents_on_hover,
+                menu: None,
+                on_event,
+                focused,
+                _keys: keys,
+            }
         })
     });
     let shown = slot.clone();
@@ -376,6 +422,9 @@ pub fn show(contents: &Contents, place: Place, on_event: OnEvent, parent: &mut W
             cx.update(|cx| drop(window.update(cx, |_, window, _| window.remove_window())));
         } else {
             shown.borrow_mut().window = Some(window);
+            if shown.borrow().focused {
+                window.update(cx, |this, window, cx| this.take_focus(window, cx)).ok();
+            }
         }
     })
     .detach();
@@ -383,6 +432,39 @@ pub fn show(contents: &Contents, place: Place, on_event: OnEvent, parent: &mut W
 }
 
 impl HighlightHoverPopup {
+    fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focused.press(window, cx, |this, cx| (this.on_event.clone())(PopupEvent::Closed, cx));
+    }
+
+    /// What it does with a key while it has the focus; whether it is one of its own.
+    fn key(&mut self, stroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some((list, _)) = &self.menu {
+            return list.update(cx, |list, cx| list.key(stroke, window, cx));
+        }
+        if stroke.key == "escape" && !stroke.modifiers.modified() {
+            (self.on_event.clone())(PopupEvent::Closed, cx);
+            return true;
+        }
+        let open = self.open_link();
+        let taken = self.documentation.as_ref().is_some_and(|(pane, state)| pane.key(state, stroke, &open, window, cx));
+        if taken {
+            cx.notify();
+        }
+        taken
+    }
+
+    /// What following a link does.
+    fn open_link(&self) -> OpenLink {
+        let on_event = self.on_event.clone();
+        Rc::new(move |link, _, cx| {
+            // The others lead to places in the documentation.
+            if documentation_pane::is_absolute(link) {
+                cx.open_url(link);
+                on_event(PopupEvent::LinkOpened, cx);
+            }
+        })
+    }
+
     fn close_menu(&mut self, cx: &mut App) {
         if let Some((list, _)) = self.menu.take() {
             list.update(cx, |_, cx| cx.emit(ListPopupEvent::Dismissed));
@@ -529,14 +611,7 @@ impl HighlightHoverPopup {
 
 impl Render for HighlightHoverPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let on_event = self.on_event.clone();
-        let open_in_browser: OpenLink = Rc::new(move |link, _, cx| {
-            // The others lead to places in the documentation.
-            if documentation_pane::is_absolute(link) {
-                cx.open_url(link);
-                on_event(PopupEvent::LinkOpened, cx);
-            }
-        });
+        let open_in_browser = self.open_link();
         let message = self.message.as_ref().map(|message| self.render_message(message, &open_in_browser, cx));
         let separator = cx.theme().color_or("ToolTip.separatorColor", if cx.theme().is_dark() { 0x545658 } else { 0xD1D1D1 });
         let line = (message.is_some() && self.documentation.is_some()).then(|| div().w_full().h(px(JOINT_BORDER)).bg(separator));
@@ -546,13 +621,13 @@ impl Render for HighlightHoverPopup {
         let documentation =
             self.documentation.as_ref().map(|(pane, scroll)| pane.render(scroll, &open_in_browser, Some(&menu), window, cx));
         let content = div().relative().size_full().flex().flex_col().children(message).children(line).children(documentation);
-        let on_event = self.on_event.clone();
-        let this = cx.weak_entity();
-        let pressed = move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
-            this.update(cx, |this, cx| this.close_menu(cx)).ok();
-            on_event(PopupEvent::Pressed, cx);
-        };
+        let pressed = cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+            this.close_menu(cx);
+            this.take_focus(window, cx);
+            (this.on_event.clone())(PopupEvent::Pressed, cx);
+        });
         div()
+            .track_focus(&self.focused.focus)
             .size_full()
             .relative()
             .capture_any_mouse_down(pressed)
@@ -621,7 +696,67 @@ pub fn is_movement_towards(previous: Option<Point<f32>>, location: Point<f32>, t
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+
     use super::*;
+
+    struct Empty;
+
+    impl Render for Empty {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    /// It shows without the focus, has it from a press on, and is closed by Escape or another window taking it.
+    #[gpui::test]
+    fn a_press_brings_the_focus(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            crate::text_field::bind_keys(cx);
+            crate::clipboard::keep_private(None, cx);
+        });
+        let owner = cx.add_window(|_, _| Empty);
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let documentation = Documentation {
+            path: None,
+            definition: None,
+            language: None,
+            description: "Some [words](https://example.com)".into(),
+            markdown: true,
+        };
+        let open = |cx: &mut TestAppContext| {
+            let events = log.clone();
+            let contents = Contents { documentation: Some((&documentation, |_, _, _| Vec::new())), ..Default::default() };
+            let show = |_: &mut Empty, window: &mut Window, cx: &mut Context<Empty>| {
+                window.activate_window();
+                let place = Place::Under { at: point(px(20.), px(20.)), line_height: px(20.) };
+                show(&contents, place, Rc::new(move |event, _| events.borrow_mut().push(event)), window, cx)
+            };
+            let popup = owner.update(cx, show).expect("the window");
+            cx.run_until_parked();
+            let window = popup.slot.borrow().window.expect("the popup's window");
+            (popup, VisualTestContext::from_window(window.into(), cx))
+        };
+        let (popup, mut popup_cx) = open(cx);
+        assert!(!popup_cx.update(|_, cx| popup.has_focus(cx)));
+        popup_cx.simulate_mouse_down(point(px(30.), px(18.)), MouseButton::Left, Modifiers::none());
+        popup_cx.simulate_mouse_up(point(px(30.), px(18.)), MouseButton::Left, Modifiers::none());
+        assert!(popup.slot.borrow().window.is_some_and(|window| cx.update(|cx| cx.active_window() == Some(window.into()))));
+        assert_eq!(log.borrow_mut().drain(..).collect::<Vec<_>>(), [PopupEvent::Pressed]);
+        popup_cx.simulate_keystrokes("secondary-a secondary-c");
+        assert_eq!(popup_cx.update(|_, cx| crate::clipboard::read(cx)).as_deref(), Some("Some words"));
+        popup_cx.simulate_keystrokes("tab enter");
+        popup_cx.simulate_keystrokes("escape");
+        assert_eq!(log.borrow_mut().drain(..).collect::<Vec<_>>(), [PopupEvent::LinkOpened, PopupEvent::Closed]);
+        owner.update(cx, |_, window, _| window.activate_window()).expect("the window");
+        cx.run_until_parked();
+        cx.advance_clock(Duration::from_millis(60));
+        cx.run_until_parked();
+        assert_eq!(log.borrow_mut().drain(..).collect::<Vec<_>>(), [PopupEvent::Closed]);
+    }
 
     #[test]
     fn the_mouse_may_cross_to_the_popup() {

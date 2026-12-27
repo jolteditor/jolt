@@ -377,7 +377,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Popups that would leave the screen are moved or made smaller (`popup_window::fitted`).
   - The buttons are in each system's order (`ButtonOrder`): Cancel, Apply, OK on macOS; OK, Cancel, Apply on Windows and Linux.
   - Enter presses the default button, but on Windows and Linux the button with the focus. In a spinner with an edited number, the
-    first Enter only takes the number.
+    first Enter only takes the number, and on Windows and Linux the first Escape takes it back. In a date field too.
 - **Checked** against the reference: least sizes of ten Git dialogs; each option of Merge, Pull and Rebase added and removed; the
   remembered places of five; enlarged and least sizes; on Windows, the order of the settings dialog's buttons.
 - **Not checked:** the least sizes of Checkout, New and Rename Branch, Delete, Rename and the date filter; the remembered places
@@ -752,6 +752,7 @@ chooses its viewer with one.
 - **Checked:** the Checkout alert and the New Branch dialog.
 - **Missing:**
   - Buttons IntelliJ makes unfocusable still take focus.
+  - Radio buttons of which none is chosen: Tab passes them by, where it goes to the first one. Jolt has none such.
   - A press on a focusable toolbar button in a window that isn't active gives it the focus in IntelliJ
     (`requestFocusInNonFocusedWindow`).
   - An editor field's text shifts by a fraction of a pixel.
@@ -906,12 +907,13 @@ chooses its viewer with one.
   - Highlights: Project view names, all text in changes trees; none in the push tree and the
     chooser (as their renderers).
   - Keys: Up/Down to matches (wrapping), Home/End, Backspace, Cmd+Backspace (last word), Cmd+A
-    (all matches), Escape; Enter, Left, Right and page keys close it and go on to the tree.
+    (all matches), Cmd+V, Escape; Enter, Left, Right and page keys close it and go on to the tree.
   - Closes when the tree loses focus (also when another tool window activates).
 - **Checked at 2x:** Project view, chooser, Commit view changes, log changes, push tree, and an IME
   composition: match, no match, empty, long pattern, Backspace, Cmd+Backspace, highlights, wrapping,
   Cmd+A, Escape, caret position.
 - **Differs (see fork-candidates):** a Space in the paths chooser both searches and toggles.
+- **Differs, on purpose:** characters typed with ⌥, such as @ on a German keyboard, go into the search. IntelliJ leaves them out.
 - **Missing:**
   - The Got It tooltip after Cmd+F.
   - IME candidate window placement (checked only against gpui's request).
@@ -3494,7 +3496,9 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     and closes on keys, scrolling, presses elsewhere and another window taking the focus.
   - The server's documentation under the message, or on its own when hovering code without a problem:
     the definition, Markdown (headings, lists, quotes, tables, code, links) with colored code, scrolled
-    with the wheel when it is long.
+    with the wheel when it is long. A press in it brings it the focus: its text can be selected and copied, Tab goes through
+    its links, the arrows scroll, Escape closes it and leaves the caret where it was. The documentation beside completion's
+    list too, where Escape closes only that.
 - **Differs, on purpose:** Syntax shows a server's errors only, where IntelliJ's LSP support shows
   everything. A long message wraps at 500 px, not 950 (see `docs/fork-candidates.md`).
   Documentation's code has tree-sitter's colors, so a long signature can be a few pixels wider.
@@ -3511,9 +3515,9 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - What IntelliJ's own languages (Java) add to the popup, to be filled from the server:
     - A mismatched type as a table, "Required type" and "Provided".
     - An inspection's description (Show Inspection Description in the ⋮ menu is disabled).
-  - Selecting and copying the popup's text, its context menu, moving and resizing it.
+  - The popup's context menu, moving and resizing it.
   - Documentation: the tool window, the font size (also by Ctrl+wheel), links to other symbols with Back and Forward,
-    images, selecting and copying text. The ⋮ menu beside completion's list does nothing.
+    images. The ⋮ menu beside completion's list does nothing.
   - Configure Inspections in the widget's menu; its popup has no progress bars.
   - A hint when there is nothing to go to; the pale counts while a server is working.
   - Typos (IntelliJ's spelling checker).
@@ -3529,7 +3533,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Not checked:** the stripe with folded or soft-wrapped lines, and dragging its thumb over marks;
   the widget popup's shadow on the screen, and its submenu at the screen's edge; other
   color schemes (High contrast's bold lines, dotted lines), 1x screens, the
-  small icon's place against the reference, split editors; following a popup's link, closing it as
+  small icon's place against the reference, split editors; a real press in the documentation, whose focus is only tested
+  with made-up ones; following a popup's link, closing it as
   another window takes the focus, its place at the screen's right edge.
 
 #### Problems tool window

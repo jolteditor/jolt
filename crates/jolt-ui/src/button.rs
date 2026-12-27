@@ -921,7 +921,7 @@ impl RenderOnce for Button {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::dialog::ConfirmDialog;
+    use crate::dialog::{CancelDialog, ConfirmDialog};
     use gpui::{Context, Entity, Render, TestAppContext, VisualTestContext};
 
     /// A field or a button with the focus in a dialog, and what was done last.
@@ -934,7 +934,12 @@ pub(crate) mod tests {
     impl Render for Host {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let content = (self.content)(&cx.entity(), &self.focus);
-            div().size_full().key_context("Dialog").on_action(cx.listener(|this, _: &ConfirmDialog, _, _| this.done = "OK")).child(content)
+            div()
+                .size_full()
+                .key_context("Dialog")
+                .on_action(cx.listener(|this, _: &ConfirmDialog, _, _| this.done = "OK"))
+                .on_action(cx.listener(|this, _: &CancelDialog, _, _| this.done = "Cancel"))
+                .child(content)
         }
     }
 
@@ -944,7 +949,10 @@ pub(crate) mod tests {
     ) -> (Entity<Host>, VisualTestContext) {
         cx.update(|cx| {
             crate::init("Islands Dark", cx).expect("the theme");
-            cx.bind_keys([gpui::KeyBinding::new("enter", ConfirmDialog, Some("Dialog"))]);
+            cx.bind_keys([
+                gpui::KeyBinding::new("enter", ConfirmDialog, Some("Dialog")),
+                gpui::KeyBinding::new("escape", CancelDialog, Some("Dialog")),
+            ]);
         });
         cx.add_window_view(|window, cx| {
             let focus = cx.focus_handle();
