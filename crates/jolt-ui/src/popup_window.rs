@@ -144,6 +144,22 @@ pub fn beside(other: Bounds<Pixels>, size: Size<Pixels>, screen: Bounds<Pixels>)
     }
 }
 
+/// A popup's title that moves it (`AbstractPopup.setMovable`'s `WindowMoveListener`). A press with the middle button, or with Shift,
+/// closes it (`UIUtil.isCloseClick`).
+pub fn moved_by_title<E: gpui::InteractiveElement>(title: E, close: impl Fn(&mut Window, &mut App) + 'static) -> E {
+    let close = std::rc::Rc::new(close);
+    let closes = close.clone();
+    title
+        .on_mouse_down(gpui::MouseButton::Left, move |event, window, cx| {
+            if event.modifiers.shift {
+                close(window, cx);
+            } else {
+                window.start_window_move();
+            }
+        })
+        .on_mouse_down(gpui::MouseButton::Middle, move |_, window, cx| closes(window, cx))
+}
+
 /// Tells `on_mouse_move` where on the screen the mouse moves over the window that this is in.
 pub(crate) fn mouse_listener(on_mouse_move: std::rc::Rc<dyn Fn(gpui::Point<Pixels>, &mut App)>) -> impl IntoElement {
     let listen = move |_: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {

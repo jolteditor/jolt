@@ -1915,6 +1915,15 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`PopupMenu::choose`).
 - **Fork:** leave the menu open.
 
+### A click on the row under the mouse may do nothing in a list popup
+
+- **IntelliJ:** `ListPopupImpl` selects a row only when the mouse comes to it from another row (`myLastSelectedIndex`), and chooses at
+  the release only on the selected one (`MyList.processMouseEvent`). After an arrow key or a typed letter has moved the selection
+  away, moving within the row under the mouse doesn't select it again, and a click there does nothing. The same goes for a click
+  before the mouse has moved over a new popup.
+- **Jolt:** the same (`hover_row` and `mouse_released` in `crates/jolt-ui/src/list_popup/mouse.rs`).
+- **Fork:** let a press select the row under the mouse.
+
 ### The arrow keys don't scroll a menu taller than the screen
 
 - **IntelliJ:** `JBPopupMenu` scrolls such a menu by the wheel and with the mouse at its edges only. The arrow keys go on to items

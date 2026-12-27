@@ -681,6 +681,25 @@ chooses its viewer with one.
 - **Checked** against the reference: about 60 presses, moves and releases, as tests.
 - **Not checked:** with a real mouse; on Windows and Linux.
 
+#### The mouse and keys in list popups
+
+`list_popup/mouse.rs`, `list_popup.rs`, `lookup_popup.rs`: popups of actions, choosers, the navigation bar's lists and completion.
+
+- **Works:**
+  - The mouse selects the row it moves over, and none over a disabled one. It chooses the selected row when the left button is let go,
+    also after a drag. A popup that comes up under a still mouse selects nothing.
+  - Choosers select the row pressed, and choose nothing with ⇧, ⌃ or ⌘ held. The navigation bar's lists choose at the press, on Windows
+    when it is let go.
+  - On the way to an open next step the mouse may cross other rows. In the next step it selects the row that this belongs to.
+  - A title moves its popup, and a middle or ⇧-click on it closes the popup. A chooser's title does so where IntelliJ makes it movable.
+  - ⇧Escape closes the popup with those it came from. Enter chooses only without modifiers.
+  - The search takes pasted text, letters typed with ⌥ on macOS, and the shortcut for deleting to a word's start.
+  - An item's own shortcut chooses it, and the editor's shortcuts for moving the caret move the selection.
+  - Completion: the pressed or dragged row is selected; a double click inserts it when the button is let go.
+- **Checked** against the reference: about 80 moves, clicks, drags and keys in a list popup, as tests.
+- **Not checked:** with a real mouse; on Windows and Linux.
+- **Missing:** the area of a row's arrow that opens its next step without choosing the row, for rows that do both.
+
 #### Keyboard focus
 
 - **Works:**

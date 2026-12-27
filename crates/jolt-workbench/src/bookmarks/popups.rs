@@ -217,11 +217,12 @@ impl Render for LineBookmarks {
         let width = f32::from(window.viewport_size().width) - 2. * popup_window::border_inset(self.border);
         let title = TitlePanel::new(message(BUNDLE, "popup.title.bookmarks", &[], cx), true).active(window.is_window_active());
         let title = title.render(width, window, cx);
+        let this = cx.weak_entity();
         let content = div()
             .size_full()
             .flex()
             .flex_col()
-            .child(title.flex_none().on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.start_window_move()))
+            .child(popup_window::moved_by_title(title.flex_none(), move |_, cx| _ = this.update(cx, |this, cx| this.close(cx))))
             .child(div().flex_1().min_h_0().child(self.view.clone()));
         div()
             .size_full()

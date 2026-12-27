@@ -11,8 +11,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
-    canvas, div, point, px, size,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, canvas, div, point,
+    px, size,
 };
 use jolt_lsp::{Client, FileSymbol};
 use jolt_settings::AppProperties;
@@ -351,13 +351,9 @@ impl Render for FileStructurePopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = f32::from(window.viewport_size().width);
         let title = TitlePanel::new(self.title.clone(), true).active(window.is_window_active() || self.menu.is_open());
-        let title = div()
-            .id("file-structure-title")
-            .flex_none()
-            .w_full()
-            .h(px(TitlePanel::height(cx)))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-            .child(title.render(width, window, cx));
+        let title = div().flex_none().w_full().h(px(TitlePanel::height(cx))).child(title.render(width, window, cx));
+        let this = cx.weak_entity();
+        let title = jolt_ui::popup_window::moved_by_title(title, move |_, cx| _ = this.update(cx, |this, cx| this.close(cx)));
         let toolbar = self.render_toolbar(cx);
         let theme = cx.theme();
         div()

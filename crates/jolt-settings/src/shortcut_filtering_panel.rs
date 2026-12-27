@@ -7,8 +7,8 @@
 //! The Find Shortcut popup of the keymap settings: the shortcut whose actions they list.
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, Styled as _, Subscription, Window, WindowId, div, px, size,
+    App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement, ParentElement as _,
+    Pixels, Render, Styled as _, Subscription, Window, WindowId, div, px, size,
 };
 use jolt_actions::Shortcut;
 use jolt_ui::checkbox::{self, CheckBox};
@@ -217,11 +217,11 @@ impl Render for ShortcutFilteringPanel {
             .child(div().flex().child(check))
             .children(self.second_enabled.then(|| self.second.clone()));
         let theme = cx.theme();
-        let title = TitlePanel::new(message("filter.settings.popup.title", cx), true)
-            .render(width, window, cx)
-            .id("title")
-            // `setMovable(true)`.
-            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.start_window_move());
+        let this = cx.weak_entity();
+        let close = move |_: &mut Window, cx: &mut App| _ = this.update(cx, |_, cx| cx.emit(FilteringEvent::Closed));
+        let title = TitlePanel::new(message("filter.settings.popup.title", cx), true).render(width, window, cx);
+        // `setMovable(true)`.
+        let title = jolt_ui::popup_window::moved_by_title(title, close);
         let content = div().size_full().flex().flex_col().child(title).child(
             div().flex().flex_col().gap(px(GAP)).child(keyboard).children((!self.second_enabled).then(|| Self::render_mouse_pad(cx))),
         );

@@ -184,7 +184,7 @@ pub fn completion(_: &mut Window, cx: &mut App) -> Content {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{MouseButton, MouseDownEvent, TestAppContext, VisualTestContext, point};
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext, point};
 
     use super::*;
 
@@ -192,14 +192,15 @@ mod tests {
         suggestions.read_with(cx, |this, _| this.shown.as_ref().map(|_| this.contents.selected))
     }
 
-    /// Presses the popup's row, which is in a window of its own.
-    fn press(row: usize, click_count: usize, cx: &mut VisualTestContext) {
+    /// Clicks the popup's row, which is in a window of its own.
+    fn click(row: usize, click_count: usize, cx: &mut VisualTestContext) {
         let own = cx.update(|window, _| window.window_handle());
         let popup = cx.windows().into_iter().find(|window| *window != own).expect("the popup's window");
         let mut popup = VisualTestContext::from_window(popup, cx);
         // The rows are as tall as `List.rowHeight`, under an inset of 4.
         let position = point(px(60.), px(4. + 24. * row as f32 + 12.));
         popup.simulate_event(MouseDownEvent { position, click_count, button: MouseButton::Left, ..Default::default() });
+        popup.simulate_event(MouseUpEvent { position, click_count, button: MouseButton::Left, ..Default::default() });
     }
 
     #[gpui::test]
@@ -217,7 +218,7 @@ mod tests {
             assert_eq!(selected(&suggestions, cx), Some(expected), "after {key}");
         }
         for row in [3, 2] {
-            press(row, 1, cx);
+            click(row, 1, cx);
             assert_eq!(selected(&suggestions, cx), Some(row));
         }
         assert_eq!(selected(&suggestions, cx), Some(2));
@@ -229,7 +230,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert_eq!(selected(&suggestions, cx), None);
         open(cx);
-        press(1, 2, cx);
+        click(1, 2, cx);
         assert_eq!(selected(&suggestions, cx), None);
     }
 }

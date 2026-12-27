@@ -32,6 +32,13 @@ pub fn starts_search(c: char) -> bool {
     c.is_alphanumeric() || (!c.is_whitespace() && PUNCTUATION_MARKS.contains(c))
 }
 
+/// `UIUtil.isReallyTypedEvent`: the text that a keystroke types, if it does.
+pub(crate) fn typed(keystroke: &gpui::Keystroke) -> Option<&str> {
+    let modifiers = keystroke.modifiers;
+    let types = if cfg!(target_os = "macos") { !modifiers.platform } else { !modifiers.alt } && !modifiers.control;
+    keystroke.key_char.as_deref().filter(|text| types && !text.is_empty() && text.chars().all(|c| !c.is_control()))
+}
+
 thread_local! {
     /// The keystroke being dispatched, recorded before the key bindings run.
     static KEYSTROKE: std::cell::RefCell<Option<gpui::Keystroke>> = const { std::cell::RefCell::new(None) };

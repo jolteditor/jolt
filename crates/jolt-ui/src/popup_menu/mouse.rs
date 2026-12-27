@@ -395,7 +395,7 @@ pub(crate) fn owner_mouse(
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Entity, InteractiveElement as _, Modifiers, ParentElement as _, TestAppContext, VisualTestContext, div, point, px};
+    use gpui::{Entity, InteractiveElement as _, ParentElement as _, TestAppContext, VisualTestContext, div, point, px};
 
     use super::*;
     use crate::popup_menu::{ContextMenu, SUBMENU_DELAY};
@@ -503,7 +503,7 @@ mod tests {
 
         #[cfg(not(target_os = "windows"))]
         fn drag(&mut self, button: MouseButton, position: Point<Pixels>) {
-            self.cx.simulate_event(MouseMoveEvent { position, pressed_button: Some(button), modifiers: Modifiers::none() });
+            self.cx.simulate_event(MouseMoveEvent { position, pressed_button: Some(button), modifiers: gpui::Modifiers::none() });
         }
 
         fn release(&mut self, button: MouseButton, position: Point<Pixels>) {

@@ -215,7 +215,9 @@ impl Render for InputPopup {
         });
         self.hint.show(message, gpui::point(px(border), px(border + header)), inset, window, cx);
         // `setMovable(true)`: the title moves the popup.
-        let title = title.id("title").on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.start_window_move());
+        let this = cx.weak_entity();
+        let close = move |_: &mut Window, cx: &mut gpui::App| _ = this.update(cx, |_, cx| cx.emit(InputPopupEvent::Dismissed));
+        let title = crate::popup_window::moved_by_title(title, close);
         let content = div().child(title).child(field);
         div()
             .key_context("InputPopup")

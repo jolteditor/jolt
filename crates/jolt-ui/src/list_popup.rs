@@ -27,6 +27,8 @@ use gpui::{
     ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, div, point, px,
 };
 
+mod mouse;
+
 use crate::keep_popup::{KeepPopup, Toggles};
 use crate::text_metrics::{clip_string, java_string_width};
 use crate::title_panel::TitlePanel;
@@ -479,7 +481,7 @@ pub struct ListStyle {
     pub colored_rows: bool,
     /// The title is HTML in IntelliJ, which measures it differently.
     pub html_title: bool,
-    /// The title moves the popup (`setMovable`).
+    /// The title of a `chooser` moves the popup (`setMovable`), as that of a list popup always does.
     pub movable: bool,
     /// `setCouldPin`: a button in the title chooses [`PIN`].
     pub could_pin: bool,
@@ -635,12 +637,13 @@ pub struct ListPopup {
     /// The popup menu of the selected row, and what shows it.
     row_menu: Option<RowMenu>,
     context_menu: crate::popup_menu::ContextMenu,
-    /// Where the pointer was when the popup came up under it: only once it moves does a row get selected.
-    pointer: Option<Point<Pixels>>,
+    mouse: mouse::ListMouse,
     /// Where its window is on the screen.
     screen_bounds: Option<gpui::Bounds<Pixels>>,
     /// Another window has taken the focus.
     left: bool,
+    /// Its parents close with it (`disposeAllParents`).
+    closes_all: bool,
     /// Told of a click on an item's icon, which then isn't chosen (as the Branch filter's stars
     /// toggle a favorite, `handleSelect` with `isIconAt`).
     on_icon_click: Option<IconClickHandler>,
@@ -665,18 +668,6 @@ pub struct ListPopup {
     expandable: crate::expandable_items::ExpandableItemsHandler<usize>,
     expandable_seen: (Option<usize>, usize),
     scale_fit: Option<ScaleFit>,
-    submenus_on_hover: Option<SubmenusOnHover>,
-}
-
-/// `MyMouseMotionListener` with `setShowSubmenuOnHover`: a submenu opens as the pointer rests on its row.
-#[derive(Default)]
-struct SubmenusOnHover {
-    /// The row the pointer selected last, and the timer that opens its submenu.
-    last: Option<usize>,
-    timer: Option<gpui::Task<()>>,
-    /// Where the submenu that is open shows on the screen, and whether the pointer is on its way there.
-    child: Option<gpui::Bounds<Pixels>>,
-    tracker: crate::highlight_hover_popup::MouseMovementTracker,
 }
 
 /// `myShowSubmenuTimer`.
@@ -722,7 +713,8 @@ impl ListPopup {
             on_mouse_move: None,
             row_menu: None,
             context_menu: Default::default(),
-            pointer: None,
+            mouse: mouse::ListMouse::default(),
+            closes_all: false,
             screen_bounds: None,
             left: false,
             on_icon_click: None,
@@ -735,7 +727,6 @@ impl ListPopup {
             expandable: Default::default(),
             expandable_seen: (None, 0),
             scale_fit: None,
-            submenus_on_hover: None,
         }
     }
 
@@ -1329,7 +1320,7 @@ impl ListPopup {
     }
 
     /// The list in its scroll pane, filling the popup's rest.
-    fn list_pane(&self, rows: Vec<gpui::AnyElement>, cx: &App) -> gpui::Div {
+    fn list_pane(&self, rows: Vec<gpui::AnyElement>, cx: &mut Context<Self>) -> gpui::Div {
         let content = div()
             .id("list-popup-scroll")
             .size_full()
@@ -1342,53 +1333,7 @@ impl ListPopup {
         } else {
             div().relative().child(content)
         };
-        pane.flex_1().min_h_0().w_full()
-    }
-
-    /// The mouse over a row: it is selected (`MyMouseMotionListener`), and becomes the hint's key.
-    /// Where the next step shows, if there is one.
-    fn set_child(&mut self, child: Option<gpui::Bounds<Pixels>>) {
-        if let Some(submenus) = &mut self.submenus_on_hover {
-            submenus.child = child;
-            submenus.tracker.reset();
-        }
-    }
-
-    /// `mouseMoved` of a row that is selectable, with `position` in the window.
-    fn hover_row(&mut self, index: usize, position: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
-        let is_group = matches!(self.entries.get(index), Some(ListEntry::Item(item)) if item.submenu && item.enabled);
-        let Some(submenus) = &mut self.submenus_on_hover else { return self.set_selected(index, cx) };
-        let location = window.bounds().origin + position;
-        if submenus.last == Some(index) || submenus.child.is_some() && submenus.tracker.is_moving_towards(location, submenus.child) {
-            return;
-        }
-        submenus.last = Some(index);
-        submenus.timer = is_group.then(|| {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(SUBMENU_DELAY).await;
-                this.update(cx, |this, cx| {
-                    let rests = this.submenus_on_hover.as_ref().is_some_and(|submenus| submenus.last == Some(index));
-                    if rests
-                        && this.selected == Some(index)
-                        && let Some(id) = this.selected_id()
-                    {
-                        cx.emit(ListPopupEvent::Chosen(id));
-                    }
-                })
-                .ok();
-            })
-        });
-        self.set_selected(index, cx);
-        cx.emit(ListPopupEvent::Hovered);
-    }
-
-    fn mouse_over(&mut self, index: usize, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.hover_row(index, position, window, cx);
-        self.select_button(None, cx);
-        if self.style.width.is_some() {
-            let focused = self.focus_handle(cx).is_focused(window);
-            self.expandable.mouse_key(Some(index), focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
-        }
+        div().relative().flex_1().min_h_0().w_full().child(self.listener(cx)).child(pane.size_full())
     }
 
     /// `ListExpandableItemsHandler`'s listeners, of the selection, the rows and the focus.
@@ -1625,7 +1570,6 @@ impl ListPopup {
     /// a line (`createButtonsSeparator`).
     fn render_buttons(
         &self,
-        row: usize,
         buttons: &[InlineButton],
         icon_size: f32,
         window: &mut Window,
@@ -1650,18 +1594,7 @@ impl ListPopup {
                     .items_center()
                     .justify_center()
                     .when(active == Some(index), |button| button.rounded(px(SELECTION_ARC / 2.)).bg(hover))
-                    .child(icon(button.icon.clone()).size(px(icon_size)))
-                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.set_selected(row, cx);
-                        this.select_button(Some(index), cx);
-                    }))
-                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.set_selected(row, cx);
-                        this.select_button(Some(index), cx);
-                        this.choose(row, Some(event.modifiers()), cx);
-                    }));
+                    .child(icon(button.icon.clone()).size(px(icon_size)));
                 crate::help_tooltip::HelpTooltip::new(button.text.clone()).install_on(shown, id, window, cx)
             })
             .collect();
@@ -1715,10 +1648,7 @@ impl ListPopup {
 
     /// `clicked` has the modifiers of a click; none for a key.
     fn choose(&mut self, index: usize, clicked: Option<gpui::Modifiers>, cx: &mut Context<Self>) {
-        // `cancelSubmenuTimer`: what is chosen shows its submenu at once.
-        if let Some(submenus) = &mut self.submenus_on_hover {
-            submenus.timer = None;
-        }
+        self.cancel_step_timer();
         if let Some(ListEntry::Item(item)) = self.entries.get(index)
             && item.enabled
         {
@@ -1745,7 +1675,8 @@ impl ListPopup {
         }
         let position = self.selected.and_then(|selected| selectable.iter().position(|&i| i == selected));
         let next = match (position, down) {
-            (None, _) => 0,
+            (None, true) => 0,
+            (None, false) => selectable.len() - 1,
             (Some(p), true) => (p + 1) % selectable.len(),
             (Some(p), false) => (p + selectable.len() - 1) % selectable.len(),
         };
@@ -1763,6 +1694,56 @@ impl ListPopup {
         self.pattern().is_some()
     }
 
+    /// `SpeedSearch.processKeyEvent`: a typed character extends the pattern, Backspace shortens it, and Escape clears it before it
+    /// closes the popup (`goBack`). The clipboard's text is typed too (`replacePasteAction`).
+    fn search_key(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(mut pattern) = self.speed_search.as_ref().map(|search| search.pattern.clone()) else { return false };
+        let is_holding = !pattern.is_empty();
+        if is_holding && crate::popup_menu::ActionKeystrokes::matches("EditorDeleteToWordStart", keystroke, cx) {
+            pattern.truncate(pattern.trim_end_matches(|c: char| !c.is_whitespace()).len());
+        } else if is_holding && keystroke.key == "backspace" {
+            pattern.pop();
+        } else if is_holding && keystroke.key == "escape" {
+            pattern.clear();
+        } else if is_paste(keystroke, cx) {
+            pattern.push_str(&crate::clipboard::read(cx).unwrap_or_default());
+        } else if let Some(text) = crate::speed_search::typed(keystroke).filter(|text| {
+            text.chars().all(|c| crate::speed_search::starts_search(c) || is_holding && crate::speed_search::PUNCTUATION_MARKS.contains(c))
+        }) {
+            pattern.push_str(text);
+        } else {
+            return false;
+        }
+        self.set_pattern(pattern, window, cx);
+        true
+    }
+
+    /// `ActionShortcutDelegate`: the item whose action has the shortcut.
+    fn with_shortcut(&self, keystroke: &gpui::Keystroke, cx: &App) -> Option<usize> {
+        let has_it = |entry: &ListEntry| matches!(entry, ListEntry::Item(item) if item.enabled && crate::popup_menu::ActionKeystrokes::matches(&item.id, keystroke, cx));
+        self.entries.iter().position(has_it)
+    }
+
+    /// `ScrollingUtil.installActions`: the editor's shortcuts for the same moves.
+    fn scrolling_key(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        const MOVES: [(&str, &str); 6] = [
+            ("EditorDown", "down"),
+            ("EditorUp", "up"),
+            ("EditorPageUp", "pageup"),
+            ("EditorPageDown", "pagedown"),
+            ("EditorLineStart", "home"),
+            ("EditorLineEnd", "end"),
+        ];
+        let is_its = |(id, _): &&(&str, &str)| crate::popup_menu::ActionKeystrokes::matches(id, keystroke, cx);
+        match MOVES.iter().find(is_its) {
+            Some((_, "down")) => self.step(true, cx),
+            Some((_, "up")) => self.step(false, cx),
+            Some((_, key)) => self.jump(key, cx),
+            None => return false,
+        }
+        true
+    }
+
     /// Handles a key, its own or one its owner keeps the focus for (`PopupDispatcher`); whether it
     /// took it.
     pub fn key(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1775,41 +1756,25 @@ impl ListPopup {
             }
             return true;
         }
-        // `SpeedSearch.processKeyEvent`: a typed character extends the pattern, Backspace
-        // shortens it, and Escape clears it before it closes the popup (`goBack`).
-        if self.speed_search.is_some() {
-            let modifiers = keystroke.modifiers;
-            let pattern = self.speed_search.as_ref().map(|search| search.pattern.clone()).unwrap_or_default();
-            let typed = keystroke
-                .key_char
-                .clone()
-                .filter(|text| !modifiers.control && !modifiers.platform && !modifiers.alt && text.chars().all(|c| !c.is_control()));
-            match keystroke.key.as_str() {
-                "backspace" if !modifiers.modified() => {
-                    if !pattern.is_empty() {
-                        let mut pattern = pattern;
-                        pattern.pop();
-                        self.set_pattern(pattern, window, cx);
-                    }
-                    return true;
-                }
-                "escape" if !pattern.is_empty() => {
-                    self.set_pattern(String::new(), window, cx);
-                    return true;
-                }
-                _ => {
-                    if let Some(text) = typed.filter(|text| !text.is_empty()) {
-                        self.set_pattern(pattern + &text, window, cx);
-                        return true;
-                    }
-                }
+        if keystroke.key == "escape" && keystroke.modifiers == gpui::Modifiers::shift() {
+            // `disposeAll`, which a pattern goes before.
+            if self.is_searching() {
+                self.set_pattern(String::new(), window, cx);
+            } else {
+                self.closes_all = true;
+                cx.emit(ListPopupEvent::Dismissed);
             }
+            return true;
+        }
+        if self.search_key(keystroke, window, cx) {
+            return true;
         }
         match keystroke.key.as_str() {
-            "down" => self.step(true, cx),
-            "up" => self.step(false, cx),
+            "down" if !keystroke.modifiers.modified() => self.step(true, cx),
+            "up" if !keystroke.modifiers.modified() => self.step(false, cx),
             key @ ("home" | "end" | "pageup" | "pagedown") if !keystroke.modifiers.modified() => self.jump(key, cx),
-            "enter" => {
+            // `handleSelection1` is Enter's alone.
+            "enter" if !keystroke.modifiers.modified() => {
                 if let Some(index) = self.selected {
                     self.choose(index, None, cx);
                 }
@@ -1848,8 +1813,9 @@ impl ListPopup {
                     _ => false,
                 };
                 // The last one of two with the same.
-                let Some(index) = self.entries.iter().rposition(has_it).filter(|_| is_plain && !self.is_searching()) else {
-                    return false;
+                let of_mnemonic = self.entries.iter().rposition(has_it).filter(|_| is_plain && !self.is_searching());
+                let Some(index) = of_mnemonic.or_else(|| self.with_shortcut(keystroke, cx)) else {
+                    return self.scrolling_key(keystroke, cx);
                 };
                 self.set_selected(index, cx);
                 self.choose(index, None, cx);
@@ -2114,6 +2080,8 @@ fn render_pattern_field(
     popup: gpui::WeakEntity<ListPopup>,
     cx: &App,
 ) -> gpui::AnyElement {
+    // A pasted line's end shows as a space (a text field's `filterNewlines`).
+    let pattern = pattern.replace(['\n', '\r'], " ");
     let theme = cx.theme();
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
     let none = gpui::Edges::<Pixels>::default();
@@ -2375,13 +2343,6 @@ impl Render for ListPopup {
                             )
                         })
                         .child(div().absolute().top_0().left_0().size_full().child(content))
-                        .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, window, cx| {
-                            this.hover_row(index, event.position, window, cx)
-                        }))
-                        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                            this.set_selected(index, cx);
-                            this.choose(index, Some(event.modifiers()), cx);
-                        }))
                         .into_any_element()
                 }
                 ListEntry::Item(item) => {
@@ -2561,21 +2522,9 @@ impl Render for ListPopup {
                             )
                         })
                         .when(selected && !item.buttons.is_empty(), |row| {
-                            row.child(self.render_buttons(index, &item.buttons, icon_size, window, cx))
+                            row.child(self.render_buttons(&item.buttons, icon_size, window, cx))
                         })
-                        .children(self.expandable.bounds_recorder(&index))
-                        .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, window, cx| {
-                            // `NavBarListWrapper`: the pointer coming over the list selects nothing.
-                            if cells.is_some() && this.pointer.is_none_or(|at| at == event.position) {
-                                this.pointer = Some(event.position);
-                                return;
-                            }
-                            this.mouse_over(index, event.position, window, cx)
-                        }))
-                        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                            this.set_selected(index, cx);
-                            this.choose(index, Some(event.modifiers()), cx);
-                        }));
+                        .children(self.expandable.bounds_recorder(&index));
                     match &item.tooltip {
                         Some(text) => crate::help_tooltip::HelpTooltip::new(text.clone())
                             .install_on(row, ("list-popup-tooltip", index), window, cx)
@@ -2591,8 +2540,12 @@ impl Render for ListPopup {
                 panel = panel.button(self.render_pin(window, cx));
             }
             let panel = panel.render(width, window, cx);
-            let moves = |panel: gpui::Div| panel.on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.start_window_move());
-            if self.style.movable { moves(panel) } else { panel }
+            // A `WizardPopup` always moves (`init`'s `forceMovable`), another one when it is told to.
+            if self.style.chooser && !self.style.movable {
+                return panel;
+            }
+            let this = cx.weak_entity();
+            crate::popup_window::moved_by_title(panel, move |_, cx| _ = this.update(cx, |_, cx| cx.emit(ListPopupEvent::Dismissed)))
         });
         let filter = self.search.clone().map(|field| {
             let (outer, input, height) = search_geometry(cx);
@@ -2675,6 +2628,12 @@ impl Render for ListPopup {
             ))
             .children(self.context_menu.render(window))
     }
+}
+
+/// A list's `paste` (`BasicListUI`'s input map).
+fn is_paste(keystroke: &gpui::Keystroke, cx: &App) -> bool {
+    keystroke.key == "v" && keystroke.modifiers == gpui::Modifiers::secondary_key(cx)
+        || cfg!(not(target_os = "macos")) && keystroke.key == "insert" && keystroke.modifiers == gpui::Modifiers::shift()
 }
 
 /// `createButtonsSeparator`'s preferred width: a line with a gap of 1 at each side.
@@ -3033,11 +2992,21 @@ impl PopupWindow {
         // `WizardPopup.goBack` leaves it for its parent; else both are left.
         let goes_back = std::rc::Rc::new(std::cell::Cell::new(false));
         let went_back = goes_back.clone();
-        cx.subscribe(&popup, move |_, event: &ListPopupEvent, _| went_back.set(matches!(event, ListPopupEvent::Dismissed))).detach();
+        let closes_all = std::rc::Rc::new(std::cell::Cell::new(false));
+        let closed_all = closes_all.clone();
+        cx.subscribe(&popup, move |popup, event: &ListPopupEvent, cx| {
+            went_back.set(matches!(event, ListPopupEvent::Dismissed) && !popup.read(cx).closes_all);
+            closes_all.set(popup.read(cx).closes_all);
+        })
+        .detach();
         let on_close = move |id: Option<SharedString>, cx: &mut App| {
             own.take();
+            parent.update(cx, |parent, _| parent.set_child(None));
             if let Some(id) = id {
                 return parent.update(cx, |_, cx| cx.emit(ListPopupEvent::Chosen(id)));
+            }
+            if closed_all.get() {
+                return parent.update(cx, |_, cx| cx.emit(ListPopupEvent::Dismissed));
             }
             if !goes_back.get() {
                 // Left for its parent, it closes alone (`StackingPopupDispatcherImpl.dispatchMouseEvent`). Which window is
@@ -3119,7 +3088,14 @@ fn step_place(
     let row_top = parent.read(cx).selected_step_y(cx)?;
     let (bounds, size) = handle.update(cx, |_, window, cx| (window.bounds(), popup.read(cx).size_for_window(window, cx))).ok()?;
     let origin = step_position(bounds, px(row_top), size, cx);
-    popup.update(cx, |popup, _| popup.style.nested = true);
+    let opener = parent.read(cx).selected_id().map(|id| (parent.downgrade(), id));
+    popup.update(cx, |popup, _| {
+        popup.style.nested = true;
+        popup.mouse.opener = opener;
+    });
+    // After the step before it is forgotten.
+    let (parent, bounds) = (parent.clone(), gpui::Bounds::new(origin, size.map(px)));
+    cx.defer(move |cx| parent.update(cx, |parent, _| parent.set_child(Some(bounds))));
     Some((origin, size))
 }
 
@@ -3209,7 +3185,7 @@ impl PopupChain {
                 // `ActionPopupStep.isSpeedSearchEnabled`.
                 let mut popup = ListPopup::new(title, shown, cx).with_speed_search();
                 popup.set_toggles(Toggles::new(move |id, cx| perform(id, cx), move |cx| Some(now(group.as_deref(), cx))));
-                popup.submenus_on_hover = Some(SubmenusOnHover::default());
+                popup.mouse.shows_steps = true;
                 popup
             })
         };
@@ -3244,8 +3220,6 @@ impl PopupChain {
         self.close_steps(level + 1, cx);
         let Some((parent, Some(handle))) = self.0.borrow().steps.get(level).cloned() else { return };
         let Some((origin, size)) = step_place(&parent, handle, &popup, cx) else { return };
-        // After the step before it is forgotten.
-        cx.defer(move |cx| parent.update(cx, |parent, _| parent.set_child(Some(gpui::Bounds::new(origin, size.map(px))))));
         self.open_window(popup, origin, size, cx);
     }
 
@@ -3258,11 +3232,16 @@ impl PopupChain {
             (state.steps.len() - 1, owner)
         };
         let chain = self.clone();
-        cx.subscribe(&popup, move |_, event: &ListPopupEvent, cx| {
+        cx.subscribe(&popup, move |popup, event: &ListPopupEvent, cx| {
             if chain.0.borrow().closed {
                 return;
             }
             match event {
+                ListPopupEvent::Dismissed if level > 0 && popup.read(cx).closes_all => {
+                    if let Some(root) = chain.step(0) {
+                        root.update(cx, |_, cx| cx.emit(ListPopupEvent::Dismissed));
+                    }
+                }
                 // `WizardPopup.goBack`: a step closes back to its parent.
                 ListPopupEvent::Dismissed if level > 0 => {
                     chain.close_steps(level, cx);

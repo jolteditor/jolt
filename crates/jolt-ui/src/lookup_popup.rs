@@ -27,6 +27,7 @@ use crate::highlight_hover_popup::Highlight;
 use crate::list_popup::{self, ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle, PopupWindow};
 use crate::popup_menu::ActionShortcuts;
 use crate::popup_window::{self, PopupHost};
+use crate::press::Click;
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use crate::spinning_icon::SpinningIcon;
 use crate::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
@@ -468,6 +469,8 @@ struct LookupView {
     advertisements: Vec<SharedString>,
     advertisement: usize,
     menu: Option<(Entity<ListPopup>, PopupWindow)>,
+    /// The left button is down since a press on the list.
+    press: Option<Click>,
     /// The row that the light bulb is for, and the wait for it, until it shows.
     bulb: Option<(usize, Option<gpui::Task<()>>)>,
     on_event: OnLookupEvent,
@@ -588,6 +591,7 @@ impl Lookup {
                 advertisements,
                 advertisement,
                 menu: None,
+                press: None,
                 bulb: None,
                 on_event,
                 on_wider,
@@ -1013,20 +1017,13 @@ impl LookupView {
             .overflow_hidden()
             .child(row.render(width, window, cx))
             .children(self.expandable.bounds_recorder(&index))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    let event = if event.click_count == 2 { LookupEvent::Chosen(index) } else { LookupEvent::Selected(index) };
-                    (this.on_event.clone())(event, cx);
-                }),
-            )
     }
 
     /// `tryToCreateSeparator`: the title of a group, without its line at the top of the list. It can't be selected
     /// (`NonSelectableListSelectionModel`).
     fn render_header(&self, is_first: bool, cx: &mut Context<Self>) -> gpui::Div {
         let (style, height) = (&self.style, self.style.row_height(cx));
-        let Some((first, title)) = self.contents.header.clone() else { return div() };
+        let Some((_, title)) = self.contents.header.clone() else { return div() };
         let size = size(self.row_width - style.left() - style.right(), height - style.inner.top - style.inner.bottom);
         div()
             .h(px(height))
@@ -1034,13 +1031,63 @@ impl LookupView {
             .pt(px(style.inner.top))
             .pl(px(style.left()))
             .child(list_popup::header_in(title, is_first, size, ICON_IPAD, cx))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    let event = if event.click_count == 2 { LookupEvent::Chosen(first) } else { LookupEvent::Selected(first) };
-                    (this.on_event.clone())(event, cx);
-                }),
-            )
+    }
+
+    /// `JList.locationToIndex`: the item at `y` in the window, or the closest one. A header belongs to the item below it.
+    fn item_at(&self, y: Pixels, cx: &App) -> Option<usize> {
+        let base = self.scroll.0.borrow().base_handle.clone();
+        let down = f32::from(y - base.bounds().top() - base.offset().y) / self.style.row_height(cx);
+        let row = (down.max(0.) as usize).min(self.contents.rows().checked_sub(1)?);
+        self.contents.item_of(row).or_else(|| self.contents.header.as_ref().map(|(first, _)| *first))
+    }
+
+    /// `BasicListUI`'s listener: the row that the left button is pressed on or dragged to is selected.
+    fn select_at(&self, y: Pixels, cx: &mut Context<Self>) {
+        if let Some(item) = self.item_at(y, cx) {
+            (self.on_event.clone())(LookupEvent::Selected(item), cx);
+        }
+    }
+
+    /// The mouse in the list, wherever it is dragged to.
+    fn list_listener(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.weak_entity();
+        let listen = move |_: Bounds<Pixels>, hitbox: gpui::Hitbox, window: &mut Window, _: &mut App| {
+            let list = this.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Bubble && event.button == MouseButton::Left && hitbox.is_hovered(window) {
+                    let press = |list: &mut Self, cx: &mut Context<Self>| {
+                        list.press = Some(Click::default());
+                        list.press.iter_mut().for_each(|press| press.press(event));
+                        list.select_at(event.position.y, cx);
+                    };
+                    list.update(cx, press).ok();
+                }
+            });
+            let list = this.clone();
+            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
+                if phase == gpui::DispatchPhase::Bubble && event.pressed_button == Some(MouseButton::Left) {
+                    let drag = |list: &mut Self, cx: &mut Context<Self>| {
+                        if list.press.is_some() {
+                            list.select_at(event.position.y, cx);
+                        }
+                    };
+                    list.update(cx, drag).ok();
+                }
+            });
+            let list = this;
+            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
+                if phase == gpui::DispatchPhase::Bubble && event.button == MouseButton::Left {
+                    let release = |list: &mut Self, cx: &mut Context<Self>| {
+                        // The `ClickListener` of `LookupImpl.addListeners`: a double click chooses the selected item.
+                        if list.press.take().is_some_and(|mut press| press.release(event)) && event.click_count == 2 {
+                            (list.on_event.clone())(LookupEvent::Chosen(list.contents.selected), cx);
+                        }
+                    };
+                    list.update(cx, release).ok();
+                }
+            });
+        };
+        canvas(|bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal), listen).absolute().size_full()
     }
 
     fn render_panel(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
@@ -1184,6 +1231,7 @@ impl Render for LookupView {
                     .right_0()
                     .top(px(self.style.list.top))
                     .bottom(px(self.style.list.bottom))
+                    .child(self.list_listener(cx))
                     .child(rows)
                     .child(watch)
                     .child(scrollbar::overlay(&self.scrollbar, Axis::Vertical, false)),
@@ -1215,5 +1263,81 @@ impl Render for BesideLookup {
         });
         let content = self.pane.render(&self.scroll, &open, None, window, cx);
         div().size_full().child(popup_window::bordered(border, content))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    struct Empty;
+
+    impl Render for Empty {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    /// `BasicListUI` selects a pressed row and those dragged over; a double click chooses once the button is let go.
+    #[gpui::test]
+    fn the_mouse_selects_and_chooses(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let owner = cx.add_window(|_, _| Empty);
+        let (log, lookup) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(None::<Lookup>)));
+        let items: Vec<_> = (0..5).map(|at| LookupItem { text: format!("item {at}").into(), ..Default::default() }).collect();
+        // Rows: 0, 1, 2, the header, 3, 4.
+        let contents = LookupContents { items: Rc::new(items), header: Some((3, "Header".into())), ..Default::default() };
+        let anchor = Anchor { at: point(px(20.), px(40.)), line_height: px(20.) };
+        let (events, shown) = (log.clone(), lookup.clone());
+        let on_event: OnLookupEvent = Rc::new(move |event, cx| {
+            events.borrow_mut().push(event);
+            let shown = shown.clone();
+            if let LookupEvent::Selected(item) = event {
+                cx.defer(move |cx| shown.borrow().iter().for_each(|lookup| lookup.select(item, cx)));
+            }
+        });
+        let open = |_: &mut Empty, window: &mut Window, cx: &mut Context<Empty>| {
+            let font = crate::fonts::ui_font(&cx.theme().ui_font_family);
+            Lookup::open(contents, anchor, font, px(13.), on_event, window, cx)
+        };
+        *lookup.borrow_mut() = Some(owner.update(cx, open).expect("the window"));
+        cx.run_until_parked();
+        let view = lookup.borrow().as_ref().expect("the list").view.clone();
+        let window = cx.windows().into_iter().find(|window| *window != owner.into()).expect("the list's window");
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.run_until_parked();
+        let row = |row: f32, cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, cx| {
+                let bounds = view.scroll.0.borrow().base_handle.bounds();
+                bounds.origin + point(px(30.), px((row + 0.5) * view.style.row_height(cx)))
+            })
+        };
+        let took = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            log.borrow_mut().drain(..).collect::<Vec<_>>()
+        };
+        let none = Modifiers::none();
+        let press = |at, count, cx: &mut VisualTestContext| {
+            cx.simulate_event(MouseDownEvent { position: at, button: MouseButton::Left, click_count: count, ..Default::default() });
+        };
+        let release = |at, count, cx: &mut VisualTestContext| {
+            cx.simulate_event(gpui::MouseUpEvent { position: at, button: MouseButton::Left, click_count: count, modifiers: none });
+        };
+        let (one, header, far) = (row(1., &mut cx), row(3., &mut cx), row(40., &mut cx));
+        press(one, 1, &mut cx);
+        assert_eq!(took(&mut cx), [LookupEvent::Selected(1)]);
+        cx.simulate_mouse_move(header, MouseButton::Left, none);
+        assert_eq!(took(&mut cx), [LookupEvent::Selected(3)]);
+        cx.simulate_mouse_move(far, MouseButton::Left, none);
+        assert_eq!(took(&mut cx), [LookupEvent::Selected(4)]);
+        release(far, 1, &mut cx);
+        cx.simulate_mouse_move(one, None, none);
+        assert_eq!(took(&mut cx), []);
+        press(one, 2, &mut cx);
+        assert_eq!(took(&mut cx), [LookupEvent::Selected(1)]);
+        release(one, 2, &mut cx);
+        assert_eq!(took(&mut cx), [LookupEvent::Chosen(1)]);
     }
 }

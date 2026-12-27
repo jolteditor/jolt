@@ -495,13 +495,9 @@ impl ProcessPopup {
             .child(icon("expui/general/hide.svg"));
         let hide = HelpTooltip::new(message("tooltip.hide", cx)).install_on(hide, "process-popup-hide", window, cx);
         let title = TitlePanel::new(message("progress.window.title", cx), true).active(window.is_window_active());
-        div()
-            .id("process-popup-title")
-            .relative()
-            .flex_none()
-            .w(px(width))
-            .h(px(height))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+        let this = cx.weak_entity();
+        let bar = div().relative().flex_none().w(px(width)).h(px(height));
+        jolt_ui::popup_window::moved_by_title(bar, move |_, cx| _ = this.update(cx, |this, cx| this.hide(cx)))
             .child(title.render(width - TITLE_BUTTON_ROOM, window, cx))
             .child(hide)
             .into_any_element()

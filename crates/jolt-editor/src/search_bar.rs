@@ -188,6 +188,8 @@ impl FindHistory {
         let style = ListStyle {
             width: Some((widest + RENDERER_BORDER).min(f32::from(area.size.width) + WIDER)),
             max_rows: Some(VISIBLE_ROWS),
+            // `Utils.showCompletionPopup`'s `createListPopupBuilder`.
+            chooser: true,
             background: Some(theme.color_or("List.background", 0x191A1C)),
             empty_text: Some(NO_MATCHES_FOUND),
             ..Default::default()
