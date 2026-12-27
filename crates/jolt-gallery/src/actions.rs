@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{App, SharedString};
 use jolt_actions::ActionSystem;
-use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
+use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts, ActionTexts};
 
 pub fn init(cx: &mut App) {
     let system = Rc::new(ActionSystem::load_bundled(jolt_actions::default_keymap_name()));
@@ -17,6 +17,11 @@ pub fn init(cx: &mut App) {
             SharedString::from(jolt_ui::keymap_text::shortcut_text(&strokes))
         };
         shortcuts.map(text).collect()
+    })));
+    let keymap = system.clone();
+    cx.set_global(ActionKeystrokes(Rc::new(move |id| {
+        let shortcuts = keymap.keymap.shortcuts(id).iter().filter(|shortcut| shortcut.second.is_none());
+        shortcuts.flat_map(|shortcut| shortcut.typed_forms()).collect()
     })));
     let (texts, descriptions, messages) = (system.clone(), system.clone(), system);
     cx.set_global(ActionTexts {

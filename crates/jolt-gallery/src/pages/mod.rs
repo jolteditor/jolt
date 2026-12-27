@@ -65,7 +65,7 @@ pub const PAGES: &[Page] = &[
         "text-fields",
         "Text fields",
         INPUTS,
-        ["text_field", "text_area", "text_rows", "form", "browse_field", "int_text_field", "spinner"],
+        ["text_field", "expandable_field", "text_area", "text_rows", "form", "browse_field", "int_text_field", "spinner"],
         fields::text_fields
     ),
     page!(

@@ -39,6 +39,7 @@ pub mod drag_image;
 pub mod drop_down_link;
 pub mod editor_notification_panel;
 pub mod elements_chooser;
+pub mod expandable_field;
 pub mod expandable_items;
 pub mod field_extensions;
 pub mod file_drop;

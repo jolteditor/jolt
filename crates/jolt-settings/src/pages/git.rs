@@ -19,7 +19,7 @@ use jolt_ui::browse_field::{Browse, BrowseField};
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
-use jolt_ui::form::BorderedField;
+use jolt_ui::expandable_field::{ExpandableField, Parts};
 use jolt_ui::spinner::Spinner;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::text_metrics::java_string_width;
@@ -405,7 +405,7 @@ impl Render for GitPage {
         let staging_comment = message(GIT, "settings.enable.staging.area.comment", cx);
         let theme = cx.theme();
         let info = theme.color_or("Label.infoForeground", 0x868A91);
-        let editor_font = theme.editor_font();
+        let editor_family = theme.editor_font().family;
         let spinner_width = Spinner::width(LARGEST_FILES, window, cx);
         let gpg_button = message(GIT, "settings.sign.gpg.configure.link.text", cx);
         let gpg_button_width = Button::width(&gpg_button, window, cx);
@@ -525,9 +525,8 @@ impl Render for GitPage {
                 message(GIT, "settings.protected.branched", cx),
                 vec![{
                     let width = self.protected_branches_width(window, cx);
-                    let family = editor_font.family.clone();
-                    let field = BorderedField::new(self.protected_branches.clone(), width).font(editor_font);
-                    Cell::field(field, width).font_family(family).filling(0.)
+                    let field = ExpandableField::new(self.protected_branches.clone(), width, Parts::Semicolons);
+                    Cell::field(field, width).font_family(editor_family).filling(0.)
                 }],
             )
             .indent(1),

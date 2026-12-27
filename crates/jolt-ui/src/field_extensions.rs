@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use gpui::{App, Edges, Pixels, SharedString, Window, px};
 
-type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// An icon's size.
 const ICON_SIZE: f32 = 16.;
@@ -327,7 +327,7 @@ pub fn render_holder(id: impl Into<gpui::ElementId>, extension: &Extension, hold
     let group = SharedString::from(format!("field-extension-{id}"));
     let tip = gpui::ElementId::from(SharedString::from(format!("{id}-tip")));
     let on_click = extension.on_click.clone();
-    if let Some(on_click) = on_click.clone().filter(|_| extension.focusable) {
+    if extension.focusable && !extension.unported {
         return Some(IconButton { id, icon, hovered, holder, tooltip: extension.tooltip.clone(), on_click }.into_any_element());
     }
     // The history popup's icon counts too, though it isn't ported.
@@ -368,7 +368,8 @@ struct IconButton {
     hovered: SharedString,
     holder: Holder,
     tooltip: Option<crate::help_tooltip::HelpTooltip>,
-    on_click: ClickHandler,
+    /// None while the field is disabled, and the button with it.
+    on_click: Option<ClickHandler>,
 }
 
 impl gpui::RenderOnce for IconButton {
@@ -377,7 +378,8 @@ impl gpui::RenderOnce for IconButton {
         use gpui::{
             InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
         };
-        let focus = crate::button::take_focus(&self.id, None, true, window, cx);
+        let enabled = self.on_click.is_some();
+        let focus = crate::button::take_focus(&self.id, None, enabled, window, cx);
         let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active();
         let theme = cx.theme();
         let (ring, arc) = (theme.color_or("Component.focusColor", 0x3871E1), theme.int("Button.arc", 8) as f32);
@@ -394,22 +396,22 @@ impl gpui::RenderOnce for IconButton {
             .top(px(y))
             .w(px(size))
             .h(px(height))
-            .cursor(gpui::CursorStyle::PointingHand)
+            .when(enabled, |button| button.cursor(gpui::CursorStyle::PointingHand))
             // The field around it doesn't take the focus from it. The handlers added last run first, so this one runs after
             // the button took the focus.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(HoverBackground { group: group.clone() })
+            .when(enabled, |button| button.child(HoverBackground { group: group.clone() }))
             .when(focused, |button| {
                 // `DarculaNewUIUtil.drawRoundedRectangle`, `DarculaUIUtil.LW` thick.
                 button.child(div().absolute().size_full().rounded(px(arc / 2.)).border_1().border_color(ring))
             })
-            .child(place().group_hover(group.clone(), |style| style.invisible()).child(crate::icon(self.icon)))
-            .child(place().invisible().group_hover(group, |style| style.visible()).child(crate::icon(self.hovered)));
+            .child(place().group_hover(group.clone(), |style| style.invisible()).child(crate::icon(self.icon).disabled(!enabled)))
+            .child(place().invisible().group_hover(group, |style| style.visible()).child(crate::icon(self.hovered).disabled(!enabled)));
         let button = match focus {
             Some(focus) => crate::button::with_focus(button, focus, None),
             None => button,
         };
-        let button = button.on_click(move |_, window, cx| on_click(window, cx));
+        let button = button.when_some(on_click, |button, on_click| button.on_click(move |_, window, cx| on_click(window, cx)));
         match self.tooltip {
             Some(tooltip) => tooltip.install_on(button, tip, window, cx),
             None => button,

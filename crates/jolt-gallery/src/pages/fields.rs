@@ -12,6 +12,7 @@ use jolt_ui::browse_field::{Browse, BrowseField};
 use jolt_ui::calendar_pane::CalendarPane;
 use jolt_ui::color_panel::ColorPanel;
 use jolt_ui::date_picker::DatePicker;
+use jolt_ui::expandable_field::{ExpandableField, Parts};
 use jolt_ui::field_extensions::Extension;
 use jolt_ui::filter_component::FilterComponent;
 use jolt_ui::form::{self, BorderedField, Outline};
@@ -58,6 +59,7 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
     });
     let form_areas = form_areas(cx);
     let passwords = passwords(cx);
+    let expandable = expandable_texts(cx);
     Content::new(move |window, cx| {
         let [regular, read_only, disabled, warning, error] = texts.clone();
         let field = |field: Entity<TextField>| BorderedField::new(field, WIDTH);
@@ -80,6 +82,7 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
                 ],
             ),
             section("Password fields", passwords.iter().map(|(name, field, outline)| password_field(name, field, *outline)).collect()),
+            section("Expandable fields", expandable_fields(&expandable, cx)),
             section("Text areas", form_areas.iter().map(FormArea::specimen).collect()),
             section(
                 "Text areas in the editor's font",
@@ -140,6 +143,35 @@ fn passwords(cx: &mut App) -> Vec<(&'static str, Entity<TextField>, Option<Outli
 
 fn password_field(name: &'static str, field: &Entity<TextField>, outline: Option<Outline>) -> Specimen {
     focusable(name, BorderedField::new(field.clone(), WIDTH).editable(name != "Read only").outline(outline))
+}
+
+fn expandable_texts(cx: &mut App) -> [Entity<TextField>; 7] {
+    const OPTIONS: &str = "-Xmx2048m -Dfile.encoding=UTF-8 -ea";
+    const LETTERS: &str = "alpha;beta;gamma;delta";
+    let further = " and a text that goes on so far that it needs another row of the area to show all of it";
+    let long: String = (0..40).map(|at| format!("-Dproperty{at}=value{};", if at == 2 { further } else { "" })).collect();
+    let fields = [OPTIONS, LETTERS, OPTIONS, OPTIONS, OPTIONS, LETTERS, &long].map(|text| text_field(text, cx));
+    fields[2].update(cx, |field, cx| field.set_enabled(false, cx));
+    // The area has its caret where the field has it.
+    for (index, caret) in [(4, 5), (5, 5), (6, 0)] {
+        fields[index].update(cx, |field, cx| field.select_range(caret, caret, cx));
+    }
+    fields
+}
+
+fn expandable_fields(fields: &[Entity<TextField>; 7], cx: &App) -> Vec<Specimen> {
+    let field = |index: usize, parts: Parts| ExpandableField::new(fields[index].clone(), if index == 5 { 700. } else { WIDTH }, parts);
+    let font = jolt_ui::fonts::ui_font(&cx.theme().ui_font_family);
+    let end = |specimen: Specimen| specimen.mouse_at(WIDTH - 20., 17.);
+    vec![
+        end(focusable("By spaces", field(0, Parts::Spaces))),
+        end(focusable("By semicolons", field(1, Parts::Semicolons))),
+        focusable("Disabled", field(2, Parts::Spaces)),
+        end(focusable("Another font", field(3, Parts::Spaces).font(font))),
+        end(opens("Expanded", field(4, Parts::Spaces))),
+        opens("Wide", field(5, Parts::Semicolons)).mouse_at(680., 17.),
+        end(opens("Expanded, long", field(6, Parts::Semicolons))),
+    ]
 }
 
 /// What is typed into a find bar's field, its options (match case, words, regex), and where it is.

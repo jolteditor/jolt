@@ -20,7 +20,7 @@ use crate::{ActiveTheme as _, darcula, java2d, scrollbar};
 /// `DarculaScrollPaneBorder.getVisualPadding`, around the line, where the focus ring goes.
 const VISUAL_PADDING: f32 = 2.;
 /// `getBorderInsets`.
-const BORDER: f32 = VISUAL_PADDING + darcula::LW;
+pub(crate) const BORDER: f32 = VISUAL_PADDING + darcula::LW;
 /// The border that `Row.textArea` gives its area, above and below the text and beside it.
 const FORM_INSETS: (f32, f32) = (3., 5.);
 /// `COLUMNS_SHORT`: how wide `Row.textArea`'s is, in letters.
@@ -34,12 +34,16 @@ pub struct TextArea {
     insets: Edges<Pixels>,
     outline: Option<Outline>,
     pane: bool,
+    /// `JScrollPane.setViewportBorder`, which stays in place as the text scrolls.
+    viewport_border: Edges<Pixels>,
+    /// See [`Self::above_bar`].
+    above_bar: Option<(AnyElement, f32, f32)>,
 }
 
 impl TextArea {
     /// Shows `field`, which is of several lines ([`Self::field`], [`Self::form_field`]).
     pub fn new(field: Entity<TextField>) -> Self {
-        Self { field, insets: Edges::default(), outline: None, pane: true }
+        Self { field, insets: Edges::default(), outline: None, pane: true, viewport_border: Edges::default(), above_bar: None }
     }
 
     /// One in a form (`Row.textArea`).
@@ -57,6 +61,17 @@ impl TextArea {
     /// A validation outline in place of the border (`JComponent.outline`).
     pub fn outline(mut self, outline: Option<Outline>) -> Self {
         self.outline = outline;
+        self
+    }
+
+    pub fn viewport_border(mut self, border: Edges<Pixels>) -> Self {
+        self.viewport_border = border;
+        self
+    }
+
+    /// A component of that width and height over the vertical scroll bar (`JBScrollBar.LEADING`), which always has its room then.
+    pub fn above_bar(mut self, component: impl IntoElement, width: f32, height: f32) -> Self {
+        self.above_bar = Some((component.into_any_element(), width, height));
         self
     }
 
@@ -162,20 +177,23 @@ impl RenderOnce for TextArea {
         // An opaque bar takes its room from the text, an overlay one lies over it (`JBScrollPane.Layout`).
         let opaque = scrollbar::style(cx) == scrollbar::Style::Legacy;
         let (bars, [down, across]) = (self.field.read(cx).bars(), self.field.read(cx).scrolls());
-        let text = div().absolute().inset_0();
-        let text = text.when(opaque && down, |text| text.right(scrollbar::THICKNESS));
-        let text = text.when(opaque && across, |text| text.bottom(scrollbar::THICKNESS));
+        let (above, column, bar_top) = match self.above_bar {
+            Some((component, width, height)) => (Some(component), px(width).max(scrollbar::THICKNESS), px(height)),
+            None => (None, scrollbar::THICKNESS, px(0.)),
+        };
+        let border = self.viewport_border;
+        let right = if opaque && (down || above.is_some()) { column } else { px(0.) };
+        let bottom = if opaque && across { scrollbar::THICKNESS } else { px(0.) };
+        let text = div().absolute().overflow_hidden().left(border.left).top(border.top);
+        let text = text.right(border.right + right).bottom(border.bottom + bottom);
         let pane = div().absolute().inset(px(BORDER)).overflow_hidden().child(text.child(self.field)).when_some(
             bars,
             |pane, [vertical, horizontal]| {
-                let corner = if opaque && across { scrollbar::THICKNESS } else { px(0.) };
-                pane.child(scrollbar::overlay(&vertical, scrollbar::Axis::Vertical, false).bottom(corner)).child(scrollbar::overlay(
-                    &horizontal,
-                    scrollbar::Axis::Horizontal,
-                    down,
-                ))
+                let bar = scrollbar::overlay(&vertical, scrollbar::Axis::Vertical, false).top(bar_top).bottom(bottom);
+                pane.child(bar).child(scrollbar::overlay(&horizontal, scrollbar::Axis::Horizontal, down))
             },
         );
+        let pane = pane.children(above.map(|component| div().absolute().right_0().top_0().w(column).child(component)));
         div().relative().size_full().child(frame).child(pane)
     }
 }

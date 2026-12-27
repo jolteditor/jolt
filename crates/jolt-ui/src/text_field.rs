@@ -704,6 +704,10 @@ impl TextField {
         self.read_only = read_only;
     }
 
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
     /// Has it stand in for an editor of one line (`EditorTextField`), whose selection is only as wide as its text.
     pub fn set_is_editor(&mut self, is_editor: bool) {
         self.is_editor = is_editor;

@@ -469,7 +469,7 @@ chooses its viewer with one.
   - Double click selects a word by the JDK's word iterator; triple click selects the line.
   - Caret blink, scrolling to the caret, composed text underlined, pointer hidden while typing.
   - Fields with a border scroll in whole pixels and keep the width of their left margin in view after the caret. A read-only
-    field's caret doesn't blink.
+    field's caret is fainter and doesn't blink. The empty text of a form's field hides while the field has the focus.
   - Owners that handle keys (popup lists, Search Everywhere, speed search, find bar) claim them
     first.
   - Search fields show the hand over their clickable icons.
@@ -479,8 +479,7 @@ chooses its viewer with one.
   scroll, for each place of the caret.
 - **Missing:** search history popup (and Alt+Up/Down through it), field tooltips, camel-hump word
   moves, kill ring actions, the word iterator for ideographs and kana. The browse button's chooser starts in the folder used last,
-  not at the field's path. A read-only field's caret is fainter in the
-  reference build; the rule for it isn't in IntelliJ's code or the Java source at hand.
+  not at the field's path.
 
 #### Combo boxes
 
@@ -3463,7 +3462,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     variant's comparison when its box gets the focus by Tab.
   - Embedded editors have no context menu, except the Font page's preview: the color schemes' previews, the bodies of
     live and postfix templates.
-  - Git: the button that widens the protected branches field, with one branch per line in its popup (`ExpandableTextField`).
+  - Git: an error on a protected branch whose pattern isn't valid (`validateProtectedBranchesPatterns`), and the patterns from GitHub
+    in grey after the user's own.
   - Editor Tabs: tabs in one row that shrink, or in several; pinned tabs in their own row; Mark modified; Show full path on mouse
     hover; the tab order; the opening policy but for the preview tab, and the closing policy.
   - Code Folding: the JSON group. HTML colors: the levels of the tag tree. Keymap: the groups Tool Windows, External Tools,
@@ -3499,6 +3499,14 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Differs: input methods work, and what they compose shows as dots; IntelliJ turns them off.
   - Missing: macOS's secure input, which keeps other programs from reading what is typed; IntelliJ doesn't turn it on either.
   - Checked against the reference in Islands Light and Dark: 36 pictures without differences but for one pixel of a letter's edge.
+- **Expandable fields** (`expandable_field.rs` in `jolt-ui`), for the Git page's protected branches:
+  - Works: the button, or its shortcuts (Shift+Enter), opens an area over the field with a line for each part of the text, parts being
+    between spaces or semicolons; the collapse button over the scroll bar, the same keys, Escape, Control Enter (passed on to the
+    dialog) and a press elsewhere close it, and the field gets the text and the caret; made as wide as a wide field, and cut or opened
+    upwards near the screen's bottom.
+  - Missing: a title and a footer in the popup, which nothing in Jolt asks for.
+  - Checked against the reference in Islands Light and Dark: 26 pictures of the field and its popup, which differ only where a caret
+    blinks and a scroll bar fades; how 21 texts are taken apart and put together. Not checked: the popup's shadow on screen.
 - **Text areas** (`text_area.rs`, `text_rows.rs` in `jolt-ui`), so far only in the crash dialog:
   - Works: a form's and one in the editor's font; long lines cut or wrapped, at words or anywhere; tabs with their stops; error, warning,
     disabled, empty text, without a scroll pane; keys, clicks and the selection by rows; Page Up/Down; Tab types a tab and Control Tab
