@@ -288,7 +288,7 @@ impl Editor {
                 self.set_caret(oldest, false, cx);
             }
             "$Copy" | "CopyAsPlainText" | "CopyAsRichText" | "$Cut" => self.copy(id, cx),
-            "$Paste" | "EditorPasteSimple" => self.paste(id == "EditorPasteSimple", cx),
+            _ if super::paste_text::pastes(id) => self.paste(id, cx),
             "$Delete"
             | "EditorDelete"
             | "EditorBackSpace"

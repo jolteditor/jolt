@@ -12,9 +12,11 @@
 use std::ops::Range;
 
 use gpui::{Modifiers, ModifiersChangedEvent, MouseUpEvent, Task};
+use jolt_ui::clipboard::system_selection;
 use jolt_ui::popup_menu::ActionClicks;
 use jolt_ui::tool_window_balloon::MessageType;
 
+use super::paste_text::PASTE_SELECTION;
 use super::*;
 use crate::gutter::GutterArea;
 
@@ -222,13 +224,19 @@ impl Editor {
 
     /// `IdeMouseEventDispatcher.dispatchMouseEvent`: the button's release performs the action of the
     /// keys it was pressed with, unless the mouse was dragged.
-    pub(super) fn release_link(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn release_link(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let pressed = self.navigation.pressed.take();
         let pressed_with = self.navigation.pressed_with.take();
         self.close_link(cx);
-        if let Some((modifiers, button, clicks)) = pressed_with.filter(|_| self.embedded.is_none() && self.selection().is_none()) {
+        if let Some((modifiers, button, clicks)) = pressed_with.filter(|_| self.selection().is_none()) {
             let clicked = ActionClicks::actions(modifiers, button, clicks as u8, cx);
-            if let Some(id) = clicked.into_iter().find(|id| OTHERS_BY_CLICK.contains(&id.as_ref())) {
+            // `PasteFromX11Action.update`: not on the gutter.
+            let pastes = system_selection::EXISTS && self.gutter_area(event.position, cx).is_none();
+            let performs = |id: &str| match id {
+                PASTE_SELECTION => pastes,
+                _ => self.embedded.is_none() && OTHERS_BY_CLICK.contains(&id),
+            };
+            if let Some(id) = clicked.into_iter().find(|id| performs(id.as_ref())) {
                 return window.dispatch_action(Box::new(jolt_ui::PerformAction { id: id.into() }), cx);
             }
         }

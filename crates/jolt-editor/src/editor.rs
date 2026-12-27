@@ -659,6 +659,8 @@ pub struct Editor {
     focus_handle: FocusHandle,
     scroll: Point<Pixels>,
     latching: jolt_ui::latching_scroll::LatchingScroll,
+    /// The selection shared last with the middle button.
+    shared: (Option<Position>, Position, usize),
     caret: Position,
     /// Where the carets are on their way, and how much of them shows.
     caret_animation: Rc<RefCell<caret_animation::CaretAnimation>>,
@@ -1679,6 +1681,7 @@ impl Editor {
             focus_handle,
             scroll: Point::default(),
             latching: Default::default(),
+            shared: Default::default(),
             caret: Position::default(),
             caret_animation: Rc::new(RefCell::new(caret_animation::CaretAnimation::new(cx.background_executor().now()))),
             blink_epoch: 0,
@@ -3948,8 +3951,8 @@ impl Editor {
                     }
                     return;
                 }
-                "$Paste" | "EditorPasteSimple" => {
-                    if let Some(text) = jolt_ui::clipboard::read(cx) {
+                _ if paste_text::pastes(base) => {
+                    if let Some(text) = paste_text::text_to_paste(base, cx) {
                         self.replace_lines(block.replace(&self.document, &text, false, false), cx);
                     }
                     return;
@@ -4094,7 +4097,7 @@ impl Editor {
                 return self.select_around_caret((Position::default(), end), cx);
             }
             "$Copy" | "CopyAsPlainText" | "CopyAsRichText" | "$Cut" => return self.copy(id, cx),
-            "$Paste" | "EditorPasteSimple" => return self.paste(id == "EditorPasteSimple", cx),
+            _ if paste_text::pastes(id) => return self.paste(id, cx),
             "$Undo" => {
                 self.undo(cx);
                 return;
@@ -4652,6 +4655,7 @@ impl Editor {
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_selection(cx);
+        self.share_selection(cx);
         self.completion_watch(window, cx);
         self.watch_parameters(window, cx);
         self.watch_occurrences(cx);

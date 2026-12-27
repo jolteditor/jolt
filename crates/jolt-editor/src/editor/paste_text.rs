@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/CopyAction.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/CutAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/PasteFromX11Action.java
 // - platform/lang-impl/src/com/intellij/codeInsight/editorActions/PasteHandler.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorCopyPasteHelperImpl.java
 
@@ -9,7 +10,7 @@
 
 use std::ops::Range;
 
-use jolt_ui::clipboard;
+use jolt_ui::clipboard::{self, system_selection};
 
 use super::carets::Change;
 use super::*;
@@ -30,7 +31,35 @@ fn text_per_caret(text: &str, copied: Option<&[(usize, usize)]>, count: usize) -
     parts.into_iter().chain(std::iter::repeat(String::new())).take(count).collect()
 }
 
+/// `PasteFromX11Action`, which pastes what was selected last in any program. A middle click performs it.
+pub(super) const PASTE_SELECTION: &str = "EditorPasteFromX11";
+
+/// Whether an action pastes, by itself without a choice.
+pub(super) fn pastes(id: &str) -> bool {
+    matches!(id, "$Paste" | "EditorPasteSimple" | PASTE_SELECTION)
+}
+
+/// `getContentsToPaste`: the text that one of the actions that paste has to paste.
+pub(super) fn text_to_paste(id: &str, cx: &App) -> Option<String> {
+    if id == PASTE_SELECTION { system_selection::read(cx) } else { clipboard::read(cx) }
+}
+
 impl Editor {
+    /// `CaretModelImpl.updateSystemSelection`: what is selected can be pasted with the middle button. While the mouse drags, the
+    /// selection isn't there yet.
+    pub(super) fn share_selection(&mut self, cx: &mut Context<Self>) {
+        if !system_selection::EXISTS || self.renderer_mode || self.drag.is_some() {
+            return;
+        }
+        let selected = (self.anchor, self.caret, self.secondary.len());
+        if std::mem::replace(&mut self.shared, selected) != selected
+            && let Some(text) = self.selected_text()
+        {
+            // Drawing is no time to change what others may show.
+            cx.defer(move |cx| system_selection::write(text, cx));
+        }
+    }
+
     /// `prepareSelectionToCopy`: with nothing selected, the lines of the carets are, which stay where they are. Whether nothing
     /// was.
     fn select_lines_to_copy(&mut self, cx: &mut Context<Self>) -> bool {
@@ -147,11 +176,12 @@ impl Editor {
         pasting::paste(&self.document, range, text, raw, SmartKeysSettings::get(cx))
     }
 
-    pub(super) fn paste(&mut self, simple: bool, cx: &mut Context<Self>) {
-        let Some(text) = clipboard::read(cx) else { return };
+    pub(super) fn paste(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(text) = text_to_paste(id, cx) else { return };
+        let simple = id == "EditorPasteSimple";
         let selects = self.selection().is_some() || self.secondary.iter().any(|(anchor, caret)| anchor != caret);
         // `ENTIRE_LINE_ABOVE_CARET`.
-        let copied = clipboard::copied(cx);
+        let copied = clipboard::copied(cx).filter(|_| id != PASTE_SELECTION);
         let lines = copied.as_ref().is_some_and(|copied| copied.lines) && !selects && !self.one_line;
         if !lines && self.fill_virtual_space(false, cx) {
             self.join_next_step();
@@ -257,5 +287,45 @@ mod tests {
         assert_eq!(text_per_caret("a\n", None, 2), ["a", "a"]);
         assert_eq!(text_per_caret("a\nb\nc", Some(&[(0, 3), (4, 5)]), 2), ["a\nb", "c"]);
         assert_eq!(text_per_caret("a\nb", Some(&[(0, 3)]), 2), ["a\nb", "a\nb"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn the_middle_button_pastes_what_is_selected(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton};
+        use jolt_ui::clipboard::system_selection;
+
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            cx.set_global(jolt_ui::popup_menu::ActionClicks(std::rc::Rc::new(|modifiers, button, clicks| {
+                let pastes = !modifiers.modified() && button == MouseButton::Middle && clicks == 1;
+                if pastes { vec!["EditorPasteFromX11".into()] } else { Vec::new() }
+            })));
+        });
+        let window = cx.add_window(|window, cx| Editor::new(Arc::new(Document::from_text("one two\nend")), window, cx));
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let cx = &mut cx;
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        };
+        let place = |line, column| Position { line, column };
+        window.update(cx, |editor, _, cx| (editor.put_carets(vec![(place(0, 4), place(0, 7))], 0), cx.notify())).unwrap();
+        draw(cx);
+        cx.update(|_, cx| assert_eq!(system_selection::read(cx).as_deref(), Some("two")));
+        let (start, gutter) = window
+            .update(cx, |editor, _, cx| {
+                let bounds = editor.painted.get();
+                let left = editor.text_left(bounds, &editor.gutter(cx), cx);
+                (gpui::point(left, bounds.top() + px(5.)), gpui::point(bounds.left() + px(5.), bounds.top() + px(5.)))
+            })
+            .unwrap();
+        for at in [gutter, start] {
+            cx.simulate_mouse_down(at, MouseButton::Middle, Modifiers::none());
+            cx.simulate_mouse_up(at, MouseButton::Middle, Modifiers::none());
+            draw(cx);
+        }
+        let text = window.update(cx, |editor, _, _| editor.document().text(0, editor.document().len_chars())).unwrap();
+        assert_eq!(text, "twoone two\nend");
     }
 }

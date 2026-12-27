@@ -774,6 +774,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "FindWordAtCaret"
         | "FindPrevWordAtCaret"
         | "EditorToggleCase" => {}
+        "EditorPasteFromX11" => item.enabled = jolt_ui::clipboard::system_selection::EXISTS,
         "CompareClipboardWithSelection" | "ReplaceInPath" | "FindInPath" | "CopyReference" | "ShowIntentionActions" | "Generate" => {}
         "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" | "GotoRelated" | "FindUsages" | "ShowUsages" => {}
         "ShowSettingsAndFindUsages" | crate::file_structure_popup::ACTION => {}

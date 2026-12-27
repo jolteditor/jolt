@@ -1443,6 +1443,8 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
   - The Edit menu names what they come to ("Undo Typing", "Redo Move Line Up"), and nothing where IntelliJ has no name for it
     (Replace, Unwrap).
   - Copy or Cut with nothing selected takes the caret's line; Paste then puts it above the caret's line.
+  - On Linux a middle click in the text pastes what was selected last in any program (`EditorPasteFromX11`), and what is selected in
+    an editor can be pasted that way elsewhere, once the mouse button is up. By a test only.
   - Paste indents the lines to where they go: in code by the indentation the first line should have, in plain text
     below the caret. On a comment line they go on as comments. In a string they are escaped, and split over
     several where the language joins them; copying from a string unescapes.

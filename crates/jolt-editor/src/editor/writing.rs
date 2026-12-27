@@ -62,6 +62,7 @@ const EDITS_OF_FILES: &[&str] = &[
     "EditorIndentLineOrSelection",
     "EditorIndentSelection",
     "EditorJoinLines",
+    "EditorPasteFromX11",
     "EditorPasteSimple",
     "EditorTab",
     "EditorUnindentSelection",
@@ -187,7 +188,7 @@ impl Editor {
         let explains = !matches!(id, "$Undo" | "$Redo" | "CodeCompletion" | "SmartTypeCompletion");
         let changes = edits
             // `PasteHandler`: there has to be something to paste.
-            || EDITS_OF_FILES.contains(&id) && (!matches!(id, "$Paste" | "EditorPasteSimple") || jolt_ui::clipboard::read(cx).is_some())
+            || EDITS_OF_FILES.contains(&id) && (!paste_text::pastes(id) || paste_text::text_to_paste(id, cx).is_some())
             // `UndoRedo.execute` asks if there is something to undo.
             || id == "$Undo" && !self.undo.is_empty() && self.last_command(false).is_none()
             || id == "$Redo" && !self.redo.is_empty() && self.last_command(true).is_none();
