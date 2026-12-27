@@ -138,7 +138,7 @@ pub(super) fn show(
     let closing = table.clone();
     let options = DialogOptions {
         content_min_size: Some(ToolbarDecorator::minimum_size(Table::scroll_pane_minimum_size())),
-        help: true,
+        help: Some("editing.templates.defineTemplates.editTemplVars"),
         focus: Some(table.focus_handle(cx)),
         buttons: vec![DialogButton::new("Cancel"), DialogButton::default("OK")],
         before_close: Some(Rc::new(move |result, _, cx| {

@@ -958,7 +958,7 @@ impl Editor {
                 default: 1,
                 icon: jolt_ui::alert_dialog::AlertIcon::Warning,
                 do_not_ask: None,
-                help: false,
+                help: None,
             };
             let (this, text) = (cx.weak_entity(), self.document.rope().clone());
             let on_close = move |choice, cx: &mut App| {

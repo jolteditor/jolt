@@ -219,7 +219,7 @@ impl Workbench {
             default: 0,
             icon: jolt_ui::alert_dialog::AlertIcon::Question,
             do_not_ask: None,
-            help: false,
+            help: None,
         };
         let (workbench, handle) = (cx.weak_entity(), window.window_handle());
         let answered = move |choice, cx: &mut App| {

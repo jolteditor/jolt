@@ -373,7 +373,7 @@ pub(crate) fn delete_remote(
         default: 0,
         icon: jolt_ui::alert_dialog::AlertIcon::Question,
         do_not_ask: do_not_ask.map(Into::into),
-        help: false,
+        help: None,
     };
     let handle = window.window_handle();
     jolt_ui::alert_dialog::AlertDialog::show_checked(

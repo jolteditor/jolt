@@ -118,7 +118,7 @@ pub(crate) fn confirm_loading(root: PathBuf, window: &Window, cx: &mut App) {
         default: 0,
         icon: AlertIcon::Warning,
         do_not_ask: None,
-        help: true,
+        help: Some("Project_security"),
     };
     AlertDialog::show(options, window, move |choice, cx| trusted_projects::set_trusted(&root, choice == Some(0), cx), cx);
 }

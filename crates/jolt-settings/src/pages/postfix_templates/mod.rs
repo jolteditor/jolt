@@ -476,6 +476,8 @@ impl Render for PostfixTemplatesPage {
 }
 
 impl SinglePage for PostfixTemplatesPage {
+    const HELP: &'static str = "reference.settingsdialog.IDE.editor.postfix.templates";
+
     fn set_width(&mut self, width: f32) {
         self.width = width;
     }

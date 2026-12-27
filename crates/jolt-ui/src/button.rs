@@ -506,34 +506,85 @@ pub fn with_focus(button: gpui::Stateful<gpui::Div>, focus: FocusHandle, on_down
         })
 }
 
-/// The help button's size: its 22 pixel circle inside the button insets
-/// (`DarculaButtonUI.getHelpButtonDiameter` and `DarculaButtonPainter`).
-pub const HELP_SIZE: f32 = 22. + 2. * INSETS;
+/// `DarculaButtonUI.HELP_BUTTON_DIAMETER`.
+const HELP_DIAMETER: f32 = 22.;
+/// The help button's size: its circle inside the button insets (`getDarculaButtonSize`).
+pub const HELP_SIZE: f32 = HELP_DIAMETER + 2. * INSETS;
 
-/// The help button (`JButton.buttonType = help`): a 22 pixel circle outline with the help icon,
-/// in 28 pixels.
+/// The help button (`JButton.buttonType = help`): a 22 pixel circle with the help icon, in 28 pixels. Focused, its outline takes
+/// the focus's color and has a ring around it.
 #[derive(IntoElement)]
 pub struct HelpButton {
     id: ElementId,
+    tooltip: Option<crate::help_tooltip::HelpTooltip>,
+    on_click: Option<ClickHandler>,
 }
 
 impl HelpButton {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into() }
+        Self { id: id.into(), tooltip: None, on_click: None }
+    }
+
+    pub fn tooltip(mut self, tooltip: crate::help_tooltip::HelpTooltip) -> Self {
+        self.tooltip = Some(tooltip);
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
     }
 }
 
 impl RenderOnce for HelpButton {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let border = cx.theme().color_or("Button.startBorderColor", 0x40434A);
-        div()
-            .id(self.id)
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = take_focus(&self.id, None, true, window, cx);
+        let ring = focus_ring(focus.as_ref(), false, window, cx).map(|(.., color)| color);
+        let theme = cx.theme();
+        let fill = theme.color_opt("Button.startBackground");
+        let border = match ring {
+            // `JBUI.CurrentTheme.Button.focusBorderColor`.
+            Some(_) => theme.color_or("Button.focusedBorderColor", 0x466D94),
+            None => theme.color_or("Button.startBorderColor", 0x40434A),
+        };
+        let circle = gpui::canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                use crate::darcula::{BW, LW};
+                use crate::java2d::{ellipse, fill_even_odd};
+                let (x, y) = (f32::from(bounds.origin.x) + INSETS, f32::from(bounds.origin.y) + INSETS);
+                let circle = |out: f32| {
+                    let size = HELP_DIAMETER + 2. * out;
+                    ellipse(x - out, y - out, size, size)
+                };
+                if let Some(fill) = fill {
+                    fill_even_odd(&circle(0.), fill, bounds, window, cx);
+                }
+                // `DarculaUIUtil.paintFocusOval`.
+                if let Some(ring) = ring {
+                    fill_even_odd(&[circle(BW + LW), circle(0.)].concat(), ring, bounds, window, cx);
+                }
+                // The outline, a pixel wide, is centered on the circle's edge.
+                fill_even_odd(&[circle(0.5), circle(-0.5)].concat(), border, bounds, window, cx);
+            },
+        );
+        let mut button = div()
+            .id(self.id.clone())
             .relative()
             .flex_none()
-            .size(px(28.))
-            // The outline, a pixel wide, is centered on the circle's edge.
-            .child(div().absolute().left(px(2.5)).top(px(2.5)).size(px(23.)).rounded_full().border_1().border_color(border))
-            .child(div().absolute().left(px(6.)).top(px(6.)).child(crate::icon("expui/general/help.svg")))
+            .size(px(HELP_SIZE))
+            .child(circle.absolute().size_full())
+            .child(div().absolute().left(px(6.)).top(px(6.)).child(crate::icon("expui/general/help.svg")));
+        if let Some(focus) = focus {
+            button = with_focus(button, focus, None);
+        }
+        if let Some(handler) = self.on_click {
+            button = button.on_click(handler);
+        }
+        match self.tooltip {
+            Some(tooltip) => tooltip.install_on(button, (self.id, "tooltip"), window, cx).into_any_element(),
+            None => button.into_any_element(),
+        }
     }
 }
 

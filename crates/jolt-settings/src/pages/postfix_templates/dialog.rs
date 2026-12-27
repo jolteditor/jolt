@@ -344,7 +344,7 @@ pub(super) fn show(
     let (title, of) = if key.is_empty() { ("dialog.title.create.new.template", name) } else { ("dialog.title.edit.template", key) };
     let title = ActionTexts::message(BUNDLE, title, &[of], cx).unwrap_or_default();
     // `getHelpId`: a template that can't be edited has none.
-    let help = body.is_some();
+    let help = body.is_some().then_some("reference.custom.postfix.templates");
     let form = cx.new(|cx| TemplateForm::new(group, key, body, window, cx));
     let (preferred, least) = form.update(cx, |form, cx| form.sizes(window, cx));
     let checked = form.clone();

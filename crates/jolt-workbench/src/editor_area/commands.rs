@@ -836,7 +836,7 @@ impl EditorArea {
                 default: 0,
                 icon: jolt_ui::alert_dialog::AlertIcon::Error,
                 do_not_ask: None,
-                help: false,
+                help: None,
             };
             jolt_ui::alert_dialog::AlertDialog::show(options, window, |_, _| {}, cx);
         }

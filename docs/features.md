@@ -297,9 +297,18 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   Space, Enter, Left and Right, ⌘W; dragging by the panels.
 - **Checked on screen:** the Checkout alert and the Remove Remote question, placement included.
 - **Missing:**
-  - The help button's action.
+  - Pages for the [help](#help-of-dialogs). Selecting and copying the texts, and their place in the Tab order.
   - Fallback-font measuring off macOS.
   - The File Cache Conflict and Move confirmations aren't ports (their texts and options differ).
+
+#### Help of dialogs
+
+- **Works** (`help_topics.rs`, `HelpManager`): each dialog and page of the settings has IntelliJ's topic; one without its own takes
+  that of the page or group above it. The help button, Context Help's shortcut and the Help key open it. The button takes the focus,
+  with its ring and tooltip: after the content in dialogs, last in messages.
+- **Missing:** the pages. Nothing says yet where a topic's page is, so the button does nothing and is marked. Help in the main menu.
+- **Checked** against the reference in Islands Light and Dark: the button with and without the focus, its place in the Tab order, the
+  topics of the settings' pages.
 
 #### Dialog windows
 
@@ -910,7 +919,7 @@ chooses its viewer with one.
   - Trust of single files.
   - On Windows, the check box that adds the project and the program to Microsoft Defender's exclusions. Left out for now, maybe
     added later: Jolt isn't signed, and Defender could take an unsigned program that asks for this for malware.
-  - The help button and "Read more"; the help button isn't a Tab stop. Selecting the texts.
+  - "Read more", and the pages of the [help](#help-of-dialogs). Selecting the texts.
   - The "Error loading project" notice, as Jolt loads no project configuration files.
   - The toolbar's "Version Control" widget in safe mode.
   - No welcome screen: declining the only project quits.
@@ -2215,7 +2224,7 @@ What the language servers tell about a declaration, in a row of its own above it
     highlighting of the brace at its caret, which no editor has.
   - A file is previewed whole; where IntelliJ has a structure view for the language, it highlights
     the file's first declaration instead.
-  - Assign Shortcut: pressing a modifier twice as a shortcut, the help button, the Tool Windows group
+  - Assign Shortcut: pressing a modifier twice as a shortcut, the Tool Windows group
     in the actions' paths, names that actions set in code (`ToggleBookmark1`), and warning about
     macOS's own shortcuts (IntelliJ's link doesn't either, its Keymap page does).
   - An open popup menu leaves the focus ring on the field behind it; Swing takes the focus away while
@@ -3003,10 +3012,10 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Renaming a file from the name of what is in it.
   - Servers that ask to be told of renames only after they have started (dynamic registration).
   - Reformatting on paste.
-  - The dialog's "Rearrange code" and "Do not keep line breaks": servers have neither. Its help button.
+  - The dialog's "Rearrange code" and "Do not keep line breaks": servers have neither.
   - "Formatting is disabled for …", for files that the settings leave out.
   - Optimize Imports in Rust: rust-analyzer doesn't offer it. On paste for any language.
-  - The folder dialog's "..." beside the scope, and its help button.
+  - The folder dialog's "..." beside the scope.
   - Introduce Parameter, Change Signature, Move for symbols, Safe Delete: servers have no common way for them.
   - A name for what gopls extracts: it stays `newVar` or `newMethod` until renamed.
   - "{server} is starting" when Extract or Inline is used too early: they are disabled until then.
@@ -3527,7 +3536,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   Completion and its Popup, Smart Keys and its HTML/CSS, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
   [Commit](#commit), Default Exclusions, Actions on Save, Diff & Merge); the rest are empty.
 - **Missing:**
-  - Search leaves out Keymap; the help button does nothing.
+  - Search leaves out Keymap.
   - Appearance: smooth scrolling and the two mnemonics options are saved but not applied; antialiasing not saved; Background
     Image does nothing.
   - Font: the banner that says the color scheme sets the font; `<Font missing: …>` for a font that isn't installed; a
@@ -4095,7 +4104,7 @@ Apache 2.0.
   name; the help popup and its button's tooltip.
 - **Not checked:** the menu of the popup's link; the popup's edges on screen.
 - **Missing:** the conflicts dialog and merge tool (conflicts stay unresolved); the interactive
-  rebase editor and `--interactive`; the dialogs' round help button.
+  rebase editor and `--interactive`.
 
 #### Stash
 
@@ -4117,7 +4126,6 @@ Apache 2.0.
     tab.
   - View opens a diff window, not IntelliJ's Paths Affected dialog.
   - Unstash conflicts stay unresolved (no merge tool).
-  - The help button does nothing.
 
 #### Cherry-pick
 

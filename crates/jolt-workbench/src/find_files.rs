@@ -101,7 +101,7 @@ pub(crate) fn confirm_replace_all(
         default: 0,
         icon: jolt_ui::alert_dialog::AlertIcon::Question,
         do_not_ask: None,
-        help: false,
+        help: None,
     };
     let handle = window.window_handle();
     let replace = std::cell::Cell::new(Some(replace));

@@ -138,7 +138,7 @@ impl ReadonlyStatusHandler {
                     default: 0,
                     options: vec!["OK".into()],
                     icon: AlertIcon::Error,
-                    help: false,
+                    help: None,
                     do_not_ask: None,
                 };
                 AlertDialog::show(options, window, |_, _| {}, cx);

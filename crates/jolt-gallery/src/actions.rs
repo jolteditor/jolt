@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use gpui::{App, SharedString};
 use jolt_actions::{ActionSystem, Shortcut};
+use jolt_ui::help_topics::HelpTopics;
 use jolt_ui::keymap_text;
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts, ActionTextKeys, ActionTexts};
 
@@ -13,6 +14,7 @@ fn strokes(shortcut: &Shortcut) -> Vec<keymap_text::Stroke<'_>> {
 }
 
 pub fn init(cx: &mut App) {
+    cx.set_global(HelpTopics(Rc::new(|topic, cx| crate::gallery::say(format!("Asked for help on {topic}"), cx))));
     let system = Rc::new(ActionSystem::load_bundled(jolt_actions::default_keymap_name()));
     let keymap = system.clone();
     cx.set_global(ActionShortcuts(Rc::new(move |id| {

@@ -168,7 +168,7 @@ impl ProjectView {
         let (error, valid) = (content.clone(), content.clone());
         let view = cx.weak_entity();
         let options = DialogOptions {
-            help: true,
+            help: Some("project.view.file.nesting.dialog"),
             focus: Some(dialog.table.focus_handle(cx)),
             left_buttons: vec![DialogButton::new("Reset to Default")],
             buttons: vec![

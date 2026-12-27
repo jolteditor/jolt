@@ -29,7 +29,7 @@ pub fn change_theme_if_necessary(old: &str, new: &str, cx: &mut App) {
         default: 0,
         icon: AlertIcon::Question,
         do_not_ask: None,
-        help: false,
+        help: None,
     };
     let name = new.to_owned();
     let on_close = move |choice, cx: &mut App| {

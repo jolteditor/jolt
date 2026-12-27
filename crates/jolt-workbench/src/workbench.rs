@@ -925,7 +925,7 @@ impl Workbench {
         };
         let options = jolt_ui::alert_dialog::AlertOptions {
             do_not_ask: None,
-            help: false,
+            help: None,
             title: title.into(),
             message: message.into(),
             options: vec!["Abort".into(), "Cancel".into()],
@@ -1502,7 +1502,7 @@ impl Workbench {
             content_min_size: Some(form.minimum_size()),
             // `validateFields` sets its error and enables Reset again at once: Reset stays enabled.
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("Reset")],
-            help: true,
+            help: Some("gitResetHead"),
             focus: Some(focus),
             place: Some(jolt_settings::window_state::dialog_place(&self.root, "git4idea.ui.GitResetDialog", window, cx)),
             ..jolt_ui::dialog::DialogOptions::new("Reset Head", content, content_size)
@@ -1554,7 +1554,7 @@ impl Workbench {
                 jolt_ui::dialog::DialogButton::default("Create Tag")
                     .enabled_when(move |cx| enabled.upgrade().is_some_and(|dialog| dialog.read(cx).status(cx).1)),
             ],
-            help: true,
+            help: Some("reference.VersionControl.Git.TagFiles"),
             focus: Some(focus),
             // `setErrorText`.
             error: Some(std::rc::Rc::new(move |cx| error.upgrade().and_then(|dialog| dialog.read(cx).status(cx).0))),
@@ -1780,7 +1780,7 @@ impl Workbench {
         };
         let alert = jolt_ui::alert_dialog::AlertOptions {
             do_not_ask: None,
-            help: false,
+            help: None,
             title: format!("Checkout {start_point}").into(),
             message: message.into(),
             options,
@@ -1887,7 +1887,7 @@ impl Workbench {
         let result = content.clone();
         let options = jolt_ui::dialog::DialogOptions {
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("Create Stash")],
-            help: true,
+            help: Some("reference.VersionControl.Git.Stash"),
             focus: Some(focus),
             place: Some(jolt_settings::window_state::dialog_place(&self.root, "git4idea.stash.ui.GitStashDialog", window, cx)),
             ..jolt_ui::dialog::DialogOptions::new("Stash", content, content_size)
@@ -1982,7 +1982,7 @@ impl Workbench {
             content_min_size: Some(crate::push_dialog::PushDialog::minimum_size()),
             south_additional: Some(south_additional),
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), push],
-            help: true,
+            help: Some("Vcs.Push.Dialog"),
             focus: Some(focus),
             place: Some(jolt_settings::window_state::dialog_place(&self.root, "Vcs.Push.Dialog.v2", window, cx)),
             ..jolt_ui::dialog::DialogOptions::new(format!("Push Commits to {name}"), content.clone(), content_size)
@@ -2026,7 +2026,7 @@ impl Workbench {
             // `GitUpdateOptionsDialog.createLeftSideActions`, for a single repository.
             left_buttons: vec![jolt_ui::dialog::DialogButton::new("Reset to the Remote Branch")],
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("OK")],
-            help: true,
+            help: Some("reference.VersionControl.Git.UpdateProject"),
             place: Some(jolt_settings::window_state::dialog_place(
                 &self.root,
                 "com.intellij.openapi.vcs.update.UpdateOrStatusOptionsDialogupdate-v2",
@@ -2087,7 +2087,7 @@ impl Workbench {
                 jolt_ui::dialog::DialogButton::new("Cancel"),
                 jolt_ui::dialog::DialogButton::default("Pull").enabled_when(move |cx| valid.read(cx).ok_enabled(cx)),
             ],
-            help: true,
+            help: Some("reference.VersionControl.Git.Pull"),
             focus: Some(focus),
             before_close: Some(std::rc::Rc::new(move |closed, window, cx| {
                 closed != jolt_ui::dialog::DialogResult::Button(1) || accept.update(cx, |dialog, cx| dialog.try_accept(window, cx))
@@ -2137,7 +2137,7 @@ impl Workbench {
                 jolt_ui::dialog::DialogButton::new("Cancel"),
                 jolt_ui::dialog::DialogButton::default("Merge").enabled_when(move |cx| valid.read(cx).ok_enabled(cx)),
             ],
-            help: true,
+            help: Some("reference.VersionControl.Git.MergeBranches"),
             focus: Some(focus),
             before_close: Some(std::rc::Rc::new(move |closed, window, cx| {
                 closed != jolt_ui::dialog::DialogResult::Button(1) || accept.update(cx, |dialog, cx| dialog.try_accept(window, cx))
@@ -2189,7 +2189,7 @@ impl Workbench {
                 jolt_ui::dialog::DialogButton::default("Rebase")
                     .enabled_when(move |cx| enabled.upgrade().is_some_and(|dialog| dialog.read(cx).can_rebase(cx))),
             ],
-            help: true,
+            help: Some("reference.VersionControl.Git.Rebase"),
             focus: Some(focus),
             before_close: Some(std::rc::Rc::new(move |closed, window, cx| {
                 closed != jolt_ui::dialog::DialogResult::Button(1) || accept.update(cx, |dialog, cx| dialog.try_accept(window, cx))
@@ -3076,7 +3076,7 @@ impl Workbench {
                 default: 0,
                 icon: jolt_ui::alert_dialog::AlertIcon::Question,
                 do_not_ask: None,
-                help: false,
+                help: None,
             };
             let answered = move |choice, cx: &mut App| {
                 if choice == Some(0) {
@@ -3090,7 +3090,7 @@ impl Workbench {
         let content = cx.new(|_| content);
         let options = jolt_ui::dialog::DialogOptions {
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("OK")],
-            help: true,
+            help: Some("refactoring.safeDelete"),
             ..jolt_ui::dialog::DialogOptions::new("Delete", content, content_size)
         };
         jolt_ui::dialog::DialogWrapper::open(
@@ -3152,7 +3152,8 @@ impl Workbench {
                     .enabled_when(move |cx| valid.upgrade().is_some_and(|dialog| dialog.read(cx).error(cx).is_none())),
             ],
             button_order: jolt_ui::dialog::ButtonOrder::Reversed,
-            help: true,
+            // `RenamePsiElementProcessorBase.getHelpID`.
+            help: Some(if path.is_dir() { "refactoring.renameDialogs" } else { "refactoring.renameFile" }),
             focus: Some(focus),
             error: Some(std::rc::Rc::new(move |cx| check.upgrade().and_then(|dialog| dialog.read(cx).error(cx)))),
             // `RefactoringDialog.doRefactorAction`: the rename runs while the dialog is open, which
@@ -3193,7 +3194,13 @@ impl Workbench {
             return true;
         }
         if old.is_dir() {
-            crate::dialogs::show_refactoring_error("Rename", format!("Directory '{}' already exists.", new.display()), window, cx);
+            crate::dialogs::show_refactoring_error(
+                "Rename",
+                format!("Directory '{}' already exists.", new.display()),
+                "refactoring.renameDialogs",
+                window,
+                cx,
+            );
             return false;
         }
         let directory = old.parent().unwrap_or(&old).to_owned();
@@ -3348,7 +3355,7 @@ impl Workbench {
                 default: 0,
                 icon,
                 do_not_ask: None,
-                help: false,
+                help: None,
             };
             match request {
                 // `GitStashOperations.viewStash`: the stash's changes against its first parent.
@@ -3429,7 +3436,7 @@ impl Workbench {
                     .enabled_when(move |cx| enabled.upgrade().is_some_and(|content| content.read(cx).can_apply(cx))),
             ],
             // `getHelpId`: `reference.VersionControl.Git.Unstash`.
-            help: true,
+            help: Some("reference.VersionControl.Git.Unstash"),
             focus: Some(focus),
             error: Some(std::rc::Rc::new(move |cx| error.upgrade().and_then(|content| content.read(cx).error(cx)))),
             // GitBundle `unstash.title`.
@@ -5179,7 +5186,7 @@ fn reset_to_remote(repository: jolt_git::Repository, handle: gpui::AnyWindowHand
         default: 0,
         icon: jolt_ui::alert_dialog::AlertIcon::Warning,
         do_not_ask: None,
-        help: false,
+        help: None,
     };
     cx.update_window(handle, |_, window, cx| {
         jolt_ui::alert_dialog::AlertDialog::show(

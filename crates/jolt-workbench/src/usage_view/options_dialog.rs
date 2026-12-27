@@ -141,7 +141,7 @@ pub(crate) fn show(
             DialogButton::default(message("find.dialog.find.button", cx)).enabled_when(move |cx| checked.read(cx).usages),
         ],
         south_additional,
-        help: true,
+        help: Some("reference.dialogs.findUsages.other"),
         focus: Some(content.read(cx).scope.focus_handle(cx)),
         ..DialogOptions::new(message("find.usages.dialog.title", cx), content, content_size)
     };

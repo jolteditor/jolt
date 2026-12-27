@@ -213,6 +213,6 @@ fn rejected_dialog(branch: &str, saved: UpdateMethod, problem: bool) -> AlertOpt
         do_not_ask: Some(
             "Remember the update method and update silently in the future. Change this later in Settings | Version Control.".into(),
         ),
-        help: true,
+        help: Some("reference.VersionControl.Git.UpdateOnRejectedPushDialog"),
     }
 }

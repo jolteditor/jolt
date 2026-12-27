@@ -129,7 +129,7 @@ pub(super) fn ask_reload_from_disk(
     let options = DialogOptions {
         buttons,
         // `setHelpId("reference.dialogs.fileCacheConflict")`.
-        help: true,
+        help: Some("reference.dialogs.fileCacheConflict"),
         before_close: Some(before_close),
         ..DialogOptions::new("File Cache Conflict", cx.new(|_| content), content_size)
     };

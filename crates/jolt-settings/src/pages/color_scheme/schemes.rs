@@ -154,7 +154,7 @@ impl ColorSchemesPanel {
             default: 0,
             icon: AlertIcon::Question,
             do_not_ask: None,
-            help: false,
+            help: None,
         };
         let model = self.model.downgrade();
         let answered = move |choice: Option<usize>, cx: &mut App| {

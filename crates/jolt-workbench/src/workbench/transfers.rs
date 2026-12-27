@@ -70,7 +70,7 @@ impl SkipOverwrite {
             options: texts.into_iter().take(if several { 4 } else { 2 }).map(Into::into).collect(),
             default: 0,
             icon: AlertIcon::Question,
-            help: false,
+            help: None,
             do_not_ask: None,
         };
         // Cancelled is skipped.
@@ -86,7 +86,7 @@ fn show_error(message: impl Into<SharedString>, window: &Window, cx: &mut App) {
         options: vec!["OK".into()],
         default: 0,
         icon: AlertIcon::Error,
-        help: false,
+        help: None,
         do_not_ask: None,
     };
     AlertDialog::show(options, window, |_, _| {}, cx);
@@ -95,7 +95,7 @@ fn show_error(message: impl Into<SharedString>, window: &Window, cx: &mut App) {
 /// `ModPlanDialogFlowUi.showError`.
 fn refuse_copy(error: &str, window: &mut Window, cx: &mut App) {
     // `RefactoringBundle.getCannotRefactorMessage`.
-    crate::dialogs::show_refactoring_error(COPY, format!("Cannot perform refactoring.\n{error}"), window, cx);
+    crate::dialogs::show_refactoring_error(COPY, format!("Cannot perform refactoring.\n{error}"), "refactoring.copyClass", window, cx);
 }
 
 /// `PsiTreeUtil.filterAncestors`: without what is inside another one.
@@ -369,7 +369,7 @@ impl Workbench {
                 DialogButton::new("Cancel"),
                 DialogButton::default("OK").enabled_when(move |cx| valid.upgrade().is_some_and(|dialog| dialog.read(cx).is_valid(cx))),
             ],
-            help: true,
+            help: Some("refactoring.copyClass"),
             content_min_size: Some(minimum),
             do_not_ask: has_texts.then(|| DoNotAsk { text: OPEN_IN_EDITOR.into(), checked: open.clone() }),
             focus: Some(focus),
@@ -502,7 +502,7 @@ impl Workbench {
                 DialogButton::default("Refactor")
                     .enabled_when(move |cx| valid.upgrade().is_some_and(|dialog| dialog.read(cx).is_valid(cx))),
             ],
-            help: true,
+            help: Some("refactoring.moveFile"),
             content_min_size: Some(minimum),
             do_not_ask: Some(DoNotAsk { text: OPEN_IN_EDITOR.into(), checked: open }),
             focus: Some(focus),
@@ -516,7 +516,7 @@ impl Workbench {
                 jolt_settings::recents::register(&root, MOVE_RECENT, &directory);
                 jolt_settings::AppProperties::set(SEARCH_FOR_REFERENCES, references.into());
                 let Some(target) = folder_named(&directory) else {
-                    crate::dialogs::show_refactoring_error(MOVE, CANNOT_CREATE_DIRECTORY.into(), window, cx);
+                    crate::dialogs::show_refactoring_error(MOVE, CANNOT_CREATE_DIRECTORY.into(), "refactoring.moveFile", window, cx);
                     return false;
                 };
                 if paths.iter().all(|path| path.parent() == Some(&target)) {
@@ -577,7 +577,9 @@ impl Workbench {
                 let in_the_way = is_in_the_way.then(|| format!("{kind} '{}' already exists.", to.display()));
                 let error = in_the_way.or_else(|| check_not_into_itself(std::slice::from_ref(&path), &target).err());
                 if let Some(error) = error {
-                    let show = |_, window: &mut Window, cx: &mut App| crate::dialogs::show_refactoring_error(ERROR, error, window, cx);
+                    let show = |_, window: &mut Window, cx: &mut App| {
+                        crate::dialogs::show_refactoring_error(ERROR, error, "refactoring.moveFile", window, cx)
+                    };
                     return dialog.update(cx, show).unwrap_or_default();
                 }
                 moves.push(Relocation { old: path, new: to, overwrite });

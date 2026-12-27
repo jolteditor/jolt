@@ -114,7 +114,7 @@ fn cannot_load(path: &Path, error: &str, window: &Window, cx: &mut App) {
         default: 0,
         icon: AlertIcon::Information,
         do_not_ask: None,
-        help: false,
+        help: None,
     };
     AlertDialog::show(options, window, |_, _| {}, cx);
 }

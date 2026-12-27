@@ -156,7 +156,7 @@ fn delete_named_layout(name: String, window: &mut Window, cx: &mut App) {
         default: 0,
         icon: AlertIcon::Question,
         do_not_ask: None,
-        help: false,
+        help: None,
     };
     let delete = move |choice, cx: &mut App| {
         if choice == Some(0) {

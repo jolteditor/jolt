@@ -468,7 +468,7 @@ impl SchemesPanel {
             default: 0,
             icon: AlertIcon::Question,
             do_not_ask: None,
-            help: false,
+            help: None,
         };
         let this = cx.weak_entity();
         let answered = move |choice: Option<usize>, cx: &mut gpui::App| {

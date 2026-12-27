@@ -239,7 +239,7 @@ pub fn check_for_updates_over(window: &mut Window, cx: &mut App) {
                         default: 0,
                         icon: AlertIcon::Error,
                         do_not_ask: None,
-                        help: false,
+                        help: None,
                     };
                     AlertDialog::show(options, window, |_, _| {}, cx);
                 }

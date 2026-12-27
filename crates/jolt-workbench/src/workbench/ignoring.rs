@@ -96,7 +96,7 @@ impl Workbench {
             default: 0,
             icon: AlertIcon::Question,
             do_not_ask: None,
-            help: false,
+            help: None,
         };
         let (workbench, handle) = (cx.weak_entity(), self.main_window);
         let answered = move |choice, cx: &mut App| {

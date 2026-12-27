@@ -489,7 +489,7 @@ fn ask_about_folder(
     let form = content.read(cx).form(window, cx);
     let options = DialogOptions {
         content_min_size: Some(form.minimum_size()),
-        help: true,
+        help: Some("Reformat Code on Directory Dialog"),
         ..DialogOptions::new(message("messages.CodeStyleBundle", "process.reformat.code", &[], cx), content.clone(), form.preferred_size())
     };
     let chosen = move |cx: &mut App| {
@@ -561,7 +561,7 @@ fn ask_about_imports(folder: PathBuf, has_changes: bool, workbench: &Workbench, 
     let form = content.read(cx).form(window, cx);
     let options = DialogOptions {
         content_min_size: Some(form.minimum_size()),
-        help: true,
+        help: Some("editing.manageImports"),
         ..DialogOptions::new(text("process.optimize.imports", cx), content.clone(), form.preferred_size())
     };
     // It isn't kept for the next time.

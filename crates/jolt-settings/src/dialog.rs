@@ -18,12 +18,13 @@ use gpui::{
     Subscription, WeakEntity, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 use jolt_ui::breadcrumbs::{Breadcrumbs, Crumb};
-use jolt_ui::button::{Button, HelpButton};
+use jolt_ui::button::Button;
 use jolt_ui::dialog::DialogPlace;
 use jolt_ui::dialog::{FocusNextComponent, FocusPreviousComponent};
 use jolt_ui::field_extensions::Extension;
 use jolt_ui::form::BorderedField;
 use jolt_ui::help_tooltip::HelpTooltip;
+use jolt_ui::help_topics::HelpTopics;
 use jolt_ui::link_label::{ACTION_FOCUS_INSET, LinkLabel};
 use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::search_history::SearchHistory;
@@ -35,7 +36,7 @@ use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, icon};
 use crate::storage::AppProperties;
 
 use crate::pages::Page;
-use crate::registry::{self, SettingsNode};
+use crate::registry::{self, SettingsNode, help_topic};
 use crate::spotlight::Spotlight;
 
 pub const TITLE: &str = "Settings";
@@ -782,7 +783,7 @@ pub(crate) fn show_error(message: SharedString, window: &mut Window, cx: &mut Ap
         default: 0,
         icon: AlertIcon::Error,
         do_not_ask: None,
-        help: false,
+        help: None,
     };
     AlertDialog::show(options, window, |_, _| {}, cx);
 }
@@ -860,6 +861,7 @@ impl Render for SettingsDialog {
             .on_action(|_: &FocusNextComponent, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPreviousComponent, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(Self::perform))
+            .on_key_down(cx.listener(|this, event, _, cx| HelpTopics::key(Some(&help_topic(this.selected)), event, cx)))
             .size_full()
             .flex()
             .flex_col()
@@ -1172,6 +1174,8 @@ impl SettingsDialog {
         let ok = Button::new("ok", "OK").default_button(true);
         let ok = ok.on_click(cx.listener(|this, _, window, cx| this.confirm(&Confirm, window, cx)));
         let buttons = if jolt_ui::dialog::is_mac_like(cx) { [cancel, apply, ok] } else { [ok, cancel, apply] };
+        // `SettingsEditor.setHelpTooltip`.
+        let help = HelpTooltip::new("").description(HelpTopics::description(cx));
         div()
             .h(px(jolt_ui::button::height(cx) + 2. * BUTTON_PANEL_Y))
             .w_full()
@@ -1179,7 +1183,7 @@ impl SettingsDialog {
             .flex()
             .pt(px(8.))
             .px(px(12.))
-            .child(div().pt(px(3.)).child(jolt_ui::unported::wrap(HelpButton::new("help"), true)))
+            .child(div().pt(px(3.)).child(HelpTopics::button_with("help", help_topic(self.selected), help, cx)))
             .child(div().flex_1())
             .child(div().flex().gap(px(6.)).children(buttons))
     }

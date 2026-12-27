@@ -352,7 +352,7 @@ pub(crate) fn paste_from_history(root: &std::path::Path, window: &mut Window, cx
         buttons,
         button_order: ButtonOrder::Reversed,
         focus: Some(chooser.read(cx).focus_handle(cx)),
-        help: true,
+        help: Some("ixPasteSelected"),
         content_min_size: Some(ContentChooser::minimum_size()),
         place: Some(jolt_settings::window_state::dialog_place(root, PASTE_KEY, window, cx)),
         // `doOKAction`.

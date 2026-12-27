@@ -329,7 +329,7 @@ pub(crate) fn show(
     let options = DialogOptions {
         content_min_size: Some(size(MIN_WIDTH, content_size.height)),
         buttons: vec![DialogButton::new("Cancel"), DialogButton::default("OK").enabled_when(move |cx| ok.read(cx).shortcut.is_some())],
-        help: true,
+        help: Some("preferences.keymap.shortcut"),
         content_border: false,
         pack: Some(Follow::Minimum(Rc::new(move |cx| size(MIN_WIDTH, pack.read(cx).height(cx))))),
         focus: Some(content.read(cx).first.focus_handle(cx)),

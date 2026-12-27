@@ -137,7 +137,7 @@ fn rewriting(manager: &Manager, kind: BookmarkType, allowed: &Bookmark, window: 
         icon: AlertIcon::Warning,
         // `DoNotAskOption.Adapter`, IdeCoreBundle `dialog.options.do.not.ask`.
         do_not_ask: Some("Don't ask again".into()),
-        help: false,
+        help: None,
     };
     let manager = manager.clone();
     let answered = move |choice, checked, cx: &mut App| {

@@ -212,7 +212,7 @@ fn conflict_alert(message: SharedString, cx: &App) -> AlertOptions {
         default: 0,
         icon: AlertIcon::Warning,
         do_not_ask: None,
-        help: false,
+        help: None,
     }
 }
 

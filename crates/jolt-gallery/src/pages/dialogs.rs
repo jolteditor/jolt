@@ -53,7 +53,7 @@ pub fn dialogs(_: &mut Window, cx: &mut App) -> Content {
                 let content = cx.new(|_| Message("The dialog's content, which its owner draws."));
                 let options = DialogOptions {
                     buttons: vec![DialogButton::new("Cancel"), DialogButton::default("OK").enabled_when(move |_| !error)],
-                    help: true,
+                    help: Some("remotes"),
                     error: error.then(|| std::rc::Rc::new(|_: &App| Some("Name is empty".into())) as _),
                     modal: false,
                     ..DialogOptions::new("Edit Remote", content, size(340., 60.))
@@ -70,7 +70,7 @@ pub fn dialogs(_: &mut Window, cx: &mut App) -> Content {
                     default: 0,
                     icon,
                     do_not_ask: ask.then(|| "Don't ask again".into()),
-                    help: false,
+                    help: matches!(icon, AlertIcon::Warning).then_some("unsaved changes"),
                 };
                 AlertDialog::show(options, window, |result, cx| say(format!("Closed the dialog: {result:?}"), cx), cx);
             })

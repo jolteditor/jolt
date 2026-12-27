@@ -196,8 +196,8 @@ pub struct AlertOptions {
     pub icon: AlertIcon,
     /// The "do not ask" check box's text (`setDoNotAskOption`), if any.
     pub do_not_ask: Option<SharedString>,
-    /// Whether the dialog has a help button (`help`).
-    pub help: bool,
+    /// The topic of its help (`getHelpId`); with one it has a help button.
+    pub help: Option<&'static str>,
 }
 
 type CloseHandler = Box<dyn FnOnce(Option<usize>, bool, &mut App)>;
@@ -211,7 +211,7 @@ pub struct AlertDialog {
     /// The check box's text in lines, and whether it is checked.
     do_not_ask: Option<Vec<SharedString>>,
     checked: bool,
-    help: bool,
+    help: Option<&'static str>,
     on_close: Option<CloseHandler>,
     focus_handle: FocusHandle,
     /// The options' buttons' focus handles.
@@ -405,13 +405,13 @@ impl Render for AlertDialog {
             )
         });
         // `AlertDialog`'s layout: the help button under the icon, centered on the buttons' row.
-        let help = self.help.then(|| {
+        let help = self.help.map(|topic| {
             let help_size = crate::button::HELP_SIZE;
             not_draggable(div())
                 .absolute()
                 .left(px(LEFT + (ICON_SIZE - help_size) / 2.))
                 .top(px(buttons_top + ((button::height(cx) - help_size) / 2.).trunc()))
-                .child(crate::unported::wrap(crate::button::HelpButton::new("alert-help"), true))
+                .child(crate::help_topics::HelpTopics::button("alert-help", topic, cx))
         });
         // `sortActionsOnMac` reverses the options; the buttons sit at the right.
         let mut order: Vec<usize> = (0..self.options.len()).collect();
@@ -474,6 +474,10 @@ impl Render for AlertDialog {
             .on_action(cx.listener(|this, _: &FocusNextButton, window, cx| this.focus_button(true, window, cx)))
             .on_action(|_: &crate::dialog::FocusNextComponent, window, cx| window.focus_next(cx))
             .on_action(|_: &crate::dialog::FocusPreviousComponent, window, cx| window.focus_prev(cx))
+            .on_key_down({
+                let help = self.help;
+                move |event, _, cx| crate::help_topics::HelpTopics::key(help, event, cx)
+            })
             .size_full()
             .relative()
             .bg(background)

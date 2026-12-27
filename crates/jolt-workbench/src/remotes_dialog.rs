@@ -203,7 +203,7 @@ impl RemotesDialog {
             default: 0,
             icon: jolt_ui::alert_dialog::AlertIcon::Question,
             do_not_ask: None,
-            help: false,
+            help: None,
         };
         let this = cx.weak_entity();
         let handle = window.window_handle();
@@ -312,7 +312,7 @@ impl RemotesDialog {
                             default: 0,
                             icon: jolt_ui::alert_dialog::AlertIcon::Error,
                             do_not_ask: None,
-                            help: false,
+                            help: None,
                         };
                         jolt_ui::alert_dialog::AlertDialog::show(options, window, |_, _| {}, cx);
                     })

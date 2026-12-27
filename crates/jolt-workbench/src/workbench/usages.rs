@@ -162,7 +162,7 @@ impl Workbench {
                     default: 0,
                     icon: jolt_ui::alert_dialog::AlertIcon::Warning,
                     do_not_ask: None,
-                    help: false,
+                    help: None,
                 };
                 let view = view.downgrade();
                 jolt_ui::alert_dialog::AlertDialog::show(

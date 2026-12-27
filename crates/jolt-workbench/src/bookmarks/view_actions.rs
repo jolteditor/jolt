@@ -383,7 +383,7 @@ impl BookmarksView {
             icon: AlertIcon::Warning,
             // `DoNotAskOption.Adapter`, IdeCoreBundle `dialog.options.do.not.ask`.
             do_not_ask: Some("Don't ask again".into()),
-            help: false,
+            help: None,
         };
         let answered = move |choice: Option<usize>, checked: bool, cx: &mut App| {
             if choice == Some(0) {

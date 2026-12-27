@@ -841,6 +841,8 @@ pub fn save_as_live_template(root: &Path, title: SharedString, template: LiveTem
 }
 
 impl SinglePage for LiveTemplatesPage {
+    const HELP: &'static str = "editing.templates";
+
     fn set_width(&mut self, width: f32) {
         self.width = width;
     }

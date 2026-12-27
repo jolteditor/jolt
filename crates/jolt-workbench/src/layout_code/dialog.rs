@@ -252,7 +252,7 @@ fn open(
             DialogButton::new("Cancel"),
             DialogButton::default(message(CODE_INSIGHT, "reformat.code.accept.button.text", &[], cx)),
         ],
-        help: true,
+        help: Some("editing.codeReformatting"),
         ..DialogOptions::new(
             message(CODE_INSIGHT, "dialog.title.reformat.file.0", &[&name], cx),
             content.clone(),

@@ -292,7 +292,7 @@ pub(crate) fn reopen_project(path: PathBuf, frame: gpui::AnyWindowHandle, cx: &m
             default: 0,
             icon: jolt_ui::alert_dialog::AlertIcon::Error,
             do_not_ask: None,
-            help: false,
+            help: None,
         };
         let removed = path.clone();
         let shown = frame.update(cx, |_, window, cx| {

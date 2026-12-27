@@ -173,7 +173,7 @@ pub fn confirm_undo(question: String, redo: bool, undo: impl FnOnce(&mut App) + 
         default: 0,
         icon: jolt_ui::alert_dialog::AlertIcon::Question,
         do_not_ask: None,
-        help: false,
+        help: None,
     };
     let answered = move |choice, cx: &mut App| {
         if choice == Some(0) {

@@ -220,7 +220,7 @@ pub(crate) fn show_error(
         default: 0,
         icon: jolt_ui::alert_dialog::AlertIcon::Error,
         do_not_ask: None,
-        help: false,
+        help: None,
     };
     jolt_ui::alert_dialog::AlertDialog::show(options, window, answered, cx);
 }
@@ -284,13 +284,13 @@ impl Render for RefactoringMessage {
     }
 }
 
-/// `CommonRefactoringUtil.showErrorMessage`: a refactoring that cannot go on says why.
-pub(crate) fn show_refactoring_error(title: &str, message: String, window: &mut Window, cx: &mut App) {
+/// `CommonRefactoringUtil.showErrorMessage`: a refactoring that cannot go on says why, with the topic of its help.
+pub(crate) fn show_refactoring_error(title: &str, message: String, help: &'static str, window: &mut Window, cx: &mut App) {
     let content = RefactoringMessage { lines: message.lines().map(|line| SharedString::from(line.to_owned())).collect() };
     let content_size = content.preferred_size(window, cx);
     let options = jolt_ui::dialog::DialogOptions {
         buttons: vec![jolt_ui::dialog::DialogButton::default("OK")],
-        help: true,
+        help: Some(help),
         ..jolt_ui::dialog::DialogOptions::new(title.to_owned(), cx.new(|_| content), content_size)
     };
     jolt_ui::dialog::DialogWrapper::open(options, window, |_, _| {}, cx);

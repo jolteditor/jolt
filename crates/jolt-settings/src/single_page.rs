@@ -18,6 +18,9 @@ use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
 const SOUTH_LINE: f32 = 1.;
 
 pub(crate) trait SinglePage: Render {
+    /// The topic of its help (`getHelpTopic`).
+    const HELP: &'static str;
+
     fn set_width(&mut self, width: f32);
     fn is_modified(&self, cx: &App) -> bool;
     /// Applies the changes, or tells why it can't.
@@ -74,7 +77,7 @@ pub(crate) fn open_modeless<P: SinglePage>(
     let options = DialogOptions {
         place: Some(crate::window_state::dialog_place(root, &dimension_key(name), window, cx)),
         content_min_size: Some(least),
-        help: true,
+        help: Some(P::HELP),
         modal: false,
         buttons: vec![
             cancel,
@@ -118,7 +121,7 @@ pub(crate) fn open<P: SinglePage>(
         place: Some(crate::window_state::dialog_place(root, &key, window, cx)),
         content_min_size: Some(around(least)),
         content_border: false,
-        help: true,
+        help: Some(P::HELP),
         buttons: vec![DialogButton::new("Cancel"), DialogButton::default("OK")],
         before_close: Some(Rc::new(move |result, window, cx| result != DialogResult::Button(1) || apply(&page, window, cx))),
         ..DialogOptions::new(title, content, around(preferred))

@@ -15,7 +15,8 @@ use gpui::{
     div, point, px, size,
 };
 
-use crate::button::{Button, HelpButton};
+use crate::button::Button;
+use crate::help_topics::HelpTopics;
 use crate::{ActiveTheme, button};
 
 /// The title bar's height on macOS, where the content fills the window under a transparent title
@@ -359,7 +360,7 @@ pub struct DialogWrapper {
     /// The window it opened over.
     owner: Option<gpui::AnyWindowHandle>,
     buttons: Vec<DialogButton>,
-    help: bool,
+    help: Option<&'static str>,
     content_border: bool,
     south_insets: SouthInsets,
     south_additional: Option<SouthAdditional>,
@@ -486,7 +487,8 @@ pub struct DialogOptions {
     /// In macOS's order, but for the dialogs whose `button_order` says otherwise.
     pub buttons: Vec<DialogButton>,
     pub button_order: ButtonOrder,
-    pub help: bool,
+    /// The topic of its help (`getHelpId`); with one it has a help button.
+    pub help: Option<&'static str>,
     /// Whether the content sits inside the content pane's insets (`createContentPaneBorder`), or
     /// fills the dialog's sides and top as it does when that border is null.
     pub content_border: bool,
@@ -521,7 +523,7 @@ impl DialogOptions {
             window_min_size: None,
             buttons: Vec::new(),
             button_order: ButtonOrder::default(),
-            help: false,
+            help: None,
             content_border: true,
             south_insets: SouthInsets::default(),
             south_additional: None,
@@ -540,7 +542,7 @@ impl DialogOptions {
     fn has_south(&self) -> bool {
         !self.buttons.is_empty()
             || !self.left_buttons.is_empty()
-            || self.help
+            || self.help.is_some()
             || self.south_additional.is_some()
             || self.do_not_ask.is_some()
     }
@@ -581,7 +583,7 @@ impl DialogWrapper {
                 + BUTTON_GAP * (options.left_buttons.len() - 1) as f32
                 + SOUTH_GROUP_GAP
         };
-        let south_width = (if options.help { HELP_WIDTH } else { 0. })
+        let south_width = (if options.help.is_some() { HELP_WIDTH } else { 0. })
             + options.do_not_ask.as_ref().map_or(0., |option| crate::checkbox::CheckBox::width(&option.text, &*cx, cx) + SOUTH_GROUP_GAP)
             + left_buttons_width
             + options.south_additional.as_ref().map_or(0., |panel| panel.width)
@@ -827,6 +829,24 @@ impl DialogWrapper {
         );
     }
 
+    /// `registerKeyboardShortcuts`: the keys that nothing in the dialog took.
+    fn key_down(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        HelpTopics::key(self.help, event, cx);
+        let next = match event.keystroke.key.as_str() {
+            "left" => false,
+            "right" => true,
+            _ => return,
+        };
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        // `focusButton`, among the enabled ones in the order they show.
+        let left = self.left_buttons.iter().enumerate();
+        let shown = left.chain(self.button_order.iter().map(|&index| (self.left_buttons.len() + index, &self.buttons[index])));
+        let buttons: Vec<_> = shown.filter(|(_, button)| button.is_enabled(cx)).map(|(at, _)| self.button_focus[at].clone()).collect();
+        crate::alert_dialog::focus_button(&buttons, next, window, cx);
+    }
+
     fn cancel(&mut self, _: &CancelDialog, window: &mut Window, cx: &mut Context<Self>) {
         self.close(DialogResult::Cancel, window, cx);
     }
@@ -1067,6 +1087,7 @@ impl Render for DialogWrapper {
             .on_action(|_: &FocusNextComponent, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPreviousComponent, window, cx| window.focus_prev(cx))
             .on_modifiers_changed(|_, _, cx| _ = crate::menu_bar::alt_alone(cx))
+            .on_key_down(cx.listener(Self::key_down))
             .size_full()
             .flex()
             .flex_col()
@@ -1102,9 +1123,11 @@ impl Render for DialogWrapper {
                     .pt(px(south_insets.top))
                     .pb(px(south_insets.bottom))
                     .px(px(south_insets.side))
-                    .children(self.help.then(|| {
-                        div().pt(px((south_height - HELP_WIDTH) / 2.)).child(crate::unported::wrap(HelpButton::new("dialog-help"), true))
-                    }))
+                    .children(
+                        self.help.map(|topic| {
+                            div().pt(px((south_height - HELP_WIDTH) / 2.)).child(HelpTopics::button("dialog-help", topic, cx))
+                        }),
+                    )
                     .children(do_not_ask)
                     .children(south_additional)
                     .children(left_buttons)

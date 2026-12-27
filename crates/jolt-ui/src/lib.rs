@@ -52,6 +52,7 @@ pub mod got_it_tooltip;
 pub mod grid_layout_manager;
 pub mod gui_form;
 pub mod help_tooltip;
+pub mod help_topics;
 pub mod highlight_hover_popup;
 pub mod hover;
 pub mod html;

@@ -91,7 +91,7 @@ pub fn buttons(_: &mut Window, _: &mut App) -> Content {
                         "Colors of its own",
                         Button::new("colors", "Commit").colors(background, border, text).on_click(pressed("Commit")),
                     ),
-                    control("Help", HelpButton::new("help")),
+                    control("Help", HelpButton::new("help").on_click(pressed("the help button"))),
                     control("Not working yet", Button::new("unported", "Later").unported()),
                 ],
             ),

@@ -84,6 +84,48 @@ const PROJECT_PAGES: &[&str] = &[
     "actions.on.save",
 ];
 
+/// The topics of the pages' help (`getHelpTopic`) where they aren't the pages' ids; some have none.
+const HELP_TOPICS: &[(&str, Option<&str>)] = &[
+    ("preferences.accessibility", Some("settings.accessibility")),
+    ("consents", Some("preferences.usage.statistics")),
+    ("ide.date.format", Some("reference.date.formats")),
+    ("preferences.language.and.region", Some("language-region-settings")),
+    ("http.certificates", Some("reference.idesettings.server.certificates")),
+    ("preferences.externalDependencies", Some("Required_Plugin")),
+    ("trusted.hosts", Some("Project_security")),
+    ("com.intellij.platform.ide.impl.presentationAssistant.PresentationAssistantConfigurable", None),
+    ("editor.preferences.appearance", Some("reference.settingsdialog.IDE.editor.appearance")),
+    ("editor.breadcrumbs", Some("reference.settings.editor.general.breadcrumbs")),
+    ("editor.preferences.completion", Some("reference.settingsdialog.IDE.editor.code.completion")),
+    ("editor.preferences.completion.popup", Some("reference.settingsdialog.IDE.editor.code.completion")),
+    ("editor.preferences.completion.inline", Some("reference.settingsdialog.IDE.editor.completion.inline")),
+    ("editor.preferences.folding", Some("reference.settingsdialog.IDE.editor.code.folding")),
+    ("editor.preferences.tabs", Some("reference.settingsdialog.IDE.editor.tabs")),
+    ("editor.preferences.gutterIcons", Some("reference.settings.editor.gutter.icons")),
+    ("editor.preferences.smartKeys", Some("reference.settingsdialog.IDE.editor.smartkey")),
+    ("editor.preferences.webOptions", Some("reference.settings.editor.smart.keys.web")),
+    ("editor.stickyLines", None),
+    ("editor.preferences.fonts.default", Some("reference.settingsdialog.IDE.editor.colors")),
+    ("preferences.sourceCode", Some("reference.settingsdialog.IDE.globalcodestyle")),
+    ("Errors", Some("preferences.inspections")),
+    ("fileTemplates", Some("fileTemplates.templates")),
+    ("File.Encoding", Some("reference.settingsdialog.project.file.encodings")),
+    ("inlay.hints", Some("settings.inlays")),
+    ("editor.reader.mode", Some("settings.reader.mode")),
+    ("project.propVCSSupport.DirectoryMappings", Some("project.propVCSSupport.Mappings")),
+    ("project.propVCSSupport.CommitDialog", Some("reference.settings.VCS.CommitDialog")),
+    ("Shelf.Project.Settings", Some("project.propVCSSupport.Shelf")),
+    ("file.status.colors", Some("reference.versionControl.highlight")),
+    ("vcs.log", Some("reference.settings.VCS.Log")),
+    ("vcs.Git", Some("project.propVCSSupport.VCSs.Git")),
+    ("build.tools", Some("Settings_Build_Tools")),
+    ("project.propDebugger", Some("reference.idesettings.debugger")),
+    ("analysis.ignore.defaults", None),
+    ("actions.on.save", Some("settings.actions.on.save")),
+    ("settings.sync", None),
+    ("advanced.settings", Some("Advanced_settings")),
+];
+
 const ROOT: &str = "root";
 const IDE: &str = "messages.IdeBundle";
 const APPLICATION: &str = "messages.ApplicationBundle";
@@ -239,6 +281,19 @@ impl SettingsNode {
     }
 }
 
+/// The topic of the page's or the group's help, or of the first one above it that has any (`SettingsEditor.getHelpTopic`).
+pub fn help_topic(id: &str) -> String {
+    if GROUPS.iter().any(|group| group.id == id) {
+        return format!("configurable.group.{id}.help.topic");
+    }
+    let Some(page) = pages().find(|page| page.id == id) else { return "preferences".to_owned() };
+    let own = match HELP_TOPICS.iter().find(|(page, _)| *page == id) {
+        Some((_, topic)) => *topic,
+        None => Some(id).filter(|_| page.parent != color_scheme::ID),
+    };
+    own.map_or_else(|| help_topic(page.parent), str::to_owned)
+}
+
 /// The bundled message bundles the pages' names come from.
 pub fn bundles() -> Bundles {
     let mut bundles = Bundles::default();
@@ -352,6 +407,17 @@ mod tests {
 
     fn names(nodes: &[SettingsNode]) -> Vec<&str> {
         nodes.iter().map(|node| node.name.as_str()).collect()
+    }
+
+    /// The reference build's.
+    #[test]
+    fn pages_without_help_have_their_parents() {
+        assert_eq!(help_topic("preferences.keymap"), "preferences.keymap");
+        assert_eq!(help_topic("editor.preferences.tabs"), "reference.settingsdialog.IDE.editor.tabs");
+        assert_eq!(help_topic("editor.stickyLines"), "preferences.editor");
+        assert_eq!(help_topic(color_scheme::PAGES[0].id), color_scheme::ID);
+        assert_eq!(help_topic("analysis.ignore.defaults"), "configurable.group.language.help.topic");
+        assert_eq!(help_topic("settings.sync"), "preferences");
     }
 
     #[test]
