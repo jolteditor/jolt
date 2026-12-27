@@ -117,7 +117,7 @@ impl ActionSystem {
             }
         }
 
-        apply_keymap_operations(&mut keymaps, &registry.keymap_operations);
+        apply_keymap_operations(&mut keymaps, &registry.keymap_operations, &registry.shortcut_bindings);
         let toggles = Upstream::get(TOGGLES).map(|file| String::from_utf8_lossy(&file.data).into_owned()).unwrap_or_default();
         let toggles: std::collections::HashSet<_> = toggles.lines().filter(|line| !line.starts_with('#')).map(str::to_owned).collect();
         let system = Self {
@@ -204,18 +204,20 @@ impl ActionSystem {
 }
 
 /// Applies the shortcuts action descriptors add to keymaps. When a keymap does not list the
-/// action yet, it starts from what it inherits, as `KeymapImpl.addShortcut` does: its parent's
+/// action yet, it starts from those the keymap itself has for the action whose shortcuts it takes (`bindings`), else from
+/// what it inherits, as `KeymapImpl.addShortcut` does: its parent's
 /// shortcuts as the keymap sees them (`getParentShortcuts`), Control and Command swapped for a
 /// macOS keymap (`MacOSDefaultKeymap.convertShortcutFromParent`), so that a removal there matches.
-fn apply_keymap_operations(keymaps: &mut [Keymap], operations: &[KeymapOperation]) {
+fn apply_keymap_operations(keymaps: &mut [Keymap], operations: &[KeymapOperation], bindings: &[(String, String)]) {
     for operation in operations {
         let Some(index) = keymaps.iter().position(|keymap| keymap.name == operation.keymap) else { continue };
         if !keymaps[index].shortcuts.contains_key(&operation.action_id) {
-            // The keymap doesn't list the action, so what it resolves to is what it inherits.
-            let inherited = ResolvedKeymap::resolve(&operation.keymap, keymaps)
-                .map(|keymap| keymap.shortcuts(&operation.action_id).to_vec())
-                .unwrap_or_default();
-            keymaps[index].shortcuts.insert(operation.action_id.clone(), inherited);
+            let bound = bindings.iter().find(|(id, _)| *id == operation.action_id);
+            let shortcuts = bound.and_then(|(_, source)| keymaps[index].shortcuts.get(source).cloned()).or_else(|| {
+                // The keymap doesn't list the action, so what it resolves to is what it inherits.
+                Some(ResolvedKeymap::resolve(&operation.keymap, keymaps)?.shortcuts(&operation.action_id).to_vec())
+            });
+            keymaps[index].shortcuts.insert(operation.action_id.clone(), shortcuts.unwrap_or_default());
         }
         let shortcuts = keymaps[index].shortcuts.get_mut(&operation.action_id).expect("inserted above");
         match (&operation.shortcut, operation.remove, operation.replace_all) {
@@ -243,6 +245,25 @@ mod tests {
                 MenuEntry::Separator => None,
             })
             .collect()
+    }
+
+    /// As the reference's keymap for macOS has them.
+    #[test]
+    fn own_shortcuts_join_the_borrowed_ones() {
+        let system = ActionSystem::load_bundled(MAC_KEYMAP);
+        for (id, expected) in [
+            ("Table-selectFirstRow", "cmd-home cmd-up"),
+            ("Table-selectLastRowExtendSelection", "shift-cmd-end shift-cmd-down"),
+            ("Table-selectNextRow", "down ctrl-n"),
+            ("Table-selectLastColumn", "alt-right ctrl-alt-f"),
+            ("List-selectLastRow", "alt-down"),
+            ("List-scrollDown", "pagedown"),
+            ("Tree-selectLast", "cmd-end"),
+            ("Tree-selectNextSibling", ""),
+        ] {
+            let shortcuts = system.keymap.shortcuts(id).iter().map(|shortcut| shortcut.first.to_string()).collect::<Vec<_>>();
+            assert_eq!(shortcuts.join(" "), expected, "{id}");
+        }
     }
 
     #[test]

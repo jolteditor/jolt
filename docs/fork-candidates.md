@@ -2965,3 +2965,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   (`InlineViewEx.modelToView`). It is one pixel of dots in the selection's pale color, which can hardly be seen.
 - **Jolt:** the same (`place_links` and `outline` in `documentation_pane.rs`).
 - **Fork:** a focus ring around each part of the link.
+
+### Extending the selection where one row can be selected
+
+- **IntelliJ:** in a tree where one row can be selected, ⇧Down leaves the selection where it is and moves only the lead, which can't be
+  seen; ⇧Up moves the selection. The next Down goes on from the lead (`TreeAction.select`). In such a table ⌘A selects the last row
+  and keeps the lead (`JTable.selectAll`), so Down then goes on from the row selected before.
+- **Jolt:** the same (`go_to` in `tree.rs`, `table_key` in `table.rs`).
+- **Fork:** the keys with ⇧ move the selection, as in lists; ⌘A does nothing.

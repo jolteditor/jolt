@@ -219,6 +219,13 @@ impl ListSelection {
         }
     }
 
+    /// `JTable.selectAll` of `count` rows where one can be selected, which is then the last.
+    pub fn select_last(&mut self, count: usize) {
+        if count > 0 {
+            self.rows = BTreeSet::from([count - 1]);
+        }
+    }
+
     /// `JTable.changeSelection` for a table that selects rows: a click selects its row alone; with
     /// `toggle` (the menu shortcut key) it adds or removes the row; with `extend` (Shift) it
     /// selects the rows from the anchor, and with both it adds them, or removes them while the

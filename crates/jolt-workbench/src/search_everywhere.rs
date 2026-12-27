@@ -1224,6 +1224,13 @@ impl SearchEverywhere {
                 self.set_text(&text, cx);
             }
             "pagedown" | "pageup" if plain => self.scroll_list(stroke.key == "pagedown", cx),
+            // `ScrollingUtil.installMoveUpAction` and `installMoveDownAction`.
+            _ if !in_mask && !self.preview.read(cx).is_focused(window, cx) && matches("EditorDown", cx) => {
+                self.move_selection(true, false, cx)
+            }
+            _ if !in_mask && !self.preview.read(cx).is_focused(window, cx) && matches("EditorUp", cx) => {
+                self.move_selection(false, false, cx)
+            }
             _ if matches("NextTab", cx) => self.select_tab(next, cx),
             _ if matches("PreviousTab", cx) => self.select_tab(previous, cx),
             _ if matches("GotoFile", cx) => self.show_tab(FILES, cx),

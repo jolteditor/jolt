@@ -164,6 +164,8 @@ pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
         (jolt_ui::list_selection::SCROLLING_KEY_CONTEXT, jolt_ui::list_selection::ACTIONS.iter().map(|(id, _)| *id).collect()),
         ("ChangesTree > Tree", changes_tree::ACTIONS_BELOW_THE_TREE.to_vec()),
         (jolt_ui::tree::KEY_CONTEXT, jolt_ui::tree::ACTIONS.to_vec()),
+        (jolt_ui::jb_list::KEY_CONTEXT, jolt_ui::jb_list::ACTIONS.iter().map(|(id, _)| *id).collect()),
+        (jolt_ui::table::KEY_CONTEXT, jolt_ui::table::ACTIONS.iter().map(|(id, _)| *id).collect()),
         (jolt_editor::SEARCH_BAR_KEY_CONTEXT, jolt_editor::SEARCH_BAR_ACTIONS.to_vec()),
         (jolt_editor::SEARCH_BAR_FIELD_KEY_CONTEXT, jolt_editor::SEARCH_BAR_ACTIONS.to_vec()),
         // Bound at the tree itself: gpui takes a shortcut without a context, as the menus' are, for the innermost one's.

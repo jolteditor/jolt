@@ -5,6 +5,7 @@
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/DarculaTableHeaderUI.java
 // - platform/core-ui/src/ui/TableCellState.java
 // - platform/platform-api/src/com/intellij/ui/hover/TableHoverListener.java
+// - platform/platform-impl/src/com/intellij/ui/TableActions.java
 // - platform/platform-impl/src/com/intellij/ui/TableExpandableItemsHandler.java
 // - platform/platform-impl/src/com/intellij/ui/TableHeaderExpandableItemsHandler.java
 
@@ -46,7 +47,32 @@ type EmptyLines = Rc<dyn Fn(&App) -> Vec<crate::status_text::StatusLine>>;
 
 actions!(table, [SelectPreviousRow, SelectNextRow, Enter]);
 
-const KEY_CONTEXT: &str = "JoltTable";
+/// The key context of a focused table, where the keymap's moves (`ACTIONS`) are bound too.
+pub const KEY_CONTEXT: &str = "JoltTable";
+
+/// `TableActions`, by whose shortcuts the keymap moves a table's selection, and the action of the table's action map each performs.
+pub const ACTIONS: [(&str, &str); 20] = [
+    ("Table-selectFirstRow", "selectFirstRow"),
+    ("Table-selectFirstRowExtendSelection", "selectFirstRowExtendSelection"),
+    ("Table-selectLastRow", "selectLastRow"),
+    ("Table-selectLastRowExtendSelection", "selectLastRowExtendSelection"),
+    ("Table-selectPreviousRow", "selectPreviousRow"),
+    ("Table-selectPreviousRowExtendSelection", "selectPreviousRowExtendSelection"),
+    ("Table-selectNextRow", "selectNextRow"),
+    ("Table-selectNextRowExtendSelection", "selectNextRowExtendSelection"),
+    ("Table-selectFirstColumn", "selectFirstColumn"),
+    ("Table-selectLastColumn", "selectLastColumn"),
+    ("Table-selectFirstColumnExtendSelection", "selectFirstColumnExtendSelection"),
+    ("Table-selectLastColumnExtendSelection", "selectLastColumnExtendSelection"),
+    ("Table-selectPreviousColumn", "selectPreviousColumn"),
+    ("Table-selectPreviousColumnExtendSelection", "selectPreviousColumnExtendSelection"),
+    ("Table-selectNextColumn", "selectNextColumn"),
+    ("Table-selectNextColumnExtendSelection", "selectNextColumnExtendSelection"),
+    ("Table-scrollUpChangeSelection", "scrollUpChangeSelection"),
+    ("Table-scrollUpExtendSelection", "scrollUpExtendSelection"),
+    ("Table-scrollDownChangeSelection", "scrollDownChangeSelection"),
+    ("Table-scrollDownExtendSelection", "scrollDownExtendSelection"),
+];
 
 /// `BasicTableUI`'s keys for a table that selects rows. Enter isn't among them
 /// (`LookAndFeelThemeAdapter`, which leaves out its `selectNextRowCell`), but ends a speed search.
@@ -1301,13 +1327,31 @@ impl Table {
         if !self.enabled || !self.look.selectable {
             return;
         }
-        if key.action == "selectAll" && self.multiple && self.select_all_found(cx) {
+        if key.action == "selectAll" && !self.multiple {
+            // `JTable.selectAll` keeps the lead.
+            let mut selection = self.selection.clone();
+            selection.select_last(self.row_count);
+            self.set_selection(selection, cx);
+            return cx.notify();
+        }
+        if key.action == "selectAll" && self.select_all_found(cx) {
             return;
         }
         self.lead_column();
         self.perform_action(&key.action, cx);
         if let Some(lead) = self.selection.lead().filter(|_| !self.multiple) {
             self.set_selection(ListSelection::single(lead), cx);
+        }
+    }
+
+    /// One of `ACTIONS`, for the keymap. They are off while the speed search shows, which has keys of its own.
+    fn keymap_action(&mut self, action: &crate::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        let action = ACTIONS.iter().find(|(id, _)| action.id == *id).map(|(_, action)| *action);
+        match action.filter(|_| !self.speed_search.is_active()) {
+            Some("selectPreviousRow") => self.select_previous_row(&SelectPreviousRow, window, cx),
+            Some("selectNextRow") => self.select_next_row(&SelectNextRow, window, cx),
+            Some(action) => self.table_key(&TableKey { action: action.into() }, window, cx),
+            None => cx.propagate(),
         }
     }
 
@@ -1920,6 +1964,7 @@ impl Table {
             .on_action(cx.listener(Self::select_next_row))
             .on_action(cx.listener(Self::enter))
             .on_action(cx.listener(Self::table_key))
+            .on_action(cx.listener(Self::keymap_action))
             .map(|table| Self::with_copy_keys(table, cx))
             .on_mouse_move(move |_, _, cx| scrollbar.update(cx, |bar, cx| bar.pane_mouse_moved(cx)))
             .on_mouse_down(
@@ -2435,6 +2480,45 @@ mod tests {
             });
             assert_eq!(states.collect::<Vec<_>>().join(" "), expected, "{keys}");
         }
+    }
+
+    /// The selected row and the lead's row and column after each of the keymap's actions, as in the reference's table.
+    #[gpui::test]
+    fn actions_move_the_selection(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Light", cx).expect("the theme");
+            bind_keys(cx);
+        });
+        let (table, mut cx) = cx.add_window_view(|window, cx| {
+            let columns = ["a", "b", "c"].map(|name| TableColumn::new(name, 75.));
+            let mut table = Table::new(columns.into(), |_, _, _, _, _| crate::tree::paint_nothing(), cx);
+            table.set_row_count(30, cx);
+            table.select_rows(&[3], cx);
+            window.focus(&table.focus_handle, cx);
+            table
+        });
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
+        for (id, expected) in [
+            ("Table-selectNextRow", "4:4.0"),
+            ("Table-selectNextRowExtendSelection", "5:5.0"),
+            ("Table-selectPreviousRow", "4:4.0"),
+            ("Table-selectLastRow", "29:29.0"),
+            ("Table-selectFirstRow", "0:0.0"),
+            ("Table-selectNextColumn", "0:0.1"),
+            ("Table-selectLastColumn", "0:0.2"),
+            ("Table-selectPreviousColumn", "0:0.1"),
+            ("Table-selectFirstColumn", "0:0.0"),
+        ] {
+            cx.dispatch_action(crate::PerformAction { id: id.into() });
+            let state = table.read_with(cx, |table, _| {
+                let rows = table.selection().rows().map(|row| row.to_string()).collect::<Vec<_>>().join(",");
+                format!("{rows}:{}.{}", table.selection().lead().expect("a lead"), table.selected_column().expect("a column"))
+            });
+            assert_eq!(state, expected, "{id}");
+        }
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" });
+        table.read_with(cx, |table, _| assert_eq!((table.selection().single_row(), table.selection().lead()), (Some(29), Some(0))));
     }
 
     /// The selected rows, the lead's row and column, after each key.

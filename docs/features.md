@@ -431,6 +431,8 @@ Remotes, Actions on Save. The Git log has no header and drags its columns over i
 - **Differs:** in IntelliJ a double click sometimes does nothing; in Jolt it always fits the column.
 - **Works:** Tab, ⇧Tab and ⇧Enter go from cell to cell, round and round, or through the selected rows' cells if there are several;
   Left, Right, Home and End go along the row; ⌃Tab leaves the table in a dialog. The cell with the focus has a frame.
+- **Works:** the keymap's shortcuts for the caret (`TableActions`): on macOS ⌃N and ⌃P as Down and Up, ⌃F and ⌃B as Right and Left,
+  ⌥← and ⌥→ to the first and last cell, ⌘↑ and ⌘↓ to the first and last row.
 - **Checked** the keys against a plain table in the reference, in a unit test: Tab, ⇧Tab, Left, Right, End, from no cell, at the
   ends and with two rows selected.
 - **Not checked:** ⇧Enter and Home, which follow the source; ⌃Tab in Jolt's dialogs.
@@ -534,7 +536,8 @@ chooses its viewer with one.
 
 - **Works:**
   - The arrows, the page keys, Home and End; where several rows can be selected ⇧ extends the selection, and ⌘A selects all
-    (Ctrl+A on Windows and Linux), or those that a speed search finds.
+    (Ctrl+A on Windows and Linux), or those that a speed search finds. Where one row can be selected the keys with ⇧ move it.
+  - The keymap's shortcuts for the caret (`ListActions`), as ⌃N and ⌃P on macOS, and ⌥↑ and ⌥↓ to the first and last row.
   - Tab goes to a list and on to what follows it.
   - ⌘C (Ctrl+C, also Ctrl+Insert) copies the texts of the selected rows, a line each. Trees, tables (tabs between the cells) and
     combo boxes that aren't editable have it too (`copied_rows.rs`). A view with a Copy of its own keeps that.
@@ -838,7 +841,8 @@ chooses its viewer with one.
   - Rows, chevrons, the rounded selection joined across adjacent selected rows.
   - Single and multiple selection: Cmd/Ctrl click toggles, Shift click extends from the anchor.
   - Up, Down, Page Up, Page Down, Home, End, Left, Right, Enter, and Cmd+A (Ctrl+A off macOS) selecting every row; with Shift the
-    moves extend the selection. The keys are the keymap's.
+    moves extend the selection. The keys are the keymap's. Going to the parent without collapsing, and to the next and previous
+    sibling, have no shortcut until the Keymap page gives them one.
   - Clicks select without scrolling the row into view; keys scroll to it, at the first and last row with the space around them.
   - A right click below the rows opens the menu for what is selected.
   - The changes trees with check boxes: a click anywhere left of the icon ticks a row and selects it.
@@ -847,7 +851,8 @@ chooses its viewer with one.
   - A node that collapses closes those under it (IntelliJ's "When collapsing a node, also collapse all expanded nodes under it",
     which is on by default), and is selected if something under it was.
 - **Missing:** that setting itself, on the Advanced Settings page.
-- **Checked:** the Select Paths to Filter by dialog; collapsing over seven selections, against the reference's tree; the keys in the Project, Bookmarks and Keymap trees.
+- **Checked:** the Select Paths to Filter by dialog; collapsing over seven selections, against the reference's tree; the keys in the Project, Bookmarks and Keymap trees;
+  the keymap's actions on trees, tables and lists with one row and with several to select, against the reference's.
 - **Not checked:** the keys in the Structure, Find and Hierarchy trees.
 
 #### Tree tables

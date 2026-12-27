@@ -59,7 +59,7 @@ pub const KEY_CONTEXT: &str = "Tree";
 
 /// `TreeActions`, by whose shortcuts the keymap moves a tree's selection. (Those `TreeAction` has no counterpart of, such
 /// as `Tree-selectChildExtendSelection`, do nothing.)
-pub const ACTIONS: [&str; 14] = [
+pub const ACTIONS: [&str; 17] = [
     "Tree-selectFirst",
     "Tree-selectFirstExtendSelection",
     "Tree-selectLast",
@@ -68,12 +68,15 @@ pub const ACTIONS: [&str; 14] = [
     "Tree-selectPreviousExtendSelection",
     "Tree-selectNext",
     "Tree-selectNextExtendSelection",
+    "Tree-selectParentNoCollapse",
     "Tree-selectParent",
     "Tree-selectChild",
     "Tree-scrollUpChangeSelection",
     "Tree-scrollUpExtendSelection",
     "Tree-scrollDownChangeSelection",
     "Tree-scrollDownExtendSelection",
+    "Tree-selectNextSibling",
+    "Tree-selectPreviousSibling",
 ];
 
 /// The keys of every tree (Swing's `BasicTreeUI` input map: `selectPrevious`, `selectNext`,
@@ -1533,10 +1536,22 @@ impl<T: TreeId> Tree<T> {
         }
     }
 
-    /// `TreeAction.select`, extending the selection from its anchor if `extend`.
+    /// `TreeAction.select`, extending the selection from its anchor if `extend`. Where one row can be selected, that is then the
+    /// first from the anchor to `index`, which leads all the same.
     fn go_to(&mut self, index: usize, extend: bool, cx: &mut Context<Self>) {
-        if !extend || !self.multiple || self.popup {
+        if !extend || self.popup {
             return self.select_index(index, cx);
+        }
+        if !self.multiple {
+            let (Some(lead), anchor) = (self.rows.get(index).map(|row| row.id.clone()), self.anchor.clone()) else { return };
+            let first = anchor.as_ref().and_then(|anchor| self.rows.iter().position(|row| row.id == *anchor));
+            self.select_index(first.map_or(index, |first| first.min(index)), cx);
+            if first.is_some_and(|first| first < index) {
+                self.deselected_lead = Some(lead);
+                self.visible_row = Some((index, false));
+            }
+            self.anchor = anchor.filter(|_| first.is_some()).or(self.anchor.take());
+            return;
         }
         if index < self.rows.len() {
             self.extend_to(index, cx);
@@ -1572,8 +1587,11 @@ impl<T: TreeId> Tree<T> {
         cx.notify();
     }
 
-    /// One of `ACTIONS`, for the keymap.
+    /// One of `ACTIONS`, for the keymap. They are off while the speed search shows, which has keys of its own.
     fn perform_action(&mut self, action: &crate::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        if self.speed_search.is_active() {
+            return cx.propagate();
+        }
         match action.id.as_ref() {
             "Tree-selectFirst" => self.select_first(&SelectFirst, window, cx),
             "Tree-selectFirstExtendSelection" => self.go_to(0, true, cx),
@@ -1583,13 +1601,30 @@ impl<T: TreeId> Tree<T> {
             "Tree-selectPreviousExtendSelection" => self.step(false, true, cx),
             "Tree-selectNext" => self.select_next(&SelectNext, window, cx),
             "Tree-selectNextExtendSelection" => self.step(true, true, cx),
+            "Tree-selectParentNoCollapse" => match self.lead_index() {
+                Some(index) => self.select_parent(index, cx),
+                None => self.select_index(0, cx),
+            },
             "Tree-selectParent" => self.collapse_selected(&CollapseSelected, window, cx),
             "Tree-selectChild" => self.expand_selected(&ExpandSelected, window, cx),
             "Tree-scrollUpChangeSelection" => self.page(false, false, cx),
             "Tree-scrollUpExtendSelection" => self.page(false, true, cx),
             "Tree-scrollDownChangeSelection" => self.page(true, false, cx),
             "Tree-scrollDownExtendSelection" => self.page(true, true, cx),
+            "Tree-selectNextSibling" => self.select_sibling(true, cx),
+            "Tree-selectPreviousSibling" => self.select_sibling(false, cx),
             _ => cx.propagate(),
+        }
+    }
+
+    /// `TreeAction.selectNextSibling` and `selectPreviousSibling`.
+    fn select_sibling(&mut self, down: bool, cx: &mut Context<Self>) {
+        let Some(lead) = self.lead_index() else { return };
+        let depth = self.rows[lead].depth;
+        let beside = |index: &usize| self.rows[*index].depth <= depth;
+        let next = if down { (lead + 1..self.rows.len()).find(beside) } else { (0..lead).rev().find(beside) };
+        if let Some(sibling) = next.filter(|&index| self.rows[index].depth == depth) {
+            self.select_index(sibling, cx);
         }
     }
 
@@ -1621,10 +1656,12 @@ impl<T: TreeId> Tree<T> {
     }
 
     fn page_up(&mut self, _: &PageUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.hide_search(cx);
         self.page(false, false, cx);
     }
 
     fn page_down(&mut self, _: &PageDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.hide_search(cx);
         self.page(true, false, cx);
     }
 
@@ -1768,10 +1805,17 @@ impl<T: TreeId> Tree<T> {
     fn collapse_selected(&mut self, _: &CollapseSelected, _: &mut Window, cx: &mut Context<Self>) {
         self.hide_search(cx);
         let Some(index) = self.lead_index() else { return self.select_index(0, cx) };
-        let row = self.rows[index].clone();
-        if row.expanded {
-            self.set_expanded(row.id, false, cx);
-        } else if let Some(above) = row_above(&self.rows, index).filter(|&above| !self.popup || self.rows[above].depth < row.depth) {
+        if self.rows[index].expanded {
+            self.set_expanded(self.rows[index].id.clone(), false, cx);
+        } else {
+            self.select_parent(index, cx);
+        }
+    }
+
+    /// `TreeAction.selectParent` without collapsing.
+    fn select_parent(&mut self, index: usize, cx: &mut Context<Self>) {
+        let depth = self.rows[index].depth;
+        if let Some(above) = row_above(&self.rows, index).filter(|&above| !self.popup || self.rows[above].depth < depth) {
             self.select_index(above, cx);
         }
     }
@@ -2594,6 +2638,57 @@ mod tests {
     fn row_at(tree: &Entity<Tree<usize>>, row: usize, cx: &gpui::VisualTestContext) -> Point<Pixels> {
         let layout = tree.read_with(cx, |tree, _| tree.layout());
         gpui::point(px(80.), px(layout.inset_top + (row as f32 + 0.5) * layout.row_height))
+    }
+
+    /// Where the reference's tree with a hidden root went from each row, and with Shift from one to the next.
+    #[gpui::test]
+    fn actions_go_to_parents_and_siblings(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            bind_keys(cx);
+        });
+        for several in [false, true] {
+            let (tree, mut cx) = cx.add_window_view(|window, cx| {
+                let (leaf, branch) = (TreeNode::leaf, TreeNode::branch);
+                let ui = branch("ui", vec![leaf("a.rs"), leaf("b.rs")]);
+                let source = branch("src", vec![ui, branch("empty", vec![]), branch("util", vec![leaf("c.rs")]), leaf("lib.rs")]);
+                let docs = branch("docs", vec![leaf("one"), leaf("two")]);
+                let mut tree = Tree::new(TreeLayout::from_theme(cx), |_, _, _, _| paint_nothing(), cx);
+                tree.set_roots(vec![source, leaf("README"), docs, leaf("LICENSE")], cx);
+                for id in ["src", "ui", "util", "docs"] {
+                    tree.set_expanded(id, true, cx);
+                }
+                tree.set_multiple_selection(several);
+                window.focus(&tree.focus_handle(cx), cx);
+                tree
+            });
+            let cx = &mut cx;
+            cx.run_until_parked_with_frame();
+            for (id, expected) in [
+                ("Tree-selectNextSibling", [8, 4, 3, 3, 5, 7, 6, 7, 9, 12, 11, 11, 12]),
+                ("Tree-selectPreviousSibling", [0, 1, 2, 2, 1, 4, 6, 5, 0, 8, 10, 10, 9]),
+                ("Tree-selectParentNoCollapse", [0, 0, 1, 1, 0, 0, 5, 0, 5, 5, 9, 9, 9]),
+            ] {
+                let went = (0..13).map(|row| {
+                    tree.update(cx, |tree, cx| tree.select_index(row, cx));
+                    cx.dispatch_action(crate::PerformAction { id: id.into() });
+                    tree.read_with(cx, |tree, _| tree.selected_index().expect("a selected row"))
+                });
+                assert_eq!(went.collect::<Vec<_>>(), expected, "{id}");
+            }
+            let state = |tree: &Tree<&'static str>| {
+                let rows = tree.rows().iter().enumerate().filter(|(_, row)| tree.is_selected(&row.id));
+                let rows = rows.map(|(index, _)| index.to_string()).collect::<Vec<_>>();
+                format!("{}:{}", rows.join(","), tree.lead_index().expect("a lead"))
+            };
+            tree.update(cx, |tree, cx| tree.select_index(3, cx));
+            let states = "shift-down shift-up shift-up shift-up shift-down down shift-up up".split(' ').map(|key| {
+                cx.simulate_keystrokes(key);
+                tree.read_with(cx, |tree, _| state(tree))
+            });
+            let expected = if several { "3,4:4 3:3 2,3:2 1,2,3:1 2,3:2 3:3 2,3:2 1:1" } else { "3:4 3:3 2:2 1:1 2:2 3:3 2:2 1:1" };
+            assert_eq!(states.collect::<Vec<_>>().join(" "), expected);
+        }
     }
 
     /// What the reference's trees did with clicks, with the menu shortcut key and Shift, and with the arrows after them.

@@ -3,6 +3,7 @@
 // - platform/platform-api/src/com/intellij/ui/components/JBList.java
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (CurrentTheme.List.Selection)
 // - platform/platform-api/src/com/intellij/ui/components/JBScrollPane.java
+// - platform/platform-impl/src/com/intellij/ui/ListActions.java
 // - platform/platform-api/src/com/intellij/ui/IdeBorderFactory.java (createBorder)
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaScrollPaneBorder.kt
 // - platform/platform-impl/src/com/intellij/ui/ListExpandableItemsHandler.java
@@ -34,9 +35,8 @@ use crate::type_ahead::TypeAhead;
 
 actions!(jb_list, [SelectPreviousRow, SelectNextRow, SelectFirstRow, SelectLastRow, ScrollUp, ScrollDown]);
 
-const KEY_CONTEXT: &str = "JBList";
-/// Around a list in which several rows can be selected.
-const MULTIPLE_KEY_CONTEXT: &str = "MultipleJBList";
+/// The key context of a focused list, where the keymap's moves (`ACTIONS`) are bound too.
+pub const KEY_CONTEXT: &str = "JBList";
 /// A list that filters has the speed search's keys as well.
 const FILTER_KEY_CONTEXT: &str = "JBList ListWithFilter";
 
@@ -54,6 +54,26 @@ const VISIBLE_ROW_COUNT: usize = 8;
 const EMPTY_VISIBLE_ROWS: usize = 10;
 pub const EMPTY_WIDTH: f32 = 256.;
 
+/// `ListActions`, by whose shortcuts the keymap moves a list's selection, and the action of the list's action map each performs.
+pub const ACTIONS: [(&str, &str); 16] = [
+    ("List-selectFirstRow", "selectFirstRow"),
+    ("List-selectFirstRowExtendSelection", "selectFirstRowExtendSelection"),
+    ("List-selectLastRow", "selectLastRow"),
+    ("List-selectLastRowExtendSelection", "selectLastRowExtendSelection"),
+    ("List-selectPreviousRow", "selectPreviousRow"),
+    ("List-selectPreviousRowExtendSelection", "selectPreviousRowExtendSelection"),
+    ("List-selectNextRow", "selectNextRow"),
+    ("List-selectNextRowExtendSelection", "selectNextRowExtendSelection"),
+    ("List-selectPreviousColumn", "selectPreviousColumn"),
+    ("List-selectPreviousColumnExtendSelection", "selectPreviousColumnExtendSelection"),
+    ("List-selectNextColumn", "selectNextColumn"),
+    ("List-selectNextColumnExtendSelection", "selectNextColumnExtendSelection"),
+    ("List-scrollUp", "scrollUp"),
+    ("List-scrollUpExtendSelection", "scrollUpExtendSelection"),
+    ("List-scrollDown", "scrollDown"),
+    ("List-scrollDownExtendSelection", "scrollDownExtendSelection"),
+];
+
 /// The keys of every list (`BasicListUI`'s input map: `selectPreviousRow`, `selectNextRow`,
 /// `selectFirstRow`, `selectLastRow`, `scrollUp`, `scrollDown`).
 pub fn bind_keys(cx: &mut App) {
@@ -64,8 +84,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("end", SelectLastRow, Some(KEY_CONTEXT)),
         KeyBinding::new("pageup", ScrollUp, Some(KEY_CONTEXT)),
         KeyBinding::new("pagedown", ScrollDown, Some(KEY_CONTEXT)),
-        KeyBinding::new("shift-home", TableKey { action: "selectFirstRowExtendSelection".into() }, Some(MULTIPLE_KEY_CONTEXT)),
-        KeyBinding::new("shift-end", TableKey { action: "selectLastRowExtendSelection".into() }, Some(MULTIPLE_KEY_CONTEXT)),
+        KeyBinding::new("shift-home", TableKey { action: "selectFirstRowExtendSelection".into() }, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-end", TableKey { action: "selectLastRowExtendSelection".into() }, Some(KEY_CONTEXT)),
     ]);
     crate::speed_search::bind_keys("ListWithFilter", cx);
 }
@@ -651,7 +671,39 @@ impl JbList {
         if key.action == "selectAll" && self.search.is_some() && self.select_all_found(cx) {
             return;
         }
-        self.change(cx, |selection, viewport| _ = list_selection::perform(&key.action, selection, viewport));
+        let multiple = self.multiple;
+        self.change(cx, |selection, viewport| match selection.lead() {
+            // `BasicListUI.Actions`' `SELECT_ALL`, where one row can be selected.
+            lead if !multiple && key.action == "selectAll" => {
+                if viewport.rows > 0 {
+                    *selection = ListSelection::single(lead.unwrap_or(0));
+                }
+            }
+            _ => {
+                list_selection::perform(&key.action, selection, viewport);
+                if let Some(lead) = selection.lead().filter(|_| !multiple) {
+                    *selection = ListSelection::single(lead);
+                }
+            }
+        });
+    }
+
+    /// One of `ACTIONS`, for the keymap. They are off while the speed search shows, which has keys of its own; a filter has none
+    /// (`supportsNavigation`).
+    fn perform_action(&mut self, action: &crate::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        let action = ACTIONS.iter().find(|(id, _)| action.id == *id).map(|(_, action)| *action);
+        match action.filter(|_| !self.search.as_ref().is_some_and(|search| search.state.is_active())) {
+            Some("selectPreviousRow") => self.select_previous(&SelectPreviousRow, window, cx),
+            Some("selectNextRow") => self.select_next(&SelectNextRow, window, cx),
+            Some("selectFirstRow") => self.select_first(&SelectFirstRow, window, cx),
+            Some("selectLastRow") => self.select_last(&SelectLastRow, window, cx),
+            Some("scrollUp") => self.scroll_up(&ScrollUp, window, cx),
+            Some("scrollDown") => self.scroll_down(&ScrollDown, window, cx),
+            // `BasicListUI.Actions.getNextColumnIndex`: there is one column.
+            Some(action) if action.contains("Column") => {}
+            Some(action) => self.table_key(&TableKey { action: action.into() }, window, cx),
+            None => cx.propagate(),
+        }
     }
 
     fn select_previous(&mut self, _: &SelectPreviousRow, _: &mut Window, cx: &mut Context<Self>) {
@@ -930,15 +982,13 @@ impl JbList {
         }
     }
 
-    /// `BasicListUI`'s keys for several rows, on the element around the focused one.
+    /// `BasicListUI`'s keys that extend the selection, or move it where one row can be selected, on the element around the focused one.
     fn with_table_keys(&self, list: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if !self.multiple || self._keys.is_some() {
+        // `ScrollingUtil`'s actions have them where several rows can be selected.
+        if self.multiple && self._keys.is_some() {
             return list.into_any_element();
         }
-        let mut keys = gpui::KeyContext::default();
-        keys.add(TABLE_KEY_CONTEXT);
-        keys.add(MULTIPLE_KEY_CONTEXT);
-        div().size_full().key_context(keys).on_action(cx.listener(Self::table_key)).child(list).into_any_element()
+        div().size_full().key_context(TABLE_KEY_CONTEXT).on_action(cx.listener(Self::table_key)).child(list).into_any_element()
     }
 
     /// The scroll pane inside its border, `area` large.
@@ -1053,6 +1103,7 @@ impl Render for JbList {
                     .on_action(cx.listener(Self::select_last))
                     .on_action(cx.listener(Self::scroll_up))
                     .on_action(cx.listener(Self::scroll_down))
+                    .on_action(cx.listener(Self::perform_action))
                     .on_key_down(cx.listener(Self::type_ahead))
                     .map(|list| Self::with_copy_keys(list, cx))
             })
@@ -1154,6 +1205,35 @@ mod tests {
         assert_eq!(cx.read(crate::clipboard::read).as_deref(), Some("feature\nfix"));
         assert_eq!(after("shift-end", &list, cx), [1, 2, 3]);
         assert_eq!(after("shift-home", &list, cx), [0, 1]);
+    }
+
+    /// As in the reference's lists: with Shift too the keys only move the selection where one row can be selected.
+    #[gpui::test]
+    fn keys_and_actions_move_the_selection(cx: &mut TestAppContext) {
+        for (several, expected) in [(false, "2 1 3 2 2 0"), (true, "12 1 123 2 2 012")] {
+            let (list, mut cx) = shown(|list| if several { list.with_multiple_selection() } else { list }, cx);
+            let cx = &mut cx;
+            assert_eq!(after("down", &list, cx), [1]);
+            let keys = ["shift-down", "shift-up", "shift-end", "up", "left", "shift-home"];
+            let rows = keys.map(|key| after(key, &list, cx).iter().map(usize::to_string).collect::<String>());
+            assert_eq!(rows.join(" "), expected);
+        }
+        let (list, mut cx) = shown(|list| list, cx);
+        let cx = &mut cx;
+        for (id, expected) in [
+            ("List-selectNextRow", 1),
+            ("List-selectNextRowExtendSelection", 2),
+            ("List-selectPreviousRow", 1),
+            ("List-selectNextColumn", 1),
+            ("List-scrollDown", 3),
+            ("List-selectFirstRow", 0),
+            ("List-selectLastRow", 3),
+            ("List-scrollUp", 0),
+        ] {
+            cx.dispatch_action(crate::PerformAction { id: id.into() });
+            assert_eq!(list.read_with(cx, |list, _| list.selected_items()), [expected], "{id}");
+        }
+        assert_eq!(after(SELECT_ALL, &list, cx), [0]);
     }
 
     #[gpui::test]
