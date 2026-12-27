@@ -467,7 +467,7 @@ impl IntentionPreview {
     /// `adjustPosition`: puts the window beside the list, in the size for `contents`.
     fn place(&mut self, contents: &Contents, cx: &mut Context<Self>) {
         let Some((list, screen)) = self.anchor(cx) else { return };
-        let gap = popup_window::beside(list, size(px(MIN_WIDTH), px(1.)), screen);
+        let gap = popup_window::beside(list, &[popup_window::Side::Right, popup_window::Side::Left], size(px(MIN_WIDTH), px(1.)), screen);
         // `renderPreview`: up to the screen's edge, or to the list when at its left.
         let widest = if gap.left() < list.left() { gap.right() - screen.left() } else { screen.right() - gap.left() };
         let border = 2. * popup_window::border_inset(popup_window::default_content_border(cx));
@@ -475,7 +475,7 @@ impl IntentionPreview {
         if wanted.width > screen.size.width || wanted.height > screen.size.height {
             return self.hide(cx);
         }
-        let bounds = popup_window::beside(list, wanted, screen);
+        let bounds = popup_window::beside(list, &[popup_window::Side::Right, popup_window::Side::Left], wanted, screen);
         match (&self.host, &self.view) {
             (Some(host), _) => host.place(bounds, cx),
             (None, Some(view)) => self.host = Some(PopupHost::open(view.clone(), bounds, cx.active_window(), cx)),

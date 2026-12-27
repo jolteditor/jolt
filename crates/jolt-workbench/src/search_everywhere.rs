@@ -61,6 +61,7 @@ use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme, FontMetrics};
 
+use crate::documentation_popup::{Request, SearchDocumentation};
 use crate::editor_area::EditorArea;
 use crate::find_files::{ALL_PLACES, FindModel, FindRequest, PROJECT_FILES, SearchSource, TextScan};
 use crate::language_servers::LanguageServers;
@@ -342,6 +343,8 @@ pub(crate) struct SearchEverywhere {
     scope_bounds: Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     window: Option<gpui::AnyWindowHandle>,
     closed: bool,
+    /// Quick documentation of the selected result (`quickDocPopup`), once it was asked for.
+    documentation: Option<Entity<SearchDocumentation>>,
     on_choice: OnChoice,
     /// The project's window, which the popup is over.
     frame: gpui::AnyWindowHandle,
@@ -476,6 +479,7 @@ impl SearchEverywhere {
             popup: ContextMenu::default(),
             scope_bounds: Rc::default(),
             window: None,
+            documentation: None,
             frame,
             mouse: cx.new(|_| WindowMouse::default()),
             extended_size,
@@ -747,6 +751,7 @@ impl SearchEverywhere {
         });
         self.update_info(cx);
         self.update_preview(cx);
+        self.update_documentation(cx);
         cx.notify();
     }
 
@@ -808,7 +813,73 @@ impl SearchEverywhere {
         }
         self.update_info(cx);
         self.update_preview(cx);
+        self.update_documentation(cx);
         cx.notify();
+    }
+
+    fn selected_row(&self, cx: &App) -> Option<Row> {
+        let lead = self.table.read(cx).selection().lead()?;
+        self.results.borrow().rows.get(lead).cloned()
+    }
+
+    /// `ShowQuickDocInfoAction`: the selected result's documentation beside the popup, or the focus for it.
+    fn show_documentation(&mut self, cx: &mut Context<Self>) {
+        let Some(own) = self.window else { return };
+        let request = self.selected_row(cx).and_then(|row| self.documentation_request(row, cx));
+        let this = cx.weak_entity();
+        let documentation = self.documentation.get_or_insert_with(|| {
+            // The focus went from the documentation to neither of the two.
+            let left = move |cx: &mut App| {
+                let close = |_, window: &mut Window, cx: &mut App| this.update(cx, |this, cx| this.close(window, cx)).ok();
+                own.update(cx, close).ok();
+            };
+            cx.new(|_| SearchDocumentation::new(self.source.root().to_owned(), own, Rc::new(left)))
+        });
+        documentation.update(cx, |documentation, cx| documentation.show(request, cx));
+    }
+
+    /// `updateQuickDocPopup`.
+    fn update_documentation(&mut self, cx: &mut Context<Self>) {
+        let Some(documentation) = self.documentation.clone().filter(|documentation| documentation.read(cx).is_open(cx)) else { return };
+        let nothing = || Request { documentation: Task::ready(None), source: None };
+        let request = self.selected_row(cx).map(|row| self.documentation_request(row, cx).unwrap_or_else(nothing));
+        documentation.update(cx, |documentation, cx| documentation.select(request, cx));
+    }
+
+    fn close_documentation(&mut self, cx: &mut Context<Self>) -> bool {
+        self.documentation.clone().is_some_and(|documentation| documentation.update(cx, |documentation, cx| documentation.close(cx)))
+    }
+
+    /// What tells about a result: a file for itself and the text in it, a language server for a symbol. An action has nothing.
+    fn documentation_request(&self, row: Row, cx: &mut Context<Self>) -> Option<Request> {
+        let of_file = |path: &std::path::Path, cx: &App| crate::file_documentation::of(path, self.source.root(), cx);
+        let documentation = match &row {
+            Row::File(file) => of_file(&file.path, cx),
+            Row::Text(hit) => of_file(&hit.path, cx),
+            Row::Symbol(SymbolItem { symbol, .. }) => {
+                let (symbol, buffers, servers) = (symbol.clone(), self.source.buffers(), self.servers.clone());
+                cx.spawn(async move |_, cx| {
+                    let path = symbol.path.clone();
+                    let place = cx.background_spawn(async move {
+                        let range = symbol.range?;
+                        let document = crate::find_files::load(&symbol.path, &buffers);
+                        Some(document.and_then(|document| symbols::name_place(&symbol, document.rope())).unwrap_or(range.start))
+                    });
+                    let place = place.await?;
+                    servers.update(cx, |servers, cx| servers.documentation_at(&path, place, cx)).ok()?.await
+                })
+            }
+            Row::Action(_) => return None,
+        };
+        let (this, own) = (cx.weak_entity(), self.window?);
+        let source = move |_: &mut Window, cx: &mut App| {
+            let (this, row) = (this.clone(), row.clone());
+            cx.defer(move |cx| {
+                let open = |_, window: &mut Window, cx: &mut App| this.update(cx, |this, cx| this.open(vec![row], false, window, cx)).ok();
+                own.update(cx, open).ok();
+            });
+        };
+        Some(Request { documentation, source: Some(Rc::new(source)) })
     }
 
     /// Whether the tab previews its results (`isPreviewEnabled`) and the user wants that.
@@ -897,6 +968,7 @@ impl SearchEverywhere {
         }
         self.cancel.store(true, Ordering::Relaxed);
         self.close_filter(cx);
+        self.close_documentation(cx);
         let query = self.query(cx);
         history::save(self.source.root(), &query, self.tab_id(), cx);
         self.choose(Choice::Options(self.model.clone()), cx);
@@ -956,7 +1028,10 @@ impl SearchEverywhere {
 
     /// The popup's resize listener (`createPopup`): the user's size is kept, but a compact popup's
     /// height isn't.
-    fn bounds_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(documentation) = self.documentation.clone() {
+            documentation.update(cx, |documentation, cx| documentation.place(window, cx));
+        }
         let size = window.viewport_size().map(f32::from);
         let Some(shown) = &mut self.shown else { return };
         if !shown.size.is_changed(size) {
@@ -974,6 +1049,10 @@ impl SearchEverywhere {
             let results = self.results.borrow();
             self.table.read(cx).selection().rows().filter_map(|row| results.rows.get(row).cloned()).collect()
         };
+        self.open(selected, split, window, cx);
+    }
+
+    fn open(&mut self, selected: Vec<Row>, split: bool, window: &mut Window, cx: &mut Context<Self>) {
         // `GotoActionAction.openOptionOrPerformAction`: a disabled action does nothing.
         if selected.is_empty() || selected.iter().any(|row| matches!(row, Row::Action(action) if !action.enabled)) {
             return;
@@ -1209,6 +1288,7 @@ impl SearchEverywhere {
                 self.assign_shortcut(window, cx);
             }
             "escape" if plain && self.close_filter(cx) => {}
+            "escape" if plain && self.close_documentation(cx) => {}
             "escape" if plain => self.close(window, cx),
             "tab" if plain => self.select_tab(next, cx),
             "tab" if shift => self.select_tab(previous, cx),
@@ -1234,6 +1314,7 @@ impl SearchEverywhere {
             _ if !in_mask && !self.preview.read(cx).is_focused(window, cx) && matches("EditorUp", cx) => {
                 self.move_selection(false, false, cx)
             }
+            _ if matches(crate::documentation_popup::ACTION, cx) => self.show_documentation(cx),
             _ if matches("NextTab", cx) => self.select_tab(next, cx),
             _ if matches("PreviousTab", cx) => self.select_tab(previous, cx),
             _ if matches("GotoFile", cx) => self.show_tab(FILES, cx),
@@ -1939,8 +2020,9 @@ pub(crate) fn show(
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
                     this.update_in(cx, |this, window, cx| {
+                        let documented = this.documentation.as_ref().is_some_and(|documentation| documentation.read(cx).has_focus(cx));
                         let listing = this.popup.is_open() || this.mask.read(cx).is_open();
-                        if !listing && cx.active_window() != Some(own) {
+                        if !listing && !documented && cx.active_window() != Some(own) {
                             this.close(window, cx);
                         }
                     })

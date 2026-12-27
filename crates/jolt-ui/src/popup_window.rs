@@ -119,33 +119,47 @@ pub fn fitted(origin: Point<Pixels>, size: Size<f32>, parent: &Window, cx: &App)
 }
 
 /// `PositionAdjuster.DEFAULT_GAP`.
-const BESIDE_GAP: Pixels = px(5.);
+pub const BESIDE_GAP: Pixels = px(5.);
 
-/// Where a popup `size` large goes beside another (`PositionAdjuster.adjustBounds` for `RIGHT`, then
-/// `LEFT`): to its right, else to its left, else cut to the wider side.
-pub fn beside(other: Bounds<Pixels>, size: Size<Pixels>, screen: Bounds<Pixels>) -> Bounds<Pixels> {
+/// Where a popup may go beside another (`PopupPositionManager.Position`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Right,
+    Left,
+    Bottom,
+}
+
+/// Where a popup `size` large goes beside another (`PositionAdjuster.adjustBounds`): to the first of the `sides` where it is all on
+/// the screen, else cut to the widest room there is.
+pub fn beside(other: Bounds<Pixels>, sides: &[Side], size: Size<Pixels>, screen: Bounds<Pixels>) -> Bounds<Pixels> {
     let crop = |bounds: Bounds<Pixels>, to: Bounds<Pixels>| {
         let cut = bounds.intersect(&to);
         Bounds::new(cut.origin, cut.size.map(|side| side.max(px(0.))))
     };
-    let right = Bounds::new(point(other.right() + BESIDE_GAP, other.top()), size);
-    let left = Bounds::new(point(other.left() - BESIDE_GAP - size.width, other.top()), size);
-    for bounds in [right, left] {
+    let origin = |side: Side| match side {
+        Side::Right => point(other.right() + BESIDE_GAP, other.top()),
+        Side::Left => point(other.left() - BESIDE_GAP - size.width, other.top()),
+        Side::Bottom => point(other.left(), other.bottom() + BESIDE_GAP),
+    };
+    for side in sides {
+        let bounds = Bounds::new(origin(*side), size);
         if screen.contains(&bounds.origin) && bounds.right() <= screen.right() && bounds.bottom() <= screen.bottom() {
             return bounds;
         }
     }
-    let to_the_right = crop(Bounds::new(right.origin, screen.size), screen);
-    let to_the_left = crop(
-        Bounds::new(point(screen.left(), other.top()), gpui::size(other.left() - screen.left() - BESIDE_GAP, screen.size.height)),
-        screen,
-    );
-    let area = |bounds: &Bounds<Pixels>| (f32::from(bounds.size.width), f32::from(bounds.size.height));
-    if area(&to_the_left) >= area(&to_the_right) {
-        crop(Bounds::new(point(to_the_left.right() - size.width, to_the_left.top()), size), to_the_left)
-    } else {
-        crop(Bounds::new(to_the_right.origin, size), to_the_right)
-    }
+    let rooms = sides.iter().map(|side| match side {
+        Side::Left => {
+            let width = other.left() - screen.left() - BESIDE_GAP;
+            crop(Bounds::new(point(screen.left(), other.top()), gpui::size(width, screen.size.height)), screen)
+        }
+        side => crop(Bounds::new(origin(*side), screen.size), screen),
+    });
+    // The last of the largest, as the boxes are sorted.
+    let area = |room: &Bounds<Pixels>| (f32::from(room.size.width), f32::from(room.size.height));
+    let Some(room) = rooms.reduce(|most, room| if area(&room) >= area(&most) { room } else { most }) else { return other };
+    let x = if room.left() < other.left() { room.right() - size.width } else { room.left() };
+    let y = if room.top() < other.top() { room.bottom() - size.height } else { room.top() };
+    crop(Bounds::new(point(x, y), size), room)
 }
 
 /// A popup's title that moves it (`AbstractPopup.setMovable`'s `WindowMoveListener`). A press with the middle button, or with Shift,
@@ -841,6 +855,21 @@ mod tests {
     use gpui::{AppContext as _, Entity, StatefulInteractiveElement as _};
 
     #[test]
+    fn a_popup_goes_beside_another_where_it_fits() {
+        let area = |x: f32, y: f32, width: f32, height: f32| Bounds::new(point(px(x), px(y)), gpui::size(px(width), px(height)));
+        let sides = [Side::Right, Side::Left, Side::Bottom];
+        let (search, screen) = (area(550., 274., 700., 600.), area(0., 30., 1800., 1065.));
+        let place = |width, height, screen| beside(search, &sides, gpui::size(px(width), px(height)), screen);
+        assert_eq!(place(500., 300., screen), area(1255., 274., 500., 300.));
+        assert_eq!(place(585., 212., screen), area(550., 879., 585., 212.));
+        assert_eq!(place(540., 212., area(0., 30., 1700., 1065.)), area(5., 274., 540., 212.));
+        // Nowhere: under it is the most width.
+        assert_eq!(place(900., 300., screen), area(550., 879., 900., 216.));
+        // With as much on both sides, the left.
+        assert_eq!(beside(search, &sides[..2], gpui::size(px(900.), px(300.)), screen), area(0., 274., 545., 300.));
+    }
+
+    #[test]
     fn only_the_user_changes_a_given_size() {
         let (compact, whole, own) = (gpui::size(700., 88.), gpui::size(700., 600.), gpui::size(800., 500.));
         let mut given = GivenSize::new(whole, compact);
@@ -857,7 +886,7 @@ mod tests {
     fn a_popup_goes_beside_another() {
         let rect = |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), gpui::size(px(w), px(h)));
         let screen = rect(0., 30., 1000., 700.);
-        let placed = |other, w: f32, h: f32| beside(other, gpui::size(px(w), px(h)), screen);
+        let placed = |other, w: f32, h: f32| beside(other, &[Side::Right, Side::Left], gpui::size(px(w), px(h)), screen);
         assert_eq!(placed(rect(100., 200., 200., 100.), 300., 50.), rect(305., 200., 300., 50.));
         assert_eq!(placed(rect(700., 200., 200., 100.), 300., 50.), rect(395., 200., 300., 50.));
         // Too wide for both: cut at the wider side.

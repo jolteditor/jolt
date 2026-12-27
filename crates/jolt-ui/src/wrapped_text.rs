@@ -114,6 +114,13 @@ impl Line {
     pub fn width(&self) -> f32 {
         self.pieces.last().map_or(0., |piece| piece.x + piece.width)
     }
+
+    /// The width a paragraph wants for the line (`WordWrapParagraphView.unwrappedWidth`, rounded up as its preferred span is): the
+    /// views of the soft breaks count in it, so that one with any is a point wider.
+    pub fn natural_width(&self) -> f32 {
+        let breaks = self.pieces.iter().filter(|piece| piece.ends).count();
+        (self.width() + breaks as f32 * SOFT_BREAK_SPAN).ceil()
+    }
 }
 
 /// A piece of one run within a unit.
@@ -139,9 +146,9 @@ impl Unit {
     }
 }
 
-/// How wide `runs` are without wrapping (`WordWrapParagraphView.unwrappedWidth`, rounded up).
+/// How wide `runs` are without wrapping.
 pub fn natural_width(runs: &[Run], size: Pixels, window: &impl TextSource, cx: &App) -> f32 {
-    layout(runs, f32::MAX, size, false, window, cx).iter().map(Line::width).fold(0., f32::max).ceil()
+    layout(runs, f32::MAX, size, false, window, cx).iter().map(Line::natural_width).fold(0., f32::max)
 }
 
 /// Lays `runs` out in `width`, at `size`, breaking words longer than a line when `break_words`.
@@ -671,5 +678,19 @@ mod tests {
         let marked = |text: &str| soft_breaks(text).replace('\u{200B}', "|");
         assert_eq!(marked("java.util.List 1.5 a. b..c"), "java.|util.|List 1.5 a. b..c");
         assert_eq!(marked("/src/a(b)c [d]e) f"), "/|src/|a(b)|c [d]|e) f");
+    }
+
+    #[gpui::test]
+    fn soft_breaks_count_in_a_paragraphs_width(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let mut cx = cx.add_empty_window();
+        let widths = cx.update(|window, cx| {
+            let width = |text: &str| {
+                let run = super::Run::new(text.to_owned(), crate::fonts::ui_font(&"Inter".into()), gpui::black());
+                super::natural_width(&[run], gpui::px(13.), window, cx)
+            };
+            (width("ab/") + width("cd"), width(&soft_breaks("ab/cd")))
+        });
+        assert_eq!(widths.0 + 1., widths.1);
     }
 }

@@ -389,27 +389,37 @@ impl Client {
         found
     }
 
-    /// Asks for the documentation of what is at `offset` in an open file (`textDocument/hover`), if
-    /// the server has any to give (`supportsHover`).
-    pub fn hover(&self, path: &Path, offset: usize) -> Option<impl Future<Output = Option<Hover>> + Send + use<>> {
+    /// Asks for what the server tells of a place (`textDocument/hover`), if it has any to give (`supportsHover`).
+    fn hover_at(&self, path: &Path, position: Position) -> Option<impl Future<Output = Option<lsp_types::Hover>> + Send + use<>> {
         let uri = uri_of(path)?;
-        let position = {
-            let shared = self.lock();
-            let provider = shared.capabilities.hover_provider.as_ref()?;
-            if matches!(provider, HoverProviderCapability::Simple(false)) {
-                return None;
-            }
-            let text = &self.document(&shared, path)?.text;
-            to_position(text, offset.min(text.len_chars()))
-        };
+        if matches!(self.lock().capabilities.hover_provider.as_ref()?, HoverProviderCapability::Simple(false)) {
+            return None;
+        }
         let response = self.request::<request::HoverRequest>(HoverParams {
             text_document_position_params: TextDocumentPositionParams::new(TextDocumentIdentifier::new(uri), position),
             work_done_progress_params: WorkDoneProgressParams::default(),
         });
+        Some(async move { response.await.inspect_err(|error| log::debug!("hover: {error:?}")).ok()? })
+    }
+
+    /// The documentation of what is at a place in a file, which needn't be open.
+    pub fn documentation_at(&self, path: &Path, position: Position) -> Option<impl Future<Output = Option<Documentation>> + Send + use<>> {
+        let (response, layout) = (self.hover_at(path, position)?, self.0.config.documentation_layout);
+        Some(async move { Some(Documentation::new(response.await?.contents, layout)).filter(|found| !found.is_empty()) })
+    }
+
+    /// Asks for the documentation of what is at `offset` in an open file.
+    pub fn hover(&self, path: &Path, offset: usize) -> Option<impl Future<Output = Option<Hover>> + Send + use<>> {
+        let position = {
+            let shared = self.lock();
+            let text = &self.document(&shared, path)?.text;
+            to_position(text, offset.min(text.len_chars()))
+        };
+        let response = self.hover_at(path, position)?;
         let sent_to = self.clone();
         let path = path.to_path_buf();
         Some(async move {
-            let hover = response.await.inspect_err(|error| log::debug!("hover: {error:?}")).ok()??;
+            let hover = response.await?;
             let documentation = Documentation::new(hover.contents, sent_to.0.config.documentation_layout);
             let shared = sent_to.lock();
             let text = &sent_to.document(&shared, &path)?.text;

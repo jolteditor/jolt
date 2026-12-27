@@ -76,7 +76,8 @@ fn groups(files: &[(PathBuf, bool)], rules: &Rules) -> HashMap<PathBuf, Vec<Path
     groups
 }
 
-fn file_size(bytes: u64) -> String {
+/// `StringUtilRt.formatFileSize`.
+pub(crate) fn file_size(bytes: u64) -> String {
     if bytes == 0 {
         return "0 B".into();
     }

@@ -17,6 +17,7 @@ use jolt_lsp::Symbol;
 use jolt_lsp::types::SymbolKind;
 use jolt_ui::icons::{file_types, nodes};
 use jolt_ui::name_matcher::{MatcherBuilder, MinusculeMatcher};
+use ropey::Rope;
 
 /// `DefaultChooseByNameItemProvider.EXACT_MATCH_BONUS`.
 const EXACT_MATCH_BONUS: i32 = 5000;
@@ -146,6 +147,21 @@ impl Pattern {
     }
 }
 
+/// Where a symbol's name is in what its server gives for it, which may be all of it (`WorkspaceSymbol.location`).
+pub(super) fn name_place(symbol: &Symbol, text: &Rope) -> Option<jolt_lsp::types::Position> {
+    let range = jolt_lsp::to_range(text, symbol.range?)?;
+    let is_part = |character: char| character.is_alphanumeric() || character == '_';
+    // Some have what the symbol is in or its parameters in it.
+    let name = symbol.name.split('(').next()?.trim_end_matches(|character| !is_part(character));
+    let name = name.rsplit(|character| !is_part(character)).next().filter(|name| !name.is_empty())?;
+    let source = text.slice(range.clone()).to_string();
+    let at = source.match_indices(name).map(|(at, _)| at).find(|at| {
+        let ends = |character: Option<char>| character.is_none_or(|character| !is_part(character));
+        ends(source[..*at].chars().next_back()) && ends(source[at + name.len()..].chars().next())
+    })?;
+    Some(jolt_lsp::to_position(text, range.start + source[..at].chars().count()))
+}
+
 /// Leaves out what isn't in a scope's files.
 pub(super) fn keep_listed(symbols: &mut Vec<SymbolItem>, files: &[PathBuf]) {
     let mut paths: HashSet<PathBuf> = symbols.iter().map(|item| item.symbol.path.clone()).collect();
@@ -182,6 +198,19 @@ mod tests {
         assert_eq!(names("circle"), ["shapes Circle", "shapes::Circle area"]);
         assert_eq!(names("area:12").len(), 4);
         assert!(names("::").is_empty() && names("").is_empty());
+    }
+
+    #[test]
+    fn a_name_is_found_in_its_declaration() {
+        use jolt_lsp::types::{Position, Range};
+        let text = Rope::from_str("// one\n/// An area_of all.\npub fn area_of() -> area {}\n");
+        let place = |name: &str, range: Range| name_place(&Symbol { range: Some(range), ..symbol(name, "", SymbolKind::FUNCTION) }, &text);
+        let whole = Range::new(Position::new(2, 0), Position::new(2, 27));
+        assert_eq!(place("area_of", whole), Some(Position::new(2, 7)));
+        assert_eq!(place("Shape::area_of(x)", whole), Some(Position::new(2, 7)));
+        // Not the start of another name.
+        assert_eq!(place("area", whole), Some(Position::new(2, 20)));
+        assert_eq!(place("other", whole), None);
     }
 
     #[test]

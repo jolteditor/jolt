@@ -7,7 +7,9 @@ use gpui::{
     Subscription, Window, div, px,
 };
 use jolt_ui::documentation_font_size::DocumentationFontSize;
-use jolt_ui::documentation_pane::{self, Documentation, DocumentationPane, MarkdownText, OpenLink, PaneState, PlacedPane};
+use jolt_ui::documentation_pane::{
+    self, Detail, Documentation, DocumentationPane, EditSource, Location, MarkdownText, OpenLink, PaneState, PlacedPane,
+};
 use jolt_ui::highlight_hover_popup::{self, Contents, Fix, Place, PopupEvent, ShownPopup};
 
 use crate::gallery::{Content, say};
@@ -26,6 +28,7 @@ fn documented() -> Documentation {
                       See [the guidelines](https://jolteditor.com)."
                 .into(),
         markdown: true,
+        ..Documentation::default()
     }
 }
 
@@ -34,6 +37,22 @@ const LINKS: &str = "Fills [a button](https://jolteditor.com/a) and says so in [
                      starts in](https://jolteditor.com/b).\n\n- [`Enter` presses it](https://jolteditor.com/c) in a dialog.\n- There is one.\n\n\
                      | Key | What it does |\n| --- | --- |\n| `Space` | [Presses it](https://jolteditor.com/d) |\n\n\
                      ```\nlet button = Button::new();\n```\nThe end.";
+
+/// What is known of a file, and where it is.
+fn of_a_file(place: &str, cx: &App) -> Documentation {
+    let detail = |label: &str, value: &str| Detail { label: label.into(), value: value.into(), color: None };
+    let theme = jolt_ui::ActiveTheme::theme(cx);
+    Documentation {
+        definition: Some("/home/user/projects/sample/src/pages/documentation.rs".into()),
+        details: vec![
+            Detail { color: Some(theme.color_or("Link.activeForeground", 0x548AF7)), ..detail("VCS Status:", "Modified") },
+            detail("Size:", "12.4 kB"),
+            detail("Type:", "Rust"),
+        ],
+        location: Some(Location { icon: "expui/nodes/module.svg".into(), text: place.to_owned().into() }),
+        ..Documentation::default()
+    }
+}
 
 /// Documentation that can have the focus, as in its popup.
 struct Focused {
@@ -45,7 +64,7 @@ struct Focused {
 
 impl Focused {
     /// After so many presses of Tab.
-    fn new(tabs: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn with_links(tabs: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let documentation = Documentation {
             definition: Some("pub fn default_button(mut self, default: bool) -> Self".into()),
             language: Some("rust".into()),
@@ -53,10 +72,14 @@ impl Focused {
             markdown: true,
             ..Documentation::default()
         };
-        let pane = DocumentationPane::new(&documentation, documentation_pane::background(cx), &|_, _| Vec::new(), window, cx);
+        Self::new(&documentation, None, tabs, window, cx)
+    }
+
+    fn new(documentation: &Documentation, source: Option<EditSource>, tabs: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let pane = DocumentationPane::new(documentation, documentation_pane::background(cx), &|_, _| Vec::new(), window, cx);
         let pane = pane.place(400., window, cx);
         let (this, focus) = (cx.weak_entity(), cx.focus_handle());
-        let state = PaneState::new(cx).focused_by(focus.clone());
+        let state = PaneState::new(cx).focused_by(focus.clone()).with_source(source);
         for _ in 0..tabs {
             pane.key(&state, &Keystroke::parse("tab").expect("a key"), &Self::open(), window, cx);
         }
@@ -173,15 +196,21 @@ impl Owner for Popups {
 }
 
 pub fn documentation(window: &mut Window, cx: &mut App) -> Content {
-    let mut focused = |tabs| cx.new(|cx| Focused::new(tabs, window, cx));
+    let mut focused = |tabs| cx.new(|cx| Focused::with_links(tabs, window, cx));
     let panes: Vec<Entity<Focused>> = [0, 1, 2, 3, 4].map(&mut focused).into();
     let sizes = [("The smallest", "XX_SMALL"), ("Large", "X_LARGE"), ("The largest", "XX_LARGE")].map(|(name, size)| {
         // All documentation has the same one: it is put back.
         let kept = DocumentationFontSize::get(cx);
         DocumentationFontSize::named(size).unwrap_or_default().set(cx);
-        let pane = cx.new(|cx| Focused::new(0, window, cx));
+        let pane = cx.new(|cx| Focused::with_links(0, window, cx));
         kept.set(cx);
         (name, pane)
+    });
+    let places = [("A file", "sample"), ("In a place with a long name", "a project whose name is much too long to be all of it in here")];
+    let files = places.map(|(name, place)| {
+        let source: EditSource = Rc::new(|_, cx| say("Went to the source", cx));
+        let documentation = of_a_file(place, cx);
+        (name, cx.new(|cx| Focused::new(&documentation, Some(source), 0, window, cx)))
     });
     let popups = cx.new(|_| Popups { shown: None, shows_fix: true, documents_on_hover: true });
     Content::new(move |_, cx| {
@@ -229,6 +258,8 @@ pub fn documentation(window: &mut Window, cx: &mut App) -> Content {
                 "As in its popup: Tab goes to the next link, Shift+Tab to the one before, Enter opens it. The arrows and pages scroll. \
                  Its text can be selected and copied.",
             ),
+            section("Of what has a source", files.iter().map(|(name, pane)| still(*name, pane.clone())).collect())
+                .note("The pencil goes there, as does the entry in the menu of a right click. A name that is cut has a tooltip."),
             section("At other font sizes", sizes.iter().map(|(name, pane)| still(*name, pane.clone())).collect())
                 .note("\"Adjust Font Size…\" in the menu of the popup over the editor changes it, for all documentation."),
             section(

@@ -9,6 +9,7 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/documentation/DocumentationScrollPane.java
 // - platform/lang-impl/src/com/intellij/lang/documentation/QuickDocHighlightingHelper.kt
 // - platform/lang-impl/src/com/intellij/lang/documentation/ide/ui/DocumentationPopupUI.kt
+// - platform/lang-impl/src/com/intellij/lang/documentation/ide/ui/DocumentationUI.kt (locationLabel)
 // - platform/lsp-impl/src/impl/features/documentation/LspDocumentationData.kt (toHtml)
 // - platform/markdown-utils/src/com/intellij/markdown/utils/doc/DocMarkdownToHtmlConverter.kt
 // - platform/platform-impl/src/com/intellij/ide/ui/html/LafCssProvider.kt
@@ -33,6 +34,7 @@ use gpui::{
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::documentation_font_size::DocumentationFontSize;
+use crate::help_tooltip::HelpTooltip;
 use crate::html::{self, HtmlStyle};
 use crate::java2d::{self, Cap, Segment, Stroke, StrokeControl};
 use crate::list_popup::{ListEntry, ListItem};
@@ -44,8 +46,23 @@ use crate::unported::Unported as _;
 use crate::wrapped_text::{self, ICON, Line, Run};
 use crate::{ActionButton, ActiveTheme, color_util};
 
+/// A line of what is known of a file, after a gray label (`DocumentationManager.generateFileDoc`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Detail {
+    pub label: String,
+    pub value: String,
+    pub color: Option<Hsla>,
+}
+
+/// What something is in, with its icon (`TargetPresentation.locationText`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Location {
+    pub icon: SharedString,
+    pub text: SharedString,
+}
+
 /// What to show.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Documentation {
     /// Where the symbol is defined, shown small above the definition. IntelliJ has no such line.
     pub path: Option<String>,
@@ -55,11 +72,15 @@ pub struct Documentation {
     pub description: String,
     /// Whether the description is Markdown rather than plain text.
     pub markdown: bool,
+    /// Lines after the description.
+    pub details: Vec<Detail>,
+    /// Shown under everything else.
+    pub location: Option<Location>,
 }
 
 impl Documentation {
     pub fn is_empty(&self) -> bool {
-        self.definition.is_none() && self.description.trim().is_empty()
+        self.definition.is_none() && self.description.trim().is_empty() && self.details.is_empty()
     }
 }
 
@@ -130,6 +151,16 @@ const MARKER_GAP: f32 = 5.;
 /// border (`settingsButtonPadding` - 5, `contentOuterPadding` - 3) and `scrollPaneWithCorner`'s 2.
 const MORE_BUTTON: (f32, f32) = (26., 24.);
 const MORE_BUTTON_MARGIN: (f32, f32) = (4. + 2., 11. + 2.);
+/// The label with the location (`DocumentationUI.locationLabel`, `DocumentationPopupUI.updatePaddings`): the space over it, left of it
+/// (`LineTooltipRenderer.CONTENT_PADDING`) and under it, that between it and the buttons, and that after its icon.
+const LOCATION_TOP: f32 = 2. + SPACE as f32;
+const LOCATION_LEFT: f32 = 20.;
+const LOCATION_BOTTOM: f32 = 2. + OUTER as f32;
+const LOCATION_RIGHT: f32 = 2.;
+const LOCATION_ICON: f32 = 16.;
+const LOCATION_ICON_GAP: f32 = 6.;
+/// How much of what fits of a location too long is before the dots (`SwingTextTrimmer.createCenterTrimmer`).
+const LOCATION_TRIM: f32 = 0.8;
 /// The space between the button and the scroll bar over it (`CornerAwareScrollPaneLayout`).
 const BAR_GAP: f32 = 3.;
 
@@ -402,7 +433,7 @@ fn code_spans(code: &str, language: Option<&str>, highlighter: Highlighter) -> V
 }
 
 /// `LspDocumentationData.toHtml`, with `decorate`'s line after the definition.
-fn read(documentation: &Documentation, highlighter: Highlighter) -> Vec<Block> {
+fn read(documentation: &Documentation, grayed: Hsla, highlighter: Highlighter) -> Vec<Block> {
     let language = documentation.language.as_deref();
     let mut blocks = Vec::new();
     if let Some(path) = &documentation.path {
@@ -424,6 +455,16 @@ fn read(documentation: &Documentation, highlighter: Highlighter) -> Vec<Block> {
     if description.first() == Some(&Block::Rule) {
         description.remove(0);
     }
+    description.extend(documentation.details.iter().map(|detail| {
+        let label = Span { text: detail.label.clone(), color: Some(grayed), ..Span::default() };
+        let plain = |text: String| Span { text, ..Span::default() };
+        // A color of its own makes the value a view of its own, which is placed at a whole point.
+        let value = match detail.color {
+            Some(_) => vec![plain("\u{a0}".into()), Span { color: detail.color, ..plain(detail.value.clone()) }],
+            None => vec![plain(format!("\u{a0}{}", detail.value))],
+        };
+        Block::Text(TextKind::Paragraph, [vec![label], value].concat())
+    }));
     if !blocks.is_empty() && !description.is_empty() {
         blocks.push(Block::Rule);
     }
@@ -1111,8 +1152,7 @@ impl<'a> Layout<'a> {
     /// The width of a block's text with no line wrapped.
     fn natural_width(&self, block: &Block) -> f32 {
         let Some((text, _)) = self.text(block) else { return 0. };
-        let width = |line: Line| line.width();
-        self.lines(&text, f32::MAX).into_iter().map(width).fold(0., f32::max)
+        self.lines(&text, f32::MAX).iter().map(Line::natural_width).fold(0., f32::max)
     }
 
     /// `DocumentationPanePreferredWidthProvider`: the width that code and tables want, `sides` being
@@ -1183,6 +1223,7 @@ pub struct DocumentationPane {
     style: Style,
     background: Hsla,
     preferred_width: f32,
+    location: Option<Location>,
 }
 
 /// The pane laid out at a width.
@@ -1195,6 +1236,8 @@ pub struct PlacedPane {
     /// The height it takes, scrolled if its text is taller.
     pub height: f32,
     text_height: f32,
+    /// What is under the text, and its height with the space around it.
+    location: Option<(Location, f32)>,
 }
 
 /// A line or two of HTML in a `JBHtmlPane`, as `DescriptionEditorPane` has it: text with code and line breaks in it.
@@ -1391,7 +1434,7 @@ fn remove_link_icons(blocks: &mut [Block]) {
 impl RenderOnce for MarkdownText {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let documentation = Documentation { description: self.markdown, markdown: true, ..Documentation::default() };
-        let mut blocks = read(&documentation, &|_, _| Vec::new());
+        let mut blocks = read(&documentation, Hsla::default(), &|_, _| Vec::new());
         remove_link_icons(&mut blocks);
         let text = cx.theme().color_or("Label.foreground", 0xD1D3D9);
         // Code has the text's size (`getCssFontDeclaration`).
@@ -1461,14 +1504,14 @@ pub fn background(cx: &App) -> Hsla {
 
 impl DocumentationPane {
     pub fn new(documentation: &Documentation, background: Hsla, highlighter: Highlighter, window: &Window, cx: &App) -> Self {
-        let blocks = read(documentation, highlighter);
         let style = Style::documentation(background, cx);
+        let blocks = read(documentation, style.grayed, highlighter);
         let layout = Layout::new(&style, &blocks, window, cx);
         // The document starts with the head's line break.
         let width =
             layout.preferred_width(&blocks, 2. * (style.cut(OUTER) + style.cut(INNER))).max(width_for_length(text_length(&blocks) + 1));
         let preferred_width = (width.clamp(MIN_WIDTH, MAX_WIDTH) + f32::from(scrollbar::THICKNESS)).min(MAX_WIDTH);
-        Self { blocks, style, background, preferred_width }
+        Self { blocks, style, background, preferred_width, location: documentation.location.clone() }
     }
 
     pub fn preferred_width(&self) -> f32 {
@@ -1497,12 +1540,16 @@ impl DocumentationPane {
             ((layout.paints, layout.texts, layout.links), height)
         };
         let (mut placed, mut text_height) = place(width);
-        let height = (text_height + VERTICAL_BORDER).min(MAX_HEIGHT);
-        if text_height > height && scrollbar::style(cx) == scrollbar::Style::Legacy {
+        // `DocumentationScrollPane.getPreferredSize`: the label, else as much room as over the text.
+        let line = crate::gui_form::label_size("", window, cx).height as f32;
+        let location = self.location.map(|location| (location, LOCATION_TOP + line.max(LOCATION_ICON) + LOCATION_BOTTOM));
+        let under = location.as_ref().map_or(0., |(_, height)| *height);
+        let height = (text_height + if under > 0. { under } else { VERTICAL_BORDER }).min(MAX_HEIGHT);
+        if text_height + under > height && scrollbar::style(cx) == scrollbar::Style::Legacy {
             (placed, text_height) = place(width - f32::from(scrollbar::THICKNESS));
         }
         let (paints, texts, links) = placed;
-        PlacedPane { paints, texts, links, background: self.background, width, height, text_height }
+        PlacedPane { paints, texts, links, background: self.background, width, height, text_height, location }
     }
 }
 
@@ -1522,6 +1569,7 @@ const DO_NOT_SHOW_ON_HOVER: &str = "javadoc.show.on.mouse.move.off";
 const ADJUST_FONT_SIZE: &str = "javadoc.adjust.font.size";
 const RESTORE_SIZE: &str = "javadoc.restore.size";
 const COPY: &str = "QuickDocCopy";
+const EDIT_SOURCE: &str = "Documentation.EditSource";
 
 /// What the menu of a popup with documentation can do.
 pub enum MenuChoice {
@@ -1549,7 +1597,7 @@ impl MenuChoice {
 /// The text `message` of an action.
 fn action_text(message: &str, cx: &App) -> String {
     let text = ActionTexts::message("messages.ActionsBundle", &format!("action.{message}.text"), &[], cx).unwrap_or_default();
-    crate::mnemonic::without_marker(&crate::mnemonic::replace_mnemonic_ampersand(&text))
+    crate::mnemonic::extract_mnemonic(&text)
 }
 
 /// An action of the group `Documentation.PrimaryGroup`.
@@ -1561,9 +1609,9 @@ struct PrimaryAction {
     enabled: bool,
 }
 
-/// What shows of the group, for a pane with text selected or not. There is no source to edit and no page to view, which leaves
-/// those out.
-fn primary_actions(selected: bool, cx: &App) -> Vec<PrimaryAction> {
+/// What shows of the group, for a pane with text selected or not, and with a source to go to or none. There is no page to view, which
+/// leaves that out.
+fn primary_actions(selected: bool, source: bool, cx: &App) -> Vec<PrimaryAction> {
     let action = |id: &'static str, message: &str, icon: &str, shortcut: &str, enabled| PrimaryAction {
         id,
         text: action_text(message, cx),
@@ -1575,7 +1623,8 @@ fn primary_actions(selected: bool, cx: &App) -> Vec<PrimaryAction> {
     // There is nowhere to go: links open in the browser.
     let back = action("Back", "Documentation.Back", "AllIcons.Actions.Back", "Back", false);
     let forward = action("Forward", "Documentation.Forward", "AllIcons.Actions.Forward", "Forward", false);
-    copy.into_iter().chain([back, forward]).collect()
+    let source = source.then(|| action(EDIT_SOURCE, EDIT_SOURCE, "AllIcons.Actions.EditSource", "EditSource", true));
+    copy.into_iter().chain([back, forward]).chain(source).collect()
 }
 
 /// The menu (`gearActions` of `DocumentationPopupUI`), for a popup that the user may have resized, with text selected or not.
@@ -1595,7 +1644,8 @@ pub fn menu(shows_on_hover: bool, resized: bool, selected: bool, cx: &App) -> Ve
         entries.push(ListEntry::Item(ListItem::new(RESTORE_SIZE, code_insight(RESTORE_SIZE))));
     }
     entries.push(ListEntry::Separator);
-    entries.extend(primary_actions(selected, cx).into_iter().map(|PrimaryAction { id, text, icon, shortcut, enabled }| {
+    // The popup has a button for the source.
+    entries.extend(primary_actions(selected, false, cx).into_iter().map(|PrimaryAction { id, text, icon, shortcut, enabled }| {
         let item = ListItem { shortcut, ..ListItem::new(id, text).enabled(enabled) };
         ListEntry::Item(match icon {
             Some(icon) => item.icon(icon),
@@ -1605,7 +1655,10 @@ pub fn menu(shows_on_hover: bool, resized: bool, selected: bool, cx: &App) -> Ve
     crate::list_popup::shown_icons(entries, cx)
 }
 
-/// How far a pane is scrolled, and which of its links is chosen.
+/// Goes to where what is documented is defined.
+pub type EditSource = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// How far a pane is scrolled, which of its links is chosen, and what can be done with it.
 pub struct PaneState {
     handle: ScrollHandle,
     bar: Entity<Scrollbar>,
@@ -1617,6 +1670,7 @@ pub struct PaneState {
     menu: Entity<ContextMenu>,
     /// Its text, once it was drawn.
     text: Rc<RefCell<Option<Entity<SelectableText>>>>,
+    source: Option<EditSource>,
 }
 
 impl PaneState {
@@ -1631,7 +1685,18 @@ impl PaneState {
             wheel: Rc::default(),
             menu: cx.new(|_| ContextMenu::default()),
             text: Rc::default(),
+            source: None,
         }
+    }
+
+    /// One of something with a source (`DocumentationEditSourceAction`): there is a button and an entry of the menu to go to it.
+    pub fn with_source(self, source: Option<EditSource>) -> Self {
+        Self { source, ..self }
+    }
+
+    /// `DocumentationEditSourceAction`: goes to the source. False without one.
+    pub fn edit_source(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.source.clone().inspect(|source| source(window, cx)).is_some()
     }
 
     /// One that can have the focus: its text can be selected and copied.
@@ -1656,16 +1721,20 @@ impl PaneState {
 
     /// `PopupHandler.installPopupMenu` with `Documentation.PrimaryGroup`.
     fn shows_menu(&self) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static {
-        let (menu, text) = (self.menu.clone(), self.text.clone());
+        let (menu, text, source) = (self.menu.clone(), self.text.clone(), self.source.clone());
         move |event, window, cx| {
             let selected = text.borrow().as_ref().is_some_and(|text| !text.read(cx).selected_text().is_empty());
             let item = |PrimaryAction { id, text, icon, shortcut, enabled }| {
                 let icon = icon.map_or(MenuIcon::None, MenuIcon::Path);
                 MenuEntry::Item(MenuItem { icon, shortcut, enabled, ..MenuItem::new(id, text) })
             };
-            let entries = popup_menu::shown_icons(primary_actions(selected, cx).into_iter().map(item).collect(), cx);
-            let text = text.clone();
-            let chosen = move |_: &mut ContextMenu, _: SharedString, _: &mut Window, cx: &mut gpui::Context<ContextMenu>| copy(&text, cx);
+            let entries = popup_menu::shown_icons(primary_actions(selected, source.is_some(), cx).into_iter().map(item).collect(), cx);
+            let (text, source) = (text.clone(), source.clone());
+            let chosen =
+                move |_: &mut ContextMenu, id: SharedString, window: &mut Window, cx: &mut gpui::Context<ContextMenu>| match &source {
+                    Some(edit) if id == EDIT_SOURCE => edit(window, cx),
+                    _ => copy(&text, cx),
+                };
             menu.update(cx, |menu, cx| ContextMenu::show(menu, |menu| menu, entries, event.position, chosen, window, cx));
         }
     }
@@ -1759,6 +1828,30 @@ impl PlacedPane {
         }
     }
 
+    /// The label under the text, `buttons` from the right.
+    fn location_label(&self, buttons: f32, window: &Window, cx: &App) -> Option<gpui::Div> {
+        let (location, height) = self.location.as_ref()?;
+        let theme = cx.theme();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let left = LOCATION_LEFT + LOCATION_ICON + LOCATION_ICON_GAP;
+        let width = (self.width - left - LOCATION_RIGHT - buttons).max(0.);
+        let text = crate::text_metrics::trim_center(&location.text, LOCATION_TRIM, width, &font, theme.ui_font_size, window);
+        let tooltip = (text != location.text.as_ref()).then(|| location.text.clone());
+        let line = height - LOCATION_TOP - LOCATION_BOTTOM;
+        // Centered on the text in whole points, as Swing's layoutCompoundLabel has it.
+        let icon_top = (line as i32 / 2 - LOCATION_ICON as i32 / 2) as f32;
+        let icon = crate::icon::icon(location.icon.clone()).size(px(LOCATION_ICON));
+        let icon = div().flex_none().pt(px(icon_top)).child(icon);
+        let label = crate::gui_form::plain_label_box(text.into(), line as i32, theme.color_or("Label.foreground", 0xD1D3D9), cx);
+        let label = div().relative().w(px(width)).h(px(line)).child(label);
+        let label = match tooltip {
+            Some(tooltip) => crate::help_tooltip::tipped("documentation-location", tooltip, label).into_any_element(),
+            None => label.into_any_element(),
+        };
+        let row = div().absolute().left_0().bottom(px(LOCATION_BOTTOM)).h(px(line)).pl(px(LOCATION_LEFT));
+        Some(row.flex().items_start().gap(px(LOCATION_ICON_GAP)).child(icon).child(label))
+    }
+
     /// Without `menu` the button in the corner has nothing to open.
     pub fn render(&self, state: &PaneState, open: &OpenLink, menu: Option<&OpenMenu>, window: &mut Window, cx: &mut App) -> gpui::Div {
         let selection = state.focus.clone().map(|focus| {
@@ -1779,13 +1872,18 @@ impl PlacedPane {
             |(index, (area, paint)): (usize, &(Bounds<f32>, Paint))| paint.render(index, area, open, selection.as_ref(), window, cx);
         let chosen = state.link.get().and_then(|index| self.links.get(index));
         let outline = chosen.map(|chosen| outline(chosen.area, cx.theme().color_or("EditorPane.selectionBackground", 0x2E436E)));
-        let under = div().absolute().size_full().children(outline).children(boxes.into_iter().map(render));
+        let boxes = div().absolute().size_full().children(outline).children(boxes.into_iter().map(render));
         let texts = div().relative().size_full().children(texts.into_iter().map(render));
-        let text = div().relative().w_full().h(px(self.text_height));
+        // The label is at the bottom of a pane with room left (`BorderLayout.SOUTH`).
+        let under = self.location.as_ref().map_or(0., |(_, height)| *height);
+        let text_height = if under > 0. { (self.text_height + under).max(self.height) } else { self.text_height };
+        let text = div().relative().w_full().h(px(text_height));
         let text = match selection {
-            Some(selection) => selection.wrap(text, Some(under.into_any_element()), texts, cx),
-            None => text.child(under).child(texts),
+            Some(selection) => selection.wrap(text, Some(boxes.into_any_element()), texts, cx),
+            None => text.child(boxes).child(texts),
         };
+        let buttons = MORE_BUTTON.0 * if state.source.is_some() { 2. } else { 1. };
+        let text = text.children(self.location_label(buttons + MORE_BUTTON_MARGIN.0, window, cx));
         let view = div()
             .id("documentation")
             .size_full()
@@ -1795,7 +1893,9 @@ impl PlacedPane {
             .on_mouse_down(MouseButton::Right, state.shows_menu())
             .child(text);
         // Its menu: the documentation tool window, the font size and other settings.
+        let text = ActionTexts::message("messages.ActionsBundle", "group.MoreActionGroup.text", &[], cx).unwrap_or_default();
         let more = ActionButton::new("documentation-more", "expui/general/moreVertical.svg").size(px(MORE_BUTTON.1));
+        let more = more.help(HelpTooltip::new(text));
         let more = match menu.cloned() {
             Some(open) => more.on_click_bounds(move |bounds, window, cx| {
                 // The button is wider than what is drawn of it.
@@ -1805,17 +1905,24 @@ impl PlacedPane {
             }),
             None => more,
         };
+        let edit = state.source.clone().map(|source| {
+            let help = HelpTooltip::new(action_text(EDIT_SOURCE, cx)).shortcut(ActionShortcuts::text("EditSource", cx));
+            let icon = jolt_icons::action_icon("AllIcons.Actions.EditSource").unwrap_or_default();
+            let edit = ActionButton::new("documentation-source", icon).size(px(MORE_BUTTON.1)).help(help);
+            edit.on_click(move |_, window, cx| source(window, cx))
+        });
         let more = div()
             .absolute()
             .right(px(MORE_BUTTON_MARGIN.0))
             .bottom(px(MORE_BUTTON_MARGIN.1))
-            .w(px(MORE_BUTTON.0))
+            .w(px(buttons))
             .h(px(MORE_BUTTON.1))
             .flex()
-            .justify_center()
+            .justify_around()
             .bg(self.background)
             // It isn't the text's.
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .children(edit)
             .child(more);
         let more = if menu.is_some() { more.into_any_element() } else { more.unported().into_any_element() };
         scrollbar::vertical_pane_over_corner(view, &state.handle, &state.bar, px(MORE_BUTTON.1 + MORE_BUTTON_MARGIN.1 + BAR_GAP), cx)
@@ -1902,7 +2009,7 @@ mod tests {
             cx.run_until_parked();
             pane.read_with(cx, |this, cx| (this.state.menu_is_open(cx), this.state.has_selection(cx)))
         };
-        let ids = |selected, cx: &App| primary_actions(selected, cx).iter().map(|action| action.id).collect::<Vec<_>>();
+        let ids = |selected, cx: &App| primary_actions(selected, false, cx).iter().map(|action| action.id).collect::<Vec<_>>();
         cx.update(|_, cx| assert_eq!((ids(false, cx), ids(true, cx)), (vec!["Back", "Forward"], vec![COPY, "Back", "Forward"])));
         assert_eq!(right_click(cx), (true, false));
         cx.simulate_keystrokes("escape");
@@ -2021,7 +2128,7 @@ mod tests {
 
     fn blocks(markdown: &str) -> Vec<Block> {
         let documentation = Documentation { description: markdown.into(), markdown: true, ..Documentation::default() };
-        read(&documentation, &|_, _| Vec::new())
+        read(&documentation, Hsla::default(), &|_, _| Vec::new())
     }
 
     fn span(text: &str) -> Span {
@@ -2078,13 +2185,19 @@ mod tests {
         let documentation = Documentation { definition: Some("fn a()".into()), description: "b\nc".into(), ..Documentation::default() };
         let highlighter = |_: Option<&str>, _: &str| vec![CodeSpan { range: 0..2, color: None, bold: true, italic: false }];
         let definition = Block::Definition(vec![Span { bold: true, ..span("fn") }, span(" a()")]);
-        assert_eq!(read(&documentation, &highlighter), vec![definition, Block::Rule, Block::Text(TextKind::Paragraph, vec![span("b c")])]);
+        assert_eq!(
+            read(&documentation, Hsla::default(), &highlighter),
+            vec![definition, Block::Rule, Block::Text(TextKind::Paragraph, vec![span("b c")])]
+        );
     }
 
     #[test]
     fn a_path_is_above_the_definition() {
         let documentation = Documentation { path: Some("a::b".into()), definition: Some("c".into()), ..Documentation::default() };
-        assert_eq!(read(&documentation, &|_, _| Vec::new()), vec![Block::Path(vec![span("a::b")]), Block::Definition(vec![span("c")])]);
+        assert_eq!(
+            read(&documentation, Hsla::default(), &|_, _| Vec::new()),
+            vec![Block::Path(vec![span("a::b")]), Block::Definition(vec![span("c")])]
+        );
     }
 
     #[test]

@@ -377,6 +377,30 @@ pub fn shorten_with_ellipsis(text: &str, longest: usize, suffix: usize) -> Strin
     text.chars().take(prefix).chain(DOTS.chars()).chain(text.chars().skip(count - suffix)).collect()
 }
 
+/// Text wider than `available` with "…" in place of what doesn't fit of its middle; what is before that takes `ratio` of the room
+/// (`SwingTextTrimmer.createCenterTrimmer`).
+pub fn trim_center(text: &str, ratio: f32, available: f32, font: &gpui::Font, size: Pixels, window: &gpui::Window) -> String {
+    const ELLIPSIS: &str = "\u{2026}";
+    let width = |text: &str| f32::from(java_string_width(text, font, size, window));
+    if available <= 0. {
+        return String::new();
+    }
+    if width(text) <= available {
+        return text.to_owned();
+    }
+    let ellipsis = width(ELLIPSIS);
+    if available <= ellipsis {
+        return ELLIPSIS.to_owned();
+    }
+    let places: Vec<usize> = text.char_indices().map(|(at, _)| at).chain([text.len()]).collect();
+    let room = ((available - ellipsis) * ratio).trunc();
+    let kept = places.partition_point(|end| width(&text[..*end]) <= room).saturating_sub(1);
+    let start = format!("{}{ELLIPSIS}", &text[..places[kept]]);
+    let room = available - width(&start);
+    let end = places.partition_point(|from| width(&text[*from..]) > room);
+    format!("{start}{}", &text[places[end.min(places.len() - 1)]..])
+}
+
 /// Text clipped as Swing's `layoutCompoundLabel` shows text too wide for its label (which the
 /// editor's placeholder uses): text wider than `available` keeps the characters that fit once
 /// room for "..." is taken, then the "...".

@@ -605,6 +605,25 @@ impl LanguageServers {
         })
     }
 
+    /// Asks the servers for files like `path` for the documentation of what is at a place in it, open or not.
+    pub(crate) fn documentation_at(
+        &self,
+        path: &Path,
+        position: jolt_lsp::types::Position,
+        cx: &App,
+    ) -> Task<Option<jolt_ui::documentation_pane::Documentation>> {
+        let running = self.running.iter().filter(|running| running.server.supports(path));
+        let asked: Vec<_> = running.filter_map(|running| running.client.documentation_at(path, position)).collect();
+        cx.background_spawn(async move {
+            for found in asked {
+                if let Some(found) = found.await {
+                    return Some(shown_documentation(found));
+                }
+            }
+            None
+        })
+    }
+
     /// Asks the servers a file is open in for what they can do there (`getActionsToShow`).
     fn actions(&self, path: &Path, request: ActionRequest, cx: &mut Context<Self>) -> Option<Task<Vec<ContextAction>>> {
         let mut fixes = Vec::new();
@@ -1426,7 +1445,7 @@ fn completion_icon(kind: CompletionItemKind) -> Option<&'static str> {
 
 pub fn shown_documentation(found: jolt_lsp::Documentation) -> jolt_ui::documentation_pane::Documentation {
     let jolt_lsp::Documentation { path, definition, language, description, markdown } = found;
-    jolt_ui::documentation_pane::Documentation { path, definition, language, description, markdown }
+    jolt_ui::documentation_pane::Documentation { path, definition, language, description, markdown, ..Default::default() }
 }
 
 /// `crashBudgetAllows`: counts a crash, and says whether there were few enough lately.

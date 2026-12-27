@@ -824,6 +824,7 @@ mod tests {
             language: None,
             description: "Some [words](https://example.com)".into(),
             markdown: true,
+            ..Documentation::default()
         };
         let open = |cx: &mut TestAppContext| {
             let events = log.clone();

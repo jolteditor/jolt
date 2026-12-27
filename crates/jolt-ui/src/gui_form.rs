@@ -127,22 +127,31 @@ pub fn label_tipped(
     place_tipped(bounds, id, tooltip, label_box(text, bounds?.height, color, cx))
 }
 
-/// A label's text in a box that is `height` tall.
+/// A label's text in a box that is `height` tall, as it is: an `&` marks no mnemonic in it.
+pub(crate) fn plain_label_box(text: SharedString, height: i32, color: gpui::Hsla, cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+    div().relative().size_full().child(
+        div()
+            .absolute()
+            .left_0()
+            .top(metrics.top_for_baseline(metrics.label_baseline(0, height)))
+            .font(crate::fonts::ui_font(&theme.ui_font_family))
+            .text_size(theme.ui_font_size)
+            .line_height(metrics.line_height())
+            .whitespace_nowrap()
+            .text_color(color)
+            .child(text),
+    )
+}
+
+/// A label's text, which may have a mnemonic in it, in a box that is `height` tall.
 fn label_box(text: impl Into<SharedString>, height: i32, color: gpui::Hsla, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
     let baseline = metrics.label_baseline(0, height);
     let (text, mnemonic) = crate::mnemonic::split(text.into());
-    let label = div().relative().size_full().child(
-        div()
-            .absolute()
-            .left_0()
-            .top(metrics.top_for_baseline(baseline))
-            .line_height(metrics.line_height())
-            .whitespace_nowrap()
-            .text_color(color)
-            .child(text.clone()),
-    );
+    let label = plain_label_box(text.clone(), height, color, cx);
     match mnemonic {
         Some(index) => {
             let place_of_text = (0., baseline as f32);

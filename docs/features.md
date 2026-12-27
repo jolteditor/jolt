@@ -2628,6 +2628,7 @@ What the language servers tell about a declaration, in a row of its own above it
   - Assign Shortcut (the link or ⌥⏎): the Keyboard Shortcut dialog, saved at once and working
     without a restart. One stroke or two, the keys that can't be typed from the plus icon's menu, the
     actions that have the shortcut already, and removing or keeping it on them.
+  - F1: the documentation of the selected result beside it (see [Quick Documentation](#quick-documentation)).
   - With the preview on, a click only selects and a double click opens.
   - The preview only shows the text (`setRendererMode`): no caret, no keys but the popup's; the
     mouse selects and scrolls.
@@ -3543,9 +3544,15 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     popup changes its size. It also grows with the interface's font.
   - A right click: Copy Quick Doc with something selected, Back and Forward. The ⋮ menu has them too. In all popups with documentation.
   - A middle click with ⌃ (Alt elsewhere) in the editor shows the documentation of what is there.
-- **Missing:** opening the tool window (F1 again, and Show Documentation Popup First), documentation in Search Everywhere, Edit Source
-  in the corner and its menus.
+  - F1 in Search Everywhere: beside it (right, left or under it, where there is room), and it follows the selected result. F1 again
+    gives it the focus, Escape in it or in the search closes it. A file and text in it show `file_documentation.rs`: the path, the
+    VCS status in its color, the size, type and dates, and the project's name. A folder has none; an action doesn't open it.
+  - Jump to Source there: the pencil in the corner, the menu of a right click, F4 and ⌘↓. It opens the result.
+- **Missing:** opening the tool window (F1 again, and Show Documentation Popup First); F1 in the Project tree and in other lists
+  (`HintUpdateSupply`); "Scope:" of a file with a scope's color; the module's own name (Jolt has none, the project's folder shows).
 - **Differs:**
+  - A symbol in Search Everywhere shows its server's documentation, asked for at its name. IntelliJ shows none for what comes from
+    language servers.
   - Copied text leaves out the icons after links, for which IntelliJ copies a space.
   - Code with tabs can be 2 px narrower.
 - **Checked** against the reference, light: the pixels and sizes of a short, a long and an empty one and one with tabs, one
@@ -3555,7 +3562,12 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   each key scrolls to; where a press counts as one on the text. With rust-analyzer. The pixels at the font sizes 10, 18 and 24, with
   headings, a rule, a quote, lists, a table and code, and the slider's. In Jolt: the slider and the wheel, here and in the popup shown
   on hover, Escape, the size after a restart. Both menus, dark, with and without a selection: entries, place and pixels. The middle click.
-- **Not checked:** a press elsewhere while the slider has the focus, with a real mouse; its edges on the screen; a real mouse in its text; opening a link by Enter in the browser itself.
+  In Search Everywhere: a file with a short and a long path, a modified, an added and an unversioned one, a folder, the pencil with
+  the mouse on it and its tooltip, the ⋮ menu, all dark; a modified file, light: only letter edges differ. The size of ⋮'s tooltip.
+  Escape in the search. In Jolt: following the selection, F1 twice, Escape in it, no result left, resizing the search, a symbol of
+  rust-analyzer, each way to the source.
+- **Not checked:** beside Search Everywhere on a screen, where it goes to the right or left (by a test only), and a click from it to
+  another window; a press elsewhere while the slider has the focus, with a real mouse; its edges on the screen; a real mouse in its text; opening a link by Enter in the browser itself.
 
 #### Quick Definition
 

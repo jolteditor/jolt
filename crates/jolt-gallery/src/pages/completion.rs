@@ -86,6 +86,7 @@ impl Suggestions {
             language: None,
             description: format!("What there is to say about {}.", item.text),
             markdown: false,
+            ..Documentation::default()
         };
         shown.lookup.show_documentation(Some((&documentation, |_, _, _| Vec::new())), window, cx);
     }

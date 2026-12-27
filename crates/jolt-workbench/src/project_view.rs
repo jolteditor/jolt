@@ -19,6 +19,7 @@ mod dragging;
 mod options;
 mod presentation;
 use presentation::Presentation;
+pub(crate) use presentation::file_size;
 
 pub(crate) fn scratch_dir() -> Option<PathBuf> {
     jolt_settings::config_dir().map(|p| p.join("scratches"))
