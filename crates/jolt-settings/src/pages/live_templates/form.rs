@@ -410,7 +410,7 @@ impl TemplateForm {
                     .h(px(link_height))
                     .pl(px(LINK_INSET))
                     .child(record.left_0().top_0())
-                    .child(LinkLabel::new("template-contexts", link).icon_after(CHEVRON).on_click(click)),
+                    .child(LinkLabel::new("template-contexts", link).action().icon_after(CHEVRON).on_click(click)),
             )
     }
 }
@@ -476,9 +476,13 @@ impl Render for TemplateForm {
             .flex_col()
             .child(div().relative().flex_none().h(px(line as f32 + LABEL_GAP)).child(label_at(label, 0., baseline, color, cx)))
             .child(div().relative().flex_1().min_h_0().border_1().border_color(border).bg(background).child(self.editor.clone()));
-        let left = div().flex_1().min_w_0().flex().flex_col().p(px(INSET)).gap(px(2. * INSET)).child(text).child(context);
+        let under = Self::context_height(cx) + 3. * INSET;
+        let left = div().flex_1().min_w_0().flex().flex_col().p(px(INSET)).pb(px(under)).child(text);
         let right = div().flex_none().p(px(INSET)).flex().flex_col().gap(px(2. * INSET)).child(button).child(options);
-        div().size_full().flex().flex_col().child(names).child(div().flex_1().min_h_0().flex().child(left).child(right))
+        // Under the text, but the last one that Tab comes to, as it is in a row of its own under the options (`GridBag.nextLine`).
+        let context = div().absolute().left(px(INSET)).right(px(column + 3. * INSET)).bottom(px(INSET)).child(context);
+        let rest = div().relative().flex_1().min_h_0().flex().child(left).child(right).child(context);
+        div().size_full().flex().flex_col().child(names).child(rest)
     }
 }
 

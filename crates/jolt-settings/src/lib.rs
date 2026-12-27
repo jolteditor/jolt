@@ -108,6 +108,10 @@ pub fn init(cx: &mut App) {
     cx.set_global(jolt_ui::regex_help::RegexHelpPlace(std::rc::Rc::new(|parent, cx| {
         window_state::app_place("RegExHelpPopup", parent, cx)
     })));
+    cx.set_global(jolt_ui::got_it_tooltip::SeenGotIts {
+        count: |property| storage::AppProperties::get(property).and_then(|count| count.as_u64()).unwrap_or(0),
+        set: |property, count| storage::AppProperties::set(property, count.into()),
+    });
     sync_tree(cx);
     cx.observe_global::<pages::AppearanceOptions>(sync_tree).detach();
     theme_sync::sync(cx);

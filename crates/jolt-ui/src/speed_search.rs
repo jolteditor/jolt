@@ -245,6 +245,14 @@ impl SearchPopup {
         size(field_width + 2. * BORDER + insets.0 + insets.1, field_height + 2. * BORDER + insets.2 + insets.3)
     }
 
+    /// The middle of the field's right edge in the popup.
+    fn field_end(&self, window: &Window, cx: &App) -> gpui::Point<gpui::Pixels> {
+        let size = self.size(window, cx);
+        let (_, right, top, bottom) = border_insets(cx);
+        let height = size.height - 2. * BORDER - top - bottom;
+        gpui::point(px(size.width - BORDER - right), px(BORDER + top + (height / 2.).floor()))
+    }
+
     /// The popup's panel at its size.
     pub fn render(&self, window: &Window, cx: &App) -> AnyElement {
         let theme = cx.theme();

@@ -862,12 +862,36 @@ fn wheel_keeper(handle: &ScrollHandle) -> impl IntoElement {
     let handle = handle.clone();
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
-        move |_, hitbox, window, _| keep_wheel(&handle, hitbox, window),
+        move |_, hitbox, window, _| {
+            keep_wheel(&handle, hitbox.clone(), window);
+            wheel_beside_viewport(&handle, hitbox, window);
+        },
     )
     .absolute()
     .top_0()
     .left_0()
     .size_full()
+}
+
+/// The wheel over bars that take their room from the viewport scrolls the pane as well (`JScrollPane` listens to it, the bars
+/// don't).
+fn wheel_beside_viewport(handle: &ScrollHandle, hitbox: gpui::Hitbox, window: &mut Window) {
+    let handle = handle.clone();
+    let line_height = window.line_height();
+    window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, _| {
+        let viewport = handle.bounds();
+        if phase != DispatchPhase::Bubble || viewport.contains(&event.position) || !hitbox.should_handle_scroll(window) {
+            return;
+        }
+        let delta = event.delta.pixel_delta(line_height, viewport.size);
+        let delta = if delta.x.abs() > delta.y.abs() { point(delta.x, px(0.)) } else { point(px(0.), delta.y) };
+        let (offset, max) = (handle.offset(), handle.max_offset());
+        let to = point((offset.x + delta.x).clamp(-max.x, px(0.)), (offset.y + delta.y).clamp(-max.y, px(0.)));
+        if to != offset {
+            handle.set_offset(to);
+            window.refresh();
+        }
+    });
 }
 
 /// The keys that what has the focus in a pane leaves to it (`JBScrollPane`'s actions, as the reference does them): a page up or
@@ -1301,6 +1325,28 @@ mod tests {
         assert_eq!((page, list), ((0, 0), (0, -100)));
         let (page, _, list) = turn(150., (0., -20.), cx);
         assert_eq!((page, list), ((0, -20), (0, -100)));
+    }
+
+    /// Over the bar at the pane's right it is the pane's, and the page's once the pane is at its end.
+    #[gpui::test]
+    fn the_wheel_over_a_bar_scrolls_its_pane(cx: &mut TestAppContext) {
+        let (view, mut cx) = nested(Style::Legacy, cx);
+        let cx = &mut cx;
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked_with_frame();
+        let position = view.read_with(cx, |view, _| view.pane.0.bounds().top_right() + point(px(5.), px(20.)));
+        assert!(position.x < px(200.));
+        let turn = |by: f32, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_move(position, None, gpui::Modifiers::default());
+            cx.simulate_event(ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(0.), px(by))), ..Default::default() });
+            cx.run_until_parked_with_frame();
+            view.read_with(cx, |view, _| (f32::from(view.page.0.offset().y), f32::from(view.pane.0.offset().y)))
+        };
+        assert_eq!(turn(-30., cx), (0., -30.));
+        let (page, end) = turn(-1000., cx);
+        assert_eq!(page, 0.);
+        assert_eq!(turn(-10., cx), (-10., end));
+        assert_eq!(turn(1000., cx), (-10., 0.));
     }
 
     fn bar(height: f32) -> Bounds<Pixels> {

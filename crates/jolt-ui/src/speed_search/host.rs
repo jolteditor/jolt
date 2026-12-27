@@ -1,8 +1,11 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-// Modified by the Jolt authors: ported to Rust from platform/platform-impl/src/com/intellij/ui/SpeedSearchBase.java.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/ide/actions/speedSearch/SpeedSearchActionHandler.kt
+// - platform/platform-impl/src/com/intellij/ui/SpeedSearchBase.java
 
 //! The speed search as a component has it: its popup, its keys and what they select.
 
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -14,8 +17,12 @@ use gpui::{
 
 use super::{Comparator, SearchPopup, is_delete_word_keystroke, starts_search};
 use crate::PerformAction;
+use crate::balloon::Position;
+use crate::got_it_tooltip::{self, GotItText, GotItTooltip};
 use crate::list_selection::ListSelection;
 use crate::name_matcher::MinusculeMatcher;
+use crate::notification_balloon::escape_html;
+use crate::popup_menu::ActionShortcuts;
 
 actions!(speed_search, [SpeedSearchEscape, SpeedSearchBackspace, SpeedSearchDeleteWord]);
 
@@ -40,6 +47,8 @@ pub struct SpeedSearch {
     matcher: Option<(String, Rc<MinusculeMatcher>)>,
     /// Where the popup was placed in the window, for an input method's candidate window.
     popup_origin: Point<Pixels>,
+    /// The middle of the field's right edge in the window while the popup shows.
+    field_end: Rc<Cell<Option<Point<Pixels>>>>,
     focus_changes: Vec<Subscription>,
     /// The search goes on without the focus and after the keys that end others, until Escape (`isStickySearch`).
     sticky: bool,
@@ -56,6 +65,7 @@ impl SpeedSearch {
             popup: None,
             matcher: None,
             popup_origin: Point::default(),
+            field_end: Rc::default(),
             focus_changes: Vec::new(),
             sticky: false,
             kept: None,
@@ -82,6 +92,12 @@ impl SpeedSearch {
     /// The matcher while the popup shows, for the renderers to mark the matches.
     pub fn shown_matcher(&self) -> Option<Rc<MinusculeMatcher>> {
         self.matcher.as_ref().filter(|_| self.is_active()).map(|(_, matcher)| matcher.clone())
+    }
+
+    /// Takes the popup away.
+    fn take_popup(&mut self) -> Option<SearchPopup> {
+        self.field_end.set(None);
+        self.popup.take()
     }
 
     pub(crate) fn popup_mut(&mut self) -> Option<&mut SearchPopup> {
@@ -246,7 +262,7 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
     /// unless the search is a sticky one.
     fn hide_search(&mut self, cx: &mut Context<Self>) {
         let search = self.speed_search();
-        if !search.sticky && search.popup.take().is_some() {
+        if !search.sticky && search.take_popup().is_some() {
             search.matcher = None;
             cx.notify();
         }
@@ -255,7 +271,7 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
     /// `focusLost`: a sticky search keeps its text, and what matches.
     fn search_focus_lost(&mut self, cx: &mut Context<Self>) {
         let search = self.speed_search();
-        let Some(popup) = search.popup.take() else { return };
+        let Some(popup) = search.take_popup() else { return };
         search.kept = Some(popup.text().to_owned()).filter(|text| search.sticky && !text.is_empty());
         if search.kept.is_none() {
             search.matcher = None;
@@ -267,7 +283,8 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
     /// first element when none is selected; of several selected rows of a list or a table the first stays selected.
     fn cancel_search(&mut self, cx: &mut Context<Self>) {
         let search = self.speed_search();
-        (search.popup, search.kept) = (None, None);
+        search.take_popup();
+        search.kept = None;
         self.tell_pattern(cx);
         let found = self.find_element("", cx);
         self.update_search_selection(found, cx);
@@ -358,6 +375,7 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
         if self.can_search() && matches!(action.id.as_ref(), "SpeedSearch" | "Find") {
             if !self.speed_search().is_active() {
                 self.start_search("", window, cx);
+                self.show_search_tip(window, cx);
             }
             return;
         }
@@ -375,6 +393,21 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
         if !self.search_navigate(key, cx) {
             cx.propagate();
         }
+    }
+
+    /// `SpeedSearchActionHandler.showGotItTooltip`, for a search that the shortcut opened: typing does it too.
+    fn show_search_tip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = match ActionShortcuts::text("SpeedSearch", cx) {
+            Some(shortcut) => {
+                format!("Type any symbol to open the search box. Pressing {} is not necessary.", escape_html(&shortcut))
+            }
+            None => "Type any symbol to open the search box. Invoking the action manually is not necessary.".to_owned(),
+        };
+        let tooltip = GotItTooltip::new("speed.search.shown", GotItText::new(text))
+            .position(Position::AtRight)
+            .close_keys(&["escape", "enter", "space"]);
+        let end = Rc::downgrade(&self.speed_search().field_end);
+        got_it_tooltip::show_once(tooltip, Rc::new(move |_, _| end.upgrade()?.get()), window, cx);
     }
 
     /// Up, Down, Home and End while the popup shows (its key listener takes them before the
@@ -431,7 +464,10 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
         let top = (view.y - px(popup.size(window, cx).height)).max(px(crate::dialog::content_top(window, cx)));
         let origin = point(view.x, top);
         let shown = gpui::deferred(gpui::anchored().position(origin).child(popup.render(window, cx))).with_priority(1);
-        self.speed_search().popup_origin = origin;
+        let end = origin + popup.field_end(window, cx);
+        let search = self.speed_search();
+        search.popup_origin = origin;
+        search.field_end.set(Some(end));
         Some(shown.into_any_element())
     }
 

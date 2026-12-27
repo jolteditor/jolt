@@ -12,14 +12,14 @@
 //! which can have another action beside it. Escape does what the button does, from anywhere. One
 //! with a timeout has no button and goes by itself. A window shows one at a time, the others wait.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Context, FocusHandle, Font, Hsla, InteractiveElement as _, IntoElement, Keystroke, ParentElement, Pixels, Point,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, canvas, div, px,
+    Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, WeakEntity, Window, WindowId, canvas, div, px,
 };
 
 use crate::balloon::{self, BalloonStyle, PointerPlace, Position};
@@ -209,6 +209,7 @@ pub struct GotItTooltip {
     timeout: Option<Duration>,
     position: Position,
     focus: bool,
+    close_keys: &'static [&'static str],
 }
 
 impl GotItTooltip {
@@ -231,7 +232,14 @@ impl GotItTooltip {
             timeout: None,
             position: Position::Below,
             focus: false,
+            close_keys: &[],
         }
+    }
+
+    /// Keys that close it as Escape does, typed in its window without another one held.
+    pub fn close_keys(mut self, keys: &'static [&'static str]) -> Self {
+        self.close_keys = keys;
+        self
     }
 
     pub fn header(mut self, header: impl Into<SharedString>) -> Self {
@@ -799,6 +807,40 @@ impl GotItTooltip {
 /// show, such as when it is scrolled out of sight.
 pub type GotItTarget = Rc<dyn Fn(&Window, &App) -> Option<Point<Pixels>>>;
 
+/// How often the user has seen each tooltip, by its property's name (`PropertiesComponent`), and what keeps that.
+pub struct SeenGotIts {
+    pub count: fn(&str) -> u64,
+    pub set: fn(&str, u64),
+}
+
+impl gpui::Global for SeenGotIts {}
+
+/// The tooltips of each window that can show them.
+#[derive(Default)]
+struct OfWindows(HashMap<WindowId, WeakEntity<GotItTooltips>>);
+
+impl gpui::Global for OfWindows {}
+
+/// Shows a tooltip in `window` unless the user has seen it before (`GotItTooltip.show`, `canShow`).
+pub fn show_once(tooltip: GotItTooltip, target: GotItTarget, window: &Window, cx: &mut App) {
+    let property = format!("got.it.tooltip.{}", tooltip.id);
+    if cx.try_global::<SeenGotIts>().is_some_and(|seen| (seen.count)(&property) > 0) {
+        return;
+    }
+    let of_window = cx.try_global::<OfWindows>().and_then(|windows| windows.0.get(&window.window_handle().window_id()));
+    let Some(tooltips) = of_window.and_then(WeakEntity::upgrade) else { return };
+    let seen = tooltip.on_seen.clone();
+    let tooltip = tooltip.on_seen(move |window, cx| {
+        if let Some(seen) = cx.try_global::<SeenGotIts>() {
+            (seen.set)(&property, 1);
+        }
+        if let Some(seen) = &seen {
+            seen(window, cx);
+        }
+    });
+    tooltips.update(cx, |tooltips, cx| tooltips.show(tooltip, target, cx));
+}
+
 struct Shown {
     tooltip: GotItTooltip,
     target: GotItTarget,
@@ -820,6 +862,9 @@ pub struct GotItTooltips {
 impl GotItTooltips {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (this, own) = (cx.weak_entity(), window.window_handle());
+        let windows = &mut cx.default_global::<OfWindows>().0;
+        windows.retain(|_, tooltips| tooltips.upgrade().is_some());
+        windows.insert(own.window_id(), this.clone());
         // `IdeEventQueue.addDispatcher`: before all else, and in every window.
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             let is_own = window.window_handle() == own;
@@ -927,7 +972,7 @@ impl GotItTooltips {
         let bound = cx.try_global::<ActionKeystrokes>().is_some();
         let closes =
             if bound { ActionKeystrokes::matches("CloseGotItTooltip", key, cx) } else { key.key == "escape" && !key.modifiers.modified() };
-        if closes {
+        if closes || is_own_window && !key.modifiers.modified() && shown.tooltip.close_keys.contains(&key.key.as_str()) {
             return Some(close);
         }
         let Handles { button, secondary } = &shown.handles;
@@ -978,7 +1023,14 @@ impl Render for GotItTooltips {
         // `Balloon.hide(false)`: the user hasn't seen it.
         let close = move |window: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.take_alone(window, cx));
         let close = balloon::close_click(placement.component_bounds(&style), close);
-        div().absolute().size_0().child(balloon::render(&style, &placement, 1., content, window, cx)).child(close).into_any_element()
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_0()
+            .child(balloon::render(&style, &placement, 1., content, window, cx))
+            .child(close)
+            .into_any_element()
     }
 }
 

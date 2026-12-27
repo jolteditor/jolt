@@ -679,7 +679,8 @@ chooses its viewer with one.
 - **Works:** a Tab stop with a focus ring; Space presses it, ↓ too where it opens a list; a press doesn't take the focus. The
   context menu of a link to the web opens the page or copies its address (`BrowserLink`).
 - **Checked** against the reference: "Modify options", plain and focused, both densities.
-- **Missing:** links in notifications, the search bar and the live templates' contexts aren't Tab stops yet.
+- **Not Tab stops:** links in notifications and banners (`LinkLabel`, which takes the focus only with a screen reader), and those of
+  the search bar and Search Everywhere, whose Tab has its own order.
 
 #### Presses
 
@@ -808,7 +809,12 @@ chooses its viewer with one.
 - **Works:** the tooltip itself, in `jolt-ui` (`got_it_tooltip.rs`) and the gallery; see the list of components the gallery shows.
   A middle or ⇧-click in it puts it off: it shows again another time, and the next one waits. The balloons with a label (messages at
   fields and in the editor) close so too, and when the window's size changes.
-- **Missing:** the places that show one, e.g. the speed search's "Type any symbol to open the search…" after Cmd+F.
+- **Works:** frames and dialogs show them, each until the user has seen it (`got.it.tooltip.ID` in the saved properties). The one place so
+  far is [speed search](#speed-search) after ⌘F.
+- **Differs:** Escape, Enter and Space close the speed search's when they are pressed, IntelliJ's when they are let go. Each window has its
+  own row of waiting ones.
+- **Missing:** the other places that show one: the comparison opened as a tab, the inspections widget, silent shelving and cleaning up
+  branches. Popup windows (Recent Files, Recent Locations) don't show any.
 
 #### Expanded item hints
 
@@ -915,15 +921,14 @@ chooses its viewer with one.
   - Keys: Up/Down to matches (wrapping), Home/End, Backspace, Cmd+Backspace (last word), Cmd+A
     (all matches), Cmd+V, Escape; Enter, Left, Right and page keys close it and go on to the tree.
   - Closes when the tree loses focus (also when another tool window activates).
+  - Opened by its shortcut it says, until the user has seen that, that typing opens it too (`SpeedSearchActionHandler`).
 - **Checked at 2x:** Project view, chooser, Commit view changes, log changes, push tree, and an IME
   composition: match, no match, empty, long pattern, Backspace, Cmd+Backspace, highlights, wrapping,
-  Cmd+A, Escape, caret position.
+  Cmd+A, Escape, caret position. The tip after ⌘F, in the Project view and the push dialog.
 - **Differs (see fork-candidates):** a Space in the paths chooser both searches and toggles.
 - **Differs, on purpose:** characters typed with ⌥, such as @ on a German keyboard, go into the search. IntelliJ leaves them out.
 - **Missing:**
-  - The Got It tooltip after Cmd+F.
   - IME candidate window placement (checked only against gpui's request).
-  - Sticky searches, `SpeedSearchLocator`, a press in the field.
   - Searching collapsed rows (no ported tree uses it in IntelliJ).
   - Unchecked: the staging area's and rollback dialog's trees.
 - **None, as in IntelliJ:** the Unstash list, Git Remotes and file nesting tables, and the log
@@ -944,10 +949,8 @@ chooses its viewer with one.
 - **Checked:** which of these keys a button, check box, switch and field leave to the pane, and how far each one goes; the wheel over a list in a scrolled settings page: in it, at both ends, and where everything fits; the Select
   Paths to Filter by dialog; a tree with both bars (the vertical one goes down to the corner, except
   where bars take room from the content).
-- **Missing:**
-  - A swipe keeps to one axis by gpui's rule, not `LatchingScroll`'s (the sum of the last 200 ms).
-  - With bars that take room, the wheel over an inner pane's bar scrolls the outer pane.
-  - Unchecked on Linux and Windows; the jump by a test only.
+- **Differs:** a swipe keeps to one axis by gpui's rule, not by `LatchingScroll`'s (the sum of the last 200 ms).
+- **Not checked:** Linux and Windows; the jump and the wheel over a bar that takes room only by tests.
 
 #### Dividers and collapsible groups
 
@@ -1947,7 +1950,7 @@ chooses its viewer with one.
 - **Missing:**
   - Sort, Reverse and Unique Lines leave only one caret.
   - Carets in folded text.
-  - The middle button's other shortcuts: Quick Documentation, and pasting the X11 selection on Linux.
+  - The middle button pasting the X11 selection on Linux.
 - **Differs, not explained:** a selection that ends at a fraction of .6 of a device pixel ends one pixel further left in
   IntelliJ (after 1, 6 or 11 columns of 7.8 points).
 - **Not checked:** rectangles over wrapped lines and in column mode.

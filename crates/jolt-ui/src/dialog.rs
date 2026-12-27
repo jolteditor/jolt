@@ -389,6 +389,7 @@ pub struct DialogWrapper {
     fixed_min_size: bool,
     /// The open options popup of an option button: the button's index.
     options_popup: crate::popup_menu::ContextMenu,
+    got_it_tooltips: Entity<crate::got_it_tooltip::GotItTooltips>,
     /// Where the option buttons' arrows are, by the button's index, and the button whose options the keyboard showed last
     /// (`myCurrentOptionsButtonIndex`).
     option_arrows: std::collections::HashMap<usize, ButtonBounds>,
@@ -705,6 +706,7 @@ impl DialogWrapper {
                 set_min_size: min_size,
                 fixed_min_size: options.window_min_size.is_some(),
                 options_popup: Default::default(),
+                got_it_tooltips: cx.new(|cx| crate::got_it_tooltip::GotItTooltips::new(window, cx)),
                 option_arrows: Default::default(),
                 options_shown: None,
                 error,
@@ -1175,6 +1177,7 @@ impl Render for DialogWrapper {
                     .child(div().flex_1())
                     .children(buttons)
             }))
+            .child(self.got_it_tooltips.clone())
             .children(options_popup)
             .children(blocker)
             .map(|dialog| crate::window_header::bordered(dialog, window, cx))

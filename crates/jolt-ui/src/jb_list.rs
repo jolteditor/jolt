@@ -1207,6 +1207,77 @@ mod tests {
         assert_eq!(after("shift-home", &list, cx), [0, 1]);
     }
 
+    /// `SpeedSearchActionHandler`: the shortcut's search tells that typing does it too, until the user has seen that.
+    #[gpui::test]
+    fn the_shortcuts_search_shows_a_tip_once(cx: &mut TestAppContext) {
+        use crate::got_it_tooltip::{GotItTooltips, SeenGotIts};
+        use gpui::AppContext as _;
+        use std::cell::Cell;
+
+        thread_local!(static SEEN: Cell<u64> = const { Cell::new(0) });
+
+        struct Frame(Entity<JbList>, Entity<GotItTooltips>);
+
+        impl Render for Frame {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().relative().size_full().pt(px(50.)).child(self.0.clone()).child(self.1.clone())
+            }
+        }
+
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            bind_keys(cx);
+            cx.set_global(SeenGotIts {
+                count: |property| {
+                    assert_eq!(property, "got.it.tooltip.speed.search.shown");
+                    SEEN.get()
+                },
+                set: |_, count| SEEN.set(count),
+            });
+        });
+        let (frame, mut cx) = cx.add_window_view(|window, cx| {
+            let list = cx.new(|cx| {
+                JbList::new(NAMES.len(), 20., |_, _, _| crate::tree::paint_nothing(), cx)
+                    .with_first_selected(cx)
+                    .with_speed_search(|item| NAMES[item].to_owned())
+            });
+            window.focus(&list.focus_handle(cx), cx);
+            Frame(list, cx.new(|cx| GotItTooltips::new(window, cx)))
+        });
+        let cx = &mut cx;
+        cx.simulate_resize(gpui::size(px(700.), px(400.)));
+        let find = |cx: &mut VisualTestContext| {
+            cx.dispatch_action(crate::PerformAction { id: "Find".into() });
+            cx.run_until_parked_with_frame();
+        };
+        let shown = |cx: &mut VisualTestContext| {
+            frame.update(cx, |frame, cx| {
+                (frame.0.update(cx, |list, _| list.speed_search().is_active()), frame.1.read(cx).is_showing("speed.search.shown"))
+            })
+        };
+        // Escape, Enter and Space close the tip alone.
+        for key in ["escape", "enter", "space"] {
+            SEEN.set(0);
+            find(cx);
+            assert_eq!(shown(cx), (true, true));
+            cx.simulate_keystrokes(key);
+            assert_eq!((shown(cx), SEEN.get()), ((true, false), 1), "{key}");
+            cx.simulate_keystrokes("escape");
+            assert_eq!(shown(cx), (false, false));
+        }
+        find(cx);
+        assert_eq!(shown(cx), (true, false));
+        cx.simulate_keystrokes("escape");
+        // Letters go to the search. The tip goes with it.
+        SEEN.set(0);
+        find(cx);
+        cx.simulate_input("f");
+        assert_eq!(shown(cx), (true, true));
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked_with_frame();
+        assert_eq!((shown(cx), SEEN.get()), ((false, false), 1));
+    }
+
     /// As in the reference's lists: with Shift too the keys only move the selection where one row can be selected.
     #[gpui::test]
     fn keys_and_actions_move_the_selection(cx: &mut TestAppContext) {

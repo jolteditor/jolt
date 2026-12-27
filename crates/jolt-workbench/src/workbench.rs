@@ -192,6 +192,7 @@ pub struct Workbench {
     /// The tool windows' notification balloon, and the stripe buttons it points at, by tool window.
     tool_window_balloon: Entity<ToolWindowBalloon>,
     scale_indicator: Entity<ide_zoom::ScaleIndicator>,
+    got_it_tooltips: Entity<jolt_ui::got_it_tooltip::GotItTooltips>,
     /// The Find tool window's tabs.
     usage_views: Entity<UsageViews>,
     pub(crate) hierarchy_views: Entity<HierarchyViews>,
@@ -758,6 +759,7 @@ impl Workbench {
             has_saved: false,
             tool_window_balloon,
             scale_indicator: cx.new(|_| ide_zoom::ScaleIndicator::default()),
+            got_it_tooltips: cx.new(|cx| jolt_ui::got_it_tooltip::GotItTooltips::new(window, cx)),
             usage_views,
             hierarchy_views,
             switcher: None,
@@ -4894,6 +4896,7 @@ impl Render for Workbench {
             .children(self.render_stripe_drag_overlay(window, cx))
             .child(self.process_balloons.clone())
             .child(self.scale_indicator.clone())
+            .child(self.got_it_tooltips.clone())
             .children(self.context_menu.render(window))
             .child(self.menu_bar.clone())
             .children(self.modal_progress.clone())
