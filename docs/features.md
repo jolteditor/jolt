@@ -1711,6 +1711,10 @@ chooses its viewer with one.
     languages. A project's own habits, such as chains at the same depth, aren't known.
   - `case 2:` split from `case 1:` stays at its level, and a lambda's body goes by the lambda's own line; IntelliJ indents
     both oddly. After `= // comment` and an unfinished `List<A,` it doesn't go further in; Jolt does.
+  - Blocks made of words, in shell scripts by IntelliJ's rules: Enter goes in after `do`, `then`, `else` and `a)`, and back after
+    `;;`. Unlike there, not after `echo then`, also before a comment, and `a) b ;;` stays where it is.
+  - Ruby has only a TextMate grammar's rules in IntelliJ; here Enter goes in after what opens a block, also `a { |b|`, but not
+    after `if a then b end` or `def a(b) = c`. Typing `end`, `else`, `rescue` or `when` moves the line to where its block starts.
   - Braces in HTML's scripts and styles indent; text in `<pre>` stays as it is.
   - `}` under a wrongly indented blank line is put right; IntelliJ leaves it when it can't reformat.
   - Deleting to a word's end or start at `""` takes the two quotes, not the comma beside them.
@@ -1718,7 +1722,7 @@ chooses its viewer with one.
   - Reformat block on `}`, the choices for reformatting on paste, documentation comment stubs, adding carets with a double Option
     (marked on the page).
   - A quote typed over a selected quote doesn't replace both.
-  - Blocks made of words (`do`, `then`, `end` in Ruby and shells) don't indent. Pasted text only knows the lexer rules.
+  - Pasted text only knows the lexer rules.
   - Enter after `"""` doesn't make a text block.
   - End on a blank line at several carets.
   - Languages inside others, such as scripts in HTML.

@@ -201,7 +201,9 @@ impl Editor {
         let is_smart = matches!(character, '(' | ')' | '[' | ']' | '{' | '}' | '<' | '"' | '\'' | '`')
             || matches!(character, '>' | '/' | '=' | '?') && may_be_tags()
             // An item of a YAML list.
-            || character == ' ' && self.document.syntax().is_some_and(|syntax| syntax.language().name == "yaml");
+            || character == ' ' && self.document.syntax().is_some_and(|syntax| syntax.language().name == "yaml")
+            // `end` and what else ends a block.
+            || matches!(character, 'd' | 'e' | 'f' | ' ') && self.document.syntax().is_some_and(|syntax| syntax.language().name == "ruby");
         if !is_smart || self.marked.is_some() {
             return false;
         }

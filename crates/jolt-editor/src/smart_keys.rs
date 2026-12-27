@@ -25,6 +25,7 @@
 mod going_on;
 mod plain_text;
 mod tags;
+mod words;
 mod yaml;
 mod yaml_pasting;
 
@@ -436,6 +437,12 @@ impl<'a> Code<'a> {
                 _ => {}
             }
         }
+        if selection.is_empty()
+            && let Some(line) = self.closed_by_word(caret, character)
+        {
+            let place = line.chars().count();
+            return Some(Edit::new(self.line_start(caret)..caret, line, place));
+        }
         match character {
             '(' | '[' | '{' => self.opened(selection, character),
             ')' | ']' | '}' => self.close(&selection, character),
@@ -815,6 +822,9 @@ impl<'a> Code<'a> {
             return None;
         }
         let colon_blocks = self.typing?.colon_blocks;
+        if let Some(indent) = self.indent_after_words(previous, at) {
+            return Some(indent);
+        }
         match self.at(previous)? {
             '(' | '[' | '{' => Some(self.inside_of(previous)),
             // What goes on in parentheses that have more on their line, below that line.
@@ -836,7 +846,9 @@ impl<'a> Code<'a> {
                 let starts_case = next.is_some() && matches!(word.as_str(), "case" | "default");
                 Some(if starts_case { indent } else { self.deeper(&indent) })
             }
-            _ if !colon_blocks && next != Some('{') && self.awaits_statement(previous) => Some(self.deeper(&self.line_indent(previous))),
+            _ if !colon_blocks && !self.has_word_blocks() && next != Some('{') && self.awaits_statement(previous) => {
+                Some(self.deeper(&self.line_indent(previous)))
+            }
             ';' if !colon_blocks => Some(self.statement_indent(previous)),
             '}' if !colon_blocks => {
                 let open = self.bracket_at(previous).and_then(|index| opening_index(&self.brackets, index))?;
@@ -1076,8 +1088,10 @@ mod tests {
                 (text.replacen("<<", "", 1).replacen(">>", "", 1), text[..start].chars().count()..text[..end].chars().count() - 2)
             }
             _ => {
-                let caret = text[..text.find('|').expect("a caret")].chars().count();
-                (text.replacen('|', "", 1), caret..caret)
+                // The last one, as names in Ruby have some too.
+                let (before, rest) = text.rsplit_once('|').expect("a caret");
+                let caret = before.chars().count();
+                (format!("{before}{rest}"), caret..caret)
             }
         };
         let mut document = Document::from_text(&text);

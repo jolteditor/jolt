@@ -770,6 +770,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 ## Editing
 
+### The words that end a block in a shell script stay where they are typed
+
+- **IntelliJ:** Enter goes in after `do` and `then`, but typing `done`, `fi`, `else` or `esac` leaves them there; only `}` moves back
+  (`plugins/sh/core/src/com/intellij/sh/formatter/ShLineIndentProvider.java` knows only the line before).
+- **Jolt:** the same (`crates/jolt-editor/src/smart_keys/words.rs`); in Ruby, which IntelliJ's open-source part has no support for,
+  `end` and the others move.
+- **Fork:** let `closed_by_word` do it for shells too, once the word is finished, as `fi` also starts `find` and `file`.
+
 ### Go to a column inside a tab
 
 - **IntelliJ:** Go to Line with a column in the middle of a tab puts the caret there, though it otherwise can't stand inside tabs. In
