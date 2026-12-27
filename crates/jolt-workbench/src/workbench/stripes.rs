@@ -17,8 +17,10 @@ use jolt_ui::FontMetrics;
 use jolt_ui::current_theme::tool_window::stripe;
 use jolt_ui::help_tooltip::Alignment;
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
+use jolt_ui::splitter::MOUSE_ZONE;
 use jolt_ui::tool_window_balloon::{BalloonPlace, BalloonPosition, BalloonTarget};
 
+use super::docked_areas::DraggedDivider;
 use super::stripe_drag::{LEFT_COLUMN, RIGHT_COLUMN, SEPARATOR_HEIGHT};
 use super::*;
 
@@ -33,8 +35,6 @@ const MORE_SIDE_KEY: &str = "moreToolWindowsSide";
 const ICON_LABEL_GAP: f32 = 3.;
 /// The width of the end of a cut off name that fades out (`paintIcon`'s `gradientWidth`).
 const FADE_WIDTH: f32 = 3.;
-/// `ide.splitter.mouseZone`: how close to the bar's edge a press starts to resize it.
-const MOUSE_ZONE: f32 = 6.;
 
 /// Whether a tool window's button is on the left bar.
 pub(super) fn is_on_left_bar(tool: &ToolWindowInfo) -> bool {
@@ -354,41 +354,12 @@ impl Workbench {
 
     /// The edge of a bar that resizes it (`ResizeStripeManager.mySplitter`), whose zone ends with the bar (`noDeepestComponent`).
     fn bar_handle(&self, side: Anchor, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let left = side == Anchor::Left;
-        let workbench = cx.weak_entity();
-        div()
-            .id(if left { "resize-left-bar" } else { "resize-right-bar" })
-            .absolute()
-            .top_0()
-            .h_full()
-            .w(px(MOUSE_ZONE))
-            .when(left, |handle| handle.right_0())
-            .when(!left, |handle| handle.left_0())
-            .cursor_col_resize()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
-                    // The button below isn't pressed.
-                    cx.stop_propagation();
-                    this.bar_drag_offset = None;
-                }),
-            )
-            // The width is counted from the first move, which gpui may not take for a drag yet.
-            .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, window, cx| {
-                if event.pressed_button == Some(MouseButton::Left) && this.bar_drag_offset.is_none() {
-                    this.drag_bar(side, event.position.x, window, cx);
-                }
-            }))
-            .on_drag(docked_areas::DraggedDivider::Bar(side), move |_, _, window, cx| {
-                workbench
-                    .update(cx, |this, cx| {
-                        if this.bar_drag_offset.is_none() {
-                            this.drag_bar(side, window.mouse_position().x, window, cx);
-                        }
-                    })
-                    .ok();
-                cx.new(|_| docked_areas::DividerDrag)
-            })
+        let place = div().absolute().top_0().w_0().h_full();
+        if side == Anchor::Left {
+            place.right_0().child(docked_areas::handle(DraggedDivider::Bar(side), false, -MOUSE_ZONE..0., cx))
+        } else {
+            place.left_0().child(docked_areas::handle(DraggedDivider::Bar(side), false, 0.0..MOUSE_ZONE, cx))
+        }
     }
 
     /// `ResizeStripeManager.setProportion`: the bar's edge follows the mouse from where it was at the first move.

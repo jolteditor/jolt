@@ -10,10 +10,11 @@
 //! edge, centered on the label below a 2 pixel inset; 7 pixels above and 5 below.
 
 use gpui::{
-    App, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString, Styled,
-    Window, div, prelude::FluentBuilder as _, px,
+    App, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 
+use crate::press::Releases;
 use crate::text_metrics::java_string_width;
 use crate::{ActiveTheme, FontMetrics};
 
@@ -173,6 +174,8 @@ impl RenderOnce for CollapsibleSeparator {
         let arrow = if self.expanded { "expui/general/chevronDown.svg" } else { "expui/general/chevronRight.svg" };
         let (expanded, on_toggle) = (self.expanded, std::rc::Rc::new(self.on_toggle));
         let on_key = on_toggle.clone();
+        // The label takes no focus from a press.
+        let releases = Releases::all((self.id.clone(), "releases"), move |_, window, cx| on_toggle(!expanded, window, cx));
         div()
             .id(self.id)
             .relative()
@@ -180,9 +183,6 @@ impl RenderOnce for CollapsibleSeparator {
             .h(px(height))
             .cursor_pointer()
             .when_some(focus, |separator, focus| separator.track_focus(&focus))
-            // The label takes no focus from a press.
-            .on_any_mouse_down(|_, window, _| window.prevent_default())
-            .on_mouse_up(MouseButton::Left, move |_, window, cx| on_toggle(!expanded, window, cx))
             // `CollapsiblePanel-toggle`.
             .on_key_down(move |event, window, cx| {
                 if event.keystroke.key == "space" && !event.keystroke.modifiers.modified() {
@@ -231,5 +231,48 @@ impl RenderOnce for CollapsibleSeparator {
                     .h(px(1.))
                     .bg(theme.color_or("Group.separatorColor", 0x33353B)),
             )
+            .child(releases)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use gpui::{Context, Modifiers, MouseButton, Render, TestAppContext, point, size};
+
+    use super::*;
+
+    struct Host(Rc<Cell<usize>>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let toggled = self.0.clone();
+            let separator = CollapsibleSeparator::new("group", "Advanced", true, 300., move |_, _, _| toggled.set(toggled.get() + 1));
+            div().size_full().child(separator)
+        }
+    }
+
+    #[gpui::test]
+    fn a_group_opens_when_a_press_on_it_is_let_go(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let toggled = Rc::new(Cell::new(0));
+        let host = Host(toggled.clone());
+        let (_, mut cx) = cx.add_window_view(|_, _| host);
+        cx.simulate_resize(size(px(600.), px(400.)));
+        cx.run_until_parked_with_frame();
+        let (on_it, beside) = (point(px(40.), px(14.)), point(px(500.), px(300.)));
+        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            for modifiers in [Modifiers::none(), Modifiers::shift(), Modifiers::command()] {
+                let mut toggles = |from, to| {
+                    cx.simulate_mouse_down(from, button, modifiers);
+                    assert_eq!(toggled.get(), 0, "not before it is let go");
+                    cx.simulate_mouse_up(to, button, modifiers);
+                    cx.run_until_parked_with_frame();
+                    toggled.take()
+                };
+                assert_eq!([toggles(on_it, on_it), toggles(on_it, beside), toggles(beside, on_it)], [1, 1, 0]);
+            }
+        }
     }
 }

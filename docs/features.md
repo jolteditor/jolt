@@ -884,6 +884,17 @@ chooses its viewer with one.
   - With bars that take room, the wheel over an inner pane's bar scrolls the outer pane.
   - Unchecked on Linux and Windows; the jump by a test only.
 
+#### Dividers and collapsible groups
+
+- **Works:** dividers between two parts, tool windows and a tool window bar are dragged with any button, from as far beside the line as
+  in IntelliJ. The resize cursor stays, and nothing else reacts to the mouse, until the button is let go. A double click on the line
+  itself puts it in the middle.
+  A collapsible group opens and closes as any button pressed on its title is let go, wherever the mouse is by then, and by Space.
+- **Checked:** against the reference: where each divider is taken, with every button, near and past the parts' least sizes; single to
+  quadruple clicks on the line and beside it; clicks on a group's title with every button and modifier. In Jolt: the tool window areas
+  and the bar's edge, with every button.
+- **Not checked:** dividers with a real mouse; Windows and Linux.
+
 #### Main toolbar
 
 - **Works:**

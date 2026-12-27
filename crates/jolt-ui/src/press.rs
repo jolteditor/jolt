@@ -10,9 +10,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClickEvent, DispatchPhase, Div, ElementId, Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce, SharedString, Stateful, Styled, WeakEntity,
-    Window, canvas,
+    App, Bounds, ClickEvent, DispatchPhase, Div, ElementId, Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce, SharedString, Stateful, Styled,
+    WeakEntity, Window, canvas,
 };
 
 /// Keeps a press with another button than the left one from moving the focus: Swing's buttons and lists only take it with that one.
@@ -49,42 +49,52 @@ pub fn is_close_click(event: &ClickEvent) -> bool {
 
 /// `UIUtil.isCloseClick`, which counts a press: with the middle button, or with Shift and the left one.
 pub fn is_close_press(event: &MouseDownEvent) -> bool {
-    event.button == MouseButton::Middle || event.button == MouseButton::Left && event.modifiers.shift
+    closes(event.button, event.modifiers)
+}
+
+fn closes(button: MouseButton, modifiers: Modifiers) -> bool {
+    button == MouseButton::Middle || button == MouseButton::Left && modifiers.shift
 }
 
 type ReleaseHandler = Rc<dyn Fn(&MouseUpEvent, &mut Window, &mut App)>;
 
-/// Makes a middle or Shift-click on the element that it fills close something, as the button is let go (`UIUtil.isCloseClick` of a
-/// release). As in Swing the element that was pressed hears of that, wherever the mouse is by then, after its own click.
+/// Hears of a button being let go after a press on the element that it fills. As in Swing the element that was pressed hears of
+/// that wherever the mouse is by then, after its own click.
 #[derive(IntoElement)]
-pub struct CloseClicks {
+pub struct Releases {
     id: ElementId,
+    counts: fn(MouseButton, Modifiers) -> bool,
     handler: ReleaseHandler,
 }
 
-impl CloseClicks {
-    pub fn new(id: impl Into<ElementId>, handler: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static) -> Self {
-        Self { id: id.into(), handler: Rc::new(handler) }
+impl Releases {
+    /// Of any button (`MouseListener.mouseReleased`).
+    pub fn all(id: impl Into<ElementId>, handler: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static) -> Self {
+        Self { id: id.into(), counts: |_, _| true, handler: Rc::new(handler) }
+    }
+
+    /// Of the middle one, or of the left one with Shift, which close things (`UIUtil.isCloseClick` of a release).
+    pub fn closing(id: impl Into<ElementId>, handler: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static) -> Self {
+        Self { counts: closes, ..Self::all(id, handler) }
     }
 }
 
-impl RenderOnce for CloseClicks {
+impl RenderOnce for Releases {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pressed = window.use_keyed_state((self.id, "pressed"), cx, |_, _| Rc::new(Cell::new(false))).read(cx).clone();
-        let handler = self.handler;
+        let (counts, handler) = (self.counts, self.handler);
         let listen = move |_: Bounds<Pixels>, hitbox: Hitbox, window: &mut Window, _: &mut App| {
             let released = pressed.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
                 if phase == DispatchPhase::Capture && hitbox.is_hovered(window) {
                     pressed.set(true);
-                    if is_close_press(event) {
+                    if counts(event.button, event.modifiers) {
                         window.prevent_default();
                     }
                 }
             });
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                let closes = event.button == MouseButton::Middle || event.button == MouseButton::Left && event.modifiers.shift;
-                if phase == DispatchPhase::Capture && released.take() && closes && !cx.has_active_drag() {
+                if phase == DispatchPhase::Capture && released.take() && counts(event.button, event.modifiers) && !cx.has_active_drag() {
                     let (handler, event) = (handler.clone(), event.clone());
                     window.defer(cx, move |window, cx| handler(&event, window, cx));
                 }

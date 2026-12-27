@@ -2823,6 +2823,21 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same text (`notification_balloon.rs`, `fold_for`).
 - **Fork:** name the kind that was folded; a click that unfolds them in place.
 
+### A divider's double click needs its one pixel line
+
+- **IntelliJ:** a double click on a divider puts it in the middle, but only on the line, which is one pixel wide. The five pixels at
+  each side of it, where the resize cursor shows and a drag starts, take no clicks (`OnePixelDivider.MyMouseAdapter` has no
+  `mouseClicked`). Two tool windows that share an area have no line in the Islands themes, so nothing takes the double click there.
+- **Jolt:** the same (`splitter.rs`, `DividerZone`; `docked_areas.rs`).
+- **Fork:** take the double click wherever the resize cursor shows.
+
+### A collapsible group can't be left alone once it is pressed
+
+- **IntelliJ:** a group's title opens or closes it when the button is let go, also after the mouse was moved away from it, with any
+  button (`CollapsibleTitledSeparatorImpl`, `mouseReleased`).
+- **Jolt:** the same (`titled_separator.rs`).
+- **Fork:** only the left button, let go over the title, as buttons and links work.
+
 ### Two long actions of a notification don't fit beside each other
 
 - **IntelliJ:** when the button and the link of a suggestion are both too long, each gets half of the width. The gap between them isn't

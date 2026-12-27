@@ -33,9 +33,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, DragMoveEvent, Empty, Entity, FocusHandle, Focusable as _, FontWeight,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use jolt_ui::application_activation::ApplicationActivation;
 use jolt_ui::content_tab::ContentTab;
@@ -44,7 +44,7 @@ use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::icons::general;
 use jolt_ui::ide_scale::{area_from_screen, area_to_screen, factor};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
-use jolt_ui::press::CloseClicks;
+use jolt_ui::press::Releases;
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, toolbar_separator};
 
 use crate::commit_view::CommitView;
@@ -4042,7 +4042,7 @@ impl Workbench {
                             .child(title)
                             // The Project window's title chooses among several contents, none of which can be closed.
                             .when(!is_project, |label| {
-                                label.relative().h_full().child(CloseClicks::new(
+                                label.relative().h_full().child(Releases::closing(
                                     SharedString::from(format!("header-title-clicks-{id}")),
                                     cx.listener(move |this, event, window, cx| {
                                         this.header_close_click(id, window_actions::HeaderPart::Tabs, event, window, cx)
@@ -4135,7 +4135,7 @@ impl Workbench {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .child(CloseClicks::new(
+                            .child(Releases::closing(
                                 SharedString::from(format!("header-rest-clicks-{id}")),
                                 cx.listener(move |this, event, window, cx| {
                                     this.header_close_click(id, window_actions::HeaderPart::Rest, event, window, cx)
@@ -4634,9 +4634,9 @@ impl Render for Workbench {
                 .left_0()
                 .size_full(),
         );
-        let left_divider = left.is_some().then(|| docked_areas::area_divider(Anchor::Left));
-        let right_divider = right.is_some().then(|| docked_areas::area_divider(Anchor::Right));
-        let bottom_divider = bottom.is_some().then(|| docked_areas::area_divider(Anchor::Bottom));
+        let left_divider = left.is_some().then(|| docked_areas::area_divider(Anchor::Left, cx));
+        let right_divider = right.is_some().then(|| docked_areas::area_divider(Anchor::Right, cx));
+        let bottom_divider = bottom.is_some().then(|| docked_areas::area_divider(Anchor::Bottom, cx));
         // `ToolWindowPane`'s splitters, one in the other: the areas at the sides are as high as the editors, or in the
         // widescreen layout as the frame, with the bottom one between them.
         let row = || div().flex().flex_1().min_h_0().min_w_0();
@@ -4661,7 +4661,6 @@ impl Render for Workbench {
             .flex()
             .flex_col()
             .bg(background)
-            .on_drag_move(cx.listener(Self::drag_divider))
             // `ToolWindowDragHelper`: a tool window dragged by its stripe button or header, dropped
             // anywhere in the frame, or outside it.
             .on_drag_move(cx.listener(|this, event: &gpui::DragMoveEvent<docking::ToolDrag>, window, cx| {

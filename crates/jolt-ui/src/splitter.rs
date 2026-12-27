@@ -2,16 +2,20 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/util/ui/src/com/intellij/openapi/ui/Splitter.java (doLayout, computeFirstComponentSize)
 // - platform/platform-api/src/com/intellij/ui/OnePixelSplitter.java
+// - platform/platform-api/src/com/intellij/openapi/ui/OnePixelDivider.java
+// - platform/platform-api/src/com/intellij/openapi/ui/ThreeComponentsSplitter.kt (Divider's mouse handling)
 
 //! `OnePixelSplitter`: two components side by side (or one over the other) with a one pixel
 //! divider between them, the first taking `proportion` of the room. Each keeps its minimum size
 //! while there is room for both; with less, they share it in the ratio of their minimum sizes
-//! (`LackOfSpaceStrategy.SIMPLE_RATIO`). Dragging the divider (`OnePixelDivider`, within
-//! `ide.splitter.mouseZone` of it) sets the proportion; double-clicking it halves the room.
+//! (`LackOfSpaceStrategy.SIMPLE_RATIO`). Dragging the divider with any button (`OnePixelDivider`, within
+//! `ide.splitter.mouseZone` of it) sets the proportion; a double click on the line itself halves the room.
+
+use std::{ops::Range, rc::Rc};
 
 use gpui::{
-    AnyElement, App, CursorStyle, DispatchPhase, ElementId, Hsla, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, RenderOnce, Styled, Window, canvas, div, prelude::*, px,
+    AnyElement, App, Bounds, CursorStyle, DispatchPhase, ElementId, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Pixels, Point, RenderOnce, Styled, Window, canvas, deferred, div, prelude::*, px,
 };
 
 use crate::ActiveTheme as _;
@@ -21,7 +25,7 @@ const DIVIDER_WIDTH: f32 = 1.;
 /// `Splitter`'s own divider width, a plain `JBSplitter`'s.
 pub const PLAIN_DIVIDER_WIDTH: f32 = 7.;
 /// `ide.splitter.mouseZone`: how far from the divider a drag starts.
-const MOUSE_ZONE: f32 = 6.;
+pub const MOUSE_ZONE: f32 = 6.;
 
 /// The proportion set by the user.
 #[derive(Default)]
@@ -52,7 +56,7 @@ pub struct Splitter {
 }
 
 /// Takes the proportion the divider was left at.
-type MovedHandler = std::rc::Rc<dyn Fn(f32, &mut App)>;
+type MovedHandler = Rc<dyn Fn(f32, &mut App)>;
 
 impl Splitter {
     /// A splitter laying `first` and `second` out side by side, or one over the other when
@@ -77,13 +81,13 @@ impl Splitter {
 
     /// Takes the proportion at each step of a drag, for an owner that lays the parts out by it.
     pub fn on_dragged(mut self, on_dragged: impl Fn(f32, &mut App) + 'static) -> Self {
-        self.on_dragged = Some(std::rc::Rc::new(on_dragged));
+        self.on_dragged = Some(Rc::new(on_dragged));
         self
     }
 
     /// Runs once the divider has been moved, to remember its proportion (`saveProportion`).
     pub fn on_moved(mut self, on_moved: impl Fn(f32, &mut App) + 'static) -> Self {
-        self.on_moved = Some(std::rc::Rc::new(on_moved));
+        self.on_moved = Some(Rc::new(on_moved));
         self
     }
 
@@ -212,32 +216,39 @@ impl RenderOnce for Splitter {
             let line = if vertical { line.w_full().h(px(divider_size)) } else { line.h_full().w(px(divider_size)) };
             let second = div().flex_1().overflow_hidden().child(self.second);
             let second = if vertical { second.w_full().min_h_0() } else { second.h_full().min_w_0() };
-            // The drag zone around the divider, over both parts; a divider of the splitter's own
-            // is its own zone.
-            let (zone_start, zone_size) = if custom_divider {
-                (px(first_size), px(divider_size))
-            } else {
-                (px(first_size - MOUSE_ZONE + 1.), px(2. * MOUSE_ZONE - 1. + divider_size))
-            };
+            // A divider of the splitter's own is its own zone; the line's reaches over both parts.
+            let line_end = first_size + divider_size;
+            let zone = if custom_divider { first_size..line_end } else { around_line(first_size) };
+            // `getMinProportion`: a part that has less than its minimum already isn't kept from getting smaller.
+            let second_size = total - line_end;
+            let minimums = [(first_size, first_minimum), (second_size, second_minimum)];
+            let minimums = minimums.map(|(size, minimum)| if size < minimum { 0. } else { minimum });
             let (on_moved, on_dragged) = (self.on_moved, self.on_dragged);
-            container.child(first).child(line).child(second).child(DividerZone {
-                id: self.id,
-                vertical,
-                start: zone_start,
-                size: zone_size,
-                divider_width,
-                minimums: (first_minimum, second_minimum),
-                set_proportion: std::rc::Rc::new(move |proportion, by, cx| {
-                    let proportion = proportion.clamp(least, most);
-                    state.update(cx, |state, _| state.proportion = Some(proportion));
-                    let handler = if by == DividerMove::Dragged { &on_dragged } else { &on_moved };
-                    if let Some(handler) = handler {
-                        handler(proportion, cx);
-                    }
-                }),
-            })
+            let proportion_at = move |drag: &DividerDrag| {
+                let (position, thickness) = drag.along(vertical);
+                drag_proportion_with_divider(position, thickness, minimums[0], minimums[1], divider_width)
+            };
+            let moved = move |drag: &DividerDrag, _: &mut Window, cx: &mut App| {
+                let proportion = if drag.by == DividerMove::Centered { 0.5 } else { proportion_at(drag) };
+                let proportion = proportion.clamp(least, most);
+                state.update(cx, |state, _| state.proportion = Some(proportion));
+                let handler = if drag.by == DividerMove::Dragged { &on_dragged } else { &on_moved };
+                if let Some(handler) = handler {
+                    handler(proportion, cx);
+                }
+            };
+            container
+                .child(first)
+                .child(line)
+                .child(second)
+                .child(DividerZone::new(self.id, vertical, zone, moved).centered_by_clicks_on(first_size..line_end))
         })
     }
+}
+
+/// `OnePixelDivider.isInDragZone`: nearer to the line at `at` than the zone, on both sides.
+pub fn around_line(at: f32) -> Range<f32> {
+    at - MOUSE_ZONE + 1.0..at + MOUSE_ZONE
 }
 
 /// How a divider came to where it is.
@@ -251,106 +262,273 @@ pub enum DividerMove {
     Centered,
 }
 
-type ProportionHandler = std::rc::Rc<dyn Fn(f32, DividerMove, &mut App)>;
+/// A step of a divider's drag.
+pub struct DividerDrag {
+    /// Where the mouse is, in the window.
+    pub at: Point<Pixels>,
+    /// The parent of the divider's zone.
+    pub bounds: Bounds<Pixels>,
+    pub by: DividerMove,
+}
 
-/// `OnePixelDivider`'s mouse handling, for a component that lays out the parts itself (`Splittable`): the zone that takes the
-/// drag. It lies over all of a relatively positioned parent, after the parts.
+impl DividerDrag {
+    /// How far the mouse is along what is split, and how long that is.
+    fn along(&self, vertical: bool) -> (f32, f32) {
+        let (at, size) = (self.at - self.bounds.origin, self.bounds.size);
+        if vertical { (at.y.into(), size.height.into()) } else { (at.x.into(), size.width.into()) }
+    }
+}
+
+/// A press on a divider whose button is still down.
+#[derive(Clone, Copy)]
+struct Press {
+    button: MouseButton,
+    /// Where the mouse has dragged it, if it has moved: letting go there or elsewhere doesn't move it any more.
+    dragged_to: Option<Point<Pixels>>,
+}
+
+/// The mouse handling of a divider, for whatever lays out the parts: the zone that takes the drag. It lies over all of a
+/// relatively positioned parent, after the parts. Any button drags, the resize cursor stays for as long as it is down, and nothing
+/// else reacts to the mouse meanwhile.
 #[derive(IntoElement)]
 pub struct DividerZone {
     id: ElementId,
     vertical: bool,
-    start: gpui::Pixels,
-    size: gpui::Pixels,
-    divider_width: f32,
-    minimums: (f32, f32),
-    set_proportion: ProportionHandler,
+    /// Across the line, from the parent's start.
+    zone: Range<f32>,
+    /// The part of the zone where a double click counts, if any does.
+    line: Option<Range<f32>>,
+    handler: Rc<dyn Fn(&DividerDrag, &mut Window, &mut App)>,
 }
 
 impl DividerZone {
+    /// The zone of a divider between parts beside each other, or one over the other when `vertical`.
+    pub fn new(
+        id: impl Into<ElementId>,
+        vertical: bool,
+        zone: Range<f32>,
+        handler: impl Fn(&DividerDrag, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self { id: id.into(), vertical, zone, line: None, handler: Rc::new(handler) }
+    }
+
+    /// A double click on the `line` moves the divider to the middle. The zone around it takes no clicks (`OnePixelDivider`'s
+    /// `MyMouseAdapter` has no `mouseClicked`).
+    fn centered_by_clicks_on(mut self, line: Range<f32>) -> Self {
+        self.line = Some(line);
+        self
+    }
+
     /// The zone around a line one pixel wide at `x` that splits the parent's width, each part of which keeps at least `minimum`
     /// (`getMinProportion`). `set_proportion` takes the first part's share.
     pub fn beside(
         id: impl Into<ElementId>,
-        x: gpui::Pixels,
+        x: Pixels,
         minimum: f32,
         set_proportion: impl Fn(f32, DividerMove, &mut App) + 'static,
     ) -> Self {
-        Self {
-            id: id.into(),
-            vertical: false,
-            start: x - px(MOUSE_ZONE - 1.),
-            size: px(2. * MOUSE_ZONE - 1.),
-            divider_width: 0.,
-            minimums: (minimum, minimum),
-            set_proportion: std::rc::Rc::new(set_proportion),
-        }
+        let x = f32::from(x);
+        let handler = move |drag: &DividerDrag, _: &mut Window, cx: &mut App| {
+            let (position, thickness) = drag.along(false);
+            let centered = drag.by == DividerMove::Centered;
+            let proportion = if centered { 0.5 } else { drag_proportion_with_divider(position, thickness, minimum, minimum, 0.) };
+            set_proportion(proportion, drag.by, cx);
+        };
+        Self::new(id, false, around_line(x), handler).centered_by_clicks_on(x..x + 1.)
     }
 }
 
 impl RenderOnce for DividerZone {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { id, vertical, start, size, divider_width, minimums, set_proportion } = self;
-        // Where a drag has brought it, if one is underway.
-        let drag = window.use_keyed_state(ElementId::from((id.clone(), "drag")), cx, |_, _| None::<Option<f32>>);
-        let (pressed, centered) = (drag.clone(), set_proportion.clone());
-        let zone = div()
-            .id(id)
-            .absolute()
-            .cursor(if vertical { CursorStyle::ResizeUpDown } else { CursorStyle::ResizeLeftRight })
-            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                cx.stop_propagation();
-                if event.click_count == 2 {
-                    centered(0.5, DividerMove::Centered, cx);
+        let Self { id, vertical, zone, line, handler } = self;
+        let press = window.use_keyed_state(ElementId::from((id.clone(), "press")), cx, |_, _| None::<Press>);
+        let cursor = if vertical { CursorStyle::ResizeUpDown } else { CursorStyle::ResizeLeftRight };
+        let held = press.read(cx).is_some().then(|| {
+            // The mouse may go anywhere in the window: past a part's minimum size, the divider stays behind.
+            let cover = |_, window: &mut Window, _: &mut App| {
+                window.insert_hitbox(Bounds::new(Point::default(), window.viewport_size()), HitboxBehavior::BlockMouseExceptScroll);
+            };
+            deferred(canvas(cover, move |_, _, window, _| window.set_window_cursor_style(cursor)).absolute())
+        });
+        let (start, size) = (px(zone.start), px(zone.end - zone.start));
+        let pressed = press.clone();
+        let zone = div().id(id).absolute().cursor(cursor).on_any_mouse_down(move |event, _, cx| {
+            cx.stop_propagation();
+            pressed.write(cx, Some(Press { button: event.button, dragged_to: None }));
+        });
+        let zone = if vertical { zone.left_0().right_0().top(start).h(size) } else { zone.top_0().bottom_0().left(start).w(size) };
+        // Listened for whenever it draws, not only once a frame has drawn with the button down: a quick click releases before that.
+        let follow = move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+            let (moved, dragged) = (press.clone(), handler.clone());
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                let Some(held) = *moved.read(cx) else { return };
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                // AWT reports a drag only while the button is down, so one without it ends a drag whose release was missed.
+                if event.pressed_button == Some(held.button) {
+                    moved.write(cx, Some(Press { dragged_to: Some(event.position), ..held }));
+                    dragged(&DividerDrag { at: event.position, bounds, by: DividerMove::Dragged }, window, cx);
                 } else {
-                    pressed.write(cx, Some(None));
+                    moved.write(cx, None);
+                    if let Some(at) = held.dragged_to {
+                        dragged(&DividerDrag { at, bounds, by: DividerMove::Dropped }, window, cx);
+                    }
                 }
                 window.refresh();
             });
-        let zone = if vertical { zone.left_0().right_0().top(start).h(size) } else { zone.top_0().bottom_0().left(start).w(size) };
-        let follow = canvas(
-            |_, _, _| {},
-            move |bounds, _, window, cx| {
-                if drag.read(cx).is_none() {
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                let Some(held) = *press.read(cx) else { return };
+                if phase != DispatchPhase::Capture || event.button != held.button {
                     return;
                 }
-                let (moved, dragged) = (drag.clone(), set_proportion.clone());
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Bubble || event.pressed_button != Some(MouseButton::Left) {
-                        return;
+                cx.stop_propagation();
+                press.write(cx, None);
+                if let Some(at) = held.dragged_to {
+                    handler(&DividerDrag { at, bounds, by: DividerMove::Dropped }, window, cx);
+                } else if event.click_count == 2 {
+                    let click = DividerDrag { at: event.position, bounds, by: DividerMove::Centered };
+                    if line.as_ref().is_some_and(|line| line.contains(&click.along(vertical).0)) {
+                        handler(&click, window, cx);
                     }
-                    let (position, thickness) = if vertical {
-                        (event.position.y - bounds.origin.y, bounds.size.height)
-                    } else {
-                        (event.position.x - bounds.origin.x, bounds.size.width)
-                    };
-                    let proportion =
-                        drag_proportion_with_divider(f32::from(position), f32::from(thickness), minimums.0, minimums.1, divider_width);
-                    moved.write(cx, Some(Some(proportion)));
-                    dragged(proportion, DividerMove::Dragged, cx);
-                    window.refresh();
-                });
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble {
-                        if let Some(Some(proportion)) = drag.read(cx).clone() {
-                            set_proportion(proportion, DividerMove::Dropped, cx);
-                        }
-                        drag.write(cx, None);
-                        window.refresh();
-                    }
-                });
-            },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
-        div().absolute().top_0().left_0().size_full().child(zone).child(follow)
+                }
+                window.refresh();
+            });
+        };
+        let follow = canvas(|_, _, _| {}, follow).absolute().top_0().left_0().size_full();
+        div().absolute().top_0().left_0().size_full().child(zone).child(follow).children(held)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use gpui::{Context, Modifiers, MouseDownEvent, Render, TestAppContext, VisualTestContext, point, size};
+
     use super::*;
+
+    /// A splitter 601 long with parts of at least 60, and what was heard: the presses below it (`b`), and where it was moved to.
+    struct Host {
+        plain: bool,
+        first: Rc<RefCell<Pixels>>,
+        heard: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (first, heard, moved) = (self.first.clone(), self.heard.clone(), self.heard.clone());
+            let record = canvas(move |bounds, _, _| *first.borrow_mut() = bounds.size.width, |_, _, _, _| {});
+            let below = div().size_full().on_any_mouse_down(move |_, _, _| heard.borrow_mut().push("b".into()));
+            let splitter = Splitter::new("splitter", false, 0.3, record.size_full(), below).minimum_sizes(60., 60.);
+            let splitter = splitter.on_moved(move |proportion, _| moved.borrow_mut().push(format!("{proportion:.2}")));
+            let splitter = if self.plain { splitter.plain_divider() } else { splitter };
+            div().w(px(601.)).h(px(501.)).child(splitter)
+        }
+    }
+
+    struct Fixture {
+        cx: VisualTestContext,
+        first: Rc<RefCell<Pixels>>,
+        heard: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Fixture {
+        fn new(plain: bool, cx: &mut TestAppContext) -> Self {
+            cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+            let (first, heard) = (Rc::<RefCell<Pixels>>::default(), Rc::<RefCell<Vec<String>>>::default());
+            let host = Host { plain, first: first.clone(), heard: heard.clone() };
+            let (_, cx) = cx.add_window_view(|_, _| host);
+            cx.simulate_resize(size(px(700.), px(600.)));
+            cx.run_until_parked_with_frame();
+            Self { cx, first, heard }
+        }
+
+        /// Where the line is, and what was heard since the last time.
+        fn state(&mut self) -> String {
+            self.cx.run_until_parked_with_frame();
+            let heard = self.heard.borrow_mut().drain(..).map(|what| format!(" {what}")).collect::<String>();
+            format!("{}{heard}", f32::from(*self.first.borrow()))
+        }
+
+        fn down(&mut self, x: f32, button: MouseButton, click_count: usize) {
+            let position = point(px(x), px(100.));
+            self.cx.simulate_event(MouseDownEvent { button, position, click_count, ..Default::default() });
+        }
+
+        fn up(&mut self, x: f32, button: MouseButton, click_count: usize) {
+            let position = point(px(x), px(100.));
+            self.cx.simulate_event(MouseUpEvent { button, position, click_count, ..Default::default() });
+        }
+
+        fn drag(&mut self, x: f32, button: Option<MouseButton>) -> String {
+            self.cx.simulate_mouse_move(point(px(x), px(100.)), button, Modifiers::none());
+            self.state()
+        }
+
+        fn clicks(&mut self, x: f32, button: MouseButton, count: usize) -> String {
+            for click in 1..=count {
+                self.down(x, button, click);
+                self.up(x, button, click);
+            }
+            self.state()
+        }
+    }
+
+    #[gpui::test]
+    fn any_button_drags_from_around_the_line(cx: &mut TestAppContext) {
+        let mut splitter = Fixture::new(false, cx);
+        assert_eq!(splitter.state(), "180");
+        for (from, taken) in [(174., false), (175., true), (180., true), (185., true), (186., false)] {
+            for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+                splitter.down(from, button, 1);
+                let line = splitter.drag(from + 10., Some(button));
+                let expected = if taken { format!("{}", from + 10.) } else { "180".into() };
+                assert_eq!(line.split(' ').next(), Some(&*expected), "from {from}");
+                splitter.drag(180., Some(button));
+                splitter.up(180., button, 1);
+                let below = if taken || from < 180. { "" } else { " b" };
+                assert_eq!(line, format!("{expected}{below}"));
+                splitter.state();
+            }
+        }
+        // As far as the parts' minimum sizes let it.
+        splitter.down(180., MouseButton::Left, 1);
+        let far = [-400., 80., 900., 210.].map(|x| splitter.drag(x, Some(MouseButton::Left)));
+        assert_eq!(far, ["60", "80", "540", "210"]);
+        splitter.up(210., MouseButton::Left, 1);
+        assert_eq!(splitter.state(), "210 0.35");
+        assert_eq!(splitter.drag(300., None), "210");
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_the_line_halves_the_room(cx: &mut TestAppContext) {
+        let mut splitter = Fixture::new(false, cx);
+        assert_eq!(splitter.clicks(180., MouseButton::Left, 1), "180");
+        assert_eq!(splitter.clicks(183., MouseButton::Left, 2), "180", "beside the line");
+        assert_eq!(splitter.clicks(180., MouseButton::Right, 2), "300 0.50");
+        assert_eq!(splitter.clicks(300., MouseButton::Left, 2), "300 0.50");
+        let mut splitter = Fixture::new(true, cx);
+        assert_eq!(splitter.state(), "178");
+        assert_eq!(splitter.clicks(177., MouseButton::Left, 2), "178");
+        assert_eq!(splitter.clicks(184., MouseButton::Left, 2), "297 0.50", "anywhere on a wide divider");
+    }
+
+    #[gpui::test]
+    fn a_drag_ends_without_a_frame_or_a_release(cx: &mut TestAppContext) {
+        let mut splitter = Fixture::new(false, cx);
+        // Let go before the next frame.
+        splitter.down(182., MouseButton::Left, 1);
+        splitter.up(182., MouseButton::Left, 1);
+        splitter.down(400., MouseButton::Left, 1);
+        assert_eq!(splitter.drag(420., Some(MouseButton::Left)), "180 b");
+        splitter.up(420., MouseButton::Left, 1);
+        // Let go where the window didn't hear of it.
+        splitter.down(180., MouseButton::Left, 1);
+        assert_eq!(splitter.drag(200., Some(MouseButton::Left)), "200");
+        assert_eq!(splitter.drag(300., None), "200 0.33");
+        assert_eq!(splitter.drag(310., Some(MouseButton::Left)), "200");
+    }
 
     #[test]
     fn drags_as_one_pixel_divider_does() {

@@ -353,11 +353,12 @@ impl State {
                     };
                     window.dispatch_event(PlatformInput::FileDrop(event), cx);
                 }
-                // down|up|click X Y [COUNT] [middle|back|forward]
+                // down|up|click X Y [COUNT] [right|middle|back|forward]
                 "down" | "up" | "click" => {
                     let position = at()?;
                     let button = match args.last() {
                         Some(&"middle") => MouseButton::Middle,
+                        Some(&"right") => MouseButton::Right,
                         Some(&"back") => MouseButton::Navigate(gpui::NavigationDirection::Back),
                         Some(&"forward") => MouseButton::Navigate(gpui::NavigationDirection::Forward),
                         _ => MouseButton::Left,

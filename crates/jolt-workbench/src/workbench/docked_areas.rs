@@ -13,16 +13,16 @@
 //! The areas of the frame that tool windows dock in, at the left, the right and the bottom of the
 //! editors: how large each is, and how the two tool windows that share one split it.
 
+use std::ops::Range;
+
 use jolt_settings::AppearanceOptions;
-use jolt_ui::splitter::{drag_proportion, layout_with_divider};
+use jolt_ui::splitter::{DividerDrag, DividerMove, DividerZone, MOUSE_ZONE, around_line, drag_proportion, layout_with_divider};
 
 use super::*;
 use crate::tool_window::DEFAULT_WEIGHT;
 
 /// `ide.mainSplitter.min.size`: the least size of the editor area and of each docked area.
 const SPLITTER_MIN_SIZE: Pixels = px(30.);
-/// `ide.splitter.mouseZone`.
-const MOUSE_ZONE: f32 = 6.;
 /// `InternalDecoratorImpl.showsHeaderIconsAlways`: a header narrower than this always shows its icons.
 const NARROW_HEADER: Pixels = px(120.);
 
@@ -270,7 +270,7 @@ fn fit_splitter(first: Pixels, last: Pixels, total: Pixels) -> (Pixels, Pixels) 
 }
 
 /// The divider being dragged, by what it resizes, or splits.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum DraggedDivider {
     Area(Anchor),
     Split(Anchor),
@@ -278,31 +278,20 @@ pub(super) enum DraggedDivider {
     Bar(Anchor),
 }
 
-/// gpui draws a view under the cursor while dragging; dividers show nothing.
-pub(super) struct DividerDrag;
-
-impl Render for DividerDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
-    }
-}
-
-/// A divider's handle, which lies over the tool windows at its sides: from `start` to `end` pixels from it, across the line.
-fn handle(id: String, dragged: DraggedDivider, horizontal: bool, (start, end): (f32, f32)) -> gpui::Stateful<Div> {
-    let handle = div().id(SharedString::from(id)).absolute().on_drag(dragged, |_, _, _, cx| cx.new(|_| DividerDrag));
-    if horizontal {
-        handle.left_0().top(px(start)).h(px(end - start)).w_full().cursor_row_resize()
-    } else {
-        handle.top_0().left(px(start)).w(px(end - start)).h_full().cursor_col_resize()
-    }
+/// A divider's handle, which lies over what is at its sides: as far from it as `zone` says, across the line.
+pub(super) fn handle(dragged: DraggedDivider, horizontal: bool, zone: Range<f32>, cx: &Context<Workbench>) -> DividerZone {
+    let workbench = cx.weak_entity();
+    DividerZone::new(SharedString::from(format!("divider-{dragged:?}")), horizontal, zone, move |drag, window, cx| {
+        workbench.update(cx, |this, cx| this.drag_divider(dragged, drag, window, cx)).ok();
+    })
 }
 
 /// The handle between a docked area and the editor: it lies over the gap between the two islands
 /// (`ManyIslandDivider`), so it takes no space of its own.
-pub(super) fn area_divider(anchor: Anchor) -> impl IntoElement {
+pub(super) fn area_divider(anchor: Anchor, cx: &Context<Workbench>) -> impl IntoElement + use<> {
     let horizontal = anchor == Anchor::Bottom;
     // `Divider.isInside` takes both ends of its zone.
-    let handle = handle(format!("divider-{anchor:?}"), DraggedDivider::Area(anchor), horizontal, (-MOUSE_ZONE / 2., MOUSE_ZONE / 2. + 1.));
+    let handle = handle(DraggedDivider::Area(anchor), horizontal, -MOUSE_ZONE / 2.0..MOUSE_ZONE / 2. + 1., cx);
     let line = div().flex_none().relative().child(handle);
     if horizontal { line.h(px(0.)).w_full() } else { line.w(px(0.)).h_full() }
 }
@@ -466,8 +455,7 @@ impl Workbench {
         let first_length = self.docked.first_length(anchor, self.split_length(anchor, window, cx), divider);
         let first = part(first).flex_none().overflow_hidden();
         let first = if stacked { first.w_full().h(first_length) } else { first.h_full().w(first_length) };
-        // `OnePixelDivider.isInDragZone`: nearer than the zone, on both sides.
-        let handle = handle(format!("split-{anchor:?}"), DraggedDivider::Split(anchor), stacked, (1. - MOUSE_ZONE, MOUSE_ZONE));
+        let handle = handle(DraggedDivider::Split(anchor), stacked, around_line(0.), cx);
         // Clicks count only on the line itself, not in the zone around it (`MyMouseAdapter` has no `mouseClicked`); between
         // islands there is none.
         let line = div()
@@ -498,13 +486,17 @@ impl Workbench {
 
     /// Resizes what the dragged divider bounds: a docked area ends at the mouse (`ThreeComponentsSplitter.Divider`), and
     /// so does the first of two tool windows (`OnePixelDivider`).
-    pub(super) fn drag_divider(&mut self, event: &DragMoveEvent<DraggedDivider>, window: &mut Window, cx: &mut Context<Self>) {
+    fn drag_divider(&mut self, dragged: DraggedDivider, drag: &DividerDrag, window: &mut Window, cx: &mut Context<Self>) {
+        if drag.by != DividerMove::Dragged {
+            self.bar_drag_offset = None;
+            return;
+        }
         let border = jolt_ui::window_header::border_width(window, cx);
-        let position = event.event.position - gpui::point(border, border);
+        let position = drag.at - gpui::point(border, border);
         let viewport = window.viewport_size().map(|side| side - border * 2.);
         let (left, right) = self.side_widths(cx);
-        match *event.drag(cx) {
-            DraggedDivider::Bar(side) => self.drag_bar(side, event.event.position.x, window, cx),
+        match dragged {
+            DraggedDivider::Bar(side) => self.drag_bar(side, drag.at.x, window, cx),
             DraggedDivider::Area(anchor) => {
                 let size = match anchor {
                     Anchor::Left => position.x - left,

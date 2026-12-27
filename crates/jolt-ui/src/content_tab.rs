@@ -18,7 +18,7 @@ use gpui::{
 use crate::current_theme::tool_window;
 use crate::help_tooltip::HelpTooltip;
 use crate::popup_menu::{ActionShortcuts, ActionTexts};
-use crate::press::CloseClicks;
+use crate::press::Releases;
 use crate::{ActiveTheme as _, islands_tab};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -43,7 +43,7 @@ pub struct ContentTab {
     pinned: bool,
     on_close: Option<ClickHandler>,
     on_click: Option<ClickHandler>,
-    close_clicks: Option<CloseClicks>,
+    close_clicks: Option<Releases>,
 }
 
 /// The width of the cell between the title and the number.
@@ -109,7 +109,7 @@ impl ContentTab {
 
     /// What a middle or Shift-click on the tab does (`ToolWindowContentUi.processHide`), after its own click.
     pub fn on_close_click(mut self, handler: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.close_clicks = Some(CloseClicks::new((self.id.clone(), "close-clicks"), handler));
+        self.close_clicks = Some(Releases::closing((self.id.clone(), "close-clicks"), handler));
         self
     }
 }
