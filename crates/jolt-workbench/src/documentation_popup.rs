@@ -22,6 +22,7 @@ use gpui::{
 };
 use jolt_editor::{CodeEditingSettings, Editor};
 use jolt_settings::window_state;
+use jolt_ui::documentation_font_size::{DocumentationFontSize, FontSizePopup};
 use jolt_ui::documentation_pane::{self, Documentation, DocumentationPane, MenuChoice, OpenLink, PaneState, PlacedPane};
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu};
 use jolt_ui::popup_window::{self, GivenSize, PopupCornerType};
@@ -131,8 +132,10 @@ struct DocumentationPopup {
     focus: FocusHandle,
     menu: ContextMenu,
     mouse: Entity<WindowMouse>,
+    /// The slider for the font's size while it shows.
+    font_size: FontSizePopup,
     closed: bool,
-    _keys: gpui::Subscription,
+    _subscriptions: [gpui::Subscription; 2],
 }
 
 fn open(popup: &Entity<DocumentationPopup>, frame: &mut Window, cx: &mut App) {
@@ -147,7 +150,8 @@ fn open(popup: &Entity<DocumentationPopup>, frame: &mut Window, cx: &mut App) {
             let own = window.window_handle();
             this.window = Some(own);
             // `setCancelOnClickOutside`, but for its own menu. Which window is active is known once that settles.
-            popup_window::close_on_focus_lost(owned, window, cx, |this, _| this.menu.is_open(), |this, cx| this.close(cx));
+            let stays = |this: &DocumentationPopup, cx: &App| this.menu.is_open() || this.font_size.has_focus(cx);
+            popup_window::close_on_focus_lost(owned, window, cx, stays, |this, cx| this.close(cx));
             cx.observe_window_bounds(window, |this, window, cx| this.window_changed(window, cx)).detach();
         });
         let focus = popup.focus_handle(cx);
@@ -193,6 +197,14 @@ impl DocumentationPopup {
             })
             .ok();
         });
+        let frame_window = frame.window_handle();
+        // `PopupUpdateEvent.FontChanged`.
+        let font = cx.observe_global::<DocumentationFontSize>(move |_, cx| {
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                frame_window.update(cx, |_, frame, cx| this.update(cx, |this, cx| this.lay_out(frame, cx)).ok()).ok();
+            });
+        });
         Self {
             documentation,
             pane,
@@ -207,18 +219,23 @@ impl DocumentationPopup {
             focus,
             menu: ContextMenu::default(),
             mouse: cx.new(|_| WindowMouse::default()),
+            font_size: FontSizePopup::default(),
             closed: false,
-            _keys: keys,
+            _subscriptions: [keys, font],
         }
     }
 
     /// `updatePopup`: other contents, in a window of the size for them unless the user gave it one.
     fn set_documentation(&mut self, documentation: Documentation, frame: &mut Window, cx: &mut Context<Self>) {
         self.documentation = documentation;
+        self.state = PaneState::new(cx).focused_by(self.focus.clone());
+        self.lay_out(frame, cx);
+    }
+
+    fn lay_out(&mut self, frame: &mut Window, cx: &mut Context<Self>) {
         let kept = self.resized.then(|| self.bounds.size.map(f32::from));
         let (pane, size) = laid_out(&self.documentation, kept, frame, cx);
         self.pane = pane;
-        self.state = PaneState::new(cx).focused_by(self.focus.clone());
         if !self.resized {
             self.move_to(self.place.bounds(size, frame, cx), cx);
         }
@@ -274,7 +291,9 @@ impl DocumentationPopup {
             return false;
         }
         if stroke.key == "escape" && !stroke.modifiers.modified() {
-            self.close(cx);
+            if !self.font_size.close(cx) {
+                self.close(cx);
+            }
             return true;
         }
         let open = Self::open_link(cx);
@@ -302,6 +321,7 @@ impl DocumentationPopup {
         if std::mem::replace(&mut self.closed, true) {
             return;
         }
+        self.font_size.close(cx);
         if let Some(window) = self.window.take() {
             cx.defer(move |cx| drop(window.update(cx, |_, window, _| window.remove_window())));
         }
@@ -316,6 +336,7 @@ impl DocumentationPopup {
         let at = point(button.left() + px(2.), button.bottom());
         let chosen = |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| match MenuChoice::of(&id) {
             Some(MenuChoice::ShowOnHover(shown)) => CodeEditingSettings::show_documentation_on_hover(shown, cx),
+            Some(MenuChoice::AdjustFontSize) => FontSizePopup::show(this, |this| &mut this.font_size, Self::close, window, cx),
             Some(MenuChoice::RestoreSize) => this.restore_size(window, cx),
             None => {}
         };
@@ -340,6 +361,7 @@ impl Render for DocumentationPopup {
         div()
             .relative()
             .size_full()
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| _ = this.font_size.close(cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event, window, cx| this.mouse.update(cx, |mouse, cx| mouse.press_to_move(event, window, cx))),

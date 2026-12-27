@@ -6,6 +6,7 @@ use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, IntoElement, Keystroke, ParentElement as _, Pixels, Render, Styled as _,
     Subscription, Window, div, px,
 };
+use jolt_ui::documentation_font_size::DocumentationFontSize;
 use jolt_ui::documentation_pane::{self, Documentation, DocumentationPane, MarkdownText, OpenLink, PaneState, PlacedPane};
 use jolt_ui::highlight_hover_popup::{self, Contents, Fix, Place, PopupEvent, ShownPopup};
 
@@ -174,6 +175,14 @@ impl Owner for Popups {
 pub fn documentation(window: &mut Window, cx: &mut App) -> Content {
     let mut focused = |tabs| cx.new(|cx| Focused::new(tabs, window, cx));
     let panes: Vec<Entity<Focused>> = [0, 1, 2, 3, 4].map(&mut focused).into();
+    let sizes = [("The smallest", "XX_SMALL"), ("Large", "X_LARGE"), ("The largest", "XX_LARGE")].map(|(name, size)| {
+        // All documentation has the same one: it is put back.
+        let kept = DocumentationFontSize::get(cx);
+        DocumentationFontSize::named(size).unwrap_or_default().set(cx);
+        let pane = cx.new(|cx| Focused::new(0, window, cx));
+        kept.set(cx);
+        (name, pane)
+    });
     let popups = cx.new(|_| Popups { shown: None, shows_fix: true, documents_on_hover: true });
     Content::new(move |_, cx| {
         let popup = |name: &'static str, problem: bool, documentation: bool| {
@@ -220,6 +229,8 @@ pub fn documentation(window: &mut Window, cx: &mut App) -> Content {
                 "As in its popup: Tab goes to the next link, Shift+Tab to the one before, Enter opens it. The arrows and pages scroll. \
                  Its text can be selected and copied.",
             ),
+            section("At other font sizes", sizes.iter().map(|(name, pane)| still(*name, pane.clone())).collect())
+                .note("\"Adjust Font Size…\" in the menu of the popup over the editor changes it, for all documentation."),
             section(
                 "In a pane",
                 vec![still("Markdown", div().p(px(8.)).bg(background).child(MarkdownText::new(markdown, 360., background)))],

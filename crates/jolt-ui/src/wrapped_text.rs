@@ -44,7 +44,7 @@ pub struct Run {
     pub size: Option<Pixels>,
     /// The space beside, and above and below, each of its pieces (`InlineViewEx`'s padding and margin).
     pub padding: (f32, f32),
-    /// The width of the icon it stands for, its text being [`ICON`].
+    /// The width of the icon it stands for, its text being [`ICON`]. It is laid out in whole pixels.
     pub icon: Option<f32>,
     /// Whether the document it is in has characters beyond Latin-1 (`GlyphView`'s line breaks go by that), where it is more than
     /// the runs laid out together.
@@ -149,14 +149,14 @@ pub fn layout(runs: &[Run], width: f32, size: Pixels, break_words: bool, window:
     layout_spaced(runs, width, size, break_words, None, window, cx)
 }
 
-/// [`layout`] with the lines at least `line_height` times as tall as the first run's font, the space
+/// [`layout`] with the lines at least so many times as tall as the paragraph's own font as `line_height` says, the space
 /// halved above and below in whole pixels (`ParagraphViewEx`, CSS's `line-height`).
 pub fn layout_spaced(
     runs: &[Run],
     width: f32,
     size: Pixels,
     break_words: bool,
-    line_height: Option<f32>,
+    line_height: Option<(f32, &Font)>,
     window: &impl TextSource,
     cx: &App,
 ) -> Vec<Line> {
@@ -232,8 +232,8 @@ pub fn layout_spaced(
             ascent = ascent.max(metrics.ascent + space);
             descent = descent.max(metrics.height - metrics.ascent + space);
         }
-        if let Some((factor, first)) = line_height.zip(runs.first()) {
-            let font = FontMetrics::new(&first.font.family, size, first.font.weight, cx).height as f32;
+        if let Some((factor, font)) = line_height {
+            let font = FontMetrics::new(&font.family, size, font.weight, cx).height as f32;
             let space = (factor * font - (ascent + descent) as f32).max(0.) as i32 / 2;
             (ascent, descent) = (ascent + space, descent + space);
         }
@@ -242,22 +242,25 @@ pub fn layout_spaced(
     };
     let place = |part: &UnitPart, text: String, x: &mut f32, pieces: &mut Vec<Piece>| {
         let run = &runs[part.run];
+        // `FlowView.FlowStrategy.layoutRow` breaks lines by the exact widths, and `BoxView` then lays out whole ones.
+        let at = pieces.last().map_or(0., |last| last.x + last.width);
         if text == TAB {
             let width = ((*x / TAB_STOP).floor() + 1.) * TAB_STOP - *x;
-            pieces.push(Piece { text: text.into(), font: run.font.clone(), color: run.color, x: *x, width, run: part.run, ends: false });
+            pieces.push(Piece { text: text.into(), font: run.font.clone(), color: run.color, x: at, width, run: part.run, ends: false });
             *x += width;
             return;
         }
         // A run's text on a line is one view (`GlyphView`), measured as a whole.
         if let Some(last) = pieces.last_mut().filter(|last| last.run == part.run && last.text != TAB && !last.ends) {
             last.text = format!("{}{text}", last.text).into();
-            last.width = measure(&last.text, run) + 2. * run.padding.0;
-            *x = last.x + last.width;
+            let before = std::mem::replace(&mut last.width, measure(&last.text, run) + 2. * run.padding.0);
+            *x += last.width - before;
             return;
         }
-        let width = measure(&text, run) + 2. * run.padding.0;
-        pieces.push(Piece { text: text.into(), font: run.font.clone(), color: run.color, x: *x, width, run: part.run, ends: false });
-        *x += width;
+        let exact = measure(&text, run) + 2. * run.padding.0;
+        let width = if run.icon.is_some() { exact.floor() } else { exact };
+        pieces.push(Piece { text: text.into(), font: run.font.clone(), color: run.color, x: at, width, run: part.run, ends: false });
+        *x += exact;
     };
     // The padding that parts bring to a line where their runs have no piece yet.
     let padding = |parts: &[UnitPart], pieces: &[Piece]| {
@@ -519,7 +522,7 @@ impl WrappedText {
         Self { lines: Some(lines), ..self }
     }
 
-    /// Lines so many times as tall as the font ([`layout_spaced`]).
+    /// Lines so many times as tall as the interface's font ([`layout_spaced`]).
     pub fn line_height(self, line_height: Option<f32>) -> Self {
         Self { line_height, ..self }
     }
@@ -546,8 +549,11 @@ impl WrappedText {
 
 impl RenderOnce for WrappedText {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let lines =
-            self.lines.unwrap_or_else(|| layout_spaced(&self.runs, self.width, self.size, self.break_words, self.line_height, window, cx));
+        let lines = self.lines.unwrap_or_else(|| {
+            let font = crate::fonts::ui_font(&crate::ActiveTheme::theme(&*cx).ui_font_family);
+            let line_height = self.line_height.map(|factor| (factor, &font));
+            layout_spaced(&self.runs, self.width, self.size, self.break_words, line_height, window, cx)
+        });
         let selection = self.selectable.map(|how| {
             let text = LaidOut { lines: &lines, runs: &self.runs, font_size: self.size, at: Default::default(), width: self.width };
             Selection::new(how, &[text], window, cx)

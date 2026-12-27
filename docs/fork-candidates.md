@@ -1909,6 +1909,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `css` in `crates/jolt-ui/src/documentation_pane.rs`.
 - **Fork:** plain lengths, and room for the button.
 
+### Documentation follows the interface's font in steps
+
+- **IntelliJ:** documentation's text is the size chosen for it times the interface font's by 13, rounded to a quarter
+  (`JBUIScale.discreteScale`): with the interface at 14 it stays at 13, at 15 it is 16, at 18 it is 20. Its gaps and icons
+  follow only the size chosen for it.
+- **Jolt:** `DocumentationFontSize::scaled` in `crates/jolt-ui/src/documentation_font_size.rs`.
+- **Fork:** the interface font's size exactly, and the gaps with it.
+
 ### Completion heeds the first letter's case
 
 - **IntelliJ:** "string" doesn't suggest `String` unless "Match case" is off

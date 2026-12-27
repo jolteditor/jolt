@@ -19,6 +19,7 @@ use gpui::{
     SharedString, Styled, Window, WindowHandle, div, point, px, size,
 };
 
+use crate::documentation_font_size::{DocumentationFontSize, FontSizePopup};
 use crate::documentation_pane::{self, CodeSpan, Documentation, DocumentationPane, MenuChoice, OpenLink, OpenMenu, PaneState, PlacedPane};
 use crate::html::{self, HtmlStyle};
 use crate::hyperlink_label::HyperlinkLabel;
@@ -112,7 +113,20 @@ pub struct HighlightHoverPopup {
     menu: Option<(Entity<ListPopup>, PopupWindow)>,
     on_event: OnEvent,
     focused: FocusedByPress,
-    _keys: gpui::Subscription,
+    /// The slider for the font's size while it shows.
+    font_size: FontSizePopup,
+    kept: Kept,
+    slot: Rc<RefCell<Slot>>,
+    _subscriptions: [gpui::Subscription; 2],
+}
+
+/// What it shows and where, for when the font's size changes.
+struct Kept {
+    message: Option<String>,
+    fix: Option<Fix>,
+    documentation: Option<(Documentation, Highlight)>,
+    place: Place,
+    parent: gpui::AnyWindowHandle,
 }
 
 /// Colors code in a language that a text names.
@@ -156,16 +170,21 @@ struct Slot {
     closed: bool,
     /// It gets the focus as it opens, in place of one that had it.
     focused: bool,
+    /// Where it is on the screen.
+    bounds: Bounds<Pixels>,
 }
 
 /// A popup that shows until it is dropped.
 pub struct ShownPopup {
     slot: Rc<RefCell<Slot>>,
-    /// Where it is on the screen.
-    pub bounds: Bounds<Pixels>,
 }
 
 impl ShownPopup {
+    /// Where it is on the screen.
+    pub fn bounds(&self) -> Bounds<Pixels> {
+        self.slot.borrow().bounds
+    }
+
     /// Gives a key to the popup's menu if it shows (`IdePopupManager`); whether it took it.
     pub fn key(&self, keystroke: &gpui::Keystroke, cx: &mut App) -> bool {
         let window = self.slot.borrow().window;
@@ -178,15 +197,21 @@ impl ShownPopup {
         taken.is_some_and(|taken| taken.unwrap_or(false))
     }
 
-    /// Whether `window` is its window, whose keys are its own.
-    pub fn is_in(&self, window: gpui::AnyWindowHandle) -> bool {
-        self.slot.borrow().window.is_some_and(|own| gpui::AnyWindowHandle::from(own) == window)
+    /// Whether `window` is its window or that of its slider, whose keys are its own.
+    pub fn is_in(&self, window: gpui::AnyWindowHandle, cx: &App) -> bool {
+        self.slot
+            .borrow()
+            .window
+            .is_some_and(|own| gpui::AnyWindowHandle::from(own) == window || own.read(cx).is_ok_and(|this| this.font_size.is_in(window)))
     }
 
     /// Whether a press has brought it the focus.
     pub fn has_focus(&self, cx: &mut App) -> bool {
         let window = self.slot.borrow().window;
-        window.is_some_and(|own| own.update(cx, |_, window, _| window.is_window_active()).unwrap_or(false))
+        let has_focus = |this: &mut HighlightHoverPopup, window: &mut Window, cx: &mut Context<HighlightHoverPopup>| {
+            window.is_window_active() || this.font_size.has_focus(cx)
+        };
+        window.is_some_and(|own| own.update(cx, has_focus).unwrap_or(false))
     }
 
     /// Gives it the focus that the one it replaces had.
@@ -353,10 +378,8 @@ pub enum Place {
     LeftOf(Point<Pixels>),
 }
 
-/// Shows `contents` for a place in `parent`.
-/// `on_event` is told what the user does in it.
-pub fn show(contents: &Contents, place: Place, on_event: OnEvent, parent: &mut Window, cx: &mut App) -> ShownPopup {
-    let (message, pane, content) = combined(contents, parent, cx);
+/// Where a popup with a content of that size is on the screen.
+fn placed(content: gpui::Size<f32>, place: Place, parent: &Window, cx: &App) -> Bounds<Pixels> {
     let border = popup_window::default_content_border(cx);
     let inset = 2. * popup_window::border_inset(border);
     let window_size = size(content.width + inset, content.height + inset);
@@ -372,7 +395,14 @@ pub fn show(contents: &Contents, place: Place, on_event: OnEvent, parent: &mut W
         }
     }
     let origin = popup_window::fitted(popup_window::shown_at(origin, border), window_size, parent, cx);
-    let bounds = Bounds::new(origin, window_size.map(px));
+    Bounds::new(origin, window_size.map(px))
+}
+
+/// Shows `contents` for a place in `parent`.
+/// `on_event` is told what the user does in it.
+pub fn show(contents: &Contents, place: Place, on_event: OnEvent, parent: &mut Window, cx: &mut App) -> ShownPopup {
+    let (message, pane, content) = combined(contents, parent, cx);
+    let bounds = placed(content, place, parent, cx);
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         titlebar: None,
@@ -385,13 +415,27 @@ pub fn show(contents: &Contents, place: Place, on_event: OnEvent, parent: &mut W
         ..Default::default()
     };
     let (has_fix, shows_fix, documents_on_hover) = (contents.fix.is_some(), contents.shows_fix, contents.documents_on_hover);
-    let slot = Rc::new(RefCell::new(Slot { window: None, closed: false, focused: false }));
+    let slot = Rc::new(RefCell::new(Slot { window: None, closed: false, focused: false, bounds }));
     let owner = parent.window_handle().window_id();
+    let kept = Kept {
+        message: contents.message.map(str::to_owned),
+        fix: contents.fix.cloned(),
+        documentation: contents.documentation.map(|(documentation, highlight)| (documentation.clone(), highlight)),
+        place,
+        parent: parent.window_handle(),
+    };
+    let own_slot = slot.clone();
     let task = cx.open_window(options, move |window, cx| {
         popup_window::configure(window, PopupCornerType::RoundedWindow, popup_window::root_border(cx), cx);
         let own = window.window_handle();
         cx.new(|cx| {
-            cx.on_release(|this: &mut HighlightHoverPopup, cx| this.close_menu(cx)).detach();
+            cx.on_release(|this: &mut HighlightHoverPopup, cx| {
+                this.close_menu(cx);
+                this.font_size.close(cx);
+            })
+            .detach();
+            // `PopupUpdateEvent.FontChanged`.
+            let font = cx.observe_global_in::<DocumentationFontSize>(window, |this, window, cx| this.lay_out(window, cx));
             let this = cx.weak_entity();
             let keys = cx.intercept_keystrokes(move |event, window, cx| {
                 let taken =
@@ -411,7 +455,10 @@ pub fn show(contents: &Contents, place: Place, on_event: OnEvent, parent: &mut W
                 menu: None,
                 on_event,
                 focused,
-                _keys: keys,
+                font_size: FontSizePopup::default(),
+                kept,
+                slot: own_slot,
+                _subscriptions: [keys, font],
             }
         })
     });
@@ -428,12 +475,39 @@ pub fn show(contents: &Contents, place: Place, on_event: OnEvent, parent: &mut W
         }
     })
     .detach();
-    ShownPopup { slot, bounds }
+    ShownPopup { slot }
 }
 
 impl HighlightHoverPopup {
+    /// Shows the documentation in the font's new size, in a window of the size for it (`updatePopup`).
+    fn lay_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, state)) = self.documentation.take() else { return };
+        let Kept { message, fix, documentation, place, parent } = &self.kept;
+        let contents = Contents {
+            message: message.as_deref(),
+            fix: fix.as_ref(),
+            shows_fix: self.shows_fix,
+            documentation: documentation.as_ref().map(|(documentation, highlight)| (documentation, *highlight)),
+            documents_on_hover: self.documents_on_hover,
+        };
+        let (message, pane, content) = combined(&contents, window, cx);
+        self.message = message;
+        self.documentation = pane.map(|pane| (pane, state));
+        cx.notify();
+        let (own, slot, place, parent) = (window.window_handle(), self.slot.clone(), *place, *parent);
+        cx.defer(move |cx| {
+            let Ok(to) = parent.update(cx, |_, parent, cx| placed(content, place, parent, cx)) else { return };
+            let from = std::mem::replace(&mut slot.borrow_mut().bounds, to);
+            own.update(cx, |_, window, cx| crate::window_mouse::move_window(window, from, to, cx)).ok();
+        });
+    }
+
     fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.focused.press(window, cx, |this, cx| (this.on_event.clone())(PopupEvent::Closed, cx));
+        self.focused.press(window, cx, |this, cx| {
+            if !this.font_size.has_focus(cx) {
+                (this.on_event.clone())(PopupEvent::Closed, cx);
+            }
+        });
     }
 
     /// What it does with a key while it has the focus; whether it is one of its own.
@@ -442,7 +516,9 @@ impl HighlightHoverPopup {
             return list.update(cx, |list, cx| list.key(stroke, window, cx));
         }
         if stroke.key == "escape" && !stroke.modifiers.modified() {
-            (self.on_event.clone())(PopupEvent::Closed, cx);
+            if !self.font_size.close(cx) {
+                (self.on_event.clone())(PopupEvent::Closed, cx);
+            }
             return true;
         }
         let open = self.open_link();
@@ -490,7 +566,8 @@ impl HighlightHoverPopup {
         let entries = documentation_pane::menu(self.documents_on_hover, false, cx);
         let event = |id: &str| match MenuChoice::of(id)? {
             MenuChoice::ShowOnHover(shown) => Some(PopupEvent::ShowOnHover(shown)),
-            MenuChoice::RestoreSize => None,
+            // The popup shows the slider itself.
+            MenuChoice::AdjustFontSize | MenuChoice::RestoreSize => None,
         };
         self.show_list(entries, point(button.left() + px(2.), button.bottom()), event, window, cx);
         let (this, shown) = (cx.weak_entity(), cx.weak_entity());
@@ -524,8 +601,21 @@ impl HighlightHoverPopup {
         cx: &mut Context<Self>,
     ) {
         let list = cx.new(|cx| ListPopup::new(None, entries, cx));
-        let this = cx.weak_entity();
+        let (this, own) = (cx.weak_entity(), window.window_handle());
         let on_close = move |chosen: Option<SharedString>, cx: &mut App| {
+            if let Some(MenuChoice::AdjustFontSize) = chosen.as_deref().and_then(MenuChoice::of) {
+                let this = this.clone();
+                cx.defer(move |cx| {
+                    own.update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| {
+                            let close = |this: &mut Self, cx: &mut Context<Self>| (this.on_event.clone())(PopupEvent::Closed, cx);
+                            FontSizePopup::show(this, |this| &mut this.font_size, close, window, cx);
+                        })
+                        .ok()
+                    })
+                    .ok();
+                });
+            }
             let update = this.update(cx, |this, cx| {
                 this.menu = None;
                 cx.notify();
@@ -623,6 +713,7 @@ impl Render for HighlightHoverPopup {
         let content = div().relative().size_full().flex().flex_col().children(message).children(line).children(documentation);
         let pressed = cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
             this.close_menu(cx);
+            this.font_size.close(cx);
             this.take_focus(window, cx);
             (this.on_event.clone())(PopupEvent::Pressed, cx);
         });
@@ -756,6 +847,52 @@ mod tests {
         cx.advance_clock(Duration::from_millis(60));
         cx.run_until_parked();
         assert_eq!(log.borrow_mut().drain(..).collect::<Vec<_>>(), [PopupEvent::Closed]);
+    }
+
+    /// `PopupUpdateEvent.FontChanged`: another font size makes it as large as its text is then, and it keeps its place.
+    #[gpui::test]
+    fn it_follows_the_font_size(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            crate::text_field::bind_keys(cx);
+        });
+        let owner = cx.add_window(|_, _| Empty);
+        let documentation = Documentation { description: "Some words".into(), markdown: true, ..Default::default() };
+        let contents = Contents { documentation: Some((&documentation, |_, _, _| Vec::new())), ..Default::default() };
+        let place = Place::Under { at: point(px(20.), px(20.)), line_height: px(20.) };
+        let popup = owner.update(cx, |_, window, cx| show(&contents, place, Rc::new(|_, _| {}), window, cx)).expect("the window");
+        cx.run_until_parked();
+        let before = popup.bounds();
+        cx.update(|cx| crate::documentation_font_size::DocumentationFontSize::named("XX_LARGE").expect("a size").set(cx));
+        cx.run_until_parked();
+        let after = popup.bounds();
+        assert_eq!(after.origin, before.origin);
+        // The width is the least one still.
+        assert!(after.size.width == before.size.width && after.size.height > before.size.height, "{before:?} {after:?}");
+        let window = popup.slot.borrow().window.expect("the popup's window");
+        assert_eq!(window.update(cx, |_, window, _| window.viewport_size()).expect("the window"), after.size);
+    }
+
+    /// The keys in the slider for the font's size are the popup's own: they don't close it from the editor.
+    #[gpui::test]
+    fn its_slider_belongs_to_it(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            crate::text_field::bind_keys(cx);
+        });
+        let owner = cx.add_window(|_, _| Empty);
+        let documentation = Documentation { description: "Some words".into(), markdown: true, ..Default::default() };
+        let contents = Contents { documentation: Some((&documentation, |_, _, _| Vec::new())), ..Default::default() };
+        let place = Place::Under { at: point(px(20.), px(20.)), line_height: px(20.) };
+        let popup = owner.update(cx, |_, window, cx| show(&contents, place, Rc::new(|_, _| {}), window, cx)).expect("the window");
+        cx.run_until_parked();
+        let own = popup.slot.borrow().window.expect("the popup's window");
+        let before = cx.windows();
+        own.update(cx, |this, window, cx| FontSizePopup::show(this, |this| &mut this.font_size, |_, _| {}, window, cx))
+            .expect("the window");
+        cx.run_until_parked();
+        let slider = cx.windows().into_iter().find(|window| !before.contains(window)).expect("the slider's window");
+        assert!(cx.update(|cx| popup.is_in(slider, cx) && popup.is_in(own.into(), cx) && !popup.is_in(owner.into(), cx)));
     }
 
     #[test]

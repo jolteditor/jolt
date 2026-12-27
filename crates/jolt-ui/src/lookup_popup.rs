@@ -20,6 +20,7 @@ use gpui::{
     canvas, div, point, px, size,
 };
 
+use crate::documentation_font_size::DocumentationFontSize;
 use crate::documentation_pane::{self, Documentation, DocumentationPane, OpenLink, PaneState, PlacedPane};
 use crate::expandable_items::{ExpandableDetails, ExpandableItemsHandler, ExpandedItem, ItemPainter};
 use crate::help_tooltip::HelpTooltip;
@@ -485,7 +486,15 @@ pub struct Lookup {
     view: Entity<LookupView>,
     host: Rc<PopupHost>,
     place: Rc<Place>,
-    documentation: RefCell<Option<(PopupHost, f32)>>,
+    documentation: Rc<Beside>,
+}
+
+/// Where the documentation goes beside the list, and its window and height while it shows.
+struct Beside {
+    view: Entity<LookupView>,
+    host: Rc<PopupHost>,
+    place: Rc<Place>,
+    shown: RefCell<Option<(PopupHost, f32)>>,
 }
 
 /// Where the list goes (`LookupUi.calculatePosition`).
@@ -603,7 +612,8 @@ impl Lookup {
         let bounds = view.read(cx).bounds(&place, cx);
         let shown = Rc::new(PopupHost::open(view.clone(), bounds, Some(parent.window_handle()), cx));
         *host.borrow_mut() = Some(shown.clone());
-        Self { view, host: shown, place, documentation: RefCell::default() }
+        let documentation = Beside { view: view.clone(), host: shown.clone(), place: place.clone(), shown: RefCell::default() };
+        Self { view, host: shown, place, documentation: Rc::new(documentation) }
     }
 
     /// Shows other contents. `from_top` scrolls the selected item to the top, with one above it
@@ -614,7 +624,7 @@ impl Lookup {
         self.view.update(cx, |view, cx| view.set_contents(contents, from_top, parent, cx));
         let bounds = self.view.read(cx).bounds(&self.place, cx);
         self.host.place(bounds, cx);
-        self.place_documentation(cx);
+        self.documentation.follow(cx);
     }
 
     pub fn tips(&self, cx: &App) -> Rc<Vec<SharedString>> {
@@ -662,18 +672,26 @@ impl Lookup {
 
     /// Shows documentation beside the list, or none.
     pub fn show_documentation(&self, documentation: Option<(&Documentation, Highlight)>, parent: &Window, cx: &mut App) {
-        let shown = self.documentation.borrow_mut().take();
+        let beside = &self.documentation;
+        let shown = beside.shown.borrow_mut().take();
         if let Some((documentation, highlight)) = documentation.filter(|(documentation, _)| !documentation.is_empty()) {
-            let background = documentation_pane::background(cx);
-            let pane = DocumentationPane::new(documentation, background, &|language, code| highlight(language, code, cx), parent, cx);
-            let pane = pane.place(DOCUMENTATION_WIDTH, parent, cx);
-            let height = pane.height;
             let on_event = self.view.read(cx).on_event.clone();
-            let view = cx.new(|cx| BesideLookup::new(pane, parent.window_handle().window_id(), on_event, cx));
-            let host = PopupHost::open_focusable(view, self.documentation_bounds(height, cx), Some(parent.window_handle()), cx);
-            *self.documentation.borrow_mut() = Some((host, height));
+            // Its window's content has this, which `Beside` has.
+            let own = Rc::downgrade(beside);
+            let on_height = Rc::new(move |height, cx: &mut App| {
+                let Some(beside) = own.upgrade() else { return };
+                if let Some((_, shown)) = &mut *beside.shown.borrow_mut() {
+                    *shown = height;
+                }
+                beside.follow(cx);
+            });
+            let documentation = (documentation.clone(), highlight);
+            let view = cx.new(|cx| BesideLookup::new(documentation, parent, on_event, on_height, cx));
+            let height = view.read(cx).pane.height;
+            let host = PopupHost::open_focusable(view, beside.bounds(height, cx), Some(parent.window_handle()), cx);
+            *beside.shown.borrow_mut() = Some((host, height));
         }
-        self.documentation_placed(cx);
+        beside.placed(cx);
         // The new one shows before the old one goes.
         if let Some((host, _)) = shown {
             host.close(cx);
@@ -682,48 +700,12 @@ impl Lookup {
 
     /// Whether a press has brought the documentation the focus.
     pub fn documentation_has_focus(&self, cx: &mut App) -> bool {
-        let window = self.documentation.borrow().as_ref().and_then(|(host, _)| host.window());
+        let window = self.documentation.shown.borrow().as_ref().and_then(|(host, _)| host.window());
         window.is_some_and(|window| window.update(cx, |_, window, _| window.is_window_active()).unwrap_or(false))
     }
 
     pub fn shows_documentation(&self) -> bool {
-        self.documentation.borrow().is_some()
-    }
-
-    fn place_documentation(&self, cx: &mut App) {
-        if let Some((host, height)) = &*self.documentation.borrow() {
-            host.place(self.documentation_bounds(*height, cx), cx);
-        }
-        self.documentation_placed(cx);
-    }
-
-    fn documentation_placed(&self, cx: &mut App) {
-        let beside = self.documentation.borrow().as_ref().map(|(host, _)| host.bounds());
-        self.view.update(cx, |view, cx| {
-            if std::mem::replace(&mut view.beside, beside) != beside {
-                cx.notify();
-            }
-        });
-    }
-
-    /// `LookupPopupBoundsHandler.popupBounds`: right of the list, or left where there is no room.
-    fn documentation_bounds(&self, height: f32, cx: &App) -> Bounds<Pixels> {
-        let list = self.host.bounds();
-        let border = 2. * popup_window::border_inset(popup_window::default_content_border(cx));
-        let height = px(height + border).min(px(DOCUMENTATION_MIN_HEIGHT).max(list.size.height));
-        let size = size(px(DOCUMENTATION_WIDTH + border), height);
-        let right = list.right() + px(POPUP_GAP);
-        let left = list.left() - px(POPUP_GAP) - size.width;
-        let fits_right = self.place.screen.is_none_or(|screen| right + size.width <= screen.right());
-        let x = match self.place.screen {
-            Some(screen) if !fits_right && list.left() - screen.left() > screen.right() - list.right() => left.max(screen.left()),
-            _ => right,
-        };
-        let mut y = if self.place.above.get() { list.bottom() - height } else { list.top() };
-        if let Some(screen) = self.place.screen {
-            y = y.min(screen.bottom() - height).max(screen.top());
-        }
-        Bounds::new(point(x, y), size)
+        self.documentation.shown.borrow().is_some()
     }
 
     pub fn close(self, cx: &mut App) {
@@ -731,7 +713,7 @@ impl Lookup {
             view.close_menu(cx);
             view.expandable.set_enabled(false, cx);
         });
-        if let Some((host, _)) = self.documentation.into_inner() {
+        if let Some((host, _)) = self.documentation.shown.take() {
             host.close(cx);
         }
         self.host.close(cx);
@@ -1255,18 +1237,87 @@ impl Render for LookupView {
     }
 }
 
+impl Beside {
+    /// Moves it to where it goes beside the list now.
+    fn follow(&self, cx: &mut App) {
+        if let Some((host, height)) = &*self.shown.borrow() {
+            host.place(self.bounds(*height, cx), cx);
+        }
+        self.placed(cx);
+    }
+
+    fn placed(&self, cx: &mut App) {
+        let beside = self.shown.borrow().as_ref().map(|(host, _)| host.bounds());
+        self.view.update(cx, |view, cx| {
+            if std::mem::replace(&mut view.beside, beside) != beside {
+                cx.notify();
+            }
+        });
+    }
+
+    /// `LookupPopupBoundsHandler.popupBounds`: right of the list, or left where there is no room.
+    fn bounds(&self, height: f32, cx: &App) -> Bounds<Pixels> {
+        let list = self.host.bounds();
+        let border = 2. * popup_window::border_inset(popup_window::default_content_border(cx));
+        let height = px(height + border).min(px(DOCUMENTATION_MIN_HEIGHT).max(list.size.height));
+        let size = size(px(DOCUMENTATION_WIDTH + border), height);
+        let right = list.right() + px(POPUP_GAP);
+        let left = list.left() - px(POPUP_GAP) - size.width;
+        let fits_right = self.place.screen.is_none_or(|screen| right + size.width <= screen.right());
+        let x = match self.place.screen {
+            Some(screen) if !fits_right && list.left() - screen.left() > screen.right() - list.right() => left.max(screen.left()),
+            _ => right,
+        };
+        let mut y = if self.place.above.get() { list.bottom() - height } else { list.top() };
+        if let Some(screen) = self.place.screen {
+            y = y.min(screen.bottom() - height).max(screen.top());
+        }
+        Bounds::new(point(x, y), size)
+    }
+}
+
 /// The documentation beside the list.
 struct BesideLookup {
     pane: PlacedPane,
     scroll: PaneState,
     focused: FocusedByPress,
     on_event: OnLookupEvent,
-    _keys: gpui::Subscription,
+    _subscriptions: [gpui::Subscription; 2],
 }
 
 impl BesideLookup {
-    fn new(pane: PlacedPane, owner: gpui::WindowId, on_event: OnLookupEvent, cx: &mut Context<Self>) -> Self {
-        let focused = FocusedByPress::new(owner, cx);
+    /// `on_height` gets the height it takes when that changes.
+    fn new(
+        documentation: (Documentation, Highlight),
+        owner: &Window,
+        on_event: OnLookupEvent,
+        on_height: Rc<dyn Fn(f32, &mut App)>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let laid_out = move |window: &Window, cx: &App| {
+            let (documentation, highlight) = &documentation;
+            let background = documentation_pane::background(cx);
+            let pane = DocumentationPane::new(documentation, background, &|language, code| highlight(language, code, cx), window, cx);
+            pane.place(DOCUMENTATION_WIDTH, window, cx)
+        };
+        let pane = laid_out(owner, cx);
+        let window = owner.window_handle();
+        // `PopupUpdateEvent.FontChanged`.
+        let font = cx.observe_global::<DocumentationFontSize>(move |_, cx| {
+            let (this, laid_out, on_height) = (cx.weak_entity(), laid_out.clone(), on_height.clone());
+            cx.defer(move |cx| {
+                let Ok(pane) = window.update(cx, |_, window, cx| laid_out(window, cx)) else { return };
+                let height = pane.height;
+                let shown = this.update(cx, |this, cx| {
+                    this.pane = pane;
+                    cx.notify();
+                });
+                if shown.is_ok() {
+                    on_height(height, cx);
+                }
+            });
+        });
+        let focused = FocusedByPress::new(owner.window_handle().window_id(), cx);
         let this = cx.weak_entity();
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             let taken = this.update(cx, |this, cx| {
@@ -1278,7 +1329,7 @@ impl BesideLookup {
             }
         });
         let scroll = PaneState::new(cx).focused_by(focused.focus.clone());
-        Self { pane, scroll, focused, on_event, _keys: keys }
+        Self { pane, scroll, focused, on_event, _subscriptions: [keys, font] }
     }
 
     fn key(&mut self, stroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {

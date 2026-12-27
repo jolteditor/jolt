@@ -90,7 +90,7 @@ fn lines(signature: &Signature, limit: f32, theme: &Theme, window: &Window, cx: 
         let parts = [(line.start..from, &font), (from..to, &bold), (to..line.end, &font)];
         let runs = parts.into_iter().filter(|(range, _)| !range.is_empty());
         let runs: Vec<Run> = runs.map(|(range, font)| Run::new(soft_breaks(&label[range]), font.clone(), foreground)).collect();
-        layout_spaced(&runs, f32::INFINITY, size, false, Some(LINE_HEIGHT), window, cx)
+        layout_spaced(&runs, f32::INFINITY, size, false, Some((LINE_HEIGHT, &font)), window, cx)
     };
     split_text(label, limit, ',', measure).into_iter().map(line).collect()
 }

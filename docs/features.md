@@ -3472,9 +3472,12 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     close it.
   - Tab and ⇧Tab go round its links, with a dotted line around the one chosen, and scroll to it. Enter opens it.
   - A drag on its text selects, also over several paragraphs and cells, and ⌘C and ⌘A copy and select all of it.
-  - The ⋮ menu, here and in the popup shown on hover: Show on Mouse Move, Restore Size.
+  - The ⋮ menu, here and in the popup shown on hover: Show on Mouse Move, Adjust Font Size…, Restore Size.
+  - The font size (`documentation_font_size.rs` in `jolt-ui`), one for all documentation, and saved: a slider in a small popup, or
+    ⌘ (Ctrl elsewhere) with the wheel where the editor's size changes with it. Gaps, icons and list marks grow with it, and the
+    popup changes its size. It also grows with the interface's font.
 - **Missing:** opening the tool window (F1 again, and Show Documentation Popup First), the rest of the ⋮ menu, its right-click menu,
-  the font size with ⌘ and the wheel, the middle mouse button with ⌃, documentation in Search Everywhere.
+  the middle mouse button with ⌃, documentation in Search Everywhere.
 - **Differs:**
   - Copied text leaves out the icons after links, for which IntelliJ copies a space.
   - Code with tabs can be 2 px narrower.
@@ -3482,8 +3485,10 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   made narrower, the menu with and without Restore Size and its place, each key, where a drag moves it. With gopls.
   Dark: the short one. A slow answer, made up: "Fetching Documentation…", then the documentation. In both themes: links chosen by
   Tab (one, one over two lines, one with code in it, one in a table) and a selection over paragraphs, a list, a table and code; where
-  each key scrolls to; where a press counts as one on the text. With rust-analyzer.
-- **Not checked:** its edges on the screen; a real mouse in its text; opening a link by Enter in the browser itself.
+  each key scrolls to; where a press counts as one on the text. With rust-analyzer. The pixels at the font sizes 10, 18 and 24, with
+  headings, a rule, a quote, lists, a table and code, and the slider's. In Jolt: the slider and the wheel, here and in the popup shown
+  on hover, Escape, the size after a restart.
+- **Not checked:** a press elsewhere while the slider has the focus, with a real mouse; its edges on the screen; a real mouse in its text; opening a link by Enter in the browser itself.
 
 #### Quick Definition
 
@@ -3550,7 +3555,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     - A mismatched type as a table, "Required type" and "Provided".
     - An inspection's description (Show Inspection Description in the ⋮ menu is disabled).
   - The popup's context menu, moving and resizing it.
-  - Documentation: the tool window, the font size (also by Ctrl+wheel), links to other symbols with Back and Forward,
+  - Documentation: the tool window, links to other symbols with Back and Forward,
     images. The ⋮ menu beside completion's list does nothing.
   - Configure Inspections in the widget's menu; its popup has no progress bars.
   - A hint when there is nothing to go to; the pale counts while a server is working.

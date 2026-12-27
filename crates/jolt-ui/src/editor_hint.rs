@@ -246,7 +246,8 @@ impl Lines {
 
     /// Adds `runs`, whose lines are `line_height` times as tall as the font.
     fn add(&mut self, runs: Vec<Run>, line_height: Option<f32>, window: &Window, cx: &App) {
-        let lines = layout_spaced(&runs, self.fit_width, self.size, false, line_height, window, cx);
+        let font = crate::fonts::ui_font(&cx.theme().ui_font_family);
+        let lines = layout_spaced(&runs, self.fit_width, self.size, false, line_height.map(|factor| (factor, &font)), window, cx);
         // Laid out in the most it may take: at its own width, rounding could wrap a text that fits.
         let text = WrappedText::new(runs.clone(), self.fit_width, self.size).line_height(line_height);
         self.put(&runs, height(&lines), text, window, cx);

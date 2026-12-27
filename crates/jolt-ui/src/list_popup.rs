@@ -565,8 +565,15 @@ pub struct RowMenu {
 }
 
 thread_local! {
+    /// Where on the screen the click was that chose the last entry of a list; none after a key.
+    static CHOSEN_AT: std::cell::Cell<Option<Point<Pixels>>> = const { std::cell::Cell::new(None) };
     /// The list popups made, for `describe_open`.
     static OPEN_LISTS: std::cell::RefCell<Vec<gpui::WeakEntity<ListPopup>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Where the pointer is on the screen as an entry of a list has just been chosen (`MouseInfo.getPointerInfo`), if by a click.
+pub fn chosen_at() -> Option<Point<Pixels>> {
+    CHOSEN_AT.get()
 }
 
 /// Chooses the enabled item `id` of the newest list popup that holds it, as `crate::popup_menu::choose_open` does.
@@ -1648,6 +1655,9 @@ impl ListPopup {
 
     /// `clicked` has the modifiers of a click; none for a key.
     fn choose(&mut self, index: usize, clicked: Option<gpui::Modifiers>, cx: &mut Context<Self>) {
+        if clicked.is_none() {
+            CHOSEN_AT.set(None);
+        }
         self.cancel_step_timer();
         if let Some(ListEntry::Item(item)) = self.entries.get(index)
             && item.enabled

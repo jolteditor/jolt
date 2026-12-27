@@ -265,6 +265,7 @@ fn install(cx: &mut App) {
         popup_entries(&groups, &groups.registry.menu_at(group, place), place)
     })));
     cx.set_global(jolt_ui::words::WordSettingsSource(jolt_editor::word_settings));
+    cx.set_global(jolt_ui::documentation_font_size::WheelChangesFontSize(|cx| jolt_editor::GeneralSettings::get(cx).wheel_zooms));
     let text_keys = keymap.clone();
     cx.set_global(jolt_ui::popup_menu::ActionTextKeys(std::rc::Rc::new(move |id| {
         text_keys.keymap.shortcut_in_texts(id, &bundled_keymap).map(|shortcut| jolt_ui::keymap_text::text_keys(&strokes(shortcut)))

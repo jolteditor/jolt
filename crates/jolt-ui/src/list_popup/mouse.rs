@@ -224,6 +224,7 @@ impl ListPopup {
             Listeners::Swing => true,
         };
         if is_chosen {
+            super::CHOSEN_AT.set(self.screen_bounds.map(|bounds| bounds.origin + event.position));
             self.choose(selected, Some(event.modifiers), cx);
         }
     }

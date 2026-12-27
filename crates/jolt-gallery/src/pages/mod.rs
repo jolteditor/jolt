@@ -89,7 +89,13 @@ pub const PAGES: &[Page] = &[
     page!("menus", "Menus", POPUPS, ["popup_menu", "menu_bar"], popups::menus),
     page!("list-popups", "List popups", POPUPS, ["list_popup", "popup_window"], popups::list_popups),
     page!("completion", "Completion", POPUPS, ["lookup_popup"], completion::completion),
-    page!("documentation", "Documentation", POPUPS, ["highlight_hover_popup", "documentation_pane"], documentation::documentation),
+    page!(
+        "documentation",
+        "Documentation",
+        POPUPS,
+        ["highlight_hover_popup", "documentation_pane", "documentation_font_size"],
+        documentation::documentation
+    ),
     page!("tooltips", "Tooltips", POPUPS, ["help_tooltip", "help_topics", "validation_popup", "expandable_items"], popups::tooltips),
     page!("hints", "Editor hints", POPUPS, ["editor_hint", "parameter_info"], balloons::hints),
     page!("balloons", "Balloons", POPUPS, ["balloon", "tool_window_balloon", "label_balloon"], balloons::balloons),

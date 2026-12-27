@@ -140,7 +140,7 @@ impl Editor {
         owner.update(cx, |owner, cx| {
             let Some(current) = &owner.hover.current else { return false };
             let tolerance = px((owner.metrics(cx).line_height / 3) as f32);
-            let target = current.popup.bounds.dilate(tolerance);
+            let target = current.popup.bounds().dilate(tolerance);
             let stays = current.keep || owner.hover.tracker.is_moving_towards(location, Some(target));
             if !stays {
                 owner.close_hover(cx);
@@ -161,7 +161,7 @@ impl Editor {
         }
         // `getCurrentHintBounds`, with a tolerance around it.
         let tolerance = px((self.metrics(cx).line_height / 3) as f32);
-        let target = self.hover.current.as_ref().map(|current| current.popup.bounds.dilate(tolerance));
+        let target = self.hover.current.as_ref().map(|current| current.popup.bounds().dilate(tolerance));
         if self.hover.tracker.is_moving_towards(window.bounds().origin + event.position, target) {
             self.hover.pending = None;
             return;
@@ -370,7 +370,7 @@ impl Editor {
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             let handled = this.update(cx, |this, cx| {
                 // It takes those in its own window itself (`contextPopup == currentHint`).
-                if this.hover.current.as_ref().is_some_and(|current| current.popup.is_in(window.window_handle())) {
+                if this.hover.current.as_ref().is_some_and(|current| current.popup.is_in(window.window_handle(), cx)) {
                     return false;
                 }
                 let handled = window.window_handle() == owner && this.on_popup_key(&event.keystroke, window, cx);
@@ -531,7 +531,7 @@ impl Editor {
     /// The popup of the error stripe while it shows.
     pub(super) fn stripe_popup(&self) -> Option<StripePopup> {
         let current = self.hover.current.as_ref().filter(|current| current.stripe.is_some())?;
-        Some(StripePopup { bounds: current.popup.bounds, keep: current.keep })
+        Some(StripePopup { bounds: current.popup.bounds(), keep: current.keep })
     }
 
     /// Whether the mouse, at `location` on the screen, goes to a popup there.

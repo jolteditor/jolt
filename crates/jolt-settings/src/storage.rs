@@ -29,6 +29,7 @@ use jolt_editor::{
 };
 use jolt_theme::Color;
 use jolt_ui::color_picker::ColorPickerSettings;
+use jolt_ui::documentation_font_size::DocumentationFontSize;
 use jolt_ui::lookup_popup::LookupLimits;
 use jolt_ui::name_matcher::MatchingMode;
 use jolt_ui::search_history::{SearchHistory, SearchHistoryEvent};
@@ -375,6 +376,7 @@ pub fn load(cx: &mut App) {
     load_feature_usage(cx);
     load_completion_statistics(cx);
     load_color_picker_settings(cx);
+    load_documentation_font_size(cx);
     crate::live_template_files::load(cx);
     remember_font_size_to_reset(cx);
     cx.observe_global::<Theme>(remember_font_size_to_reset).detach();
@@ -740,6 +742,14 @@ fn color_picker_settings() -> ColorPickerSettings {
         hsb: is(COLOR_FORMAT, "HSB"),
         opacity_in_bytes: is(ALPHA_FORMAT, "BYTE"),
     }
+}
+
+/// `DocumentationFontSize`.
+fn load_documentation_font_size(cx: &mut App) {
+    const FONT_SIZE: &str = "quick.doc.font.size.v3";
+    let size = AppProperties::get(FONT_SIZE).as_ref().and_then(Value::as_str).and_then(DocumentationFontSize::named);
+    cx.set_global(size.unwrap_or_default());
+    cx.observe_global::<DocumentationFontSize>(|cx| AppProperties::set(FONT_SIZE, json!(DocumentationFontSize::get(cx).name()))).detach();
 }
 
 fn load_color_picker_settings(cx: &mut App) {

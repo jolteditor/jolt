@@ -32,13 +32,14 @@ use gpui::{
 };
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
+use crate::documentation_font_size::DocumentationFontSize;
 use crate::html::{self, HtmlStyle};
 use crate::java2d::{self, Cap, Segment, Stroke, StrokeControl};
 use crate::list_popup::{ListEntry, ListItem};
 use crate::popup_menu::{ActionShortcuts, ActionTexts};
 use crate::scrollbar::{self, Scrollbar};
 use crate::selectable_text::{LaidOut, Selectable, SelectableKind, Selection};
-use crate::text_metrics::{java_string_width, java_text_width};
+use crate::text_metrics::{integer_string_width, java_string_width};
 use crate::unported::Unported as _;
 use crate::wrapped_text::{self, ICON, Line, Run};
 use crate::{ActionButton, ActiveTheme, color_util};
@@ -118,10 +119,8 @@ const CODE_SATURATION: f32 = 0.65;
 /// `AllIcons.Ide.External_link_arrow`.
 const LINK_ICON: &str = "expui/ide/externalLink.svg";
 const LINK_ICON_SIZE: f32 = 16.;
-/// Where a list's marker is: its size, the space right of it, and its top above the baseline.
-const MARKER: f32 = 4.;
+/// The space right of a list's marker.
 const MARKER_GAP: f32 = 5.;
-const MARKER_ASCENT: f32 = 7.;
 /// `ActionToolbar`'s 26x24 button in the corner, and the space at its right and under it: `corner`'s
 /// border (`settingsButtonPadding` - 5, `contentOuterPadding` - 3) and `scrollPaneWithCorner`'s 2.
 const MORE_BUTTON: (f32, f32) = (26., 24.);
@@ -414,6 +413,8 @@ struct Style {
     code_font: Font,
     size: Pixels,
     code_size: Pixels,
+    /// What the lengths of the style sheets are multiplied by (`getContentsScaleFactor`): the font's size by the usual one.
+    scale: f32,
     text: Hsla,
     link: Hsla,
     code_text: Hsla,
@@ -428,10 +429,21 @@ struct Style {
 
 impl Style {
     fn new(background: Hsla, cx: &App) -> Self {
+        Self::sized(cx.theme().ui_font_size, background, cx)
+    }
+
+    /// That of documentation (`DocumentationEditorPane.applyFontProps`).
+    fn documentation(background: Hsla, cx: &App) -> Self {
+        let size = DocumentationFontSize::get(cx);
+        let style = Self::sized(size.scaled(cx), background, cx);
+        let scale = size.pixels() / DocumentationFontSize::default().pixels();
+        Self { scale, radius: 1.3 * (style.radius / 1.3 * 2. * scale).round() / 2., ..style }
+    }
+
+    fn sized(size: Pixels, background: Hsla, cx: &App) -> Self {
         let theme = cx.theme();
         let dark = theme.is_dark();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
-        let size = theme.ui_font_size;
         let fade = |color, opacity: &str, default| color_util::mix_percent(background, color, theme.int(opacity, default));
         // `getMonospaceFontSizeCorrection(true)`.
         let correction = if cfg!(target_os = "windows") { 0.9 } else { 0.96 };
@@ -442,7 +454,8 @@ impl Style {
             font,
             code_font: crate::theme::editor_font(&theme.editor_font_family, false),
             size,
-            code_size: px((f32::from(size) * correction).floor()),
+            code_size: px((f32::from(size) * correction).round()),
+            scale: 1.,
             text: theme.color_or("EditorPane.foreground", if dark { 0xBFBFBF } else { 0x000000 }),
             link: theme.color_or("Link.activeForeground", 0x548AF7),
             code_text: crate::hsla(theme.popup_scheme().default_foreground()),
@@ -464,7 +477,41 @@ impl Style {
 impl Style {
     /// A margin of the style sheet's.
     fn margin(&self, points: i32) -> f32 {
-        if self.label { css(points).trunc() } else { css(points) }
+        if self.label { css(points).trunc() } else { self.css(points) }
+    }
+
+    /// A length of the style sheet for all HTML panes at the font's size (`JBHtmlPaneStyleSheetRulesProvider`), without its unit.
+    fn scaled(&self, points: i32) -> i32 {
+        (points as f32 * self.scale).round() as i32
+    }
+
+    fn css(&self, points: i32) -> f32 {
+        css(self.scaled(points))
+    }
+
+    /// A margin and a padding: they are added up before they are cut off.
+    fn css_sum(&self, margin: i32, padding: i32) -> f32 {
+        (1.3 * self.scaled(margin) as f32 + 1.3 * self.scaled(padding) as f32).floor()
+    }
+
+    /// A border's width, which Swing takes in pixels as it is.
+    fn border(&self, points: i32) -> f32 {
+        self.scaled(points) as f32
+    }
+
+    /// One of the style sheet for documentation, which cuts off what the other one rounds (`DocumentationEditorPane`).
+    fn cut(&self, points: i32) -> f32 {
+        css((points as f32 * self.scale) as i32)
+    }
+
+    /// Where a border ends in a block that ends at `bottom`: Swing takes off the margin's exact length.
+    fn above_margin(&self, bottom: f32) -> f32 {
+        (bottom - 1.3 * self.scaled(SPACE) as f32).floor()
+    }
+
+    /// `JBIconView`: a link's icon grows with the text.
+    fn icon_size(&self) -> f32 {
+        LINK_ICON_SIZE * self.scale
     }
 
     /// The left margins of lists with bullets and with numbers.
@@ -495,6 +542,7 @@ enum Paint {
     Box {
         background: Option<Hsla>,
         border: Option<Hsla>,
+        border_width: f32,
         radius: f32,
     },
 }
@@ -528,12 +576,12 @@ impl Paint {
             }
         };
         match self {
-            Paint::Box { background, border, radius } => place(div())
+            Paint::Box { background, border, border_width, radius } => place(div())
                 .rounded(px(*radius))
                 .when_some(*background, |element, color| element.bg(color))
-                .when_some(*border, |element, color| element.border_1().border_color(color))
+                .when_some(*border, |element, color| element.border(px(*border_width)).border_color(color))
                 .into_any_element(),
-            Paint::Icon { link } => linked(place(div()).child(crate::icon::icon(LINK_ICON).size(px(LINK_ICON_SIZE))), link),
+            Paint::Icon { link } => linked(place(div()).child(crate::icon::icon(LINK_ICON).size(px(area.size.width))), link),
             Paint::Text { text, font, color, size, baseline, strikethrough, link, piece } => {
                 let colored = selection.zip(*piece).and_then(|(selection, piece)| selection.colored(piece, text));
                 let highlights = colored.map(|(range, color)| (range, HighlightStyle { color: Some(color), ..Default::default() }));
@@ -552,7 +600,8 @@ impl Paint {
 /// The text of a block as the wrapping takes it.
 struct Text {
     runs: Vec<Run>,
-    line_height: Option<f32>,
+    /// How high its lines are at least, for the height of its own font (`ParagraphViewEx`).
+    line_height: Option<(f32, Font)>,
     size: Pixels,
 }
 
@@ -614,7 +663,8 @@ impl<'a> Layout<'a> {
         let (size, line_height, heading) = match block {
             Block::Text(TextKind::Heading(level), _) => {
                 let level = usize::from(*level).clamp(1, 6) - 1;
-                let documentation = style.size + px([8., 6., 4., 3., 2., 1.][level]);
+                let usual = (f32::from(style.size) / style.scale).round();
+                let documentation = px(((usual + [8., 6., 4., 3., 2., 1.][level]) * style.scale).round());
                 (if style.plain { px(PLAIN_HEADINGS[level]) } else { documentation }, None, true)
             }
             Block::Text(..) if style.plain => (style.size, None, false),
@@ -646,17 +696,19 @@ impl<'a> Layout<'a> {
             Run {
                 size: span.code.then_some(style.code_size),
                 // `padding: 1px 4px; margin: 1px 0`.
-                padding: if span.code && !style.plain { (css(4), css(1) + css(1)) } else { (0., 0.) },
-                icon: (span.text == ICON).then_some(LINK_ICON_SIZE),
+                padding: if span.code && !style.plain { (self.style.css(4), self.style.css(1) + self.style.css(1)) } else { (0., 0.) },
+                icon: (span.text == ICON).then_some(style.icon_size()),
                 wide: self.wide,
                 ..Run::new(wrapped_text::soft_breaks(&span.text), font, span.color.unwrap_or(default))
             }
         });
-        Some((Text { runs: runs.collect(), line_height, size }, spans))
+        let font = if is_code { &style.code_font } else { &style.font };
+        Some((Text { runs: runs.collect(), line_height: line_height.map(|factor| (factor, font.clone())), size }, spans))
     }
 
     fn lines(&self, text: &Text, width: f32) -> Vec<Line> {
-        wrapped_text::layout_spaced(&text.runs, width, text.size, true, text.line_height, self.window, self.cx)
+        let line_height = text.line_height.as_ref().map(|(factor, font)| (*factor, font));
+        wrapped_text::layout_spaced(&text.runs, width, text.size, true, line_height, self.window, self.cx)
     }
 
     /// Lays out a block's text with its left top at `x`, `y`, and returns its bottom.
@@ -677,14 +729,16 @@ impl<'a> Layout<'a> {
                 let top = baseline - metrics.ascent as f32;
                 let area = bounds(point(left, top), gpui::size(piece.width, metrics.height as f32));
                 if run.icon.is_some() {
-                    let area = bounds(area.origin, size_of(LINK_ICON_SIZE));
+                    // `JBIconView.getAlignment`: the font's size of it is above the baseline.
+                    let area = bounds(point(left, baseline - f32::from(text.size)), size_of(self.style.icon_size()));
                     self.paints.push((area, Paint::Icon { link: span.link.clone() }));
                     continue;
                 }
                 if span.code && !self.style.plain {
-                    let padded = bounds(point(left, top - css(1)), gpui::size(piece.width, area.size.height + 2. * css(1)));
+                    let padded =
+                        bounds(point(left, top - self.style.css(1)), gpui::size(piece.width, area.size.height + 2. * self.style.css(1)));
                     let (background, radius) = (Some(self.style.code_background), self.style.radius);
-                    self.paints.push((padded, Paint::Box { background, border: None, radius }));
+                    self.paints.push((padded, Paint::Box { background, border: None, border_width: 0., radius }));
                 }
                 let shown = Paint::Text {
                     text: piece.text.clone(),
@@ -748,7 +802,7 @@ impl<'a> Layout<'a> {
 
     fn rect(&mut self, x: f32, y: f32, width: f32, height: f32, color: Hsla) {
         let area = bounds(point(x, y), size(width, height));
-        self.paints.push((area, Paint::Box { background: Some(color), border: None, radius: 0. }));
+        self.paints.push((area, Paint::Box { background: Some(color), border: None, border_width: 0., radius: 0. }));
     }
 
     /// Lays out blocks from `y` on, and returns their bottom. `depth` is how many lists with bullets
@@ -757,8 +811,8 @@ impl<'a> Layout<'a> {
         for block in blocks {
             y = match block {
                 // The definition's own space is under it.
-                Block::Path(_) => self.place_text(block, x, y + css(SPACE), width),
-                Block::Definition(_) => self.place_text(block, x, y + css(SPACE), width) + css(SPACE),
+                Block::Path(_) => self.place_text(block, x, y + self.style.cut(SPACE), width),
+                Block::Definition(_) => self.place_text(block, x, y + self.style.cut(SPACE), width) + self.style.cut(SPACE),
                 Block::Text(TextKind::Plain | TextKind::Loose, _) => self.place_text(block, x, y, width),
                 Block::Text(TextKind::Paragraph, _) if self.style.plain => {
                     // `textPaneContent` leaves out the space above the first one.
@@ -766,54 +820,65 @@ impl<'a> Layout<'a> {
                     self.place_text(block, x, y + above, width)
                 }
                 Block::Text(TextKind::Heading(_), _) if self.style.plain => {
-                    self.place_text(block, x, y + css(PLAIN_MARGIN), width) + css(PLAIN_MARGIN)
+                    self.place_text(block, x, y + self.style.css(PLAIN_MARGIN), width) + self.style.css(PLAIN_MARGIN)
                 }
-                Block::Text(TextKind::Paragraph, _) => self.place_text(block, x, y + css(SPACE), width) + css(SPACE),
-                Block::Text(TextKind::Heading(_), _) => self.place_text(block, x, y + css(4) + css(SPACE), width) + css(SPACE),
-                Block::Code(_) if self.style.plain => self.place_text(block, x, y + css(PLAIN_CODE), width) + css(PLAIN_CODE),
+                Block::Text(TextKind::Paragraph, _) => self.place_text(block, x, y + self.style.css(SPACE), width) + self.style.css(SPACE),
+                Block::Text(TextKind::Heading(_), _) => {
+                    self.place_text(block, x, y + self.style.css_sum(4, SPACE), width) + self.style.css(SPACE)
+                }
+                Block::Code(_) if self.style.plain => {
+                    self.place_text(block, x, y + self.style.css(PLAIN_CODE), width) + self.style.css(PLAIN_CODE)
+                }
                 Block::Code(_) => {
                     let index = self.paints.len();
-                    let top = y + css(SPACE);
-                    let (left, above) = (css(BLOCK_PADDING.0), css(BLOCK_PADDING.1));
-                    let bottom = self.place_text(block, x + left, top + above, width - 2. * left) + above;
-                    let (background, border) = (Some(self.style.block_background), Some(self.style.block_border));
+                    let style = self.style;
+                    let inset = style.css_sum(SPACE, BLOCK_PADDING.1);
+                    let left = style.css(BLOCK_PADDING.0);
+                    let bottom = self.place_text(block, x + left, y + inset, width - 2. * left) + inset;
+                    let (background, border) = (Some(style.block_background), Some(style.block_border));
                     // The border's middle has the radius.
-                    let paint = Paint::Box { background, border, radius: self.style.radius + 0.5 };
-                    self.paints.insert(index, (bounds(point(x, top), size(width, bottom - top)), paint));
-                    bottom + css(SPACE)
+                    let border_width = style.border(1);
+                    let paint = Paint::Box { background, border, border_width, radius: style.radius + border_width / 2. };
+                    let (above, height) = (style.css(SPACE), bottom - y);
+                    self.paints.insert(index, (bounds(point(x, y + above), size(width, height - 2. * above)), paint));
+                    bottom
                 }
                 // The space above it is a number without a unit in the style sheet.
                 Block::Rule => {
                     self.rule(x, y, width);
-                    y + SPACE as f32 + 2. * css(1) + css(SPACE)
+                    y + self.style.scaled(SPACE) as f32 + 2. * self.style.css(1) + self.style.css(SPACE)
                 }
                 Block::Quote(blocks) => {
-                    let (index, top) = (self.paints.len(), y + css(SPACE));
-                    let left = css(2) + css(10);
+                    let (index, top) = (self.paints.len(), y + self.style.css(SPACE));
+                    let left = self.style.border(2) + self.style.css(10);
                     let bottom = self.place(blocks, x + left, top, width - left, depth);
-                    self.rect(x, top, css(2), above_margin(bottom + css(SPACE)) - top, self.style.grayed);
+                    // Beside what the margins leave of its whole height, in whole pixels.
+                    let height = bottom + self.style.css(SPACE) - y - 2. * 1.3 * self.style.scaled(SPACE) as f32;
+                    self.rect(x, top, self.style.border(2), height.floor(), self.style.grayed);
                     self.paints[index..].rotate_right(1);
-                    bottom + css(SPACE)
+                    bottom + self.style.css(SPACE)
                 }
                 Block::List { first, items } => {
                     let plain = self.style.plain;
                     let (bullets, numbers) = self.style.list_margins();
                     let margin = self.style.margin(if plain { PLAIN_MARGIN } else { SPACE });
                     // `li`'s padding.
-                    let (above, below) = if plain { (0., 0.) } else { (css(4), css(2)) };
+                    let (above, below) = if plain { (0., 0.) } else { (self.style.css(4), self.style.css(2)) };
                     let indent = self.style.margin(if first.is_some() { numbers } else { bullets });
                     let depth = if first.is_some() { depth } else { depth + 1 };
                     y += margin;
                     for (index, item) in items.iter().enumerate() {
-                        let paints = self.paints.len();
+                        let (paints, texts) = (self.paints.len(), self.texts.len());
                         y += above;
                         let bottom = self.place(item, x + indent, y, width - indent, depth).max(y);
                         let baseline = self.paints[paints..].iter().find_map(|(_, paint)| match paint {
                             Paint::Text { baseline, .. } => Some(*baseline),
                             _ => None,
                         });
-                        if let Some(baseline) = baseline {
-                            self.marker(x + indent, baseline, first.map(|first| first + index as u64), depth);
+                        let row = self.texts.get(texts).and_then(|text| Some((text, text.lines.first()?)));
+                        if let Some((baseline, (text, line))) = baseline.zip(row) {
+                            let row = (text.at.y + line.top, line.height);
+                            self.marker(x + indent, baseline, row, first.map(|first| first + index as u64), depth);
                         }
                         y = bottom + below;
                     }
@@ -826,36 +891,48 @@ impl<'a> Layout<'a> {
     }
 
     fn rule(&mut self, x: f32, y: f32, width: f32) {
-        let bottom = above_margin(y + SPACE as f32 + 2. * css(1) + css(SPACE));
-        self.rect(x, bottom - css(1), width, css(1), self.style.separator);
+        let bottom = self.style.above_margin(y + self.style.scaled(SPACE) as f32 + 2. * self.style.css(1) + self.style.css(SPACE));
+        self.rect(x, bottom - self.style.border(1), width, self.style.border(1), self.style.separator);
     }
 
-    /// The bullet or number of a list item whose text starts at `x`.
-    fn marker(&mut self, x: f32, baseline: i32, number: Option<u64>, depth: usize) {
+    /// The bullet or number of a list item whose text starts at `x`. `row` is the top and the height of its first line.
+    fn marker(&mut self, x: f32, baseline: i32, row: (f32, f32), number: Option<u64>, depth: usize) {
         let (font, color, size) = (self.style.font.clone(), self.style.text, self.style.size);
         if let Some(number) = number {
             let text = SharedString::from(format!("{number}."));
-            let width = java_text_width(&text, &font, size, self.window).ceil();
+            // The graphics it is painted with measure whole letters.
+            let width = f32::from(integer_string_width(&text, &font, size, self.window));
             let area = bounds(point(x - MARKER_GAP - width, baseline as f32 - f32::from(size)), gpui::size(width, f32::from(size)));
             self.paints.push((area, Paint::Text { text, font, color, size, baseline, strikethrough: false, link: None, piece: None }));
             return;
         }
-        let area = bounds(point(x - MARKER_GAP - MARKER, baseline as f32 - MARKER_ASCENT), size_of(MARKER));
+        // A third of the font, at the middle of the line.
+        let side = (f32::from(size) / 3.).floor();
+        let top = row.0 + ((row.1 - side) / 2.).floor();
+        let area = bounds(point(x - MARKER_GAP - side, top), size_of(side));
         // A disc, a circle, then squares; a line is drawn along the middle of its width.
         let paint = match depth {
-            ..=1 => (area, Paint::Box { background: Some(color), border: None, radius: MARKER / 2. }),
-            depth => (area.dilate(0.5), Paint::Box { background: None, border: Some(color), radius: if depth == 2 { MARKER } else { 0. } }),
+            ..=1 => (area, Paint::Box { background: Some(color), border: None, border_width: 0., radius: side / 2. }),
+            depth => (
+                area.dilate(0.5),
+                Paint::Box { background: None, border: Some(color), border_width: 1., radius: if depth == 2 { side } else { 0. } },
+            ),
         };
         self.paints.push(paint);
     }
 
     /// The space a cell keeps around its text, with its border.
-    fn cell_insets(header: bool) -> gpui::Edges<f32> {
+    fn cell_insets(&self, header: bool) -> gpui::Edges<f32> {
         if header {
             // Swing's own for a `th`.
             return gpui::Edges::all(1. + 3.);
         }
-        gpui::Edges { left: 1., top: 1. + css(SPACE), right: 1. + css(2 * SPACE), bottom: 1. + css(SPACE) }
+        gpui::Edges {
+            left: 1.,
+            top: 1. + self.style.css(SPACE),
+            right: 1. + css(2 * self.style.scaled(SPACE)),
+            bottom: 1. + self.style.css(SPACE),
+        }
     }
 
     fn table(&mut self, rows: &[Vec<Block>], x: f32, y: f32, width: f32) -> f32 {
@@ -863,7 +940,7 @@ impl<'a> Layout<'a> {
         let mut widths = vec![0f32; columns];
         let mut least = vec![0f32; columns];
         for (index, row) in rows.iter().enumerate() {
-            let insets = Self::cell_insets(index == 0);
+            let insets = self.cell_insets(index == 0);
             for (column, cell) in row.iter().enumerate() {
                 let sides = insets.left + insets.right;
                 widths[column] = widths[column].max(self.natural_width(cell) + sides);
@@ -884,7 +961,7 @@ impl<'a> Layout<'a> {
         }
         let mut top = y;
         for (index, row) in rows.iter().enumerate() {
-            let insets = Self::cell_insets(index == 0);
+            let insets = self.cell_insets(index == 0);
             let mut placed = Vec::new();
             let mut left = x;
             for (cell, width) in row.iter().zip(&widths) {
@@ -911,7 +988,7 @@ impl<'a> Layout<'a> {
                     }
                 }
                 let area = bounds(point(left, top), size(width, bottom + insets.bottom - top));
-                self.paints.push((area, Paint::Box { background: None, border: Some(self.style.separator), radius: 0. }));
+                self.paints.push((area, Paint::Box { background: None, border: Some(self.style.separator), border_width: 1., radius: 0. }));
             }
             top = bottom + insets.bottom;
         }
@@ -930,17 +1007,17 @@ impl<'a> Layout<'a> {
     fn preferred_width(&self, blocks: &[Block], sides: f32) -> f32 {
         let width = |block: &Block| match block {
             Block::Path(_) | Block::Definition(_) => sides + self.natural_width(block),
-            Block::Code(_) => sides + 2. * css(BLOCK_PADDING.0) + self.natural_width(block),
+            Block::Code(_) => sides + 2. * self.style.css(BLOCK_PADDING.0) + self.natural_width(block),
             Block::Text(..) => self.widest_code(block).map_or(0., |width| sides + width),
-            Block::Quote(blocks) => self.preferred_width(blocks, sides + css(2) + css(10)),
+            Block::Quote(blocks) => self.preferred_width(blocks, sides + self.style.border(2) + self.style.css(10)),
             Block::List { first, items } => {
-                let sides = sides + css(if first.is_some() { 20 } else { 10 });
+                let sides = sides + self.style.css(if first.is_some() { 20 } else { 10 });
                 items.iter().map(|item| self.preferred_width(item, sides)).fold(0., f32::max)
             }
             Block::Rule => 0.,
             Block::Table(rows) => {
                 let cell = |cell: &Block| {
-                    let insets = Self::cell_insets(false);
+                    let insets = self.cell_insets(false);
                     let insets = insets.left + insets.right;
                     let text = (self.natural_width(cell) + insets).min(MIN_CELL_WIDTH);
                     self.widest_code(cell).map_or(text, |code| text.max(code + insets))
@@ -959,11 +1036,6 @@ impl<'a> Layout<'a> {
             |run: &Run| f32::from(java_string_width(&run.text, &run.font, run.size.unwrap_or(text.size), self.window)) + 2. * run.padding.0;
         code.map(|(run, _)| width(run)).reduce(f32::max)
     }
-}
-
-/// Where a border ends in a block that ends at `bottom`: Swing takes off the margin's exact length.
-fn above_margin(bottom: f32) -> f32 {
-    (bottom - 1.3 * SPACE as f32).floor()
 }
 
 fn size_of(side: f32) -> gpui::Size<f32> {
@@ -1230,10 +1302,11 @@ pub fn background(cx: &App) -> Hsla {
 impl DocumentationPane {
     pub fn new(documentation: &Documentation, background: Hsla, highlighter: Highlighter, window: &Window, cx: &App) -> Self {
         let blocks = read(documentation, highlighter);
-        let style = Style::new(background, cx);
+        let style = Style::documentation(background, cx);
         let layout = Layout::new(&style, &blocks, window, cx);
         // The document starts with the head's line break.
-        let width = layout.preferred_width(&blocks, 2. * (css(OUTER) + css(INNER))).max(width_for_length(text_length(&blocks) + 1));
+        let width =
+            layout.preferred_width(&blocks, 2. * (style.cut(OUTER) + style.cut(INNER))).max(width_for_length(text_length(&blocks) + 1));
         let preferred_width = (width.clamp(MIN_WIDTH, MAX_WIDTH) + f32::from(scrollbar::THICKNESS)).min(MAX_WIDTH);
         Self { blocks, style, background, preferred_width }
     }
@@ -1246,21 +1319,21 @@ impl DocumentationPane {
         let place = |text_width: f32| {
             let mut layout = Layout::new(&self.style, &self.blocks, window, cx);
             let (mut y, mut blocks) = (VERTICAL_BORDER, self.blocks.as_slice());
-            let (left, width) = (css(OUTER), text_width - 2. * css(OUTER));
+            let (left, width) = (self.style.cut(OUTER), text_width - 2. * self.style.cut(OUTER));
             if let [path @ Block::Path(_), rest @ ..] = blocks {
                 blocks = rest;
-                y = layout.place(std::slice::from_ref(path), left + css(INNER), y, width - 2. * css(INNER), 0);
+                y = layout.place(std::slice::from_ref(path), left + self.style.cut(INNER), y, width - 2. * self.style.cut(INNER), 0);
             }
             // The definition and the line after it are beside the description's padding.
             if let [definition @ Block::Definition(_), rest @ ..] = blocks {
                 blocks = rest;
-                y = layout.place(std::slice::from_ref(definition), left + css(INNER), y, width - 2. * css(INNER), 0);
+                y = layout.place(std::slice::from_ref(definition), left + self.style.cut(INNER), y, width - 2. * self.style.cut(INNER), 0);
                 if let [rule @ Block::Rule, rest @ ..] = blocks {
                     blocks = rest;
                     y = layout.place(std::slice::from_ref(rule), left, y, width, 0);
                 }
             }
-            let height = layout.place(blocks, left + css(INNER), y, width - 2. * css(INNER), 0);
+            let height = layout.place(blocks, left + self.style.cut(INNER), y, width - 2. * self.style.cut(INNER), 0);
             ((layout.paints, layout.texts, layout.links), height)
         };
         let (mut placed, mut text_height) = place(width);
@@ -1286,11 +1359,14 @@ pub fn is_absolute(link: &str) -> bool {
 
 const SHOW_ON_HOVER: &str = "javadoc.show.on.mouse.move";
 const DO_NOT_SHOW_ON_HOVER: &str = "javadoc.show.on.mouse.move.off";
+const ADJUST_FONT_SIZE: &str = "javadoc.adjust.font.size";
 const RESTORE_SIZE: &str = "javadoc.restore.size";
 
 /// What the menu of a popup with documentation can do.
 pub enum MenuChoice {
     ShowOnHover(bool),
+    /// Shows [`crate::documentation_font_size::FontSizePopup`].
+    AdjustFontSize,
     RestoreSize,
 }
 
@@ -1299,6 +1375,7 @@ impl MenuChoice {
         match id {
             SHOW_ON_HOVER => Some(Self::ShowOnHover(true)),
             DO_NOT_SHOW_ON_HOVER => Some(Self::ShowOnHover(false)),
+            ADJUST_FONT_SIZE => Some(Self::AdjustFontSize),
             RESTORE_SIZE => Some(Self::RestoreSize),
             _ => None,
         }
@@ -1319,7 +1396,7 @@ pub fn menu(shows_on_hover: bool, resized: bool, cx: &App) -> Vec<ListEntry> {
         ListEntry::Item(shortcut(open, "QuickJavaDoc").unported()),
         ListEntry::Item(action("ToggleShowInPopup", "Documentation.ToggleShowInPopup").toggle(true).unported()),
         ListEntry::Item(ListItem::new(on_hover, code_insight(SHOW_ON_HOVER)).toggle(shows_on_hover)),
-        ListEntry::Item(ListItem::new("AdjustFontSize", code_insight("javadoc.adjust.font.size")).unported()),
+        ListEntry::Item(ListItem::new(ADJUST_FONT_SIZE, code_insight(ADJUST_FONT_SIZE))),
     ];
     if resized {
         entries.push(ListEntry::Item(ListItem::new(RESTORE_SIZE, code_insight(RESTORE_SIZE))));
@@ -1343,13 +1420,14 @@ pub struct PaneState {
     link: Cell<Option<usize>>,
     /// What to focus it by, if it can have the focus.
     focus: Option<FocusHandle>,
+    wheel: Rc<Cell<crate::wheel::Wheel>>,
 }
 
 impl PaneState {
     pub fn new(cx: &mut App) -> Self {
         let handle = ScrollHandle::new();
         let bar = scrollbar::for_handle(&handle, cx);
-        Self { handle, bar, link: Cell::new(None), focus: None }
+        Self { handle, bar, link: Cell::new(None), focus: None, wheel: Rc::default() }
     }
 
     /// One that can have the focus: its text can be selected and copied.
@@ -1496,6 +1574,7 @@ impl PlacedPane {
             .w(px(self.width))
             .h(px(self.height))
             .bg(self.background)
+            .child(crate::documentation_font_size::changed_by_wheel(state.wheel.clone()))
             .child(more)
     }
 }
@@ -1561,6 +1640,18 @@ mod tests {
         });
         cx.run_until_parked_with_frame();
         pane.read_with(cx, |this, _| (taken, this.state.link.get(), -f32::from(this.state.handle.offset().y)))
+    }
+
+    #[gpui::test]
+    fn the_wheel_over_the_text_changes_the_font_size(cx: &mut TestAppContext) {
+        use crate::documentation_font_size::WheelChangesFontSize;
+        let (_pane, mut cx) = pane("One\n\nTwo", cx);
+        let cx = &mut cx;
+        cx.update(|_, cx| cx.set_global(WheelChangesFontSize(|_| true)));
+        let modifiers = cx.update(|_, cx| Modifiers::secondary_key(cx));
+        let delta = gpui::ScrollDelta::Pixels(point(px(0.), px(10.)));
+        cx.simulate_event(gpui::ScrollEvent { position: point(px(30.), px(20.)), delta, modifiers, ..Default::default() });
+        assert_eq!(cx.update(|_, cx| DocumentationFontSize::get(cx).pixels()), px(14.));
     }
 
     const LINKS: &str =
