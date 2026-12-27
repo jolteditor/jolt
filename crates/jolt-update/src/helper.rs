@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +24,8 @@ const LOG: &str = "update.log";
 pub const OPEN: &str = "/usr/bin/open";
 
 const LONGEST_EXIT: Duration = Duration::from_secs(60);
+/// How long the update's lock may stay taken once Jolt has quit.
+const LONGEST_RELEASE: Duration = Duration::from_secs(10);
 /// A version that runs for this long is kept, even if it didn't report. By then the user would have quit a stuck one.
 const LONGEST_START: Duration = Duration::from_secs(5 * 60);
 const POLL: Duration = Duration::from_millis(50);
@@ -113,21 +115,24 @@ impl Helper {
 
     fn run(self) -> Result<()> {
         self.note(format_args!("updating {} from {} to {}", self.plan.root.display(), self.plan.from, self.plan.to));
-        // Only then does it let go of the update's lock.
-        let locks = self.plan.state.wait_for_exit(LONGEST_EXIT).and_then(|running| {
-            let lock = self.plan.state.lock(LOCK)?.context("Another update is under way")?;
-            Ok((running, lock))
-        });
-        let (running, _lock) = match locks {
-            Ok(locks) => locks,
-            // The old version is still there, so there is nothing to start either.
+        let running = match self.plan.state.wait_for_exit(LONGEST_EXIT) {
+            Ok(running) => running,
+            // The old version still runs, so there is nothing to start either.
             Err(error) => return self.finish(Some(error)),
         };
         self.note("Jolt has quit");
-        if let Err(error) = self.plan.step.apply(&self.plan.root) {
+        // The system lets go of an ended program's locks one after the other, on Windows maybe a while later.
+        let lock = self.plan.state.wait_for_lock(LOCK, LONGEST_RELEASE);
+        let applied = match &lock {
+            Ok(Some(_)) => self.plan.step.apply(&self.plan.root),
+            Ok(None) => Err(anyhow!("Another update is under way")),
+            Err(error) => Err(anyhow!("{error:#}")),
+        };
+        if let Err(error) = applied {
             self.note("the old version is still in place");
             drop(running);
             self.finish(Some(error))?;
+            // It tells the user what went wrong.
             return self.start().map(drop);
         }
         self.note("the new version is in place");

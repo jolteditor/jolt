@@ -31,8 +31,11 @@ fn main() -> ExitCode {
         return Jolt::of(&role).run();
     }
     type Test = fn() -> Result<()>;
-    let tests: [(&str, Test); 5] = [
+    let tests: [(&str, Test); 8] = [
         ("a_new_version_takes_over", a_new_version_takes_over),
+        ("jolt_may_take_a_while_to_end", jolt_may_take_a_while_to_end),
+        ("the_lock_may_be_let_go_late", the_lock_may_be_let_go_late),
+        ("jolt_opens_again_without_the_update", jolt_opens_again_without_the_update),
         ("a_version_that_does_not_start_is_undone", a_version_that_does_not_start_is_undone),
         ("an_open_jolt_is_left_alone", an_open_jolt_is_left_alone),
         ("a_failed_install_leaves_the_old_version", a_failed_install_leaves_the_old_version),
@@ -113,6 +116,13 @@ impl Jolt {
                 let package = updater.download(&update, |_| {}, &AtomicBool::new(false))?;
                 let ready = updater.prepare(package, &update)?;
                 updater.install(ready, vec!["project".into(), "a file".into()])
+            }
+            // As on Windows, where the updater is gone a while before the program.
+            "linger" => {
+                drop(updater);
+                self.act(&["update".into()])?;
+                std::thread::sleep(Duration::from_secs(1));
+                Ok(())
             }
             _ => {
                 let outcome = updater.take_outcome().context("no outcome")?;
@@ -195,6 +205,17 @@ impl Setup {
 
     fn helper_log(&self) -> String {
         fs::read_to_string(self.state().join("update.log")).unwrap_or_default()
+    }
+
+    /// Starts an update, and has its lock as soon as the Jolt that started it ends, before the helper does.
+    fn update_and_take_lock(&self) -> Result<fs::File> {
+        let mut jolt = self.start("linger")?;
+        // It is Jolt's until then. The helper only looks for it now and then, while this waits in line.
+        wait(|| self.shared().join("caches/updates").exists() && self.state().join("plan.json").exists())?;
+        let lock = fs::File::open(self.state().join("update.lock"))?;
+        lock.lock()?;
+        ensure!(jolt.wait()?.success());
+        Ok(lock)
     }
 
     /// The version in place, once the helper is through, and the names beside the install.
@@ -285,6 +306,38 @@ fn a_new_version_takes_over() -> Result<()> {
     setup.run("again")?;
     setup.run("check")?;
     assert_eq!(setup.log()[1..], ["0.2.0 error: no outcome", "0.2.0 offers None"]);
+    Ok(())
+}
+
+fn jolt_may_take_a_while_to_end() -> Result<()> {
+    let setup = Setup::new()?;
+    setup.offer("0.2.0", &setup.role("0.2.0", "works"))?;
+    setup.run("linger")?;
+    assert_eq!(setup.wait_for_log(1)?, [r#"0.2.0 opens ["project", "a file"] after 0.1.0 to 0.2.0: done"#]);
+    assert_eq!(setup.result()?, ("0.2.0".into(), 1));
+    Ok(())
+}
+
+fn the_lock_may_be_let_go_late() -> Result<()> {
+    let setup = Setup::new()?;
+    setup.offer("0.2.0", &setup.role("0.2.0", "works"))?;
+    let lock = setup.update_and_take_lock()?;
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(setup.log(), [""; 0]);
+    drop(lock);
+    assert_eq!(setup.wait_for_log(1)?, [r#"0.2.0 opens ["project", "a file"] after 0.1.0 to 0.2.0: done"#]);
+    assert_eq!(setup.result()?, ("0.2.0".into(), 1));
+    Ok(())
+}
+
+fn jolt_opens_again_without_the_update() -> Result<()> {
+    let setup = Setup::new()?;
+    setup.offer("0.2.0", &setup.role("0.2.0", "works"))?;
+    let lock = setup.update_and_take_lock()?;
+    let expected = r#"0.1.0 opens ["project", "a file"] after 0.1.0 to 0.2.0: Another update is under way"#;
+    assert_eq!(setup.wait_for_log(1)?, [expected]);
+    drop(lock);
+    assert_eq!(setup.result()?, ("0.1.0".into(), 1));
     Ok(())
 }
 

@@ -111,6 +111,8 @@ impl Updater {
         ready.plan.start(arguments, &self.state).context("Cannot start the update")?;
         // The helper takes it over once this process has ended, however long that takes.
         std::mem::forget(ready.lock);
+        // Until then Jolt runs: on Windows this updater is dropped earlier, while Jolt is still cleaning up.
+        std::mem::forget(Running::register(&self.state)?);
         Ok(())
     }
 
