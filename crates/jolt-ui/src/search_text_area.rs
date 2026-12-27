@@ -11,8 +11,8 @@ use crate::action_button::ActionButton;
 use crate::scrollbar;
 use crate::text_field::TextField;
 use gpui::{
-    AnyElement, App, Bounds, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled,
-    Window, div, px,
+    AnyElement, App, Bounds, ElementId, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
+    SharedString, Styled, Window, div, px,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -176,12 +176,35 @@ impl SearchTextArea {
         button.size(px(BUTTON)).icon_size(px(16.))
     }
 
-    /// `ClearAction`'s button: it clears the field and keeps the focus in it.
-    pub fn clear_button(id: impl Into<SharedString>, editor: Entity<TextField>) -> ActionButton {
-        Self::button(ActionButton::new(id.into(), "expui/general/closeSmall.svg")).on_click(move |_, window, cx| {
-            editor.update(cx, |field, cx| field.set_text("", cx));
-            TextField::focus(&editor, window, cx);
-        })
+    /// `ClearAction`'s button, which has no background under the mouse (`ActionButtonLook.INPLACE_LOOK`). It clears the field and
+    /// leaves the focus where it is.
+    pub fn clear_button(id: impl Into<ElementId>, editor: Entity<TextField>) -> ActionButton {
+        Self::button(ActionButton::new(id, "expui/general/closeSmall.svg"))
+            .hovered_icon("expui/general/closeSmallHovered.svg")
+            .hover_background(gpui::transparent_black())
+            .pressed_background(gpui::transparent_black())
+            .on_click(move |_, _, cx| editor.update(cx, |field, cx| field.set_text("", cx)))
+    }
+
+    /// An option's button (`setExtraActions`), such as Match Case, `key` its text in `FindBundle`. Tab reaches it.
+    pub fn option_button(
+        id: impl Into<ElementId>,
+        icon: &'static str,
+        key: &str,
+        selected: bool,
+        focus: &FocusHandle,
+        cx: &App,
+    ) -> ActionButton {
+        // `JBUI.CurrentTheme.SearchOption`.
+        let theme = crate::ActiveTheme::theme(cx);
+        let background = theme.color_or("SearchOption.selectedBackground", 0x5C6164);
+        let hovered = theme.color_or("SearchOption.selectedHoveredBackground", 0x5C6164);
+        let pressed = theme.color_or("SearchOption.selectedPressedBackground", 0x5C6164);
+        Self::button(ActionButton::new(id, icon))
+            .help(option_tooltip(key, cx))
+            .selected(selected, background, None)
+            .selected_states(hovered, pressed)
+            .focusable(focus)
     }
 
     /// The field's height with one row: a button in the icons' insets, in the border.
@@ -422,4 +445,52 @@ pub fn new_line_tooltip(cx: &App) -> crate::help_tooltip::HelpTooltip {
     let mac = cfg!(target_os = "macos");
     let shortcut = crate::keymap_text::shortcut_text(&[(!mac, false, true, mac, "enter")]);
     crate::help_tooltip::HelpTooltip::new(text).shortcut(Some(shortcut.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, KeyUpEvent, Keystroke, Modifiers, MouseButton, Render, TestAppContext, point};
+
+    struct Option {
+        pressed: Rc<Cell<usize>>,
+        option: FocusHandle,
+        elsewhere: FocusHandle,
+    }
+
+    impl Render for Option {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let pressed = self.pressed.clone();
+            let button = SearchTextArea::option_button("words", "expui/inline/exactWords.svg", "find.whole.words", true, &self.option, cx)
+                .on_click(move |_, _, _| pressed.set(pressed.get() + 1));
+            div().size_full().child(button).child(div().track_focus(&self.elsewhere))
+        }
+    }
+
+    #[gpui::test]
+    fn space_presses_an_option_that_a_press_does_not_focus(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Light", cx).expect("the theme"));
+        let pressed = Rc::new(Cell::new(0));
+        let count = pressed.clone();
+        let (view, mut cx) = cx.add_window_view(|_, cx| Option { pressed, option: cx.focus_handle(), elsewhere: cx.focus_handle() });
+        let cx = &mut cx;
+        let (option, elsewhere) = view.read_with(cx, |view, _| (view.option.clone(), view.elsewhere.clone()));
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.focus(&elsewhere, cx);
+        });
+        cx.run_until_parked_with_frame();
+        let at = point(px(11.), px(11.));
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        assert_eq!(count.get(), 1);
+        assert!(cx.update(|window, _| elsewhere.is_focused(window)));
+        cx.update(|window, cx| window.focus(&option, cx));
+        cx.run_until_parked_with_frame();
+        for (keys, expected) in [("space", 2), ("enter", 2), ("shift-space", 2), ("space", 3)] {
+            cx.simulate_keystrokes(keys);
+            cx.simulate_event(KeyUpEvent { keystroke: Keystroke::parse(keys).expect("a key") });
+            assert_eq!(count.get(), expected, "{keys}");
+        }
+    }
 }

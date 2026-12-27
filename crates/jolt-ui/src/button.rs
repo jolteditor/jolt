@@ -489,29 +489,31 @@ pub type DownHandler = Box<dyn Fn(&mut Window, &mut App) + 'static>;
 /// (`BasicOptionButtonUI`'s show popup shortcut).
 pub fn with_focus(button: gpui::Stateful<gpui::Div>, focus: FocusHandle, on_down: Option<DownHandler>) -> gpui::Stateful<gpui::Div> {
     let pressed = focus.clone();
-    crate::press::left_focuses(button)
-        .track_focus(&focus)
-        .capture_key_down(move |event, window, cx| {
-            if event.keystroke.modifiers.modified() {
-                return;
-            }
-            match event.keystroke.key.as_str() {
-                "enter" => window.prevent_default(),
-                "down" => {
-                    if let Some(on_down) = &on_down {
-                        on_down(window, cx);
-                        cx.stop_propagation();
-                    }
+    with_keys(crate::press::left_focuses(button), &focus, on_down).on_mouse_down(MouseButton::Left, move |_, window, cx| {
+        if !window.default_prevented() {
+            window.prevent_default();
+            window.focus(&pressed, cx);
+        }
+    })
+}
+
+/// A button's keys while it has the focus: Space presses it and Enter doesn't.
+pub(crate) fn with_keys(button: gpui::Stateful<gpui::Div>, focus: &FocusHandle, on_down: Option<DownHandler>) -> gpui::Stateful<gpui::Div> {
+    button.track_focus(focus).capture_key_down(move |event, window, cx| {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "enter" => window.prevent_default(),
+            "down" => {
+                if let Some(on_down) = &on_down {
+                    on_down(window, cx);
+                    cx.stop_propagation();
                 }
-                _ => {}
             }
-        })
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            if !window.default_prevented() {
-                window.prevent_default();
-                window.focus(&pressed, cx);
-            }
-        })
+            _ => {}
+        }
+    })
 }
 
 /// What a button does, with the mouse and by its keys.

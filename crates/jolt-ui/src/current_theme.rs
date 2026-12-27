@@ -325,6 +325,10 @@ pub mod action_button {
         t.color_or("ActionButton.pressedBackground", 0x43454A)
     }
 
+    pub fn focused_border(t: &Theme) -> Hsla {
+        t.color_or("ActionButton.focusedBorderColor", 0x5EACD0)
+    }
+
     /// The square size of a toolbar action button (`ActionToolbar.experimentalToolbarMinimumButtonSize`).
     pub fn size(t: &Theme) -> Pixels {
         t.size("ActionToolbar.experimentalToolbarMinimumButtonSize", Size::new(26, 26)).height

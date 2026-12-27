@@ -27,10 +27,11 @@
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight, Global, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
-    div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, FontWeight, Global, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
+    WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
+use jolt_ui::focus_order::FocusOrder;
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::link_label::LinkLabel;
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, ContextMenu};
@@ -38,7 +39,7 @@ use jolt_ui::search_text_area::{self, Rows, SearchTextArea};
 use jolt_ui::strings::format_int;
 use jolt_ui::text_field::{TextField, TextFieldEvent, TextFieldStyle};
 use jolt_ui::text_metrics::java_string_width;
-use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, icon};
+use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, PerformAction, Theme, icon};
 
 use crate::Editor;
 use crate::editor::find_next::FindNext;
@@ -238,11 +239,12 @@ pub struct SearchBar {
     /// The search's error: a regular expression that does not compile.
     error: Option<String>,
     search_epoch: usize,
-    clear_hovered: [bool; 2],
     /// `SearchTextArea.JUST_CLEARED_KEY`: the clear button emptied the search field.
     just_cleared: bool,
     /// Replace, Replace All and Exclude, which take the focus when pressed or tabbed to.
     replace_buttons: [FocusHandle; 3],
+    /// Match Case, Words, Regex and Preserve Case, which only Tab gives the focus.
+    option_buttons: [FocusHandle; 4],
     /// Where the filter button was last painted: its popup shows under it.
     filter_button: std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
     more_button: std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
@@ -304,9 +306,9 @@ impl SearchBar {
             options,
             error: None,
             search_epoch: 0,
-            clear_hovered: [false; 2],
             just_cleared: false,
             replace_buttons: std::array::from_fn(|_| cx.focus_handle()),
+            option_buttons: std::array::from_fn(|_| cx.focus_handle()),
             filter_button: Default::default(),
             more_button: Default::default(),
             areas: Default::default(),
@@ -378,11 +380,12 @@ impl SearchBar {
     }
 
     pub(crate) fn is_focused(&self, window: &Window, cx: &App) -> bool {
-        self.search.read(cx).is_focused(window) || self.replace.read(cx).is_focused(window) || self.focused_button(window).is_some()
+        self.search.read(cx).is_focused(window) || self.replace.read(cx).is_focused(window) || self.button_focused(window)
     }
 
-    fn focused_button(&self, window: &Window) -> Option<usize> {
-        self.replace_buttons.iter().position(|button| button.is_focused(window))
+    /// Whether one of the bar's buttons has the focus.
+    fn button_focused(&self, window: &Window) -> bool {
+        self.replace_buttons.iter().chain(&self.option_buttons).any(|button| button.is_focused(window))
     }
 
     /// `ReplaceAction`, `ReplaceAllAction` and `ExcludeAction`'s updates.
@@ -391,30 +394,18 @@ impl SearchBar {
         [count > 0, count > 0, current > 0]
     }
 
-    /// The bar's focus cycle (`updateBindingsActionsAndFocus`): the fields, then the enabled replace buttons.
+    /// The bar's focus cycle (`updateBindingsActionsAndFocus`): the fields, their options, then the enabled replace buttons.
     fn traverse_focus(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.replace_mode {
-            return;
-        }
-        let at = match self.focused_button(window) {
-            Some(button) => button + 2,
-            None => usize::from(self.replace.read(cx).is_focused(window)),
-        };
-        let enabled = self.replace_buttons_enabled(cx);
-        let next = (1..5).map(|step| (at + if forward { step } else { 5 - step }) % 5).find(|&next| next < 2 || enabled[next - 2]);
-        match next {
-            Some(next @ (0 | 1)) => {
-                let field = if next == 0 { &self.search } else { &self.replace };
-                field.update(cx, |field, cx| field.select_all(cx));
-                TextField::focus(field, window, cx);
-            }
-            Some(next) => window.focus(&self.replace_buttons[next - 2], cx),
-            None => {}
-        }
+        let fields = [(&self.search, true), (&self.replace, self.replace_mode)];
+        let order = fields.iter().fold(FocusOrder::default(), |order, (field, shows)| order.then(field.focus_handle(cx), *shows));
+        let options = self.option_buttons.iter().zip([true, true, true, self.replace_mode]);
+        let order = options.fold(order, |order, (button, shows)| order.then(button.clone(), shows));
+        let buttons = self.replace_buttons.iter().zip(self.replace_buttons_enabled(cx));
+        let order = buttons.fold(order, |order, (button, enabled)| order.then(button.clone(), self.replace_mode && enabled));
+        order.go(forward, window, cx);
         cx.notify();
     }
 
-    /// Focuses the search field with its text selected, as opening the bar does.
     pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
         self.search.update(cx, |field, cx| field.select_all(cx));
         TextField::focus(&self.search, window, cx);
@@ -859,8 +850,6 @@ struct Colors {
     hover: Hsla,
     pressed: Hsla,
     live: Hsla,
-    option_selected: Hsla,
-    option_selected_hover: Hsla,
     status: Hsla,
     status_error: Hsla,
     text: Hsla,
@@ -886,8 +875,6 @@ impl Colors {
             hover: theme.color_or("ActionButton.hoverBackground", 0x393B40),
             pressed: theme.color_or("ActionButton.pressedBackground", 0x43454A),
             live: jolt_ui::live_indicator(theme),
-            option_selected: theme.color_or("SearchOption.selectedBackground", 0x2E4D89),
-            option_selected_hover: theme.color_or("SearchOption.selectedHoveredBackground", 0x2F5EB9),
             status: theme.color_or("Label.infoForeground", 0x6F737A),
             status_error: theme.color_or("Label.errorForeground", 0xF57E84),
             text: theme.color_or("TextField.foreground", 0xD1D3D9),
@@ -1037,7 +1024,7 @@ impl Render for SearchBar {
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let modifiers = event.keystroke.modifiers;
                 let plain = !modifiers.control && !modifiers.alt && !modifiers.platform && !modifiers.function;
-                if event.keystroke.key == "tab" && plain && this.focused_button(window).is_some() {
+                if event.keystroke.key == "tab" && plain && this.button_focused(window) {
                     this.traverse_focus(!modifiers.shift, window, cx);
                     cx.stop_propagation();
                 }
@@ -1073,47 +1060,21 @@ impl Render for SearchBar {
         let places: &[(usize, f32)] = if self.replace_mode { &[(0, TOP), (1, TOP + row_heights[0])] } else { &[(0, TOP)] };
         for &(index, fy) in places {
             let (field, text) = if index == 0 { (&self.search, &search_text) } else { (&self.replace, &replace_text) };
-            let history = search_text_area::history_tooltip(index == 0, cx).install_on(
-                field_button(("history", index), "expui/inline/searchHistory.svg", false, &colors),
-                ("history", index),
-                window,
-                cx,
-            );
-            let history = history.on_click(cx.listener(move |this, _, window, cx| this.show_history(index, window, cx)));
-            // `ClearAction`: its hovered icon while the pointer is on it.
+            let field_button = |id: &'static str, icon: &'static str| SearchTextArea::button(ActionButton::new((id, index), icon));
+            let history = field_button("history", "expui/inline/searchHistory.svg")
+                .help(search_text_area::history_tooltip(index == 0, cx))
+                .on_click(cx.listener(move |this, _, window, cx| this.show_history(index, window, cx)));
             let clear = (!text.is_empty()).then(|| {
-                let hovered = self.clear_hovered[index];
-                let clear_icon = if hovered { "expui/general/closeSmallHovered.svg" } else { "expui/general/closeSmall.svg" };
                 let clear_field = field.clone();
-                div()
-                    .id(("clear", index))
-                    .size(px(search_text_area::BUTTON))
-                    .on_mouse_down(MouseButton::Left, keep_focus)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon(clear_icon))
-                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        this.clear_hovered[index] = *hovered;
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.just_cleared |= index == 0;
-                        clear_field.update(cx, |field, cx| field.set_text("", cx));
-                        TextField::focus(&clear_field, window, cx);
-                    }))
+                SearchTextArea::clear_button(("clear", index), field.clone()).on_click(cx.listener(move |this, _, _, cx| {
+                    this.just_cleared |= index == 0;
+                    clear_field.update(cx, |field, cx| field.set_text("", cx));
+                }))
             });
-            let new_line = search_text_area::new_line_tooltip(cx).install_on(
-                field_button(("new-line", index), "expui/inline/newLine.svg", false, &colors),
-                ("new-line", index),
-                window,
-                cx,
-            );
             let break_field = field.clone();
-            let new_line = new_line.on_click(move |_, window, cx| {
-                break_field.update(cx, |field, cx| field.insert_break(cx));
-                TextField::focus(&break_field, window, cx);
-            });
+            let new_line = field_button("new-line", "expui/inline/newLine.svg")
+                .help(search_text_area::new_line_tooltip(cx))
+                .on_click(move |_, _, cx| break_field.update(cx, |field, cx| field.insert_break(cx)));
             let mut area = SearchTextArea::new(
                 SharedString::from(format!("search-field-{index}")),
                 field.clone(),
@@ -1133,17 +1094,18 @@ impl Render for SearchBar {
                     ("words", "expui/inline/exactWords.svg", "find.whole.words", |o| &mut o.whole_words),
                     ("regex", "expui/inline/regex.svg", "find.regex", |o| &mut o.regex),
                 ];
-                for (id, path, key, option) in toggles {
+                for ((id, path, key, option), focus) in toggles.into_iter().zip(&self.option_buttons) {
                     let selected = *option(&mut self.options.clone());
-                    let button =
-                        search_text_area::option_tooltip(key, cx).install_on(field_button(id, path, selected, &colors), id, window, cx);
+                    let button = SearchTextArea::option_button(id, path, key, selected, focus, cx);
                     area = area.extra(button.on_click(cx.listener(move |this, _, _, cx| this.toggle_option(option, cx))));
                 }
             } else {
-                let button = search_text_area::option_tooltip("find.options.replace.preserve.case", cx).install_on(
-                    field_button("preserve-case", "expui/inline/preserveCase.svg", self.options.preserve_case, &colors),
+                let button = SearchTextArea::option_button(
                     "preserve-case",
-                    window,
+                    "expui/inline/preserveCase.svg",
+                    "find.options.replace.preserve.case",
+                    self.options.preserve_case,
+                    &self.option_buttons[3],
                     cx,
                 );
                 area = area.extra(button.on_click(cx.listener(|this, _, _, cx| this.toggle_option(|o| &mut o.preserve_case, cx))));
@@ -1355,29 +1317,6 @@ fn toolbar_button(
             Some(color) => icon(path).badge(color),
             None => icon(path).disabled(!enabled),
         }))
-}
-
-/// A button inside a search field (`SearchTextArea.MyActionButton` with
-/// `FieldInplaceActionButtonLook`): 22x22, hovered or selected as a rounded rectangle.
-fn field_button(id: impl Into<gpui::ElementId>, path: &'static str, selected: bool, colors: &Colors) -> gpui::Stateful<gpui::Div> {
-    let (hover, pressed) = (colors.hover, colors.pressed);
-    let (selected_bg, selected_hover) = (colors.option_selected, colors.option_selected_hover);
-    let mut button = div()
-        .id(id)
-        .relative()
-        .size(px(search_text_area::BUTTON))
-        .flex_none()
-        .rounded(px(colors.button_arc / 2.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_mouse_down(MouseButton::Left, keep_focus);
-    button = if selected {
-        button.bg(selected_bg).hover(move |style| style.bg(selected_hover)).active(move |style| style.bg(selected_hover))
-    } else {
-        button.hover(move |style| style.bg(hover)).active(move |style| style.bg(pressed))
-    };
-    button.child(icon(path))
 }
 
 /// A message of FindBundle.

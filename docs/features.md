@@ -708,7 +708,7 @@ chooses its viewer with one.
 
 - **Works:**
   - Text fields, combo boxes, tables, trees, buttons, option buttons and check boxes take focus.
-  - Tab and Shift+Tab follow layout order.
+  - Tab and Shift+Tab follow layout order, or the one a component lists (`focus_order.rs`, `ListFocusTraversalPolicy`).
   - Darcula focus rings; Space presses buttons and toggles check boxes; Enter is the default
     button's.
   - Dialogs focus their preferred component, else the default button.
@@ -716,6 +716,8 @@ chooses its viewer with one.
 - **Checked:** the Checkout alert and the New Branch dialog.
 - **Missing:**
   - Buttons IntelliJ makes unfocusable still take focus.
+  - A press on a focusable toolbar button in a window that isn't active gives it the focus in IntelliJ
+    (`requestFocusInNonFocusedWindow`).
   - An editor field's text shifts by a fraction of a pixel.
 
 #### Help tooltips
@@ -1832,6 +1834,9 @@ chooses its viewer with one.
     Stepping and Replace All take every match.
   - Empty matches (`^`, `x*`) count and show as a bar; "Vague pattern" for a pattern of nothing but `|`.
   - The replace buttons take the focus from a press or Tab, with its ring; Space presses them.
+  - Tab goes through the fields, their options (Match Case, Words, Regex, Preserve Case) and the enabled replace buttons, and round
+    again. A focused option has a frame, and Space turns it on or off. A press on one, or on the fields' clear and New Line buttons,
+    leaves the focus where it is.
   - Replace All leaves the view where it was.
   - Find Next and Previous (⌘G, ⇧⌘G) with the bar closed: on with its last search in any editor, with
     the hint at the end and round to the other side; they open the bar when nothing was searched.
@@ -1847,7 +1852,7 @@ chooses its viewer with one.
   overlapping in a narrow bar, as in IntelliJ. Replace in a selection,
   Include, Replace Error and the More popup's actions in Jolt only. The fields' size with one to four
   lines, a long line and in the replace mode. The match limit's link (hovered, clicked), the counts, bad and
-  vague patterns, empty matches and the replace buttons' focus ring; the Tab order, the keys in the
+  vague patterns, empty matches and the replace buttons' focus ring; a focused option, on and off; the Tab order, the keys in the
   fields and dragging their bars in Jolt only.
   A match that ends where a line wraps, against the reference, light.
 - **Missing:**
@@ -2652,6 +2657,8 @@ What the language servers tell about a declaration, in a row of its own above it
     usage in the scope, past the results' limit too.
   - The panel's own shortcuts: the mnemonics of the options, scopes, File mask, Open results in new
     tab and Replace All (⌃⌥ or ⌥ with the letter on macOS), ⌥⇧⏎ for Replace All, ⌥⇧⌫ to reset the filters, Escape and Enter from any control.
+  - Tab goes through what `FindPopupPanel` lists: the fields, their options, File mask, the scope's box, the mask, Open results in
+    new tab and the enabled buttons. Choosing a scope gives the focus to the search field, unless the replace field has it.
   - The scopes row: In Project, Module, Directory and Scope toggles (`ActionButtonWithText`, their
     mnemonics) and the scope's card.
   - The results' empty text (`message.type.search.query`, Searching…, Nothing found).
@@ -2774,6 +2781,7 @@ What the language servers tell about a declaration, in a row of its own above it
     Next's and Previous's keys. The replace field's in Jolt only.
   - The history lists: short, long, scrolling and with a two-line text, their places in the bar and the
     popup. The empty list, choosing from one and a restart in Jolt only.
+  - The Tab order, with and without results and with a folder, in Jolt only.
   - The filter button: its tooltip, popup, icon with the dot, and Nothing found's options. The
     matches themselves in Jolt only (the reference has no lexer for Rust).
 - **Differs:**

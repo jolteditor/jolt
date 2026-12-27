@@ -5,8 +5,8 @@
 //! directly instead of an `AnAction`.
 
 use gpui::{
-    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    App, ClickEvent, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::current_theme::action_button;
@@ -68,6 +68,9 @@ pub struct ActionButton {
     action: Option<(SharedString, Option<&'static str>)>,
     id: ElementId,
     icon: SharedString,
+    /// The icon while the mouse is over the button (`Presentation.setHoveredIcon`).
+    hovered_icon: Option<SharedString>,
+    focus: Option<FocusHandle>,
     icon_size: Pixels,
     size: Option<Pixels>,
     area: Option<gpui::Size<Pixels>>,
@@ -131,6 +134,8 @@ impl ActionButton {
             action: None,
             id: id.into(),
             icon: icon.into(),
+            hovered_icon: None,
+            focus: None,
             icon_size: px(16.),
             size: None,
             area: None,
@@ -170,6 +175,18 @@ impl ActionButton {
         self.help = Some(crate::help_tooltip::HelpTooltip::new(text));
         self
     }
+    pub fn hovered_icon(mut self, icon: impl Into<SharedString>) -> Self {
+        self.hovered_icon = Some(icon.into());
+        self
+    }
+
+    /// A button that takes the focus from Tab, though not from a press, and shows it (`setFocusable`,
+    /// `FieldInplaceActionButtonLook.paintBorder`). Space presses it.
+    pub fn focusable(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
+    }
+
     pub fn icon_size(mut self, size: Pixels) -> Self {
         self.icon_size = size;
         self
@@ -367,11 +384,11 @@ impl ActionButton {
             gpui::point(middle(area.width), middle(self.icon_area.unwrap_or(area.height)))
         });
         let label = self.label.map(|label| label(group.clone()));
-        let with_mark = move |icon: crate::Icon| -> gpui::AnyElement {
+        let with_mark = move |icon: gpui::AnyElement| -> gpui::AnyElement {
             if let Some(place) = icon_place {
                 return div().absolute().left(place.x).top(place.y).child(icon).into_any_element();
             }
-            let Some(shift) = dropdown else { return icon.into_any_element() };
+            let Some(shift) = dropdown else { return icon };
             let mark = crate::icon(crate::icons::general::DROPDOWN).size(icon_size).disabled(disabled);
             div()
                 .relative()
@@ -387,13 +404,13 @@ impl ActionButton {
             } else if let Some((background, _)) = self.selected {
                 button = button.child(look.bg(background));
             }
-            return button.child(with_mark(icon.disabled(true)));
+            return button.child(with_mark(icon.disabled(true).into_any_element()));
         }
         match (self.selected, self.pushed) {
             (Some((background, foreground)), _) => {
                 look = look.bg(background);
                 if let Some((hovered, pressed)) = self.selected_states {
-                    look = state.paint(look, group, hovered, pressed);
+                    look = state.paint(look, group.clone(), hovered, pressed);
                 }
                 if let Some(foreground) = foreground {
                     icon = icon.stroke(foreground);
@@ -403,9 +420,28 @@ impl ActionButton {
                 look = look.bg(background).border_1().border_color(border);
             }
             (None, None) => {
-                look = state.paint(look, group, hover, pressed);
+                look = state.paint(look, group.clone(), hover, pressed);
             }
         }
+        if let Some(focus) = &self.focus {
+            button = crate::button::with_keys(button, focus, None).on_any_mouse_down(|_, window, _| window.prevent_default());
+            if focus.is_focused(window) && window.is_window_active() {
+                look = look.border_1().border_color(action_button::focused_border(cx.theme()));
+            }
+        }
+        // `getIcon`: the hovered one also while the button is pressed.
+        let icon = match self.hovered_icon.map(|hovered| crate::icon(hovered).size(icon_size)) {
+            None => icon.into_any_element(),
+            Some(hovered) => match state {
+                PopState::Normal => icon.into_any_element(),
+                PopState::Pushed => hovered.into_any_element(),
+                PopState::Free => {
+                    let plain = div().group_hover(group.clone(), |style| style.invisible()).child(icon);
+                    let hovered = div().absolute().top_0().left_0().invisible().group_hover(group, |style| style.visible()).child(hovered);
+                    div().relative().size(icon_size).child(plain).child(hovered).into_any_element()
+                }
+            },
+        };
         button = button.child(look);
         if !self.draggable {
             button = button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());

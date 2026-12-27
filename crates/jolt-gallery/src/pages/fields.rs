@@ -4,8 +4,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, FontWeight, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, Window,
-    div, point, px,
+    App, AppContext as _, Bounds, Context, Entity, FocusHandle, FontWeight, IntoElement, ParentElement as _, Pixels, SharedString,
+    Styled as _, Window, div, point, px,
 };
 use jolt_theme::Color;
 use jolt_ui::browse_field::{Browse, BrowseField};
@@ -176,7 +176,7 @@ fn expandable_fields(fields: &[Entity<TextField>; 7], cx: &App) -> Vec<Specimen>
 }
 
 /// What is typed into a find bar's field, its options (match case, words, regex), and where it is.
-type Find = (Entity<TextField>, [Rc<Cell<bool>>; 3], Rc<Cell<Bounds<Pixels>>>);
+type Find = (Entity<TextField>, [(Rc<Cell<bool>>, FocusHandle); 3], Rc<Cell<Bounds<Pixels>>>);
 
 /// The find bar's field, whose buttons do what they do there.
 fn find_field(id: &'static str, (field, options, place): &Find, window: &Window, cx: &mut App) -> impl IntoElement + use<> {
@@ -191,9 +191,6 @@ fn find_field(id: &'static str, (field, options, place): &Find, window: &Window,
     let theme = cx.theme();
     let frame = Frame { top: 3., left: 3., bottom: 3., right: 3. };
     let style = Style { islands: theme.is_islands(), border: FieldBorder::Component, reserve_clear: true };
-    let selected = theme.color_or("SearchOption.selectedBackground", 0x2E4D89);
-    let selected_hovered = theme.color_or("SearchOption.selectedHoveredBackground", 0x2F5EB9);
-    let selected_pressed = theme.color_or("SearchOption.selectedPressedBackground", 0x2F5EB9);
     let list_background = theme.color_or("List.background", 0x191A1C);
 
     let shown = field.read(cx);
@@ -229,15 +226,12 @@ fn find_field(id: &'static str, (field, options, place): &Find, window: &Window,
             broken.update(cx, |field, cx| field.insert_break(cx));
             TextField::focus(&broken, window, cx);
         });
-    let clear = has_text.then(|| SearchTextArea::clear_button(format!("{id}-clear"), field.clone()));
+    let clear = has_text.then(|| SearchTextArea::clear_button(SharedString::from(format!("{id}-clear")), field.clone()));
     let mut area = SearchTextArea::new(id, field.clone(), frame, style, history, new_line).rows(rows).place(place.clone()).clear(clear);
-    for ((icon, key), option) in OPTIONS.into_iter().zip(options) {
+    for ((icon, key), (option, focus)) in OPTIONS.into_iter().zip(options) {
         let (on, option) = (option.get(), option.clone());
         area = area.extra(
-            button(key, icon)
-                .help(search_text_area::option_tooltip(key, cx))
-                .selected(on, selected, None)
-                .selected_states(selected_hovered, selected_pressed)
+            SearchTextArea::option_button(SharedString::from(format!("{id}-{key}")), icon, key, on, focus, cx)
                 .on_click(move |_, window, _| set(&option, !on, window)),
         );
     }
@@ -266,10 +260,10 @@ pub fn search_fields(_: &mut Window, cx: &mut App) -> Content {
         field
     };
     let (empty, filled, filter) = (search_field(""), search_field("fix"), search_field(""));
-    let finds = ["", "let mut"].map(|text| {
+    let finds = ["", "let mut", "let mut", "let mut"].map(|text| {
         let field = text_field(text, cx);
         field.update(cx, |field, cx| field.set_multiline(cx));
-        let options = [false, true, false].map(kept);
+        let options = [false, true, false].map(|on| (kept(on), cx.focus_handle().tab_stop(true)));
         (field, options, Rc::new(Cell::new(Bounds::default())))
     });
     let (case, words) = (kept(false), kept(true));
@@ -337,6 +331,8 @@ pub fn search_fields(_: &mut Window, cx: &mut App) -> Content {
                 vec![
                     focusable("Empty", find_field("find", &finds[0], window, cx)),
                     focusable("With text", find_field("find-text", &finds[1], window, cx)),
+                    focusable("An option", find_field("find-option", &finds[2], window, cx)).focused_by(finds[2].1[0].1.clone()),
+                    focusable("A selected option", find_field("find-selected", &finds[3], window, cx)).focused_by(finds[3].1[1].1.clone()),
                 ],
             )
             .note("Earlier searches, a new line, match case, whole words, and regular expression."),

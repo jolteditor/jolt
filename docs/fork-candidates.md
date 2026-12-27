@@ -2877,3 +2877,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   selection in the first two only. The cursor is the arrow in all of them, so nothing tells that the text can be selected.
 - **Jolt:** the same (`selectable_text.rs`, `SelectableKind`).
 - **Fork:** one way for all: a gray selection without the focus, and the text cursor over the text.
+
+### Tab reaches a search field's options only after both fields
+
+- **IntelliJ:** Tab goes from the search field to the replace field, then to the options of both (`SearchReplaceComponent`,
+  `FindPopupPanel`: `focusOrder`), not in the order they are seen in. The toolbar's buttons beside them can't be reached with it at
+  all, and Enter does nothing on an option in the find bar while it opens the results in Find in Files.
+- **Jolt:** the same (`search_bar.rs`, `traverse_focus`; `find_files.rs`, `focus_order`).
+- **Fork:** the order of the layout, with the previous, next, filter and more buttons in it.

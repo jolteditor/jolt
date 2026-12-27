@@ -9,11 +9,12 @@
 // - platform/platform-impl/src/com/intellij/openapi/ui/impl/DialogWrapperPeerImpl.java (show, validate)
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (FindPopup, ComplexPopup)
 
-use gpui::{App, AppContext, Context, Entity, EventEmitter, Window, div, prelude::*, px};
+use gpui::{App, AppContext, Context, Entity, EventEmitter, Focusable as _, Window, div, prelude::*, px};
 use jolt_editor::{
     Document, Opened, SearchOptions,
     search::{Search, SearchContext},
 };
+use jolt_ui::focus_order::FocusOrder;
 use jolt_ui::keymap_text::shortcut_text;
 use jolt_ui::list_selection::{self, ListSelection};
 use jolt_ui::{ActionButton, ActiveTheme, PerformAction, splitter::Splitter, text_field::TextField};
@@ -927,7 +928,11 @@ pub(crate) struct FindFiles {
     new_tab: bool,
     new_tab_box: gpui::FocusHandle,
     hits: Arc<Vec<Hit>>,
-    /// `myReplaceSelectedButton`'s focus.
+    /// The other parts Tab goes to: the options (Match Case, Words, Regex, Preserve Case), File mask, and the buttons at the bottom.
+    option_buttons: [gpui::FocusHandle; 4],
+    mask_box: gpui::FocusHandle,
+    open_button: gpui::FocusHandle,
+    replace_all_button: gpui::FocusHandle,
     replace_button: gpui::FocusHandle,
     /// The panel's own window, once it has painted there.
     window: Option<gpui::AnyWindowHandle>,
@@ -1147,6 +1152,10 @@ impl FindFiles {
             new_tab: FilesSettings::get(cx).new_tab,
             new_tab_box: cx.focus_handle(),
             hits: Arc::default(),
+            option_buttons: std::array::from_fn(|_| cx.focus_handle()),
+            mask_box: cx.focus_handle(),
+            open_button: cx.focus_handle(),
+            replace_all_button: cx.focus_handle(),
             replace_button: cx.focus_handle(),
             window: None,
             _shortcuts: None,
@@ -1908,6 +1917,41 @@ impl FindFiles {
         }
     }
 
+    /// The order Tab goes in (`FindPopupPanel`'s `focusOrder`). The scope's toggles, the header's buttons, the "..." buttons and the
+    /// preview aren't in it.
+    fn focus_order(&self, cx: &App) -> FocusOrder {
+        let order = FocusOrder::default().then(self.field.focus_handle(cx), true).then(self.replacement.focus_handle(cx), self.replace);
+        let options = self.option_buttons.iter().zip([true, true, true, self.replace]);
+        let order = options.fold(order, |order, (button, shows)| order.then(button.clone(), shows)).then(self.mask_box.clone(), true);
+        let details = match self.scope {
+            Scope::Project => None,
+            Scope::Module => Some(&self.module),
+            Scope::Directory => Some(&self.directory),
+            Scope::Custom => Some(&self.custom_scope),
+        };
+        let order = details.into_iter().fold(order, |order, combo| order.then(combo.focus_handle(cx), true));
+        order
+            .then(self.mask.focus_handle(cx), self.mask_on)
+            .then(self.new_tab_box.clone(), true)
+            .then(self.open_button.clone(), self.valid)
+            .then(self.replace_all_button.clone(), self.replace && self.has_results)
+            .then(self.replace_button.clone(), self.replace && self.can_replace())
+    }
+
+    /// Whether Replace has something to replace.
+    fn can_replace(&self) -> bool {
+        !self.hits.is_empty() && !self.first_pass() && !self.selection.is_empty()
+    }
+
+    /// `MySelectScopeToggleAction`: the focus goes to the search field, unless one of the fields has it (`updateScopeDetailsPanel`).
+    fn set_scope(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
+        self.scope = scope;
+        if ![&self.field, &self.replacement].iter().any(|field| field.read(cx).is_focused(window)) {
+            TextField::focus(&self.field, window, cx);
+        }
+        self.search(cx);
+    }
+
     fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         match action.id.as_ref() {
             "EditorEscape" => cx.emit(FindEvent::Close),
@@ -1918,7 +1962,8 @@ impl FindFiles {
             }
             // `MyEnterAction`: in the replace state, the Replace button.
             "EditorEnter" if self.replace => self.replace_selected(window, cx),
-            "EditorTab" if self.replace => TextField::focus(&self.replacement, window, cx),
+            "EditorTab" => self.focus_order(cx).go(true, window, cx),
+            "EditorUnindentSelection" => self.focus_order(cx).go(false, window, cx),
             "EditorEnter" => self.open(cx),
             "FindNext" => self.select_beside("selectNextRow", cx),
             "FindPrevious" => self.select_beside("selectPreviousRow", cx),
@@ -1996,15 +2041,7 @@ impl FindFiles {
         jolt_editor::FindHistory::show(self, |this| &mut this.history, self.project, index, field, area, window, cx);
     }
 
-    fn text_area(
-        &self,
-        index: usize,
-        selected: gpui::Hsla,
-        (selected_hovered, selected_pressed): (gpui::Hsla, gpui::Hsla),
-        fg: gpui::Hsla,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> jolt_ui::search_text_area::SearchTextArea {
+    fn text_area(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> jolt_ui::search_text_area::SearchTextArea {
         use jolt_ui::search_text_area::SearchTextArea;
         let editor = if index == 0 { self.field.clone() } else { self.replacement.clone() };
         let (frame, style) = (FIELD_FRAME, FIELD_STYLE);
@@ -2014,10 +2051,7 @@ impl FindFiles {
         let break_field = editor.clone();
         let new_line = ActionButton::new(("find-new-line", index), "expui/inline/newLine.svg")
             .help(jolt_ui::search_text_area::new_line_tooltip(cx))
-            .on_click(move |_, window, cx| {
-                break_field.update(cx, |field, cx| field.insert_break(cx));
-                TextField::focus(&break_field, window, cx);
-            });
+            .on_click(move |_, _, cx| break_field.update(cx, |field, cx| field.insert_break(cx)));
         let clear = (!editor.read(cx).text().is_empty())
             .then(|| SearchTextArea::clear_button(if index == 0 { "find-clear" } else { "replace-clear" }, editor.clone()));
         let width = Self::panel_width(window, cx) - 2. * TEXT_AREA_WRAPPER.1;
@@ -2044,21 +2078,14 @@ impl FindFiles {
             &[("expui/inline/preserveCase.svg", "find.options.replace.preserve.case", |o| &mut o.preserve_case)]
         };
         for (i, &(icon, key, option)) in options.iter().enumerate() {
-            let help = jolt_ui::search_text_area::option_tooltip(key, cx);
             let active = *option(&mut self.options.clone());
-            area = area.extra(
-                SearchTextArea::button(ActionButton::new(("find-option", index * 3 + i), icon))
-                    .help(help)
-                    .selected(active, selected, fg)
-                    .selected_states(selected_hovered, selected_pressed)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let value = option(&mut this.options);
-                        *value = !*value;
-                        let field = if index == 0 { this.field.clone() } else { this.replacement.clone() };
-                        TextField::focus(&field, window, cx);
-                        this.search(cx);
-                    })),
-            );
+            let i = index * 3 + i;
+            let button = SearchTextArea::option_button(("find-option", i), icon, key, active, &self.option_buttons[i], cx);
+            area = area.extra(button.on_click(cx.listener(move |this, _, _, cx| {
+                let value = option(&mut this.options);
+                *value = !*value;
+                this.search(cx);
+            })));
         }
         area
     }
@@ -2082,6 +2109,11 @@ impl FindFiles {
             // (`perform`).
             "escape" if !stroke.modifiers.modified() => {
                 cx.emit(FindEvent::Close);
+                true
+            }
+            // The text fields' come as actions, like those of the preview, which types a tab.
+            "tab" if !in_preview && (!stroke.modifiers.modified() || stroke.modifiers == gpui::Modifiers::shift()) => {
+                self.focus_order(cx).go(!stroke.modifiers.shift, window, cx);
                 true
             }
             "enter" if !stroke.modifiers.modified() && !in_preview => {
@@ -2157,8 +2189,7 @@ impl FindFiles {
             label.find('&').and_then(|i| label[i + 1..].chars().next()).is_some_and(|c| c.to_ascii_lowercase().to_string() == key)
         });
         if let Some((scope, _)) = scope {
-            self.scope = scope;
-            self.search(cx);
+            self.set_scope(scope, window, cx);
             return true;
         }
         // `MyRecursiveDirectoryAction`'s, registered on the panel: also with the card hidden. On
@@ -2424,9 +2455,13 @@ impl FindFiles {
                     .size(px(LOADING_ICON))
                     .when(matches!(self.pass, Pass::First | Pass::Adding | Pass::More), |icon| icon.child(self.loading_icon.clone())),
             )
-            .child(held(div()).absolute().left(px(check_x)).top(px(baseline - jolt_ui::checkbox::BASELINE as f32)).child(
-                CheckBox::new("find-mask", "File mask:", self.mask_on).on_toggle(move |on, window, cx| mask_toggle(&on, window, cx)),
-            ))
+            .child(
+                held(div()).absolute().left(px(check_x)).top(px(baseline - jolt_ui::checkbox::BASELINE as f32)).child(
+                    CheckBox::new("find-mask", "File mask:", self.mask_on)
+                        .focus_handle(self.mask_box.clone())
+                        .on_toggle(move |on, window, cx| mask_toggle(&on, window, cx)),
+                ),
+            )
             .child(
                 held(div())
                     .absolute()
@@ -2737,26 +2772,17 @@ impl Render for FindFiles {
             window.defer(cx, move |window, cx| jolt_ui::window_mouse::grow_to(minimum, window, cx));
         }
         let results = self.results(cx);
-        let theme = cx.theme();
-        let selected = theme.color_or("SearchOption.selectedBackground", 0x43454A);
-        let selected_hovered = theme.color_or("SearchOption.selectedHoveredBackground", 0x2F5EB9);
-        let selected_pressed = theme.color_or("SearchOption.selectedPressedBackground", 0x2F5EB9);
-        let fg = theme.color_or("Label.foreground", 0xD1D3D9);
-        let field = self.text_area(0, selected, (selected_hovered, selected_pressed), fg, window, cx);
-        let replace_field = self.replace.then(|| self.text_area(1, selected, (selected_hovered, selected_pressed), fg, window, cx));
+        let field = self.text_area(0, window, cx);
+        let replace_field = self.replace.then(|| self.text_area(1, window, cx));
         let has_hits = !self.hits.is_empty() && !self.first_pass();
         let valid = self.valid;
         self.show_validation(window, cx);
-        // A focused button that gets disabled gives the focus to the next component in the
-        // panel's order (`Component.enable`, `ListFocusTraversalPolicy`): past the last button,
-        // the search field.
-        if !has_hits && self.replace_button.is_focused(window) {
-            TextField::focus(&self.field, window, cx);
-        }
+        self.focus_order(cx).leave_disabled(window, cx);
         // `myReplaceAllButton`, its tooltip `REPLACE_ALL`'s keystroke.
         let replace_all = self.replace.then(|| {
             let button = div().id("replace-all-tip").child(
                 Button::new("replace-all", "Replace All")
+                    .focus_handle(self.replace_all_button.clone())
                     .enabled(self.has_results)
                     .on_click(cx.listener(|this, _, window, cx| this.replace_all(window, cx))),
             );
@@ -2783,9 +2809,7 @@ impl Render for FindFiles {
                 .toggle(Self::scope_toggle(self.scope == scope, cx))
                 .when_some(mnemonic, |button, index| button.mnemonic(index))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.scope = scope;
-                    TextField::focus(&this.field, window, cx);
-                    this.search(cx);
+                    this.set_scope(scope, window, cx);
                 }))
         });
         let details = match self.scope {
@@ -2868,6 +2892,7 @@ impl Render for FindFiles {
             .child(
                 held(div()).child(
                     Button::new("find-open-window", "Open in Find Window")
+                        .focus_handle(self.open_button.clone())
                         .enabled(valid)
                         .on_click(cx.listener(|this, _, window, cx| this.open_in_find_window(window, cx))),
                 ),
@@ -2879,7 +2904,7 @@ impl Render for FindFiles {
                         Button::new("replace-one", replace_selected_text(if has_hits { self.selection.len() } else { 0 }))
                             .focus_handle(self.replace_button.clone())
                             .default_button(true)
-                            .enabled(has_hits && !self.selection.is_empty())
+                            .enabled(self.can_replace())
                             .on_click(cx.listener(|this, _, window, cx| this.replace_selected(window, cx))),
                     ),
                 )

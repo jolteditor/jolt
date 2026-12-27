@@ -136,6 +136,7 @@ const NOT_SHOWN: &[(&str, &str)] = &[
     ("drag_image", "shows only during a drag: drag a tool window's button in Jolt"),
     ("easing", "timing"),
     ("file_drop", "handles files dropped from other programs"),
+    ("focus_order", "the order Tab goes in, where a component lists it"),
     ("focus_scope", "keeps Tab inside of a view"),
     ("fonts", "loads the fonts"),
     ("grid_layout_manager", "lays forms out"),
