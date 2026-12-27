@@ -3476,8 +3476,10 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - The font size (`documentation_font_size.rs` in `jolt-ui`), one for all documentation, and saved: a slider in a small popup, or
     ⌘ (Ctrl elsewhere) with the wheel where the editor's size changes with it. Gaps, icons and list marks grow with it, and the
     popup changes its size. It also grows with the interface's font.
-- **Missing:** opening the tool window (F1 again, and Show Documentation Popup First), the rest of the ⋮ menu, its right-click menu,
-  the middle mouse button with ⌃, documentation in Search Everywhere.
+  - A right click: Copy Quick Doc with something selected, Back and Forward. The ⋮ menu has them too. In all popups with documentation.
+  - A middle click with ⌃ (Alt elsewhere) in the editor shows the documentation of what is there.
+- **Missing:** opening the tool window (F1 again, and Show Documentation Popup First), documentation in Search Everywhere, Edit Source
+  in the corner and its menus.
 - **Differs:**
   - Copied text leaves out the icons after links, for which IntelliJ copies a space.
   - Code with tabs can be 2 px narrower.
@@ -3487,7 +3489,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   Tab (one, one over two lines, one with code in it, one in a table) and a selection over paragraphs, a list, a table and code; where
   each key scrolls to; where a press counts as one on the text. With rust-analyzer. The pixels at the font sizes 10, 18 and 24, with
   headings, a rule, a quote, lists, a table and code, and the slider's. In Jolt: the slider and the wheel, here and in the popup shown
-  on hover, Escape, the size after a restart.
+  on hover, Escape, the size after a restart. Both menus, dark, with and without a selection: entries, place and pixels. The middle click.
 - **Not checked:** a press elsewhere while the slider has the focus, with a real mouse; its edges on the screen; a real mouse in its text; opening a link by Enter in the browser itself.
 
 #### Quick Definition
@@ -3554,7 +3556,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - What IntelliJ's own languages (Java) add to the popup, to be filled from the server:
     - A mismatched type as a table, "Required type" and "Provided".
     - An inspection's description (Show Inspection Description in the ⋮ menu is disabled).
-  - The popup's context menu, moving and resizing it.
+  - Moving and resizing the popup.
   - Documentation: the tool window, links to other symbols with Back and Forward,
     images. The ⋮ menu beside completion's list does nothing.
   - Configure Inspections in the widget's menu; its popup has no progress bars.

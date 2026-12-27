@@ -584,6 +584,11 @@ impl Selection {
         }
     }
 
+    /// The text itself.
+    pub fn text(&self) -> Entity<SelectableText> {
+        self.state.clone()
+    }
+
     /// The part of a piece that shows in another color, `index` counting the pieces of all lines.
     pub fn colored(&self, index: usize, text: &str) -> Option<(Range<usize>, Hsla)> {
         let start = *self.starts.get(index)?;

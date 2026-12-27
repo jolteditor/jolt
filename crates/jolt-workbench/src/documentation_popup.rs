@@ -287,7 +287,7 @@ impl DocumentationPopup {
 
     /// Whether `stroke` is a key of the pane, or Escape.
     fn key(&mut self, stroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.menu.is_open() {
+        if self.menu.is_open() || self.state.menu_is_open(cx) {
             return false;
         }
         if stroke.key == "escape" && !stroke.modifiers.modified() {
@@ -329,8 +329,10 @@ impl DocumentationPopup {
 
     /// The menu under the button in the corner.
     fn show_menu(&mut self, button: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let entries =
-            |this: &Self, cx: &App| documentation_pane::menu(CodeEditingSettings::get(cx).documentation_on_hover, this.resized, cx);
+        let entries = |this: &Self, cx: &App| {
+            let on_hover = CodeEditingSettings::get(cx).documentation_on_hover;
+            documentation_pane::menu(on_hover, this.resized, this.state.has_selection(cx), cx)
+        };
         let shown = entries(self, cx);
         // `AbstractPopup.defaultPointUnderneathOf`.
         let at = point(button.left() + px(2.), button.bottom());
@@ -338,6 +340,7 @@ impl DocumentationPopup {
             Some(MenuChoice::ShowOnHover(shown)) => CodeEditingSettings::show_documentation_on_hover(shown, cx),
             Some(MenuChoice::AdjustFontSize) => FontSizePopup::show(this, |this| &mut this.font_size, Self::close, window, cx),
             Some(MenuChoice::RestoreSize) => this.restore_size(window, cx),
+            Some(MenuChoice::Copy) => this.state.copy(cx),
             None => {}
         };
         ContextMenu::show_list(self, |this| &mut this.menu, None, shown, at, chosen, window, cx);

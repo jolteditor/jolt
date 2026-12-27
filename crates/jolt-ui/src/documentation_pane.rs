@@ -20,15 +20,15 @@
 //! Documentation as IntelliJ's quick documentation popup shows it: a definition in code, a line, and
 //! a description in Markdown or plain text.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Bounds, Entity, FocusHandle, Font, FontStyle, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, Keystroke,
-    ParentElement as _, Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, StyledText, Window,
-    bounds, canvas, div, point, px, size,
+    App, AppContext as _, Bounds, Entity, FocusHandle, Font, FontStyle, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
+    Keystroke, MouseButton, ParentElement as _, Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
+    StyledText, Window, bounds, canvas, div, point, px, size,
 };
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
@@ -36,9 +36,9 @@ use crate::documentation_font_size::DocumentationFontSize;
 use crate::html::{self, HtmlStyle};
 use crate::java2d::{self, Cap, Segment, Stroke, StrokeControl};
 use crate::list_popup::{ListEntry, ListItem};
-use crate::popup_menu::{ActionShortcuts, ActionTexts};
+use crate::popup_menu::{self, ActionShortcuts, ActionTexts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
 use crate::scrollbar::{self, Scrollbar};
-use crate::selectable_text::{LaidOut, Selectable, SelectableKind, Selection};
+use crate::selectable_text::{LaidOut, Selectable, SelectableKind, SelectableText, Selection};
 use crate::text_metrics::{integer_string_width, java_string_width};
 use crate::unported::Unported as _;
 use crate::wrapped_text::{self, ICON, Line, Run};
@@ -1361,6 +1361,7 @@ const SHOW_ON_HOVER: &str = "javadoc.show.on.mouse.move";
 const DO_NOT_SHOW_ON_HOVER: &str = "javadoc.show.on.mouse.move.off";
 const ADJUST_FONT_SIZE: &str = "javadoc.adjust.font.size";
 const RESTORE_SIZE: &str = "javadoc.restore.size";
+const COPY: &str = "QuickDocCopy";
 
 /// What the menu of a popup with documentation can do.
 pub enum MenuChoice {
@@ -1368,6 +1369,8 @@ pub enum MenuChoice {
     /// Shows [`crate::documentation_font_size::FontSizePopup`].
     AdjustFontSize,
     RestoreSize,
+    /// Calls [`PaneState::copy`].
+    Copy,
 }
 
 impl MenuChoice {
@@ -1377,39 +1380,68 @@ impl MenuChoice {
             DO_NOT_SHOW_ON_HOVER => Some(Self::ShowOnHover(false)),
             ADJUST_FONT_SIZE => Some(Self::AdjustFontSize),
             RESTORE_SIZE => Some(Self::RestoreSize),
+            COPY => Some(Self::Copy),
             _ => None,
         }
     }
 }
 
-/// The menu (`gearActions` of `DocumentationPopupUI`), for a popup that the user may have resized.
-pub fn menu(shows_on_hover: bool, resized: bool, cx: &App) -> Vec<ListEntry> {
-    let code_insight = |key: &str| ActionTexts::message("messages.CodeInsightBundle", key, &[], cx).unwrap_or_default();
-    let action = |id: &'static str, message: &str| {
-        let text = ActionTexts::message("messages.ActionsBundle", &format!("action.{message}.text"), &[], cx).unwrap_or_default();
-        ListItem::new(id, crate::mnemonic::without_marker(&crate::mnemonic::replace_mnemonic_ampersand(&text)))
+/// The text `message` of an action.
+fn action_text(message: &str, cx: &App) -> String {
+    let text = ActionTexts::message("messages.ActionsBundle", &format!("action.{message}.text"), &[], cx).unwrap_or_default();
+    crate::mnemonic::without_marker(&crate::mnemonic::replace_mnemonic_ampersand(&text))
+}
+
+/// An action of the group `Documentation.PrimaryGroup`.
+struct PrimaryAction {
+    id: &'static str,
+    text: String,
+    icon: Option<SharedString>,
+    shortcut: Option<SharedString>,
+    enabled: bool,
+}
+
+/// What shows of the group, for a pane with text selected or not. There is no source to edit and no page to view, which leaves
+/// those out.
+fn primary_actions(selected: bool, cx: &App) -> Vec<PrimaryAction> {
+    let action = |id: &'static str, message: &str, icon: &str, shortcut: &str, enabled| PrimaryAction {
+        id,
+        text: action_text(message, cx),
+        icon: jolt_icons::action_icon(icon).map(Into::into),
+        shortcut: ActionShortcuts::text(shortcut, cx),
+        enabled,
     };
-    let shortcut = |item: ListItem, id: &str| ListItem { shortcut: ActionShortcuts::text(id, cx), ..item };
+    let copy = selected.then(|| action(COPY, COPY, "AllIcons.Actions.Copy", "$Copy", true));
+    // There is nowhere to go: links open in the browser.
+    let back = action("Back", "Documentation.Back", "AllIcons.Actions.Back", "Back", false);
+    let forward = action("Forward", "Documentation.Forward", "AllIcons.Actions.Forward", "Forward", false);
+    copy.into_iter().chain([back, forward]).collect()
+}
+
+/// The menu (`gearActions` of `DocumentationPopupUI`), for a popup that the user may have resized, with text selected or not.
+pub fn menu(shows_on_hover: bool, resized: bool, selected: bool, cx: &App) -> Vec<ListEntry> {
+    let code_insight = |key: &str| ActionTexts::message("messages.CodeInsightBundle", key, &[], cx).unwrap_or_default();
     let open = ListItem::new("OpenInToolWindow", code_insight("action.Documentation.OpenInToolWindow.text"));
+    let open = ListItem { shortcut: ActionShortcuts::text("QuickJavaDoc", cx), ..open };
+    let in_popup = ListItem::new("ToggleShowInPopup", action_text("Documentation.ToggleShowInPopup", cx));
     let on_hover = if shows_on_hover { DO_NOT_SHOW_ON_HOVER } else { SHOW_ON_HOVER };
     let mut entries = vec![
-        ListEntry::Item(shortcut(open, "QuickJavaDoc").unported()),
-        ListEntry::Item(action("ToggleShowInPopup", "Documentation.ToggleShowInPopup").toggle(true).unported()),
+        ListEntry::Item(open.unported()),
+        ListEntry::Item(in_popup.toggle(true).unported()),
         ListEntry::Item(ListItem::new(on_hover, code_insight(SHOW_ON_HOVER)).toggle(shows_on_hover)),
         ListEntry::Item(ListItem::new(ADJUST_FONT_SIZE, code_insight(ADJUST_FONT_SIZE))),
     ];
     if resized {
         entries.push(ListEntry::Item(ListItem::new(RESTORE_SIZE, code_insight(RESTORE_SIZE))));
     }
-    // There is nowhere to go: links open in the browser.
     entries.push(ListEntry::Separator);
-    for (id, icon) in [("Back", "AllIcons.Actions.Back"), ("Forward", "AllIcons.Actions.Forward")] {
-        let item = shortcut(action(id, &format!("Documentation.{id}")), id).enabled(false);
-        entries.push(ListEntry::Item(match jolt_icons::action_icon(icon) {
+    entries.extend(primary_actions(selected, cx).into_iter().map(|PrimaryAction { id, text, icon, shortcut, enabled }| {
+        let item = ListItem { shortcut, ..ListItem::new(id, text).enabled(enabled) };
+        ListEntry::Item(match icon {
             Some(icon) => item.icon(icon),
             None => item,
-        }));
-    }
+        })
+    }));
     crate::list_popup::shown_icons(entries, cx)
 }
 
@@ -1421,18 +1453,61 @@ pub struct PaneState {
     /// What to focus it by, if it can have the focus.
     focus: Option<FocusHandle>,
     wheel: Rc<Cell<crate::wheel::Wheel>>,
+    /// The menu that a right click shows.
+    menu: Entity<ContextMenu>,
+    /// Its text, once it was drawn.
+    text: Rc<RefCell<Option<Entity<SelectableText>>>>,
 }
 
 impl PaneState {
     pub fn new(cx: &mut App) -> Self {
         let handle = ScrollHandle::new();
         let bar = scrollbar::for_handle(&handle, cx);
-        Self { handle, bar, link: Cell::new(None), focus: None, wheel: Rc::default() }
+        Self {
+            handle,
+            bar,
+            link: Cell::new(None),
+            focus: None,
+            wheel: Rc::default(),
+            menu: cx.new(|_| ContextMenu::default()),
+            text: Rc::default(),
+        }
     }
 
     /// One that can have the focus: its text can be selected and copied.
     pub fn focused_by(self, focus: FocusHandle) -> Self {
         Self { focus: Some(focus), ..self }
+    }
+
+    /// Whether the menu of a right click shows, which has the keys then.
+    pub fn menu_is_open(&self, cx: &App) -> bool {
+        self.menu.read(cx).is_open()
+    }
+
+    /// Whether some of its text is selected.
+    pub fn has_selection(&self, cx: &App) -> bool {
+        self.text.borrow().as_ref().is_some_and(|text| !text.read(cx).selected_text().is_empty())
+    }
+
+    /// `CopyQuickDocAction`.
+    pub fn copy(&self, cx: &mut App) {
+        copy(&self.text, cx);
+    }
+
+    /// `PopupHandler.installPopupMenu` with `Documentation.PrimaryGroup`.
+    fn shows_menu(&self) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static {
+        let (menu, text) = (self.menu.clone(), self.text.clone());
+        move |event, window, cx| {
+            let selected = text.borrow().as_ref().is_some_and(|text| !text.read(cx).selected_text().is_empty());
+            let item = |PrimaryAction { id, text, icon, shortcut, enabled }| {
+                let icon = icon.map_or(MenuIcon::None, MenuIcon::Path);
+                MenuEntry::Item(MenuItem { icon, shortcut, enabled, ..MenuItem::new(id, text) })
+            };
+            let entries = popup_menu::shown_icons(primary_actions(selected, cx).into_iter().map(item).collect(), cx);
+            let text = text.clone();
+            let chosen = move |_: &mut ContextMenu, _: SharedString, _: &mut Window, cx: &mut gpui::Context<ContextMenu>| copy(&text, cx);
+            menu.update(cx, |menu, cx| ContextMenu::show(menu, |menu| menu, entries, event.position, chosen, window, cx));
+        }
     }
 
     /// Scrolls down, or up by less than nothing, no further than there is text.
@@ -1441,6 +1516,13 @@ impl PaneState {
         let bottom = f32::from(self.handle.max_offset().y);
         let y = (distance - f32::from(offset.y)).clamp(0., bottom.max(0.));
         self.handle.set_offset(point(offset.x, px(-y)));
+    }
+}
+
+fn copy(text: &RefCell<Option<Entity<SelectableText>>>, cx: &mut App) {
+    let text = text.borrow().as_ref().map(|text| text.read(cx).selected_text()).filter(|text| !text.is_empty());
+    if let Some(text) = text {
+        crate::clipboard::write(text, cx);
     }
 }
 
@@ -1528,6 +1610,7 @@ impl PlacedPane {
             let how = Selectable { scroll: Some(state.handle.clone()), focus_handle: Some(focus), ..how };
             Selection::new(how, &texts.collect::<Vec<_>>(), window, cx)
         });
+        *state.text.borrow_mut() = selection.as_ref().map(Selection::text);
         let (window, cx): (&Window, &App) = (window, cx);
         let shown = -f32::from(state.handle.offset().y);
         let shown = shown - self.height..shown + 2. * self.height;
@@ -1546,8 +1629,14 @@ impl PlacedPane {
             Some(selection) => selection.wrap(text, Some(under.into_any_element()), texts, cx),
             None => text.child(under).child(texts),
         };
-        let view =
-            div().id("documentation").size_full().overflow_y_scroll().restrict_scroll_to_axis().track_scroll(&state.handle).child(text);
+        let view = div()
+            .id("documentation")
+            .size_full()
+            .overflow_y_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(&state.handle)
+            .on_mouse_down(MouseButton::Right, state.shows_menu())
+            .child(text);
         // Its menu: the documentation tool window, the font size and other settings.
         let more = ActionButton::new("documentation-more", "expui/general/moreVertical.svg").size(px(MORE_BUTTON.1));
         let more = match menu.cloned() {
@@ -1568,6 +1657,8 @@ impl PlacedPane {
             .flex()
             .justify_center()
             .bg(self.background)
+            // It isn't the text's.
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .child(more);
         let more = if menu.is_some() { more.into_any_element() } else { more.unported().into_any_element() };
         scrollbar::vertical_pane_over_corner(view, &state.handle, &state.bar, px(MORE_BUTTON.1 + MORE_BUTTON_MARGIN.1 + BAR_GAP), cx)
@@ -1576,6 +1667,7 @@ impl PlacedPane {
             .bg(self.background)
             .child(crate::documentation_font_size::changed_by_wheel(state.wheel.clone()))
             .child(more)
+            .children(state.menu.read(cx).render(window))
     }
 }
 
@@ -1640,6 +1732,32 @@ mod tests {
         });
         cx.run_until_parked_with_frame();
         pane.read_with(cx, |this, _| (taken, this.state.link.get(), -f32::from(this.state.handle.offset().y)))
+    }
+
+    /// A right click shows a menu that has the keys. It copies what is selected, if there is something.
+    #[gpui::test]
+    fn a_right_click_shows_a_menu(cx: &mut TestAppContext) {
+        let (pane, mut cx) = pane("Some words", cx);
+        let cx = &mut cx;
+        let right_click = |cx: &mut VisualTestContext| {
+            cx.simulate_mouse_down(point(px(30.), px(20.)), MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(point(px(30.), px(20.)), MouseButton::Right, Modifiers::none());
+            cx.run_until_parked();
+            pane.read_with(cx, |this, cx| (this.state.menu_is_open(cx), this.state.has_selection(cx)))
+        };
+        let ids = |selected, cx: &App| primary_actions(selected, cx).iter().map(|action| action.id).collect::<Vec<_>>();
+        cx.update(|_, cx| assert_eq!((ids(false, cx), ids(true, cx)), (vec!["Back", "Forward"], vec![COPY, "Back", "Forward"])));
+        assert_eq!(right_click(cx), (true, false));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!pane.read_with(cx, |this, cx| this.state.menu_is_open(cx)));
+        cx.simulate_keystrokes("secondary-a");
+        // It keeps what is selected.
+        assert_eq!(right_click(cx), (true, true));
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert!(!pane.read_with(cx, |this, cx| this.state.menu_is_open(cx)));
+        assert_eq!(cx.update(|_, cx| crate::clipboard::read(cx)).as_deref(), Some("Some words"));
     }
 
     #[gpui::test]

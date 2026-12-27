@@ -61,7 +61,7 @@ pub(super) struct Navigation {
     /// The button pressed over text, and the keys that were down.
     pressed: Option<(Modifiers, MouseButton)>,
     /// The same, wherever that was in the editor.
-    pressed_with: Option<(Modifiers, MouseButton)>,
+    pressed_with: Option<(Modifiers, MouseButton, usize)>,
     /// Whether the action performed last was so while a hint showed.
     over_hint: bool,
 }
@@ -87,6 +87,9 @@ struct Link {
     /// It has a hint.
     has_hint: bool,
 }
+
+/// The actions with a mouse shortcut in the keymaps that are neither [`NAVIGATION`]'s nor the editor's own.
+const OTHERS_BY_CLICK: [&str; 1] = ["QuickJavaDoc"];
 
 /// `getCtrlMouseAction`: the one action that a click with these keys performs, if it leads somewhere.
 fn action_of(modifiers: Modifiers, button: MouseButton, cx: &App) -> Option<&'static str> {
@@ -195,7 +198,7 @@ impl Editor {
 
     pub(super) fn press_link(&mut self, event: &MouseDownEvent, window: &Window, cx: &App) {
         let single = event.click_count == 1 && self.embedded.is_none();
-        self.navigation.pressed_with = Some((event.modifiers, event.button));
+        self.navigation.pressed_with = Some((event.modifiers, event.button, event.click_count));
         self.navigation.pressed =
             (single && self.offset_under(event.position, window, cx).is_some()).then_some((event.modifiers, event.button));
     }
@@ -203,11 +206,13 @@ impl Editor {
     /// A button released over the line numbers with the keys that Go to Declaration has for clicks: a comparison opens the line in
     /// the file (`OpenInEditorWithMouseAction`), and the editor has nothing more to do with the release.
     pub(super) fn release_over_numbers(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) -> bool {
-        let Some((modifiers, button)) = self.navigation.pressed_with.take().filter(|_| self.kind == EditorKind::Diff) else { return false };
+        let pressed = self.navigation.pressed_with.filter(|_| self.kind == EditorKind::Diff);
+        let Some((modifiers, button, _)) = pressed else { return false };
         let goes = ActionClicks::actions(modifiers, button, event.click_count as u8, cx).iter().any(|action| action == "GotoDeclaration");
         if !goes || self.gutter_area(event.position, cx) != Some(GutterArea::LineNumbers) {
             return false;
         }
+        self.navigation.pressed_with = None;
         self.end_drag();
         self.folding.pressed_at = None;
         cx.emit(EditorEvent::LineNumberClicked(self.line_start_at(event.position.y, cx).line));
@@ -219,7 +224,14 @@ impl Editor {
     /// keys it was pressed with, unless the mouse was dragged.
     pub(super) fn release_link(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let pressed = self.navigation.pressed.take();
+        let pressed_with = self.navigation.pressed_with.take();
         self.close_link(cx);
+        if let Some((modifiers, button, clicks)) = pressed_with.filter(|_| self.embedded.is_none() && self.selection().is_none()) {
+            let clicked = ActionClicks::actions(modifiers, button, clicks as u8, cx);
+            if let Some(id) = clicked.into_iter().find(|id| OTHERS_BY_CLICK.contains(&id.as_ref())) {
+                return window.dispatch_action(Box::new(jolt_ui::PerformAction { id: id.into() }), cx);
+            }
+        }
         if let Some(action) =
             pressed.filter(|_| self.selection().is_none()).and_then(|(modifiers, button)| action_of(modifiers, button, cx))
         {
@@ -275,5 +287,67 @@ impl Editor {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::sync::Arc;
+
+    use gpui::{InteractiveElement as _, ParentElement as _, Styled as _, TestAppContext, div, point, px};
+
+    use super::*;
+    use crate::Document;
+
+    /// An editor in a window that hears of the actions performed.
+    struct Frame {
+        editor: gpui::Entity<Editor>,
+        performed: Rc<Cell<usize>>,
+    }
+
+    impl gpui::Render for Frame {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            let performed = self.performed.clone();
+            let documentation = move |action: &jolt_ui::PerformAction, _: &mut Window, _: &mut App| {
+                assert_eq!(action.id.as_ref(), "QuickJavaDoc");
+                performed.set(performed.get() + 1);
+            };
+            div().size_full().on_action(documentation).child(self.editor.clone())
+        }
+    }
+
+    /// The button with the documentation's mouse shortcut puts the caret where it is pressed, and letting go of it asks for the
+    /// documentation there. A drag doesn't, nor does the button by itself.
+    #[gpui::test]
+    fn a_click_shows_the_documentation(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            cx.set_global(ActionClicks(Rc::new(|modifiers, button, clicks| {
+                let shown = modifiers.control && button == MouseButton::Middle && clicks == 1;
+                shown.then(|| "QuickJavaDoc".to_owned()).into_iter().collect()
+            })));
+        });
+        let performed = Rc::new(Cell::new(0));
+        let shown = performed.clone();
+        let (frame, mut cx) = cx.add_window_view(|window, cx| {
+            let editor = cx.new(|cx| Editor::new(Arc::new(Document::from_text("one two three")), window, cx));
+            window.focus(&editor.focus_handle(cx), cx);
+            Frame { editor, performed: shown }
+        });
+        cx.run_until_parked_with_frame();
+        let at = point(px(120.), px(8.));
+        let control = Modifiers { control: true, ..Default::default() };
+        let click = |modifiers, to, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_mouse_down(at, MouseButton::Middle, modifiers);
+            cx.simulate_mouse_move(to, MouseButton::Middle, modifiers);
+            cx.simulate_mouse_up(to, MouseButton::Middle, modifiers);
+            cx.run_until_parked();
+            performed.get()
+        };
+        assert_eq!(click(Modifiers::none(), at, &mut cx), 0);
+        assert_eq!(click(control, at, &mut cx), 1);
+        assert!(frame.read_with(&cx, |frame, cx| frame.editor.read(cx).caret_offset()) > 0);
+        assert_eq!(click(control, at - point(px(40.), px(0.)), &mut cx), 1);
     }
 }

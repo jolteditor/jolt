@@ -1333,6 +1333,9 @@ impl BesideLookup {
     }
 
     fn key(&mut self, stroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.scroll.menu_is_open(cx) {
+            return false;
+        }
         if stroke.key == "escape" && !stroke.modifiers.modified() {
             self.closed(cx);
             return true;
