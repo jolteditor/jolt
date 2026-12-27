@@ -3647,6 +3647,7 @@ dependencies = [
  "regex",
  "smallvec",
  "tempfile",
+ "unicode-properties",
  "windows-sys 0.61.2",
  "x11rb",
 ]

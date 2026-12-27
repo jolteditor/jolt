@@ -283,22 +283,54 @@ fn post_number(ch: char) -> bool {
     matches!(ch, '%' | '&' | '\u{00A2}' | '\u{066A}' | '\u{2030}' | '\u{2031}')
 }
 
+/// What a word is made of: the letters of any script but those that make words of their own.
 fn letter(ch: char) -> bool {
-    ch.is_alphabetic()
+    ch.is_alphabetic() && !digit(ch) && !ideograph(ch) && !hiragana(ch) && !katakana(ch) && !mark(ch)
 }
 
 fn digit(ch: char) -> bool {
     ch.is_numeric()
 }
 
+/// The ideographs that go together, with their repeat sign. The later ones (from U+3400 or U+20000) count as letters.
+fn ideograph(ch: char) -> bool {
+    matches!(ch, '\u{3005}' | '\u{4E00}'..='\u{9FA5}' | '\u{F900}'..='\u{FA2D}')
+}
+
+/// Hiragana, and the signs that both kinds of kana share: the voicing marks, the middle dot and the long vowel.
+fn hiragana(ch: char) -> bool {
+    matches!(ch, '\u{3041}'..='\u{3094}' | '\u{3099}'..='\u{309E}' | '\u{30FB}' | '\u{30FC}')
+}
+
+/// Katakana and the shared signs. The halfwidth ones count as letters.
+fn katakana(ch: char) -> bool {
+    matches!(ch, '\u{3099}'..='\u{309C}' | '\u{30A1}'..='\u{30FE}')
+}
+
+/// A combining mark or an invisible sign, which goes with the character before it.
+fn mark(ch: char) -> bool {
+    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
+    !ch.is_ascii()
+        && matches!(ch.general_category(), GeneralCategory::NonspacingMark | GeneralCategory::EnclosingMark | GeneralCategory::Format)
+}
+
+/// The end of the marks from `from` on.
+fn marks_end(chars: &[char], from: usize) -> usize {
+    from + chars[from..].iter().take_while(|&&ch| mark(ch)).count()
+}
+
+/// The end of the characters from `from` on that are `of` a kind, with the marks on them.
+fn run_end(chars: &[char], from: usize, of: impl Fn(char) -> bool) -> usize {
+    let mut end = from;
+    while end < chars.len() && (of(chars[end]) || (end > from && mark(chars[end]))) {
+        end += 1;
+    }
+    end
+}
+
 /// Letters, then more letters after single joining characters; `from` if there is no letter.
 fn word_end(chars: &[char], from: usize) -> usize {
-    let run = |mut i: usize| {
-        while i < chars.len() && letter(chars[i]) {
-            i += 1;
-        }
-        i
-    };
+    let run = |i| run_end(chars, i, letter);
     let mut end = run(from);
     if end == from {
         return from;
@@ -311,12 +343,7 @@ fn word_end(chars: &[char], from: usize) -> usize {
 
 /// Digits, then more digits after single joining characters; `from` if there is no digit.
 fn number_end(chars: &[char], from: usize) -> usize {
-    let run = |mut i: usize| {
-        while i < chars.len() && digit(chars[i]) {
-            i += 1;
-        }
-        i
-    };
+    let run = |i| run_end(chars, i, digit);
     let mut end = run(from);
     if end == from {
         return from;
@@ -333,15 +360,18 @@ fn number_end(chars: &[char], from: usize) -> usize {
 fn segment_end(chars: &[char], start: usize) -> usize {
     let ch = chars[start];
     if ch.is_whitespace() {
-        let mut end = start + 1;
-        while end < chars.len() && chars[end].is_whitespace() {
-            end += 1;
-        }
-        return end;
+        return run_end(chars, start, char::is_whitespace);
+    }
+    // Ideographs end at a mark on one; kana go on after it.
+    if ideograph(ch) {
+        return marks_end(chars, start + chars[start..].iter().take_while(|&&ch| ideograph(ch)).count());
+    }
+    if hiragana(ch) || katakana(ch) {
+        return run_end(chars, start, hiragana).max(run_end(chars, start, katakana));
     }
     let signed = pre_number(ch) && chars.get(start + 1).is_some_and(|&next| digit(next));
     if !(letter(ch) || digit(ch) || signed) {
-        return start + 1;
+        return marks_end(chars, start + 1);
     }
     let mut end = if signed { start + 1 } else { word_end(chars, start) };
     loop {
@@ -353,7 +383,7 @@ fn segment_end(chars: &[char], start: usize) -> usize {
         if word == number {
             end = number;
             if end < chars.len() && post_number(chars[end]) {
-                end += 1;
+                end = marks_end(chars, end + 1);
             }
             break;
         }
@@ -487,5 +517,31 @@ mod tests {
         assert_eq!(hump_at(at, 0, 7, 2), (1, 4));
         assert_eq!(hump_at(at, 0, 7, 7), (4, 7));
         assert_eq!(hump_at(at, 17, 24, 21), (20, 24));
+    }
+
+    /// The JDK's word iterator in the reference build: runs of ideographs, of hiragana and of katakana, apart from other letters.
+    #[test]
+    fn east_asian_words_match_the_reference() {
+        let cases: &[(&str, &[usize])] = &[
+            ("カーひ", &[0, 2, 3]),
+            ("ひーカ", &[0, 2, 3]),
+            ("カ・ひ・カ", &[0, 2, 4, 5]),
+            ("a漢b", &[0, 1, 2, 3]),
+            ("$漢", &[0, 1, 2]),
+            ("ひ\u{3099}カ", &[0, 2, 3]),
+            ("a\u{301}b", &[0, 3]),
+            ("〆'ヽー゛〇「", &[0, 1, 2, 5, 6, 7]),
+            ("〇Ａーーひ", &[0, 2, 5]),
+            ("a'゛ひゝ'・", &[0, 1, 2, 5, 6, 7]),
+            ("한ゝ・らー", &[0, 1, 5]),
+            ("ら字字々カ", &[0, 1, 4, 5]),
+            ("カ〇a〇字ヽ", &[0, 1, 4, 5, 6]),
+            ("、・ヽゝゝヽb", &[0, 1, 3, 5, 6, 7]),
+            ("_ヽカ한タタ", &[0, 1, 3, 4, 6]),
+            ("1ヽタらら", &[0, 1, 3, 5]),
+        ];
+        for &(text, expected) in cases {
+            assert_eq!(java_word_bounds(&text.chars().collect::<Vec<_>>()), expected, "{text}");
+        }
     }
 }

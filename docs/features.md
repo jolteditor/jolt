@@ -599,7 +599,8 @@ chooses its viewer with one.
   - A press beside the text, on the field's padding, places the caret. The selection goes on while the mouse is dragged out of the
     field, scrolls it there, and goes on by characters after a double or triple click.
   - Escape empties a search field with a text first; the next one goes to the dialog or view.
-  - Double click selects a word by the JDK's word iterator; triple click selects the line.
+  - Double click selects a word by the JDK's word iterator, which takes runs of ideographs, hiragana and katakana apart; triple
+    click selects the line.
   - Caret blink, scrolling to the caret, composed text underlined, pointer hidden while typing.
   - Fields with a border scroll in whole pixels and keep the width of their left margin in view after the caret. A read-only
     field's caret is fainter and doesn't blink. The empty text of a form's field hides while the field has the focus.
@@ -624,9 +625,8 @@ chooses its viewer with one.
   ⌥↑, what is remembered, the list's place. Not checked: the list on screen.
   The completion of a path to a file on the Git page, light: the same entries, order, size and selection as in the reference, for a
   folder with hidden, ignored and linked files. Not checked: Windows' hidden files.
-- **Missing:** dropping text dragged from an editor or another program (gpui tells only of files); the middle click in editors on
-  Linux (`EditorPasteFromX11`); field tooltips (but for the settings' search), the word iterator
-  for ideographs and kana.
+- **Missing:** dropping text dragged from an editor or another program (gpui tells only of files); field tooltips (but for the
+  settings' search).
 
 #### Combo boxes
 
