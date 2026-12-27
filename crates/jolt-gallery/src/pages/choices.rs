@@ -153,9 +153,14 @@ pub fn combo_boxes(_: &mut Window, cx: &mut App) -> Content {
         combo.set_icons(vec![icon("text"), icon("text"), icon("text"), icon("text")], cx);
     });
     let secondary = twice(&|combo, cx| combo.set_secondary(vec![Some("Recommended".into()), None, None, None], cx));
-    let ends = twice(&|combo, cx| {
-        combo.set_list_popup();
+    let versions = |combo: &mut ComboBox, cx: &mut gpui::Context<ComboBox>| {
         combo.set_ends(["1.92", "6.0", "3.14", "1.26"].map(|text| ItemEnd { icon: None, text: text.into() }).to_vec(), cx);
+    };
+    let ends = twice(&versions);
+    let [narrow, _] = twice(&|combo, cx| {
+        versions(combo, cx);
+        combo.set_selected(1, cx);
+        combo.set_width(110.);
     });
     let grouped = twice(&|combo, _| {
         combo.set_list_popup();
@@ -191,6 +196,7 @@ pub fn combo_boxes(_: &mut Window, cx: &mut App) -> Content {
                     control("Icons", icons[0].clone()),
                     control("Secondary text", secondary[0].clone()),
                     control("Text at the end", ends[0].clone()),
+                    control("No room for it", narrow.clone()),
                     control("Groups", grouped[0].clone()),
                 ],
             ),

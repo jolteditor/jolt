@@ -521,11 +521,14 @@ chooses its viewer with one.
     keeps the text typed and opens a list without items too; the keys put the chosen item back first.
   - An editable box is one Tab stop, a disabled one none.
   - The plain list is as wide as its box asks for; a longer item is cut off with "...".
+  - Items with something at their right ends (`LeftRightRenderer`: Quick Definition's places); without room for both an item covers
+    its end.
   - [Completion while typing](#completion-in-branch-fields) in the branch fields of Merge, Pull and Rebase.
 - **Checked** against the reference, place, size and pixels of the lists:
   - Dark and light: Appearance, Editor General, Code Folding, Font, Live Templates, Postfix Completion, Reset Head.
   - Dark: Stash, Pull, Rebase, Find in Files, Search Everywhere's file mask, Rename.
   - Compact: Font, Live Templates, Postfix Completion, Reset Head, Rebase.
+  - Dark and light: the closed box with text at the items' ends, with and without the focus, and too narrow for both.
 - **Differs:** typed letters look for the text shown; IntelliJ for the value's own name (`toString`), which may be another.
 - **Not checked:** Tag's, Unstash's and Push's lists; boxes in table cells; path fields with a history; the edges on screen; a long
   list scrolled by dragging; Linux and Windows.

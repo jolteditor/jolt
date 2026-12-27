@@ -1986,7 +1986,7 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **IntelliJ:** the chooser is a combo box whose rows are drawn on the list's background (`ImplementationViewComponent`'s
   `LeftRightRenderer`), also in the box itself: a gray strip between two white ones. Its list has square rows without
   insets, as no other New UI list has.
-- **Jolt:** the same (`LeftRightRow` in `crates/jolt-ui/src/combo_box.rs`, `ListStyle::flat`).
+- **Jolt:** the same (`ComboBox::keep_list_background`, `ListStyle::flat`).
 - **Fork:** draw the box's value on the box's background, and give the list the usual rows.
 
 ### Live templates at several carets stop at their first variable

@@ -190,8 +190,11 @@ const SWING_POPUP_ROWS: usize = 8;
 /// `AbstractPopup.showUnderneathOf`: how far in a popup under a component is.
 const UNDERNEATH_INSET: f32 = 2.;
 
+/// `LeftRightRenderer`'s spacer between an item and its end: the gaps of a `FlowLayout` without components, inside its border.
+const END_SPACER: f32 = 2. * (5. + 2.);
+
 /// `LeftRightRenderer` of a `ColoredListCellRenderer` and a `SimpleListCellRenderer`: an item with something at its right
-/// end, on `background`, which the closed box doesn't have there.
+/// end, which the item covers where there is no room for both. The item is on `background`, its end on what is behind both.
 #[derive(Clone, IntoElement)]
 struct LeftRightRow {
     icon: Option<SharedString>,
@@ -199,32 +202,52 @@ struct LeftRightRow {
     grey: Option<SharedString>,
     end: ItemEnd,
     height: f32,
-    background: Option<Hsla>,
+    background: Hsla,
     selected: bool,
+}
+
+impl LeftRightRow {
+    /// The item without its end.
+    fn main(&self, cx: &App) -> crate::colored_text::ColoredCell {
+        let theme = cx.theme();
+        let foreground = theme.color_or("Label.foreground", 0xD1D3D9);
+        let grey = if self.selected { foreground } else { theme.color_or("Label.infoForeground", 0x73767C) };
+        let mut cell = crate::colored_text::ColoredCell::new(self.height).ipad(SIMPLE_RENDERER_PADDING_X, SIMPLE_RENDERER_PADDING_X);
+        if let Some(icon) = &self.icon {
+            cell = cell.icon(icon.clone());
+        }
+        cell = cell.append(crate::colored_text::Fragment::new(self.text.clone(), foreground));
+        if let Some(text) = &self.grey {
+            cell = cell.append(crate::colored_text::Fragment::new(format!("  {text}"), grey));
+        }
+        cell
+    }
+
+    fn end_width(&self, window: &Window, cx: &App) -> f32 {
+        let theme = cx.theme();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let icon = if self.end.icon.is_some() { ICON_SIZE + LABEL_ICON_GAP } else { 0. };
+        2. * SIMPLE_RENDERER_PADDING_X + icon + f32::from(java_string_width(&self.end.text, &font, theme.ui_font_size, window))
+    }
+
+    fn preferred_width(&self, window: &Window, cx: &App) -> f32 {
+        self.main(cx).preferred_width(window, cx) + END_SPACER + self.end_width(window, cx)
+    }
 }
 
 impl gpui::RenderOnce for LeftRightRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let foreground = theme.color_or("Label.foreground", 0xD1D3D9);
-        let grey = if self.selected { foreground } else { theme.color_or("Label.infoForeground", 0x73767C) };
-        let mut cell = crate::colored_text::ColoredCell::new(self.height).ipad(SIMPLE_RENDERER_PADDING_X, SIMPLE_RENDERER_PADDING_X);
-        if let Some(icon) = self.icon {
-            cell = cell.icon(icon);
-        }
-        cell = cell.append(crate::colored_text::Fragment::new(self.text, foreground));
-        if let Some(text) = self.grey {
-            cell = cell.append(crate::colored_text::Fragment::new(format!("  {text}"), grey));
-        }
+        let cell = self.main(cx);
+        let (main_width, end_width) = (cell.preferred_width(window, cx), self.end_width(window, cx));
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         let font = crate::fonts::ui_font(&theme.ui_font_family);
-        let text_width = f32::from(java_string_width(&self.end.text, &font, theme.ui_font_size, window));
         let icon_width = if self.end.icon.is_some() { ICON_SIZE + LABEL_ICON_GAP } else { 0. };
-        let end_width = 2. * SIMPLE_RENDERER_PADDING_X + icon_width + text_width;
         let top = metrics.top_for_baseline(metrics.label_baseline(0, self.height as i32));
         let end = div()
-            .relative()
-            .flex_none()
+            .absolute()
+            .right_0()
             .w(px(end_width))
             .h_full()
             .children(self.end.icon.map(|icon| {
@@ -246,8 +269,10 @@ impl gpui::RenderOnce for LeftRightRow {
                     .whitespace_nowrap()
                     .child(self.end.text),
             );
-        let main = div().flex_1().min_w_0().h_full().overflow_hidden().when_some(self.background, |main, color| main.bg(color));
-        div().size_full().flex().child(main.child(cell)).child(end)
+        // The spacer is on the item's background too.
+        let main = div().absolute().left_0().w(px(main_width)).h_full().bg(self.background).child(cell);
+        let spacer = div().absolute().left(px(main_width)).right(px(end_width)).h_full().bg(self.background);
+        div().relative().size_full().overflow_hidden().child(end).child(spacer).child(main)
     }
 }
 
@@ -408,6 +433,8 @@ pub struct ComboBox {
     flat: Option<Flat>,
     /// What the items have at their right ends (`LeftRightRenderer`), if they do.
     ends: Vec<ItemEnd>,
+    /// Whether the item in the closed box is on the list's background.
+    on_list_background: bool,
     /// `JComponent.outline = error`.
     error: bool,
     /// A text the box has room for although no item shows it (`set_measured`).
@@ -509,6 +536,7 @@ impl ComboBox {
             renderer: Renderer::ListCellRenderer,
             flat: None,
             ends: Vec::new(),
+            on_list_background: false,
             error: false,
             measured: None,
             body_height: None,
@@ -679,8 +707,13 @@ impl ComboBox {
                 }
             }
             if let Some(row) = self.left_right_row(index, cx) {
+                // What it covers its end with.
+                let focused = !matches!(self.renderer, Renderer::Simple | Renderer::Label);
+                let selection = crate::jb_list::selection_background(cx.theme(), focused);
                 let render = move |selected, _: &mut Window, _: &mut App| {
-                    let row = LeftRightRow { selected, ..row.clone() };
+                    let row = row.clone();
+                    let background = if selected { selection } else { row.background };
+                    let row = LeftRightRow { selected, background, ..row };
                     let (y, x) = SWING_POPUP_BORDER;
                     div().size_full().px(px(x)).py(px(y)).child(row).into_any_element()
                 };
@@ -1069,14 +1102,23 @@ impl ComboBox {
         cx.notify();
     }
 
+    /// Items with something at their ends keep the list's background in the closed box, all but the ends, as those of a renderer that
+    /// sets it itself do (`ImplementationViewComponent.createRenderer`).
+    pub fn keep_list_background(&mut self) {
+        self.on_list_background = true;
+    }
+
+    /// An item in the list.
     fn left_right_row(&self, index: usize, cx: &App) -> Option<LeftRightRow> {
+        let of_lists = self.on_list_background || self.popup == PopupKind::Swing;
+        let names: &[&str] = if of_lists { &["List.background"] } else { &["Popup.background", "List.background"] };
         Some(LeftRightRow {
             icon: self.icons.get(index).cloned().flatten(),
             text: self.items.get(index)?.clone(),
             grey: self.secondary.get(index).cloned().flatten(),
             end: self.ends.get(index)?.clone(),
             height: popup_row(cx),
-            background: None,
+            background: cx.theme().color_chain(names, 0x26282C),
             selected: false,
         })
     }
@@ -1180,6 +1222,11 @@ impl ComboBox {
     fn items_width(&self, window: &Window, cx: &App) -> f32 {
         if self.prototype.is_some() {
             return self.label_renderer_width(0., 0., window, cx);
+        }
+        if !self.ends.is_empty() {
+            let rows = (0..self.items.len()).filter_map(|index| self.left_right_row(index, cx));
+            let widest = rows.map(|row| row.preferred_width(window, cx)).fold(0., f32::max);
+            return self.width_around(widest, popup_row(cx), cx);
         }
         match self.renderer {
             Renderer::Simple => return self.label_renderer_width(SIMPLE_RENDERER_PADDING_X, SIMPLE_RENDERER_PADDING_Y, window, cx),
@@ -1458,7 +1505,7 @@ impl Render for ComboBox {
             None => metrics.label_baseline(body_top as i32 + 1, body_height as i32 - 2),
         };
         let grey = theme.color_or("Label.infoForeground", 0x73767C);
-        let background = Some(theme.color_or("List.background", 0x26282C));
+        let background = if self.on_list_background { theme.color_or("List.background", 0x26282C) } else { colors.background };
         // An item's grey text follows its text after `listCellRenderer`'s gap.
         let secondary_x = |index: usize, x: f32| -> Option<(SharedString, f32)> {
             let secondary = self.secondary.get(index).cloned().flatten()?;

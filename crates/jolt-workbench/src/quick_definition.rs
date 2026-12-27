@@ -400,6 +400,7 @@ impl QuickDefinition {
         let index = self.index;
         let chooser = self.chooser.get_or_insert_with(|| {
             let chooser = cx.new(|cx| ComboBox::new(Vec::new(), 0, cx));
+            chooser.update(cx, |chooser, _| chooser.keep_list_background());
             cx.subscribe(&chooser, |this: &mut Self, _, ComboBoxEvent::Changed(index), cx| this.show_at(*index, cx)).detach();
             chooser
         });
