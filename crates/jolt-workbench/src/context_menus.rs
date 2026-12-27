@@ -99,6 +99,14 @@ pub(crate) struct VcsContext {
     pub has_stashes: bool,
 }
 
+impl VcsContext {
+    /// Whether there is something to annotate (`AnnotateLocalFileAction.isEnabled`): neither an unversioned file nor one that
+    /// was added or is ignored.
+    pub fn has_history(&self) -> bool {
+        self.tracked && !self.ignored && !self.statuses.contains(&FileStatus::Added)
+    }
+}
+
 /// What is known already of a repository, so that git needn't be asked for each of its files.
 #[derive(Clone)]
 pub(crate) struct KnownRepository {
@@ -825,8 +833,7 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
             return vcs.tracked;
         }
         "Annotate" => {
-            let has_history = file && vcs.tracked && !vcs.statuses.contains(&FileStatus::Added);
-            return present_annotate(item, has_history, context.annotated);
+            return present_annotate(item, file && vcs.has_history(), context.annotated);
         }
         // `CompareWithTheSameVersionAction` (`AbstractShowDiffAction.updateDiffAction`): shown with a
         // version control that diffs, enabled for one file it tracks (`fileInVcsByFileStatus`:
@@ -914,8 +921,9 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
     true
 }
 
-/// `AnnotateToggleAction`, a toggle: of a file that `has_history` in Git (`AnnotateLocalFileAction.isEnabled`).
-fn present_annotate(item: &mut MenuItem, has_history: bool, annotated: bool) -> bool {
+/// `AnnotateToggleAction`, a toggle: of a file that `has_history` in Git, whose name for it this is
+/// (`GitAnnotationProvider.getCustomActionName`).
+pub(crate) fn present_annotate(item: &mut MenuItem, has_history: bool, annotated: bool) -> bool {
     item.text = "Annotate with Git Blame".into();
     item.set_enabled(true);
     item.icon = if annotated { MenuIcon::Checked } else { MenuIcon::Unchecked };

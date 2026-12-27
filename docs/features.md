@@ -1673,7 +1673,7 @@ chooses its viewer with one.
   - Fold Selection keeps the selection, and the caret's row at its height.
   - A caret that gets hidden comes back to its place when unfolded. Moving or searching into folded text unfolds it.
   - Folded text with an error, a warning, a usage or something searched for shows that on its placeholder.
-  - Each side of a split folds on its own. Sticky lines work with folds.
+  - Each side of a split folds on its own.
 - **Missing:**
   - Java's one-line methods, closures, generic parameters and I18n strings; Markdown's table of contents and `<details>`;
     HTML entities by name other than the basic ones. The Java and JSON groups on the settings page.
@@ -1775,11 +1775,25 @@ What the language servers tell about a declaration, in a row of its own above it
 
 #### Indent guides, whitespace and sticky lines
 
-- **Works:** guides in long files: drawing in a block of 210,000 lines takes 0.1 s in an unoptimized build (9 s before).
-- **Missing:**
-  - Indent guides don't highlight the caret's block.
-  - Sticky lines follow indentation, not code structure; off by default, not clickable, no line
-    numbers, hidden with soft wraps or folds, no settings. They don't show what is selected.
+- **Works:**
+  - Indent guides (`editor/indent_guides.rs`): the caret's is highlighted. They start below the first row of a wrapped line, go
+    around wrapped rows that start left of them, and are gone with what is folded. Drawing in a block of 210,000 lines takes 0.1 s
+    in an unoptimized build.
+  - Sticky lines (`editor/sticky_lines.rs`, `jolt-syntax/src/scopes.rs`): the first lines of the declarations and blocks around the
+    top of the view stay there, five at most, with their numbers, colors, selection and guides. On by default, as in IntelliJ.
+    - A click goes to the line, a middle click too; the wheel scrolls through them. The caret isn't scrolled under them, and Page Up
+      and Page Down leave them out.
+    - Their menu: Configure Sticky Lines…, Disable for the language, Disable. Over the line numbers it is the gutter's menu.
+    - Editor > General > Sticky Lines: on or off, how many, in which languages, and a link to their colors.
+    - In C, C#, C++, CSS, Go, HTML, Java, JavaScript, JSON, PHP, Python, Ruby, Rust, TypeScript, XML and YAML.
+- **Checked** against the reference, by pixels: JSON, XML, YAML and HTML at 30 scroll places, and Java by eye; hovering, clicks,
+  selections, the guides of the caret and of braces, keys and the wheel; folded and wrapped lines, scrolled sideways; nine levels;
+  five window sizes; splits; the dark theme; the menu, the notification and the settings page with its link.
+- **Differs:**
+  - The languages IntelliJ's community edition lacks go by its rules for Java. CSS rules stick, for which the reference has no support.
+  - Markdown isn't among the page's languages: IntelliJ lists it, but nothing of it sticks.
+- **Missing:** the picture of a dragged tab has no sticky lines.
+- **Not checked:** the order in which Find Action lists their actions; the menu's window edges on screen.
 
 #### Clipboard history
 
@@ -2559,13 +2573,15 @@ What the language servers tell about a declaration, in a row of its own above it
 - **Works:** Back, Forward, Last and Next Edit Location, by menu, shortcut and the mouse's side buttons; Next and
   Previous Method, from the language server's symbols; Next and Previous Change.
   - Back also returns to a tab that was closed or left by Next Tab, Reopen Closed Tab or the hidden tabs' list.
+  - All of them restore the carets, the selections and how far the text was scrolled, at once.
   - Recent Files (⌘E) and Recently Changed Files: the tool windows and the files side by side, Show edited only (⌘E
     again), speed search over both, opening in a tab, a right split (⇧Enter, the row's icon) or a new window (⇧F4),
     several files at once, Delete closing a file or hiding a tool window, F2 to the next file with errors.
   - The Switcher (⌃Tab): goes when Control is let go; a tool window's key opens it.
   - Recent Locations (⇧⌘E): each place with the lines around it, Show edited only (⇧⌘E again), typing filters by file,
     symbol and code, several places at once, Delete taking places out of the history; its size and place are kept.
-- **Checked:** the caret after 14 mixed jumps in a file, against the reference; Recent Files light and dark, searching,
+- **Checked:** the caret after 14 mixed jumps in a file, against the reference, and the scroll place after 7, with a selection and
+  in two files; Recent Files light and dark, searching,
   with and without matches, hovered, selected in each list, and the Switcher: size, place and pixels. Recent Locations
   light and dark, searching, with and without matches, and edited only: size, place and pixels.
 - **Differs:**

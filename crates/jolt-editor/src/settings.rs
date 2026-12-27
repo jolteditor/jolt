@@ -5,10 +5,15 @@
 
 //! The editor options of Editor | General | Appearance and Code Completion that the editor follows.
 
+use std::collections::BTreeSet;
+
 use gpui::{App, Global};
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::name_matcher::MatchingMode;
 use jolt_ui::words::CaretStopBoundary;
+
+/// The numbers of sticky lines to choose from (`StickyLinesConfigurableUI`).
+pub const STICKY_LINES_RANGE: std::ops::RangeInclusive<i32> = 1..=20;
 
 /// `EditorSettingsExternalizable.BLINKING_RANGE`.
 pub const BLINK_PERIOD_RANGE: (u64, u64) = (10, 1500);
@@ -29,7 +34,11 @@ pub struct EditorSettings {
     pub gutter_icons: bool,
     pub numeration: usize,
     pub indent_guides: bool,
+    /// `SHOW_STICKY_LINES`, `STICKY_LINES_LIMIT`, and the languages whose files have none, by their names
+    /// (`mapLanguageStickyLines`).
     pub sticky_lines: bool,
+    pub sticky_lines_limit: usize,
+    pub languages_without_sticky_lines: BTreeSet<String>,
     pub whitespaces: bool,
     pub space_regions: [bool; 4],
     pub block_caret: bool,
@@ -90,7 +99,9 @@ impl Default for EditorSettings {
             gutter_icons: true,
             numeration: 0,
             indent_guides: true,
-            sticky_lines: false,
+            sticky_lines: true,
+            sticky_lines_limit: 5,
+            languages_without_sticky_lines: BTreeSet::new(),
             whitespaces: false,
             space_regions: [true; 4],
             block_caret: false,

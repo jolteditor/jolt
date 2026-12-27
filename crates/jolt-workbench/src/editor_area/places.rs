@@ -34,8 +34,7 @@ impl EditorArea {
     /// `getCurrentPlaceInfo`.
     pub(super) fn place(&self, cx: &App) -> Option<Place> {
         let (path, editor) = self.active_editor()?;
-        let caret = editor.read(cx).caret();
-        Some(Place::new(path, caret.line, caret.column))
+        Some(Place::of(path, editor.read(cx).saved_place(cx)))
     }
 
     /// Notes where the caret is, before it goes elsewhere.
@@ -55,9 +54,9 @@ impl EditorArea {
     }
 
     /// Notes that the caret of `editor` went away from `from` (`includeCurrentCommandAsNavigation`).
-    pub(super) fn left(&mut self, editor: &Entity<Editor>, from: jolt_editor::Position) {
+    pub(super) fn left(&mut self, editor: &Entity<Editor>, from: jolt_editor::ViewState) {
         if let Some(path) = self.path_of(editor) {
-            self.places.left(Place::new(path, from.line, from.column));
+            self.places.left(Place::of(path, from));
         }
     }
 
@@ -131,6 +130,9 @@ impl EditorArea {
         self.open_at_path(place.path, OpenMode::Focus, window, cx);
         if let Some((_, editor)) = self.active_editor() {
             editor.update(cx, |editor, cx| {
+                if let Some(view) = &place.view {
+                    return editor.restore_place(view, cx);
+                }
                 let line = place.line.min(editor.document().line_count() - 1);
                 let offset = editor.document().char_index(line, place.column.min(editor.document().line_len(line)));
                 editor.select_range(offset, offset, cx);

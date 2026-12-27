@@ -88,7 +88,11 @@ impl CodeEditingPage {
     }
 
     pub fn is_modified(&self, cx: &App) -> bool {
-        self.current(cx) != CodeEditingSettings::get(cx) || self.errors_first(cx) != InspectionWidget::get(cx).errors_first
+        let settings = CodeEditingSettings::get(cx);
+        self.current(cx) != settings
+            || int_text_field::is_changed(&self.mark_height, settings.mark_height, cx)
+            || int_text_field::is_changed(&self.tooltip_delay, settings.tooltip_delay, cx)
+            || self.errors_first(cx) != InspectionWidget::get(cx).errors_first
     }
 
     pub fn apply(&mut self, cx: &mut Context<Self>) {

@@ -201,7 +201,10 @@ impl EditorGeneralPage {
     }
 
     pub fn is_modified(&self, cx: &App) -> bool {
-        self.current(cx) != GeneralSettings::get(cx)
+        let mut settings = GeneralSettings::get(cx);
+        self.current(cx) != settings
+            || int_text_field::is_changed(&self.wrap_indent, settings.wrap_extra_indent, cx)
+            || offsets(&mut settings).into_iter().zip(&self.offsets).any(|(value, field)| int_text_field::is_changed(field, value, cx))
     }
 
     pub fn apply(&mut self, cx: &mut Context<Self>) {

@@ -16,7 +16,7 @@ impl Editor {
 
     /// Goes to a line and column with one caret, nothing selected, and shows it in the middle of the view.
     pub fn go_to_line(&mut self, line: usize, column: usize, cx: &mut Context<Self>) {
-        let from = self.caret;
+        let from = self.saved_place(cx);
         self.start_command();
         self.secondary.clear();
         self.anchor = None;

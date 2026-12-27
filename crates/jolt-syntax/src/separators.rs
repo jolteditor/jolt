@@ -187,22 +187,17 @@ impl Text<'_> {
 
     /// `has_lines` is whether the declaration goes over lines, with its comments.
     fn category_of(&self, node: Node, has_lines: impl Fn() -> bool) -> Option<Category> {
-        let kind = node.kind();
         let by_lines = || if has_lines() { Category::Large } else { Category::Small };
-        let is_block = kind == "block" && node.parent().is_some_and(|parent| parent.kind() == "class_body");
-        let is_module = matches!(kind, "mod_item" | "module" | "internal_module" | "namespace_declaration" | "namespace_definition");
-        if is_class(node) || is_block || is_module {
+        Some(match declared_as(node, self.language)? {
             // Java has those of one line apart as well.
-            return Some(if self.language == "java" { Category::Large } else { by_lines() });
-        }
-        if is_function(node) || FUNCTIONS.contains(&kind) && self.language != "php" {
-            let has_body = node.child(node.child_count().saturating_sub(1) as u32).is_some_and(|last| last.kind() != ";");
-            return Some(if has_body { by_lines() } else { Category::Small });
-        }
-        if is_function_value(node) {
-            return Some(by_lines());
-        }
-        FIELDS.contains(&kind).then_some(Category::Small)
+            Declared::Type if self.language == "java" => Category::Large,
+            Declared::Type | Declared::FunctionValue => by_lines(),
+            Declared::Function => {
+                let has_body = node.child(node.child_count().saturating_sub(1) as u32).is_some_and(|last| last.kind() != ";");
+                if has_body { by_lines() } else { Category::Small }
+            }
+            Declared::Field => Category::Small,
+        })
     }
 
     /// Where a declaration starts in IntelliJ's trees: with the comments and attributes that belong to it
@@ -257,6 +252,33 @@ impl Text<'_> {
             let comments = nodes[..i].iter().rev().take_while(is_comment).filter(|comment| self.starts_line(**comment));
             found.push(comments.last().unwrap_or(node).start_byte());
         }
+    }
+}
+
+/// What a declaration is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Declared {
+    /// Also a module, or an initializer of a class.
+    Type,
+    Function,
+    /// `const f = () => { … }`.
+    FunctionValue,
+    Field,
+}
+
+/// What a node declares, if it is a declaration.
+pub(crate) fn declared_as(node: Node, language: &str) -> Option<Declared> {
+    let kind = node.kind();
+    let is_block = kind == "block" && node.parent().is_some_and(|parent| parent.kind() == "class_body");
+    let is_module = matches!(kind, "mod_item" | "module" | "internal_module" | "namespace_declaration" | "namespace_definition");
+    if is_class(node) || is_block || is_module {
+        Some(Declared::Type)
+    } else if is_function(node) || FUNCTIONS.contains(&kind) && language != "php" {
+        Some(Declared::Function)
+    } else if is_function_value(node) {
+        Some(Declared::FunctionValue)
+    } else {
+        FIELDS.contains(&kind).then_some(Declared::Field)
     }
 }
 

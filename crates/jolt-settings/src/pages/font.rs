@@ -39,7 +39,7 @@ use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme};
 use crate::font_families::{self, FontList};
 use crate::form::{Cell, Row, SMALL_GAP, SMALL_ROW_GAP, layout};
 use crate::pages::GoToPage;
-use crate::pages::color_scheme::GoToOption;
+use crate::pages::color_scheme::{GENERAL_COLORS, GoToOption};
 use crate::storage::AppProperties;
 use crate::text::{message, text};
 use jolt_ui::scrollbar::{self, Scrollbar};
@@ -57,7 +57,6 @@ const DIVIDER: f32 = 7.;
 const SCROLL_BAR: f32 = 14.;
 /// `UIUtil.PANEL_REGULAR_INSETS`: at the top and bottom, and at the sides.
 const PANEL_INSETS: (f32, f32) = (8., 12.);
-const GENERAL_COLORS: &str = "reference.settingsdialog.IDE.editor.colors.com.intellij.openapi.options.colors.pages.GeneralColorsPage";
 /// The option that shows the weight of bold text, on the color scheme's General page.
 const DEFAULT_TEXT: GoToOption = GoToOption { page: GENERAL_COLORS, path: "Text//Default text" };
 /// `FontPreferences.DEFAULT_FONT_NAME`.

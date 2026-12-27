@@ -7,12 +7,14 @@
 
 use std::path::{Path, PathBuf};
 
+use jolt_editor::ViewState;
+
 /// `editor.navigation.history.stack.size`.
 const QUEUE_LIMIT: usize = 150;
 /// `TextEditorState.MIN_CHANGE_DISTANCE`: places nearer than this many lines are one.
 const MIN_CHANGE_DISTANCE: usize = 4;
 
-/// A caret's place in a file (`HistoryPlaceInfo`). It is a line and a column, which later edits don't move.
+/// A caret's place in a file (`HistoryPlaceInfo`). Its lines and columns aren't moved by later edits.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Place {
     pub path: PathBuf,
@@ -21,9 +23,12 @@ pub(crate) struct Place {
     /// When it was noted, in seconds (`getTimeStamp`).
     #[serde(default)]
     pub time: Option<i64>,
+    /// All the carets and how far the view was scrolled (`getNavigationState`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<ViewState>,
 }
 
-/// Whatever the time.
+/// Whatever the time and the view.
 impl PartialEq for Place {
     fn eq(&self, other: &Self) -> bool {
         (&self.path, self.line, self.column) == (&other.path, other.line, other.column)
@@ -33,11 +38,21 @@ impl PartialEq for Place {
 impl Place {
     /// The place, noted now.
     pub fn new(path: PathBuf, line: usize, column: usize) -> Self {
-        Self { path, line, column, time: Some(chrono::Local::now().timestamp()) }
+        Self { path, line, column, time: Some(chrono::Local::now().timestamp()), view: None }
+    }
+
+    /// Where `view` shows the file, noted now.
+    pub fn of(path: PathBuf, view: ViewState) -> Self {
+        let (line, column) = view.caret();
+        Self { view: Some(view), ..Self::new(path, line, column) }
     }
 
     pub fn is_same(&self, other: &Place) -> bool {
-        self.path == other.path && self.line.abs_diff(other.line) < MIN_CHANGE_DISTANCE
+        let is_near = match (&self.view, &other.view) {
+            (Some(view), Some(other)) => view.is_near(other, MIN_CHANGE_DISTANCE),
+            _ => self.line.abs_diff(other.line) < MIN_CHANGE_DISTANCE,
+        };
+        self.path == other.path && is_near
     }
 }
 
@@ -182,7 +197,7 @@ mod tests {
     use super::*;
 
     fn at(line: usize) -> Place {
-        Place { path: "a.rs".into(), line, column: 0, time: None }
+        Place { path: "a.rs".into(), line, column: 0, time: None, view: None }
     }
 
     #[test]

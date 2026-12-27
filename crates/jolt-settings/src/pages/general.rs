@@ -158,7 +158,8 @@ impl GeneralPage {
     }
 
     pub fn is_modified(&self, cx: &App) -> bool {
-        self.current(cx) != GeneralOptions::get(cx)
+        let options = GeneralOptions::get(cx);
+        self.current(cx) != options || int_text_field::is_changed(&self.idle_seconds, options.idle_seconds, cx)
     }
 
     pub fn apply(&mut self, cx: &mut Context<Self>) {

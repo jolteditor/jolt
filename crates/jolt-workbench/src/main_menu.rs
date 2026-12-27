@@ -75,6 +75,8 @@ pub(crate) struct SearchContext {
     pub editor: Option<jolt_editor::EditMenuState>,
     /// The Project view's options and whether each is on.
     pub project_view: Vec<(&'static str, bool)>,
+    /// The editor's language if it can have sticky lines, by its name for people.
+    pub sticky_language: Option<&'static str>,
 }
 
 /// Whether there are places to go back and forward to in the active window, and edits.
@@ -503,6 +505,19 @@ pub fn present_in_search(id: &str, text: &str, cx: &App) -> Option<MenuPresentat
     let state = cx.try_global::<MainMenuContext>()?;
     if let Some((_, checked)) = state.search.project_view.iter().find(|(option, _)| *option == id) {
         return Some(MenuPresentation { checked: *checked, visible: true, enabled: true, text: text.to_owned(), unported: false });
+    }
+    // `StickyLinesDisableAction.update`, `StickyLinesDisableForLangAction.update`.
+    let has_sticky_lines = jolt_editor::EditorSettings::get(cx).sticky_lines;
+    match (id, state.search.sticky_language) {
+        ("EditorStickyConfigure", _) => return Some(MenuPresentation::new(text, true)),
+        ("EditorStickyLinesDisable", _) if has_sticky_lines => return Some(MenuPresentation::new(text, true)),
+        ("EditorStickyLinesDisableForLang", Some(language)) if has_sticky_lines => {
+            let key = "action.EditorStickyLinesDisableForLang.for.lang.text";
+            let text = ActionTexts::message("messages.ActionsBundle", key, &[language], cx);
+            return Some(MenuPresentation::new(text.unwrap_or_default(), true));
+        }
+        ("EditorStickyLinesDisable" | "EditorStickyLinesDisableForLang", _) => return Some(MenuPresentation::hidden()),
+        _ => {}
     }
     // `ShowTrustProjectDialogAction.update`.
     if id == "ShowTrustProjectDialog" {

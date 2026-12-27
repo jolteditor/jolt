@@ -283,7 +283,9 @@ impl EditorAppearancePage {
     }
 
     pub fn is_modified(&self, cx: &App) -> bool {
-        self.editor_settings(cx) != EditorSettings::get(cx)
+        let settings = EditorSettings::get(cx);
+        self.editor_settings(cx) != settings
+            || int_text_field::is_changed(&self.period, settings.blink_period_ms, cx)
             || self.options != cx.try_global::<EditorAppearanceOptions>().cloned().unwrap_or_default()
     }
 

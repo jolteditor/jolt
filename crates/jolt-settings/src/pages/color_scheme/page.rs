@@ -53,6 +53,9 @@ enum Node {
     Option(usize),
 }
 
+/// `GeneralColorsPage`'s id.
+pub const GENERAL_COLORS: &str = "reference.settingsdialog.IDE.editor.colors.com.intellij.openapi.options.colors.pages.GeneralColorsPage";
+
 /// Another option was asked for: one of another page.
 pub struct GoToOption {
     pub page: &'static str,

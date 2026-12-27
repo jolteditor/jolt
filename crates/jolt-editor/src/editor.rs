@@ -17,7 +17,6 @@
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorPainter.java
 // - platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/indentGuide/IndentGuideRenderer.java
 // - platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/indentGuide/IndentGuides.java
-// - platform/platform-impl/src/com/intellij/openapi/editor/impl/stickyLines/VisualStickyLines.kt
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorMarkupModelImpl.kt
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorCaretPainter.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorView.java (caret metrics)
@@ -64,6 +63,7 @@ mod gutter_mouse;
 pub(crate) mod hard_wrap;
 pub(crate) mod highlighting;
 pub(crate) mod hover_popup;
+mod indent_guides;
 pub(crate) mod inlay_hints;
 pub(crate) mod inspection_popup;
 mod light_bulb;
@@ -89,6 +89,7 @@ pub(crate) mod semantic;
 mod separators;
 mod smart_typing;
 pub(crate) mod snippet;
+mod sticky_lines;
 mod stripe_hover;
 mod surrounding;
 mod tag_names;
@@ -127,6 +128,7 @@ use crate::letter_spacing::{self, Spacers};
 use crate::metrics::{EditorMetrics, Spacing};
 use crate::replacement::ReplacementPreview;
 use crate::search::{MATCHES_LIMIT, Search, SearchOptions, first_from};
+use indent_guides::indent_guides;
 use inlay_hints::{Gap, Gaps};
 use jolt_ui::balloon::Position as HintPosition;
 use jolt_ui::editor_hint::EditorHint;
@@ -431,7 +433,7 @@ pub struct EditMenuState {
 /// What an editor tells its owner.
 pub enum EditorEvent {
     /// The caret was led to another line, away from `from`, where Back returns.
-    Navigated { from: Position },
+    Navigated { from: crate::ViewState },
     /// Text has changed, including via undo or redo.
     DocumentChanged(crate::DocumentChange),
     /// A right click in the gutter at a window position, on a line: its popup menu
@@ -444,6 +446,8 @@ pub enum EditorEvent {
     BookmarkClicked { line: usize, click: gutter_icons::BookmarkClick },
     /// The editor content's popup, separate from the gutter (EditorImpl.invokePopupIfNeeded).
     ContentPopup { position: Point<Pixels> },
+    /// The menu of the sticky lines (`EditorStickyLinesSettings`).
+    StickyLinesPopup { position: Point<Pixels> },
     /// A click on a VCS marker (`LineStatusMarkerRendererWithPopupController.doAction`): the
     /// range, and where its popup shows in window coordinates, as wide as the text area there; or
     /// after the caret has gone to the range.
@@ -656,6 +660,7 @@ pub struct Editor {
     inlay_hints: inlay_hints::InlayHints,
     code_lenses: code_lens::CodeLenses,
     gaps: line_gaps::LineGaps,
+    sticky: sticky_lines::StickyLines,
     folding: folding::Folding,
     caret_memory: Vec<((Position, Position), each_caret::CaretMemory)>,
     /// An action runs for one of several carets.
@@ -1027,6 +1032,8 @@ impl EditorThumbnail {
 #[derive(Clone)]
 struct Frame {
     thumbnail: bool,
+    /// A line of the sticky lines panel (`EditorImpl.isStickyLinePainting`).
+    sticky: bool,
     /// A comparison's wavy lines, in place of what is folded.
     waves: Vec<unchanged_folds::Wave>,
     /// The lines without a number.
@@ -1625,6 +1632,7 @@ impl Editor {
             inlay_hints: Default::default(),
             code_lenses: Default::default(),
             gaps: Default::default(),
+            sticky: Default::default(),
             folding: Default::default(),
             in_tab: None,
             far_caret: Cell::new(px(0.)),
@@ -2997,7 +3005,7 @@ impl Editor {
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let (from, selected) = (self.caret, self.has_selection());
+        let (from, selected) = (self.saved_place(cx), self.has_selection());
         self.press_unchanged(event.position);
         self.mouse_pressed(event, window, cx);
         // `processMousePressed`: a click that only moves the caret is a navigation.
@@ -3549,9 +3557,9 @@ impl Editor {
     }
 
     fn perform_and_note(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
-        let from = self.caret;
+        let from = declarations::is_navigation(&action.id).then(|| self.saved_place(cx));
         self.joining_group(&action.id, |this| this.perform_action(action, window, cx));
-        if declarations::is_navigation(&action.id) {
+        if let Some(from) = from {
             self.navigated(from, cx);
         }
     }
@@ -4187,8 +4195,8 @@ impl Editor {
                 Some(([span((self.position_of(range.start), self.position_of(range.end)))], color))
             })
             .collect();
-        let near_offsets = crate::markup::lines_area(&self.document, near.start, near.end);
         Frame {
+            sticky: false,
             // `SimpleEditorPreview.navigate`: a click on any character of a sample chooses its key.
             has_link: self.link().is_some() || self.is_over_hint_link() || self.is_over_lens() || self.sample.is_some(),
             thumbnail: false,
@@ -4296,24 +4304,35 @@ impl Editor {
                 .pair
                 .map(|(left, right)| (pos(self.position_of(left)).line, pos(self.position_of(right)).line))
                 .filter(|(left, right)| left < right),
-            highlighters: self
-                .highlighters
-                .iter()
-                .chain(self.annotation_marks())
-                .chain(&self.bookmark_highlighters(cx))
-                .filter(|highlighter| highlighter.is_near(&near, &near_offsets))
-                .map(|highlighter| PaintedHighlighter {
-                    exact: match highlighter.target {
-                        crate::markup::TargetArea::Exact { start, end } => {
-                            let len = self.document.len_chars();
-                            Some(span((self.position_of(start.min(len)), self.position_of(end.min(len)))))
-                        }
-                        crate::markup::TargetArea::Lines { .. } => None,
-                    },
-                    highlighter: highlighter.clone(),
-                })
-                .collect(),
+            highlighters: self.painted_highlighters(&near, cx),
         }
+    }
+
+    /// The range highlighters of the lines `near`.
+    fn painted_highlighters(&self, near: &std::ops::Range<usize>, cx: &App) -> Vec<PaintedHighlighter> {
+        let projection = self.projection(cx);
+        let near_offsets = crate::markup::lines_area(&self.document, near.start, near.end);
+        let exact = |start: usize, end: usize| {
+            let len = self.document.len_chars();
+            let (a, b) = (self.position_of(start.min(len)), self.position_of(end.min(len)));
+            match &projection {
+                Some(view) => (view.visual(a), if a < b { view.visual_end(b) } else { view.visual(b) }),
+                None => (a, b),
+            }
+        };
+        self.highlighters
+            .iter()
+            .chain(self.annotation_marks())
+            .chain(&self.bookmark_highlighters(cx))
+            .filter(|highlighter| highlighter.is_near(near, &near_offsets))
+            .map(|highlighter| PaintedHighlighter {
+                exact: match highlighter.target {
+                    crate::markup::TargetArea::Exact { start, end } => Some(exact(start, end)),
+                    crate::markup::TargetArea::Lines { .. } => None,
+                },
+                highlighter: highlighter.clone(),
+            })
+            .collect()
     }
 
     /// Replaces the range highlighters (`MarkupModel.removeAllHighlighters`, then
@@ -4554,6 +4573,7 @@ impl Render for Editor {
         let parameters = self.render_parameters(cx);
         self.update_light_bulb(window, cx);
         let light_bulb = self.render_light_bulb(window, cx);
+        let sticky_lines = self.render_sticky_lines(&frame, gutter, window, cx);
         let preview = self.render_preview(window, cx);
         let arrows = self.fold_arrows(&gutter, window, cx);
         let folded_text = self.render_folded_text(window, cx);
@@ -4679,6 +4699,7 @@ impl Render for Editor {
                         )
                     }),
             )
+            .children(sticky_lines)
             .children(light_bulb)
             // An embedded editor has none of the file editor's decorations.
             .children(self.plain_bar.as_ref().filter(|_| self.excerpt.is_some()).map(|bar| scrollbar::overlay(bar, Axis::Vertical, false)))
@@ -5203,36 +5224,8 @@ impl Frame {
         let text_metrics = self.metrics.font;
         let carets = window.with_content_mask(Some(ContentMask { bounds: self.text_clip(text_area) }), |window| {
             let mut carets = Vec::new();
-            if !embedded
-                && decorations.indent_guides
-                && let Some(plain) = self.scheme.color("INDENT_GUIDE").map(hsla)
-            {
-                let caret_level = self.document.visual_column(self.caret.line, self.caret.column);
-                for IndentGuide { level, opening, start, end } in indent_guides(&self.document, first, last) {
-                    // `guideColor`: the pair of brackets' at the caret, the one the caret is at, or another.
-                    let indent = || self.document.line(opening).chars().take_while(|c| c.is_whitespace()).count();
-                    let at_caret = level == caret_level
-                        && (opening..end).contains(&self.caret.line)
-                        && (self.caret.line > opening || self.caret.column >= indent());
-                    let color = if self.brace_lines.is_some_and(|(line, _)| line == opening) {
-                        // Else the line marker's own color (`DefaultLineMarkerRenderer`).
-                        let marker = || {
-                            let attributes = self.scheme.attributes_or_fallback("MATCHED_BRACE_ATTRIBUTES")?;
-                            let color = attributes.background.or(attributes.foreground).map(hsla)?;
-                            Some(jolt_ui::color_util::shift(color, if cx.theme().is_dark() { 1.5 } else { 0.7 }))
-                        };
-                        self.scheme.color("MATCHED_BRACES_INDENT_GUIDE_COLOR").map(hsla).or_else(marker).unwrap_or(plain)
-                    } else if at_caret {
-                        self.scheme.color("SELECTED_INDENT_GUIDE").map_or(plain, hsla)
-                    } else {
-                        plain
-                    };
-                    // `getIndentGuideShift`: half a tab arrow's gap, which is 5 pixels at the default font size.
-                    let gap = (5. * f32::from(self.font_size) / DEFAULT_FONT_SIZE).round().max(1.);
-                    let left = text_x + px((self.metrics.space_width * level as f32).trunc() - (gap / 2.).trunc());
-                    window
-                        .paint_quad(fill(Bounds::new(point(left, line_top(start)), size(px(1.), line_top(end) - line_top(start))), color));
-                }
+            if !embedded && decorations.indent_guides {
+                self.paint_indent_guides((first, last), bounds, text_area, window, cx);
             }
             if self.has_separators && !embedded {
                 self.paint_separators((first, last), bounds, text_area, window);
@@ -5437,46 +5430,6 @@ impl Frame {
         self.paint_gaps(bounds, gutter.width, text_area, window);
         self.paint_carets(carets, point(text_x, line_top(0)), self.text_clip(text_area), window, cx);
 
-        if !embedded {
-            if settings.sticky_lines && first > 0 && first < self.document.line_count() {
-                let lines = match &self.projection {
-                    None => sticky_parents(&self.document, first),
-                    // Each at its first row, if that is out of the view.
-                    Some(view) => {
-                        let parents = sticky_parents(&view.source, view.logical(Position { line: first, column: 0 }).line);
-                        let rows = parents.into_iter().map(|line| view.visual(Position { line, column: 0 }).line);
-                        rows.filter(|row| *row < first).collect()
-                    }
-                };
-                let bg = self
-                    .scheme
-                    .color("STICKY_LINES_BACKGROUND")
-                    .map_or_else(|| jolt_ui::current_theme::editor::background(cx.theme()), hsla);
-                for (row, line) in lines.into_iter().enumerate() {
-                    let top = bounds.top() + line_height * row as f32;
-                    window.paint_quad(fill(Bounds::new(point(bounds.left(), top), size(bounds.size.width, line_height)), bg));
-                    let display = self.display_line(line, text_area.size.width);
-                    let (styles, ..) = self.wrap_signs(self.syntax_styles(line..line + 1, text_area.size.width), line..line + 1, cx);
-                    let styles = self.with_placeholders(styles, line..line + 1);
-                    let shaped = self.shape_line(line, &display, &styles, window);
-                    let base = f32::from(top) as i32 + self.metrics.ascent;
-                    let x_for_column = |column: usize, past_hints: bool| {
-                        let x = if past_hints { DisplayLine::x_past_hints } else { DisplayLine::x_for_column };
-                        text_x + x(&display, column, &shaped, &self.metrics)
-                    };
-                    window.with_content_mask(Some(ContentMask { bounds: self.text_clip(text_area) }), |window| {
-                        self.paint_effects(&[], &styles, line, top, text_x, x_for_column, window, cx);
-                        let origin = point(text_x + display.x, text_metrics.top_for_baseline(base));
-                        shaped.paint(origin, text_metrics.line_height(), window, cx);
-                        for (gap, left) in display.placed_gaps(&shaped, &self.metrics) {
-                            let Some(style) = &self.hint_style else { break };
-                            let (left, top) = (f32::from(text_x + left), f32::from(top));
-                            style.paint(gap.hint, &self.hints.hints[gap.hint], left, top, self.metrics.line_height, window, cx);
-                        }
-                    });
-                }
-            }
-        }
         if self.thumbnail {
             return;
         }
@@ -5732,7 +5685,9 @@ impl Frame {
         let line_height = self.line_height;
         let text_x = text_area.origin.x - self.scroll.x;
         let mut rows = Vec::new();
-        for line in start.line.max(first.saturating_sub(1))..=end.line.min(last) {
+        // The sticky lines panel shows no neighbor line, which the shape would go on in.
+        let (from, to) = if self.sticky { (first, last.max(1) - 1) } else { (first.saturating_sub(1), last) };
+        for line in start.line.max(from)..=end.line.min(to) {
             if line >= self.document.line_count() {
                 break;
             }
@@ -5744,7 +5699,9 @@ impl Frame {
             // The sign of a wrap isn't the text's.
             let text_end = || self.projection.as_ref().map_or_else(|| self.document.line_len(line), |view| view.row_end(line).0.column);
             let to = if line == end.line { end.column } else { text_end() };
-            let stub = if line < end.line { self.metrics.stub_width } else { 0. };
+            // `paintSelectionAfterLineEnd`: not on the sticky lines panel, where only the stub shows that a range goes on.
+            let goes_on = line < end.line && !(self.sticky && !self.hugs);
+            let stub = if goes_on { self.metrics.stub_width } else { 0. };
             // From after the hints at the range's start to before those at its end.
             let left = if line == start.line && start < end {
                 display.x_past_hints(from, &shaped, &self.metrics)
@@ -5757,7 +5714,7 @@ impl Frame {
                 display.x_for_column(to, &shaped, &self.metrics)
             };
             let (left, mut right) = (f32::from(text_x + left), f32::from(text_x + right) + stub);
-            if filled && !self.hugs && line < end.line {
+            if filled && !self.hugs && goes_on {
                 right = right.max(f32::from(text_area.right()));
             }
             let top = f32::from(bounds.origin.y + line_height * line as f32 - self.scroll.y);
@@ -6504,85 +6461,5 @@ impl EntityInputHandler for Editor {
     }
 }
 
-// VisualStickyLines uses language-provided scopes. Plain text uses indentation
-// ancestors, capped at EditorSettingsExternalizable.STICKY_LINES_LIMIT.
-fn sticky_parents(doc: &Document, first: usize) -> Vec<usize> {
-    let mut out = vec![];
-    let indent = |line: usize| {
-        let s = doc.line(line);
-        let body = s.trim_start();
-        (!body.is_empty()).then(|| crate::line_actions::visual_column(&s[..s.len() - body.len()], doc.tab_size()))
-    };
-    let mut level = indent(first).unwrap_or_default();
-    for i in (0..first).rev() {
-        if level == 0 || out.len() == 5 {
-            break;
-        }
-        if let Some(parent) = indent(i)
-            && parent < level
-        {
-            out.push(i);
-            level = parent;
-        }
-    }
-    out.reverse();
-    out
-}
-#[test]
-fn plain_text_sticky_scopes_skip_blank_lines() {
-    let doc = Document::from_text("outer\n    middle\n\n        child\nend");
-    assert_eq!(sticky_parents(&doc, 3), [0, 1]);
-    assert!(sticky_parents(&doc, 4).is_empty());
-}
-
 /// `FontPreferences.DEFAULT_FONT_SIZE`, with JetBrains Mono.
 const DEFAULT_FONT_SIZE: f32 = 13.;
-
-/// `IndentGuideDescriptor`, its lines those asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct IndentGuide {
-    level: usize,
-    /// The line above it, which it belongs to.
-    opening: usize,
-    start: usize,
-    end: usize,
-}
-
-// IndentGuides.buildDescriptors pushes the previous indentation on a jump of
-// more than one column. Stop looking back at the nearest top-level statement.
-fn indent_guides(doc: &Document, first: usize, last: usize) -> Vec<IndentGuide> {
-    let indent = doc.line_indents();
-    let start = (0..first.min(doc.line_count())).rev().find(|&i| indent(i) == Some(0)).unwrap_or(0);
-    let guide = |level, opening: usize, end| IndentGuide { level, opening, start: (opening + 1).max(first), end };
-    let mut result = vec![];
-    let mut stack: Vec<(usize, usize)> = vec![];
-    let mut prev = None;
-    for i in start..last.min(doc.line_count()) {
-        let Some(current) = indent(i) else { continue };
-        while let Some(&(level, begin)) = stack.last()
-            && current <= level
-        {
-            stack.pop();
-            if first < i {
-                result.push(guide(level, begin, i));
-            }
-        }
-        if let Some((level, line)) = prev
-            && level > 0
-            && current > level + 1
-        {
-            stack.push((level, line));
-        }
-        prev = Some((current, i));
-    }
-    result.extend(stack.into_iter().map(|(level, begin)| guide(level, begin, last)));
-    result
-}
-#[test]
-fn guides_follow_scopes_and_ignore_flat_alignment() {
-    let doc = Document::from_text("a\n    b\n        c\n        d\n    e");
-    assert_eq!(indent_guides(&doc, 0, 5), [IndentGuide { level: 4, opening: 1, start: 2, end: 4 }]);
-    assert_eq!(indent_guides(&doc, 3, 5), [IndentGuide { level: 4, opening: 1, start: 3, end: 4 }]);
-    let aligned = Document::from_text("            title\n            text");
-    assert!(indent_guides(&aligned, 0, 2).is_empty());
-}

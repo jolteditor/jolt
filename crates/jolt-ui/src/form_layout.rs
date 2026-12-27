@@ -19,6 +19,8 @@ use gpui::{AnyElement, App, IntoElement, ParentElement, SharedString, Styled, Wi
 pub const SMALL_GAP: f32 = 6.;
 pub const DEFAULT_GAP: f32 = 16.;
 pub const COMPONENT_GAP: f32 = 6.;
+/// `RightGap.COLUMNS`: between the columns of rows.
+pub const COLUMNS_GAP: f32 = 60.;
 /// `horizontalCommentGap`: from a component to the comment beside it (`Cell.commentRight`).
 pub const COMMENT_GAP: f32 = 12.;
 /// `MigLayout`'s gap between its cells where a layout sets none (`PlatformDefaults.setGridCellGap`).

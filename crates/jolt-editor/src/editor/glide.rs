@@ -75,6 +75,13 @@ impl Editor {
         self.gliding.glide.filter(|glide| glide.at == self.scroll).map_or(self.scroll, |glide| glide.to)
     }
 
+    /// Where the view stands as yet (`getVisibleArea`): what scrolls it since the last frame may be about to glide.
+    pub(super) fn standing_scroll(&self, cx: &App) -> Point<Pixels> {
+        let glides = |from: &Point<Pixels>| !duration(*from, self.scroll, self.metrics(cx).line_height as f32).is_zero();
+        let from = self.gliding.from.filter(|_| !self.gliding.still && self.glides(cx));
+        from.filter(glides).unwrap_or(self.scroll)
+    }
+
     /// Whether the view is on its way, or about to be.
     pub fn is_scrolling(&self) -> bool {
         self.gliding.from.is_some() || self.gliding.glide.is_some()

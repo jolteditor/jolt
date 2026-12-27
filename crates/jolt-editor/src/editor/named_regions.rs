@@ -50,7 +50,7 @@ impl Editor {
         if region.offset >= self.document.len_chars() {
             return;
         }
-        let from = self.caret;
+        let from = self.saved_place(cx);
         self.start_command();
         self.secondary.clear();
         self.anchor = None;

@@ -1272,6 +1272,7 @@ impl Workbench {
         let context = crate::main_menu::SearchContext {
             editor: self.editors.read(cx).edit_menu_state(window, cx),
             project_view: self.project_view.read(cx).toggles(cx),
+            sticky_language: self.editors.read(cx).sticky_language(cx),
         };
         crate::main_menu::set_search_context(context, cx);
     }

@@ -277,7 +277,7 @@ impl RecentLocations {
                 let edited = self.only_edited.then(|| area.read(cx).edited_files());
                 let mut files = crate::scratches::files();
                 files.retain(|file| edited.as_ref().is_none_or(|edited| edited.contains(file)));
-                files.into_iter().map(|path| Place { path, line: 0, column: 0, time: None }).collect()
+                files.into_iter().map(|path| Place { path, line: 0, column: 0, time: None, view: None }).collect()
             }
         };
         for place in places {

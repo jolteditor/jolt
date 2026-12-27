@@ -616,7 +616,7 @@ impl State {
                     let actions: Vec<String> = actions.filter_map(|id| id.as_str().map(str::to_owned)).collect();
                     return jolt_workbench::debug_typing(window, &part("text"), &part("keys"), &actions, cx);
                 }
-                // eoffset: the selected editor's scroll offsets and caret.
+                // eoffset: the selected editor's scroll offsets, caret and sticky lines.
                 "eoffset" => return jolt_workbench::debug_view(window, cx),
                 // eoffsetat X Y: the scroll offsets and caret of the comparison's side at a point.
                 "eoffsetat" => return jolt_workbench::debug_comparison_view(window, at()?, cx),

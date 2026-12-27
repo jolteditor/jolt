@@ -13,6 +13,7 @@ jolt-actions.workspace = true
 jolt-editor.workspace = true
 jolt-git.workspace = true
 jolt-icons.workspace = true
+jolt-syntax.workspace = true
 jolt-theme.workspace = true
 jolt-ui.workspace = true
 log.workspace = true

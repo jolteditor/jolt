@@ -912,19 +912,44 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **IntelliJ** starts a guide at the preceding indentation when the next line increases by more
   than one column. It skips column zero. See
   `platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/indentGuide/IndentGuides.java`.
-- **Jolt** follows that rule for plain text in `jolt_editor::editor::indent_guides`. It avoids
+- **Jolt** follows that rule in `crates/jolt-editor/src/editor/indent_guides.rs`. It avoids
   extra guides on aligned text. A one-space nesting step also gets no guide.
 - **Fork** could support single-column indentation when the user explicitly selects that style.
 
-### Sticky lines without a language model
+### Sticky lines lose the hover after scrolling
 
-- **IntelliJ** takes sticky regions from language support and limits visible parents in
-  `platform/platform-impl/src/com/intellij/openapi/editor/impl/stickyLines/VisualStickyLines.kt`.
-- **Jolt** uses the same five-line default limit in `jolt_editor::editor::sticky_parents`.
-  The opt-in plain-text fallback infers parents from indentation and can mistake aligned text
-  for a scope.
-- **Fork** could use LSP document symbols or folding ranges when available and let users choose
-  whether to use the indentation fallback.
+- **IntelliJ:** after a scroll no sticky line is highlighted under the mouse until it enters another one, though a click still works
+  (`StickyLineComponent.setLine` in `platform/platform-impl/src/com/intellij/openapi/editor/impl/stickyLines/ui/StickyLineComponent.kt`).
+- **Jolt:** `crates/jolt-editor/src/editor/sticky_lines.rs`.
+- **Fork:** highlight the line that is under the mouse.
+
+### Sticky lines draw the selection as if unfocused
+
+- **IntelliJ:** what is selected has the color for editors without the focus, also in the one with it, and the lines always show
+  their start, however far the text is scrolled sideways (`paintStickyLine` in the same file).
+- **Jolt:** `crates/jolt-editor/src/editor/sticky_lines.rs`, `sticky_frame`.
+- **Fork:** the selection's usual color.
+
+### One sticky line per row, the first scope's
+
+- **IntelliJ:** when several blocks start on one row, only the first counts; if that ends early, the row doesn't stick for the longer
+  one (`VisualStickyLines.kt` in the same folder).
+- **Jolt:** `crates/jolt-editor/src/editor/sticky_lines.rs`.
+- **Fork:** let the one that ends last count.
+
+### Scrolling to the caret expects the sticky lines of the old place
+
+- **IntelliJ:** `ScrollingModelImpl.stickyPanelAdjust` keeps the caret clear of the sticky lines as they are before the scroll. At the new
+  place there may be more, which cover it, or fewer, which leave a gap.
+- **Jolt:** `crates/jolt-editor/src/editor/scrolling.rs`.
+- **Fork:** take the height that they will have there.
+
+### The Sticky Lines page accepts any number without a sign
+
+- **IntelliJ:** the page doesn't register its validators, so a number that isn't between 1 and 20 isn't outlined in red. It is left
+  out at OK (`StickyLinesConfigurable.kt` in the `configurable` folder beside it).
+- **Jolt:** `crates/jolt-settings/src/pages/sticky_lines.rs`.
+- **Fork:** outline it, as the other pages do.
 
 ### Scrollbar fades can miss their final frame
 

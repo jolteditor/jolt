@@ -1,6 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/ScrollPositionCalculatorImpl.kt
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/ScrollingModelImpl.java (stickyPanelAdjust)
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorImpl.java (processMouseDragged, ScrollingTimer)
 // - platform/ide-core-impl/src/com/intellij/openapi/editor/ex/EditorSettingsExternalizable.java (the scroll offsets)
 
@@ -147,23 +148,27 @@ impl Editor {
         let around = settings.vertical_offset as usize;
         let visual = |p: Position| projection.as_ref().map_or(p, |view| view.visual(p)).line;
         let line = if position == self.caret { self.shown_caret(projection.as_deref()).line } else { visual(position) };
-        // `addVerticalOffsetToPosition`: counted from the whole line's ends when it is wrapped.
+        // `stickyPanelAdjust`: the view ends where the sticky lines do, and what is to show is as much higher.
+        let covered = self.sticky_lines_height(cx);
+        let y = line as i32 * line_height - covered;
+        // `addVerticalOffsetToPosition`: from the row that is there then, and the whole line's ends when it is wrapped.
+        let line = (y.max(0) / line_height) as usize;
         let (first, last) = match projection.as_ref().filter(|_| self.soft_wraps()) {
             Some(view) => {
-                let end = self.document.line_len(position.line);
-                let above = visual(Position { column: 0, ..position }).saturating_sub(around);
+                let whole = view.logical(Position { line: view.text_row(line), column: 0 }).line;
+                let above = visual(Position { line: whole, column: 0 }).saturating_sub(around);
                 let above = view.logical(Position { line: above, column: 0 });
-                (visual(Position { column: 0, ..above }), visual(Position { column: end, ..position }) + around)
+                let end = Position { line: whole, column: self.document.line_len(whole) };
+                (visual(Position { column: 0, ..above }), visual(end) + around)
             }
             None => (line.saturating_sub(around), line + around),
         };
-        Vertical {
-            y: line as i32 * line_height,
-            line_height,
-            bounds: (first as i32 * line_height, (last as i32 + 1) * line_height),
-            height: f32::from(self.painted.get().size.height) as i32,
-            settings,
-        }
+        let bounds = match around {
+            0 => (y, y + line_height),
+            _ => (first as i32 * line_height, (last as i32 + 1) * line_height),
+        };
+        let height = f32::from(self.painted.get().size.height) as i32 - covered;
+        Vertical { y, line_height, bounds, height, settings }
     }
 
     /// `scrollToCaret(ScrollType.RELATIVE)`: scrolls just enough to show the caret and what is

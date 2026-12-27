@@ -300,6 +300,14 @@ impl Document {
         syntax.separators(&self.code(), bytes).into_iter().map(|byte| self.rope.byte_to_char(byte.min(self.rope.len_bytes()))).collect()
     }
 
+    /// The parts over several lines that touch the characters `range`, by their starts.
+    pub(crate) fn scopes(&self, range: std::ops::Range<usize>) -> Vec<std::ops::Range<usize>> {
+        let Some(syntax) = &self.syntax else { return Vec::new() };
+        let bytes = self.rope.char_to_byte(range.start)..self.rope.char_to_byte(range.end);
+        let char = |byte: usize| self.rope.byte_to_char(byte.min(self.rope.len_bytes()));
+        syntax.scopes(&self.code(), bytes).into_iter().map(|scope| char(scope.start)..char(scope.end)).collect()
+    }
+
     /// The strings, characters and comments that touch the characters `range`.
     pub fn literals(&self, range: std::ops::Range<usize>) -> Vec<(std::ops::Range<usize>, jolt_syntax::Literal)> {
         let Some(syntax) = &self.syntax else { return Vec::new() };

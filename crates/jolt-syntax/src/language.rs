@@ -239,6 +239,20 @@ impl Language {
         }
     }
 
+    /// The languages whose files have [`crate::Scope`]s.
+    pub fn with_scopes() -> impl Iterator<Item = &'static Self> {
+        LANGUAGES.iter().filter(|language| language.of_scopes().is_some_and(|other| other.name == language.name))
+    }
+
+    /// The language that its scopes are set up by (`StickyLinesLanguageSupport.supportedLang`), if it has any.
+    pub fn of_scopes(&self) -> Option<&'static Self> {
+        match self.name {
+            "bash" | "markdown" | "markdown_inline" | "text" | "toml" => None,
+            "tsx" => Self::named("typescript"),
+            name => LANGUAGES.iter().find(|language| language.name == name),
+        }
+    }
+
     const fn aliases(mut self, aliases: &'static [&'static str]) -> Self {
         self.aliases = aliases;
         self

@@ -120,7 +120,10 @@ impl CompletionPopupPage {
     }
 
     pub fn is_modified(&self, cx: &App) -> bool {
-        self.current(cx) != CompletionSettings::get(cx)
+        let settings = CompletionSettings::get(cx);
+        self.current(cx) != settings
+            || int_text_field::is_changed(&self.documentation_delay, settings.documentation_delay_ms, cx)
+            || int_text_field::is_changed(&self.parameter_info_delay, settings.parameter_info_delay_ms, cx)
     }
 
     pub fn apply(&mut self, cx: &mut Context<Self>) {

@@ -545,7 +545,7 @@ pub fn debug_view(window: &mut gpui::Window, cx: &mut App) -> Result<String, Str
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
-    Ok(editor.read(cx).view_state(cx))
+    Ok(format!("{} sticky: {}", editor.read(cx).view_state(cx), editor.read(cx).debug_sticky_lines()))
 }
 
 /// For the debug port: the same of the side of the selected comparison that is at a point.

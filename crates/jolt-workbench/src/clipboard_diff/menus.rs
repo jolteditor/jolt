@@ -186,10 +186,8 @@ impl ClipboardDiff {
     fn has_history(&self, side: usize) -> bool {
         match &self.revisions[side] {
             Some((Revision::Commit(_), path)) => jolt_git::Repository::discover(path).is_some(),
-            // `doCreateAnnotationsLoader`: neither unversioned, added nor ignored.
-            Some((Revision::Local, path)) => FileContext::read(path, false, false)
-                .vcs
-                .is_some_and(|vcs| vcs.tracked && !vcs.ignored && !vcs.statuses.contains(&jolt_git::FileStatus::Added)),
+            // `doCreateAnnotationsLoader`.
+            Some((Revision::Local, path)) => FileContext::read(path, false, false).vcs.is_some_and(|vcs| vcs.has_history()),
             Some((Revision::Staged, _)) | None => false,
         }
     }

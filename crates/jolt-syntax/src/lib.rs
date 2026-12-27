@@ -15,6 +15,7 @@ mod markup;
 mod moving;
 mod place;
 mod postfix;
+mod scopes;
 mod separators;
 mod surrounding;
 mod tag_pairs;
@@ -44,6 +45,7 @@ pub use language::{Language, XML_EXTENSIONS};
 pub use moving::{Between, Indent, Moved, Movement, element_movement};
 pub use place::{CodePlace, Owners, PlaceKind, Variable};
 pub use postfix::{Candidate, Creates};
+pub use scopes::Scope;
 pub use surrounding::{Declared, Expression, Place, Sort, Statements, Surroundable, Values};
 pub use tag_pairs::{TagBracket, TagPair};
 pub use tags::{TagPart, Tags};
@@ -421,7 +423,12 @@ fn embedded_trees(
 }
 
 /// Calls `show` with the text's tree, once it is parsed, and those of the texts in it.
-fn for_each_tree(syntax: &Syntax, rope: &Rope, mut show: impl FnMut(&'static str, &Tree)) {
+fn for_each_tree(syntax: &Syntax, rope: &Rope, show: impl FnMut(&'static str, &Tree)) {
+    for_each_tree_in(syntax, rope, &(0..rope.len_bytes()), show);
+}
+
+/// The same with the trees of those texts in it that touch `range`.
+fn for_each_tree_in(syntax: &Syntax, rope: &Rope, range: &Range<usize>, mut show: impl FnMut(&'static str, &Tree)) {
     let Some(parsed) = syntax.parsed.get() else { return };
     let mut open = vec![(syntax.language, parsed.tree.clone(), 0)];
     while let Some((language, tree, depth)) = open.pop() {
@@ -429,10 +436,7 @@ fn for_each_tree(syntax: &Syntax, rope: &Rope, mut show: impl FnMut(&'static str
         if depth < MAX_DEPTH
             && let Some(config) = language.config()
         {
-            let range = 0..rope.len_bytes();
-            open.extend(
-                embedded_trees(config, &tree, rope, &range, parsed).into_iter().map(|(language, tree)| (language, tree, depth + 1)),
-            );
+            open.extend(embedded_trees(config, &tree, rope, range, parsed).into_iter().map(|(language, tree)| (language, tree, depth + 1)));
         }
     }
 }

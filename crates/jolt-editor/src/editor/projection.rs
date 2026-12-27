@@ -339,7 +339,7 @@ pub(super) fn wrapped_lines(doc: &Document, room: Room, indent: Indent) -> usize
 }
 
 impl Projection {
-    fn build(
+    pub fn build(
         source: Arc<Document>,
         room: impl Into<Room>,
         folded: &[(Range<usize>, SharedString)],
@@ -577,8 +577,12 @@ impl Projection {
     }
     /// `FoldingModel.isOffsetCollapsed`.
     pub fn is_folded(&self, offset: usize) -> bool {
+        self.fold_at(offset).is_some()
+    }
+    /// `FoldingModelInternal.getCollapsedRegionAtOffset`.
+    pub fn fold_at(&self, offset: usize) -> Option<&Range<usize>> {
         let next = self.folds.0.partition_point(|(fold, _)| fold.start <= offset);
-        next > 0 && offset < self.folds.0[next - 1].0.end
+        self.folds.0[..next].last().map(|(fold, _)| fold).filter(|fold| offset < fold.end)
     }
     pub fn logical(&self, p: Position) -> Position {
         let (line, column) = self.source.position_of(self.source_of(self.doc.char_index(p.line, p.column)));

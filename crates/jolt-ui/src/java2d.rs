@@ -15,7 +15,15 @@ use gpui::{App, Background, Bounds, DevicePixels, Global, Hsla, Pixels, RenderIm
 
 /// `GradientPaint` from the color `from` at `p0` to `to` at `p1`, for a box of `size` whose coordinates these are: the first
 /// color before `p0`, the second one after `p1`.
+///
+/// Java2D's accelerated pipelines mix colors multiplied by their alpha, gpui mixes them as they are. For a color that fades out
+/// it is the same if the transparent end has its color.
 pub fn gradient_paint(size: (f32, f32), p0: (f32, f32), from: Hsla, p1: (f32, f32), to: Hsla) -> Background {
+    let (from, to) = match (from.a == 0., to.a == 0.) {
+        (true, false) => (to.alpha(0.), to),
+        (false, true) => (from, from.alpha(0.)),
+        _ => (from, to),
+    };
     let direction = (p1.0 - p0.0, p1.1 - p0.1);
     let at = |point| gradient_stop(point, size, direction);
     gpui::linear_gradient(gradient_angle(size, direction), gpui::linear_color_stop(from, at(p0)), gpui::linear_color_stop(to, at(p1)))

@@ -26,7 +26,7 @@ impl Editor {
                 let len = this.document.len_chars();
                 let target = next_place(&offsets, this.caret_offset(), down, |offset| this.position_of(offset.min(len)).line);
                 let Some(target) = target else { return };
-                let from = this.caret;
+                let from = this.saved_place(cx);
                 this.secondary.clear();
                 this.anchor = None;
                 this.column_mode = false;
@@ -42,8 +42,8 @@ impl Editor {
 
     /// Tells the owner that the caret was led away from `from`, for Back to return there
     /// (`IdeDocumentHistory.includeCurrentCommandAsNavigation`).
-    pub(super) fn navigated(&self, from: Position, cx: &mut Context<Self>) {
-        if self.caret.line != from.line {
+    pub(super) fn navigated(&self, from: crate::ViewState, cx: &mut Context<Self>) {
+        if self.caret.line != from.caret().0 {
             cx.emit(EditorEvent::Navigated { from });
         }
     }

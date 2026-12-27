@@ -26,7 +26,25 @@ pub struct ViewState {
     folds: Vec<KeptFold>,
 }
 
+impl ViewState {
+    /// The caret's line and column.
+    pub fn caret(&self) -> (usize, usize) {
+        self.carets.last().map_or((0, 0), |places| places[0])
+    }
+
+    /// `canBeMergedWith`: the same carets, each less than `distance` lines away.
+    pub fn is_near(&self, other: &Self, distance: usize) -> bool {
+        let is_near = |([(line, _), ..], [(other, _), ..]): (&[(usize, usize); 3], &[(usize, usize); 3])| line.abs_diff(*other) < distance;
+        self.carets.len() == other.carets.len() && self.carets.iter().zip(&other.carets).all(is_near)
+    }
+}
+
 impl Editor {
+    /// The state for `FileEditorStateLevel.NAVIGATION`, which has nothing of what is folded.
+    pub fn saved_place(&self, cx: &App) -> ViewState {
+        ViewState { folds: Vec::new(), ..self.saved_view(cx) }
+    }
+
     /// `TextEditorProvider.getStateImpl`.
     pub fn saved_view(&self, cx: &App) -> ViewState {
         let place = |place: Position| (place.line, place.column);
@@ -40,6 +58,24 @@ impl Editor {
 
     /// `TextEditorProvider.setStateImpl`, now or once the editor has a size.
     pub fn restore_view(&mut self, state: &ViewState, cx: &mut Context<Self>) {
+        self.restore_carets(state, cx);
+        self.keep_folds(state.folds.clone(), cx);
+        self.scroll_to_view(state, cx);
+    }
+
+    /// The same for a place of the navigation history: what is folded stays, but for what hides a caret.
+    pub fn restore_place(&mut self, state: &ViewState, cx: &mut Context<Self>) {
+        self.start_command();
+        // Closes what a caret that moves closes.
+        self.move_caret(self.caret, cx);
+        self.restore_carets(state, cx);
+        for own in self.carets() {
+            self.layout.reveal(self.char_index(own.caret));
+        }
+        self.scroll_to_view(state, cx);
+    }
+
+    fn restore_carets(&mut self, state: &ViewState, cx: &mut Context<Self>) {
         let place = |(line, column): (usize, usize)| {
             let line = line.min(self.document.line_count() - 1);
             Position { line, column: column.min(self.document.line_len(line)) }
@@ -61,7 +97,9 @@ impl Editor {
         self.beside_wrap = None;
         self.put_carets(carets, primary);
         self.merge_carets();
-        self.keep_folds(state.folds.clone(), cx);
+    }
+
+    fn scroll_to_view(&mut self, state: &ViewState, cx: &mut Context<Self>) {
         self.center_pending = false;
         self.from_top_pending = Some(state.from_top);
         if self.painted.get().size.height > px(0.) {
@@ -155,6 +193,29 @@ mod tests {
             .update(cx, |editor, _, cx| {
                 editor.restore_view(&state, cx);
                 assert_eq!(editor.caret, Position { line: 0, column: 0 });
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_place_leaves_the_folds_but_for_those_over_a_caret(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let window = editor(TEXT, cx);
+        window
+            .update(cx, |editor, _, cx| {
+                let at = |line, column| (Position { line, column }, Position { line, column });
+                editor.take_found(folds(TEXT), cx);
+                editor.layout.folds.0.iter_mut().for_each(|region| region.collapsed = false);
+                editor.put_carets(vec![at(2, 4)], 0);
+                let inside = editor.saved_place(cx);
+                editor.put_carets(vec![at(7, 1)], 0);
+                let below = editor.saved_place(cx);
+                assert!(inside.is_near(&below, 6) && !inside.is_near(&below, 5));
+                editor.layout.folds.0.iter_mut().for_each(|region| region.collapsed = true);
+                editor.restore_place(&below, cx);
+                assert_eq!((editor.caret, collapsed(editor)), (Position { line: 7, column: 1 }, vec![true, true]));
+                editor.restore_place(&inside, cx);
+                assert_eq!((editor.caret, collapsed(editor)), (Position { line: 2, column: 4 }, vec![false, true]));
             })
             .unwrap();
     }

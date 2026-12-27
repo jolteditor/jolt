@@ -27,6 +27,7 @@ pub struct IntTextField {
     range: Option<RangeInclusive<i32>>,
     keyboard_step: Option<i32>,
     enabled: bool,
+    shows_errors: bool,
 }
 
 /// What a field's `ComponentValidator` keeps between frames.
@@ -35,6 +36,11 @@ pub struct IntTextField {
 /// leave the setting as it was.
 pub fn value(field: &Entity<TextField>, range: Option<&RangeInclusive<i32>>, cx: &App) -> Option<i32> {
     parse(field.read(cx).text(), range)
+}
+
+/// Whether `field` has another text than `value`'s: what `bindIntText` binds are the texts, so a wrong one is a change too.
+pub fn is_changed(field: &Entity<TextField>, value: impl ToString, cx: &App) -> bool {
+    field.read(cx).text() != value.to_string()
 }
 
 fn parse(text: &str, range: Option<&RangeInclusive<i32>>) -> Option<i32> {
@@ -65,7 +71,7 @@ fn stepped(text: &str, step: i32, range: Option<&RangeInclusive<i32>>) -> Option
 
 impl IntTextField {
     pub fn new(field: Entity<TextField>, width: f32) -> Self {
-        Self { field, width, range: None, keyboard_step: None, enabled: true }
+        Self { field, width, range: None, keyboard_step: None, enabled: true, shows_errors: true }
     }
 
     /// The numbers it takes.
@@ -85,6 +91,12 @@ impl IntTextField {
         self
     }
 
+    /// Shows nothing about a wrong text, as on a page that doesn't call `DialogPanel.registerValidators`.
+    pub fn without_errors(mut self) -> Self {
+        self.shows_errors = false;
+        self
+    }
+
     /// What is wrong with the text (`validationOnInput`).
     fn error(&self, cx: &App) -> Option<SharedString> {
         let text = self.field.read(cx).text();
@@ -101,7 +113,7 @@ impl IntTextField {
 
 impl RenderOnce for IntTextField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let error = self.error(cx);
+        let error = self.error(cx).filter(|_| self.shows_errors);
         let id = ("int-text-field", self.field.entity_id().as_u64());
         let tooltip = window.use_keyed_state(id, cx, |_, cx| {
             // The page is gone, or shows something else.

@@ -16,7 +16,7 @@ use model::SchemeOption;
 use preview::{Customization, GENERAL_CUSTOMIZATION, SampleText};
 
 pub use model::ColorSchemesModel;
-pub use page::{ColorSchemePage, GoToOption, search_hits};
+pub use page::{ColorSchemePage, GENERAL_COLORS, GoToOption, search_hits};
 pub use root::{ColorSchemesPage, search_hits as root_search_hits};
 pub use schemes::ColorSchemesPanel;
 

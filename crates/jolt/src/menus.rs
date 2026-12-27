@@ -115,9 +115,10 @@ pub fn init(cx: &mut App) {
         install(cx);
     })
     .detach();
-    // What Compact Mode, Enable Command Completion and Distraction Free Mode show as checked.
+    // What Compact Mode, Enable Command Completion, Show Sticky Lines and Distraction Free Mode show as checked.
     cx.observe_global::<jolt_settings::AppearanceOptions>(jolt_workbench::main_menu::rebuild_soon).detach();
     cx.observe_global::<jolt_editor::CompletionSettings>(jolt_workbench::main_menu::rebuild_soon).detach();
+    cx.observe_global::<jolt_editor::EditorSettings>(jolt_workbench::main_menu::rebuild_soon).detach();
     cx.observe_global::<jolt_editor::ViewMode>(jolt_workbench::main_menu::rebuild_soon).detach();
     install(cx);
 }
@@ -469,10 +470,7 @@ fn perform(id: &str, cx: &mut App) {
             if let Some(on) = editor_option(id, &mut settings) {
                 *on = !*on;
             }
-            cx.set_global(settings);
-            jolt_settings::save(cx);
-            set_menus(cx);
-            cx.refresh_windows();
+            jolt_settings::set_editor_settings(settings, cx);
         }
         _ if jolt_workbench::choose_frame_option(id, cx) => {}
         // Nothing handles it: the keystroke's next binding gets its turn, as a dialog's Enter after

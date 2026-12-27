@@ -45,6 +45,7 @@ mod places;
 pub(crate) mod revision_files;
 mod scratches;
 mod staged_documents;
+mod sticky_lines;
 pub(crate) use line_status::{FileChanges, changed_lines, changes_of, line_status_ranges, roll_back_changes};
 pub(crate) mod storage;
 mod tab_drag;
@@ -905,7 +906,7 @@ impl EditorArea {
                     }
                     // `trackMouseClick`: a press in the editor closes the marker popup.
                     EditorEvent::MousePressed => this.close_line_status_popup(cx),
-                    EditorEvent::Navigated { from } => this.left(&editor, *from),
+                    EditorEvent::Navigated { from } => this.left(&editor, from.clone()),
                     EditorEvent::DragFocused => {
                         let shows = |content: &TabContent| matches!(content, TabContent::Editor(e) if *e == editor);
                         let place = this.tabs.iter().enumerate().find_map(|(index, tab)| {
@@ -1012,6 +1013,14 @@ impl EditorArea {
                                         );
                                     })
                                     .ok();
+                            });
+                        });
+                    }
+                    EditorEvent::StickyLinesPopup { position } => {
+                        let (position, owner) = (*position, cx.weak_entity());
+                        cx.defer(move |cx| {
+                            cx.with_window(editor.entity_id(), |window, cx| {
+                                owner.update(cx, |this, cx| this.show_sticky_lines_popup(editor, position, window, cx)).ok();
                             });
                         });
                     }
@@ -1286,21 +1295,16 @@ impl EditorArea {
     }
 
     fn gutter_entries(&self, editor: &Entity<Editor>, path: &Path, line: usize, cx: &App) -> Vec<jolt_ui::popup_menu::MenuEntry> {
-        // `AnnotateToggleAction`: for a file under Git, "Annotate with Git Blame"
-        // (`GitAnnotationProvider.getCustomActionName`), checked while the annotation shows.
         let bookmark = self.line_bookmark_state(path, line, cx);
         // `AnnotateVcsVirtualFileAction` for a file's revision.
         let is_revision = self.revisions.get(path).is_some();
-        let in_git = is_revision || jolt_git::Repository::discover(path).is_some();
+        let vcs = || crate::context_menus::FileContext::read(path, false, false).vcs;
+        let has_history = is_revision || vcs().is_some_and(|vcs| vcs.has_history());
         let annotated = editor.read(cx).has_annotation();
         let line_numbers = jolt_editor::EditorSettings::get(cx).line_numbers;
         present(ActionGroups::entries_at("EditorGutterPopupMenu", "ICON_NAVIGATION_SECONDARY_BUTTON", cx), &|item| {
             match item.id.as_ref() {
-                "Annotate" if in_git => {
-                    item.text = "Annotate with Git Blame".into();
-                    item.set_enabled(true);
-                    item.icon = if annotated { MenuIcon::Checked } else { MenuIcon::Unchecked };
-                }
+                "Annotate" => return crate::context_menus::present_annotate(item, has_history, annotated),
                 // Jolt's bookmarks are for files on the disk.
                 id if crate::bookmarks::is_action(id) => {
                     let shown = bookmark.present_item(item, cx);
@@ -1422,6 +1426,10 @@ impl EditorArea {
             }
             "Vcs.RollbackChangedLines" | "Vcs.ShowDiffChangedLines" => self.act_on_selected_changes(&action.id, window, cx),
             "GotoLine" => self.perform_goto_line(window, cx),
+            id if sticky_lines::ACTIONS.contains(&id) => {
+                let TabContent::Editor(editor) = &tab.content else { return cx.propagate() };
+                self.perform_sticky_lines(id, &editor.clone(), window, cx);
+            }
             id if crate::bookmarks::is_action(id) => {
                 let content = self.floating_side(window).and_then(|side| tab.mirrors.get(&side)).unwrap_or(&tab.content);
                 let TabContent::Editor(editor) = content else { return cx.propagate() };

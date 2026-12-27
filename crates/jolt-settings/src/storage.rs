@@ -22,6 +22,7 @@ use jolt_editor::completion_statistics::{Choices, CompletionStatistics};
 use jolt_editor::feature_usage::{FeatureUsage, Statistics};
 use jolt_editor::live_templates::ExpandKey;
 use jolt_editor::postfix::{Body, Condition, OwnTemplate, PostfixSettings};
+use jolt_editor::settings::STICKY_LINES_RANGE;
 use jolt_editor::{
     CodeEditingSettings, CodeFoldingSettings, CompletionSettings, EditorSettings, GeneralSettings, SmartBackspace, SmartKeysSettings,
     StripSpaces,
@@ -265,7 +266,16 @@ pub fn load(cx: &mut App) {
         }
         let options = EditorAppearanceOptions::from_json(editor);
         options.apply_to(&mut settings);
-        settings.sticky_lines = editor.get("stickyLines").and_then(Value::as_bool).unwrap_or(false);
+        // Not the "stickyLines" of earlier versions, which had something else and wrote it as off for everyone.
+        if let Some(value) = editor.get("showStickyLines").and_then(Value::as_bool) {
+            settings.sticky_lines = value;
+        }
+        if let Some(limit) = editor.get("stickyLinesLimit").and_then(Value::as_u64) {
+            settings.sticky_lines_limit = limit.clamp(*STICKY_LINES_RANGE.start() as u64, *STICKY_LINES_RANGE.end() as u64) as usize;
+        }
+        if let Some(languages) = editor.get("languagesWithoutStickyLines").and_then(Value::as_array) {
+            settings.languages_without_sticky_lines = languages.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+        }
         cx.set_global(settings);
         cx.set_global(options);
     }
@@ -800,6 +810,13 @@ fn set_property(path: &Path, key: &str, value: Value) {
     }
 }
 
+/// Uses these settings of the editors from now on.
+pub fn set_editor_settings(settings: EditorSettings, cx: &mut App) {
+    cx.set_global(settings);
+    save(cx);
+    cx.refresh_windows();
+}
+
 /// Writes the applied settings.
 pub fn save(cx: &App) {
     let theme = cx.theme();
@@ -863,7 +880,11 @@ pub fn save(cx: &App) {
     appearance.whitespaces = settings.whitespaces;
     appearance.indent_guides = settings.indent_guides;
     let mut editor = appearance.to_json();
-    editor.insert("stickyLines".into(), json!(settings.sticky_lines));
+    editor.insert("showStickyLines".into(), json!(settings.sticky_lines));
+    editor.insert("stickyLinesLimit".into(), json!(settings.sticky_lines_limit));
+    if !settings.languages_without_sticky_lines.is_empty() {
+        editor.insert("languagesWithoutStickyLines".into(), json!(settings.languages_without_sticky_lines));
+    }
     editor.insert("blinkCaret".into(), json!(settings.blink_caret));
     editor.insert("blinkPeriod".into(), json!(settings.blink_period_ms));
     editor.insert("lineNumbers".into(), json!(settings.line_numbers));

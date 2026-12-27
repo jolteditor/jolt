@@ -147,7 +147,10 @@ impl TabsPage {
         self.preferred
     }
     pub fn is_modified(&self, cx: &App) -> bool {
-        self.options(cx) != TabOptions::get(cx) || self.preview != cx.try_global::<PreviewTabs>().is_some_and(|v| v.0)
+        let options = TabOptions::get(cx);
+        self.options(cx) != options
+            || int_text_field::is_changed(&self.limit, options.limit, cx)
+            || self.preview != cx.try_global::<PreviewTabs>().is_some_and(|v| v.0)
     }
     pub fn apply(&mut self, cx: &mut Context<Self>) {
         let options = self.options(cx);
