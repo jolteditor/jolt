@@ -60,7 +60,10 @@ impl EventEmitter<SearchHistoryEvent> for SearchHistory {}
 impl SearchHistory {
     pub fn new(field: &Entity<TextField>, texts: Vec<String>, cx: &mut App) -> Entity<Self> {
         let field = field.clone();
-        field.update(cx, |field, _| field.claim_keys(&["alt-up", "alt-down"]));
+        field.update(cx, |field, _| {
+            field.claim_keys(&["alt-up", "alt-down"]);
+            field.clear_on_escape();
+        });
         cx.new(|_| Self {
             field,
             texts,
@@ -201,7 +204,7 @@ impl SearchHistory {
     /// Gives the field in `element`, which is as large as the field, its history: its keys, the press on its icon and its list.
     pub fn install<E: InteractiveElement + ParentElement>(this: &Entity<Self>, element: E) -> E {
         let (keys, mouse) = (this.clone(), this.clone());
-        element
+        crate::popup_window::opens_popup(element)
             .capture_key_down(move |event, window, cx| keys.update(cx, |this, cx| this.key(event, window, cx)))
             .capture_any_mouse_down(move |event, window, cx| {
                 if event.button == MouseButton::Left {

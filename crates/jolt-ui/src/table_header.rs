@@ -271,32 +271,6 @@ pub fn resize_subsequent(columns: &[ColumnSpec], column: usize, width: f32) -> V
     widths
 }
 
-/// The rest of a drag that a press on `view` began, which goes on past the table: `dragged` with
-/// each move of the pointer, `released` with the button's release. Listened
-/// for whenever the table draws, not only once a frame has drawn with a drag under way: a quick
-/// click (a trackpad tap) releases before the next frame, and the drag would never end.
-pub fn track_drag<V: 'static>(
-    view: gpui::Entity<V>,
-    dragged: impl Fn(&mut V, &gpui::MouseMoveEvent, &mut gpui::Window, &mut gpui::Context<V>) + 'static,
-    released: impl Fn(&mut V, &gpui::MouseUpEvent, &mut gpui::Window, &mut gpui::Context<V>) + 'static,
-) -> impl gpui::IntoElement {
-    use gpui::Styled as _;
-    let listen = move |_, _, window: &mut gpui::Window, _: &mut gpui::App| {
-        let moved = view.clone();
-        window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
-            if phase == gpui::DispatchPhase::Bubble {
-                moved.update(cx, |this, cx| dragged(this, event, window, cx));
-            }
-        });
-        window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
-            if phase == gpui::DispatchPhase::Bubble {
-                view.update(cx, |this, cx| released(this, event, window, cx));
-            }
-        });
-    };
-    gpui::canvas(|_, _, _| {}, listen).absolute().size_full()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -36,7 +36,7 @@ const BUTTON_TEXT_PADDING: f32 = 20.;
 const CHECK_BOX_TOP: f32 = 4.;
 const CHECK_BOX_BUTTONS_GAP: f32 = 22. - button::INSETS;
 
-actions!(alert_dialog, [CancelAlert, ConfirmAlert, FocusPreviousButton, FocusNextButton]);
+actions!(alert_dialog, [CancelAlert, FocusPreviousButton, FocusNextButton]);
 
 pub const KEY_CONTEXT: &str = "AlertDialog";
 
@@ -50,12 +50,12 @@ const CLOSE_SIZE: (f32, f32) = (22., 16.);
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", CancelAlert, Some(KEY_CONTEXT)),
-        KeyBinding::new("enter", ConfirmAlert, Some(KEY_CONTEXT)),
+        KeyBinding::new("enter", crate::dialog::ConfirmDialog, Some(KEY_CONTEXT)),
         // macOS (`RootPane.defaultButtonWindowKeyBindings`): Ctrl+Enter and Cmd+Enter too.
         #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-enter", ConfirmAlert, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-enter", crate::dialog::ConfirmDialog, Some(KEY_CONTEXT)),
         #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-enter", ConfirmAlert, Some(KEY_CONTEXT)),
+        KeyBinding::new("cmd-enter", crate::dialog::ConfirmDialog, Some(KEY_CONTEXT)),
         // `DialogWrapper.registerKeyboardShortcuts`: Close Active Window's shortcut cancels too, and
         // Left and Right go round the buttons while one has the focus.
         #[cfg(target_os = "macos")]
@@ -365,7 +365,7 @@ impl AlertDialog {
         self.close(None, window, cx);
     }
 
-    fn confirm(&mut self, _: &ConfirmAlert, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm(&mut self, _: &crate::dialog::ConfirmDialog, window: &mut Window, cx: &mut Context<Self>) {
         self.close(Some(self.default), window, cx);
     }
 }

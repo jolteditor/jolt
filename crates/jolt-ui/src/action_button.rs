@@ -17,13 +17,17 @@ use crate::{ActiveTheme, icon};
 /// when opened from a keyboard. Record these without changing its preferred size.
 pub fn with_bounds(element: gpui::Div, click: impl Fn(&gpui::Bounds<Pixels>, &mut Window, &mut App) + 'static) -> gpui::Div {
     let (element, bounds) = capture_bounds(element);
-    element.on_mouse_up(MouseButton::Left, move |_, window, cx| click(&bounds.get(), window, cx))
+    crate::popup_window::opens_popup(element).on_mouse_up(MouseButton::Left, move |_, window, cx| {
+        if crate::popup_window::was_pressed(bounds.get(), window) {
+            click(&bounds.get(), window, cx);
+        }
+    })
 }
 
 /// A combo opens on press (ContentComboLabel.handleMouseClick).
 pub fn on_press_with_bounds(element: gpui::Div, press: impl Fn(&gpui::Bounds<Pixels>, &mut Window, &mut App) + 'static) -> gpui::Div {
     let (element, bounds) = capture_bounds(element);
-    element.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+    crate::popup_window::opens_popup(element).on_mouse_down(MouseButton::Left, move |_, window, cx| {
         cx.stop_propagation();
         press(&bounds.get(), window, cx)
     })
@@ -410,7 +414,7 @@ impl ActionButton {
                 .child(gpui::canvas(move |area, _, _| painted.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
                 .on_click(move |_, window, cx| handler(&bounds.get(), window, cx));
         }
-        button.child(with_mark(icon)).children(label)
+        crate::popup_window::opens_popup(button.child(with_mark(icon)).children(label))
     }
 }
 
@@ -633,7 +637,7 @@ impl RenderOnce for ActionButtonWithText {
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |event, window, cx| handler(event, window, cx));
         }
-        button
+        crate::popup_window::opens_popup(button)
     }
 }
 

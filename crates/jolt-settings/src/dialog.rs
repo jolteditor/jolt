@@ -19,8 +19,7 @@ use gpui::{
 };
 use jolt_ui::breadcrumbs::{Breadcrumbs, Crumb};
 use jolt_ui::button::Button;
-use jolt_ui::dialog::DialogPlace;
-use jolt_ui::dialog::{FocusNextComponent, FocusPreviousComponent};
+use jolt_ui::dialog::{ConfirmDialog, DialogPlace, FocusNextComponent, FocusPreviousComponent};
 use jolt_ui::field_extensions::Extension;
 use jolt_ui::form::BorderedField;
 use jolt_ui::help_tooltip::HelpTooltip;
@@ -87,13 +86,18 @@ const DESCRIPTION_GAP: f32 = 11.;
 /// The page shown first (`SettingsEditor`): Appearance.
 const FIRST_PAGE: &str = "preferences.lookFeel";
 
-actions!(settings, [Cancel, Confirm]);
+actions!(settings, [Cancel]);
 
 /// The dialog's key bindings: Escape and Enter on the window (the tree has the shared tree's).
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", Cancel, Some("SettingsDialog")),
-        KeyBinding::new("enter", Confirm, Some("SettingsDialog")),
+        KeyBinding::new("enter", ConfirmDialog, Some("SettingsDialog")),
+        // macOS (`RootPane.defaultButtonWindowKeyBindings`): Ctrl+Enter and Cmd+Enter too.
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-enter", ConfirmDialog, Some("SettingsDialog")),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-enter", ConfirmDialog, Some("SettingsDialog")),
         KeyBinding::new("tab", FocusNextComponent, Some("SettingsDialog")),
         KeyBinding::new("shift-tab", FocusPreviousComponent, Some("SettingsDialog")),
     ]);
@@ -551,7 +555,7 @@ impl SettingsDialog {
     }
 
     /// OK: applies the changes and closes.
-    fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm(&mut self, _: &ConfirmDialog, window: &mut Window, cx: &mut Context<Self>) {
         if self.apply(cx) {
             self.close(window, cx);
         }
@@ -1172,7 +1176,7 @@ impl SettingsDialog {
         let apply = Button::new("apply", "Apply").enabled(self.is_modified(cx));
         let apply = apply.on_click(cx.listener(|this, _, _, cx| _ = this.apply(cx)));
         let ok = Button::new("ok", "OK").default_button(true);
-        let ok = ok.on_click(cx.listener(|this, _, window, cx| this.confirm(&Confirm, window, cx)));
+        let ok = ok.on_click(cx.listener(|this, _, window, cx| this.confirm(&ConfirmDialog, window, cx)));
         let buttons = if jolt_ui::dialog::is_mac_like(cx) { [cancel, apply, ok] } else { [ok, cancel, apply] };
         // `SettingsEditor.setHelpTooltip`.
         let help = HelpTooltip::new("").description(HelpTopics::description(cx));

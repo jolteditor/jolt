@@ -245,7 +245,7 @@ impl RenderOnce for Spinner {
                 show(&wheel_field, (value + f64::from(units)).clamp(numbers.min, numbers.max), cx);
             }
         };
-        let key_field = field.clone();
+        let (key_field, enter_field) = (field.clone(), field.clone());
         let arrow_buttons = [arrow("spinner-up", 1., half, 1.), arrow("spinner-down", half, field_height(cx) - half, -1.)];
         div()
             .id(id)
@@ -253,6 +253,19 @@ impl RenderOnce for Spinner {
             .flex_none()
             .w(px(width))
             .h(px(field_height(cx)))
+            // `JFormattedTextField.CommitAction`: Enter commits an edited text and stops there, and else goes on to the dialog's
+            // default button.
+            .capture_action(move |_: &crate::dialog::ConfirmDialog, window, cx| {
+                let field = enter_field.read(cx);
+                if !field.is_focused(window) || !field.was_edited() {
+                    return;
+                }
+                let value = numbers.parse(field.text());
+                cx.stop_propagation();
+                if let Some(value) = value {
+                    show(&enter_field, value, cx);
+                }
+            })
             // `Spinner.ancestorInputMap`: on macOS the text field takes these keys itself.
             .when(!cfg!(target_os = "macos") && enabled, |spinner| {
                 spinner.on_key_down(move |event, _, cx| {
@@ -321,6 +334,7 @@ fn paint_arrows(x: f32, arrows: f32, enabled: bool, cx: &App) -> impl IntoElemen
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::AppContext as _;
 
     #[test]
     fn numbers_are_read_and_stepped() {
@@ -333,5 +347,26 @@ mod tests {
         let parts = Numbers { min: 0., max: 1., step: 0.05, whole: false };
         assert_eq!((parts.next(0.1, 1.), parts.next(0.95, 1.), parts.next(0., -1.)), (Some(0.15), Some(1.), None));
         assert_eq!([0.1, 0.15, 1., 0.30000000000000004].map(Spinner::text), ["0.1", "0.15", "1", "0.3"]);
+    }
+
+    #[gpui::test]
+    fn enter_commits_before_it_confirms(cx: &mut gpui::TestAppContext) {
+        let field = cx.new(TextField::new);
+        let shown = field.clone();
+        let (host, cx) = crate::button::tests::shown(move |_, _| Spinner::new(shown.clone(), 1, 50).into_any_element(), cx);
+        let state = |cx: &gpui::VisualTestContext| {
+            (field.read_with(cx, |field, _| field.text().to_owned()), host.read_with(cx, |host, _| host.done))
+        };
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| field.set_text("4", cx));
+            TextField::focus(&field, window, cx);
+        });
+        cx.run_until_parked();
+        field.update(cx, |field, cx| field.select_all(cx));
+        cx.simulate_input("012");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(state(cx), ("12".to_owned(), ""));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(state(cx), ("12".to_owned(), "OK"));
     }
 }

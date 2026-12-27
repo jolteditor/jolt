@@ -27,6 +27,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use crate::mouse_drag::MouseDrag;
 use crate::scrollbar::{Axis, ScrollRange, Scrollbar};
 use gpui::{
     App, AppContext as _, Bounds, Context, CursorStyle, Edges, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
@@ -206,6 +207,14 @@ enum Edit {
     Remove { offset: usize, text: String },
 }
 
+impl Edit {
+    fn text(&self) -> &str {
+        match self {
+            Self::Insert { text, .. } | Self::Remove { text, .. } => text,
+        }
+    }
+}
+
 /// How the field draws its text.
 #[derive(Clone)]
 pub struct TextFieldStyle {
@@ -352,9 +361,12 @@ pub struct TextField {
     layout: Option<Layout>,
     /// Where the text was painted last, also when there is none.
     painted: Bounds<Pixels>,
+    /// What it took up then.
+    area: Bounds<Pixels>,
     /// A press made before the field was laid out.
     pressed: Option<Point<Pixels>>,
-    dragging: bool,
+    /// A press that goes on selecting, and where what it selects starts.
+    drag: Option<(MouseDrag, usize)>,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
     /// See [`Self::was_edited`].
@@ -366,6 +378,8 @@ pub struct TextField {
     blinking: bool,
     /// The keys the owner handles itself (see [`Self::claim_keys`]).
     claimed: Vec<&'static str>,
+    /// See [`Self::clear_on_escape`].
+    clears_on_escape: bool,
     align: HorizontalAlignment,
     /// See [`Self::set_filter`].
     filter: Option<TextFilter>,
@@ -429,8 +443,9 @@ impl TextField {
             disabled_color: None,
             layout: None,
             painted: Bounds::default(),
+            area: Bounds::default(),
             pressed: None,
-            dragging: false,
+            drag: None,
             undo: Vec::new(),
             redo: Vec::new(),
             edited: false,
@@ -438,6 +453,7 @@ impl TextField {
             blink_epoch: 0,
             blinking: false,
             claimed: Vec::new(),
+            clears_on_escape: false,
             align: HorizontalAlignment::Leading,
             filter: None,
             read_only: false,
@@ -621,7 +637,7 @@ impl TextField {
 
     /// Replaces the whole text and selects it, as a field filled in by code is.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.text = text.to_owned();
+        self.replace_by_code(text);
         self.anchor = Some(0);
         self.caret = self.len();
         self.marked = None;
@@ -629,6 +645,21 @@ impl TextField {
         self.reveal = true;
         cx.emit(TextFieldEvent::Changed);
         cx.notify();
+    }
+
+    /// The changes made before can't be taken back from another text (`JBTextField.setText`), but an area takes this one back too.
+    fn replace_by_code(&mut self, text: &str) {
+        if self.text == text {
+            return;
+        }
+        let old = std::mem::replace(&mut self.text, text.to_owned());
+        self.redo.clear();
+        if self.multiline && !self.is_editor {
+            let edits = [Edit::Remove { offset: 0, text: old }, Edit::Insert { offset: 0, text: text.to_owned() }];
+            self.undo.extend(edits.into_iter().filter(|edit| !edit.text().is_empty()));
+        } else {
+            self.undo.clear();
+        }
     }
 
     /// Selects the characters from `start` to `end`, the caret at `end`.
@@ -642,7 +673,7 @@ impl TextField {
     /// one's (an editor's text set).
     pub fn swap_text(&mut self, text: &str, cx: &mut Context<Self>) {
         let old = self.len();
-        self.text = text.to_owned();
+        self.replace_by_code(text);
         let new = self.len();
         let moved = |at: usize| if at == old && old > 0 { new } else { at.min(new) };
         self.caret = moved(self.caret);
@@ -1101,6 +1132,7 @@ impl TextField {
             "EditorTextStartWithSelection" => self.move_to(0, true, cx),
             "EditorTextEnd" => self.move_to(len, false, cx),
             "EditorTextEndWithSelection" => self.move_to(len, true, cx),
+            "EditorEscape" if self.escape(cx) => {}
             "$SelectAll" => self.select_all(cx),
             "EditorSelectLine" | "EditorSelectSingleLineAtCaret" => self.select_range(line_start, line_end, cx),
             "EditorBackSpace" | "EditorHungryBackSpace" if has_selection => self.replace(start, end, "", cx),
@@ -1213,8 +1245,8 @@ impl TextField {
         window.focus(&self.focus_handle, cx);
         let index = self.index_at(event.position);
         // `DefaultCaret`: a press puts the caret there (shift extends the selection), a second
-        // selects the word there (`selectWord`), a third the line (`selectLine`).
-        match event.click_count {
+        // selects the word there (`selectWord`), a third the line (`selectLine`). Dragged on, it selects from there.
+        let from = match event.click_count {
             2 => {
                 let chars: Vec<char> = self.text.chars().collect();
                 // `BasicPasswordFieldUI.installKeyboardActions` has `select-line` for this too.
@@ -1222,24 +1254,77 @@ impl TextField {
                 self.anchor = Some(start);
                 self.caret = end;
                 self.show_caret(cx);
+                start
             }
             count if count >= 3 => {
                 let (start, end) = self.row_at(index);
                 self.anchor = Some(start);
                 self.caret = end;
                 self.show_caret(cx);
+                index
             }
             _ => {
                 self.move_to(index, event.modifiers.shift, cx);
-                self.dragging = true;
+                self.anchor.unwrap_or(index)
             }
-        }
+        };
+        self.drag = Some((MouseDrag::new(event.position), from));
         cx.notify();
     }
 
+    /// Escape takes the text away while there is one, as in every search field (`SearchTextField.toClearTextOnEscape`).
+    pub fn clear_on_escape(&mut self) {
+        self.clears_on_escape = true;
+    }
+
+    /// `ClearTextAction`. Returns whether there was something to clear.
+    fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        let clears = self.clears_on_escape && !self.read_only && !self.text.is_empty();
+        if clears {
+            self.set_text("", cx);
+        }
+        clears
+    }
+
+    /// Whether a press at `position` is on the field itself.
+    pub fn covers(&self, position: Point<Pixels>) -> bool {
+        self.area.contains(&position)
+    }
+
+    /// A press on the component around the field's text, such as its border, which goes to the character next to it. Nothing for one on
+    /// the text itself, which that has taken, and in a field that is turned off.
+    pub fn press(field: &Entity<Self>, event: &MouseDownEvent, window: &mut Window, cx: &mut App) {
+        let read = field.read(cx);
+        if read.enabled && !read.covers(event.position) {
+            // GPUI would give the focus to a component around it.
+            window.prevent_default();
+            field.update(cx, |field, cx| field.on_mouse_down(event, window, cx));
+        }
+    }
+
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.dragging && event.pressed_button == Some(MouseButton::Left) {
-            let index = self.index_at(event.position);
+        let is_inside = self.covers(event.position);
+        let Some((drag, _)) = &mut self.drag else { return };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.drag = None;
+        } else if drag.at != event.position {
+            drag.move_to(event.position, is_inside, Self::select_dragged, cx);
+            self.select_dragged(cx);
+        }
+    }
+
+    /// `MouseDragAwareCaret.mouseDragged`.
+    fn select_dragged(&mut self, cx: &mut Context<Self>) {
+        let Some((at, from)) = self.drag.as_ref().map(|(drag, from)| (drag.at, *from)) else { return };
+        // `MouseDragSelectionEventHandler`: above a text of one line it selects to the start, and below to the end.
+        let is_line = !self.multiline || (self.wrap == LineWrap::None && self.line_count() == 1);
+        let index = match self.area {
+            area if is_line && !cfg!(windows) && at.y < area.top() => 0,
+            area if is_line && !cfg!(windows) && at.y > area.bottom() => self.len(),
+            _ => self.index_at(at),
+        };
+        if index != self.caret || self.anchor != Some(from) {
+            self.anchor = Some(from);
             self.move_to(index, true, cx);
         }
     }
@@ -1321,8 +1406,14 @@ impl Render for TextField {
                         .cursor(CursorStyle::IBeam)
                         .on_action(cx.listener(Self::on_key))
                         .on_action(cx.listener(Self::perform))
+                        // Where no keymap has the action.
+                        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                            let stroke = &event.keystroke;
+                            if stroke.key == "escape" && !stroke.modifiers.modified() && this.escape(cx) {
+                                cx.stop_propagation();
+                            }
+                        }))
                         .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-                        .on_mouse_move(cx.listener(Self::on_mouse_move))
                         .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
                             let row = this.layout.as_ref().map_or(px(16.), |layout| layout.line_height);
                             let Some([vertical, horizontal]) = this.bars.as_ref() else { return };
@@ -1338,7 +1429,7 @@ impl Render for TextField {
                                 cx.notify();
                             }
                         }))
-                        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
+                        .child(crate::mouse_drag::track_drag(cx.entity(), Self::on_mouse_move, |this, _, _, _| this.drag = None))
                 })
                 .child(
                     canvas(
@@ -1523,7 +1614,7 @@ impl Render for TextField {
                             let layout = (!text.is_empty()).then_some(Layout { bounds: text_bounds, rows: lines, line_height: row_height });
                             entity.update(cx, |this, cx| {
                                 this.layout = layout;
-                                this.painted = text_bounds;
+                                (this.painted, this.area) = (text_bounds, bounds);
                                 this.scroll_x = scroll_x;
                                 this.scroll_y = scroll_y;
                                 if std::mem::replace(&mut this.scrolls, scrolls) != scrolls && this.multiline {
@@ -1715,6 +1806,117 @@ mod tests {
         };
         assert_eq!([after(5, "alt-up"), after(4, "alt-up"), after(0, "alt-up")], [4, 0, 0]);
         assert_eq!([after(5, "alt-down"), after(7, "alt-down"), after(13, "alt-down")], [7, 13, 13]);
+    }
+
+    /// A field of one line in a form's border, 200 wide, with the focus.
+    fn line<'a>(text: &str, cx: &'a mut TestAppContext) -> (Entity<TextField>, &'a mut VisualTestContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            bind_keys(cx);
+        });
+        struct Form(Entity<TextField>);
+        impl Render for Form {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().pt(px(50.)).child(crate::form::BorderedField::new(self.0.clone(), 200.))
+            }
+        }
+        let (form, cx) = cx.add_window_view(|window, cx| {
+            let field = cx.new(TextField::new);
+            field.update(cx, |field, cx| field.show_text(text, cx));
+            TextField::focus(&field, window, cx);
+            Form(field)
+        });
+        (form.read_with(cx, |form, _| form.0.clone()), cx)
+    }
+
+    fn mouse(at: (f32, f32), click_count: usize, cx: &mut VisualTestContext) {
+        let position = point(px(at.0), px(at.1));
+        cx.simulate_event(MouseDownEvent { position, click_count, button: MouseButton::Left, ..Default::default() });
+    }
+
+    fn release(at: (f32, f32), cx: &mut VisualTestContext) {
+        let position = point(px(at.0), px(at.1));
+        cx.simulate_event(gpui::MouseUpEvent { position, button: MouseButton::Left, ..Default::default() });
+    }
+
+    fn drag(at: (f32, f32), cx: &mut VisualTestContext) {
+        cx.simulate_mouse_move(point(px(at.0), px(at.1)), MouseButton::Left, Modifiers::default());
+    }
+
+    #[gpui::test]
+    fn a_drag_goes_on_outside_of_the_field(cx: &mut TestAppContext) {
+        let (field, cx) = line("one two three", cx);
+        let selection = |cx: &VisualTestContext| state(&field, cx).2;
+        mouse((40., 64.), 1, cx);
+        let from = state(&field, cx).1;
+        assert!(from > 0 && from < 13);
+        drag((195., 64.), cx);
+        assert_eq!(selection(cx), (from, 13));
+        #[cfg(not(windows))]
+        {
+            drag((195., 10.), cx);
+            assert_eq!(selection(cx), (0, from), "above it");
+            drag((5., 150.), cx);
+            assert_eq!(selection(cx), (from, 13), "below it");
+        }
+        release((5., 150.), cx);
+        let last = selection(cx);
+        drag((30., 64.), cx);
+        assert_eq!(selection(cx), last, "nothing goes on after a release outside");
+    }
+
+    #[gpui::test]
+    fn a_drag_after_a_double_click_goes_on_from_the_word(cx: &mut TestAppContext) {
+        let (field, cx) = line("one two three", cx);
+        mouse((40., 64.), 2, cx);
+        let (start, end) = state(&field, cx).2;
+        assert_eq!((start, end), (4, 7));
+        drag((195., 64.), cx);
+        assert_eq!(state(&field, cx).2, (4, 13));
+    }
+
+    #[gpui::test]
+    fn a_press_beside_the_text_places_the_caret(cx: &mut TestAppContext) {
+        let (field, cx) = line("one two three", cx);
+        mouse((198., 64.), 1, cx);
+        release((198., 64.), cx);
+        assert_eq!(state(&field, cx).1, 13);
+        mouse((1., 64.), 1, cx);
+        assert_eq!(state(&field, cx).1, 0);
+        // A field that is turned off leaves the focus where it is.
+        field.update_in(cx, |field, window, cx| {
+            field.set_enabled(false, cx);
+            window.blur(cx);
+        });
+        cx.run_until_parked();
+        mouse((198., 64.), 1, cx);
+        assert!(!field.update_in(cx, |field, window, _| field.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn another_text_has_nothing_to_undo(cx: &mut TestAppContext) {
+        let (field, cx) = line("", cx);
+        let undo = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
+        cx.simulate_input("typed");
+        field.update(cx, |field, cx| field.set_text("/a/path", cx));
+        cx.simulate_keystrokes(undo);
+        assert_eq!(field.read_with(cx, |field, _| field.text().to_owned()), "/a/path");
+        // An area takes that back too, as its document has it as a change.
+        let (area, cx) = area("first", LineWrap::None, cx);
+        area.update(cx, |area, cx| area.set_text("second", cx));
+        cx.simulate_keystrokes(undo);
+        cx.simulate_keystrokes(undo);
+        assert_eq!(area.read_with(cx, |area, _| area.text().to_owned()), "first");
+    }
+
+    #[gpui::test]
+    fn escape_clears_a_search_field(cx: &mut TestAppContext) {
+        let (field, cx) = line("fix", cx);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(field.read_with(cx, |field, _| field.text().to_owned()), "fix");
+        field.update(cx, |field, _| field.clear_on_escape());
+        cx.simulate_keystrokes("escape");
+        assert_eq!(field.read_with(cx, |field, _| field.text().to_owned()), "");
     }
 
     #[gpui::test]

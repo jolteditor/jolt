@@ -321,7 +321,7 @@ impl Button {
         if self.enabled
             && let Some(handler) = self.on_click
         {
-            button = button.on_click(handler);
+            button = clicked(button, handler);
         }
         button
     }
@@ -471,7 +471,7 @@ fn ring_canvas(default: bool, arc: f32, color: gpui::Hsla) -> impl IntoElement {
     .size_full()
 }
 
-type SharedClick = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+pub(crate) type SharedClick = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type SharedArrow = std::rc::Rc<dyn Fn(gpui::Bounds<gpui::Pixels>, &mut Window, &mut App)>;
 
 pub type DownHandler = Box<dyn Fn(&mut Window, &mut App) + 'static>;
@@ -504,6 +504,22 @@ pub fn with_focus(button: gpui::Stateful<gpui::Div>, focus: FocusHandle, on_down
             window.prevent_default();
             window.focus(&pressed, cx);
         })
+}
+
+/// What a button does, with the mouse and by its keys.
+fn clicked(button: gpui::Stateful<gpui::Div>, handler: ClickHandler) -> gpui::Stateful<gpui::Div> {
+    let handler: SharedClick = std::rc::Rc::from(handler);
+    let press = handler.clone();
+    enter_presses(button.on_click(move |event, window, cx| handler(event, window, cx)), press)
+}
+
+/// `DialogWrapper.installEnterHook`: on Windows and Linux Enter in a dialog presses the button that has the focus rather than the
+/// default one.
+pub(crate) fn enter_presses(button: gpui::Stateful<gpui::Div>, press: SharedClick) -> gpui::Stateful<gpui::Div> {
+    if cfg!(target_os = "macos") {
+        return button;
+    }
+    button.on_action(move |_: &crate::dialog::ConfirmDialog, window, cx| press(&ClickEvent::default(), window, cx))
 }
 
 /// `DarculaButtonUI.HELP_BUTTON_DIAMETER`.
@@ -579,7 +595,7 @@ impl RenderOnce for HelpButton {
             button = with_focus(button, focus, None);
         }
         if let Some(handler) = self.on_click {
-            button = button.on_click(handler);
+            button = clicked(button, handler);
         }
         match self.tooltip {
             Some(tooltip) => tooltip.install_on(button, (self.id, "tooltip"), window, cx).into_any_element(),
@@ -757,6 +773,7 @@ impl RenderOnce for OptionButton {
                 arrow = arrow
                     .child(gpui::canvas(move |b, _, _| recorded.set(b), |_, _, _, _| {}).absolute().size_full())
                     .on_click(move |_, window, cx| handler(bounds.get(), window, cx));
+                arrow = crate::popup_window::opens_popup(arrow);
             }
         }
         let mut button = div().id(id).relative().flex_none().w(px(width)).h(px(height(cx)));
@@ -765,7 +782,7 @@ impl RenderOnce for OptionButton {
             None => button.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()),
         };
         if let Some(handler) = keyboard_click {
-            button = button.on_click(handler);
+            button = clicked(button, handler);
         }
         button
             .children(body)
@@ -808,5 +825,55 @@ impl RenderOnce for Button {
         let unported = self.unported;
         let element = self.render_inner(window, cx).into_any_element();
         crate::unported::wrap(element, unported)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::dialog::ConfirmDialog;
+    use gpui::{Context, Entity, Render, TestAppContext, VisualTestContext};
+
+    /// A field or a button with the focus in a dialog, and what was done last.
+    pub struct Host {
+        content: Box<dyn Fn(&Entity<Host>, &FocusHandle) -> gpui::AnyElement>,
+        focus: FocusHandle,
+        pub done: &'static str,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let content = (self.content)(&cx.entity(), &self.focus);
+            div().size_full().key_context("Dialog").on_action(cx.listener(|this, _: &ConfirmDialog, _, _| this.done = "OK")).child(content)
+        }
+    }
+
+    pub fn shown(
+        content: impl Fn(&Entity<Host>, &FocusHandle) -> gpui::AnyElement + 'static,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Host>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            cx.bind_keys([gpui::KeyBinding::new("enter", ConfirmDialog, Some("Dialog"))]);
+        });
+        cx.add_window_view(|window, cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            Host { content: Box::new(content), focus, done: "" }
+        })
+    }
+
+    #[gpui::test]
+    fn enter_presses_the_focused_button_off_macos(cx: &mut TestAppContext) {
+        let (host, cx) = shown(
+            |host, focus| {
+                let host = host.clone();
+                let cancel = move |_: &ClickEvent, _: &mut Window, cx: &mut App| host.update(cx, |host, _| host.done = "Cancel");
+                Button::new("cancel", "Cancel").focus_handle(focus.clone()).on_click(cancel).into_any_element()
+            },
+            cx,
+        );
+        cx.simulate_keystrokes("enter");
+        assert_eq!(host.read_with(cx, |host, _| host.done), if cfg!(target_os = "macos") { "OK" } else { "Cancel" });
     }
 }

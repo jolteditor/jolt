@@ -365,7 +365,7 @@ impl RenderOnce for ToolbarCombo {
                 let action = width - expand - f32::from(separator.left + separator.right) as i32 - SEPARATOR;
                 let zone = |name: &'static str, x: i32, width: i32, clicked: Rc<dyn Fn(&mut Window, &mut App)>| {
                     let zone = part(x, width).id(name).rounded(radius).on_click(move |_, window, cx| clicked(window, cx));
-                    zone.when(self.enabled, |zone| zone.hover(move |s| s.bg(hover)))
+                    crate::popup_window::opens_popup(zone.when(self.enabled, |zone| zone.hover(move |s| s.bg(hover))))
                 };
                 inner = inner
                     .child(zone("action", 0, action, Rc::new(on_click.clone())))
@@ -476,7 +476,7 @@ impl RenderOnce for ToolbarCombo {
                     cx.stop_propagation();
                 })
             })
-            .when(!split, |whole| whole.on_click(move |_, window, cx| on_click(window, cx)));
+            .when(!split, |whole| crate::popup_window::opens_popup(whole.on_click(move |_, window, cx| on_click(window, cx))));
         match self.tooltip {
             Some(tooltip) => tooltip.install_on(whole, ElementId::from((self.id, "tooltip")), window, cx),
             None => whole,

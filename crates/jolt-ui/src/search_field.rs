@@ -239,10 +239,16 @@ impl RenderOnce for SearchFieldWithExtension {
             .left_0()
             .size_full()
         });
+        let pressed = self.editor.clone();
         div()
             .relative()
             .size_full()
             .p(px(BORDER_INSET))
+            .when_some(pressed, |field, editor| {
+                field.on_mouse_down(gpui::MouseButton::Left, move |event, window, cx| {
+                    crate::text_field::TextField::press(&editor, event, window, cx)
+                })
+            })
             .child(
                 div()
                     .size_full()

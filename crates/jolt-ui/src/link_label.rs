@@ -307,6 +307,9 @@ impl RenderOnce for LinkLabel {
         if let Some(handler) = handler {
             link = link.on_click(move |event, window, cx| handler(event, window, cx));
         }
+        if self.opens_popup {
+            link = crate::popup_window::opens_popup(link);
+        }
         link
     }
 }

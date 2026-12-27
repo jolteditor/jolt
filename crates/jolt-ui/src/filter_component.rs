@@ -144,7 +144,7 @@ impl RenderOnce for FilterComponent {
         let bounds = Rc::new(std::cell::Cell::new(Bounds::default()));
         let painted = bounds.clone();
         let show_popup = self.on_show_popup.clone();
-        let reset = self.on_reset.clone();
+        let (reset, shift_reset) = (self.on_reset.clone(), self.on_reset.clone());
         let enabled = self.enabled;
         // The icon (`InlineIconButton`): the arrow, or the cross, its hovered variant under the
         // mouse; a click clears a set filter, or shows the popup.
@@ -250,14 +250,19 @@ impl RenderOnce for FilterComponent {
             .children(self.value.map(|value| text(value.to_string(), value_color, hovered_value)))
             .child(div().flex_none().w(px(GAP_BEFORE_ARROW)))
             .child(button)
-            // `showPopupMenuOnClick`: a middle click (`UIUtil.isCloseClick`) clears the filter.
+            // `showPopupMenuOnClick`: a middle click or one with Shift (`UIUtil.isCloseClick`) clears the filter.
             .on_mouse_up(MouseButton::Middle, move |_, window, cx| {
                 if enabled && let Some(reset) = &reset {
                     reset(window, cx);
                 }
             })
+            .map(crate::popup_window::opens_popup)
             .on_click(move |event, window, cx| {
-                if enabled
+                if enabled && event.modifiers().shift {
+                    if let Some(reset) = &shift_reset {
+                        reset(window, cx);
+                    }
+                } else if enabled
                     && event.standard_click()
                     && let Some(show) = &show_popup
                 {

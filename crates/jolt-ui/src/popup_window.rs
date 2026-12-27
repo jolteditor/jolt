@@ -13,14 +13,15 @@
 //! inside its bounds, which the rounded window clips at the corners.
 
 use std::cell::{Cell, RefCell};
-use std::time::Duration;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use futures::channel::oneshot;
 use gpui::popup::PopupOptions;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Div, FocusHandle, Hsla, IntoElement, ParentElement, Pixels, Point, Size, Styled, Window,
-    WindowId, WindowKind, div, point, px,
+    AnyWindowHandle, App, Bounds, Context, Div, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    Point, Size, Styled, Window, WindowId, WindowKind, div, point, px,
 };
 
 use crate::ActiveTheme;
@@ -295,14 +296,97 @@ thread_local! {
     static WAITING: RefCell<Vec<(WindowId, oneshot::Sender<()>)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Where a component that opens popups is: its window and its bounds there.
+#[derive(Clone, Copy, PartialEq)]
+struct Opener(WindowId, Bounds<Pixels>);
+
+/// The openers of the popups, for [`opens_popup`].
+#[derive(Default)]
+struct Openers {
+    /// The one that was pressed last, and when it was pressed or let go last (`PopupImplUtil.getClickSourceFromLastInputEvent`).
+    pressed: Option<(Opener, Instant)>,
+    /// Those of the popups that show now.
+    showing: Vec<Opener>,
+    /// The one of the popup that closed last, and when: the press that closed it comes only after that.
+    closed: Option<(Opener, Instant)>,
+}
+
+/// How long after the press or the click a popup still counts as opened by it.
+const OPENS_WITHIN: Duration = Duration::from_millis(1000);
+/// How long after a popup closed a press can be the one that closed it.
+const CLOSED_WITHIN: Duration = Duration::from_millis(150);
+
+thread_local! {
+    static OPENERS: RefCell<Openers> = RefCell::default();
+}
+
+impl Openers {
+    /// Whether a press at `position` in `window` only closes the popup that the component there has opened.
+    fn closes(&self, window: WindowId, position: Point<Pixels>) -> bool {
+        let is_there = |opener: &Opener| opener.0 == window && opener.1.contains(&position);
+        self.showing.iter().any(is_there) || self.closed.is_some_and(|(closed, at)| is_there(&closed) && at.elapsed() < CLOSED_WITHIN)
+    }
+}
+
+/// Has a press on `element`, which opens a popup, only close the popup while that shows, rather than open it again
+/// (`StackingPopupDispatcherImpl.needStopFurtherEventProcessing`).
+pub fn opens_popup<E: InteractiveElement + ParentElement>(element: E) -> E {
+    let bounds = Rc::new(Cell::new(Bounds::default()));
+    let (painted, released) = (bounds.clone(), bounds.clone());
+    element
+        .child(gpui::canvas(move |area, _, _| painted.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+        .capture_any_mouse_down(move |event, window, cx| {
+            if event.button != MouseButton::Left {
+                return;
+            }
+            let own = window.window_handle().window_id();
+            let closes = OPENERS.with_borrow_mut(|openers| {
+                let closes = !event.modifiers.modified() && openers.closes(own, event.position);
+                openers.pressed = (!closes).then(|| (Opener(own, bounds.get()), Instant::now()));
+                openers.closed = None;
+                closes
+            });
+            if closes {
+                cx.stop_propagation();
+                window.prevent_default();
+            }
+        })
+        .capture_any_mouse_up(move |_, window, _| {
+            let own = Opener(window.window_handle().window_id(), released.get());
+            OPENERS.with_borrow_mut(|openers| {
+                if let Some((_, at)) = openers.pressed.as_mut().filter(|(opener, _)| *opener == own) {
+                    *at = Instant::now();
+                }
+            });
+        })
+}
+
+/// Whether the press that is now let go was on the opener with these `bounds`, and it didn't only close its popup.
+pub(crate) fn was_pressed(bounds: Bounds<Pixels>, window: &Window) -> bool {
+    let own = Opener(window.window_handle().window_id(), bounds);
+    OPENERS.with_borrow(|openers| openers.pressed.is_some_and(|(opener, _)| opener == own))
+}
+
 /// Held while a popup with the focus shows, for its owner to stay active.
-pub struct Owned(WindowId);
+pub struct Owned(WindowId, Option<Opener>);
 
 impl Owned {
     pub fn by(owner: &Window) -> Self {
         let owner = owner.window_handle().window_id();
         OWNERS.with_borrow_mut(|owners| owners.push(owner));
-        Self(owner)
+        let opener = OPENERS.with_borrow_mut(|openers| {
+            let pressed = openers.pressed.take().filter(|(opener, at)| opener.0 == owner && at.elapsed() < OPENS_WITHIN);
+            let opener = pressed.map(|(opener, _)| opener);
+            openers.showing.extend(opener);
+            opener
+        });
+        Self(owner, opener)
+    }
+
+    /// [`Self::by`] for a popup that a press elsewhere leaves open (`isCancelOnClickOutside`).
+    pub fn staying(owner: &Window) -> Self {
+        OPENERS.with_borrow_mut(|openers| openers.pressed = None);
+        Self::by(owner)
     }
 
     /// Held by the popup's content while that shows in `window`.
@@ -314,6 +398,14 @@ impl Owned {
 
 impl Drop for Owned {
     fn drop(&mut self) {
+        if let Some(opener) = self.1 {
+            OPENERS.with_borrow_mut(|openers| {
+                if let Some(index) = openers.showing.iter().position(|showing| *showing == opener) {
+                    openers.showing.remove(index);
+                }
+                openers.closed = Some((opener, Instant::now()));
+            });
+        }
         OWNERS.with_borrow_mut(|owners| {
             if let Some(index) = owners.iter().position(|owner| *owner == self.0) {
                 owners.remove(index);
@@ -631,6 +723,7 @@ fn is_same_size(one: Size<f32>, other: Size<f32>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::StatefulInteractiveElement as _;
 
     #[test]
     fn only_the_user_changes_a_given_size() {
@@ -657,5 +750,42 @@ mod tests {
         assert_eq!(placed(rect(100., 200., 200., 100.), 900., 50.), rect(305., 200., 695., 50.));
         // Too tall: it stays at the other's top.
         assert_eq!(placed(rect(100., 700., 200., 20.), 300., 50.), rect(305., 700., 300., 30.));
+    }
+
+    /// A button that opens a popup, how often it did, and the popup while that shows.
+    #[derive(Default)]
+    struct Button {
+        opened: usize,
+        popup: Option<Owned>,
+    }
+
+    impl gpui::Render for Button {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let open = cx.listener(|this: &mut Self, _: &gpui::ClickEvent, window, _| {
+                this.opened += 1;
+                this.popup = Some(Owned::by(window));
+            });
+            div().size_full().child(opens_popup(div().id("button").relative().size(px(40.))).on_click(open))
+        }
+    }
+
+    #[gpui::test]
+    fn a_press_on_the_opener_only_closes_its_popup(cx: &mut gpui::TestAppContext) {
+        let (button, cx) = cx.add_window_view(|_, _| Button::default());
+        let click = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_click(point(px(20.), px(20.)), gpui::Modifiers::none());
+            button.read_with(cx, |button, _| button.opened)
+        };
+        assert_eq!(click(cx), 1);
+        // The press comes before the popup closes.
+        assert_eq!(click(cx), 1);
+        // The popup has closed by the press, which comes after that.
+        button.update(cx, |button, _| button.popup = None);
+        assert_eq!(click(cx), 1);
+        assert_eq!(click(cx), 2);
+        // It has closed on its own, some time before.
+        button.update(cx, |button, _| button.popup = None);
+        std::thread::sleep(CLOSED_WITHIN);
+        assert_eq!(click(cx), 3);
     }
 }

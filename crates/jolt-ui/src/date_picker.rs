@@ -337,17 +337,19 @@ impl Render for DatePicker {
             }))
             .child(BorderedField::new(self.field.clone(), field_width).enabled(self.enabled))
             .child(
-                Button::new("date-picker-button", "")
-                    .image(image)
-                    .focusable(false)
-                    .enabled(self.enabled)
-                    .min_width(button_width)
-                    // `actionPerformed` for the button: shows the calendar, or with it showing
-                    // `commitOrRevert`, which reverts the popup's pane and hides it.
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let visible = this.popup.is_none();
-                        this.show_popup(visible, window, cx);
-                    })),
+                crate::popup_window::opens_popup(div().flex_none()).child(
+                    Button::new("date-picker-button", "")
+                        .image(image)
+                        .focusable(false)
+                        .enabled(self.enabled)
+                        .min_width(button_width)
+                        // `actionPerformed` for the button: shows the calendar, or with it showing
+                        // `commitOrRevert`, which reverts the popup's pane and hides it.
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let visible = this.popup.is_none();
+                            this.show_popup(visible, window, cx);
+                        })),
+                ),
             )
     }
 }

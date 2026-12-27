@@ -31,6 +31,7 @@ use crate::colored_text::ColoredCell;
 use crate::copied_rows::CopiesRows;
 use crate::current_theme::table;
 use crate::list_selection::{self, ListSelection, TableKey};
+use crate::mouse_drag::{self, MouseDrag};
 use crate::name_matcher::MinusculeMatcher;
 use crate::row_dragging::{self, RowDragging, RowOwner};
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
@@ -74,8 +75,6 @@ const HEADER_HINT_EXTRA: f32 = 5.;
 /// `Table.ascendingSortIcon` and `Table.descendingSortIcon`, with a `JLabel`'s gap before them.
 const SORT_ICON: f32 = 16.;
 const SORT_ICON_GAP: f32 = 4.;
-/// How often a table scrolls while a press is dragged outside its view (`Autoscroller`).
-const AUTOSCROLL_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// A column: its name in the header and its preferred width (`TableColumn.setPreferredWidth`).
 #[derive(Clone)]
@@ -227,10 +226,7 @@ pub struct Table {
 /// A press on the rows that goes on, which selects the row it is dragged to.
 struct Selecting {
     toggle: bool,
-    /// Where the mouse is, in the window.
-    at: gpui::Point<gpui::Pixels>,
-    /// Goes on with the drag while the mouse rests outside the view (`JComponent.setAutoscrolls`, on in a `JTable`).
-    autoscroll: Option<gpui::Task<()>>,
+    drag: MouseDrag,
 }
 
 /// How a table is set up beyond the default `JBTable`: no header (`setShowColumns(false)`), a
@@ -1121,7 +1117,7 @@ impl Table {
         let toggle = event.modifiers.secondary(cx);
         // Dragging a row selects no others.
         let drags = row_dragging::drags(self, window, cx);
-        self.selecting = (!drags).then(|| Selecting { toggle, at: event.position, autoscroll: None });
+        self.selecting = (!drags).then(|| Selecting { toggle, drag: MouseDrag::new(event.position) });
         if self.multiple {
             self.change_selection(place, toggle, event.modifiers.shift, cx);
         } else {
@@ -1141,24 +1137,15 @@ impl Table {
     fn drag_to(&mut self, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         let is_inside = self.rows_bounds.get().contains(&at);
         let Some(selecting) = &mut self.selecting else { return };
-        if std::mem::replace(&mut selecting.at, at) == at {
+        if selecting.drag.at == at {
             return;
         }
-        if is_inside {
-            selecting.autoscroll = None;
-        } else if selecting.autoscroll.is_none() {
-            selecting.autoscroll = Some(cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(AUTOSCROLL_DELAY).await;
-                    let Ok(()) = this.update(cx, |this, cx| this.select_dragged(cx)) else { return };
-                }
-            }));
-        }
+        selecting.drag.move_to(at, is_inside, Self::select_dragged, cx);
         self.select_dragged(cx);
     }
 
     fn select_dragged(&mut self, cx: &mut Context<Self>) {
-        let Some((at, toggle)) = self.selecting.as_ref().map(|selecting| (selecting.at, selecting.toggle)) else { return };
+        let Some((at, toggle)) = self.selecting.as_ref().map(|selecting| (selecting.drag.at, selecting.toggle)) else { return };
         let bounds = self.rows_bounds.get();
         let Some(place) = self.row_under(at, cx).filter(|_| at.x >= bounds.left() && at.x < bounds.right()) else { return };
         if self.selection.lead() != Some(place) {
@@ -1304,7 +1291,7 @@ impl Table {
             .children(dragged)
             .children(edges)
             .child(canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {}).absolute().size_full())
-            .child(table_header::track_drag(
+            .child(mouse_drag::track_drag(
                 cx.entity(),
                 |this: &mut Self, event, _, cx| this.header_dragged(event, cx),
                 |this, event, window, cx| this.header_released(event, window, cx),
@@ -1744,7 +1731,7 @@ impl Table {
                         .left_0()
                         .size_full(),
                     )
-                    .child(table_header::track_drag(
+                    .child(mouse_drag::track_drag(
                         cx.entity(),
                         |this: &mut Self, event, _, cx| {
                             if event.pressed_button == Some(MouseButton::Left) {
@@ -2048,7 +2035,7 @@ mod tests {
             drag_to_row(8., cx);
             let first = rows(cx).last().copied().unwrap_or_default();
             let wait = |cx: &mut VisualTestContext| {
-                cx.executor().advance_clock(AUTOSCROLL_DELAY);
+                cx.executor().advance_clock(mouse_drag::AUTOSCROLL_DELAY);
                 cx.run_until_parked();
             };
             wait(cx);

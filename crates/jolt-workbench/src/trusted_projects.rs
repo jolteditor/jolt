@@ -18,7 +18,7 @@ use gpui::{
 };
 use jolt_settings::trusted_projects::{self, TrustedState};
 use jolt_ui::ActiveTheme as _;
-use jolt_ui::alert_dialog::{self, AlertDialog, AlertIcon, AlertOptions, CancelAlert, ConfirmAlert, FocusNextButton, FocusPreviousButton};
+use jolt_ui::alert_dialog::{self, AlertDialog, AlertIcon, AlertOptions, CancelAlert, FocusNextButton, FocusPreviousButton};
 use jolt_ui::button::{self, Button, HelpButton};
 use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::dialog::{FocusNextComponent, FocusPreviousComponent};
@@ -354,7 +354,7 @@ impl Render for StartupDialog {
             .key_context(alert_dialog::KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &CancelAlert, window, cx| this.close(Choice::Cancel, window, cx)))
-            .on_action(cx.listener(|this, _: &ConfirmAlert, window, cx| this.close(Choice::TrustAndOpen, window, cx)))
+            .on_action(cx.listener(|this, _: &jolt_ui::dialog::ConfirmDialog, window, cx| this.close(Choice::TrustAndOpen, window, cx)))
             .on_action(cx.listener(|this, _: &FocusPreviousButton, window, cx| {
                 alert_dialog::focus_button(&this.buttons, false, window, cx);
             }))

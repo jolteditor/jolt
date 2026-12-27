@@ -143,6 +143,7 @@ const NOT_SHOWN: &[(&str, &str)] = &[
     ("keep_popup", "keeps a menu open for its toggles"),
     ("list_selection", "which rows are selected"),
     ("mnemonic", "reads mnemonics"),
+    ("mouse_drag", "scrolls texts, lists and tables while something is dragged out of them"),
     ("name_matcher", "matches names with what is typed"),
     ("owned_window", "keeps a window over its owner"),
     ("size_aware", "tells a component its size"),

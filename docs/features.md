@@ -298,6 +298,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     trees lose the focus.
   - They open at whole positions. At a fraction macOS made the window a pixel larger than its content.
   - A list popup without rows has room for ten and a half, 256 wide, and says Nothing to show.
+  - A press on the button, link, widget or field that opened a popup closes the popup and doesn't open it again.
 - **Checked on screen against the reference:**
   - Name popup with its error, branches popup: bounds, in Islands Dark and Light.
   - Stripe drag image, its tip, a toolbar's overflow, a button's tooltip (Islands Dark).
@@ -344,6 +345,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Merge, Pull and Rebase fit their height again when an option is added or taken away.
   - Popups that would leave the screen are moved or made smaller (`popup_window::fitted`).
   - The buttons are in each system's order (`ButtonOrder`): Cancel, Apply, OK on macOS; OK, Cancel, Apply on Windows and Linux.
+  - Enter presses the default button, but on Windows and Linux the button with the focus. In a spinner with an edited number, the
+    first Enter only takes the number.
 - **Checked** against the reference: least sizes of ten Git dialogs; each option of Merge, Pull and Rebase added and removed; the
   remembered places of five; enlarged and least sizes; on Windows, the order of the settings dialog's buttons.
 - **Not checked:** the least sizes of Checkout, New and Rename Branch, Delete, Rename and the date filter; the remembered places
@@ -530,7 +533,11 @@ chooses its viewer with one.
   - Keys go to the keymap's text-component editor actions first (word moves and deletes, line
     ends, Delete Line, Cut Line End, Toggle Case, line Copy and Cut), then to the look and feel's
     input map (Aqua's on macOS, Basic's elsewhere).
-  - Undo and redo one change at a time, as Swing's `UndoManager`.
+  - Undo and redo one change at a time, as Swing's `UndoManager`. A text that Jolt sets itself starts undo anew, but in a text area,
+    where undo takes it back.
+  - A press beside the text, on the field's padding, places the caret. The selection goes on while the mouse is dragged out of the
+    field, scrolls it there, and goes on by characters after a double or triple click.
+  - Escape empties a search field with a text first; the next one goes to the dialog or view.
   - Double click selects a word by the JDK's word iterator; triple click selects the line.
   - Caret blink, scrolling to the caret, composed text underlined, pointer hidden while typing.
   - Fields with a border scroll in whole pixels and keep the width of their left margin in view after the caret. A read-only
@@ -563,7 +570,8 @@ chooses its viewer with one.
   - Sizes and places from the renderers' and the theme's insets, in both densities.
   - Editable boxes: what is typed is taken when the field loses the focus, at once for file masks. A press on the arrow
     keeps the text typed and opens a list without items too; the keys put the chosen item back first.
-  - An editable box is one Tab stop, a disabled one none.
+  - An editable box is one Tab stop, a disabled one none. Enter takes what is typed and presses the dialog's default button. A press
+    beside its text gives it the focus and opens the list.
   - The plain list is as wide as its box asks for; a longer item is cut off with "...".
   - Items with something at their right ends (`LeftRightRenderer`: Quick Definition's places); without room for both an item covers
     its end.

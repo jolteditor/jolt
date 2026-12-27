@@ -517,6 +517,7 @@ impl GitLogView {
             branch_cells: HashMap::new(),
             branch_search: {
                 let field = cx.new(jolt_ui::text_field::TextField::new);
+                field.update(cx, |field, _| field.clear_on_escape());
                 cx.subscribe(&field, |this: &mut Self, field, _: &jolt_ui::text_field::TextFieldEvent, cx| {
                     let pattern = field.read(cx).text().to_owned();
                     // `filterPattern.debounce(GitBranchesTreeUtil.FILTER_DEBOUNCE_MS)`.
@@ -3534,7 +3535,7 @@ impl GitLogView {
                     .cursor(gpui::CursorStyle::ResizeLeftRight)
             }))
             // A column's drag follows the pointer past the table too.
-            .child(jolt_ui::table_header::track_drag(
+            .child(jolt_ui::mouse_drag::track_drag(
                 view,
                 |this: &mut Self, event, window, cx| {
                     if event.pressed_button == Some(gpui::MouseButton::Left) {

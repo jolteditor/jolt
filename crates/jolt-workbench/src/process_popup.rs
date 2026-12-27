@@ -213,7 +213,7 @@ impl ProcessPopup {
         self.open = true;
         self.closes_when_finished = !self.rows.is_empty();
         self.frame = Some(frame.window_handle());
-        self.owned = Some(popup_window::Owned::by(frame));
+        self.owned = Some(popup_window::Owned::staying(frame));
         cx.notify();
         let title = TitlePanel::height(cx);
         let border = popup_window::default_content_border(cx);

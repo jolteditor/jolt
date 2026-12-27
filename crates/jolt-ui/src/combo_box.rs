@@ -1347,7 +1347,13 @@ impl ComboBox {
     fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         let to = Move::of_action(&action.id);
         let Some(list) = &self.list else {
-            return if to == Some(Move::Down) { self.open(window, cx) } else { cx.propagate() };
+            if to == Some(Move::Down) {
+                return self.open(window, cx);
+            }
+            if action.id == "EditorEnter" {
+                self.commit_text(cx);
+            }
+            return cx.propagate();
         };
         if let Some(to) = to {
             return self.move_to(to, window, cx);
@@ -1732,18 +1738,20 @@ impl Render for ComboBox {
                     this.pressed = this.list.is_some();
                 }
             });
-            if self.editor.is_some() {
-                // The editor takes clicks on the value; the arrow button opens the popup.
-                combo = combo.on_action(cx.listener(Self::perform)).child(
-                    div()
-                        .id("combo-arrow")
-                        .absolute()
-                        .left(px(width - arrow_width))
-                        .top_0()
-                        .w(px(arrow_width))
-                        .h(px(height))
-                        .on_mouse_down(MouseButton::Left, toggle),
-                );
+            if let Some(editor) = self.editor.clone() {
+                // The editor takes the presses on its text; the box around it opens the popup too (`BasicComboPopup.Handler`).
+                combo = combo.on_action(cx.listener(Self::perform));
+                // `ComboBox.MyEditor`: Enter selects what is typed, and then presses the dialog's default button.
+                combo = combo.capture_action(cx.listener(|this, _: &crate::dialog::ConfirmDialog, _, cx| {
+                    if this.list.is_none() {
+                        this.commit_text(cx);
+                    }
+                }));
+                combo = combo.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                    if !editor.read(cx).covers(event.position) {
+                        toggle(event, window, cx);
+                    }
+                });
             } else {
                 combo = combo.on_mouse_down(MouseButton::Left, toggle);
             }
@@ -1888,5 +1896,24 @@ mod tests {
         assert_eq!(Move::PageDown.target(None, 5, SWING_POPUP_ROWS), Some(4));
         assert_eq!(Move::PageDown.target(None, 5, 3), Some(2));
         assert_eq!(Move::Last.target(Some(1), 0, SWING_POPUP_ROWS), None);
+    }
+
+    #[gpui::test]
+    fn enter_selects_what_is_typed(cx: &mut gpui::TestAppContext) {
+        let combo = cx.new(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            ComboBox::editable(vec!["one".into(), "two".into()], "one", cx)
+        });
+        let shown = combo.clone();
+        let (host, cx) = crate::button::tests::shown(move |_, _| div().w(px(200.)).child(shown.clone()).into_any_element(), cx);
+        cx.update(|window, cx| {
+            let focus = combo.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.simulate_input("three");
+        assert_ne!(combo.read_with(cx, |combo, cx| combo.item(cx)), combo.read_with(cx, |combo, cx| combo.selected_text(cx)));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(combo.read_with(cx, |combo, cx| combo.item(cx)), combo.read_with(cx, |combo, cx| combo.selected_text(cx)));
+        assert_eq!(host.read_with(cx, |host, _| host.done), "OK");
     }
 }

@@ -172,10 +172,13 @@ impl RenderOnce for ComboBoxButton {
             window.focus(&own, cx);
             pressed(place.get(), window, cx)
         });
-        button.on_click(move |event, window, cx| {
+        let press: crate::button::SharedClick = Rc::new(move |event, window, cx| {
             if event.is_keyboard() {
                 clicked(bounds.get(), window, cx)
             }
-        })
+        });
+        let by_enter = press.clone();
+        let button = crate::popup_window::opens_popup(button.on_click(move |event, window, cx| press(event, window, cx)));
+        crate::button::enter_presses(button, by_enter)
     }
 }

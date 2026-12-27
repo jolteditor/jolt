@@ -21,13 +21,13 @@ use gpui::{
 };
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use crate::ActiveTheme as _;
 use crate::colored_text::{ColoredCell, Fragment, TEXT_BORDER};
 use crate::copied_rows::CopiesRows;
 use crate::list_filter::ListFilter;
 use crate::list_selection::{self, KeyMove, ListSelection, RowShape, TABLE_KEY_CONTEXT, TableKey, Viewport};
+use crate::mouse_drag::MouseDrag;
 use crate::scrollbar::{self, Scrollbar};
 use crate::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
 use crate::type_ahead::TypeAhead;
@@ -111,24 +111,13 @@ enum ListBorder {
     Default,
 }
 
-/// How often a list scrolls while a drag is outside its view.
-const AUTOSCROLL_DELAY: Duration = Duration::from_millis(100);
-
-/// A press on a list that goes on.
-struct Drag {
-    /// Where the mouse is, in the window.
-    at: gpui::Point<gpui::Pixels>,
-    /// Goes on with the drag while the mouse rests outside the view (`JComponent.setAutoscrolls`, on in a `JList`).
-    autoscroll: Option<gpui::Task<()>>,
-}
-
 pub struct JbList {
     items: usize,
     selection: ListSelection,
     /// Whether several rows can be selected (`MULTIPLE_INTERVAL_SELECTION`).
     multiple: bool,
     /// The press that goes on, which selects the row it is dragged to.
-    drag: Option<Drag>,
+    drag: Option<MouseDrag>,
     filter: Option<Filter>,
     search: Option<Search>,
     /// What an item says, to copy and to type (`itemToText`).
@@ -847,7 +836,7 @@ impl JbList {
         window.focus(&self.focus_handle, cx);
         let Some(row) = self.row_at(event.position, cx) else { return };
         let (toggle, extend) = if self.multiple { (event.modifiers.secondary(cx), event.modifiers.shift) } else { (false, false) };
-        self.drag = (!toggle && !extend).then(|| Drag { at: event.position, autoscroll: None });
+        self.drag = (!toggle && !extend).then(|| MouseDrag::new(event.position));
         // A press scrolls to nothing.
         let before = self.selection.clone();
         self.selection.change(row, toggle, extend);
@@ -872,20 +861,7 @@ impl JbList {
     fn drag_to(&mut self, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         let is_inside = self.scroll.bounds().contains(&at);
         let Some(drag) = &mut self.drag else { return };
-        drag.at = at;
-        if is_inside {
-            drag.autoscroll = None;
-        } else if drag.autoscroll.is_some() {
-            // Its timer goes on with the drag.
-            return;
-        } else {
-            drag.autoscroll = Some(cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(AUTOSCROLL_DELAY).await;
-                    let Ok(()) = this.update(cx, |this, cx| this.select_dragged(cx)) else { return };
-                }
-            }));
-        }
+        drag.move_to(at, is_inside, Self::select_dragged, cx);
         self.select_dragged(cx);
     }
 
@@ -901,26 +877,6 @@ impl JbList {
         }
         self.scroll.set_offset(offset);
         cx.notify();
-    }
-
-    /// Follows a press on the list to wherever the mouse goes.
-    fn drag_listener(cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.weak_entity();
-        let listen = move |_, _, window: &mut Window, _: &mut App| {
-            let ended = this.clone();
-            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
-                if phase == gpui::DispatchPhase::Bubble {
-                    let is_pressed = event.pressed_button == Some(gpui::MouseButton::Left);
-                    this.update(cx, |this, cx| if is_pressed { this.drag_to(event.position, cx) } else { this.drag = None }).ok();
-                }
-            });
-            window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _, cx| {
-                if phase == gpui::DispatchPhase::Bubble {
-                    ended.update(cx, |this, _| this.drag = None).ok();
-                }
-            });
-        };
-        gpui::canvas(|_, _, _| {}, listen).absolute().size_0()
     }
 
     /// The rows inside the list's insets (`List.border`), in the viewport.
@@ -942,7 +898,17 @@ impl JbList {
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::press))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release))
             .children(rows)
-            .children(self.drag.is_some().then(|| Self::drag_listener(cx)))
+            .child(crate::mouse_drag::track_drag(
+                cx.entity(),
+                |this: &mut Self, event, _, cx| {
+                    if event.pressed_button == Some(gpui::MouseButton::Left) {
+                        this.drag_to(event.position, cx);
+                    } else {
+                        this.drag = None;
+                    }
+                },
+                |this, _, _, _| this.drag = None,
+            ))
     }
 
     /// Measures the rows, unless they have been since they last changed.

@@ -260,7 +260,12 @@ fn history_field(
 }
 
 pub fn search_fields(_: &mut Window, cx: &mut App) -> Content {
-    let (empty, filled, filter) = (text_field("", cx), text_field("fix", cx), text_field("", cx));
+    let mut search_field = |text: &str| {
+        let field = text_field(text, cx);
+        field.update(cx, |field, _| field.clear_on_escape());
+        field
+    };
+    let (empty, filled, filter) = (search_field(""), search_field("fix"), search_field(""));
     let finds = ["", "let mut"].map(|text| {
         let field = text_field(text, cx);
         field.update(cx, |field, cx| field.set_multiline(cx));
