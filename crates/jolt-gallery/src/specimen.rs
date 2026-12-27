@@ -49,37 +49,51 @@ pub struct Specimen {
     kind: Kind,
     /// Where the mouse goes in a capture run, from its corner: its middle if none is given.
     mouse: Option<Point<Pixels>>,
+    /// What a capture run focuses: what Tab goes to if none is given.
+    focus: Option<FocusHandle>,
 }
 
 /// Something that looks the same whatever the user does to it, or whose variants are specimens of their own.
 pub fn still(name: impl Into<SharedString>, element: impl IntoElement) -> Specimen {
-    Specimen { name: name.into(), element: element.into_any_element(), kind: Kind::Shown(&[]), mouse: None }
+    Specimen { name: name.into(), element: element.into_any_element(), kind: Kind::Shown(&[]), mouse: None, focus: None }
 }
 
 /// Something to hover, press and focus.
 pub fn control(name: impl Into<SharedString>, element: impl IntoElement) -> Specimen {
     use State::{Focused, Hovered, Pressed};
-    Specimen { name: name.into(), element: element.into_any_element(), kind: Kind::Shown(&[Hovered, Focused, Pressed]), mouse: None }
+    Specimen {
+        name: name.into(),
+        element: element.into_any_element(),
+        kind: Kind::Shown(&[Hovered, Focused, Pressed]),
+        mouse: None,
+        focus: None,
+    }
 }
 
 /// Something that takes the focus, and does something else than look pressed when pressed.
 pub fn focusable(name: impl Into<SharedString>, element: impl IntoElement) -> Specimen {
-    Specimen { name: name.into(), element: element.into_any_element(), kind: Kind::Shown(&[State::Hovered, State::Focused]), mouse: None }
+    Specimen {
+        name: name.into(),
+        element: element.into_any_element(),
+        kind: Kind::Shown(&[State::Hovered, State::Focused]),
+        mouse: None,
+        focus: None,
+    }
 }
 
 /// Something that opens a list or the like when pressed.
 pub fn opens(name: impl Into<SharedString>, element: impl IntoElement) -> Specimen {
-    Specimen { name: name.into(), element: element.into_any_element(), kind: Kind::Opened, mouse: None }
+    Specimen { name: name.into(), element: element.into_any_element(), kind: Kind::Opened, mouse: None, focus: None }
 }
 
 /// Something whose arrow, at its end, opens a list.
 pub fn opens_at_end(name: impl Into<SharedString>, element: impl IntoElement) -> Specimen {
-    Specimen { name: name.into(), element: element.into_any_element(), kind: Kind::OpenedAtEnd, mouse: None }
+    Specimen { name: name.into(), element: element.into_any_element(), kind: Kind::OpenedAtEnd, mouse: None, focus: None }
 }
 
 /// Something with a tooltip.
 pub fn rested(name: impl Into<SharedString>, element: impl IntoElement) -> Specimen {
-    Specimen { name: name.into(), element: element.into_any_element(), kind: Kind::Rested, mouse: None }
+    Specimen { name: name.into(), element: element.into_any_element(), kind: Kind::Rested, mouse: None, focus: None }
 }
 
 /// Something that shows over the page, or in a window of its own: a button that opens it, told where the button is.
@@ -91,13 +105,18 @@ pub fn opened(name: impl Into<SharedString>, open: impl Fn(Bounds<Pixels>, &mut 
         Button::new(SharedString::from(format!("open {name}")), "Show").on_click(move |_, window, cx| open(place.get(), window, cx));
     let place = canvas(move |bounds, _, _| record.set(bounds), |_, _, _, _| {}).absolute().top_0().left_0().size_full();
     let element = div().relative().child(button).child(place);
-    Specimen { name, element: element.into_any_element(), kind: Kind::Opened, mouse: None }
+    Specimen { name, element: element.into_any_element(), kind: Kind::Opened, mouse: None, focus: None }
 }
 
 impl Specimen {
     /// Where a capture run puts the mouse, from the corner of the specimen, for one of which only a part answers it.
     pub fn mouse_at(self, x: f32, y: f32) -> Self {
         Self { mouse: Some(point(px(x), px(y))), ..self }
+    }
+
+    /// Has a capture run focus `focus`, for a component that Tab passes over.
+    pub fn focused_by(self, focus: FocusHandle) -> Self {
+        Self { focus: Some(focus), ..self }
     }
 
     /// Told of a press anywhere else in the window.
@@ -135,6 +154,8 @@ pub struct Placed {
     mouse: Option<Point<Pixels>>,
     /// Focused right before the specimen's own first component (`Window::focus_next`). It has the focus itself only in a run.
     pub focus: FocusHandle,
+    /// What to focus instead.
+    pub own_focus: Option<FocusHandle>,
 }
 
 impl Placed {
@@ -188,7 +209,7 @@ impl Section {
         let separator = jolt_ui::titled_separator::TitledSeparator::new(self.title.clone()).render(width, window, cx);
         let note = self.note.map(|note| div().w(px(width)).text_color(info).child(note));
         let shown = self.specimens.into_iter().map(|specimen| {
-            let Specimen { name, element, kind, mouse } = specimen;
+            let Specimen { name, element, kind, mouse, focus: own_focus } = specimen;
             let holder = div().relative().flex_none();
             let holder = match &specimens.0 {
                 Some(record) => {
@@ -201,6 +222,7 @@ impl Section {
                         bounds: Bounds::default(),
                         mouse,
                         focus: focus.clone(),
+                        own_focus,
                     };
                     let record = record.clone();
                     let place = move |bounds, _: &mut Window, _: &mut App| record.borrow_mut().placed.push(Placed { bounds, ..placed });

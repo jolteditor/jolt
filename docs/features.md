@@ -3526,6 +3526,13 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Missing: a selection dragged out of the area scrolls it only while the mouse moves; ⌥↑ and ⌥↓ (to a row's start and the next one).
   - Checked against the reference in Islands Light and Dark: 46 pictures, in which one glyph edge differs; the breaks of ten texts, the
     keys and the clicks by their numbers. In the app before and after: the find bar and Find in Files. Not checked: bars that take room.
+- **Multi-select combo boxes** (`multi_select_combo_box.rs` in `jolt-ui`), so far only in the gallery:
+  - Works: the chosen items side by side, each with a cross that takes it out; a press anywhere else in the box opens the list of the
+    others; a click, Down, End, Home and the Page keys choose, Enter and Escape close the list, which stays as tall as it was; a set
+    width, disabled, other items.
+  - Differs: letters typed choose nothing. In IntelliJ they do only if a program gives the box the focus, not once it was clicked.
+  - Checked against the reference in Islands Light and Dark: 28 pictures without differences; what 14 keys and the clicks do. Not
+    checked: the list on screen, and the look of the row under the mouse in it.
 - **Sliders** (`slider.rs` in `jolt-ui`), so far only on the Diff & Merge page:
   - Works: any range, horizontal and vertical; small and large ticks; numbers at the large ticks, or texts of its own; dragging, a press on
     the track, held too; arrows, Page Up/Down, Home and End; only the values at the ticks; the focus ring; disabled. The wheel does

@@ -130,7 +130,10 @@ enum EditorKind {
     EditorTextField,
 }
 
-actions!(combo_box, [SelectNext, SelectPrevious, SelectFirst, SelectLast, SelectPageDown, SelectPageUp, Confirm, Cancel, TogglePopup]);
+actions!(
+    combo_box,
+    [SelectNext, SelectPrevious, SelectFirst, SelectLast, SelectPageDown, SelectPageUp, Confirm, Cancel, TogglePopup, SpacePopup]
+);
 
 /// `SimpleListCellRenderer`'s border: the list cells' paddings (`UIUtil.getListCellHPadding`, 7
 /// outside the Mac and Windows 10 looks, and `getListCellVPadding`).
@@ -151,6 +154,8 @@ enum Renderer {
     /// `DarculaComboBoxRenderer`, the new UI's `createRenderer` when none is set: a label with no
     /// border when it draws the closed combo box (`index < 0`).
     Default,
+    /// One that returns a `JLabel` as it is.
+    Label,
     /// `EditorComboBoxRenderer`, a `BasicComboBoxRenderer` in the editor's font.
     Editor,
 }
@@ -265,7 +270,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-up", TogglePopup, context),
         KeyBinding::new("enter", Confirm, context),
         KeyBinding::new("escape", Cancel, context),
-        KeyBinding::new("space", TogglePopup, context),
+        KeyBinding::new("space", SpacePopup, context),
     ]);
 }
 
@@ -311,14 +316,15 @@ impl Move {
         }
     }
 
-    /// The item it goes to from `current` of `count`, a page being as many rows as the popup shows.
-    fn target(self, current: Option<usize>, count: usize) -> Option<usize> {
+    /// The item it goes to from `current` of `count`, a page being as many rows as the popup shows (`rows`).
+    fn target(self, current: Option<usize>, count: usize, rows: usize) -> Option<usize> {
         let last = count.checked_sub(1)?;
         Some(match (self, current) {
             (Self::Down, current) => current.map_or(0, |index| index + 1),
             (Self::Up, current) => current?.saturating_sub(1),
-            (Self::PageDown, current) => current.map_or(0, |index| index + SWING_POPUP_ROWS),
-            (Self::PageUp, current) => current.unwrap_or_default().saturating_sub(SWING_POPUP_ROWS),
+            // From before the first one without an item.
+            (Self::PageDown, current) => current.map_or(rows - 1, |index| index + rows),
+            (Self::PageUp, current) => current.unwrap_or_default().saturating_sub(rows),
             (Self::First, _) => 0,
             (Self::Last, _) => last,
         })
@@ -358,6 +364,16 @@ pub struct ItemStyle {
     pub disabled: bool,
 }
 
+/// A component of its owner's that a box shows in place of a text field (`ComboBoxEditor.getEditorComponent`). The items are
+/// for it to take: none of them stays selected.
+#[derive(Clone)]
+pub struct EditorComponent {
+    /// `getPreferredSize`.
+    pub size: std::rc::Rc<dyn Fn(&Window, &App) -> gpui::Size<f32>>,
+    /// Draws it in the width that it gets.
+    pub draw: std::rc::Rc<dyn Fn(f32, &mut Window, &mut App) -> gpui::AnyElement>,
+}
+
 pub enum ComboBoxEvent {
     Changed(usize),
 }
@@ -385,6 +401,7 @@ pub struct ComboBox {
     /// an item puts the item in it.
     editor: Option<gpui::Entity<TextField>>,
     editor_kind: EditorKind,
+    component: Option<EditorComponent>,
     /// Items drawn by a `SimpleListCellRenderer`, a label inside the list cells' paddings, rather
     /// than a `listCellRenderer` row.
     renderer: Renderer,
@@ -488,6 +505,7 @@ impl ComboBox {
             icons: Vec::new(),
             editor: None,
             editor_kind: EditorKind::TextField,
+            component: None,
             renderer: Renderer::ListCellRenderer,
             flat: None,
             ends: Vec::new(),
@@ -587,7 +605,7 @@ impl ComboBox {
 
     /// Whether its items are drawn by a renderer that takes the popup's insets (`ComboBoxPopup.isRendererWithInsets`).
     fn has_insets(&self) -> bool {
-        self.ends.is_empty() && !matches!(self.renderer, Renderer::Simple | Renderer::Editor)
+        self.ends.is_empty() && !matches!(self.renderer, Renderer::Simple | Renderer::Label | Renderer::Editor)
     }
 
     /// `showPopup`: the list below the combo box, its content on the box's (`getPopupHorizontalShift`), at least as wide as the
@@ -637,9 +655,9 @@ impl ComboBox {
         self.chosen = self.items.iter().position(|item| *item == committed);
     }
 
-    fn show_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::list_popup::{ItemFont, ListEntry, ListItem, ListPopup, ListStyle, PopupWindow};
-        self.open = true;
+    /// The list's rows.
+    fn entries(&self, cx: &App) -> Vec<crate::list_popup::ListEntry> {
+        use crate::list_popup::{ItemFont, ListEntry, ListItem};
         let mut entries = Vec::new();
         for (index, item) in self.items.iter().enumerate() {
             if let Some((_, caption)) = self.separators.iter().find(|(at, _)| *at == index) {
@@ -678,6 +696,13 @@ impl ComboBox {
             }
             entries.push(ListEntry::Item(entry));
         }
+        entries
+    }
+
+    fn show_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::list_popup::{ListPopup, ListStyle, PopupWindow};
+        self.open = true;
+        let entries = self.entries(cx);
         let bounds = self.bounds.get();
         // Moved for its items to start where the value does (`getPopupHorizontalShift`).
         let (swing, insets) = (self.popup == PopupKind::Swing, self.has_insets());
@@ -700,7 +725,7 @@ impl ComboBox {
             fixed_width: swing,
             combo_box: true,
             flat: !insets,
-            unfocused: self.renderer == Renderer::Simple,
+            unfocused: matches!(self.renderer, Renderer::Simple | Renderer::Label),
             // `DarculaJBPopupComboPopup.show`: at least as tall as the box.
             min_height: if swing { 0. } else { bounds.size.height.into() },
             colored_rows: self.renderer == Renderer::Grouped,
@@ -717,7 +742,7 @@ impl ComboBox {
                 self.items.iter().position(|item| **item == *text)
             }
             Some(_) => self.chosen,
-            None => Some(self.selected),
+            None => Some(self.selected).filter(|_| self.component.is_none()),
         };
         let (scrolled, hint) = (self.scrolled.filter(|_| swing), self.popup_hint.clone());
         let popup = cx.new(|cx| {
@@ -805,10 +830,12 @@ impl ComboBox {
             None => match to {
                 Move::Down => return self.open(window, cx),
                 Move::Up => return,
-                _ => Some(self.selected),
+                _ => Some(self.selected).filter(|_| self.component.is_none()),
             },
         };
-        if let Some(index) = to.target(current, self.items.len()).filter(|index| current != Some(*index)) {
+        if let Some(index) =
+            to.target(current, self.items.len(), self.maximum_rows.unwrap_or(SWING_POPUP_ROWS)).filter(|index| current != Some(*index))
+        {
             self.select_shown(index, cx);
         }
     }
@@ -830,7 +857,8 @@ impl ComboBox {
         let Some(letter) = keystroke.key_char.as_ref().filter(|text| !text.is_empty() && text.chars().all(|c| !c.is_control())) else {
             return false;
         };
-        if modifiers.control || modifiers.platform || modifiers.alt || self.editor.is_some() {
+        // An editor has the focus, which the box alone would answer.
+        if modifiers.control || modifiers.platform || modifiers.alt || self.editor.is_some() || self.component.is_some() {
             return false;
         }
         let now = std::time::Instant::now();
@@ -943,6 +971,22 @@ impl ComboBox {
         let chosen = items.iter().position(|item| item.as_ref() == text);
         let committed = SharedString::from(text.to_owned());
         Self { editor: Some(editor), editor_kind, chosen, committed, ..Self::new(items, chosen.unwrap_or(0), cx) }
+    }
+
+    /// An editable combo box showing `component`, with `items` to choose from.
+    pub fn with_component(items: Vec<SharedString>, component: EditorComponent, cx: &mut Context<Self>) -> Self {
+        Self { component: Some(component), renderer: Renderer::Label, ..Self::new(items, 0, cx) }
+    }
+
+    /// Shows another component with other items, also in the list if it is open: that stays as large as it is and has none
+    /// selected.
+    pub fn set_component(&mut self, items: Vec<SharedString>, component: EditorComponent, cx: &mut Context<Self>) {
+        (self.items, self.component) = (items, Some(component));
+        if let Some(list) = &self.list {
+            let entries = self.entries(cx);
+            list.popup.update(cx, |popup, cx| popup.replace_entries(entries, cx));
+        }
+        cx.notify();
     }
 
     /// The editor of an editable combo box.
@@ -1092,7 +1136,9 @@ impl ComboBox {
     fn text_width(&self, text: &str, font: &gpui::Font, size: gpui::Pixels, window: &Window) -> f32 {
         match self.renderer {
             Renderer::ListCellRenderer | Renderer::Grouped => crate::text_metrics::java_text_width(text, font, size, window).ceil(),
-            Renderer::Simple | Renderer::Default | Renderer::Editor => f32::from(java_string_width(text, font, size, window)),
+            Renderer::Simple | Renderer::Default | Renderer::Label | Renderer::Editor => {
+                f32::from(java_string_width(text, font, size, window))
+            }
         }
     }
 
@@ -1137,7 +1183,7 @@ impl ComboBox {
         }
         match self.renderer {
             Renderer::Simple => return self.label_renderer_width(SIMPLE_RENDERER_PADDING_X, SIMPLE_RENDERER_PADDING_Y, window, cx),
-            Renderer::Default => return self.label_renderer_width(0., 0., window, cx),
+            Renderer::Default | Renderer::Label => return self.label_renderer_width(0., 0., window, cx),
             Renderer::Editor => return self.label_renderer_width(BASIC_RENDERER_BORDER, BASIC_RENDERER_BORDER, window, cx),
             // Its item is as tall as a row (`GroupedComboBoxRenderer.layout`).
             Renderer::Grouped => return self.width_around(self.item_width, popup_row(cx), cx),
@@ -1192,8 +1238,9 @@ impl ComboBox {
         };
         // `getDisplaySize`: an editor counts too, and an `EditorTextField` is taller than the renderer.
         let editor_height = if self.completed.is_some() { (metrics.height + 2 * EDITOR_FIELD_INSET) as f32 } else { 0. };
-        let (renderer_width, renderer_height) =
-            (text + 2. * cell_padding_x, (metrics.height as f32 + 2. * cell_padding_y).max(editor_height));
+        let component = self.component.as_ref().map(|component| (component.size)(window, cx)).unwrap_or_default();
+        let renderer_width = (text + 2. * cell_padding_x).max(component.width);
+        let renderer_height = (metrics.height as f32 + 2. * cell_padding_y).max(editor_height).max(component.height);
         let padding = padding(cx);
         let (pad_top, pad_left, pad_bottom, pad_right) =
             (f32::from(padding.top), f32::from(padding.left), f32::from(padding.bottom), f32::from(padding.right));
@@ -1229,6 +1276,10 @@ impl ComboBox {
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        // It only closes an editable box's list (`ComboBox.isEnterSelectablePopup`).
+        if self.component.is_some() && self.list.is_some() {
+            return self.close_list(cx);
+        }
         if !self.list_named_key("enter", window, cx) {
             cx.propagate();
         }
@@ -1249,6 +1300,14 @@ impl ComboBox {
             }
             Some(_) => self.close_list(cx),
             None => self.open(window, cx),
+        }
+    }
+
+    /// Space, which an editable box leaves to its editor.
+    fn space_popup(&mut self, _: &SpacePopup, window: &mut Window, cx: &mut Context<Self>) {
+        match self.component {
+            Some(_) => cx.propagate(),
+            None => self.toggle_popup(&TogglePopup, window, cx),
         }
     }
 
@@ -1296,7 +1355,9 @@ impl ComboBox {
                 });
             }
         }
-        if index != self.selected {
+        if self.component.is_some() {
+            cx.emit(ComboBoxEvent::Changed(index));
+        } else if index != self.selected {
             self.selected = index;
             cx.emit(ComboBoxEvent::Changed(index));
         }
@@ -1351,11 +1412,22 @@ impl Render for ComboBox {
         let (body_left, body_top) = flat.map_or((insets, insets), |flat| (flat.outer.1, flat.outer.0));
         let body_width = flat.map_or(width - 2. * insets, |flat| width - flat.outer.1 - flat.outer.3);
         let value_x = flat.map_or(insets + value_padding.left, |flat| flat.outer.1 + value_padding.left);
+        // `layoutEditor`: a component as tall as it prefers, in the middle of `rectangleForCurrentValue`.
+        let component = self.component.clone().map(|component| {
+            let rect_height = body_height - 2. * value_padding.top;
+            let tall = (component.size)(window, cx).height.min(rect_height);
+            let left = insets + value_padding.left;
+            let wide = width - arrow_width - left - value_padding.right;
+            let top = insets + value_padding.top + ((rect_height - tall) / 2.).floor();
+            div().absolute().left(px(left)).top(px(top)).w(px(wide)).h(px(tall)).child((component.draw)(wide, window, cx))
+        });
         let theme = cx.theme();
-        let editable = self.editor.is_some();
+        let editable = self.editor.is_some() || self.component.is_some();
         let colors = Colors {
             // An editable box shows its editor's background (`DarculaComboBoxUI.paint`).
-            background: if self.enabled && editable {
+            background: if self.enabled && self.component.is_some() {
+                theme.color_or("Panel.background", 0x191A1C)
+            } else if self.enabled && editable {
                 theme.color_or("TextField.background", 0x191A1C)
             } else if self.enabled {
                 theme.color_or("ComboBox.nonEditableBackground", 0x26282C)
@@ -1485,8 +1557,8 @@ impl Render for ComboBox {
         let mut combo = div()
             .id("combo")
             .key_context("ComboBox")
-            // Tab goes to an editable box's field, and passes over a disabled box.
-            .track_focus(&self.focus_handle.clone().tab_stop(self.enabled && self.editor.is_none()))
+            // Tab goes to an editable box's field, and passes over a disabled box and one with a component.
+            .track_focus(&self.focus_handle.clone().tab_stop(self.enabled && !editable))
             .relative()
             .flex_none()
             .w(px(width))
@@ -1494,6 +1566,7 @@ impl Render for ComboBox {
             .child(body)
             .child(div().absolute().left_0().top_0().w(px(width - arrow_width)).h(px(height)).overflow_hidden().map(|area| {
                 match &self.editor {
+                    None if component.is_some() => area.children(component),
                     Some(editor) => {
                         // `DarculaComboBoxUI.layoutEditor`: `rectangleForCurrentValue` (inside the
                         // insets and `ComboBox.padding`), as tall as the editor prefers, which
@@ -1575,6 +1648,12 @@ impl Render for ComboBox {
                     }
                 }
             }))
+            // The arrow button's background shows around a component's only: a text field has the same.
+            .when(self.component.is_some(), |combo| {
+                let name = if self.enabled { "ComboBox.ArrowButton.background" } else { "Panel.background" };
+                let color = cx.theme().color_or(name, 0x191A1C);
+                combo.child(arrow_background(width - arrow_width, arrow_width, height, color, cx))
+            })
             // An editable box's arrow area is a button, divided from the editor by a line; a flat
             // box paints neither (`myPaintArrowButton` false).
             .when(editable && flat.is_none(), |combo| {
@@ -1608,7 +1687,8 @@ impl Render for ComboBox {
                 .on_action(cx.listener(Self::select_page_up))
                 .on_action(cx.listener(Self::confirm))
                 .on_action(cx.listener(Self::cancel))
-                .on_action(cx.listener(Self::toggle_popup));
+                .on_action(cx.listener(Self::toggle_popup))
+                .on_action(cx.listener(Self::space_popup));
             let toggle = cx.listener(|this: &mut Self, _: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| {
                 let focus = this.focus_handle(cx);
                 window.focus(&focus, cx);
@@ -1621,7 +1701,7 @@ impl Render for ComboBox {
                     this.pressed = this.list.is_some();
                 }
             });
-            if editable {
+            if self.editor.is_some() {
                 // The editor takes clicks on the value; the arrow button opens the popup.
                 combo = combo.on_action(cx.listener(Self::perform)).child(
                     div()
@@ -1690,6 +1770,44 @@ impl Render for ComboBox {
     }
 }
 
+/// What an editable box's arrow button at `x` fills inside the box's line (`DarculaComboBoxUI.createArrowButton`), round at the
+/// right.
+fn arrow_background(x: f32, button_width: f32, height: f32, color: Hsla, cx: &App) -> impl IntoElement {
+    use crate::java2d::Segment;
+    use crate::{darcula::BW, darcula::LW};
+    let arc = (cx.theme().int("Component.arc", 8) as f32 - BW - LW).max(0.);
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y) + ARROW_RECT_INSET);
+            let right = left + button_width - ARROW_RECT_INSET - LW;
+            let (bottom, left, top) = (top + height - 2. * ARROW_RECT_INSET - LW, left + LW, top + LW);
+            // A quadratic curve around the corner.
+            let round = |from: (f32, f32), corner: (f32, f32), to: (f32, f32)| {
+                let near = |end: f32, corner: f32| end + (corner - end) * 2. / 3.;
+                let first = (near(from.0, corner.0), near(from.1, corner.1));
+                let second = (near(to.0, corner.0), near(to.1, corner.1));
+                Segment::Cubic([first.0, first.1, second.0, second.1, to.0, to.1])
+            };
+            let shape = [
+                Segment::Move(left, top),
+                Segment::Line(right - arc, top),
+                round((right - arc, top), (right, top), (right, top + arc)),
+                Segment::Line(right, bottom - arc),
+                round((right, bottom - arc), (right, bottom), (right - arc, bottom)),
+                Segment::Line(left, bottom),
+                Segment::Close,
+            ];
+            crate::java2d::fill_even_odd(&shape, color, bounds, window, cx);
+        },
+    )
+    .absolute()
+    .left(px(x))
+    .top_0()
+    .w(px(button_width))
+    .h(px(height))
+}
+
 /// `FlatComboBoxUI.paintArrow`: two lines making a 9 by 5 chevron in the arrow button at `x`, a
 /// pixel lower than the button's rectangle less its insets centers it, in the arrow's color.
 fn flat_chevron(x: f32, button_width: f32, height: f32, enabled: bool, cx: &App) -> gpui::AnyElement {
@@ -1743,12 +1861,14 @@ mod tests {
 
     #[test]
     fn moves_stay_in_the_items() {
-        assert_eq!(Move::Down.target(Some(4), 5), Some(4));
-        assert_eq!(Move::Down.target(None, 5), Some(0));
-        assert_eq!(Move::Up.target(Some(0), 5), Some(0));
-        assert_eq!(Move::Up.target(None, 5), None);
-        assert_eq!(Move::PageDown.target(Some(1), 20), Some(1 + SWING_POPUP_ROWS));
-        assert_eq!(Move::PageDown.target(Some(1), 5), Some(4));
-        assert_eq!(Move::Last.target(Some(1), 0), None);
+        assert_eq!(Move::Down.target(Some(4), 5, SWING_POPUP_ROWS), Some(4));
+        assert_eq!(Move::Down.target(None, 5, SWING_POPUP_ROWS), Some(0));
+        assert_eq!(Move::Up.target(Some(0), 5, SWING_POPUP_ROWS), Some(0));
+        assert_eq!(Move::Up.target(None, 5, SWING_POPUP_ROWS), None);
+        assert_eq!(Move::PageDown.target(Some(1), 20, SWING_POPUP_ROWS), Some(1 + SWING_POPUP_ROWS));
+        assert_eq!(Move::PageDown.target(Some(1), 5, SWING_POPUP_ROWS), Some(4));
+        assert_eq!(Move::PageDown.target(None, 5, SWING_POPUP_ROWS), Some(4));
+        assert_eq!(Move::PageDown.target(None, 5, 3), Some(2));
+        assert_eq!(Move::Last.target(Some(1), 0, SWING_POPUP_ROWS), None);
     }
 }

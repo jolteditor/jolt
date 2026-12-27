@@ -1920,6 +1920,14 @@ impl ListPopup {
         cx.notify();
     }
 
+    /// Other items with none selected, in a popup that stays as tall as it is (the model of a `BasicComboPopup`'s list changed).
+    pub fn replace_entries(&mut self, entries: Vec<ListEntry>, cx: &mut Context<Self>) {
+        self.style.min_height = self.list_height(cx).max(self.style.min_height);
+        self.entries = tidy(entries);
+        self.selected = None;
+        cx.notify();
+    }
+
     fn separator_height(&self) -> f32 {
         SEPARATOR_HEIGHT + 2. * self.style.separator_border.0
     }

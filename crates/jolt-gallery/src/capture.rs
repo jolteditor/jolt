@@ -234,6 +234,10 @@ fn enter(window: AnyWindowHandle, placed: &Placed, state: State, cx: &mut AsyncA
     window.update(cx, |_, window, cx| match state {
         State::Hovered => mouse(window, at, None, cx),
         State::Pressed => mouse(window, at, Some(true), cx),
+        State::Focused if let Some(focus) = &placed.own_focus => {
+            window.focus(focus, cx);
+            draw_now(window, cx);
+        }
         State::Focused => {
             window.focus(&placed.focus, cx);
             draw_now(window, cx);

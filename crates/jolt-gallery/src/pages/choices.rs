@@ -1,16 +1,17 @@
 //! What chooses from a few values.
 
-use gpui::{App, AppContext as _, Bounds, Entity, Pixels, SharedString, Window};
+use gpui::{App, AppContext as _, Bounds, Entity, Focusable as _, Pixels, SharedString, Window};
 use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::combo_box::{ComboBox, ItemEnd};
 use jolt_ui::combo_box_button::ComboBoxButton;
 use jolt_ui::list_popup::{ListEntry, ListItem};
+use jolt_ui::multi_select_combo_box::{MultiSelectComboBox, SelectionChanged};
 use jolt_ui::slider::Slider;
 use jolt_ui::{ActiveTheme as _, current_theme, icon};
 
 use super::{kept, open_list, say_choice, set};
-use crate::gallery::Content;
-use crate::specimen::{control, focusable, opens, section, still};
+use crate::gallery::{Content, say};
+use crate::specimen::{control, focusable, opens, opens_at_end, section, still};
 
 pub fn checkboxes(_: &mut Window, _: &mut App) -> Content {
     let (on, off, chosen) = (kept(true), kept(false), kept(0));
@@ -77,6 +78,57 @@ pub fn checkboxes(_: &mut Window, _: &mut App) -> Content {
                 ],
             )
             .note("Tab reaches the selected one of a group, and the arrow keys select another."),
+        ]
+    })
+}
+
+pub fn multi_select(_: &mut Window, cx: &mut App) -> Content {
+    const LANGUAGES: [&str; 6] = ["Java", "Kotlin", "Python", "Go", "Rust", "TypeScript"];
+    let mut combo = |chosen: usize, width: Option<f32>| -> Entity<MultiSelectComboBox> {
+        cx.new(|cx| {
+            let mut combo = MultiSelectComboBox::new(LANGUAGES.map(SharedString::from).to_vec(), cx);
+            combo.set_selected(&(0..chosen).collect::<Vec<_>>(), cx);
+            if let Some(width) = width {
+                combo.lay_out(width, cx);
+            }
+            cx.subscribe_self(|combo: &mut MultiSelectComboBox, _: &SelectionChanged, cx| {
+                let chosen: Vec<_> = combo.selected().iter().map(|&index| combo.items()[index].as_ref()).collect();
+                say(if chosen.is_empty() { "Nothing chosen".into() } else { format!("Chosen: {}", chosen.join(", ")) }, cx);
+            })
+            .detach();
+            combo
+        })
+    };
+    let [two, none, all, disabled] = [2, 0, 6, 2].map(|chosen| combo(chosen, None));
+    let (wide, narrow) = (combo(2, Some(300.)), combo(3, Some(150.)));
+    let open = [2, 0, 5].map(|chosen| combo(chosen, None));
+    disabled.update(cx, |combo, cx| combo.set_enabled(false, cx));
+    Content::new(move |_, cx| {
+        let [with_two, with_none, with_five] = open.clone();
+        let focusable = |name: &'static str, combo: &Entity<MultiSelectComboBox>| {
+            let focus = combo.read(cx).focus_handle(cx);
+            focusable(name, combo.clone()).focused_by(focus)
+        };
+        vec![
+            section(
+                "Boxes",
+                vec![
+                    focusable("Two selected", &two),
+                    focusable("Nothing selected", &none),
+                    focusable("Everything selected", &all),
+                    focusable("Disabled", &disabled),
+                    focusable("Wide", &wide),
+                    focusable("Too narrow", &narrow),
+                ],
+            ),
+            section(
+                "Lists",
+                vec![
+                    opens_at_end("Open", with_two),
+                    opens_at_end("Open with everything", with_none),
+                    opens_at_end("Open with one left", with_five),
+                ],
+            ),
         ]
     })
 }

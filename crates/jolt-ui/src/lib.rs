@@ -81,6 +81,7 @@ pub mod loading_decorator;
 pub mod lookup_popup;
 pub mod menu_bar;
 pub mod mnemonic;
+pub mod multi_select_combo_box;
 pub mod name_matcher;
 pub mod notification_balloon;
 pub mod on_off_button;

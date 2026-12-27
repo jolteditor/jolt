@@ -2429,6 +2429,15 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `Row::closest` does the same.
 - **Fork:** go to the nearer side.
 
+### A multi-select combo box hides what doesn't fit
+
+- **IntelliJ:** `MultiSelectComboBox` lays its chosen items out in a `FlowLayout` in a box of one line. Those that don't fit go to a
+  second row below the box, where nothing shows them or says that there are more. Tab passes over the box, its crosses don't answer the
+  mouse, and an item taken out goes to the end of the list instead of its place.
+- **Jolt:** `multi_select_combo_box.rs` does the same.
+- **Fork:** say how many more there are, or grow by a line; let Tab stop at the box and Backspace take out the last item; give the
+  crosses their hovered icon; keep the list in the items' order.
+
 ### A selected line break shows as one pixel
 
 - **IntelliJ:** Swing's text areas mark each row up to its text's end and the caret after it, so that an empty line in a selection is a
