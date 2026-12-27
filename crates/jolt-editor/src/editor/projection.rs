@@ -73,6 +73,7 @@ pub(super) struct Layout {
     pub soft_chosen: bool,
     pub folds: super::folding::Folds,
     cache: std::cell::RefCell<Option<Rc<Projection>>>,
+    pub icons: std::cell::RefCell<Option<super::gutter_icons::IconCache>>,
     /// What the last edit made out of date, for `rewrap`.
     before_edit: Option<Rc<Projection>>,
     /// As the last frame showed them.
@@ -100,16 +101,18 @@ impl Layout {
     }
     /// What is folded changed, or the width of something in the lines.
     pub fn forget(&mut self) {
-        self.cache.get_mut().take();
+        self.take_cache();
     }
     pub fn take_cache(&mut self) -> Option<Rc<Projection>> {
+        self.icons.get_mut().take();
         self.cache.get_mut().take()
     }
     pub fn put_cache(&mut self, view: Option<Rc<Projection>>) {
+        self.icons.get_mut().take();
         *self.cache.get_mut() = view;
     }
     pub fn edit(&mut self, start: usize, end: usize, inserted: &str) {
-        self.before_edit = self.cache.get_mut().take();
+        self.before_edit = self.take_cache();
         self.folds.edit(start, end, inserted.chars().count());
     }
     /// After an edit that replaced `start..end` by `inserted`: lays out the lines it changed only, unless it is in something
@@ -580,7 +583,7 @@ impl Editor {
         }
     }
     pub(super) fn projection(&self, cx: &App) -> Option<Rc<Projection>> {
-        if self.column_mode || (!self.layout.soft && self.layout.folds.outermost().next().is_none() && !self.has_lens_rows()) {
+        if self.column_mode || (!self.layout.soft && !self.layout.folds.any_collapsed() && !self.has_lens_rows()) {
             return None;
         }
         let room = if self.layout.soft {

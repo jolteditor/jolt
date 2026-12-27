@@ -93,6 +93,7 @@ mod surrounding;
 mod tag_names;
 mod tag_tree;
 mod text_actions;
+pub(crate) mod unchanged_folds;
 mod undoing;
 mod unwrapping;
 mod usage_example;
@@ -484,6 +485,10 @@ pub enum EditorEvent {
     DocumentFollowed,
     /// The steps to undo or redo are others, the text being the same.
     HistoryChanged,
+    /// The mouse is over a folded part without changes now, or over none ([`Editor::set_unchanged_folds`]).
+    OverUnchanged(Option<usize>),
+    /// A click on one.
+    UnchangedClicked(usize),
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -1017,6 +1022,10 @@ impl EditorThumbnail {
 #[derive(Clone)]
 struct Frame {
     thumbnail: bool,
+    /// A comparison's wavy lines, in place of what is folded.
+    waves: Vec<unchanged_folds::Wave>,
+    /// The lines without a number.
+    unnumbered: Vec<usize>,
     excerpt: Option<excerpt::Excerpt>,
     line_numbers: Option<fragment::LineNumbers>,
     /// Text under the mouse is a link: the mouse pointer is a hand all over the editor.
@@ -1390,19 +1399,12 @@ impl Editor {
     /// `caretModel.moveToOffset`, then `scrollToCaret(ScrollType.CENTER)`: one caret at
     /// `offset`, nothing selected, the view centered on it, now or once the editor has a size.
     pub fn move_caret_and_center(&mut self, offset: usize, cx: &mut Context<Self>) {
-        self.secondary.clear();
-        self.anchor = None;
-        self.column_mode = false;
-        self.caret = self.position_of(offset.min(self.document.len_chars()));
-        self.layout.reveal(offset);
-        self.desired_x = None;
+        self.move_caret_to(self.position_of(offset.min(self.document.len_chars())), cx);
         if self.painted.get().size.height > px(0.) {
             self.scroll_caret_to_center(cx);
         } else {
             self.center_pending = true;
         }
-        self.restart_blink(cx);
-        cx.notify();
     }
 
     /// `DiffUtil.moveCaret`: the caret to a line's start, one caret, nothing selected; it
@@ -1411,13 +1413,21 @@ impl Editor {
         self.move_caret_to(Position { line, column: 0 }, cx);
     }
 
-    /// `CaretModel.moveToLogicalPosition`, in the text there is: one caret, nothing selected; it doesn't scroll.
+    /// `CaretModel.moveToLogicalPosition`, in the text there is: one caret, nothing selected; it doesn't scroll. What is folded
+    /// there expands.
     pub fn move_caret_to(&mut self, position: Position, cx: &mut Context<Self>) {
         self.secondary.clear();
         self.anchor = None;
         self.column_mode = false;
         let line = position.line.min(self.document.line_count().saturating_sub(1));
         self.caret = Position { line, column: position.column.min(self.document.line_len(line)) };
+        self.forget_apart();
+        self.beside_wrap = None;
+        self.in_tab = None;
+        self.desired_x = None;
+        self.set_past_hints(0);
+        self.forget_folded_caret();
+        self.layout.reveal(self.caret_offset());
         self.restart_blink(cx);
         cx.notify();
     }
@@ -2955,6 +2965,7 @@ impl Editor {
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (from, selected) = (self.caret, self.has_selection());
+        self.press_unchanged(event.position);
         self.mouse_pressed(event, window, cx);
         // `processMousePressed`: a click that only moves the caret is a navigation.
         if event.button != MouseButton::Right && !selected && !self.has_selection() {
@@ -4076,6 +4087,26 @@ impl Editor {
     }
 
     fn frame(&self, window: &Window, cx: &Context<Self>) -> Frame {
+        self.frame_of(0..usize::MAX, window, cx)
+    }
+
+    /// The lines of the text in a view that is `height` high, and some around it.
+    fn lines_near_view(&self, height: Pixels, cx: &App) -> std::ops::Range<usize> {
+        let line_height = self.metrics(cx).line_height_px();
+        let first = ((self.scroll.y / line_height) as usize).saturating_sub(1);
+        self.lines_in_rows(first, first + (height / line_height) as usize + 3, cx)
+    }
+
+    /// The lines of the text in the rows from `first` to `last`, and all after them if those are the last ones.
+    fn lines_in_rows(&self, first: usize, last: usize, cx: &App) -> std::ops::Range<usize> {
+        let Some(projection) = self.projection(cx) else { return first..last + 1 };
+        let rows = projection.doc.line_count();
+        let line = |row: usize, column| projection.logical(Position { line: row, column }).line;
+        line(first.min(rows - 1), 0)..if last < rows { line(last, usize::MAX) + 1 } else { usize::MAX }
+    }
+
+    /// A frame that needs no range highlighters but those of the lines `near`.
+    fn frame_of(&self, near: std::ops::Range<usize>, window: &Window, cx: &Context<Self>) -> Frame {
         self.device_scale.set(window.scale_factor());
         let mut search = self.visible_search(cx);
         let expanded_from = self.expanded_from.as_ref().map(|from| from.range);
@@ -4125,10 +4156,13 @@ impl Editor {
                 Some(([span((self.position_of(range.start), self.position_of(range.end)))], color))
             })
             .collect();
+        let near_offsets = crate::markup::lines_area(&self.document, near.start, near.end);
         Frame {
             // `SimpleEditorPreview.navigate`: a click on any character of a sample chooses its key.
             has_link: self.link().is_some() || self.is_over_hint_link() || self.is_over_lens() || self.sample.is_some(),
             thumbnail: false,
+            waves: self.waves(&near, cx),
+            unnumbered: self.unnumbered_lines(&near),
             excerpt: self.excerpt,
             line_numbers: self.line_numbers,
             line_height: metrics.line_height_px(),
@@ -4235,6 +4269,7 @@ impl Editor {
                 .iter()
                 .chain(self.annotation_marks())
                 .chain(&self.bookmark_highlighters(cx))
+                .filter(|highlighter| highlighter.is_near(&near, &near_offsets))
                 .map(|highlighter| PaintedHighlighter {
                     exact: match highlighter.target {
                         crate::markup::TargetArea::Exact { start, end } => {
@@ -4451,7 +4486,9 @@ impl Render for Editor {
         self.note_top_row(cx);
         self.update_inspection_popup(window, cx);
         self.ensure_parsed(cx);
-        let frame = self.frame(window, cx);
+        // The view may get higher until the frame is painted.
+        let height = self.painted_bounds().size.height.max(window.viewport_size().height);
+        let frame = self.frame_of(self.lines_near_view(height, cx), window, cx);
         let gutter = self.gutter(cx);
         let bar_width = self.bar_width(cx);
         let (stripe, horizontal, plain_bar) = (self.stripe.clone(), self.horizontal.clone(), self.plain_bar.clone());
@@ -4514,6 +4551,7 @@ impl Render for Editor {
                     this.release_over_icon(event, cx);
                     this.end_drag();
                     this.release_link(event, window, cx);
+                    this.release_unchanged(event.position, window, cx);
                     cx.notify();
                 }),
             )
@@ -4525,6 +4563,9 @@ impl Render for Editor {
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 this.move_over_icons(event.position, window, cx);
                 this.hover_annotation(Some(event.position), cx);
+                if event.pressed_button.is_none() {
+                    this.move_over_unchanged(Some(event.position), cx);
+                }
             }))
             .on_modifiers_changed(cx.listener(Self::on_link_keys))
             .on_hover(cx.listener(|this, inside: &bool, window, cx| {
@@ -4535,6 +4576,7 @@ impl Render for Editor {
                     this.move_off_icons(window.mouse_position(), window, cx);
                     this.hover_annotation(None, cx);
                     this.update_hovered_lens(None, cx);
+                    this.move_over_unchanged(None, cx);
                 }
             }))
             .child(self.hover_watch(cx))
@@ -4544,6 +4586,7 @@ impl Render for Editor {
                     // The listeners of a drag come with the next frame, which a quick click doesn't wait for.
                     this.release_kept(cx);
                     this.release_over_icon(event, cx);
+                    this.release_unchanged(event.position, window, cx);
                     this.click_annotation(event, window, cx);
                     this.release_placeholder(event.position, window, cx);
                     this.release_lens(event, window, cx);
@@ -4832,6 +4875,12 @@ impl Frame {
             let rect = Bounds::from_corners(point(px(row.left), px(row.top)), point(px(row.right), px(row.bottom)));
             layout.over_placeholders.push(window.insert_hitbox(rect.intersect(&text_area), gpui::HitboxBehavior::Normal));
         }
+        // `setCustomCursor`, and `canDoAction` in the gutter.
+        for wave in self.waves.iter().filter(|wave| (first..last).contains(&wave.row)) {
+            let top = bounds.origin.y + line_height * wave.row as f32 - self.scroll.y;
+            let row = Bounds::new(point(bounds.origin.x, top), size(bounds.size.width, line_height)).intersect(&bounds);
+            layout.over_placeholders.push(window.insert_hitbox(row, gpui::HitboxBehavior::Normal));
+        }
         layout
     }
 
@@ -4924,6 +4973,11 @@ impl Frame {
         }
 
         self.paint_highlighters(bounds, gutter, text_area, first, last, window);
+        for wave in self.waves.iter().filter(|wave| (first..last).contains(&wave.row)) {
+            use crate::diff_line_separator::{paint_wave, wave_color};
+            let (top, color) = (line_top(wave.row), wave_color(&self.scheme));
+            paint_wave(bounds, top, f32::from(line_height), self.mirrored, color, wave.is_hovered, window, cx);
+        }
         // `XmlTagTreeHighlightingPass.createHighlighter`, in the free painters' area, which is empty.
         for &(from, to, color) in self.tag_lines.iter().filter(|_| !embedded) {
             let (top, bottom) = (line_top(from).max(bounds.top()), (line_top(to) + line_height).min(bounds.bottom()));
@@ -4937,7 +4991,7 @@ impl Frame {
 
         // Find matches, then the selection, over the caret row in the text area (`EditorPainter`
         // with rounded, hugging highlighting; the selection's layer is above the matches').
-        let folded = self.scheme.attributes_or_fallback("FOLDED_TEXT_ATTRIBUTES").cloned();
+        let folded = self.folded_attributes().cloned();
         let placeholders = self.paint_placeholder_problems(placeholders, bounds, text_area, (first, last), window);
         if let Some(color) = folded.and_then(|folded| folded.background) {
             self.fill_rows(&placeholders, hsla(color), text_area, window);
@@ -5048,6 +5102,10 @@ impl Frame {
                 let mut x = left;
                 for (column, width) in annotation.columns() {
                     for LineBeside { line, starts, top, background: (from, to) } in self.lines_beside(first..last, bounds) {
+                        // `DiffLineSeparatorRenderer.paint` fills it.
+                        if self.unnumbered.contains(&line) {
+                            continue;
+                        }
                         let Some((line, foreground, background)) = annotation.line(line) else { continue };
                         if let Some(background) = background {
                             window.paint_quad(fill(Bounds::new(point(x, from), size(px(width), to - from)), background));
@@ -5077,7 +5135,8 @@ impl Frame {
         // the mirrored area's start.
         let number_left = self.gutter_x(bounds, gutter.line_numbers_x, gutter.line_numbers_width) - px(1.);
         let numbered = if line_numbers { self.lines_beside(first..last, bounds) } else { Vec::new() };
-        for LineBeside { line: number, top, .. } in numbered.into_iter().filter(|line| line.starts) {
+        for LineBeside { line: number, top, .. } in numbered.into_iter().filter(|line| line.starts && !self.unnumbered.contains(&line.line))
+        {
             let text: SharedString = match settings.numeration {
                 _ if let Some(numbers) = numbers => match numbers.number(number) {
                     Some(number) => number,

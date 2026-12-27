@@ -1681,7 +1681,8 @@ chooses its viewer with one.
     HTML entities by name other than the basic ones. The Java and JSON groups on the settings page.
   - The hint with a region's first lines at its bottom arrow.
 - **Differs:**
-  - Left and Right step over folded text at once. In IntelliJ the caret goes through each character of the placeholder.
+  - Left and Right step over folded text at once. In IntelliJ the caret goes through each character of the placeholder, and a press
+    inside it shows the caret there.
   - A folded region stays folded when an edit moves only one of its ends, where IntelliJ unfolds it.
   - Both kinds of region comments work in one file. IntelliJ knows only the kind it meets first. It also misses some block
     comments before a member.
@@ -3269,6 +3270,15 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     space at the ends, all of it, empty lines too), and what is marked (lines, words, split changes, characters, nothing). What is
     ignored counts for all comparisons; what is marked for one, and for those opened after it.
   - The comparison stays as it is, with its selection, when the file is included in the commit or its diff is asked for again.
+  - Collapse Unchanged Fragments (`diff_viewer/folding.rs`), from the header, the menus and the popups: what is far from any change
+    folds into a wavy line across both sides, one level more or less with each click on it, ⌘+ and ⌘-. Settings say how many lines
+    stay around a change. What was unfolded stays so for the file, and the part with the caret isn't folded.
+- **Checked:** collapsed fragments against the reference, light: folded, hovered on each side and between, clicked with each
+  button, by the keys and the gutter's arrows; the text shown for a folded part, on both sides; eight scroll positions; typing,
+  Enter, Backspace and undo beside them; Next File and back; Show Diff from an unchanged line; the log's comparisons; the menus;
+  every number of context lines; a file with one side. Dark: folded, hovered, scrolled. 100,000 lines with 1,000 changes: a click
+  or a key takes a fraction of a second in an unoptimized build.
+- **Not checked:** the same settings after a restart; a file with one side long enough to fold.
 - **Checked:** both popups: entries, places and pixels, one side and two, with the mouse and the keys, and the Appearance step; the one in
   the middle and split changes in dark too. Each
   choice on changed white space, empty lines, words and lines next to each other, in the log's and the Commit window's comparison; the
@@ -3297,14 +3307,15 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Undoing an arrow doesn't put the caret of the side in use back.
   - With two sides that can be edited, Undo takes back what was typed last in the focused side; IntelliJ what was typed last in both.
   - The Commit view's inclusion check boxes (shown, marked), and the one for a single line under the mouse.
-  - In those menus (marked): Move to Another Changelist, Include and Exclude lines, Collapse Unchanged Fragments, Align Changes and
+  - In those menus (marked): Move to Another Changelist, Include and Exclude lines, Align Changes and
     Breadcrumbs. Show Gutter Icons is kept, but comparisons have no icons yet.
-  - In the settings popups (marked): Show Diff in Separate Window, Align Changes, Collapse Unchanged Fragments, Breadcrumbs, Help and
+  - In the settings popups (marked): Show Diff in Separate Window, Align Changes, Breadcrumbs, Help and
     the unified viewer. Ignore formatting leaves nothing out, as in IntelliJ for a file whose language has no rule for it.
   - A click with ⌘ on a line number, which jumps to the source.
   - Go to Line, Go to Declaration, usages, intentions, refactorings, live templates, Copy Path and the line separators for the
     focused side; Git > Rollback and Add, and Stretch Editor.
-  - Collapsing unchanged fragments.
+  - The names of the class and method on a collapsed part's wavy line, which come with breadcrumbs.
+  - With Synchronize Scrolling off, sides scrolled far apart draw slowly if there are hundreds of changes between them.
   - Banners for texts that differ only in charset or line separators.
   - Binary files and images.
   - Go to Changed File popup, unified viewer.
@@ -3477,7 +3488,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - System Settings: only the idle time, saving when switching applications, syncing in the background and when switching
     back work. "How it works" does nothing.
   - A page doesn't scroll to a control that Tab reaches out of sight.
-  - Diff & Merge: only "Go to the next file after reaching last change" works. The context lines, the history of comparisons and
+  - Diff & Merge: "Go to the next file after reaching last change" and the context lines work. The history of comparisons and
     the Merge options are marked.
 - **Appearance options:**
   - Keep popups open for toggles (`keep_popup.rs`): in menus and toolbar popups by click, Enter, Space, and Left and Right in lists;

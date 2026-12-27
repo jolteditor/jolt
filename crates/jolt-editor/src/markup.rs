@@ -144,6 +144,16 @@ impl RangeHighlighter {
         }
     }
 
+    /// Whether something of it may show in some lines or between them and those beside them, `offsets` being their text's.
+    pub fn is_near(&self, lines: &Range<usize>, offsets: &Range<usize>) -> bool {
+        let touches = |area: Range<usize>, shown: &Range<usize>| area.start <= shown.end && area.end >= shown.start;
+        (match self.target {
+            TargetArea::Lines { start_line, end_line } => touches(start_line..end_line, lines),
+            TargetArea::Exact { start, end } => touches(start..end, offsets),
+        }) || self.separator.is_some_and(|separator| touches(separator.line..separator.line + 1, lines))
+            || self.gutter.is_some_and(|marker| touches(marker.start_line..marker.end_line, lines))
+    }
+
     /// The line its gutter icon shows on: the first of its range.
     pub fn first_line(&self, document: &crate::Document) -> usize {
         match self.target {
@@ -171,4 +181,24 @@ pub fn icons_area_width<'a>(start: f32, rows: impl IntoIterator<Item = &'a [f32]
         }
     }
     area
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_touches_lines_is_near_them() {
+        let near = |target| RangeHighlighter::new(target, 0).is_near(&(10..20), &(100..200));
+        let lines = |start_line, end_line| near(TargetArea::Lines { start_line, end_line });
+        assert_eq!([lines(0, 9), lines(0, 10), lines(12, 12), lines(20, 25), lines(21, 25)], [false, true, true, true, false]);
+        let exact = |start, end| near(TargetArea::Exact { start, end });
+        assert_eq!([exact(0, 99), exact(0, 100), exact(0, 900), exact(200, 200), exact(201, 300)], [false, true, true, true, false]);
+        // A line between lines shows beside them, whatever the target.
+        let mut separator = RangeHighlighter::new(TargetArea::Lines { start_line: 0, end_line: 0 }, 0);
+        separator.separator =
+            Some(LineSeparator { line: 9, placement: SeparatorPlacement::Bottom, color: gpui::black(), double: false, in_gutter: false });
+        assert!(separator.is_near(&(10..20), &(100..200)));
+        assert!(!separator.is_near(&(11..20), &(100..200)));
+    }
 }

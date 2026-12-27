@@ -31,6 +31,8 @@ use super::*;
 use crate::CodeFoldingSettings;
 
 const PLACEHOLDER: &str = "...";
+/// `FoldingModelSupport.PLACEHOLDER`.
+const UNCHANGED_PLACEHOLDER: &str = "     ";
 /// `AllIcons.Gutter.Fold`, 9 by 9.
 const ARROW_SIZE: f32 = 9.;
 /// `FoldingPopupManager.TOOLTIP_DELAY_MS`.
@@ -94,6 +96,8 @@ pub(super) struct Region {
     pub placeholder: SharedString,
     /// Whether it is collapsed at first; none for one made by hand.
     by_default: Option<bool>,
+    /// Which of a comparison's parts without changes it is.
+    pub unchanged: Option<usize>,
 }
 
 impl Region {
@@ -174,6 +178,10 @@ pub(super) struct Folds(pub(super) Vec<Region>);
 impl Folds {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    pub fn any_collapsed(&self) -> bool {
+        self.0.iter().any(|region| region.collapsed)
     }
 
     /// The collapsed regions in no other collapsed one (`fetchTopLevel`).
@@ -261,11 +269,12 @@ impl Folds {
         (starts(first) && !starts(first + 1)).then_some(first)
     }
 
-    /// `getFoldRegionsAtOffset`: those around `offset` or ending there, the last to start first.
+    /// `getFoldRegionsAtOffset`: those around `offset` or ending there, the last to start first, and of those that start
+    /// together the last to end (`BY_START_OFFSET_THEN_END_OFFSET`).
     fn at(&self, offset: usize) -> Vec<usize> {
         let around = |at: &usize| self.0[*at].range.start <= offset && offset <= self.0[*at].range.end;
         let mut found: Vec<_> = (0..self.0.len()).filter(around).collect();
-        found.sort_by_key(|at| std::cmp::Reverse(self.0[*at].range.start));
+        found.sort_by_key(|at| std::cmp::Reverse((self.0[*at].range.start, self.0[*at].range.end)));
         found
     }
 
@@ -328,9 +337,27 @@ impl Folds {
         if self.0.iter().any(|region| crosses(&range, &region.range)) {
             return false;
         }
-        self.0.push(Region { range, collapsed: true, placeholder: PLACEHOLDER.into(), by_default: None });
+        self.0.push(Region { range, collapsed: true, placeholder: PLACEHOLDER.into(), by_default: None, unchanged: None });
         self.0.sort_by_key(|region| (region.range.start, region.range.end));
         true
+    }
+
+    /// Takes these parts without changes for those there were (`FoldingModelSupport.addFolding`): each one that no other
+    /// region crosses, or has the range of.
+    pub fn set_unchanged(&mut self, folds: Vec<super::unchanged_folds::UnchangedFold>) {
+        self.0.retain(|region| region.unchanged.is_none());
+        let others: Vec<_> = self.0.iter().map(|region| region.range.clone()).collect();
+        let mut taken = std::collections::HashSet::new();
+        for fold in folds {
+            let range = fold.range;
+            let is_free = others.iter().all(|other| *other != range && !crosses(other, &range));
+            if range.is_empty() || !is_free || !taken.insert((range.start, range.end)) {
+                continue;
+            }
+            let (placeholder, unchanged) = (UNCHANGED_PLACEHOLDER.into(), Some(fold.id));
+            self.0.push(Region { range, collapsed: fold.collapsed, placeholder, by_default: None, unchanged });
+        }
+        self.0.sort_by_key(|region| (region.range.start, region.range.end));
     }
 
     /// Adds a collapsed region.
@@ -394,7 +421,7 @@ impl Folds {
                 (None, None) => (starts.contains(&range.start) || ends.contains(&range.end)) && !(range.start < caret && caret < range.end),
             };
             let placeholder = placeholder.filter(|text| !text.is_empty()).unwrap_or(PLACEHOLDER.into());
-            regions.push(Region { range, collapsed, placeholder, by_default: Some(default) });
+            regions.push(Region { range, collapsed, placeholder, by_default: Some(default), unchanged: None });
         }
         // Those made by hand first, so that they stay.
         regions.sort_by_key(|region| (region.range.start, std::cmp::Reverse(region.range.end), region.by_default.is_some()));
@@ -480,6 +507,10 @@ impl Folds {
         for region in regions {
             // A region in one line has no arrow.
             if line(region.range.start) == line(region.range.end) {
+                continue;
+            }
+            // `skipFoldingAnchor`: a comparison's folded parts have none (`HIDE_GUTTER_RENDERER_FOR_COLLAPSED`).
+            if region.collapsed && region.unchanged.is_some() {
                 continue;
             }
             let (first, last) = (row(region.range.start), row(region.range.end));
@@ -571,6 +602,11 @@ pub(super) struct Folding {
     popup: Option<FoldedText>,
     /// The rows that the error stripe's marks were placed by.
     marked_in: std::rc::Weak<projection::Projection>,
+    /// The folded part without changes that the mouse is over, here or on the comparison's other side, and here.
+    pub hovered_unchanged: Option<usize>,
+    pub over_unchanged: Option<usize>,
+    /// Where a button went down.
+    pub pressed_at: Option<Point<Pixels>>,
 }
 
 /// The text of what is folded under the mouse, shown after a while.
@@ -747,7 +783,7 @@ impl Editor {
 
     /// `runBatchFoldingOperation`: carets that get hidden go to the region's start, and back when it is expanded. With `keep`,
     /// the caret's row stays where it is in the view, or the first one if the caret is out of it.
-    fn change_folds(&mut self, keep: bool, change: impl FnOnce(&mut Folds), cx: &mut Context<Self>) {
+    pub(super) fn change_folds(&mut self, keep: bool, change: impl FnOnce(&mut Folds), cx: &mut Context<Self>) {
         let kept = self.save_position(cx);
 
         change(&mut self.layout.folds);
@@ -969,7 +1005,7 @@ impl Editor {
     /// The regions of this view once it has the text of `source`: its own, moved by what was edited there, or that one's for a
     /// new view.
     pub(super) fn synced_folds(&mut self, source: &Self) -> Folds {
-        if self.kind != EditorKind::MainEditor || source.kind != EditorKind::MainEditor {
+        if !matches!(self.kind, EditorKind::MainEditor | EditorKind::Diff) || source.kind != EditorKind::MainEditor {
             return Folds::default();
         }
         let own = self.document.rope();
@@ -982,6 +1018,10 @@ impl Editor {
                 source.folding.edits.range(first..).for_each(|(_, start, end, inserted)| folds.edit(*start, *end, *inserted));
                 return folds;
             }
+        }
+        // A comparison has its own (`isAutoCodeFoldingEnabled`).
+        if self.kind == EditorKind::Diff {
+            return Folds::default();
         }
         self.folding.applied = source.folding.applied;
         source.layout.folds.clone()
@@ -1118,6 +1158,7 @@ impl Editor {
         let last = end.line.min(start.line + room);
 
         // The text with nothing folded.
+        let unnumbered = self.unnumbered_lines(&(0..usize::MAX));
         let folds = std::mem::take(&mut self.layout.folds);
         let cache = self.layout.take_cache();
         let view = self.projection(cx);
@@ -1135,8 +1176,10 @@ impl Editor {
                 f32::from(x_for_column(document, row, length, &metrics, font.clone(), size, self.gaps(row, cx), window))
             })
             .fold(0., f32::max);
-        // `EditorUtil.getSpaceWidth(Font.PLAIN)`.
-        let width = gutter.width + widest.trunc() + metrics.space_width.round();
+        // `getMaxWidthInRange` with the text's inset, and `EditorUtil.getSpaceWidth(Font.PLAIN)`.
+        let inset = if self.mirrored { f32::from(mirrored_text_inset(cx)) } else { 0. };
+        let text_width = inset + widest.trunc() + metrics.space_width.round();
+        let width = gutter.width + text_width;
         let height = (last_row + 1 - first_row) as f32 * line_height;
         let scroll = std::mem::replace(&mut self.scroll, point(px(0.), px(first_row as f32 * line_height)));
         let mut frame = self.frame(window, cx);
@@ -1145,6 +1188,9 @@ impl Editor {
         self.layout.folds = folds;
         self.layout.put_cache(cache);
         frame.thumbnail = true;
+        // `setCaretVisible(false)`.
+        frame.caret_visible = false;
+        frame.unnumbered = unnumbered;
 
         let theme = cx.theme();
         let background = theme.scheme_color("CARET_ROW_COLOR").unwrap_or_else(|| jolt_ui::current_theme::editor::background(theme));
@@ -1152,7 +1198,17 @@ impl Editor {
         let around = 2. * (LINE_BORDER + EMPTY_BORDER);
         // `adjustHintPosition`: moved to the left where it would pass the frame's right edge.
         let x = (origin.x - LINE_BORDER - EMPTY_BORDER).min(viewport.width - width - around).max(0.);
-        let content = div().relative().w(px(width)).h(px(height)).overflow_hidden().child(frame.canvas(gutter, false)).children(icons);
+        let content = div().relative().w(px(width)).h(px(height)).overflow_hidden();
+        let content = if self.mirrored {
+            // `ImageComponent`: the gutter's image comes first in any editor.
+            let part = |left: f32, width: f32| div().absolute().left(px(left)).top_0().w(px(width)).h_full().overflow_hidden();
+            let whole = || div().absolute().top_0().w(px(width)).h_full();
+            let beside = whole().right_0().child(frame.clone().canvas(gutter, false)).children(icons);
+            let text = whole().left_0().child(frame.canvas(gutter, false));
+            content.child(part(0., gutter.width).child(beside)).child(part(gutter.width, text_width).child(text))
+        } else {
+            content.child(frame.canvas(gutter, false)).children(icons)
+        };
         let hint = div().absolute().left(px(x)).top(px(y)).p(px(EMPTY_BORDER)).bg(background).border(px(LINE_BORDER)).child(content);
         let hint = hint.when_some(border, |hint, border| hint.border_color(border)).cursor_default();
         // Placed in the window, not in the editor.
@@ -1161,10 +1217,14 @@ impl Editor {
 
     /// Whether the editor has the arrows' area (`isFoldingOutlineShown`), which it never has in presentation mode.
     pub(super) fn has_arrows(&self, cx: &App) -> bool {
-        self.kind == EditorKind::MainEditor
-            && self.embedded.is_none()
-            && CodeFoldingSettings::get(cx).arrows
-            && !jolt_ui::ide_scale::is_presentation_mode(cx)
+        match self.kind {
+            EditorKind::MainEditor => {
+                self.embedded.is_none() && CodeFoldingSettings::get(cx).arrows && !jolt_ui::ide_scale::is_presentation_mode(cx)
+            }
+            // `DiffUtil.setFoldingModelSupport`.
+            EditorKind::Diff => true,
+            _ => false,
+        }
     }
 
     /// `doPaintFoldingTree`.
@@ -1218,7 +1278,15 @@ impl Editor {
                 .w(px(width))
                 .h(px(line_height as f32))
                 .cursor_pointer()
-                .child(div().absolute().left_0().top(px(inset)).size(px(size)).opacity(alpha).child(jolt_ui::icon(path).size(px(size))))
+                .child(
+                    div()
+                        .absolute()
+                        .map(|d| if mirrored { d.right_0() } else { d.left_0() })
+                        .top(px(inset))
+                        .size(px(size))
+                        .opacity(alpha)
+                        .child(jolt_ui::icon(path).size(px(size)).mirrored(mirrored)),
+                )
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -1254,6 +1322,14 @@ mod tests {
     fn regions_are_apart_or_in_each_other() {
         let ranges = folds(&[0..10, 2..5, 5..8, 4..12, 0..10, 20..30]).0.into_iter().map(|region| region.range);
         assert_eq!(ranges.collect::<Vec<_>>(), [0..10, 2..5, 5..8, 20..30]);
+    }
+
+    #[test]
+    fn the_last_to_start_and_end_comes_first() {
+        let folds = folds(&[0..20, 5..10, 5..15, 5..8, 12..14]);
+        let at = |offset: usize| folds.at(offset).into_iter().map(|at| folds.0[at].range.clone()).collect::<Vec<_>>();
+        assert_eq!(at(7), [5..15, 5..10, 5..8, 0..20]);
+        assert_eq!(at(15), [5..15, 0..20]);
     }
 
     #[test]

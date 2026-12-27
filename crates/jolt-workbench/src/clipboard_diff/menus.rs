@@ -25,7 +25,7 @@ pub(super) const DIFF_BUNDLE: &str = "messages.DiffBundle";
 pub(super) const ACTIONS_BUNDLE: &str = "messages.ActionsBundle";
 /// `TextDiffViewerUtil.ToggleAutoScrollAction` and `ToggleExpandByDefaultAction`, which have no ids there.
 pub(super) const SYNCHRONIZE_SCROLLING: &str = "Diff.SynchronizeScrolling";
-const COLLAPSE_UNCHANGED: &str = "Diff.CollapseUnchangedFragments";
+pub(super) const COLLAPSE_UNCHANGED: &str = "Diff.CollapseUnchangedFragments";
 const ALIGN_CHANGES: &str = "Vcs.Diff.ToggleDiffAligningMode";
 
 /// Which of a side's menus.
@@ -278,8 +278,9 @@ fn changelist_items(viewer: &SimpleDiffViewer, side: usize, cx: &App) -> Vec<Men
 
 /// `MyToggleExpandByDefaultAction` and, with both sides, `addTwoSideSettingsActions`.
 pub(super) fn settings_items(two_sides: bool, cx: &App) -> Vec<MenuEntry> {
-    let collapse = toggle(COLLAPSE_UNCHANGED, message(DIFF_BUNDLE, "collapse.unchanged.fragments", &[], cx), false);
-    let mut items = vec![MenuEntry::Item(MenuItem { unported: true, ..collapse })];
+    let settings = TextDiffSettings::get(cx);
+    let collapse = toggle(COLLAPSE_UNCHANGED, message(DIFF_BUNDLE, "collapse.unchanged.fragments", &[], cx), !settings.expand_by_default);
+    let mut items: Vec<_> = settings.context_range.map(|_| MenuEntry::Item(collapse)).into_iter().collect();
     if two_sides {
         items.extend(two_side_items(cx));
     }

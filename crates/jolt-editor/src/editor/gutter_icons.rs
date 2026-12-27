@@ -45,9 +45,42 @@ pub enum BookmarkClick {
     Edit,
 }
 
+#[derive(Clone)]
 enum Icon {
     Marker(GutterIcon),
     Bookmark(GutterBookmark),
+}
+
+/// The icons of the lines, found once for a text, its folds and what has icons.
+#[derive(Default)]
+pub(super) struct IconCache {
+    shown: Option<ShownIcons>,
+    /// The room that rows of them take, at the editor's scale and the screen's.
+    widths: Option<((f32, f32), Rc<Vec<Vec<f32>>>)>,
+}
+
+struct ShownIcons {
+    highlighters: Rc<Vec<RangeHighlighter>>,
+    bookmarks: Rc<Vec<GutterBookmark>>,
+    with_bookmarks: bool,
+    icons: Rc<Vec<(usize, Icon)>>,
+}
+
+/// Icons with their numbers and lines, by the row that `row_of` gives a line, no more than a row shows.
+fn icon_rows<'a>(
+    icons: impl Iterator<Item = (usize, &'a (usize, Icon))>,
+    row_of: impl Fn(usize) -> usize,
+) -> Vec<(usize, Vec<(usize, usize, &'a Icon)>)> {
+    let mut rows: Vec<(usize, Vec<(usize, usize, &Icon)>)> = Vec::new();
+    for (index, (line, icon)) in icons {
+        let row = row_of(*line);
+        match rows.last_mut().filter(|(at, _)| *at == row) {
+            Some((_, icons)) if icons.len() == MOST_ICONS => {}
+            Some((_, icons)) => icons.push((index, *line, icon)),
+            None => rows.push((row, vec![(index, *line, icon)])),
+        }
+    }
+    rows
 }
 
 /// An icon in view.
@@ -98,51 +131,79 @@ impl Editor {
         self.bookmarks.iter().map(highlighter).collect()
     }
 
-    /// The icons of the lines, by the row that `row_of` gives a line and then as they were added, no more than a row shows. Those
-    /// whose lines are wholly folded don't show (`FoldingUtil.isHighlighterFolded`), nor do bookmarks with the gutter icons off
-    /// (`shouldBeShown`).
-    fn icon_rows(&self, row_of: impl Fn(usize) -> usize, cx: &App) -> Vec<(usize, Vec<(usize, usize, Icon)>)> {
+    /// The icons of the lines, by line and then as they were added. Those whose lines are wholly folded don't show
+    /// (`FoldingUtil.isHighlighterFolded`), nor do bookmarks with the gutter icons off (`shouldBeShown`).
+    fn shown_icons(&self, cx: &App) -> Rc<Vec<(usize, Icon)>> {
+        let shows_all = self.decorations(cx).gutter_icons;
+        let mut cached = self.layout.icons.borrow_mut();
+        let cached = cached.get_or_insert_default();
+        let known = |shown: &&ShownIcons| {
+            let of = (&shown.highlighters, &shown.bookmarks);
+            Rc::ptr_eq(of.0, &self.highlighters) && Rc::ptr_eq(of.1, &self.bookmarks) && shown.with_bookmarks == shows_all
+        };
+        if let Some(shown) = cached.shown.as_ref().filter(known) {
+            return shown.icons.clone();
+        }
         let folds: Vec<_> = self.layout.folds.outermost().map(|region| region.range.clone()).collect();
-        let folded = |area: Range<usize>| folds.iter().any(|fold| fold.contains(&area.start) && area.end <= fold.end);
+        let folded = |area: Range<usize>| {
+            let before = folds.partition_point(|fold| fold.start <= area.start);
+            folds[..before].last().is_some_and(|fold| fold.contains(&area.start) && area.end <= fold.end)
+        };
         let markers = self.highlighters.iter().filter_map(|highlighter| {
             let icon = highlighter.gutter_icon.clone().filter(|_| !folded(highlighter.affected_area(&self.document)))?;
             Some((highlighter.first_line(&self.document), Icon::Marker(icon)))
         });
-        let shows_all = self.decorations(cx).gutter_icons;
         let shown = |bookmark: &&GutterBookmark| shows_all && !folded(lines_area(&self.document, bookmark.line, bookmark.line + 1));
         let bookmarks = self.bookmarks.iter().filter(shown).map(|bookmark| (bookmark.line, Icon::Bookmark(bookmark.clone())));
         let mut icons: Vec<_> = markers.chain(bookmarks).collect();
         icons.sort_by_key(|(line, _)| *line);
-        let mut rows: Vec<(usize, Vec<(usize, usize, Icon)>)> = Vec::new();
-        for (index, (line, icon)) in icons.into_iter().enumerate() {
-            let row = row_of(line);
-            match rows.last_mut().filter(|(at, _)| *at == row) {
-                Some((_, icons)) if icons.len() == MOST_ICONS => {}
-                Some((_, icons)) => icons.push((index, line, icon)),
-                None => rows.push((row, vec![(index, line, icon)])),
-            }
-        }
-        rows
+        let icons = Rc::new(icons);
+        *cached = IconCache {
+            shown: Some(ShownIcons {
+                highlighters: self.highlighters.clone(),
+                bookmarks: self.bookmarks.clone(),
+                with_bookmarks: shows_all,
+                icons: icons.clone(),
+            }),
+            widths: None,
+        };
+        icons
     }
 
-    /// The room that the icons of each row take, for the width of their area. How long lines wrap depends on that, and doesn't
-    /// bring icons together.
-    pub(super) fn icon_widths(&self, cx: &App) -> Vec<Vec<f32>> {
+    /// The room that the icons of each row take, for the width of their area, without rows like another. How long lines wrap
+    /// depends on that, and doesn't bring icons together.
+    pub(super) fn icon_widths(&self, cx: &App) -> Rc<Vec<Vec<f32>>> {
         if self.bookmarks.is_empty() && self.highlighters.is_empty() {
-            return Vec::new();
+            return Rc::default();
+        }
+        let icons = self.shown_icons(cx);
+        let scale = self.gutter_scale(cx);
+        let scales = (scale.editor, scale.device);
+        if let Some(cached) = &*self.layout.icons.borrow()
+            && let Some((_, widths)) = cached.widths.as_ref().filter(|(at, _)| *at == scales)
+        {
+            return widths.clone();
         }
         let folds: Vec<_> = self.layout.folds.outermost().map(|region| region.range.clone()).collect();
         // The line whose row a line starts in, which folds may join it to.
         let first_line = |mut line| {
-            let hidden = |line| self.document.char_index(line, 0);
-            while let Some(fold) = folds.iter().find(|fold| fold.start < hidden(line) && hidden(line) <= fold.end) {
+            loop {
+                let start = self.document.char_index(line, 0);
+                let before = folds.partition_point(|fold| fold.start < start);
+                let Some(fold) = folds[..before].last().filter(|fold| start <= fold.end) else { return line };
                 line = self.document.position_of(fold.start).0;
             }
-            line
         };
-        let scale = self.gutter_scale(cx);
-        let width = |(_, _, icon): &(usize, usize, Icon)| icon.measures(scale).1;
-        self.icon_rows(first_line, cx).iter().map(|(_, icons)| icons.iter().map(width).collect()).collect()
+        let mut widths: Vec<Vec<f32>> = Vec::new();
+        for (_, icons) in icon_rows(icons.iter().enumerate(), first_line) {
+            let row = icons.iter().map(|(_, _, icon)| icon.measures(scale).1).collect();
+            if !widths.contains(&row) {
+                widths.push(row);
+            }
+        }
+        let widths = Rc::new(widths);
+        self.layout.icons.borrow_mut().get_or_insert_default().widths = Some((scales, widths.clone()));
+        widths
     }
 
     /// `processIconsRowForY`, for the rows in view: icons from the area's left plus 2, each a gap after the last, and
@@ -161,7 +222,11 @@ impl Editor {
             return placed;
         }
         let projection = self.projection(cx);
-        for (row, icons) in self.icon_rows(|line| line_row(&self.document, projection.as_deref(), line, true), cx) {
+        let icons = self.shown_icons(cx);
+        let near = if view > px(0.) { self.lines_near_view(view, cx) } else { 0..usize::MAX };
+        let first = icons.partition_point(|(line, _)| *line < near.start);
+        let in_view = icons.iter().enumerate().skip(first).take_while(|(_, (line, _))| *line < near.end);
+        for (row, icons) in icon_rows(in_view, |line| line_row(&self.document, projection.as_deref(), line, true)) {
             let top = metrics.line_height_px() * row as f32 - self.scroll.y;
             if top + px(line_height as f32) < px(0.) || (view > px(0.) && top > view) {
                 continue;
@@ -181,7 +246,7 @@ impl Editor {
                 };
                 let size = width as i32;
                 let shift = ((line_height - size) / 2).max(metrics.ascent - size);
-                placed.push(PlacedIcon { index, icon, row, line, x, y: top + px(shift as f32), side, width });
+                placed.push(PlacedIcon { index, icon: icon.clone(), row, line, x, y: top + px(shift as f32), side, width });
             }
         }
         placed

@@ -26,7 +26,7 @@ use std::rc::Rc;
 
 use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
 use jolt_editor::Position;
-use jolt_settings::DiffSettings;
+use jolt_settings::{DiffSettings, TextDiffSettings};
 use jolt_ui::action_toolbar::{ActionToolbar, BUTTON_HEIGHT};
 use jolt_ui::balloon;
 use jolt_ui::editor_hint::EditorHint;
@@ -593,12 +593,18 @@ impl ClipboardDiff {
         if self.counter.is_some() || self.chain.is_some() {
             toolbar = toolbar.separator();
         }
-        // `SimpleDiffViewer.createToolbarActions`: `ToggleExpandByDefaultAction`, unselected while
-        // unchanged fragments are expanded (the default); folding isn't ported.
-        let collapse = jolt_icons::action_icon("AllIcons.Actions.Collapseall").unwrap_or("expui/general/collapseAll.svg");
-        toolbar = toolbar.button(
-            ActionButton::new("collapse-unchanged", collapse).help(HelpTooltip::new(text("collapse.unchanged.fragments"))).unported(),
-        );
+        // `SimpleDiffViewer.createToolbarActions`: `ToggleExpandByDefaultAction`.
+        let settings = TextDiffSettings::get(cx);
+        if settings.context_range.is_some() {
+            let collapse = jolt_icons::action_icon("AllIcons.Actions.Collapseall").unwrap_or("expui/general/collapseAll.svg");
+            let pressed = jolt_ui::current_theme::action_button::pressed_background(cx.theme());
+            toolbar = toolbar.button(
+                ActionButton::new("collapse-unchanged", collapse)
+                    .selected(!settings.expand_by_default, pressed, None)
+                    .help(HelpTooltip::new(text("collapse.unchanged.fragments")))
+                    .on_click(cx.listener(|this, _, window, cx| this.choose_setting(menus::COLLAPSE_UNCHANGED, window, cx))),
+            );
+        }
         let toolbar_width = toolbar.preferred_width(cx.theme());
 
         // The right toolbar: the editor settings group (`SetEditorSettingsActionGroup`), a popup

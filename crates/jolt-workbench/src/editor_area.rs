@@ -890,6 +890,8 @@ impl EditorArea {
                         }
                     }
                     EditorEvent::DocumentFollowed | EditorEvent::HistoryChanged => {}
+                    // Only a comparison has any.
+                    EditorEvent::OverUnchanged(_) | EditorEvent::UnchangedClicked(_) => {}
                     EditorEvent::ReplaceBeside { beside, name, edits } => {
                         this.replace_beside(&editor, beside, name.clone(), edits.clone(), cx);
                     }

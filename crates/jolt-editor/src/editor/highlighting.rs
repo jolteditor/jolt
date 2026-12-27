@@ -380,9 +380,14 @@ impl Frame {
         projection.placeholders(shown).into_iter().map(|(_, shown)| shown).collect()
     }
 
+    /// How placeholders look; like other text in a comparison (`DiffUtil.setFoldingModelSupport`).
+    pub(super) fn folded_attributes(&self) -> Option<&jolt_theme::TextAttributes> {
+        self.scheme.attributes_or_fallback("FOLDED_TEXT_ATTRIBUTES").filter(|_| !self.diff)
+    }
+
     /// The placeholders in their own color and font style (`FOLDED_TEXT_ATTRIBUTES`).
     pub(super) fn with_placeholders(&self, styles: Vec<Styled>, lines: Range<usize>) -> Vec<Styled> {
-        let Some(folded) = self.scheme.attributes_or_fallback("FOLDED_TEXT_ATTRIBUTES") else { return styles };
+        let Some(folded) = self.folded_attributes() else { return styles };
         restyled(styles, self.placeholders(lines).into_iter(), folded.foreground.map(hsla), folded.font_style, is_faded(folded))
     }
 

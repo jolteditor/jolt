@@ -104,20 +104,37 @@ pub struct TextDiffSettings {
     pub ignore: IgnorePolicy,
     /// What new comparisons start with: each has its own.
     pub highlight: HighlightPolicy,
+    /// `isExpandByDefault`: lines without changes show rather than being folded.
+    pub expand_by_default: bool,
+    /// `getContextRange`: how many of them stay around changes; none for not folding any.
+    pub context_range: Option<usize>,
 }
+
+/// `CONTEXT_RANGE_MODES`.
+pub const CONTEXT_RANGES: [Option<usize>; 5] = [Some(1), Some(2), Some(4), Some(8), None];
 
 impl Global for TextDiffSettings {}
 
 impl Default for TextDiffSettings {
     fn default() -> Self {
         let decorations = Decorations { whitespaces: false, line_numbers: true, gutter_icons: false, indent_guides: false };
-        Self { decorations, soft_wraps: false, sync_scroll: true, ignore: Default::default(), highlight: Default::default() }
+        Self {
+            decorations,
+            soft_wraps: false,
+            sync_scroll: true,
+            ignore: Default::default(),
+            highlight: Default::default(),
+            expand_by_default: true,
+            context_range: Some(4),
+        }
     }
 }
 
 /// The names the policies are kept by.
 const IGNORE: &str = "ignorePolicy";
 const HIGHLIGHT: &str = "highlightPolicy";
+/// As many lines as in IntelliJ, -1 for none.
+const CONTEXT_RANGE: &str = "contextRange";
 
 impl TextDiffSettings {
     pub fn get(cx: &App) -> Self {
@@ -130,7 +147,7 @@ impl TextDiffSettings {
     }
 
     /// The options kept, by their names.
-    fn kept(&mut self) -> [(&'static str, &mut bool); 5] {
+    fn kept(&mut self) -> [(&'static str, &mut bool); 6] {
         let Decorations { whitespaces, line_numbers, gutter_icons, indent_guides } = &mut self.decorations;
         [
             ("whitespaces", whitespaces),
@@ -138,6 +155,7 @@ impl TextDiffSettings {
             ("gutterIcons", gutter_icons),
             ("indentGuides", indent_guides),
             ("softWraps", &mut self.soft_wraps),
+            ("expandByDefault", &mut self.expand_by_default),
         ]
     }
 
@@ -153,6 +171,10 @@ impl TextDiffSettings {
         let highlight = named(HIGHLIGHT).and_then(|name| HighlightPolicy::ALL.into_iter().find(|policy| policy.name() == name));
         settings.ignore = ignore.unwrap_or_default();
         settings.highlight = highlight.unwrap_or_default();
+        if let Some(lines) = saved.get(CONTEXT_RANGE).and_then(Value::as_i64) {
+            let range = usize::try_from(lines).ok();
+            settings.context_range = if CONTEXT_RANGES.contains(&range) { range } else { settings.context_range };
+        }
         settings
     }
 
@@ -167,6 +189,9 @@ impl TextDiffSettings {
         }
         if self.highlight != defaults.highlight {
             saved.insert(HIGHLIGHT.to_owned(), json!(self.highlight.name()));
+        }
+        if self.context_range != defaults.context_range {
+            saved.insert(CONTEXT_RANGE.to_owned(), self.context_range.map_or(json!(-1), |lines| json!(lines)));
         }
         saved
     }
@@ -192,6 +217,12 @@ mod tests {
         let saved = settings.to_json();
         assert_eq!((&saved[IGNORE], &saved[HIGHLIGHT]), (&json!("IGNORE_WHITESPACES_CHUNKS"), &json!("BY_CHAR")));
         assert_eq!(TextDiffSettings::from_json(&saved), settings);
+        for range in CONTEXT_RANGES {
+            settings.context_range = range;
+            assert_eq!(TextDiffSettings::from_json(&settings.to_json()), settings);
+        }
+        settings.expand_by_default = false;
+        assert_eq!(settings.to_json()["expandByDefault"], json!(false));
         // Scrolling together is on again in the next run.
         settings.sync_scroll = false;
         assert!(TextDiffSettings::from_json(&settings.to_json()).sync_scroll);

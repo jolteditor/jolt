@@ -15,8 +15,8 @@ use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, MenuEntry, MenuIcon, Me
 
 use super::ClipboardDiff;
 use super::menus::{
-    ACTIONS_BUNDLE, DIFF_BUNDLE, SYNCHRONIZE_SCROLLING, appearance_toggles, breadcrumbs_items, message, settings_items, toggle,
-    two_side_items,
+    ACTIONS_BUNDLE, COLLAPSE_UNCHANGED, DIFF_BUNDLE, SYNCHRONIZE_SCROLLING, appearance_toggles, breadcrumbs_items, message, settings_items,
+    toggle, two_side_items,
 };
 
 /// `ActionPlaces.DIFF_RIGHT_TOOLBAR`.
@@ -120,6 +120,11 @@ impl ClipboardDiff {
         let settings = TextDiffSettings::get(cx);
         let changed = if id == SYNCHRONIZE_SCROLLING {
             TextDiffSettings { sync_scroll: !settings.sync_scroll, ..settings }
+        } else if id == COLLAPSE_UNCHANGED {
+            // `ToggleExpandByDefaultAction.setSelected`: other comparisons don't follow.
+            let expand_by_default = !settings.expand_by_default;
+            self.viewer.update(cx, |viewer, cx| viewer.expand_unchanged(expand_by_default, cx));
+            TextDiffSettings { expand_by_default, ..settings }
         } else if let Some(name) = id.strip_prefix(IGNORE) {
             let ignore = IgnorePolicy::ALL.into_iter().find(|policy| policy.name() == name);
             TextDiffSettings { ignore: ignore.unwrap_or(settings.ignore), ..settings }

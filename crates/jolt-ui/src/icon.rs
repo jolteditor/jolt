@@ -55,6 +55,8 @@ struct Style {
     mark: Option<&'static str>,
     /// The color of the dot in its corner (`BadgeIcon`), as `0xRRGGBBAA`.
     badge: Option<u32>,
+    /// Its left and right swapped.
+    mirrored: bool,
 }
 
 /// What the paths of scratch files' icons start with, before the path of their type's.
@@ -172,6 +174,7 @@ fn render_svg(
 
     let own = area.map(f32::from);
     let image = svg(cx).and_then(|svg| {
+        let svg = if style.mirrored { mirror(&svg, own) } else { svg };
         let svg = match style.badge {
             Some(color) => badge.draw(&svg, own, color),
             None => svg,
@@ -240,6 +243,15 @@ impl Badge {
         )
         .into_bytes()
     }
+}
+
+/// The icon `svg`, drawn `size` large, with its left and right swapped.
+fn mirror(svg: &[u8], size: gpui::Size<f32>) -> Vec<u8> {
+    let (icon, width, height) = (sized_to(&element(svg), size), size.width, size.height);
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"><g transform="translate({width} 0) scale(-1 1)">{icon}</g></svg>"#
+    )
+    .into_bytes()
 }
 
 /// The `<svg>` element at the start of `svg` made `size` large, its drawing scaled to that by its
@@ -378,6 +390,12 @@ impl Icon {
     /// (`IconManager.withIconBadge`). The dot reaches past the icon, which grows by that.
     pub fn badge(mut self, color: Hsla) -> Self {
         self.style.badge = Some(color_to_u32(color));
+        self
+    }
+
+    /// Swaps the icon's left and right, as in an editor whose gutter is on its right (`setMirrorTransformIfNeeded`).
+    pub fn mirrored(mut self, mirrored: bool) -> Self {
+        self.style.mirrored = mirrored;
         self
     }
 

@@ -15,14 +15,13 @@ use jolt_ui::slider::{self, Slider, SliderEvent};
 
 use crate::form::{Cell, Padding, Row, layout};
 use crate::text::message;
+use crate::text_diff::{CONTEXT_RANGES, TextDiffSettings};
 
 pub const ID: &str = "diff.base";
 
 const BUNDLE: &str = "messages.DiffBundle";
 /// `TextDiffSettingsHolder.CONTEXT_RANGE_MODE_LABELS`, before the last, which has a text.
 const CONTEXT_LINES: [&str; 4] = ["1", "2", "4", "8"];
-/// The place of `TextDiffSettings.contextRange`'s default, 4.
-const DEFAULT_CONTEXT: usize = 2;
 const HISTORY: [&str; 3] =
     ["settings.diffIncludedInHistory.always", "settings.diffIncludedInHistory.onlyIfOpen", "settings.diffIncludedInHistory.never"];
 /// `horizontalDefaultGap`.
@@ -63,7 +62,9 @@ impl DiffPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let disable = message(BUNDLE, "configurable.diff.collapse.unchanged.ranges.disable", cx);
         let labels = CONTEXT_LINES.map(SharedString::from).into_iter().chain([disable]).collect();
-        let context_lines = cx.new(|cx| Slider::of_choices(labels, DEFAULT_CONTEXT, cx));
+        let context_range = TextDiffSettings::get(cx).context_range;
+        let context_lines = CONTEXT_RANGES.iter().position(|range| *range == context_range).unwrap_or_default();
+        let context_lines = cx.new(|cx| Slider::of_choices(labels, context_lines, cx));
         let items = HISTORY.map(|key| message(BUNDLE, key, cx)).to_vec();
         let history = cx.new(|cx| ComboBox::new(items, 1, cx));
         let subscriptions = vec![cx.subscribe(&context_lines, |_, _, _: &SliderEvent, cx| cx.notify())];
@@ -78,12 +79,20 @@ impl DiffPage {
         self.preferred_width
     }
 
+    fn context_range(&self, cx: &App) -> Option<usize> {
+        CONTEXT_RANGES[self.context_lines.read(cx).value() as usize]
+    }
+
     pub fn is_modified(&self, cx: &App) -> bool {
-        self.settings != DiffSettings::get(cx)
+        self.settings != DiffSettings::get(cx) || self.context_range(cx) != TextDiffSettings::get(cx).context_range
     }
 
     pub fn apply(&mut self, cx: &mut Context<Self>) {
         cx.set_global(self.settings);
+        // Comparisons follow it when they compare again.
+        let context_range = self.context_range(cx);
+        let settings = TextDiffSettings { context_range, ..TextDiffSettings::get(cx) };
+        cx.set_global(settings);
     }
 
     pub fn reset(&mut self, cx: &mut Context<Self>) {
@@ -106,8 +115,7 @@ impl Render for DiffPage {
         };
         let (width, height) = self.context_lines.read(cx).size(window, cx);
         let context = Cell::new(self.context_lines.clone(), width, height, Padding::default(), Some(slider::BASELINE))
-            .searchable_items(self.context_lines.read(cx).texts())
-            .unported();
+            .searchable_items(self.context_lines.read(cx).texts());
         let (next_file, next_file_width, text) =
             check("settings.go.to.the.next.file.after.reaching.last.change", self.settings.go_to_next_file, window, cx);
         let page = cx.weak_entity();

@@ -49,6 +49,10 @@ use jolt_ui::{ActiveTheme as _, Theme};
 
 use crate::annotate::menu::LineContext;
 
+mod folding;
+
+pub use folding::FoldStates;
+
 /// `HighlighterLayer.SELECTION` and `HighlighterLayer.ERROR`.
 const SELECTION_LAYER: i32 = 6000;
 const ERROR_LAYER: i32 = 5000;
@@ -59,8 +63,6 @@ const LINE_MARKER_LAYER: i32 = SELECTION_LAYER - 100;
 /// `LAYER_PRIORITY_STEP` times `LAYER_PRIORITY_MAX`: above the marks of a comparison.
 pub const TOP_PRIORITY: i32 = 5 * 3;
 const STRIPE_LAYER: i32 = ERROR_LAYER - 1;
-/// The `diff.divider.width` registry value (`DiffSplitter`).
-pub const DIVIDER_WIDTH: f32 = 24.;
 /// `TextDiffTypeFactory.MIDDLE_COLOR_FACTOR`.
 const MIDDLE_COLOR_FACTOR: f64 = 0.6;
 /// `DiffDrawUtil.CTRL_PROXIMITY_X`.
@@ -543,6 +545,7 @@ pub struct SimpleDiffViewer {
     anchor: Option<(usize, Anchor)>,
     /// The side of the editor last focused (`FocusTrackerSupport.Twoside`), the right at first.
     current: usize,
+    folds: folding::UnchangedFolds,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -612,8 +615,11 @@ impl SimpleDiffViewer {
         for side in 0..2 {
             let editor = editors[side].clone();
             subscriptions.push(cx.subscribe(&editor, move |this, editor, event, cx| {
-                if let EditorEvent::DocumentChanged(change) = event {
-                    this.side_changed(side, &editor, change.clone(), cx);
+                match event {
+                    EditorEvent::DocumentChanged(change) => this.side_changed(side, &editor, change.clone(), cx),
+                    EditorEvent::OverUnchanged(over) => this.hover_unchanged(side, *over, cx),
+                    EditorEvent::UnchangedClicked(id) => this.click_unchanged(*id, cx),
+                    _ => {}
                 }
                 // The file's editor knows whom to ask.
                 if let EditorEvent::UndoCommand { id, redo } = event
@@ -622,7 +628,10 @@ impl SimpleDiffViewer {
                     source.update(cx, |_, cx| cx.emit(EditorEvent::UndoCommand { id: *id, redo: *redo }));
                 }
             }));
-            subscriptions.push(cx.observe(&editor, move |this, _, cx| this.visible_area_changed(side, cx)));
+            subscriptions.push(cx.observe(&editor, move |this, _, cx| {
+                this.follow_folds(side, cx);
+                this.visible_area_changed(side, cx);
+            }));
             let focus = editor.read(cx).focus_handle(cx);
             subscriptions.push(cx.on_focus(&focus, window, move |this, _, cx| {
                 if this.current != side {
@@ -686,6 +695,7 @@ impl SimpleDiffViewer {
             syncing: false,
             anchor: None,
             current: only.unwrap_or(1),
+            folds: Default::default(),
             _subscriptions: subscriptions,
         };
         for side in 0..2 {
@@ -814,6 +824,7 @@ impl SimpleDiffViewer {
                 this.toggleable = toggleable;
                 this.ready = true;
                 this.install_highlighters(cx);
+                this.install_folds(cx);
                 this.try_initial_scroll(cx);
                 cx.emit(());
                 cx.notify();
@@ -1244,10 +1255,13 @@ impl SimpleDiffViewer {
 
     /// `doScrollToPosition`, neither side following the other.
     fn scroll_to_positions(&mut self, positions: VisiblePositions, cx: &mut Context<Self>) {
+        for side in 0..2 {
+            self.editors[side].update(cx, |editor, cx| editor.move_caret_to(positions.carets[side], cx));
+            self.follow_folds(side, cx);
+        }
         self.syncing = true;
         for side in 0..2 {
             self.scroll[side] = self.editors[side].update(cx, |editor, cx| {
-                editor.move_caret_to(positions.carets[side], cx);
                 editor.set_scroll_position(positions.points[side], cx);
                 editor.scroll_position()
             });
@@ -1260,6 +1274,7 @@ impl SimpleDiffViewer {
     fn go_to_line(&mut self, side: usize, line: usize, cx: &mut Context<Self>) {
         let other = self.transfer_line(side, line, cx);
         self.editors[1 - side].update(cx, |editor, cx| editor.move_caret_to_line(other, cx));
+        self.follow_folds(1 - side, cx);
         self.current = side;
         self.editors[side].update(cx, |editor, cx| {
             let document = editor.document();
@@ -1645,6 +1660,7 @@ impl SimpleDiffViewer {
             }
             polygons.push(DividerPolygon { start1: range[0].0, end1: range[0].1, start2: range[1].0, end2: range[1].1, fill, border });
         }
+        let connectors = self.connectors(cx);
         let editor_top = title_height;
         let titled = title_height > 0.;
         canvas(
@@ -1668,6 +1684,9 @@ impl SimpleDiffViewer {
                 window.with_content_mask(Some(gpui::ContentMask { bounds: area }), |window| {
                     for polygon in &polygons {
                         polygon.paint(area.origin, width, area, window, cx);
+                    }
+                    for connector in &connectors {
+                        connector.paint(area, window, cx);
                     }
                 });
             },
@@ -2027,7 +2046,7 @@ impl Render for SimpleDiffViewer {
             panel(right_title, self.editors[1].clone()),
         )
         .divider(
-            DIVIDER_WIDTH,
+            jolt_editor::diff_line_separator::DIVIDER_WIDTH,
             div()
                 .id("diff-divider")
                 .size_full()

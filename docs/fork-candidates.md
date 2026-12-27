@@ -492,6 +492,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`ClipboardDiff::choose_setting`, `SimpleDiffViewer::set_highlight_policy`).
 - **Fork:** one rule for both, or show which are for this comparison only.
 
+### Collapsing unchanged fragments reaches other comparisons late
+
+- **IntelliJ:** the switch folds or unfolds the comparison it is used in at once. Others that are open, and any after the number of
+  context lines changed, follow when they compare their texts again, as after an edit
+  (`TextDiffViewerUtil.ToggleExpandByDefaultAction`).
+- **Jolt:** the same (`crates/jolt-workbench/src/diff_viewer/folding.rs`).
+- **Fork:** fold all open comparisons at once.
+
 ### Highlighting that is off reads "Differences ignored" in the Commit window
 
 - **IntelliJ:** a comparison with nothing highlighted says "Differences highlighting is off". One with check boxes for the commit says
@@ -1865,7 +1873,7 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 ### The caret goes through a folded region's placeholder
 
 - **IntelliJ:** Left and Right move through each character of the placeholder, though the caret's place in the text stays at
-  the region's start (`CaretImpl.moveCaretRelatively`).
+  the region's start (`CaretImpl.moveCaretRelatively`). A press inside the placeholder shows it there too.
 - **Jolt:** steps over the placeholder at once (`jolt-editor/src/editor/folding.rs`).
 - **Fork:** done already; nothing to keep.
 
