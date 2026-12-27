@@ -644,28 +644,33 @@ fn main_menu_groups(cx: &App) -> Vec<MenuEntry> {
 
 /// The main menu's menus, and what they show now.
 fn main_menus(cx: &App) -> Vec<BarMenu> {
-    use jolt_workbench::main_menu;
     let system = cx.global::<Actions>().0.clone();
-    let mut menus = Vec::new();
-    for entry in &main_menu_groups(cx) {
-        let MenuEntry::Submenu { id, text, children } = entry else { continue };
+    menus_with(cx, |id, children| {
         let mut entries = menu_entries(&system, children, is_compact(id, cx), cx);
-        let (mut text, mut mnemonic) = (text.clone(), mnemonic(&system, id));
-        match id.as_str() {
-            "VcsGroups" => {
-                let shown = main_menu::vcs_menu_text(cx);
-                (text, mnemonic) = (shown.text, shown.mnemonic);
-            }
-            // The open projects are the last of its groups (`OpenProjectWindows`).
-            "WindowMenu" => {
-                entries.push(Entry::Separator);
-                entries.extend(main_menu::project_windows(cx));
-            }
-            _ => {}
+        // The open projects are the last of its groups (`OpenProjectWindows`).
+        if id == "WindowMenu" {
+            entries.push(Entry::Separator);
+            entries.extend(jolt_workbench::main_menu::project_windows(cx));
         }
-        menus.push(BarMenu { id: id.clone().into(), text: text.into(), mnemonic, entries });
-    }
-    menus
+        entries
+    })
+}
+
+/// The main menu's menus, each with the entries that `entries` has for its id and its actions.
+fn menus_with(cx: &App, entries: impl Fn(&str, &[MenuEntry]) -> Vec<Entry>) -> Vec<BarMenu> {
+    let system = cx.global::<Actions>().0.clone();
+    let menu = |entry: &MenuEntry| {
+        let MenuEntry::Submenu { id, text, children } = entry else { return None };
+        let (text, mnemonic) = match id.as_str() {
+            "VcsGroups" => {
+                let shown = jolt_workbench::main_menu::vcs_menu_text(cx);
+                (shown.text, shown.mnemonic)
+            }
+            _ => (text.clone(), mnemonic(&system, id)),
+        };
+        Some(BarMenu { id: id.clone().into(), text: text.into(), mnemonic, entries: entries(id, children) })
+    };
+    main_menu_groups(cx).iter().filter_map(menu).collect()
 }
 
 /// The main menu's lines for the debug port, where the system has no menu bar that has them.
@@ -684,6 +689,9 @@ pub fn describe(cx: &App) -> Option<String> {
 
 /// Sets macOS's menu bar. Elsewhere each window has a menu of its own, which looks at what it shows as it opens.
 fn set_menus(cx: &mut App) {
+    if jolt_ui::window_header::has_main_menu(cx) {
+        jolt_workbench::main_menu::MenuNames::set(menus_with(cx, |_, _| Vec::new()), cx);
+    }
     if !cfg!(target_os = "macos") {
         return;
     }

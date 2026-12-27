@@ -310,6 +310,11 @@ pub fn is_menu_in_toolbar(window: &Window, cx: &App) -> bool {
     }
 }
 
+/// Whether the windows have the main menu, as the system has no menu bar for it.
+pub fn has_main_menu(cx: &App) -> bool {
+    !cfg!(target_os = "macos") || imitates(cx)
+}
+
 /// Whether the window has a header of its own.
 pub fn has_own(window: &Window, cx: &App) -> bool {
     look(window, cx).is_some()

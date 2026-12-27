@@ -584,6 +584,12 @@ pub fn debug_inlay_hints(window: &mut gpui::Window, hints: &str, cx: &mut App) -
     Ok(editor.update(cx, |editor, cx| editor.debug_inlay_hints(hints, cx)))
 }
 
+/// For the debug port: the main menu's names in the window's header.
+pub fn debug_menu_bar(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    Ok(workbench.read(cx).menu_bar.read(cx).debug_state(window, cx))
+}
+
 /// For the debug port: the selected editor's text and carets, as [`debug_typing`] with actions gives them.
 pub fn debug_carets(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
     let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;

@@ -32,6 +32,11 @@ pub fn component_radius(t: &Theme) -> Pixels {
 pub mod popup {
     use super::*;
 
+    /// `JBUI.CurrentTheme.Popup.headerForeground(false)`.
+    pub fn inactive_header_foreground(t: &Theme) -> Hsla {
+        t.color_chain(&["Popup.Header.inactiveForeground", "Label.disabledForeground"], 0x5A5D63)
+    }
+
     /// `Popup.Selection`'s `LEFT_RIGHT_INSET`, the left one of its `innerInsets` and its `ARC`: a row's selection, as a
     /// `SelectablePanel` has it.
     pub fn selection(t: &Theme) -> (f32, f32, f32) {

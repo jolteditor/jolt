@@ -5,10 +5,12 @@
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/customFrameDecorations/header/toolbar/ExpandableMenu.kt
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/customFrameDecorations/header/toolbar/MainMenuButton.kt
 // - platform/platform-impl/src/com/intellij/platform/ide/menu/JMenuBasedIdeMenuBarHelper.kt (WinAltKeyProcessor)
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/headertoolbar/MainMenuWithButton.kt (the keys)
 
-//! The menu bar of a window whose system has none (`JMenuBar`, its items painted by `IdeaMenuUI`), unfolded over the window's
-//! header from its menu button (`ExpandableMenu`): the menus' names, the open one's menu under its name, and moving
-//! between them with the mouse and the keyboard.
+//! The menu bar of a window whose system has none (`JMenuBar`, its items painted by `IdeaMenuUI`): the menus' names, the open
+//! one's menu under its name, and moving between them with the mouse and the keyboard. The names are in the window's header all
+//! the time (`MergedMainMenu`), or the bar unfolds over it from its menu button (`ExpandableMenu`), as it also does for the names
+//! that the header has no room for.
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -16,18 +18,24 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter, InteractiveElement, IntoElement, Keystroke, MouseButton,
-    ParentElement, Pixels, Point, Render, SharedString, Styled, Subscription, Window, div, point, px, size,
+    ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, point, px, size,
 };
 
-use crate::current_theme::main_menu;
+use crate::current_theme::{main_menu, main_toolbar};
 use crate::keep_popup::Toggles;
 use crate::mnemonic::Mnemonic;
 use crate::popup_menu::{ArmAt, BarStep, MenuEntry, PopupMenu, PopupMenuEvent};
 use crate::text_metrics::integer_string_width;
 use crate::{ActiveTheme, FontMetrics, UiSettings};
 
-/// `DarculaMenuItemBorder.menuBarItemInnerInsets`.
-const ITEM_INSET: f32 = 2.;
+/// What the ids of the actions that change where the main menu is start with (`ChangeMainMenuModeAction`).
+pub const CHANGE_MODE: &str = "ChangeMainMenuModeAction.";
+
+/// `DarculaMenuItemBorder.getBorderInsets`: at the sides, and above and below.
+fn item_insets(merged: bool) -> (f32, f32) {
+    if merged { (4., 0.) } else { (2., 2.) }
+}
+
 /// `BasicMenuItemUI.defaultTextIconGap`, at both sides of the text.
 const GAP: f32 = 4.;
 /// What the panel adds to the menus' width (`HeaderColorfulPanel.getPreferredSize`), and the line at its right side.
@@ -51,7 +59,7 @@ pub type MenuSource = Rc<dyn Fn(&mut App) -> Vec<BarMenu>>;
 /// What the header has behind the menu, over the whole window's width from its left edge.
 pub type Backdrop = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
-/// Where the menu unfolds in its window's header.
+/// Where the menu is in its window's header, or unfolds.
 #[derive(Clone)]
 pub struct Header {
     /// The corner of the header's content, and its size: up to the window's buttons.
@@ -59,6 +67,29 @@ pub struct Header {
     pub background: gpui::Hsla,
     /// The project's gradient over the background (`ProjectWindowCustomizerService.paint`).
     pub gradient: Option<Backdrop>,
+    /// The project's color is in the toolbar (`ProjectWindowCustomizerService.isActive`).
+    pub colored: bool,
+    /// The menu goes with the toolbar's widgets and looks like them (`ShowMode.isMergedMainMenu`).
+    pub merged: bool,
+    /// The names that the header has itself; none where they only show unfolded.
+    pub names: Option<Names>,
+}
+
+/// The menus' names in a header.
+#[derive(Clone)]
+pub struct Names {
+    /// All of them; their entries aren't used.
+    pub menus: Rc<Vec<BarMenu>>,
+    /// How many of the first ones have room. The menu's button is there for the others.
+    pub count: usize,
+    /// The header's while its window isn't active.
+    pub opacity: f32,
+}
+
+impl Names {
+    fn has_button(&self) -> bool {
+        self.count < self.menus.len()
+    }
 }
 
 pub enum MenuBarEvent {
@@ -73,11 +104,15 @@ pub struct MenuBar {
     is_outdated: bool,
     header: Option<Header>,
     open: Option<Open>,
+    /// The name under the pointer, of those in the header.
+    hovered: Option<usize>,
 }
 
 /// The selected menu (`MenuSelectionManager.getSelectedPath`).
 struct Open {
     index: usize,
+    /// All menus are over the header, rather than the names that it has itself.
+    unfolded: bool,
     /// Its popup; none while only its name is selected.
     popup: Option<(Entity<PopupMenu>, Subscription)>,
     _keys: Subscription,
@@ -88,7 +123,7 @@ impl EventEmitter<MenuBarEvent> for MenuBar {}
 
 impl MenuBar {
     pub fn new(source: MenuSource) -> Self {
-        Self { source, menus: Vec::new(), is_outdated: false, header: None, open: None }
+        Self { source, menus: Vec::new(), is_outdated: false, header: None, open: None, hovered: None }
     }
 
     /// The header the window has now; none without one.
@@ -100,31 +135,48 @@ impl MenuBar {
         self.open.is_some()
     }
 
-    /// The menu button or its shortcut (`ShowMenuAction`, `ExpandableMenu.switchState`): unfolds the bar with its first menu
-    /// open, or folds it.
-    pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open.is_some() {
-            return self.close(cx);
-        }
-        self.unfold(|_| Some(0), true, window, cx);
+    /// The menu's button is in the header: with names there too, only for those that have no room.
+    fn has_button(&self) -> bool {
+        self.header.as_ref().is_some_and(|header| header.names.as_ref().is_none_or(Names::has_button))
     }
 
-    /// Unfolds the bar with its first menu's name selected, or folds it (`activateTopLevelMenu`).
+    /// How many of the names the header has itself.
+    fn names_in_header(&self) -> usize {
+        let names = self.header.as_ref().and_then(|header| header.names.as_ref());
+        names.map_or(0, |names| names.count.min(names.menus.len()))
+    }
+
+    /// The menu button or its shortcut (`ShowMenuAction`, `ExpandableMenu.switchState`): unfolds the bar with the first menu open
+    /// that isn't in the header, or folds it. The shortcut is the button's.
+    pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open.as_ref().is_some_and(|open| open.unfolded) {
+            return self.close(cx);
+        }
+        if self.has_button() {
+            let first = self.names_in_header();
+            self.show(|_| Some(first), true, true, window, cx);
+        }
+    }
+
+    /// Selects the first menu's name, in the unfolded bar where the header has the menu's button, or closes the menu
+    /// (`JMenuBasedIdeMenuBarHelper.activateMenu`).
     pub fn toggle_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open.is_some() {
             return self.close(cx);
         }
-        self.unfold(|_| Some(0), false, window, cx);
+        self.show(|_| Some(0), self.has_button(), false, window, cx);
     }
 
-    /// Alt with a letter (`ShowSubMenuAction`): opens the menu it is the mnemonic of; whether there is one.
+    /// Alt with a letter: opens the menu it is the mnemonic of, in the unfolded bar where the header has the menu's button
+    /// (`ShowSubMenuAction`); whether there is one.
     pub fn open_by_letter(&mut self, letter: char, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.unfold(|menus| find_letter(menus, letter), true, window, cx)
+        self.show(|menus| find_letter(menus, letter), self.has_button(), true, window, cx)
     }
 
-    fn unfold(
+    fn show(
         &mut self,
         find: impl Fn(&[BarMenu]) -> Option<usize>,
+        unfolded: bool,
         with_popup: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -133,14 +185,30 @@ impl MenuBar {
             return false;
         }
         let menus = (self.source)(cx);
-        let Some(index) = find(&menus).filter(|&index| index < menus.len()) else { return false };
-        (self.menus, self.is_outdated) = (menus, false);
-        self.select(index, with_popup.then_some(Some(ArmAt::First)), window, cx);
+        let count = if unfolded { menus.len() } else { self.names_in_header().min(menus.len()) };
+        let Some(index) = find(&menus).filter(|&index| index < count) else { return false };
+        (self.menus, self.is_outdated, self.open) = (menus, false, None);
+        self.select_in(index, unfolded, with_popup.then_some(Some(ArmAt::First)), window, cx);
         true
     }
 
+    /// The menus whose names show: all in the unfolded bar, or those with a name in the header.
+    fn shown(&self) -> &[BarMenu] {
+        if self.open.as_ref().is_some_and(|open| open.unfolded) {
+            return &self.menus;
+        }
+        let names = self.header.as_ref().and_then(|header| header.names.as_ref());
+        let menus = if self.open.is_some() { &self.menus } else { names.map_or(&self.menus, |names| &names.menus) };
+        &menus[..self.names_in_header().min(menus.len())]
+    }
+
     /// Selects a menu's name, and opens its popup with an entry armed if asked. One without entries has none.
-    fn select(&mut self, mut index: usize, popup: Option<Option<ArmAt>>, window: &mut Window, cx: &mut Context<Self>) {
+    fn select(&mut self, index: usize, popup: Option<Option<ArmAt>>, window: &mut Window, cx: &mut Context<Self>) {
+        let unfolded = self.open.as_ref().is_some_and(|open| open.unfolded);
+        self.select_in(index, unfolded, popup, window, cx);
+    }
+
+    fn select_in(&mut self, mut index: usize, unfolded: bool, popup: Option<Option<ArmAt>>, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.is_outdated) {
             let id = self.menus[index].id.clone();
             self.menus = (self.source)(cx);
@@ -148,9 +216,13 @@ impl MenuBar {
             index = now;
         }
         let entries = self.menus[index].entries.clone();
-        let popup = popup.filter(|_| !entries.is_empty()).map(|arm| self.open_popup(index, entries, arm, window, cx));
+        let popup = popup.filter(|_| !entries.is_empty()).map(|arm| {
+            let item = item_bounds(self.header.as_ref(), &self.menus, window, cx).swap_remove(index);
+            self.open_popup(index, item, entries, arm, cx)
+        });
+        self.hovered = None;
         match &mut self.open {
-            Some(open) => (open.index, open.popup) = (index, popup),
+            Some(open) => (open.index, open.unfolded, open.popup) = (index, unfolded, popup),
             None => {
                 let owner = window.window_handle();
                 let bar = cx.weak_entity();
@@ -167,7 +239,7 @@ impl MenuBar {
                         bar.close(cx);
                     }
                 });
-                self.open = Some(Open { index, popup, _keys: keys, _activation: activation });
+                self.open = Some(Open { index, unfolded, popup, _keys: keys, _activation: activation });
             }
         }
         cx.notify();
@@ -176,12 +248,11 @@ impl MenuBar {
     fn open_popup(
         &self,
         index: usize,
+        item: Bounds<Pixels>,
         entries: Vec<MenuEntry>,
         arm: Option<ArmAt>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<PopupMenu>, Subscription) {
-        let item = self.item_bounds(window, cx).swap_remove(index);
         let popup = cx.new(|cx| PopupMenu::of_bar(entries, item, arm, cx));
         let subscription = cx.subscribe(&popup, |bar, _, event, cx| {
             let chosen = match event {
@@ -214,6 +285,23 @@ impl MenuBar {
         }
     }
 
+    /// For the debug port: the names that show and their places, the selected one in brackets, with `+` if its menu is open.
+    pub fn debug_state(&self, window: &Window, cx: &App) -> String {
+        let Some(header) = &self.header else { return "no header".into() };
+        let open = self.open.as_ref();
+        let names = self.shown().iter().zip(item_bounds(Some(header), self.shown(), window, cx)).enumerate();
+        let names = names.map(|(index, (menu, bounds))| {
+            let name = match open.filter(|open| open.index == index) {
+                Some(open) => format!("[{}{}]", menu.text, if open.popup.is_some() { "+" } else { "" }),
+                None => menu.text.to_string(),
+            };
+            format!("{name} {},{} {}x{}", bounds.left(), bounds.top(), bounds.size.width, bounds.size.height)
+        });
+        let names: Vec<_> = names.collect();
+        let state = if open.is_some_and(|open| open.unfolded) { "unfolded" } else { "in place" };
+        format!("{state}{} | {}", if self.has_button() { ", button" } else { "" }, names.join(" | "))
+    }
+
     /// A key while a menu is selected.
     fn key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(closes) = modifier_alone(keystroke) {
@@ -232,7 +320,9 @@ impl MenuBar {
             && (only_alt(keystroke) || alone && popup.is_none())
             && let Some(index) = find_letter(&self.menus, letter)
         {
-            return self.select(index, Some(Some(ArmAt::First)), window, cx);
+            // The button has the shortcuts of the menus without a name in the header.
+            let unfolded = open.unfolded || index >= self.shown().len();
+            return self.select_in(index, unfolded, Some(Some(ArmAt::First)), window, cx);
         }
         let Some(popup) = popup else {
             return match keystroke.key.as_str() {
@@ -251,14 +341,17 @@ impl MenuBar {
     }
 
     /// Goes to the menu beside the selected one, around at the ends (`BasicPopupMenuUI`'s `selectParentChild`): its popup opens
-    /// if that one's was.
+    /// if that one's was. From an entry of the first or last menu in a header that has no room for the others, the bar unfolds
+    /// for those (`MenuNavigationAction`).
     fn step(&mut self, step: BarStep, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
-        let count = self.menus.len();
-        let next = match step {
-            BarStep::Next => (open.index + 1) % count,
-            BarStep::Previous => (open.index + count - 1) % count,
-        };
+        let count = self.shown().len();
+        let is_at_entry = open.popup.as_ref().is_some_and(|(popup, _)| popup.read(cx).has_armed());
+        let unfolds = !open.unfolded && self.has_button() && is_at_entry;
+        let (next, unfolds) = beside(step, open.index, count, unfolds.then_some(self.menus.len()));
+        if unfolds {
+            return self.select_in(next, true, Some(Some(ArmAt::First)), window, cx);
+        }
         let popup = open.popup.is_some().then_some(None);
         self.select(next, popup, window, cx);
     }
@@ -272,44 +365,40 @@ impl MenuBar {
 
     /// A press on a menu's name (`BasicMenuUI`'s `mousePressed`): opens it, or closes the selected one.
     fn press(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open.as_ref().is_some_and(|open| open.index == index) {
+        let Some(open) = &self.open else {
+            // One of the names in the header.
+            let Some(id) = self.shown().get(index).map(|menu| menu.id.clone()) else { return };
+            let menus = (self.source)(cx);
+            let Some(index) = menus.iter().position(|menu| menu.id == id) else { return };
+            (self.menus, self.is_outdated) = (menus, false);
+            return self.select_in(index, false, Some(None), window, cx);
+        };
+        if open.index == index {
             return self.close(cx);
         }
         self.select(index, Some(None), window, cx);
     }
 
-    /// The items side by side, as high as the header, in the window.
-    fn item_bounds(&self, window: &Window, cx: &App) -> Vec<Bounds<Pixels>> {
-        let Some(header) = &self.header else { return Vec::new() };
-        let mut left = header.bounds.left();
-        self.menus
-            .iter()
-            .map(|menu| {
-                let width = px(item_width(&menu.text, window, cx));
-                let bounds = Bounds::new(point(left, header.bounds.top()), size(width, header.bounds.size.height));
-                left += width;
-                bounds
-            })
-            .collect()
-    }
-
     /// An item, in the header's content.
-    fn render_item(&self, index: usize, bounds: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_item(&self, index: usize, bounds: Bounds<Pixels>, header: &Header, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let menu = &self.menus[index];
+        let menu = &self.shown()[index];
         let full_screen = window.is_fullscreen();
         let selected = self.open.as_ref().filter(|open| open.index == index);
-        let foreground = if selected.is_some() { main_menu::selection_foreground(theme) } else { main_menu::foreground(theme) };
+        // `IdeaMenuUI.MyHoverListener`: the name under the pointer looks selected.
+        let hovered = self.open.is_none() && self.hovered == Some(index);
+        let foreground = if selected.is_some() || hovered { main_menu::selection_foreground(theme) } else { main_menu::foreground(theme) };
         let font_size = theme.ui_font_size;
         let metrics = FontMetrics::new(&theme.ui_font_family, font_size, gpui::FontWeight::NORMAL, cx);
-        let baseline = metrics.label_baseline(ITEM_INSET as i32, f32::from(bounds.size.height) as i32 - 2 * ITEM_INSET as i32);
-        let text_x = ITEM_INSET + GAP;
+        let (side, above) = item_insets(header.merged);
+        let baseline = metrics.label_baseline(above as i32, f32::from(bounds.size.height) as i32 - 2 * above as i32);
+        let text_x = side + GAP;
         let underline = menu.mnemonic.as_ref().filter(|_| UiSettings::get(cx).mnemonics_in_menus).and_then(|mnemonic| {
             let font = crate::fonts::ui_font(&theme.ui_font_family);
             crate::mnemonic::underline(&menu.text, mnemonic.index_in(&menu.text)?, &font, font_size, window)
         });
         let insets = main_menu::selection_insets(theme, full_screen);
-        let mark = selected.map(|open| {
+        let mark = (selected.is_some() || hovered).then(|| {
             let mark = div()
                 .absolute()
                 .left(insets.left)
@@ -318,13 +407,15 @@ impl MenuBar {
                 .bottom(insets.bottom)
                 .rounded(main_menu::selection_radius(theme, full_screen));
             // `IdeaMenuUI.paintFocusBorder`: a name selected alone, where Alt selects it.
-            if open.popup.is_none() && cfg!(target_os = "windows") {
+            if selected.is_some_and(|open| open.popup.is_none()) && cfg!(target_os = "windows") {
                 let width = px(theme.int("Component.focusWidth", 2) as f32);
-                mark.border(width).border_color(theme.color_or("Component.focusColor", 0x3871E1))
-            } else {
-                let has_gradient = self.header.as_ref().is_some_and(|header| header.gradient.is_some());
-                mark.bg(main_menu::selection_background(theme, has_gradient))
+                return mark.border(width).border_color(theme.color_or("Component.focusColor", 0x3871E1));
             }
+            // `IdeaMenuUI.installDefaults`.
+            mark.bg(match header.merged {
+                true => main_toolbar::dropdown::hover_background(theme, header.colored),
+                false => main_menu::selection_background(theme, header.colored),
+            })
         });
         div()
             .id(("menu-bar-item", index))
@@ -346,6 +437,15 @@ impl MenuBar {
             )
             .children(underline.map(|(x, width)| {
                 div().absolute().left(px(text_x + x)).top(px(baseline as f32 + 1.)).w(px(width)).h(px(1.)).bg(foreground)
+            }))
+            // Over the header, which moves the window.
+            .when(self.open.is_none(), |item| item.occlude())
+            .on_hover(cx.listener(move |bar, entered, _, cx| {
+                let left = bar.hovered == Some(index);
+                if *entered || left {
+                    bar.hovered = entered.then_some(index);
+                    cx.notify();
+                }
             }))
             .on_mouse_move(cx.listener(move |bar, _, window, cx| bar.hover(index, window, cx)))
             .on_mouse_down(
@@ -380,12 +480,14 @@ impl MenuBar {
 
 impl Render for MenuBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (Some(open), Some(header)) = (&self.open, self.header.clone()) else { return div() };
-        let popup = open.popup.as_ref().map(|(popup, _)| popup.clone());
-        let bounds = self.item_bounds(window, cx);
-        let [panel, shadow] = self.render_header(&header, &bounds, window, cx);
+        let Some(header) = self.header.clone() else { return div() };
+        let bounds = item_bounds(Some(&header), self.shown(), window, cx);
+        if bounds.is_empty() {
+            return div();
+        }
+        let unfolded = self.open.as_ref().filter(|open| open.unfolded).map(|_| self.render_header(&header, &bounds, window, cx));
         let bounds = bounds.into_iter().map(|bounds| bounds - header.bounds.origin).enumerate();
-        let items: Vec<_> = bounds.map(|(index, bounds)| self.render_item(index, bounds, window, cx)).collect();
+        let items: Vec<_> = bounds.map(|(index, bounds)| self.render_item(index, bounds, &header, window, cx)).collect();
         // A bar wider than the header is cut off there.
         let items = div()
             .absolute()
@@ -397,14 +499,18 @@ impl Render for MenuBar {
             .children(items);
         let theme = cx.theme();
         let content = div()
-            .size_full()
             // `IdeaMenuUI.paint` sets up the antialiasing itself (`UISettings.setupAntialiasing`).
             .font(crate::fonts::painter_font(&theme.ui_font_family))
             .text_size(theme.ui_font_size)
-            .child(panel)
-            .child(shadow)
-            .child(items)
-            .when_some(popup.clone(), |content, popup| content.child(popup));
+            .children(unfolded.into_iter().flatten())
+            .child(items);
+        let Some(open) = &self.open else {
+            let opacity = header.names.map_or(1., |names| names.opacity);
+            // The places are the window's, wherever the bar is in it.
+            return div().child(gpui::anchored().position(Point::default()).child(content.opacity(opacity)));
+        };
+        let popup = open.popup.as_ref().map(|(popup, _)| popup.clone());
+        let content = content.size_full().when_some(popup.clone(), |content, popup| content.child(popup));
         let bar = cx.weak_entity();
         let dismiss = move |cx: &mut App| _ = bar.update(cx, |bar, cx| bar.close(cx));
         let mouse_out = move |cx: &mut App| {
@@ -416,11 +522,43 @@ impl Render for MenuBar {
     }
 }
 
+/// The menu beside the one at `index` of the `count` whose names show, and whether the bar unfolds for it: with `all` menus past
+/// either end, where some have no room.
+fn beside(step: BarStep, index: usize, count: usize, all: Option<usize>) -> (usize, bool) {
+    match (step, all) {
+        (BarStep::Next, Some(_)) if index + 1 == count => (count, true),
+        (BarStep::Previous, Some(all)) if index == 0 => (all - 1, true),
+        (BarStep::Next, _) => ((index + 1) % count, false),
+        (BarStep::Previous, _) => ((index + count - 1) % count, false),
+    }
+}
+
+/// The menus' items side by side from the start of the header's content, as high as it, in the window.
+fn item_bounds(header: Option<&Header>, menus: &[BarMenu], window: &Window, cx: &App) -> Vec<Bounds<Pixels>> {
+    let Some(header) = header else { return Vec::new() };
+    let mut left = header.bounds.left();
+    let item = |menu: &BarMenu| {
+        let width = px(item_width(&menu.text, header.merged, window, cx));
+        let bounds = Bounds::new(point(left, header.bounds.top()), size(width, header.bounds.size.height));
+        left += width;
+        bounds
+    };
+    menus.iter().map(item).collect()
+}
+
+/// How high the bar is in a row of its own, without the line under it (`IdeaMenuUI.getPreferredMenuItemSize`).
+pub fn row_height(cx: &App) -> Pixels {
+    let theme = cx.theme();
+    let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+    px(odd(metrics.height as f32 + 2. * item_insets(false).1))
+}
+
 /// An item's width (`IdeaMenuUI.getPreferredMenuItemSize`, which asks the toolkit for the metrics): odd widths only.
-fn item_width(text: &str, window: &Window, cx: &App) -> f32 {
+/// `merged` is [`Header::merged`].
+pub fn item_width(text: &str, merged: bool, window: &Window, cx: &App) -> f32 {
     let theme = cx.theme();
     let font = crate::fonts::ui_font(&theme.ui_font_family);
-    odd(f32::from(integer_string_width(text, &font, theme.ui_font_size, window)) + 2. * GAP + 2. * ITEM_INSET)
+    odd(f32::from(integer_string_width(text, &font, theme.ui_font_size, window)) + 2. * GAP + 2. * item_insets(merged).0)
 }
 
 fn odd(width: f32) -> f32 {
@@ -550,6 +688,18 @@ mod tests {
     }
 
     #[test]
+    fn left_and_right_go_around_or_unfold_the_bar() {
+        assert_eq!(beside(BarStep::Next, 0, 3, None), (1, false));
+        assert_eq!(beside(BarStep::Next, 2, 3, None), (0, false));
+        assert_eq!(beside(BarStep::Previous, 0, 3, None), (2, false));
+        // Three of ten menus have their names in the header.
+        assert_eq!(beside(BarStep::Next, 1, 3, Some(10)), (2, false));
+        assert_eq!(beside(BarStep::Next, 2, 3, Some(10)), (3, true));
+        assert_eq!(beside(BarStep::Previous, 0, 3, Some(10)), (9, true));
+        assert_eq!(beside(BarStep::Previous, 1, 3, Some(10)), (0, false));
+    }
+
+    #[test]
     fn alt_alone_selects_the_menu() {
         let held = |alt, shift| gpui::Modifiers { alt, shift, ..Default::default() };
         let now = Instant::now();
@@ -587,7 +737,7 @@ mod tests {
     #[test]
     fn widths_are_odd() {
         // "File" is 23 wide, and IntelliJ's item 35.
-        assert_eq!(odd(23. + 2. * GAP + 2. * ITEM_INSET), 35.);
-        assert_eq!(odd(24. + 2. * GAP + 2. * ITEM_INSET), 37.);
+        assert_eq!(odd(23. + 2. * GAP + 2. * item_insets(false).0), 35.);
+        assert_eq!(odd(24. + 2. * GAP + 2. * item_insets(false).0), 37.);
     }
 }

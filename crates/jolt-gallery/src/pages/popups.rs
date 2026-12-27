@@ -110,7 +110,7 @@ pub fn menus(_: &mut Window, cx: &mut App) -> Content {
             let background = main_toolbar::background(cx.theme(), true);
             let bar = host.read(cx).bar.clone();
             bar.update(cx, |bar, cx| {
-                bar.set_header(Some(Header { bounds: place, background, gradient: None }));
+                bar.set_header(Some(Header { bounds: place, background, gradient: None, colored: false, merged: false, names: None }));
                 bar.toggle(window, cx);
             });
         });

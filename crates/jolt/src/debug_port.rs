@@ -511,6 +511,8 @@ impl State {
                         files.iter().map(|f| format!(" | {}", f.display())).collect::<String>()
                     ));
                 }
+                // headermenu: the main menu's names in the window's header, and which menu is open.
+                "headermenu" => return jolt_workbench::debug_menu_bar(window, cx),
                 "menu" => {
                     // menu PATH: writes the entries of the popup menus and list popups alive, newest
                     // first, separated by `===` lines (`jolt_ui::popup_menu::describe_open`).

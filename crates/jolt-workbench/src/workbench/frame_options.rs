@@ -1,5 +1,6 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/ide/actions/ChangeMainMenuModeActionGroup.kt
 // - platform/platform-impl/src/com/intellij/ide/actions/ViewStatusBarAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/ViewToolbarAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/ViewToolWindowButtonsAction.java
@@ -12,8 +13,9 @@
 //! The parts of the frame that View | Appearance shows and hides: the main toolbar, the tool window bars, the status
 //! bar and its widgets, and the room the islands keep at the window's edges without them.
 
-use jolt_settings::AppearanceOptions;
+use jolt_settings::{AppearanceOptions, MainMenuMode};
 use jolt_ui::ide_scale::is_presentation_mode;
+use jolt_ui::menu_bar::CHANGE_MODE;
 use jolt_ui::popup_menu::{ActionTexts, MenuEntry, MenuIcon, MenuItem};
 
 use super::*;
@@ -22,6 +24,9 @@ use super::*;
 const TOGGLE_WIDGET: &str = "StatusBarWidgets.Toggle.";
 /// `StatusBarWidgetsActionGroup.GROUP_ID`.
 pub(crate) const WIDGETS_GROUP: &str = "ViewStatusBarWidgetsGroup";
+
+/// The group of the main menu's three modes.
+pub(crate) const MENU_MODES: &str = "ChangeMainMenuModeActionGroup";
 
 /// `UseProjectColorsCheckboxAction`.
 pub(super) const PROJECT_GRADIENT: &str = "ColoredHeaderAction";
@@ -103,6 +108,7 @@ pub fn frame_option(id: &str, cx: &App) -> Option<bool> {
         "ViewStatusBar" => Some(options(cx).status_bar),
         "ViewToolBar" => Some(options(cx).main_toolbar),
         PROJECT_GRADIENT => Some(options(cx).project_colors_in_toolbar),
+        _ if menu_mode(id).is_some() => menu_mode(id).map(|mode| options(cx).main_menu == mode),
         _ => match id.strip_prefix(TOGGLE_WIDGET) {
             Some(widget) => WIDGETS.iter().find(|factory| factory.id == widget && factory.ported).map(|_| is_widget_on(widget, cx)),
             None => nav_bar_option(id, cx),
@@ -123,6 +129,8 @@ pub fn choose_frame_option(id: &str, cx: &mut App) -> bool {
         "ViewStatusBar" => options.status_bar = !on,
         "ViewToolBar" => options.main_toolbar = !on,
         PROJECT_GRADIENT => options.project_colors_in_toolbar = !on,
+        // `ChangeMainMenuModeAction.setSelected`: the one in use can't be turned off.
+        _ if let Some(mode) = menu_mode(id) => options.main_menu = mode,
         _ => {
             let widget = id.strip_prefix(TOGGLE_WIDGET).and_then(|id| WIDGETS.iter().find(|widget| widget.id == id));
             widget.expect("an option that has a state").set_enabled(!on, &mut options)
@@ -130,6 +138,22 @@ pub fn choose_frame_option(id: &str, cx: &mut App) -> bool {
     }
     set_options(options, cx);
     true
+}
+
+/// The mode that a `ChangeMainMenuModeAction` changes to.
+fn menu_mode(id: &str) -> Option<MainMenuMode> {
+    let name = id.strip_prefix(CHANGE_MODE)?;
+    MainMenuMode::ALL.into_iter().find(|mode| mode.name() == name)
+}
+
+/// The main menu's modes, one of them in use (`ChangeMainMenuModeActionGroup.getChildren`); none where the system has a menu bar.
+pub(crate) fn menu_modes(cx: &App) -> Option<Vec<MenuEntry>> {
+    let current = options(cx).main_menu;
+    let entry = |mode: MainMenuMode| {
+        let icon = if mode == current { MenuIcon::Checked } else { MenuIcon::Unchecked };
+        MenuEntry::Item(MenuItem { icon, ..MenuItem::new(format!("{CHANGE_MODE}{}", mode.name()), mode.text(cx)) })
+    };
+    jolt_ui::window_header::has_main_menu(cx).then(|| MainMenuMode::ALL.map(entry).to_vec())
 }
 
 pub(super) fn set_options(options: AppearanceOptions, cx: &mut App) {

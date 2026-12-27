@@ -51,9 +51,11 @@ impl KeepPopup {
         ];
         /// Those that call it with `Never` (`ToolWindowViewModeAction`, `AnnotateToggleAction`).
         const NEVER: &[&str] = &["Annotate", "DockPinnedMode", "DockUnpinnedMode", "UndockMode", "FloatMode", "WindowMode"];
+        // `ChangeMainMenuModeAction`.
+        let changes_menu = id.starts_with(crate::menu_bar::CHANGE_MODE);
         match id {
             _ if !is_toggle || NEVER.contains(&id) => Self::Never,
-            _ if IF_REQUESTED.contains(&id) => Self::IfRequested,
+            _ if changes_menu || IF_REQUESTED.contains(&id) => Self::IfRequested,
             _ => Self::IfPreferred,
         }
     }

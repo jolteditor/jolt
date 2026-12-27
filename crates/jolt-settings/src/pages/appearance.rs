@@ -3,6 +3,7 @@
 // - platform/platform-impl/src/com/intellij/ide/ui/AppearanceConfigurable.kt
 // - platform/platform-impl/src/com/intellij/ide/ui/AppearanceOptionsTopHitProvider.kt
 // - platform/editor-ui-api/src/com/intellij/ide/ui/UISettingsState.kt (the defaults)
+// - platform/editor-ui-api/src/com/intellij/ide/ui/MainMenuDisplayMode.kt
 
 //! Appearance & Behavior | Appearance (`AppearanceConfigurable`): the theme, the editor color
 //! scheme, the UI font, and the UI options, tree, tool window, presentation and antialiasing
@@ -82,6 +83,8 @@ pub struct AppearanceOptions {
     /// The navigation bar's options, which its menu sets (`NavbarLocationGroup`).
     pub navigation_bar: bool,
     pub navigation_bar_location: NavBarLocation,
+    /// `UISettings.mainMenuDisplayMode`, where the system has no menu bar.
+    pub main_menu: MainMenuMode,
     pub members_in_navigation_bar: bool,
     /// `UISettings.showNewMainToolbar`, which View | Appearance | Toolbar sets.
     pub main_toolbar: bool,
@@ -97,6 +100,41 @@ pub struct AppearanceOptions {
 pub enum NavBarLocation {
     Top,
     Bottom,
+}
+
+/// `MainMenuDisplayMode`: where a window has the main menu, on Windows and Linux.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MainMenuMode {
+    #[default]
+    UnderButton,
+    /// Its names are in the main toolbar, as many as there is room for.
+    Merged,
+    /// It has a row of its own above the main toolbar.
+    Separate,
+}
+
+impl MainMenuMode {
+    /// In the order they are offered.
+    pub const ALL: [Self; 3] = [Self::UnderButton, Self::Merged, Self::Separate];
+
+    /// Its name in the settings.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::UnderButton => "under_button",
+            Self::Merged => "merged",
+            Self::Separate => "separate",
+        }
+    }
+
+    /// `MainMenuDisplayMode.description`.
+    pub fn text(self, cx: &App) -> SharedString {
+        let key = match self {
+            Self::UnderButton => "main.menu.under.hamburger.description",
+            Self::Merged => "main.menu.merged.description",
+            Self::Separate => "main.menu.separate.toolbar.description",
+        };
+        text("messages.CoreBundle", key, &[], cx)
+    }
 }
 
 impl Default for AppearanceOptions {
@@ -125,6 +163,7 @@ impl Default for AppearanceOptions {
             remember_sizes: false,
             navigation_bar: true,
             navigation_bar_location: NavBarLocation::Bottom,
+            main_menu: MainMenuMode::default(),
             members_in_navigation_bar: true,
             main_toolbar: true,
             status_bar: true,
@@ -183,6 +222,7 @@ impl AppearanceOptions {
         map.insert("navigation_bar".into(), Value::Bool(self.navigation_bar));
         let location = if self.navigation_bar_location == NavBarLocation::Top { "top" } else { "bottom" };
         map.insert("navigation_bar_location".into(), Value::String(location.into()));
+        map.insert("main_menu".into(), Value::String(self.main_menu.name().into()));
         map.insert("members_in_navigation_bar".into(), Value::Bool(self.members_in_navigation_bar));
         map.insert("main_toolbar".into(), Value::Bool(self.main_toolbar));
         map.insert("status_bar".into(), Value::Bool(self.status_bar));
@@ -202,6 +242,9 @@ impl AppearanceOptions {
         }
         if map.get("navigation_bar_location").and_then(Value::as_str) == Some("top") {
             options.navigation_bar_location = NavBarLocation::Top;
+        }
+        if let Some(name) = map.get("main_menu").and_then(Value::as_str) {
+            options.main_menu = MainMenuMode::ALL.into_iter().find(|mode| mode.name() == name).unwrap_or_default();
         }
         if let Some(value) = map.get("members_in_navigation_bar").and_then(Value::as_bool) {
             options.members_in_navigation_bar = value;
@@ -300,6 +343,8 @@ pub struct AppearancePage {
     /// The popup of one of the two settings buttons.
     menu: Option<jolt_ui::list_popup::PopupChain>,
     options: AppearanceOptions,
+    /// `MainMenuDisplayMode.entries`, where a window has the main menu.
+    main_menu: Option<Entity<ComboBox>>,
     zoom: Entity<ComboBox>,
     zoom_error: ValidationTooltip,
     antialiasing_ide: Entity<ComboBox>,
@@ -454,6 +499,22 @@ impl AppearancePage {
             .map(|combo| cx.subscribe(combo, |_, _, _: &ComboBoxEvent, cx| cx.notify()))
             .collect();
         subscriptions.push(cx.observe(&zoom, |page, _, cx| page.zoom_changed(cx)));
+        let options = cx.try_global::<AppearanceOptions>().cloned().unwrap_or_default();
+        let main_menu = jolt_ui::window_header::has_main_menu(cx).then(|| {
+            let texts = MainMenuMode::ALL.map(|mode| mode.text(cx)).to_vec();
+            let selected = MainMenuMode::ALL.iter().position(|mode| *mode == options.main_menu).unwrap_or(0);
+            cx.new(|cx| {
+                let mut combo = ComboBox::new(texts, selected, cx);
+                combo.set_default_renderer();
+                combo
+            })
+        });
+        if let Some(combo) = &main_menu {
+            subscriptions.push(cx.subscribe(combo, |page, combo, _: &ComboBoxEvent, cx| {
+                page.options.main_menu = MainMenuMode::ALL[combo.read(cx).selected()];
+                cx.notify();
+            }));
+        }
         subscriptions.push(cx.observe_global::<IdeScale>(Self::follow_scale));
         subscriptions.push(cx.subscribe(&theme, |page, _, _: &ComboBoxEvent, cx| page.switch_theme(cx)));
         subscriptions.push(cx.observe_global::<Theme>(Self::theme_changed));
@@ -468,7 +529,8 @@ impl AppearancePage {
             custom_font: custom.enabled,
             schemes,
             menu: None,
-            options: cx.try_global::<AppearanceOptions>().cloned().unwrap_or_default(),
+            options,
+            main_menu,
             zoom,
             zoom_error: Default::default(),
             antialiasing_ide,
@@ -873,6 +935,14 @@ impl Render for AppearancePage {
             Row::new(vec![left.gap(COLUMNS_GAP), right]).indent(1)
         });
 
+        let main_menu = self.main_menu.clone().map(|combo| {
+            let width = combo.read(cx).preferred_width(window, cx);
+            let cell = Cell::combo(combo.clone(), width).searchable_items(items(&combo, cx));
+            Row::labeled(message(IDE, "main.menu.combobox.label", cx), vec![cell])
+                .indent(1)
+                .top_gap(SMALL_ROW_GAP)
+                .bottom_gap(SMALL_ROW_GAP)
+        });
         let background = message(IDE, "background.image.button", cx);
         let background_width = Button::width(&background, window, cx);
         let zoom_width = self.zoom.read(cx).preferred_width(window, cx);
@@ -887,7 +957,7 @@ impl Render for AppearancePage {
         let ide_combo = Cell::combo(self.antialiasing_ide.clone(), ide_width);
         let ide_visible = ide_width - ide_combo.padding.left - ide_combo.padding.right;
         let ide_gap = column_width - ide_label.width - jolt_ui::form_layout::COMPONENT_GAP - ide_visible + COLUMNS_GAP;
-        let rows = vec![
+        let mut rows = vec![
             Row::new(vec![theme_cell]),
             Row::new(vec![schemes_cell]).indent(1),
             Row::new(vec![self.checkbox(
@@ -910,6 +980,9 @@ impl Render for AppearancePage {
             .top_gap(SMALL_ROW_GAP),
             Row::group_rows_range(message(IDE, "group.ui.options", cx)),
             columns.next().expect("UI options"),
+        ];
+        rows.extend(main_menu);
+        rows.extend([
             Row::new(vec![Cell::button(Button::new("background-image", background.clone()).unported(), background, background_width)])
                 .indent(1),
             Row::group_rows_range("Tree Views"),
@@ -932,7 +1005,7 @@ impl Render for AppearancePage {
                     .searchable_items(items(&self.antialiasing_editor, cx)),
             ])
             .indent(1),
-        ];
+        ]);
         let (form, width, height) = layout(rows, Some(fill), window, cx);
         if width != self.preferred_width {
             self.preferred_width = width;
@@ -986,8 +1059,26 @@ pub(crate) fn search_hits(cx: &mut App) -> Vec<SharedString> {
     for key in ["enable.mnemonic.in.controls.check.box", "enable.mnemonic.in.menu.check.box"] {
         hits.push(message("messages.KeyMapBundle", key, cx));
     }
+    if jolt_ui::window_header::has_main_menu(cx) {
+        hits.push(message(IDE, "main.menu.combobox.label", cx));
+        hits.extend(MainMenuMode::ALL.map(|mode| mode.text(cx)));
+    }
     hits.push("Tree Views".into());
     hits.extend(theme_items(cx).1);
     hits.extend(antialiasing_types().iter().map(|name| SharedString::from(*name)));
     hits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_main_menus_place_is_kept() {
+        for mode in MainMenuMode::ALL {
+            let options = AppearanceOptions { main_menu: mode, ..AppearanceOptions::default() };
+            assert_eq!(AppearanceOptions::from_json(&options.to_json()).main_menu, mode);
+        }
+        assert_eq!(AppearanceOptions::from_json(&Map::new()).main_menu, MainMenuMode::UnderButton);
+    }
 }

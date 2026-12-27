@@ -47,8 +47,8 @@ pub use annotations::{AnnotationColors, AnnotationSettings, ShortNameType};
 pub use change_theme::change_theme_if_necessary;
 pub use dialog::SettingsDialog;
 pub use pages::{
-    AppearanceOptions, DiffSettings, GeneralOptions, GitOptions, LIVE_TEMPLATES, NavBarLocation, UPDATES, UpdateOptions, UpdateService,
-    edit_live_template, edit_postfix_template, save_as_live_template, set_shows_intention_preview, shows_intention_preview,
+    AppearanceOptions, DiffSettings, GeneralOptions, GitOptions, LIVE_TEMPLATES, MainMenuMode, NavBarLocation, UPDATES, UpdateOptions,
+    UpdateService, edit_live_template, edit_postfix_template, save_as_live_template, set_shows_intention_preview, shows_intention_preview,
 };
 pub use storage::{
     AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, SearchEverywherePreview, TreePresentation, caches_dir, config_dir, save,

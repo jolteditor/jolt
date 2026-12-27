@@ -184,6 +184,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     repository; compact menus (View, Tools) leave out what is disabled.
   - Windows and Linux: the menu button in the window's header, or in the main toolbar where the system keeps its title bar
     (tiling window managers). It unfolds the menu bar over the header with its first menu open.
+    - Settings | Appearance, View | Appearance | Main Menu and the toolbar's context menu move the menus' names into the toolbar,
+      as many as have room with the others under the button, or into a row of their own above it.
     - Mouse: a click opens and closes a menu, moving to another name opens that one, a click elsewhere closes it.
     - Keys: Alt with a menu's letter or Alt+\ (`MainMenuButton.ShowMenu`), the arrows, Enter, Space, Escape, letters in the open
       menu. On Windows Alt alone selects the first name, or closes the menu that is open, a context menu too.
@@ -202,6 +204,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Checked:** on Windows, the unfolded menu bar and the File, Edit and Build menus against the reference: the bar, the
   popups' and a submenu's places, the names, the rows and the keys. Only the text's smoothing differs. Not the light theme, other
   scales or Linux.
+- **Checked:** on Windows, the menus' names in the toolbar and in their own row, with the toolbar and without, against the
+  reference: places, colors, hovered and with a menu open, how many have room at two widths, the setting and both menus with it.
+  Only the text's smoothing differs. In the Dark and Light themes only the row above the toolbar. Linux follows the source, looked
+  at on macOS in its look.
 - **Checked:** the Project view, editor, editor tab, gutter, Commit tree, Git log, tool window
   (gear, header, tab) and stripe menus list the reference's entries, apart from plugins Jolt
   replaces (Java's Analyze and Copy Classes, Kotlin Script).
@@ -212,9 +218,11 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Repair IDE on File in the Project view menu.
   - Titled separators (Configure Local Changes' "Display as") show as plain lines.
   - Mark Directory As's source roots and Checkout Revision are listed but marked.
-  - Main menu on Windows and Linux: always under the menu button (`MainMenuDisplayMode`'s other two ways are missing); none in
-    full screen but by its keys' actions; the button can't be focused; a toggle with an icon has a check mark in place of a
-    framed icon; pressing on a menu, moving to an entry and letting go doesn't choose it.
+  - Main menu on Windows and Linux: none in full screen but by its keys' actions (`FloatingMenuBarFlavor` is missing); the button
+    can't be focused; a toggle with an icon has a check mark in place of a framed icon; pressing on a menu, moving to an entry and
+    letting go doesn't choose it.
+  - Where the main menu is (`MainMenuDisplayMode`) changes at once, where IntelliJ keeps parts of the old layout until it is
+    started again and on Linux asks for that. With all names in the header, Right on the last and Left on the first go around.
   - Actions and groups that name themselves in code, as they show, have no letter underlined.
   - Main menu: File > New has no Project…, Get from Version Control… or file templates.
   - Main menu: 190 of 381 items are enabled with a text file open (none in Help, Run, Tools).

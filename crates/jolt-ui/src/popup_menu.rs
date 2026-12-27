@@ -640,6 +640,11 @@ impl PopupMenu {
         }
     }
 
+    /// Whether an entry of the menu is armed.
+    pub(crate) fn has_armed(&self) -> bool {
+        self.armed[0].is_some()
+    }
+
     /// The entries of a level: the menu's, or those of the armed submenu of the level before.
     fn level_entries(&self, level: usize) -> Option<&[MenuEntry]> {
         let mut entries: &[MenuEntry] = &self.entries;

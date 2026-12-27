@@ -11,6 +11,10 @@
 // - platform/execution-impl/src/com/intellij/execution/ui/RedesignedRunWidget.kt (run widget layout)
 // - platform/editor-ui-api/src/com/intellij/openapi/actionSystem/toolbarLayout/CompressingLayoutStrategy.kt
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/DefaultCutStrategy.java
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/headertoolbar/MainMenuWithButton.kt (recalculateWidth)
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/customFrameDecorations/header/toolbar/ToolbarFrameHeader.kt
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/customFrameDecorations/header/titleLabel/SimpleCustomDecorationPath.kt
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaMenuBarBorder.java
 
 //! The main toolbar across the top of the frame: on macOS it shares the window title bar with
 //! the traffic lights. Left: project and branch widgets; right: run widget, search, settings.
@@ -20,34 +24,42 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder as _, px,
 };
-use jolt_ui::current_theme::{main_toolbar, run_widget, window as window_theme};
+use jolt_settings::{AppearanceOptions, MainMenuMode};
+use jolt_ui::current_theme::{main_toolbar, popup, run_widget, window as window_theme};
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::icons::{general, run};
+use jolt_ui::menu_bar::{self, BarMenu};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, window_header};
 
 use crate::branch_widget::BranchWidget;
+use crate::main_menu::MenuNames;
+use crate::workbench::TopRow;
 
 /// `CompactHeaderView`: the window's title (`SimpleCustomDecorationPath`) in a narrow header, in place of the toolbar.
-pub fn render_compact(title: &str, on_click: WidgetClick, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
-    /// `SimpleCustomDecorationPath.insets`.
-    const TOP_INSET: i32 = 2;
+pub fn render_compact(
+    title: &str,
+    menu: Option<&MenuPlace>,
+    on_click: WidgetClick,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let active = jolt_ui::popup_window::is_active(window, cx);
-    let label = jolt_ui::gui_form::label_size(title, window, cx);
     let height = main_toolbar::COMPACT_HEADER_HEIGHT;
     let background = main_toolbar::background(theme, active);
-    // A header of the app's own has the title between the menu's button and the window's.
-    let button = menu_button(height, false, &on_click, window, cx);
-    let theme = cx.theme();
+    let button = menu.and_then(|menu| menu_button(menu, false, &on_click, window, cx));
+    // A header of the app's own has the title between the menu's button and the window's, or after the menus' names.
     let mut room = window_header::frame_room(window, cx).unwrap_or_default();
-    room.left += px(menu_button_width(window, cx));
-    let width = f32::from(window.viewport_size().width - room.left - room.right - room.border * 2.) as i32;
-    // `GridBagLayout` has the label's cell in the middle, at whole pixels, also one wider than the window.
-    let left = (width - label.width) / 2 + f32::from(room.left) as i32;
-    let top = (f32::from(height) as i32 - TOP_INSET - label.height) / 2 + TOP_INSET;
-    let bounds = jolt_ui::gui_form::Rectangle { x: left, y: top, width: label.width, height: label.height };
-    let label = jolt_ui::gui_form::colored_label(title.to_owned(), Some(bounds), main_toolbar::dropdown::title_foreground(theme), cx);
+    room.left += px(menu.map_or(0., |menu| menu.width()));
+    let left = f32::from(room.left) as i32;
+    let label = if menu.is_some_and(|menu| menu.names.is_some()) {
+        title_label(title, height, TITLE_INSET, |_| left, window, cx)
+    } else {
+        let width = f32::from(window.viewport_size().width - room.left - room.right - room.border * 2.) as i32;
+        // `GridBagLayout` has the label's cell in the middle, at whole pixels, also one wider than the window.
+        title_label(title, height, TITLE_INSET, |label| (width - label) / 2 + left, window, cx)
+    };
     let controls = window_header::frame_controls(height, background, window, cx);
     window_header::moves_window(div().id("window-title"), window, cx)
         .relative()
@@ -61,57 +73,178 @@ pub fn render_compact(title: &str, on_click: WidgetClick, window: &mut Window, c
         .children(controls)
 }
 
-/// What the main menu unfolds over, its button at the left (`ExpandableMenu`'s `headerContent`): the header between the
-/// window's icon and its buttons, or the whole main toolbar (`MenuButtonInToolbarMainToolbarFlavor`). None where the system has
-/// a menu bar.
-fn menu_bounds(height: Pixels, window: &Window, cx: &App) -> Option<gpui::Bounds<Pixels>> {
-    let toolbar = || gpui::Bounds::new(gpui::Point::default(), gpui::size(window.viewport_size().width, height));
-    window_header::frame_content(height, window, cx).or_else(|| window_header::is_menu_in_toolbar(window, cx).then(toolbar))
+/// The border above the title where it is in the toolbar's place (`SimpleCustomDecorationPathComponent.updateBorders`).
+const TITLE_INSET: i32 = 2;
+
+/// The window's title in the middle of a header's height below `inset`, `left` pixels into the header where that has the title's
+/// width (`SimpleCustomDecorationPath`). Beside the menus' names it is grey.
+fn title_label(title: &str, height: Pixels, inset: i32, left: impl Fn(i32) -> i32, window: &Window, cx: &App) -> Option<AnyElement> {
+    let label = jolt_ui::gui_form::label_size(title, window, cx);
+    let top = (f32::from(height) as i32 - inset - label.height) / 2 + inset;
+    let bounds = jolt_ui::gui_form::Rectangle { x: left(label.width), y: top, width: label.width, height: label.height };
+    let theme = cx.theme();
+    let grey = window_header::has_main_menu(cx) && menu_mode(cx) != MainMenuMode::UnderButton;
+    let color = if grey { popup::inactive_header_foreground(theme) } else { main_toolbar::dropdown::title_foreground(theme) };
+    jolt_ui::gui_form::colored_label(title.to_owned(), Some(bounds), color, cx)
 }
 
-/// The menu button's width, where the window has one.
-fn menu_button_width(window: &Window, cx: &App) -> f32 {
-    menu_bounds(px(0.), window, cx).map_or(0., |_| main_toolbar::button_size(cx.theme()).into())
+/// The window's header with nothing but the main menu's names (`ShowMode.MENU`), and `title` where there is no toolbar under it;
+/// or the menu's own row under the title bar of the system (`IdeJMenuBar`). The names themselves are the menu bar's.
+pub fn render_menu_row(row: TopRow, menu: Option<&MenuPlace>, title: &str, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+    /// The gap of `ToolbarFrameHeader.createMenuBarContainer`.
+    const BEFORE_TITLE: i32 = 44;
+    let height = row.height(cx);
+    let theme = cx.theme();
+    let line = div().absolute().left_0().right_0().bottom_0().h(px(MENU_LINE)).bg(theme.color_or("MenuBar.borderColor", 0x515151));
+    if row == TopRow::MenuBar {
+        let background = theme.color_chain(&["MainMenu.background", "Menu.background"], 0x2B2D30);
+        return div().id("menu-bar").relative().h(height).flex_none().bg(background).child(line);
+    }
+    let with_title = row == TopRow::Menu { title: true };
+    let is_islands = theme.is_islands();
+    let background = main_toolbar::background(theme, jolt_ui::popup_window::is_active(window, cx));
+    let left = menu.map_or(0., |menu| f32::from(menu.bounds.left()) + menu.width()) as i32;
+    let border = f32::from(window_header::border_width(window, cx)) as i32;
+    let label = with_title.then(|| title_label(title, height, 0, |_| left - border + BEFORE_TITLE, window, cx)).flatten();
+    let controls = window_header::frame_controls(height, background, window, cx);
+    window_header::moves_window(div().id("menu-header"), window, cx)
+        .relative()
+        .h(height)
+        .flex_none()
+        .overflow_hidden()
+        // With Islands the frame gradient shows through it, but for the narrow one.
+        .when(!is_islands || with_title, |header| header.bg(background))
+        .child(window_header::drag_area().absolute().inset_0())
+        .children(label)
+        .children(controls)
+        // `ToolbarFrameHeader.isMainMenuBottomBorder`.
+        .when(!is_islands, |header| header.child(line))
 }
 
-/// `MainMenuButton`: as high as the header, its look inset by an eighth of that.
-fn menu_button(height: Pixels, gradient: bool, on_click: &WidgetClick, window: &Window, cx: &App) -> Option<Div> {
+/// The line under the menu's names (`DarculaMenuBarBorder`, `CustomFrameTopBorder`).
+pub const MENU_LINE: f32 = 1.;
+
+/// `MainToolbar`'s left border where it isn't in the window's header (`ToolbarCreator`'s `createToolbar`).
+const LEFT_BORDER: f32 = 5.;
+
+/// `UISettings.mainMenuDisplayMode`.
+pub(crate) fn menu_mode(cx: &App) -> MainMenuMode {
+    cx.try_global::<AppearanceOptions>().map_or_else(MainMenuMode::default, |options| options.main_menu)
+}
+
+/// Where the main menu is in the topmost of the frame's rows.
+pub struct MenuPlace {
+    row: TopRow,
+    /// What it unfolds over, the names and the button at its left (`ExpandableMenu`'s `headerContent`): the header between the
+    /// window's icon and its buttons, or the whole main toolbar (`MenuButtonInToolbarMainToolbarFlavor`).
+    bounds: gpui::Bounds<Pixels>,
+    /// The menus' names, and how many of them show there; none where they are all under the button.
+    names: Option<(std::rc::Rc<Vec<BarMenu>>, usize)>,
+    names_width: f32,
+    button_width: f32,
+}
+
+impl MenuPlace {
+    /// The menu's place in `row`; none where the menu isn't, as the system has a menu bar.
+    pub fn new(row: TopRow, model: &MainToolbarModel, window: &Window, cx: &App) -> Option<Self> {
+        let mode = menu_mode(cx);
+        let (viewport, height) = (window.viewport_size().width, row.height(cx));
+        let place = |left: f32, height: Pixels| gpui::Bounds::new(gpui::point(px(left), px(0.)), gpui::size(viewport - px(left), height));
+        let line = px(if cx.theme().is_islands() { 0. } else { MENU_LINE });
+        let bounds = match row {
+            TopRow::MenuBar => place(0., height - px(MENU_LINE)),
+            TopRow::Menu { title } => window_header::frame_content(height - if title { px(0.) } else { line }, window, cx)?,
+            _ if mode == MainMenuMode::Separate => return None,
+            TopRow::Toolbar { in_header: false } if window_header::is_menu_in_toolbar(window, cx) => place(LEFT_BORDER, height),
+            TopRow::Toolbar { in_header: false } => return None,
+            TopRow::Toolbar { .. } | TopRow::Title => window_header::frame_content(height, window, cx)?,
+        };
+        let button: f32 = main_toolbar::button_size(cx.theme()).into();
+        let in_button = Self { row, bounds, names: None, names_width: 0., button_width: button };
+        let merged = matches!(row, TopRow::Toolbar { .. } | TopRow::Title);
+        if merged && mode == MainMenuMode::UnderButton {
+            return Some(in_button);
+        }
+        let menus = MenuNames::current(cx);
+        let widths: Vec<f32> = menus.iter().map(|menu| menu_bar::item_width(&menu.text, merged, window, cx)).collect();
+        let count = match row {
+            TopRow::Menu { .. } | TopRow::MenuBar => widths.len(),
+            _ => {
+                /// `MainMenuWithButton.toolbarInsetsConst`.
+                const TOOLBAR_INSETS: f32 = 20.;
+                // `MainToolbar.calculatePreferredWidth`; there is none beside the title.
+                let toolbar = match row {
+                    TopRow::Title => 0.,
+                    _ => (ToolbarWidths::new(model, window, cx).total() + 4 * LAYOUT_GAP) as f32 + TOOLBAR_INSETS,
+                };
+                let content = if row == (TopRow::Toolbar { in_header: false }) { viewport } else { bounds.size.width };
+                fitting(&widths, button, f32::from(content) - toolbar)
+            }
+        };
+        let button_width = if count < widths.len() { button } else { 0. };
+        Some(Self { names_width: widths[..count].iter().sum(), names: Some((menus, count)), button_width, ..in_button })
+    }
+
+    fn width(&self) -> f32 {
+        self.names_width + self.button_width
+    }
+}
+
+/// `MainMenuWithButton.recalculateWidth`: how many of the names have room, at least one. The button is there for the others.
+fn fitting(widths: &[f32], button: f32, room: f32) -> usize {
+    if widths.iter().sum::<f32>() <= room {
+        return widths.len();
+    }
+    let mut left = room - button;
+    let fits = |width: &&f32| {
+        left -= **width;
+        left >= 0.
+    };
+    widths.iter().take_while(fits).count().max(1).min(widths.len())
+}
+
+/// `MainMenuButton`: as high as the header, its look inset by an eighth of that. None where all names have room.
+fn menu_button(menu: &MenuPlace, gradient: bool, on_click: &WidgetClick, window: &Window, cx: &App) -> Option<Div> {
     /// `JBUI.CurrentTheme.Toolbar.burgerMenuButtonIconSize`.
     const ICON_SIZE: f32 = 20.;
-    let content = menu_bounds(height, window, cx)?;
+    if menu.button_width == 0. {
+        return None;
+    }
     let border = window_header::border_width(window, cx);
     let theme = cx.theme();
+    let height = menu.bounds.size.height;
     let inset = (height / 8.).floor();
-    let width = px(menu_button_width(window, cx));
     let help = HelpTooltip::new(bundle("IdeBundle", "main.toolbar.menu.button", &[], cx))
         .shortcut(ActionShortcuts::text(crate::main_menu::SHOW_MENU, cx));
-    let button = ActionButton::new("main-menu", general::WINDOWS_MENU_20)
+    // `MainMenuWithButton.getButtonIcon`.
+    let icon = if menu.names.is_some() { general::CHEVRON_RIGHT } else { general::WINDOWS_MENU_20 };
+    let button = ActionButton::new("main-menu", icon)
         .dark_icon(is_dark_on_light(theme))
         .help(help)
-        .area(gpui::size(width, height - inset * 2.))
+        .area(gpui::size(px(menu.button_width), height - inset * 2.))
         .icon_size(px(ICON_SIZE))
         .radius(main_toolbar::button_radius(theme))
         .hover_background(main_toolbar::icon_hover_background(theme, gradient))
         .pressed_background(main_toolbar::icon_pressed_background(theme, gradient));
     let button = clickable(div().child(button), ToolbarWidget::MainMenu, on_click);
-    Some(div().absolute().left(content.left() - border).top(inset).child(button))
+    Some(div().absolute().left(menu.bounds.left() - border + px(menu.names_width)).top(inset).child(button))
 }
 
-/// The main menu's part of the header, with the project's gradient unless it is the narrow one (`ExpandableMenu`).
+/// What the menu bar needs to be in its place, with the project's gradient unless the header is the narrow one
+/// (`ExpandableMenu`). The names are as opaque as the header, `opacity`.
 pub fn menu_header(
+    menu: &MenuPlace,
     model: &MainToolbarModel,
     frame: Option<FrameGradient>,
-    height: Pixels,
-    compact: bool,
+    opacity: f32,
     window: &Window,
     cx: &App,
-) -> Option<jolt_ui::menu_bar::Header> {
-    let bounds = menu_bounds(height, window, cx)?;
+) -> jolt_ui::menu_bar::Header {
     let border = window_header::border_width(window, cx);
     let theme = cx.theme();
     let background = main_toolbar::background(theme, jolt_ui::popup_window::is_active(window, cx));
-    let (color, left) = (model.color_index(), toolbar_left(window, cx));
-    let gradient = (model.gradient && !compact).then(|| -> jolt_ui::menu_bar::Backdrop {
+    let (color, left) = (model.color_index(), toolbar_left(menu.row, Some(menu), window, cx));
+    let gradient = (model.gradient && menu.row != TopRow::Title).then(|| -> jolt_ui::menu_bar::Backdrop {
         std::rc::Rc::new(move |_, cx| {
             let theme = cx.theme();
             let gradient =
@@ -119,7 +252,14 @@ pub fn menu_header(
             div().absolute().left(border).top(border).size_full().children(gradient).into_any_element()
         })
     });
-    Some(jolt_ui::menu_bar::Header { bounds, background, gradient })
+    jolt_ui::menu_bar::Header {
+        bounds: menu.bounds,
+        background,
+        gradient,
+        colored: model.gradient,
+        merged: menu_mode(cx) == MainMenuMode::Merged && menu.row != TopRow::MenuBar,
+        names: menu.names.clone().map(|(menus, count)| jolt_ui::menu_bar::Names { menus, count, opacity }),
+    }
 }
 
 /// Width kept free for the macOS window buttons (`macWindowButtonsGap`), which stay 52 wide whatever the UI's scale, with a gap
@@ -128,15 +268,14 @@ pub(crate) fn mac_window_buttons_gap() -> f32 {
     if cfg!(target_os = "macos") { 26. + 52. / jolt_ui::ide_scale::factor() } else { 0. }
 }
 
-/// Where the toolbar starts in the header: after the window buttons, or the window's icon and the menu's button.
-pub fn toolbar_left(window: &Window, cx: &App) -> f32 {
-    let menu = menu_button_width(window, cx);
-    match window_header::frame_room(window, cx) {
-        Some(room) => f32::from(room.left) + menu,
-        // The first of the toolbar's widgets.
-        None if menu > 0. => menu + LAYOUT_GAP as f32,
-        None => mac_window_buttons_gap(),
+/// Where the toolbar's widgets start in `row`: after the window buttons, or the window's icon and the menu.
+pub fn toolbar_left(row: TopRow, menu: Option<&MenuPlace>, window: &Window, cx: &App) -> f32 {
+    let menu = menu.map_or(0., MenuPlace::width);
+    if row == (TopRow::Toolbar { in_header: false }) {
+        // The menu is the first of the widgets.
+        return LEFT_BORDER + if menu > 0. { menu + LAYOUT_GAP as f32 } else { 0. };
     }
+    window_header::frame_room(window, cx).map_or_else(mac_window_buttons_gap, |room| f32::from(room.left) + menu)
 }
 
 /// `MainToolbar`'s `layoutGap`: its `HorizontalLayout` gap, of which it keeps four out of the width
@@ -248,23 +387,37 @@ fn clickable(element: Div, widget: ToolbarWidget, on_click: &WidgetClick) -> Div
     jolt_ui::with_bounds(element, move |bounds, window, cx| click(widget, *bounds, window, cx))
 }
 
-pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
-    let texts = compressed_texts(model, window, cx);
+/// The main toolbar in `row`, with the menu if it is there.
+pub fn render(
+    model: &MainToolbarModel,
+    row: TopRow,
+    menu: Option<&MenuPlace>,
+    on_click: WidgetClick,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let in_header = row == TopRow::Toolbar { in_header: true };
+    let room = if in_header { window_header::frame_room(window, cx) } else { None }.unwrap_or_default();
+    let left = toolbar_left(row, menu, window, cx);
+    let border = window_header::border_width(window, cx);
+    let texts = compressed_texts(model, window.viewport_size().width - room.right - border * 2. - px(left), window, cx);
     let file = file_widget(model, &texts, &on_click, window, cx);
     let branch = branch_widget(model, &texts, &on_click, window, cx);
-    let (left, right) = (toolbar_left(window, cx), window_header::frame_room(window, cx).unwrap_or_default().right);
     let height = main_toolbar::height(cx.theme());
     // `LinuxFrameButton.updateUI`: the icons are for the active window's background.
-    let controls = window_header::frame_controls(height, main_toolbar::background(cx.theme(), true), window, cx);
-    let header = window_header::moves_window(div().id("main-toolbar"), window, cx);
-    let menu = menu_button(height, model.gradient, &on_click, window, cx);
+    let background = main_toolbar::background(cx.theme(), true);
+    let controls = in_header.then(|| window_header::frame_controls(height, background, window, cx)).flatten();
+    let header = div().id("main-toolbar");
+    let header = if in_header { window_header::moves_window(header, window, cx) } else { header };
+    let menu = menu.and_then(|menu| menu_button(menu, model.gradient, &on_click, window, cx));
     let on_dark = is_dark_on_light(cx.theme());
     let click = on_click.clone();
     let update =
         crate::app_update::popup::button(on_dark, move |bounds, window, cx| click(ToolbarWidget::Update, bounds, window, cx), window, cx);
     let cx: &App = cx;
     let theme = cx.theme();
-    let active = jolt_ui::popup_window::is_active(window, cx);
+    // Out of the header it has the background of an active window's (`ToolbarCreator`).
+    let active = !in_header || jolt_ui::popup_window::is_active(window, cx);
     let run_color = run_widget::run_icon_color(theme);
     let icon_color = run_widget::icon_color(theme);
 
@@ -365,7 +518,7 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &mut Wind
         .child(div().w(px(left)).flex_none())
         .child(toolbar)
         .children(menu)
-        .child(div().w(right).flex_none())
+        .child(div().w(room.right).flex_none())
         .children(controls)
 }
 
@@ -564,86 +717,141 @@ struct ComboText {
     room: i32,
 }
 
+/// How wide the toolbar's combo widgets and buttons are.
+struct ToolbarWidths {
+    /// The texts of the combo widgets, and their widths without them. The last is the run configuration selector.
+    combos: Vec<(String, i32)>,
+    preferred: Vec<i32>,
+    minimum: Vec<i32>,
+    run_buttons: i32,
+    icon_buttons: i32,
+}
+
+impl ToolbarWidths {
+    fn new(model: &MainToolbarModel, window: &Window, cx: &App) -> Self {
+        const ICON_TEXT_GAP: i32 = 6;
+        const BEFORE_CHEVRON_GAP: i32 = 2;
+        const CHEVRON: i32 = 16;
+        let theme = cx.theme();
+        let measures = TextMeasures::new(window, cx);
+        let (measure, fractional, integer) =
+            (|text: &str| measures.toolbar(text), |text: &str| measures.selector(text), |text: &str| measures.selector_integer(text));
+        let px_i = |p: Pixels| f32::from(p) as i32;
+        let icon_insets = main_toolbar::icon_insets(theme);
+        let margin = main_toolbar::dropdown::border_insets(theme);
+        let run_insets = run_widget::button_insets(theme);
+        let run_margin = run_widget::selector_margins(theme);
+        let combo_frame = px_i(icon_insets.left + icon_insets.right + margin.left + margin.right) + BEFORE_CHEVRON_GAP + CHEVRON;
+        // The selector's icon is `ActionButtonWithText.getFallbackIcon`, `EmptyIcon.ICON_0`: no width,
+        // but the label layout still puts `iconTextSpace` (`gapAfterLeftIcons`) before the text.
+        let selector_frame = px_i(run_insets.left + run_insets.right + run_margin.left + run_margin.right)
+            + SELECTOR_ICON_TEXT_GAP
+            + BEFORE_CHEVRON_GAP
+            + CHEVRON;
+
+        // (text, width without the text)
+        let mut combos: Vec<(String, i32)> =
+            vec![(model.project_name.to_string(), combo_frame + main_toolbar::icon_size(theme) + ICON_TEXT_GAP)];
+        if let Some(branch) = &model.branch {
+            combos.push((branch.text.to_string(), combo_frame + 16 + ICON_TEXT_GAP));
+        }
+        if let Some(file) = &model.file {
+            combos.push((file.text.to_string(), combo_frame + 16 + ICON_TEXT_GAP));
+        }
+        combos.push(("Current File".to_string(), selector_frame));
+        let selector = combos.len() - 1;
+
+        // The selector (`RedesignedRunConfigurationSelectorButton`) wants its text's fractional width;
+        // its minimum (`getMinimumSize`) keeps 5 characters and the ellipsis, by the component's
+        // integer metrics. The combo widgets keep 4 and "..." (`computeTextComponentMinimumSize`).
+        let preferred: Vec<i32> = combos
+            .iter()
+            .enumerate()
+            .map(|(i, (text, frame))| frame + if i == selector { fractional(text) } else { measure(text) })
+            .collect();
+        let minimum: Vec<i32> = combos
+            .iter()
+            .enumerate()
+            .zip(&preferred)
+            .map(|((i, (text, frame)), pref)| {
+                if i == selector {
+                    if text.chars().count() <= SELECTOR_MIN_LENGTH {
+                        return *pref;
+                    }
+                    let kept: String = text.chars().take(SELECTOR_MIN_LENGTH).collect();
+                    return pref - (integer(text) - integer(&format!("{kept}{ELLIPSIS}")));
+                }
+                if text.chars().count() <= CUT_MIN_LENGTH { *pref } else { frame + measure(&cut_prefix(text)) }
+            })
+            .collect();
+        let run_buttons = 4 * px_i(run_widget::button_size(theme).width + run_insets.left + run_insets.right);
+        let icon_buttons = 2 * px_i(main_toolbar::button_size(theme) + icon_insets.left + icon_insets.right)
+            + crate::app_update::popup::button_width(window, cx).unwrap_or_default() as i32;
+        Self { combos, preferred, minimum, run_buttons, icon_buttons }
+    }
+
+    /// What the widgets that can't be cut take, and those that can.
+    fn fixed(&self) -> (i32, Vec<usize>) {
+        let (resizable, others): (Vec<usize>, Vec<usize>) = (0..self.combos.len()).partition(|&i| self.minimum[i] < self.preferred[i]);
+        let inset = f32::from(run_widget::TOOLBAR_RIGHT_INSET) as i32;
+        (self.run_buttons + inset + self.icon_buttons + others.iter().map(|&i| self.preferred[i]).sum::<i32>(), resizable)
+    }
+
+    /// The preferred width of all its toolbars.
+    fn total(&self) -> i32 {
+        let (fixed, resizable) = self.fixed();
+        fixed + resizable.iter().map(|&i| self.preferred[i]).sum::<i32>()
+    }
+}
+
+/// How the widgets measure their texts.
+struct TextMeasures<'a> {
+    window: &'a Window,
+    font: gpui::Font,
+    size: Pixels,
+    fractional_font: gpui::Font,
+    selector_size: Pixels,
+}
+
+impl<'a> TextMeasures<'a> {
+    fn new(window: &'a Window, cx: &App) -> Self {
+        let theme = cx.theme();
+        Self {
+            window,
+            font: jolt_ui::fonts::ui_font(&theme.ui_font_family),
+            size: main_toolbar::font_size(theme),
+            fractional_font: jolt_ui::fonts::fractional_ui_font(&theme.ui_font_family),
+            selector_size: run_widget::selector_font_size(theme),
+        }
+    }
+
+    fn toolbar(&self, text: &str) -> i32 {
+        f32::from(jolt_ui::text_metrics::java_string_width(text, &self.font, self.size, self.window)) as i32
+    }
+
+    /// The run configuration selector lays its text out with `GraphicsUtil.fontMetrics`, whose metrics are fractional.
+    fn selector(&self, text: &str) -> i32 {
+        f32::from(jolt_ui::text_metrics::fractional_string_width(text, &self.fractional_font, self.selector_size, self.window)) as i32
+    }
+
+    fn selector_integer(&self, text: &str) -> i32 {
+        f32::from(jolt_ui::text_metrics::integer_string_width(text, &self.font, self.selector_size, self.window)) as i32
+    }
+}
+
 /// `MainToolbar` gives its toolbars its width less four layout gaps, and `CompressingLayoutStrategy`
 /// shares what the fixed components leave among the resizable ones: the combo widgets whose text can
 /// be cut. Each starts at its least width and the narrowest grows first, up to its preferred width.
 /// A widget narrower than preferred cuts its text (`DefaultCutStrategy`).
-fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> CompressedTexts {
-    const ICON_TEXT_GAP: i32 = 6;
-    const BEFORE_CHEVRON_GAP: i32 = 2;
-    const CHEVRON: i32 = 16;
-    let theme = cx.theme();
-    let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-    let measure = |text: &str| -> i32 {
-        f32::from(jolt_ui::text_metrics::java_string_width(text, &font, main_toolbar::font_size(theme), window)) as i32
-    };
-    // The run configuration selector lays its text out with `GraphicsUtil.fontMetrics`, whose
-    // metrics are fractional.
-    let fractional_font = jolt_ui::fonts::fractional_ui_font(&theme.ui_font_family);
-    let fractional = |text: &str| -> i32 {
-        f32::from(jolt_ui::text_metrics::fractional_string_width(text, &fractional_font, run_widget::selector_font_size(theme), window))
-            as i32
-    };
-    let integer = |text: &str| -> i32 {
-        f32::from(jolt_ui::text_metrics::integer_string_width(text, &font, run_widget::selector_font_size(theme), window)) as i32
-    };
-    let px_i = |p: Pixels| f32::from(p) as i32;
-    let icon_insets = main_toolbar::icon_insets(theme);
-    let margin = main_toolbar::dropdown::border_insets(theme);
-    let run_insets = run_widget::button_insets(theme);
-    let run_margin = run_widget::selector_margins(theme);
-    let combo_frame = px_i(icon_insets.left + icon_insets.right + margin.left + margin.right) + BEFORE_CHEVRON_GAP + CHEVRON;
-    // The selector's icon is `ActionButtonWithText.getFallbackIcon`, `EmptyIcon.ICON_0`: no width,
-    // but the label layout still puts `iconTextSpace` (`gapAfterLeftIcons`) before the text.
-    let selector_frame = px_i(run_insets.left + run_insets.right + run_margin.left + run_margin.right)
-        + SELECTOR_ICON_TEXT_GAP
-        + BEFORE_CHEVRON_GAP
-        + CHEVRON;
-
-    // (text, width without the text)
-    let mut combos: Vec<(String, i32)> =
-        vec![(model.project_name.to_string(), combo_frame + main_toolbar::icon_size(theme) + ICON_TEXT_GAP)];
-    if let Some(branch) = &model.branch {
-        combos.push((branch.text.to_string(), combo_frame + 16 + ICON_TEXT_GAP));
-    }
-    if let Some(file) = &model.file {
-        combos.push((file.text.to_string(), combo_frame + 16 + ICON_TEXT_GAP));
-    }
-    combos.push(("Current File".to_string(), selector_frame));
+/// `width` is the toolbar's.
+fn compressed_texts(model: &MainToolbarModel, width: Pixels, window: &Window, cx: &App) -> CompressedTexts {
+    let measures = TextMeasures::new(window, cx);
+    let (measure, fractional) = (|text: &str| measures.toolbar(text), |text: &str| measures.selector(text));
+    let widths = ToolbarWidths::new(model, window, cx);
+    let (fixed, resizable) = widths.fixed();
+    let ToolbarWidths { combos, preferred, minimum, run_buttons, icon_buttons } = widths;
     let selector = combos.len() - 1;
-
-    // The selector (`RedesignedRunConfigurationSelectorButton`) wants its text's fractional width;
-    // its minimum (`getMinimumSize`) keeps 5 characters and the ellipsis, by the component's
-    // integer metrics. The combo widgets keep 4 and "..." (`computeTextComponentMinimumSize`).
-    let preferred: Vec<i32> =
-        combos.iter().enumerate().map(|(i, (text, frame))| frame + if i == selector { fractional(text) } else { measure(text) }).collect();
-    let minimum: Vec<i32> = combos
-        .iter()
-        .enumerate()
-        .zip(&preferred)
-        .map(|((i, (text, frame)), pref)| {
-            if i == selector {
-                if text.chars().count() <= SELECTOR_MIN_LENGTH {
-                    return *pref;
-                }
-                let kept: String = text.chars().take(SELECTOR_MIN_LENGTH).collect();
-                return pref - (integer(text) - integer(&format!("{kept}{ELLIPSIS}")));
-            }
-            if text.chars().count() <= CUT_MIN_LENGTH { *pref } else { frame + measure(&cut_prefix(text)) }
-        })
-        .collect();
-    let resizable: Vec<usize> = (0..combos.len()).filter(|&i| minimum[i] < preferred[i]).collect();
-
-    let run_buttons = 4 * px_i(run_widget::button_size(theme).width + run_insets.left + run_insets.right);
-    let icon_buttons = 2 * px_i(main_toolbar::button_size(theme) + icon_insets.left + icon_insets.right)
-        + crate::app_update::popup::button_width(window, cx).unwrap_or_default() as i32;
-    let fixed: i32 = run_buttons
-        + px_i(run_widget::TOOLBAR_RIGHT_INSET)
-        + icon_buttons
-        + (0..combos.len()).filter(|i| !resizable.contains(i)).map(|i| preferred[i]).sum::<i32>();
-    let room = window_header::frame_room(window, cx).unwrap_or_default();
-    let toolbar_width =
-        px_i(window.viewport_size().width - room.right - room.border * 2.) - toolbar_left(window, cx) as i32 - 4 * LAYOUT_GAP;
+    let toolbar_width = f32::from(width) as i32 - 4 * LAYOUT_GAP;
     let shared = distribute(toolbar_width - fixed, &resizable.iter().map(|&i| (minimum[i], preferred[i])).collect::<Vec<_>>());
     let mut widths = preferred;
     for (width, &i) in shared.into_iter().zip(&resizable) {
@@ -664,7 +872,7 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
     let left = 1 + usize::from(model.branch.is_some());
     let left_width = widths[..left].iter().sum();
     let file = model.file.as_ref().map(|_| {
-        let right_width = widths[selector] + run_buttons + px_i(run_widget::TOOLBAR_RIGHT_INSET) + icon_buttons;
+        let right_width = widths[selector] + run_buttons + f32::from(run_widget::TOOLBAR_RIGHT_INSET) as i32 + icon_buttons;
         let toolbars = (left_width, widths[left], right_width);
         (shown(left), middle_start(toolbar_width + 4 * LAYOUT_GAP, toolbars))
     });
@@ -1060,6 +1268,20 @@ fn from_camel_case(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn as_many_menus_show_as_have_room() {
+        let widths = [35., 37., 43., 67.];
+        assert_eq!(fitting(&widths, 30., 182.), 4);
+        // The button takes room as soon as one has none.
+        assert_eq!(fitting(&widths, 30., 181.), 3);
+        assert_eq!(fitting(&widths, 30., 144.), 2);
+        assert_eq!(fitting(&widths, 30., 102.), 2);
+        // One stays.
+        assert_eq!(fitting(&widths, 30., -50.), 1);
+        assert_eq!(fitting(&[], 30., 10.), 0);
+        assert_eq!(fitting(&[], 30., -10.), 0);
+    }
 
     #[test]
     fn initials_follow_avatar_utils() {

@@ -84,7 +84,7 @@ use navigation_bar::{choose_nav_bar_option, nav_bar_option};
 mod window_actions;
 mod window_layout;
 pub(crate) use custom_layouts::{is_factory_default_active, layouts_menu};
-pub(crate) use frame_options::{COLUMN_MODE, WIDGETS_GROUP, is_widget_on, status_bar_height, widgets_menu};
+pub(crate) use frame_options::{COLUMN_MODE, MENU_MODES, WIDGETS_GROUP, is_widget_on, menu_modes, status_bar_height, widgets_menu};
 pub use frame_options::{choose_frame_option, frame_option};
 pub(crate) use quick_switch::{is_compact, is_enabled as is_quick_switch_enabled};
 mod problems;
@@ -97,7 +97,7 @@ mod stripes;
 mod transfers;
 mod view_modes;
 pub(crate) use transfers::{action_text, can_copy, can_move};
-pub(crate) use view_modes::{has_compact_header, header_height, mode_text};
+pub(crate) use view_modes::{TopRow, has_compact_header, header_height, mode_text};
 mod usages;
 pub struct Workbench {
     floating: HashMap<&'static str, gpui::WindowHandle<docking::Detached>>,
@@ -174,7 +174,7 @@ pub struct Workbench {
     /// Double Shift, which opens Search Everywhere.
     double_shift: crate::search_everywhere::DoubleShift,
     /// The main menu, where the window shows it itself.
-    menu_bar: Entity<jolt_ui::menu_bar::MenuBar>,
+    pub(crate) menu_bar: Entity<jolt_ui::menu_bar::MenuBar>,
     /// The tool window under the mouse, whose header toolbar shows (`isWindowHovered`).
     hovered_tool_window: Option<&'static str>,
     /// The project frame's window, where docking runs even when a floating tool window asks.
@@ -4442,9 +4442,12 @@ fn main_toolbar_menu(color_index: usize, cx: &App) -> Vec<jolt_ui::popup_menu::M
     colors.push(unported("ChooseCustomProjectColorAction", "Custom Color\u{2026}"));
     let mut color = MenuItem::new("ChangeProjectColorActionGroup", "Change Project Color");
     color.submenu = Some(colors);
-    vec![
-        unported("CustomizeMainToolbarAction", "Customize Toolbar\u{2026}"),
-        MenuEntry::Item(quick),
+    let mode = menu_modes(cx).map(|modes| {
+        let text = jolt_ui::popup_menu::ActionTexts::text(MENU_MODES, None, cx).unwrap_or_default();
+        MenuEntry::Item(MenuItem { submenu: Some(modes), ..MenuItem::new(MENU_MODES, text) })
+    });
+    let quick = [unported("CustomizeMainToolbarAction", "Customize Toolbar\u{2026}"), MenuEntry::Item(quick)];
+    let others = [
         MenuEntry::Separator,
         MenuEntry::Item(color),
         unported("WelcomeScreen.ChangeProjectIcon", "Set Custom Project Icon\u{2026}"),
@@ -4455,7 +4458,8 @@ fn main_toolbar_menu(color_index: usize, cx: &App) -> Vec<jolt_ui::popup_menu::M
                 jolt_ui::popup_menu::ActionTexts::text(frame_options::PROJECT_GRADIENT, None, cx).unwrap_or_default(),
             )
         }),
-    ]
+    ];
+    quick.into_iter().chain(mode).chain(others).collect()
 }
 
 impl Render for Workbench {
@@ -4519,22 +4523,31 @@ impl Render for Workbench {
             workbench.update(cx, |this, cx| this.toolbar_widget_clicked(widget, bounds, window, cx)).ok();
         });
         // `MacToolbarFrameHeader.createView`.
-        let compact_header = has_compact_header(cx);
-        let toolbar = if compact_header {
-            let title = self.frame_title.as_ref().map_or("", |(_, title)| title);
-            main_toolbar::render_compact(title, on_widget, window, cx).into_any_element()
-        } else {
-            main_toolbar::render(&self.toolbar, on_widget, window, cx).into_any_element()
-        };
+        let rows = view_modes::top_rows(window, cx);
+        // It is in the first one.
+        let menu = rows.first().and_then(|&row| main_toolbar::MenuPlace::new(row, &self.toolbar, window, cx));
+        let title = self.frame_title.as_ref().map_or("", |(_, title)| title);
+        let shown_rows: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .map(|(index, &row)| {
+                let (menu, on_widget) = (menu.as_ref().filter(|_| index == 0), on_widget.clone());
+                let shown = match row {
+                    TopRow::Toolbar { .. } => main_toolbar::render(&self.toolbar, row, menu, on_widget, window, cx).into_any_element(),
+                    TopRow::Title => main_toolbar::render_compact(title, menu, on_widget, window, cx).into_any_element(),
+                    TopRow::Menu { .. } | TopRow::MenuBar => main_toolbar::render_menu_row(row, menu, title, window, cx).into_any_element(),
+                };
+                (row, shown)
+            })
+            .collect();
         // `isIslandsGradientEnabled`.
         let opacity = self.frame_opacity(window, cx);
-        let shows_gradient = cx.theme().is_islands() && self.toolbar.gradient && !compact_header;
-        let gradient = shows_gradient
-            .then(|| main_toolbar::FrameGradient::new(&self.toolbar, main_toolbar::toolbar_left(window, cx), opacity, cx.theme()))
-            .flatten();
-        let menu_header = view_modes::has_header(window, cx)
-            .then(|| main_toolbar::menu_header(&self.toolbar, gradient, header_height(cx), compact_header, window, cx))
-            .flatten();
+        let toolbar_at = rows.iter().position(|row| matches!(row, TopRow::Toolbar { .. }));
+        let gradient = toolbar_at.filter(|_| cx.theme().is_islands() && self.toolbar.gradient).and_then(|index| {
+            let left = main_toolbar::toolbar_left(rows[index], menu.as_ref().filter(|_| index == 0), window, cx);
+            main_toolbar::FrameGradient::new(&self.toolbar, left, opacity, cx.theme())
+        });
+        let menu_header = menu.map(|menu| main_toolbar::menu_header(&menu, &self.toolbar, gradient, opacity, window, cx));
         self.menu_bar.update(cx, |menu, _| menu.set_header(menu_header));
         let cx: &Context<Self> = cx;
         let theme = cx.theme();
@@ -4774,14 +4787,14 @@ impl Render for Workbench {
             .text_color(foreground)
             // `MyActionToolbarImpl.installPopupHandler`: the customization menu on every part of
             // the main toolbar.
-            .children(view_modes::has_header(window, cx).then(|| {
+            .children(shown_rows.into_iter().map(|(row, shown)| {
                 div()
                     .flex_none()
                     .opacity(opacity)
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                            if compact_header {
+                            if !matches!(row, TopRow::Toolbar { .. }) {
                                 return;
                             }
                             let color = this.toolbar.color_index();
@@ -4801,7 +4814,7 @@ impl Render for Workbench {
                             jolt_ui::popup_menu::ContextMenu::keep_for_toggles(this, |this| &mut this.context_menu, entries, window, cx);
                         }),
                     )
-                    .child(toolbar)
+                    .child(shown)
             }))
             .children(self.top_nav_bar(cx).map(|bar| bar.opacity(opacity)))
             .child(

@@ -403,6 +403,7 @@ pub fn group_entries(id: &str, cx: &App) -> Option<Vec<MenuEntry>> {
         "TW.ViewModeGroup" => Some(active.map(|tool| tool.view_modes.clone()).unwrap_or_default()),
         "TW.MoveToGroup" => Some(active.map(|tool| tool.places.clone()).unwrap_or_default()),
         crate::workbench::WIDGETS_GROUP => Some(crate::workbench::widgets_menu(cx)),
+        crate::workbench::MENU_MODES => crate::workbench::menu_modes(cx),
         "NewElementInMenuGroup" => Some(crate::context_menus::new_menu(cx)),
         // `RecentProjectsGroup`, without the project of the window.
         "$LRU" => {
@@ -438,6 +439,27 @@ impl MainMenus {
     pub(crate) fn current(cx: &App) -> Vec<BarMenu> {
         let Some(menus) = cx.try_global::<Self>().map(|menus| menus.0.clone()) else { return Vec::new() };
         menus(cx)
+    }
+}
+
+/// The main menu's names, without entries, for the windows that show them all the time. They are there where windows have the main
+/// menu themselves.
+#[derive(Clone, Default)]
+pub struct MenuNames(Rc<Vec<BarMenu>>);
+
+impl Global for MenuNames {}
+
+impl MenuNames {
+    pub(crate) fn current(cx: &App) -> Rc<Vec<BarMenu>> {
+        cx.try_global::<Self>().map(|names| names.0.clone()).unwrap_or_default()
+    }
+
+    /// Has the windows show these names.
+    pub fn set(names: Vec<BarMenu>, cx: &mut App) {
+        if *Self::current(cx) != names {
+            cx.set_global(Self(Rc::new(names)));
+            cx.refresh_windows();
+        }
     }
 }
 

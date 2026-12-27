@@ -3,6 +3,7 @@
 ApplicationBundle
 CodeInsightBundle
 CompletionBundle
+CoreBundle
 DiffBundle
 EditorBundle
 ExternalSystemBundle

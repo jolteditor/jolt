@@ -26,19 +26,55 @@ pub(crate) fn has_compact_header(cx: &App) -> bool {
     ViewMode::get(cx).minimal_header || !frame_options::options(cx).main_toolbar
 }
 
-/// `isCustomFrameHeaderVisible`: the narrow header goes in full screen.
-pub(super) fn has_header(window: &Window, cx: &App) -> bool {
-    !window.is_fullscreen() || !has_compact_header(cx)
+/// A row at the top of the frame, above its content (`IdeRootPane.CustomHeaderRootLayout`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopRow {
+    /// The main toolbar, in the window's header (`isToolbarInHeader`) or under that.
+    Toolbar { in_header: bool },
+    /// The header with the window's title in place of the toolbar.
+    Title,
+    /// The header with the main menu's names (`ShowMode.MENU`), and with the title too where there is no toolbar.
+    Menu { title: bool },
+    /// The main menu's names under the title bar of the system (`IdeRootPane.jMenuBar`).
+    MenuBar,
 }
 
-/// The room the header takes in `window`.
+impl TopRow {
+    pub(crate) fn height(self, cx: &App) -> Pixels {
+        match self {
+            Self::Title | Self::Menu { title: true } => main_toolbar_theme::COMPACT_HEADER_HEIGHT,
+            Self::Toolbar { .. } | Self::Menu { title: false } => main_toolbar_theme::height(cx.theme()),
+            Self::MenuBar => jolt_ui::menu_bar::row_height(cx) + px(main_toolbar::MENU_LINE),
+        }
+    }
+}
+
+/// The rows `window` has at its top, from above (`ProjectFrameCustomHeaderHelper`).
+pub(super) fn top_rows(window: &Window, cx: &App) -> Vec<TopRow> {
+    let compact = has_compact_header(cx);
+    let separate = main_toolbar::menu_mode(cx) == jolt_settings::MainMenuMode::Separate;
+    let has_own = jolt_ui::window_header::has_own(window, cx);
+    let toolbar = (!compact).then_some(TopRow::Toolbar { in_header: false });
+    if has_own && separate {
+        return std::iter::once(TopRow::Menu { title: compact }).chain(toolbar).collect();
+    }
+    if jolt_ui::window_header::is_menu_in_toolbar(window, cx) && (separate || compact) {
+        return std::iter::once(TopRow::MenuBar).chain(toolbar).collect();
+    }
+    // `isCustomFrameHeaderVisible`: the narrow header goes in full screen.
+    let title = (!window.is_fullscreen()).then_some(TopRow::Title);
+    let in_header = has_own || !jolt_ui::window_header::has_main_menu(cx);
+    if compact { title.into_iter().collect() } else { vec![TopRow::Toolbar { in_header }] }
+}
+
+/// The room the rows at the top take in `window`.
 pub(super) fn shown_header_height(window: &Window, cx: &App) -> Pixels {
-    if has_header(window, cx) { header_height(cx) } else { px(0.) }
+    top_rows(window, cx).into_iter().map(|row| row.height(cx)).sum()
 }
 
 /// `getPreferredWindowHeaderHeight`.
 pub(crate) fn header_height(cx: &App) -> Pixels {
-    if has_compact_header(cx) { main_toolbar_theme::COMPACT_HEADER_HEIGHT } else { main_toolbar_theme::height(cx.theme()) }
+    if has_compact_header(cx) { TopRow::Title.height(cx) } else { TopRow::Toolbar { in_header: true }.height(cx) }
 }
 
 /// The key of a view mode's text in ActionsBundle: what the action would change to (`update`); none for another action.

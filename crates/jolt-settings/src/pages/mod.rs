@@ -30,7 +30,7 @@ use gpui::{AnyView, App, AppContext as _, Context, Entity, EventEmitter, Render,
 use crate::SettingsDialog;
 
 pub use actions_on_save::ActionsOnSavePage;
-pub use appearance::{AppearanceOptions, AppearancePage, NavBarLocation};
+pub use appearance::{AppearanceOptions, AppearancePage, MainMenuMode, NavBarLocation};
 pub use code_editing::CodeEditingPage;
 pub use commit::CommitPage;
 pub use completion::{CompletionPage, CompletionPopupPage, GoToPage};

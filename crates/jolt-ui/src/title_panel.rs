@@ -110,7 +110,7 @@ impl TitlePanel {
         let color = if self.active {
             cx.theme().color_chain(&["Popup.Header.activeForeground", "Label.foreground"], 0xD1D3D9)
         } else {
-            cx.theme().color_chain(&["Popup.Header.inactiveForeground", "Label.disabledForeground"], 0x5A5D63)
+            crate::current_theme::popup::inactive_header_foreground(cx.theme())
         };
         // `CaptionPanel.paintComponent`: `JBUI.CurrentTheme.Popup.headerBackground`.
         let background = if self.active {
