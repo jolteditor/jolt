@@ -453,4 +453,26 @@ mod tests {
         steps.set(0);
         assert_eq!(steps.step, 0);
     }
+
+    /// `LatchingScroll`: a slanted swipe scrolls the way it goes further.
+    #[gpui::test]
+    fn a_slanted_swipe_does_not_drift(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let text = format!("{}\n", "word ".repeat(2000)).repeat(500);
+        let window = cx.add_window(|window, cx| Editor::new(std::sync::Arc::new(crate::Document::from_text(&text)), window, cx));
+        gpui::AppContext::update_window(cx, window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        let mut swipe = |x: f32, y: f32| {
+            cx.advance_clock(std::time::Duration::from_millis(if y == 0. { 201 } else { 8 }));
+            window
+                .update(cx, |editor, window, cx| {
+                    let delta = gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y)));
+                    editor.scroll_by_wheel(&gpui::ScrollEvent { delta, ..Default::default() }, window, cx);
+                    (f32::from(editor.scroll.x), f32::from(editor.scroll.y))
+                })
+                .unwrap()
+        };
+        assert_eq!(swipe(-10., -30.), (0., 30.));
+        assert_eq!(swipe(-10., -30.), (0., 60.));
+        assert_eq!(swipe(-30., 0.), (30., 60.));
+    }
 }

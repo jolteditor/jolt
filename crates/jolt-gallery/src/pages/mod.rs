@@ -111,7 +111,7 @@ pub const PAGES: &[Page] = &[
     page!("breadcrumbs", "Breadcrumbs", PANELS, ["breadcrumbs"], panels::breadcrumbs),
     page!("splitter", "Splitter", PANELS, ["splitter"], panels::splitter),
     page!("sliding-panel", "Sliding panel", PANELS, ["sliding_panel"], panels::sliding_panel),
-    page!("scroll-bars", "Scroll bars", PANELS, ["scrollbar"], panels::scroll_bars),
+    page!("scroll-bars", "Scroll bars", PANELS, ["scrollbar", "latching_scroll"], panels::scroll_bars),
     page!("inline-banners", "Inline banners", PANELS, ["inline_banner"], panels::inline_banners),
     page!("banners", "Banners and titles", PANELS, ["editor_notification_panel", "title_panel"], panels::banners),
     page!("empty-text", "Empty text", PANELS, ["status_text"], panels::empty_text),

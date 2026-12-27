@@ -968,10 +968,14 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
   right button does nothing on a bar.
   Page Up, Page Down, Home, End and the arrows scroll the pane around what has the focus, but for the keys that it has itself: a
   settings page scrolls by Page Down while the focus is in a field or on a check box.
+  A slanted swipe scrolls an editor or a text area one way only, the one it went further in the last 200 ms (`latching_scroll`).
 - **Checked:** which of these keys a button, check box, switch and field leave to the pane, and how far each one goes; the wheel over a list in a scrolled settings page: in it, at both ends, and where everything fits; the Select
   Paths to Filter by dialog; a tree with both bars (the vertical one goes down to the corner, except
   where bars take room from the content).
-- **Differs:** a swipe keeps to one axis by gpui's rule, not by `LatchingScroll`'s (the sum of the last 200 ms).
+- **Checked** too: 144 steps of slanted swipes scroll an editor to the same place as in the reference after each one.
+- **Differs:**
+  - Trees, lists, tables and pages keep a swipe to one way by gpui's rule: the way it starts in, until it turns clearly.
+  - Editors and text areas do so on Linux and Windows too, where IntelliJ doesn't while smooth scrolling is on.
 - **Not checked:** Linux and Windows; the jump and the wheel over a bar that takes room only by tests.
 
 #### Dividers and collapsible groups

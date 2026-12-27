@@ -345,6 +345,7 @@ pub struct TextField {
     /// Holds several lines, as a `JTextArea` (see [`Self::set_multiline`]).
     multiline: bool,
     scroll_y: Pixels,
+    latching: crate::latching_scroll::LatchingScroll,
     /// A text area's insets around its text, scrolled with it.
     insets: Edges<Pixels>,
     /// See [`Self::set_line_wrap`].
@@ -436,6 +437,7 @@ impl TextField {
             scroll_x: px(0.),
             multiline: false,
             scroll_y: px(0.),
+            latching: Default::default(),
             insets: Edges::default(),
             wrap: LineWrap::None,
             takes_tabs: false,
@@ -1452,12 +1454,18 @@ impl Render for TextField {
                             let most = point(most(horizontal), most(vertical));
                             let page = this.layout.as_ref().map_or_else(Default::default, |layout| layout.bounds.size);
                             let delta = event.delta.pixel_delta(row, page);
+                            let kept = this.latching.keep(delta, most.map(|most| most > px(0.)), cx.background_executor().now());
+                            let ignored = kept != delta;
+                            let delta = kept;
                             let x = (this.scroll_x - delta.x).clamp(px(0.), most.x);
                             let y = (this.scroll_y - delta.y).clamp(px(0.), most.y);
                             // One with nothing more to show leaves the wheel to the pane around it (`JBScrollPane`).
-                            if (x, y) != (this.scroll_x, this.scroll_y) {
-                                (this.scroll_x, this.scroll_y) = (x, y);
+                            let moved = (x, y) != (this.scroll_x, this.scroll_y);
+                            if moved || ignored && delta == Point::default() {
                                 cx.stop_propagation();
+                            }
+                            if moved {
+                                (this.scroll_x, this.scroll_y) = (x, y);
                                 cx.notify();
                             }
                         }))

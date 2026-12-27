@@ -658,6 +658,7 @@ pub struct Editor {
     document: Arc<Document>,
     focus_handle: FocusHandle,
     scroll: Point<Pixels>,
+    latching: jolt_ui::latching_scroll::LatchingScroll,
     caret: Position,
     /// Where the carets are on their way, and how much of them shows.
     caret_animation: Rc<RefCell<caret_animation::CaretAnimation>>,
@@ -1677,6 +1678,7 @@ impl Editor {
             action_provider: None,
             focus_handle,
             scroll: Point::default(),
+            latching: Default::default(),
             caret: Position::default(),
             caret_animation: Rc::new(RefCell::new(caret_animation::CaretAnimation::new(cx.background_executor().now()))),
             blink_epoch: 0,
@@ -2140,7 +2142,8 @@ impl Editor {
         self.restart_blink(cx);
     }
 
-    fn clamp_scroll(&mut self, cx: &App) {
+    /// How far it scrolls, down and sideways.
+    fn max_scroll(&self, cx: &App) -> Point<Pixels> {
         let metrics = self.metrics(cx);
         let (bounds, widest) = (self.painted.get(), self.text_width(cx));
         let gutter = self.gutter(cx);
@@ -2154,8 +2157,12 @@ impl Editor {
             self.scroll,
             self.additional(cx),
         );
-        self.scroll.y = self.scroll.y.clamp(px(0.), range.0.max_offset());
-        self.scroll.x = self.scroll.x.clamp(px(0.), range.1.max_offset());
+        point(range.1.max_offset(), range.0.max_offset())
+    }
+
+    fn clamp_scroll(&mut self, cx: &App) {
+        let most = self.max_scroll(cx);
+        self.scroll = point(self.scroll.x.clamp(px(0.), most.x), self.scroll.y.clamp(px(0.), most.y));
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -2165,14 +2172,17 @@ impl Editor {
         let line_height = self.metrics(cx).line_height_px();
         self.hint = None;
         self.close_link(cx);
-        let delta = event.delta.pixel_delta(line_height, self.painted.get().size);
+        let swipe = event.delta.pixel_delta(line_height, self.painted.get().size);
+        let scrolls = self.max_scroll(cx).map(|most| most > px(0.));
+        let delta = self.latching.keep(swipe, scrolls, cx.background_executor().now());
         self.reveal_column = false;
         let before = self.scroll;
         self.scroll.x -= delta.x;
         self.scroll.y -= delta.y;
         self.clamp_scroll(cx);
-        // One with nothing more to show leaves the wheel to the pane around it (`JBScrollPane`).
-        if self.scroll != before {
+        // One with nothing more to show leaves the wheel to the pane around it (`JBScrollPane`), but for the part of a
+        // slanted swipe that it ignored.
+        if self.scroll != before || delta != swipe && delta == Point::default() {
             cx.stop_propagation();
         }
         cx.notify();
