@@ -48,8 +48,9 @@ pub struct TextFieldKey {
 
 /// The field's key context, under the editor keymap's "Editor": its bindings come first.
 const KEY_CONTEXT: &str = "TextField";
-/// The same in a text area that takes tabs.
+/// The same in a text area, and in one that takes tabs.
 const AREA_KEY_CONTEXT: &str = "TextField TextArea";
+const TABS_KEY_CONTEXT: &str = "TextField TextArea TextAreaTabs";
 /// `JTextArea.getTabSize` and `PlainDocument`'s: from one tab stop to the next, in widths of an "m".
 const TAB_SIZE: f32 = 8.;
 /// `TextField.caretBlinkRate`.
@@ -148,17 +149,34 @@ const KEYS: &[(&str, &str)] = &[
     ("ctrl-z", "undo"),
     ("ctrl-shift-z", "redo"),
 ];
+/// What Basic's `TextArea.focusInputMap` has besides; Aqua's fields have keys for the same already.
+#[cfg(target_os = "macos")]
+const AREA_KEYS: &[(&str, &str)] = &[];
+#[cfg(not(target_os = "macos"))]
+const AREA_KEYS: &[(&str, &str)] = &[
+    ("up", "caret-up"),
+    ("down", "caret-down"),
+    ("shift-up", "selection-up"),
+    ("shift-down", "selection-down"),
+    ("pageup", "page-up"),
+    ("pagedown", "page-down"),
+    ("shift-pageup", "selection-page-up"),
+    ("shift-pagedown", "selection-page-down"),
+    ("ctrl-home", "caret-begin"),
+    ("ctrl-end", "caret-end"),
+    ("ctrl-shift-home", "selection-begin"),
+    ("ctrl-shift-end", "selection-end"),
+];
 
 /// Binds the field's keys in its context.
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys(
-        KEYS.iter().map(|&(key, action)| KeyBinding::new(key, TextFieldKey { key: key.into(), action: action.into() }, Some(KEY_CONTEXT))),
-    );
-    // `TextArea.focusInputMap`, and Control Tab, which alone goes on from an area (`BasicTextUI`'s focus traversal keys).
-    cx.bind_keys(
-        [("tab", "insert-tab"), ("ctrl-tab", "focus-next")]
-            .map(|(key, action)| KeyBinding::new(key, TextFieldKey { key: key.into(), action: action.into() }, Some("TextArea"))),
-    );
+    // Control Tab alone goes on from an area that takes tabs (`BasicTextUI`'s focus traversal keys).
+    const TABS_KEYS: &[(&str, &str)] = &[("tab", "insert-tab"), ("ctrl-tab", "focus-next")];
+    for (keys, context) in [(KEYS, KEY_CONTEXT), (AREA_KEYS, "TextArea"), (TABS_KEYS, "TextAreaTabs")] {
+        cx.bind_keys(
+            keys.iter().map(|&(key, action)| KeyBinding::new(key, TextFieldKey { key: key.into(), action: action.into() }, Some(context))),
+        );
+    }
 }
 
 use crate::words::{java_next_word as next_word, java_previous_word as previous_word, java_word_at as word_at};
@@ -1164,7 +1182,11 @@ impl Render for TextField {
         let marked = self.marked.map(|(start, end)| (self.byte(start), self.byte(end)));
         // The keymap's editor actions ("Editor") come before the field's input map ("TextField"),
         // as `IdeKeyEventDispatcher` takes a key for an enabled action first.
-        let context = if self.takes_tabs && !self.read_only { AREA_KEY_CONTEXT } else { KEY_CONTEXT };
+        let context = match self.multiline {
+            true if self.takes_tabs && !self.read_only => TABS_KEY_CONTEXT,
+            true => AREA_KEY_CONTEXT,
+            false => KEY_CONTEXT,
+        };
         div().size_full().when(enabled, |outer| outer.key_context(context)).child(
             div()
                 .id("text-field")
@@ -1540,13 +1562,12 @@ mod tests {
         };
         assert_eq!(after("down"), rows[1]);
         assert_eq!(after("up"), 0);
-        if cfg!(target_os = "macos") {
-            // The space it broke after belongs to the row, but a caret behind that is in the next one.
-            assert_eq!(after("cmd-right"), rows[1] - 1);
-            assert_eq!(after("cmd-left"), 0);
-            assert_eq!(after("pagedown"), text.len());
-            assert_eq!(after("pageup"), 0);
-        }
+        let (start, end) = if cfg!(target_os = "macos") { ("cmd-left", "cmd-right") } else { ("home", "end") };
+        // The space it broke after belongs to the row, but a caret behind that is in the next one.
+        assert_eq!(after(end), rows[1] - 1);
+        assert_eq!(after(start), 0);
+        assert_eq!(after("pagedown"), text.len());
+        assert_eq!(after("pageup"), 0);
         cx.simulate_event(MouseDownEvent {
             position: point(px(2.), px(2.)),
             click_count: 3,
