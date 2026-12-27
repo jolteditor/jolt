@@ -4352,6 +4352,7 @@ impl Workbench {
             })
             .child(header)
             .child(div().flex_1().min_h_0().child(content));
+        let decorator = jolt_ui::action_toolbar::in_tool_window(tw.anchor == Anchor::Right, decorator);
         match self.focus_scopes.get(id) {
             Some(scope) => jolt_ui::focus_scope::focus_scope(scope, decorator).into_any_element(),
             None => decorator.into_any_element(),

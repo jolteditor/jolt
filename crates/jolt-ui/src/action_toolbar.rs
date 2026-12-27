@@ -290,6 +290,73 @@ impl Render for PopupToolbar {
     }
 }
 
+thread_local! {
+    /// What is being laid out is in a tool window on the right.
+    static ON_THE_RIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The content of a tool window. In one on the right a horizontal toolbar's popup ends where the toolbar does, and starts further to
+/// the left (`ActionToolbarImpl.showAutoPopup`).
+pub fn in_tool_window(on_the_right: bool, content: impl IntoElement) -> impl IntoElement {
+    InToolWindow { on_the_right, content: content.into_any_element() }
+}
+
+struct InToolWindow {
+    on_the_right: bool,
+    content: AnyElement,
+}
+
+impl gpui::Element for InToolWindow {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.content.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // Toolbars are built here, once their room is known.
+        let before = ON_THE_RIGHT.replace(self.on_the_right);
+        self.content.prepaint(window, cx);
+        ON_THE_RIGHT.set(before);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.content.paint(window, cx);
+    }
+}
+
 #[derive(IntoElement)]
 pub struct ActionToolbar {
     id: ElementId,
@@ -423,7 +490,11 @@ impl RenderOnce for ActionToolbar {
             let shown: Vec<Item> = if vertical { left[visible..].to_vec() } else { left.to_vec() };
             let popup_width = shown.iter().map(Item::length).sum::<f32>() + popup_insets.left + popup_insets.right;
             let popup_size = gpui::size(px(popup_width), px(if vertical { popup_height } else { height }));
-            let popup_origin = if vertical { point(on_screen.left(), on_screen.bottom() - popup_size.height) } else { on_screen.origin };
+            let popup_origin = match vertical {
+                true => point(on_screen.left(), on_screen.bottom() - popup_size.height),
+                false if ON_THE_RIGHT.get() => point(on_screen.right() - popup_size.width, on_screen.top()),
+                false => on_screen.origin,
+            };
             // It closes as the toolbar moves, changes size or fits, and as its window is left.
             let gone = state
                 .read(cx)
@@ -516,6 +587,8 @@ impl RenderOnce for ActionToolbar {
 
 #[cfg(test)]
 mod tests {
+    use gpui::SharedString;
+
     use super::*;
 
     #[test]
@@ -525,5 +598,49 @@ mod tests {
         let toolbar = item(item(toolbar).separator().spacer().separator()).separator();
         let left: Vec<_> = (0..toolbar.items.len()).filter(|index| !toolbar.is_unnecessary(*index)).collect();
         assert_eq!(left, [1, 3, 4, 6, 8]);
+    }
+
+    /// A toolbar of ten buttons in a pane with room for a few.
+    struct Pane {
+        on_the_right: bool,
+    }
+
+    impl Render for Pane {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let icon = "expui/general/add.svg";
+            let toolbar = (0..10).fold(ActionToolbar::new("toolbar"), |toolbar, index| {
+                toolbar.button(ActionButton::new(SharedString::from(format!("add-{index}")), icon))
+            });
+            div().ml(px(400.)).w(px(100.)).child(in_tool_window(self.on_the_right, toolbar))
+        }
+    }
+
+    #[gpui::test]
+    fn the_popup_of_a_tool_window_on_the_right_ends_with_the_toolbar(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (view, mut cx) = cx.add_window_view(|_, _| Pane { on_the_right: false });
+        let cx = &mut cx;
+        cx.update(|window, _| window.activate_window());
+        for on_the_right in [false, true] {
+            view.update(cx, |view, cx| {
+                view.on_the_right = on_the_right;
+                cx.notify();
+            });
+            cx.simulate_mouse_move(point(px(10.), px(300.)), None, gpui::Modifiers::default());
+            cx.run_until_parked_with_frame();
+            // Over the arrow at the end.
+            cx.simulate_mouse_move(point(px(490.), px(15.)), None, gpui::Modifiers::default());
+            cx.run_until_parked_with_frame();
+            let frame = cx.update(|window, _| window.bounds().origin.x);
+            let own = cx.update(|window, _| window.window_handle());
+            let popups: Vec<_> = cx.windows().into_iter().filter(|window| *window != own).collect();
+            let [popup] = popups[..] else { panic!("{} popups", popups.len()) };
+            let bounds = cx.update(|_, cx| popup.update(cx, |_, window, _| window.bounds())).expect("the popup");
+            let border = cx.update(|_, cx| crate::popup_window::border_inset(crate::popup_window::default_content_border(cx)));
+            match on_the_right {
+                false => assert_eq!(bounds.left() - frame, px(400. - border)),
+                true => assert_eq!(bounds.right() - frame, px(500. + border)),
+            }
+        }
     }
 }
