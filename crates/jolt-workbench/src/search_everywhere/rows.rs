@@ -81,9 +81,15 @@ enum Part {
     Switch(bool),
 }
 
+/// A row's painter, and the width that it would like (`getPreferredSize`).
+pub(super) struct Cell {
+    pub painter: CellPainter,
+    pub width: f32,
+}
+
 /// `listCellRenderer`'s row (`LcrRow`): its cells one after the other `LCR_GAP` apart from the
 /// left, and those aligned right at the end.
-fn lcr_row(left: Vec<Part>, right: Vec<Part>, window: &Window, cx: &App) -> CellPainter {
+fn lcr_row(left: Vec<Part>, right: Vec<Part>, window: &Window, cx: &App) -> Cell {
     let theme = cx.theme();
     let row_height = f32::from(jolt_ui::current_theme::list::row_height(theme));
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
@@ -110,6 +116,8 @@ fn lcr_row(left: Vec<Part>, right: Vec<Part>, window: &Window, cx: &App) -> Cell
     let inset = content_inset(cx);
     let (left, left_width) = lay_out(left);
     let (right, right_width) = lay_out(right);
+    let gap = if left.is_empty() || right.is_empty() { 0. } else { LCR_GAP };
+    let width = 2. * inset + left_width + gap + right_width;
     let draw = move |parts: &[(Part, f32, f32)]| -> Vec<gpui::AnyElement> {
         let draw = |(part, x, width): &(Part, f32, f32)| match part {
             Part::Icon(path, disabled) => {
@@ -132,7 +140,7 @@ fn lcr_row(left: Vec<Part>, right: Vec<Part>, window: &Window, cx: &App) -> Cell
         };
         parts.iter().filter(|(part, ..)| !matches!(part, Part::Icon(path, _) if path.is_empty())).map(draw).collect()
     };
-    Rc::new(move |_, _| {
+    let painter: CellPainter = Rc::new(move |_, _| {
         div()
             .relative()
             .size_full()
@@ -140,7 +148,8 @@ fn lcr_row(left: Vec<Part>, right: Vec<Part>, window: &Window, cx: &App) -> Cell
             .child(div().absolute().top_0().left(px(inset)).w(px(left_width)).h_full().children(draw(&left)))
             .child(div().absolute().top_0().right(px(inset)).w(px(right_width)).h_full().children(draw(&right)))
             .into_any_element()
-    })
+    });
+    Cell { painter, width }
 }
 
 /// `StringUtil.indexOfIgnoreCase`: the byte range of the first `pattern` in `text`.
@@ -155,8 +164,8 @@ fn find_ignore_case(text: &str, pattern: &str) -> Option<std::ops::Range<usize>>
     })
 }
 
-/// The painter of a row in a list `width` wide.
-pub(super) fn painter(row: &Row, selected: bool, query: &str, root: &Path, width: f32, window: &Window, cx: &App) -> CellPainter {
+/// A row in a list `width` wide.
+pub(super) fn cell(row: &Row, selected: bool, query: &str, root: &Path, width: f32, window: &Window, cx: &App) -> Cell {
     match row {
         Row::File(file) => file_row(file, selected, root, width, window, cx),
         Row::Symbol(symbol) => symbol_row(symbol, selected, width, window, cx),
@@ -188,7 +197,7 @@ struct Target {
 
 /// `SeTargetItemPresentationRenderer`: the icon, the name with the matches while selected, what it is in
 /// in grey, and its location with an icon at the right.
-fn target_row(target: Target, selected: bool, width: f32, window: &Window, cx: &App) -> CellPainter {
+fn target_row(target: Target, selected: bool, width: f32, window: &Window, cx: &App) -> Cell {
     let theme = cx.theme();
     let (foreground, gray) = colors(selected, cx);
     let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
@@ -218,7 +227,7 @@ fn target_row(target: Target, selected: bool, width: f32, window: &Window, cx: &
 
 /// A symbol with what it is in, as classes have it in IntelliJ, and its file at the right
 /// (`LspWorkspaceSymbolNavigationItem.getPresentation`, which leaves out what it is in).
-fn symbol_row(item: &SymbolItem, selected: bool, width: f32, window: &Window, cx: &App) -> CellPainter {
+fn symbol_row(item: &SymbolItem, selected: bool, width: f32, window: &Window, cx: &App) -> Cell {
     let symbol = &item.symbol;
     let target = Target {
         icon: symbols::icon(symbol.kind),
@@ -232,7 +241,7 @@ fn symbol_row(item: &SymbolItem, selected: bool, width: f32, window: &Window, cx
 }
 
 /// A file with its folder, and its project at the right.
-fn file_row(file: &FileItem, selected: bool, root: &Path, width: f32, window: &Window, cx: &App) -> CellPainter {
+fn file_row(file: &FileItem, selected: bool, root: &Path, width: f32, window: &Window, cx: &App) -> Cell {
     let theme = cx.theme();
     let project = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     // `SymbolPresentationUtil.getFilePathPresentation`: a folder shows its own path.
@@ -268,7 +277,7 @@ fn file_row(file: &FileItem, selected: bool, root: &Path, width: f32, window: &W
 /// `SeActionItemPresentationRenderer`: the action's icon or its room, its name with the pattern
 /// marked while selected, its shortcut small and bold after it, and its menu path at the right. A
 /// toggle has its menu path before its name, and a switch at the right.
-fn action_row(action: &ActionItem, selected: bool, query: &str, width: f32, window: &Window, cx: &App) -> CellPainter {
+fn action_row(action: &ActionItem, selected: bool, query: &str, width: f32, window: &Window, cx: &App) -> Cell {
     let theme = cx.theme();
     let (foreground, gray) = colors(selected, cx);
     let disabled = !selected && !action.enabled;
@@ -334,7 +343,7 @@ fn cut_name(name: &str, shortcut: Option<&str>, width: f32, window: &Window, cx:
 
 /// `SeTextSearchItemPresentationRenderer`: the usage's text after its icon, its matches marked
 /// while selected, then the file and line at the right.
-fn text_row(hit: &Hit, selected: bool, window: &Window, cx: &App) -> CellPainter {
+fn text_row(hit: &Hit, selected: bool, window: &Window, cx: &App) -> Cell {
     let height = f32::from(jolt_ui::current_theme::list::row_height(cx.theme()));
     let (foreground, gray) = colors(selected, cx);
     // `ColoredListCellRenderer.append`.
@@ -347,7 +356,8 @@ fn text_row(hit: &Hit, selected: bool, window: &Window, cx: &App) -> CellPainter
         .append_all([Fragment::new(hit.name.to_string(), ordinal), Fragment::new(format!(" {}", hit.line + 1), ordinal)]);
     let file_width = file.preferred_width(window, cx);
     let inset = content_inset(cx);
-    Rc::new(move |_, _| {
+    let width = 2. * inset + usage.preferred_width(window, cx) + file_width;
+    let painter: CellPainter = Rc::new(move |_, _| {
         div()
             .size_full()
             .flex()
@@ -355,7 +365,8 @@ fn text_row(hit: &Hit, selected: bool, window: &Window, cx: &App) -> CellPainter
             .child(div().flex_1().min_w_0().h_full().overflow_hidden().child(usage.clone()))
             .child(div().flex_none().w(px(file_width)).h_full().child(file.clone()))
             .into_any_element()
-    })
+    });
+    Cell { painter, width }
 }
 
 /// `FileUtil.getLocationRelativeToUserHome`.

@@ -20,6 +20,19 @@ const ZONE: f32 = if cfg!(target_os = "macos") { 8. } else { 4. };
 /// `popup.resize.zone.wayland`.
 const WAYLAND_ZONE: f32 = 8.;
 
+/// Set while an event is handled that another window passed on ([`pass_on`]).
+struct PassedOn;
+
+impl gpui::Global for PassedOn {}
+
+/// Handles in `window` an event of another one that continues it, as a cut-off item's hint does (`MouseEventAdapter.redispatch`). It
+/// is meant for the content, so the zones along the window's edges leave it alone.
+pub fn pass_on(event: gpui::PlatformInput, window: &mut Window, cx: &mut App) {
+    cx.set_global(PassedOn);
+    window.dispatch_event(event, cx);
+    cx.remove_global::<PassedOn>();
+}
+
 fn zone(cx: &App) -> f32 {
     if cx.compositor_name() == "Wayland" { WAYLAND_ZONE } else { ZONE }
 }
@@ -139,7 +152,7 @@ pub fn resize_zones_but(fixed: Tiling, mouse: &Entity<WindowMouse>, minimum: Siz
             // The glass pane sees the mouse before the content does.
             let pressed = mouse.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                if phase != DispatchPhase::Capture {
+                if phase != DispatchPhase::Capture || cx.has_global::<PassedOn>() {
                     return;
                 }
                 let position = event.position - bounds.origin;

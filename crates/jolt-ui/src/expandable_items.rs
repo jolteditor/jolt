@@ -85,7 +85,7 @@ impl Render for Hint {
         let left = self.left.clone();
         let redispatch = move |input: gpui::PlatformInput, cx: &mut App| {
             cx.defer(move |cx| {
-                owner.update(cx, |_, window, cx| window.dispatch_event(input, cx)).ok();
+                owner.update(cx, |_, window, cx| crate::window_mouse::pass_on(input, window, cx)).ok();
             });
         };
         let (down, up, moved, wheel) = (redispatch, redispatch, redispatch, redispatch);
@@ -719,6 +719,8 @@ mod tests {
         width: f32,
         expandable: ExpandableItemsHandler<usize>,
         pressed: Option<usize>,
+        /// Resizes the view by its edges, as a popup.
+        edges: Option<gpui::Entity<crate::window_mouse::WindowMouse>>,
     }
 
     impl Rows {
@@ -752,15 +754,22 @@ mod tests {
                     .on_hover(cx.listener(Self::hovered(row)))
                     .on_mouse_down(gpui::MouseButton::Left, pressed)
             });
-            div().id("rows").w(px(self.width)).h(px(100.)).overflow_y_scroll().track_scroll(&self.scroll).children(rows)
+            let rows = div().id("rows").size_full().overflow_y_scroll().track_scroll(&self.scroll).children(rows);
+            let edges = self.edges.as_ref().map(|mouse| crate::window_mouse::resize_zones(mouse, size(10., 10.)));
+            div().relative().w(px(self.width)).h(px(100.)).child(rows).children(edges)
         }
     }
 
     #[gpui::test]
     fn the_mouse_goes_onto_the_hint_and_presses_its_item(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
-        let (rows, mut cx) =
-            cx.add_window_view(|_, _| Rows { scroll: ScrollHandle::new(), width: 100., expandable: Default::default(), pressed: None });
+        let (rows, mut cx) = cx.add_window_view(|_, cx| Rows {
+            scroll: ScrollHandle::new(),
+            width: 100.,
+            expandable: Default::default(),
+            pressed: None,
+            edges: Some(cx.new(|_| Default::default())),
+        });
         let cx = &mut cx;
         cx.update(|window, _| window.activate_window());
         let go = |x: f32, y: f32, cx: &mut VisualTestContext| {
@@ -773,6 +782,9 @@ mod tests {
         let key = |cx: &mut VisualTestContext| rows.read_with(cx, |rows, _| rows.expandable.expanded().copied());
         go(50., 50., cx);
         assert_eq!(key(cx), Some(2));
+        // A press on the view's own edge isn't the row's.
+        cx.simulate_click(point(px(99.), px(50.)), gpui::Modifiers::default());
+        assert_eq!(rows.read_with(cx, |rows, _| rows.pressed), None);
         // Out of the view and onto the hint.
         go(150., 50., cx);
         assert_eq!(key(cx), Some(2));
@@ -798,6 +810,7 @@ mod tests {
             width: 100.,
             expandable: Default::default(),
             pressed: None,
+            edges: None,
         };
         let (rows, mut cx) = cx.add_window_view(rows);
         let cx = &mut cx;

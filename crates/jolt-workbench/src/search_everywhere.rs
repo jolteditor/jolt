@@ -1767,19 +1767,23 @@ fn results_table(results: Rc<RefCell<Results>>, root: PathBuf, cx: &mut Context<
         hover_selects: false,
         ..Default::default()
     };
+    let shown = results.clone();
+    let cell = Rc::new(move |row: usize, selected: bool, window: &mut Window, cx: &mut App| {
+        let results = results.borrow();
+        let width = f32::from(window.viewport_size().width);
+        results.rows.get(row).map(|row| rows::cell(row, selected, &results.query, &root, width, window, cx))
+    });
+    let measured = cell.clone();
     let mut table = Table::new(
         vec![TableColumn::new("Results", 0.)],
         move |row, _, state, window, cx| {
-            let results = results.borrow();
-            match results.rows.get(row) {
-                Some(row) => rows::painter(row, state.selected, &results.query, &root, f32::from(window.viewport_size().width), window, cx),
-                None => jolt_ui::tree::paint_nothing(),
-            }
+            cell(row, state.selected, window, cx).map_or_else(jolt_ui::tree::paint_nothing, |cell| cell.painter)
         },
         cx,
     );
     table.set_look(look);
-    table.set_expandable_items_enabled(false, cx);
+    table.set_cell_width(move |row, _, window, cx| measured(row, false, window, cx).map_or(0., |cell| cell.width));
+    table.set_square_hints(move |row| !matches!(shown.borrow().rows.get(row), Some(Row::Text(_))));
     table.set_multiple_selection();
     table
 }

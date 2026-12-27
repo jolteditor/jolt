@@ -261,6 +261,8 @@ pub struct Table {
     empty_lines: Option<EmptyLines>,
     renderer: Rc<Renderer>,
     cell_width: Option<Rc<CellWidth>>,
+    /// Which rows' hints are square (`set_square_hints`).
+    square_hints: Option<Rc<dyn Fn(usize) -> bool>>,
     search_text: Option<SearchText>,
     /// See [`Self::set_cell_text`].
     cell_text: Option<Rc<CellText>>,
@@ -422,6 +424,7 @@ impl Table {
             empty_lines: None,
             renderer: Rc::new(renderer),
             cell_width: None,
+            square_hints: None,
             search_text: None,
             cell_text: None,
             spanning: None,
@@ -480,6 +483,12 @@ impl Table {
         self.cell_width = Some(Rc::new(width));
     }
 
+    /// The rows whose renderer isn't a `SelectablePanel` but has one in it, as the ones of `listCellRenderer` do: their hints are
+    /// square and as wide as the row, whatever [`TableLook::panel_selection`] says (`findSelectablePanel`).
+    pub fn set_square_hints(&mut self, square: impl Fn(usize) -> bool + 'static) {
+        self.square_hints = Some(Rc::new(square));
+    }
+
     /// Typing over the table searches its rows' texts (`SpeedSearchBase` with a comparator that
     /// matches anywhere and not by humps).
     /// What a cell says, by its row and column, for Copy: a row's cells with tabs between them (`BasicTableUI`'s transfer handler).
@@ -506,13 +515,27 @@ impl Table {
         self.speed_search.set_sticky();
     }
 
+    /// `RenderingUtil.isFocused`: with `ALWAYS_PAINT_SELECTION_AS_FOCUSED`, while its window is active.
+    fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.look.selection_focused
+            || (self.look.always_focused && crate::popup_window::is_active(window, cx))
+            // Not when a cell's editor has it.
+            || crate::popup_window::has_focus(&self.focus_handle, window)
+    }
+
+    /// The selection of a row `width` wide whose renderer paints its own (`SelectablePanel`), `inset` from its sides.
+    fn panel_selection((inset, arc): (f32, f32), width: gpui::Pixels, focused: bool, cx: &App) -> gpui::Div {
+        let color = table::selection_background(cx.theme(), focused);
+        div().absolute().top_0().h_full().left(px(inset)).w(width - px(2. * inset)).rounded(px(arc / 2.)).bg(color)
+    }
+
     /// The background a row paints under its cells: the selection's, the hovered row's, or the
     /// table's.
     fn row_background(&self, index: usize, focused: bool, cx: &App) -> Hsla {
         let theme = cx.theme();
         if self.selection.contains(index) {
             table::selection_background(theme, focused)
-        } else if self.hovered == Some(index) {
+        } else if self.look.hover && self.hovered == Some(index) {
             // `JBTable.prepareRenderer`: a translucent hover painted once, over the table's
             // background (`ColorUtil.alphaBlending`).
             let hovered = table::hover_background(theme);
@@ -549,7 +572,7 @@ impl Table {
             return None;
         }
         let width = (self.cell_width.clone()?)(self.row_at_place(row), column, window, cx);
-        let focused = crate::popup_window::contains_focus(&self.focus_handle, window, cx);
+        let focused = self.is_focused(window, cx) || crate::popup_window::contains_focus(&self.focus_handle, window, cx);
         let theme = cx.theme();
         let selected = self.selection.contains(row);
         let state = CellState {
@@ -568,7 +591,8 @@ impl Table {
         };
         // `findSelectablePanel`: a renderer painting its own selection rounds the hint with its
         // arc and leaves out its inset.
-        let (inset, arc) = self.look.panel_selection.unwrap_or((0., 0.));
+        let square = self.square_hints.as_ref().is_some_and(|square| square(self.row_at_place(row)));
+        let (inset, arc) = self.look.panel_selection.filter(|_| !square).unwrap_or((0., 0.));
         let item = crate::expandable_items::ExpandedItem {
             cell: gpui::Bounds::new(bounds.origin, gpui::size(px(width), bounds.size.height)),
             visible_right: bounds.right(),
@@ -576,8 +600,17 @@ impl Table {
             inset_right: inset,
             border: crate::expandable_items::BORDER,
         };
-        let background = self.row_background(row, focused, cx);
         let painter = (self.renderer.clone())(self.row_at_place(row), column, state, window, cx);
+        let Some(panel) = self.look.panel_selection.filter(|_| square && selected) else {
+            let background = self.row_background(row, focused, cx);
+            return Some(crate::expandable_items::ExpandableDetails { item, background, painter });
+        };
+        // The selection ends in the hint.
+        let background = self.look.background.unwrap_or_else(|| table::background(cx.theme()));
+        let painter: crate::expandable_items::ItemPainter = Rc::new(move |window, cx| {
+            let selection = Self::panel_selection(panel, px(width), focused, cx);
+            div().relative().size_full().child(selection).child(painter(window, cx)).into_any_element()
+        });
         Some(crate::expandable_items::ExpandableDetails { item, background, painter })
     }
 
@@ -1577,15 +1610,13 @@ impl Table {
         let hovered = self.look.hover && self.hovered == Some(index);
         let panel = self.look.panel_selection;
         let background = (panel.is_none() && (selected || hovered)).then(|| self.row_background(index, focused, cx));
-        let panel_selection = panel.filter(|_| selected).map(|(inset, arc)| {
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(px(inset))
-                .right(px(inset))
-                .rounded(px(arc / 2.))
-                .bg(table::selection_background(cx.theme(), focused))
+        let row_width = widths.iter().sum::<f32>();
+        // An expanded row's selection goes on to the end of its hint.
+        let expanded = self.expandable.expanded().filter(|(row, _)| *row == index).zip(self.cell_width.clone());
+        let selection_width = expanded.map_or(row_width, |((_, column), width)| width(row, *column, window, cx).max(row_width));
+        let panel_selection = panel.filter(|_| selected).map(|panel| {
+            let selection = Self::panel_selection(panel, px(selection_width), focused, cx);
+            div().absolute().top_0().left_0().size_full().overflow_hidden().child(selection)
         });
         let theme = cx.theme();
         let state = CellState {
@@ -1910,12 +1941,7 @@ impl Render for Table {
 impl Table {
     fn render_at_size(&mut self, size: gpui::Size<f32>, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         self.expandable_track(window, cx);
-        // `RenderingUtil.isFocused`: with `ALWAYS_PAINT_SELECTION_AS_FOCUSED`, while its window is
-        // active.
-        let focused = self.look.selection_focused
-            || (self.look.always_focused && crate::popup_window::is_active(window, cx))
-            // Not when a cell's editor has it.
-            || crate::popup_window::has_focus(&self.focus_handle, window);
+        let focused = self.is_focused(window, cx);
         let widths = self.column_widths(size.width);
         self.widths.clone_from(&widths);
         let header = self.look.header.then(|| self.render_header(&widths, window, cx));

@@ -86,6 +86,9 @@ pub(crate) fn extract(doc: &Document, line: usize, matches: &[(usize, usize)]) -
             if from != 0 {
                 from += 1;
             }
+            if to != length {
+                to -= 1;
+            }
         }
     }
     while from < a && doc.char_at(line, from).is_some_and(char::is_whitespace) {
@@ -148,8 +151,13 @@ mod tests {
         // ends when the match starts and ends with identifier characters.
         let line = format!("{}needle{}", "word ".repeat(50), " tail".repeat(40));
         let doc = Document::from_text(&line);
-        // 100 after ends inside "tail", so the word's last letter is taken too.
-        assert_eq!(chunks(&doc, &[(250, 256)]), owned(&[(&line[210..250], false), ("needle", true), (&line[256..357], false)]));
+        // 100 after is the end of a "tail".
+        assert_eq!(chunks(&doc, &[(250, 256)]), owned(&[(&line[210..250], false), ("needle", true), (&line[256..356], false)]));
+        // 100 after ends inside a word, which is taken whole, without the blank after it.
+        let line = format!("{}needles{}", "word ".repeat(50), " long ending".repeat(20));
+        let doc = Document::from_text(&line);
+        let found = chunks(&doc, &[(250, 257)]);
+        assert!(found[2].0.ends_with("ending long") && found[2].0.len() == 101, "{:?}", found[2]);
     }
 
     #[test]

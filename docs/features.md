@@ -837,6 +837,9 @@ chooses its viewer with one.
     log's table, `JbList` (`ListExpandableItemsHandler`, the Unstash dialog's list), and
     `jolt_ui::table` (`TableExpandableItemsHandler`, the Git Remotes table), whose header shows
     cut-off column names too (`TableHeaderExpandableItemsHandler`, the mouse only).
+  - Search Everywhere's results. A row of `listCellRenderer` (files, symbols, actions) isn't a `SelectablePanel` itself, so its hint is
+    square and the row's whole width, the selection ending in it. Found text is one: its hint ends rounded with the selection.
+  - A click on it is the item's even where the window under it is resized by its edges.
   - A table's hovered row blends a translucent hover color over the table's background, as
     `JBTable.prepareRenderer` does.
   - Its window losing the focus hides it and drops the key; each mouse move asks for the key again
@@ -850,6 +853,9 @@ chooses its viewer with one.
   that cuts its rows off (its hint's rounded end wasn't compared).
 - **Checked** too: the Project view scrolled by 10 pixels at a time, then fast, and by parts of a pixel; the mouse moved after.
   The same in the Git log, by whole pixels and without the reference beside it.
+- **Checked** too: Search Everywhere's files and found text, selected and not, in Islands Dark, and files not selected in Islands Light:
+  the size, place and colors are the same, only letters' edges differ. In Jolt alone: a click on the hint opens the file, the other
+  rows, the arrow keys, typing on, Escape.
 - **Unchecked:** hiding when the window deactivates (the test window's activity is faked); scrolling on Linux and Windows.
 - **Differs:**
   - It goes along at once; IntelliJ waits 10 ms after the last move, and so leaves it behind while it scrolls faster.
@@ -861,7 +867,6 @@ chooses its viewer with one.
     keeps the row's place.
 - **None, as in IntelliJ:** Find in Files, the usages popup and Actions on Save, whose tables are as wide as their view.
 - **Missing:**
-  - Search Everywhere.
   - Trees without row widths.
   - Column selection toggling (a menu-shortcut click in another column selects two).
 
