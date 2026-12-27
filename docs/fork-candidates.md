@@ -2438,6 +2438,22 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Fork:** say how many more there are, or grow by a line; let Tab stop at the box and Backspace take out the last item; give the
   crosses their hovered icon; keep the list in the items' order.
 
+### A Got It tooltip's icons vanish in Islands Dark
+
+- **IntelliJ:** `GotItComponentBuilder.adjustIcon` recolors every icon, those in the text too: fills with the theme's `iconFillColor`,
+  strokes with `iconBorderColor`. In Islands Dark the first is the tooltip's own background, and most icons are drawn with fills alone, so
+  that they leave an empty place. The arrow of a link to the browser, whose fill is marked as a stroke, is white inside a text, and in
+  the link's color below one.
+- **Jolt:** `got_it_tooltip.rs` does the same (`IconLook`).
+- **Fork:** use the dark icons on a dark tooltip.
+
+### A focused Got It button looks like any other
+
+- **IntelliJ:** `GotItComponentBuilder.withFocus` gives the button the focus, but the button's `gotItButton` look has no focus ring, so that
+  nothing says what Enter will press. The place of a link's icon doesn't answer the mouse either, nor does the gap before it.
+- **Jolt:** `Button::got_it` and `LinkLabel::icon` do the same.
+- **Fork:** draw the ring, and let the whole link answer.
+
 ### A selected line break shows as one pixel
 
 - **IntelliJ:** Swing's text areas mark each row up to its text's end and the caret after it, so that an empty line in a selection is a

@@ -65,6 +65,8 @@ pub struct Button {
     focusable: bool,
     /// Whether it is a small one (`DarculaButtonUI.isSmallVariant`).
     small: bool,
+    /// Whether it is a Got It tooltip's (`DarculaButtonUI.isGotItButton`).
+    got_it: bool,
 }
 
 impl Button {
@@ -92,6 +94,7 @@ impl Button {
             focus: None,
             focusable: true,
             small: false,
+            got_it: false,
         }
     }
 
@@ -99,6 +102,28 @@ impl Button {
     pub fn small(mut self) -> Self {
         self.small = true;
         self
+    }
+
+    /// A Got It tooltip's button (`gotItButton`): without room around its body, and looking the same with the focus. Its colors are
+    /// the theme's for it, or `contrast`'s, filled in one color.
+    pub fn got_it(mut self, contrast: bool, cx: &App) -> Self {
+        let theme = cx.theme();
+        let color = |key, usual, default| theme.color_opt(key).unwrap_or_else(|| theme.color_or(usual, default));
+        let text = color("GotItTooltip.Button.foreground", "Button.foreground", 0x000000);
+        self.got_it = true;
+        if contrast {
+            // `JBUI.CurrentTheme.GotItTooltip.buttonBackgroundContrastOnlyButton` and `buttonForegroundContrast`.
+            let usual = if theme.is_dark() { 0x0250B0 } else { 0x0D5CBD };
+            let fill = color("GotItTooltip.Button.contrastBackground", "Tooltip.Learning.spanBackground", usual);
+            return self.colors(fill, fill, theme.color_or("Tooltip.Learning.spanForeground", 0xF5F5F5));
+        }
+        let fill = color("GotItTooltip.Button.startBackground", "Button.startBackground", 0xFFFFFF);
+        self.colors(fill, color("GotItTooltip.Button.startBorderColor", "Button.startBorderColor", 0xC4C4C4), text)
+    }
+
+    /// The size of [`Self::got_it`]'s button.
+    pub fn got_it_size(label: &str, window: &impl crate::text_metrics::TextSource, cx: &App) -> (f32, f32) {
+        (Self::width(label, window, cx) - 2. * INSETS, height(cx) - 2. * INSETS)
     }
 
     /// Takes the focus through `handle`, which its owner can focus (`requestFocus`).
@@ -215,8 +240,9 @@ fn colors(theme: &Theme, default: bool, enabled: bool) -> Colors {
 impl Button {
     fn render_inner(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = take_focus(&self.id, self.focus.clone(), self.focusable && self.enabled, window, cx);
-        let height = self.laid_out_height.unwrap_or_else(|| self::height(cx));
-        let width = match self.fixed_width {
+        let got_it = self.got_it.then(|| Self::got_it_size(&self.label, window, cx));
+        let height = self.laid_out_height.or(got_it.map(|size| size.1)).unwrap_or_else(|| self::height(cx));
+        let width = match self.fixed_width.or(got_it.map(|size| size.0)) {
             Some(width) => width,
             None if self.icon.is_some() || self.square => self::height(cx),
             None => Self::width(&self.label, window, cx).max(self.min_width),
@@ -230,7 +256,11 @@ impl Button {
         let size = theme.ui_font_size;
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
         let text_width = f32::from(java_string_width(&self.label, &font, size, window));
-        let (inset_x, inset_y) = if self.small { SMALL_INSETS } else { (INSETS, INSETS) };
+        let (inset_x, inset_y) = match (self.got_it, self.small) {
+            (true, _) => (0., 0.),
+            (false, true) => SMALL_INSETS,
+            (false, false) => (INSETS, INSETS),
+        };
         // `BasicButtonUI` lays the text out centered in the body (3 in from the sides), halving each
         // width as an int.
         let body_width = width - 2. * inset_x;
@@ -246,6 +276,8 @@ impl Button {
         };
         let body = if self.small {
             vec![small_body(colors.fill, colors.border, ring.is_some(), cx)]
+        } else if self.got_it {
+            vec![got_it_body(colors.fill, colors.border, cx)]
         } else {
             body_layers(body_width, height - 2. * INSETS, colors.fill, border, ring, cx)
         };
@@ -396,6 +428,25 @@ pub(crate) fn small_body(fill: Option<gpui::Hsla>, border: gpui::Hsla, focused: 
         }
         let (outline, color) = if focused { (ring(0., 2., arc + 1.), focus) } else { (ring(1., 1., arc), border) };
         crate::java2d::fill_even_odd(&outline, color, bounds, window, cx);
+    };
+    gpui::canvas(|_, _, _| {}, paint).absolute().size_full().into_any_element()
+}
+
+/// A Got It button's body, on its bounds, and its outline, whose inside is as round as its outside (`DarculaButtonUI.paintDecorations`,
+/// `DarculaButtonPainter.paintBorder`).
+fn got_it_body(fill: Option<gpui::Hsla>, border: gpui::Hsla, cx: &App) -> gpui::AnyElement {
+    let arc = cx.theme().int("Button.arc", 6) as f32;
+    let paint = move |bounds: gpui::Bounds<gpui::Pixels>, _: (), window: &mut Window, cx: &mut App| {
+        let area = bounds.map(f32::from);
+        let rectangle = |inset: f32| {
+            let (width, height) = (area.size.width - 2. * inset, area.size.height - 2. * inset);
+            crate::java2d::round_rectangle(area.origin.x + inset, area.origin.y + inset, width, height, arc, arc)
+        };
+        if let Some(fill) = fill {
+            crate::java2d::fill_even_odd(&rectangle(0.), fill, bounds, window, cx);
+        }
+        let outline = [rectangle(0.), rectangle(crate::darcula::LW)].concat();
+        crate::java2d::fill_even_odd(&outline, border, bounds, window, cx);
     };
     gpui::canvas(|_, _, _| {}, paint).absolute().size_full().into_any_element()
 }

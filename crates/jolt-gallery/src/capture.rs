@@ -133,6 +133,8 @@ async fn capture_specimen(
         }
         Kind::Opened | Kind::OpenedAtEnd | Kind::Rested => {
             let at = placed.mouse();
+            // What opens may be larger than the room there is for it.
+            cx.update(|cx| cx.global::<Specimens>().show_only(Some(&placed)));
             let (before, scale) = picture(gallery.into(), None, cx)?;
             // Without a hold on its view, which a popup may look at while it opens.
             let own = AnyWindowHandle::from(gallery);
@@ -155,11 +157,19 @@ async fn capture_specimen(
             match others(gallery.into(), cx).last() {
                 Some(popup) => save("", picture(*popup, None, cx)?)?,
                 None => {
-                    let after = picture(gallery.into(), None, cx)?.0;
-                    let shown = changed(&before, &after, (MARGIN * scale) as u32);
-                    let (left, top, width, height) =
-                        shown.with_context(|| format!("nothing shows for {:?} of {}", placed.name, page.id))?;
-                    save("", (image::imageops::crop_imm(&after, left, top, width, height).to_image(), scale))?;
+                    let part = |cx: &mut AsyncApp| -> Result<(RgbaImage, f32)> {
+                        let after = picture(gallery.into(), None, cx)?.0;
+                        let shown = changed(&before, &after, (MARGIN * scale) as u32);
+                        let (left, top, width, height) =
+                            shown.with_context(|| format!("nothing shows for {:?} of {}", placed.name, page.id))?;
+                        Ok((image::imageops::crop_imm(&after, left, top, width, height).to_image(), scale))
+                    };
+                    save("", part(cx)?)?;
+                    if let Some(at) = placed.then_mouse() {
+                        own.update(cx, |_, window, cx| mouse(window, at, None, cx))?;
+                        save(State::Hovered.name(), part(cx)?)?;
+                        own.update(cx, |_, window, cx| mouse(window, AWAY, None, cx))?;
+                    }
                 }
             }
             close_others(gallery.into(), cx).await?;
@@ -171,6 +181,7 @@ async fn capture_specimen(
                 mouse(window, AWAY, None, cx);
                 window.blur(cx);
             })?;
+            cx.update(|cx| cx.global::<Specimens>().show_only(None));
             // What stays all the same doesn't get into the next picture.
             gallery.update(cx, |gallery, _, cx| gallery.start_over(cx))?;
             draw(gallery.into(), cx)?;

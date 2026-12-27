@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
@@ -298,14 +299,19 @@ impl Render for Gallery {
         let header = (!self.page_alone).then(|| self.render_header(cx));
 
         let theme = cx.theme();
-        let title = div().text_size(theme.ui_font_size * 1.6).font_weight(FontWeight::BOLD).child(self.page.name);
+        let one = cx.try_global::<Specimens>().is_some_and(Specimens::shows_one);
+        let size = theme.ui_font_size * 1.6;
+        // A whole number of points high, as what is below it is compared with other pictures.
+        let title = div().text_size(size).line_height((size * 1.6).round()).font_weight(FontWeight::BOLD).child(self.page.name);
+        let title = title.when(one, |title| title.invisible());
+        let reference = div().flex().flex_col().gap(px(24.)).when(one, |reference| reference.invisible()).children(reference);
         let page = div()
             .id("page")
             .size_full()
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
-            .child(div().p(px(PADDING)).flex().flex_col().gap(px(24.)).child(title).children(sections).children(reference));
+            .child(div().p(px(PADDING)).flex().flex_col().gap(px(24.)).child(title).children(sections).child(reference));
         let body = if self.page_alone {
             page.into_any_element()
         } else {

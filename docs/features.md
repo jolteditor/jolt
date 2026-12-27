@@ -3537,6 +3537,16 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Differs: letters typed choose nothing. In IntelliJ they do only if a program gives the box the focus, not once it was clicked.
   - Checked against the reference in Islands Light and Dark: 28 pictures without differences; what 14 keys and the clicks do. Not
     checked: the list on screen, and the look of the row under the mouse in it.
+- **Got It tooltips** (`got_it_tooltip.rs` in `jolt-ui`), so far only in the gallery:
+  - Works: a text with code, shortcuts (an action's, or how to find it without one), links, icons and bold; a header; an icon or a step's
+    number beside them; a picture above; a link, also to the browser, below; the button, a second action, another label, a button that
+    stands out; one that goes by itself after a time; all four sides, and another where there is no room; it follows what it points at and
+    goes with it; one at a time, the others wait; Escape in any window, Enter, Space and Tab where it takes the focus.
+  - Missing: how often each was shown and how often it may (`got.it.tooltip` in the settings), which is left to who shows one; the colors
+    for a contrasting background (`withContrastColors`); hiding other tooltips while it shows; one queue for all windows; its fading in
+    and out, which IntelliJ has off for it as well.
+  - Checked against the reference in Islands Light and Dark: 58 pictures without differences but for the edges of letters and of a
+    picture's corners; the names of the keys in texts. Not checked: 1x and fractional scales.
 - **Sliders** (`slider.rs` in `jolt-ui`), so far only on the Diff & Merge page:
   - Works: any range, horizontal and vertical; small and large ticks; numbers at the large ticks, or texts of its own; dragging, a press on
     the track, held too; arrows, Page Up/Down, Home and End; only the values at the ticks; the focus ring; disabled. The wheel does

@@ -364,6 +364,14 @@ impl ResolvedKeymap {
         self.shortcuts.get(action_id).map(Vec::as_slice).unwrap_or_default()
     }
 
+    /// The shortcut that a text names for the action (`ShortcutsRenderingUtil.getShortcutByActionId`): the one added last to those of
+    /// `parent`, the keymap that the user's own is made from, else the first that isn't on the number pad.
+    pub fn shortcut_in_texts(&self, action_id: &str, parent: &Self) -> Option<&Shortcut> {
+        let shortcuts = self.shortcuts(action_id);
+        let added = shortcuts.iter().rev().find(|shortcut| !parent.shortcuts(action_id).contains(shortcut));
+        added.or_else(|| shortcuts.iter().find(|shortcut| !shortcut.first.key.starts_with("numpad"))).or(shortcuts.first())
+    }
+
     /// The ids of the actions with shortcuts.
     pub fn action_ids(&self) -> impl Iterator<Item = &str> {
         self.shortcuts.iter().filter(|(_, list)| !list.is_empty()).map(|(id, _)| id.as_str())
@@ -417,6 +425,24 @@ pub fn sort_as_hash_map<T>(items: &mut [T], key: impl Fn(&T) -> &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texts_name_the_users_newest_shortcut() {
+        let keymap = |shortcuts: &[&str]| {
+            let shortcuts: String = shortcuts.iter().map(|keys| format!(r#"<keyboard-shortcut first-keystroke="{keys}"/>"#)).collect();
+            let keymap = Keymap::parse(&format!(r#"<keymap name="Some"><action id="Look">{shortcuts}</action></keymap>"#)).unwrap();
+            ResolvedKeymap::resolve("Some", &[keymap]).unwrap()
+        };
+        let named = |shortcuts: &[&str], parent: &[&str]| {
+            keymap(shortcuts).shortcut_in_texts("Look", &keymap(parent)).map(|shortcut| shortcut.first.key.clone())
+        };
+        let bundled = ["ctrl ADD", "ctrl F", "ctrl G"];
+        assert_eq!(named(&bundled, &bundled).as_deref(), Some("f"), "not the number pad's");
+        assert_eq!(named(&["ctrl ADD"], &["ctrl ADD"]).as_deref(), Some("numpad_add"));
+        assert_eq!(named(&["ctrl F", "alt A", "alt B"], &bundled).as_deref(), Some("b"));
+        assert_eq!(named(&["ctrl G"], &bundled).as_deref(), Some("g"));
+        assert_eq!(named(&[], &bundled), None);
+    }
 
     #[test]
     fn a_later_action_element_replaces_an_earlier_one() {

@@ -12,7 +12,7 @@
 use std::ops::Range;
 
 use gpui::AnyElement;
-use jolt_ui::balloon::{self, BalloonStyle};
+use jolt_ui::balloon::{self, BalloonStyle, PointerPlace};
 use jolt_ui::list_popup::{ListEntry, ListItem};
 use jolt_ui::popup_menu::{ContextMenu, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::popup_window::{PopupCornerType, corner_radius};
@@ -343,7 +343,7 @@ impl Editor {
             insets: PREVIEW_INSETS,
             pointer_width: POINTER.0,
             pointer_length: POINTER.1,
-            pointer_to_start: true,
+            pointer_place: PointerPlace::Start,
             shadow: 0.,
             callout_shift: 0.,
             ..BalloonStyle::tooltip(theme)

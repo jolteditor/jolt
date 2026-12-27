@@ -80,6 +80,18 @@ pub(crate) fn patch_elements(svg: &[u8], colors: impl Fn(&str) -> Option<(Option
     Cow::Owned(out.into_bytes())
 }
 
+/// `Icon.colorizeIfPossible` of `GotItComponentBuilder.kt`: everything filled in `fill` and every line in `stroke`, but for an element
+/// that names a color of the other kind for either of them.
+pub fn fill_and_stroke(svg: &[u8], fill: Color, stroke: Color) -> Cow<'_, [u8]> {
+    patch_elements(svg, |tag| {
+        let painted = |name| attribute(tag, name).is_some_and(|value| value != "none");
+        let names = |key, kind| attribute(tag, key).is_some_and(|value| value.ends_with(kind));
+        let filled = if names("color-fill-key", "-stroke") { stroke } else { fill };
+        let lined = if names("color-stroke-key", "-fill") { fill } else { stroke };
+        Some((painted("fill").then_some(filled), painted("stroke").then_some(lined)))
+    })
+}
+
 /// An attribute's value in a tag (` name="value"`).
 pub(crate) fn attribute<'t>(tag: &'t str, name: &str) -> Option<&'t str> {
     let needle = format!(" {name}=\"");
@@ -91,6 +103,17 @@ pub(crate) fn attribute<'t>(tag: &'t str, name: &str) -> Option<&'t str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fills_and_strokes_take_a_color_each() {
+        let svg = br##"<svg fill="none"><path fill="#fff" stroke="none"/><path stroke="#000" color-stroke-key="Blue-fill"/></svg>"##;
+        let (white, red) = (Color::WHITE, Color::rgba(255, 0, 0, 255));
+        let out = super::fill_and_stroke(svg, red, white).into_owned();
+        assert_eq!(
+            String::from_utf8(out).unwrap().to_lowercase(),
+            r##"<svg fill="none"><path fill="#ff0000" stroke="none"/><path stroke="#ff0000" color-stroke-key="blue-fill"/></svg>"##
+        );
+    }
 
     #[test]
     fn patches_fill_and_stroke_by_id() {

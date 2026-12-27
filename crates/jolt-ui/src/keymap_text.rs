@@ -3,6 +3,7 @@
 // - platform/platform-api/src/com/intellij/openapi/keymap/KeymapTextContext.java
 // - platform/platform-api/src/com/intellij/openapi/keymap/MacKeymapUtil.java
 // - platform/platform-impl/src/com/intellij/openapi/keymap/impl/ui/ShortcutTextUi.kt
+// - platform/platform-api/src/com/intellij/ide/ui/text/ShortcutsRenderingUtil.kt
 
 //! How shortcuts are written (`KeymapUtil`): with the keys' symbols on macOS, and as
 //! "Ctrl+Shift+A" on the other systems.
@@ -23,6 +24,12 @@ pub fn shortcut_text(strokes: &[Stroke]) -> String {
 /// each stroke.
 pub fn shortcut_keys(strokes: &[Stroke]) -> Vec<SharedString> {
     keys(strokes, MAC)
+}
+
+/// A shortcut's keys apart, as a text draws them (`ShortcutsRenderingUtil.getKeyboardShortcutData`): some with their names, and a comma
+/// before a second stroke.
+pub fn text_keys(strokes: &[Stroke]) -> Vec<SharedString> {
+    named_keys(strokes, MAC)
 }
 
 /// `getModifiersText` before a key or a click: "⌥⇧", or "Alt+Shift+".
@@ -47,6 +54,54 @@ fn keys(strokes: &[Stroke], mac: bool) -> Vec<SharedString> {
         keys.push(key_text(key, mac).into());
     }
     keys
+}
+
+fn named_keys(strokes: &[Stroke], mac: bool) -> Vec<SharedString> {
+    let mut keys: Vec<SharedString> = Vec::new();
+    for &(ctrl, alt, shift, meta, key) in strokes {
+        if !keys.is_empty() {
+            keys.push(",".into());
+        }
+        keys.extend(modifiers((ctrl, alt, shift, meta), mac).map(SharedString::from));
+        let name = if mac { mac_key_name(key) } else { java_key_name(key) };
+        keys.push(name.replace(' ', "\u{A0}").into());
+    }
+    keys
+}
+
+/// `getMacKeyString`, else `KeyEvent.getKeyText` on macOS.
+fn mac_key_name(key: &str) -> String {
+    match key {
+        "enter" => "\u{21A9} Return".into(),
+        "backspace" => "\u{232B} Del".into(),
+        "escape" => "\u{238B} Esc".into(),
+        "tab" => "\u{21E5} Tab".into(),
+        "space" => "\u{2423}".into(),
+        "numpad_add" => "\u{2328} +".into(),
+        "numpad_subtract" => "\u{2328} -".into(),
+        "numpad_divide" => "\u{2328} /".into(),
+        key if !key.starts_with("numpad_") && key.starts_with("numpad") => format!("\u{2328}-{}", &key["numpad".len()..]),
+        key => mac_key_text(key),
+    }
+}
+
+/// `getLinuxWinKeyString`, `KeyEvent.getKeyText` naming nearly all signs in words.
+fn java_key_name(key: &str) -> String {
+    let name = match key {
+        "left" => "\u{2190}",
+        "right" => "\u{2192}",
+        "up" => "\u{2191}",
+        "down" => "\u{2193}",
+        "." => "Period",
+        "/" => "Slash",
+        ";" => "Semicolon",
+        "=" => "Equals",
+        "[" => "Open Bracket",
+        "]" => "Close Bracket",
+        "`" => "Back Quote",
+        key => return java_key_text(key),
+    };
+    name.into()
 }
 
 fn prefix(held: (bool, bool, bool, bool), mac: bool) -> String {
@@ -129,6 +184,18 @@ fn java_key_text(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texts_name_some_keys() {
+        let keys = |strokes: &[Stroke], mac| named_keys(strokes, mac).join("|").replace('\u{A0}', "_");
+        assert_eq!(keys(&[(false, false, true, true, "a")], true), "\u{21E7}|\u{2318}|A");
+        assert_eq!(keys(&[(false, true, false, false, "enter")], true), "\u{2325}|\u{21A9}_Return");
+        assert_eq!(keys(&[(false, false, false, true, "k"), (false, false, false, false, "escape")], true), "\u{2318}|K|,|\u{238B}_Esc");
+        assert_eq!(keys(&[(false, false, false, false, "numpad5")], true), "\u{2328}-5");
+        assert_eq!(keys(&[(false, false, false, false, "numpad_multiply")], true), "\u{2328}_*");
+        assert_eq!(keys(&[(true, false, true, false, "[")], false), "Ctrl|Shift|Open_Bracket");
+        assert_eq!(keys(&[(false, true, false, false, "left")], false), "Alt|\u{2190}");
+    }
 
     #[test]
     fn shortcuts_read_as_on_macos() {

@@ -3,20 +3,25 @@
 use std::rc::Rc;
 
 use gpui::{App, SharedString};
-use jolt_actions::ActionSystem;
-use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts, ActionTexts};
+use jolt_actions::{ActionSystem, Shortcut};
+use jolt_ui::keymap_text;
+use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts, ActionTextKeys, ActionTexts};
+
+fn strokes(shortcut: &Shortcut) -> Vec<keymap_text::Stroke<'_>> {
+    let strokes = std::iter::once(&shortcut.first).chain(shortcut.second.as_ref());
+    strokes.map(|stroke| (stroke.ctrl, stroke.alt, stroke.shift, stroke.meta, stroke.key.as_str())).collect()
+}
 
 pub fn init(cx: &mut App) {
     let system = Rc::new(ActionSystem::load_bundled(jolt_actions::default_keymap_name()));
     let keymap = system.clone();
     cx.set_global(ActionShortcuts(Rc::new(move |id| {
         let shortcuts = keymap.keymap.shortcuts(id).iter();
-        let text = |shortcut: &jolt_actions::Shortcut| {
-            let strokes = std::iter::once(&shortcut.first).chain(shortcut.second.as_ref());
-            let strokes: Vec<_> = strokes.map(|stroke| (stroke.ctrl, stroke.alt, stroke.shift, stroke.meta, stroke.key.as_str())).collect();
-            SharedString::from(jolt_ui::keymap_text::shortcut_text(&strokes))
-        };
-        shortcuts.map(text).collect()
+        shortcuts.map(|shortcut| SharedString::from(keymap_text::shortcut_text(&strokes(shortcut)))).collect()
+    })));
+    let keymap = system.clone();
+    cx.set_global(ActionTextKeys(Rc::new(move |id| {
+        keymap.keymap.shortcut_in_texts(id, &keymap.keymap).map(|shortcut| keymap_text::text_keys(&strokes(shortcut)))
     })));
     let keymap = system.clone();
     cx.set_global(ActionKeystrokes(Rc::new(move |id| {

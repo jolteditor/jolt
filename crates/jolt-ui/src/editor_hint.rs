@@ -21,7 +21,7 @@ use gpui::{
 };
 
 use crate::FontMetrics;
-use crate::balloon::{self, BalloonStyle, Placement, Position};
+use crate::balloon::{self, BalloonStyle, Placement, PointerPlace, Position};
 use crate::ide_tooltip::{AUTO_DISMISS_DEAD_ZONE, TooltipLook, contains, is_movement_towards};
 use crate::popup_window::{PopupCornerType, corner_radius};
 use crate::theme::ActiveTheme;
@@ -57,7 +57,7 @@ pub(crate) fn style(fill: Hsla, border: Hsla, insets: (f32, f32, f32, f32), line
         // `LightweightHint.showAwtTooltip`.
         pointer_width: 16.,
         pointer_length: 8.,
-        pointer_to_start: true,
+        pointer_place: PointerPlace::Start,
         // `HintManagerImpl.createHintHint`.
         callout_shift: (line_height * 0.1).trunc(),
         position_change_shift: line_height,

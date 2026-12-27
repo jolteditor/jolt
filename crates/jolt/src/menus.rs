@@ -260,12 +260,16 @@ fn install(cx: &mut App) {
     cx.set_global(jolt_ui::popup_menu::ActionGroups(std::rc::Rc::new(move |group, place| {
         popup_entries(&groups, &groups.registry.menu_at(group, place), place)
     })));
-    let strokes = keymap.clone();
+    let text_keys = keymap.clone();
+    cx.set_global(jolt_ui::popup_menu::ActionTextKeys(std::rc::Rc::new(move |id| {
+        text_keys.keymap.shortcut_in_texts(id, &bundled_keymap).map(|shortcut| jolt_ui::keymap_text::text_keys(&strokes(shortcut)))
+    })));
+    let one_stroke = keymap.clone();
     cx.set_global(jolt_ui::popup_menu::ActionShortcuts(std::rc::Rc::new(move |id| shortcut_texts(&keymap, id).collect())));
     // Each one-stroke shortcut of an action in gpui's keystroke syntax, for a component's own
     // shortcuts (`registerCustomShortcutSet`).
     cx.set_global(jolt_ui::popup_menu::ActionKeystrokes(std::rc::Rc::new(move |id| {
-        strokes
+        one_stroke
             .keymap
             .shortcuts(id)
             .iter()
@@ -370,13 +374,12 @@ fn shortcut_text(system: &ActionSystem, id: &str) -> Option<gpui::SharedString> 
 }
 
 fn shortcut_texts(system: &ActionSystem, id: &str) -> impl Iterator<Item = gpui::SharedString> {
-    system.keymap.shortcuts(id).iter().map(|shortcut| {
-        let strokes: Vec<_> = std::iter::once(&shortcut.first)
-            .chain(shortcut.second.as_ref())
-            .map(|stroke| (stroke.ctrl, stroke.alt, stroke.shift, stroke.meta, stroke.key.as_str()))
-            .collect();
-        jolt_ui::keymap_text::shortcut_text(&strokes).into()
-    })
+    system.keymap.shortcuts(id).iter().map(|shortcut| jolt_ui::keymap_text::shortcut_text(&strokes(shortcut)).into())
+}
+
+fn strokes(shortcut: &jolt_actions::Shortcut) -> Vec<jolt_ui::keymap_text::Stroke<'_>> {
+    let strokes = std::iter::once(&shortcut.first).chain(shortcut.second.as_ref());
+    strokes.map(|stroke| (stroke.ctrl, stroke.alt, stroke.shift, stroke.meta, stroke.key.as_str())).collect()
 }
 
 /// A group's entries for a popup menu: each action's text and first shortcut, disabled until the

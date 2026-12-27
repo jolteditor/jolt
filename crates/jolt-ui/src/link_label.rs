@@ -21,6 +21,8 @@ type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'st
 /// The gap between the text and an icon after it (`DropDownLink`'s `iconTextGap`).
 const ICON_GAP: f32 = 1.;
 const ICON_SIZE: f32 = 16.;
+/// `JLabel.getIconTextGap`.
+const LABEL_ICON_GAP: f32 = 4.;
 
 /// The top of an icon beside a text `text` high, in a label `height` high (`SwingUtilities.layoutCompoundLabel`): the text's
 /// middle is at the icon's and the middle of both at the label's, each height halved to whole pixels.
@@ -45,8 +47,13 @@ pub struct LinkLabel {
     action: bool,
     opens_popup: bool,
     disabled: bool,
-    /// An icon after the text, a pixel lower (a drop-down link's chevron).
-    icon_after: Option<SharedString>,
+    /// An icon after the text, a pixel lower (a drop-down link's chevron), and the gap before it.
+    icon_after: Option<(crate::Icon, f32)>,
+    /// How far below the baseline its line is, and the line's color without the mouse over the link and with it.
+    underline: Option<(f32, Hsla, Hsla)>,
+    /// The focus handle its owner focuses an action link with, and whether the link takes the focus.
+    focus: Option<gpui::FocusHandle>,
+    focusable: bool,
     /// How far around it (top, left, bottom, right) the mouse is over the link too.
     reach: (f32, f32, f32, f32),
     on_click: Option<ClickHandler>,
@@ -64,6 +71,9 @@ impl LinkLabel {
             opens_popup: false,
             disabled: false,
             icon_after: None,
+            underline: None,
+            focus: None,
+            focusable: true,
             reach: (0., 0., 0., 0.),
             on_click: None,
         }
@@ -116,7 +126,32 @@ impl LinkLabel {
 
     /// An icon after the text, as a drop-down link shows its chevron.
     pub fn icon_after(mut self, icon: impl Into<SharedString>) -> Self {
-        self.icon_after = Some(icon.into());
+        self.icon_after = Some((crate::icon(icon), ICON_GAP));
+        self
+    }
+
+    /// An icon after the text, with a `JLabel`'s gap before it ([`Self::size_with_icon`]).
+    pub fn icon(mut self, icon: crate::Icon) -> Self {
+        self.icon_after = Some((icon, LABEL_ICON_GAP));
+        self
+    }
+
+    /// Another underline (`getUnderlineShift`, `getUnderlineColor`): `shift` below the baseline, and with a color without the mouse
+    /// over the link too.
+    pub fn underline(mut self, shift: f32, usual: Hsla, hovered: Hsla) -> Self {
+        self.underline = Some((shift, usual, hovered));
+        self
+    }
+
+    /// Takes the focus of an action link through `handle`, which its owner can focus (`requestFocus`).
+    pub fn focus_handle(mut self, handle: gpui::FocusHandle) -> Self {
+        self.focus = Some(handle);
+        self
+    }
+
+    /// Whether an action link takes the focus (`setFocusable`); it does by default.
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
         self
     }
 
@@ -134,6 +169,12 @@ impl LinkLabel {
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         if icon_after { (width + ICON_GAP + ICON_SIZE, (metrics.height as f32).max(ICON_SIZE)) } else { (width, metrics.height as f32) }
     }
+
+    /// The size with [`Self::icon`].
+    pub fn size_with_icon(text: &str, window: &Window, cx: &App) -> (f32, f32) {
+        let (width, height) = Self::size(text, true, window, cx);
+        (width - ICON_GAP + LABEL_ICON_GAP, height)
+    }
 }
 
 /// The line under a link in HTML text, a child of the link shown while the mouse is over the group that the link is: drawn from
@@ -144,6 +185,21 @@ pub(crate) fn html_underline(baseline: f32, width: f32, color: Hsla, window: &Wi
     move |group| hover_line(group, (-shift, baseline + 1. - shift), width + 1., color)
 }
 
+/// The line that a link has with a shift of its own, `y` below the label's top, over the whole label: drawn with antialiasing, and only
+/// where it is inside of the label. It shows while the mouse is over the link.
+fn own_underline(group: SharedString, y: f32, width: f32, color: Hsla) -> gpui::Div {
+    use crate::java2d::{Paint, Segment, Stroke, StrokeControl, paint_path};
+    let paint = move |bounds: gpui::Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
+        let (left, y) = (f32::from(bounds.left()), f32::from(bounds.top()) + y);
+        // Half of the line's thickness at its ends (`BasicStroke.CAP_SQUARE`).
+        let line = [Segment::Move(left - 0.5, y), Segment::Line(left + width + 0.5, y)];
+        let paint = Paint { fill: None, stroke: Some(Stroke::new(color, 1.)), normalize: StrokeControl::Normalize };
+        paint_path(&line, paint, bounds, window, cx);
+    };
+    let line = gpui::canvas(|_, _, _| {}, paint).size_full();
+    div().absolute().left_0().top_0().size_full().opacity(0.).group_hover(group, |style| style.opacity(1.)).child(line)
+}
+
 fn hover_line(group: SharedString, (left, top): (f32, f32), width: f32, color: Hsla) -> gpui::Div {
     let line = div().absolute().left(px(left)).top(px(top)).w(px(width)).h(px(1.)).bg(color);
     line.opacity(0.).group_hover(group, |style| style.opacity(1.))
@@ -151,9 +207,13 @@ fn hover_line(group: SharedString, (left, top): (f32, f32), width: f32, color: H
 
 impl RenderOnce for LinkLabel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus = if self.action { crate::button::take_focus(&self.id, None, !self.disabled, window, cx) } else { None };
+        let takes = self.focusable && !self.disabled;
+        let focus = if self.action { crate::button::take_focus(&self.id, self.focus.clone(), takes, window, cx) } else { None };
         let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active();
-        let label_size = Self::size(&self.text, self.icon_after.is_some(), window, cx);
+        let label_size = match &self.icon_after {
+            Some((_, gap)) if *gap == LABEL_ICON_GAP => Self::size_with_icon(&self.text, window, cx),
+            icon => Self::size(&self.text, icon.is_some(), window, cx),
+        };
         let theme = cx.theme();
         let color = self.color.unwrap_or_else(|| theme.color_or("Link.activeForeground", 0x548AF7));
         let disabled = self.disabled;
@@ -167,12 +227,17 @@ impl RenderOnce for LinkLabel {
         let baseline = metrics.label_baseline(0, height as i32);
         let group = SharedString::from(format!("link-{:?}", self.id));
         let underline = if self.html {
-            html_underline(baseline as f32, text_width, color, window)(group.clone())
+            vec![html_underline(baseline as f32, text_width, color, window)(group.clone())]
         } else {
+            let own = |(shift, usual, hovered)| {
+                let line = |color| own_underline(group.clone(), baseline as f32 + shift, text_width, color);
+                let usual = line(usual).opacity(1.).group_hover(group.clone(), |style| style.opacity(0.));
+                vec![usual, line(hovered)]
+            };
             // `ActionLink`'s underline is as wide as its text. A drawn line covers its last pixel too, which is outside of a
             // component without an icon there.
             let width = if self.font_size.is_some() || self.action { text_width } else { (text_width + 1.).min(width) };
-            hover_line(group.clone(), (0., (baseline + 1) as f32), width, color)
+            self.underline.map_or_else(|| vec![hover_line(group.clone(), (0., baseline as f32 + 1.), width, color)], own)
         };
         let (above, left, below, right) = self.reach;
         let label = div()
@@ -191,10 +256,10 @@ impl RenderOnce for LinkLabel {
                     .text_color(color)
                     .child(self.text),
             )
-            .children((!disabled).then_some(underline))
-            .children(self.icon_after.map(|icon| {
+            .children(underline.into_iter().filter(|_| !disabled))
+            .children(self.icon_after.map(|(icon, gap)| {
                 let top = icon_top(ICON_SIZE as i32, metrics.height, height as i32);
-                div().absolute().left(px(text_width + ICON_GAP)).top(px(top as f32)).child(crate::icon(icon))
+                div().absolute().left(px(text_width + gap)).top(px(top as f32)).child(icon)
             }));
         let mut link = div()
             .id(self.id)

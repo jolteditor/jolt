@@ -264,6 +264,19 @@ impl ActionShortcuts {
     }
 }
 
+/// The keys, each apart ([`crate::keymap_text::text_keys`]), of the shortcut that texts name for an action
+/// (`ShortcutsRenderingUtil.getShortcutByActionId`), if it has one.
+#[derive(Clone)]
+pub struct ActionTextKeys(pub std::rc::Rc<dyn Fn(&str) -> Option<Vec<SharedString>>>);
+
+impl gpui::Global for ActionTextKeys {}
+
+impl ActionTextKeys {
+    pub fn keys(id: &str, cx: &App) -> Option<Vec<SharedString>> {
+        cx.try_global::<Self>().and_then(|keys| (keys.0)(id))
+    }
+}
+
 /// The text of an action's first mouse shortcut (`KeymapUtil.getMouseShortcutText`).
 #[derive(Clone)]
 pub struct ActionClickTexts(pub std::rc::Rc<dyn Fn(&str) -> Option<String>>);

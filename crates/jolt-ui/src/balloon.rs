@@ -12,7 +12,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{AnyElement, App, Context, Hsla, IntoElement, ParentElement, RenderImage, Styled, Task, Window, canvas, div, point, px};
+use gpui::{
+    AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement, RenderImage, Styled, Task, Window, canvas, div,
+    point, px,
+};
 
 use crate::java2d::{self, Paint, Segment, Stroke};
 use crate::{ActiveTheme, Theme};
@@ -33,6 +36,16 @@ impl Position {
     }
 }
 
+/// Where along its edge a balloon has its pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PointerPlace {
+    Middle,
+    /// Near the balloon's left end or its top (`myPointerShiftedToStart`).
+    Start,
+    /// So far from the balloon's left end or its top (`myCornerToPointerDistance`).
+    FromCorner(f32),
+}
+
 /// A balloon's look (`BalloonPopupBuilderImpl`'s settings as `BalloonImpl` takes them).
 #[derive(Clone, Copy, Debug)]
 pub struct BalloonStyle {
@@ -51,12 +64,13 @@ pub struct BalloonStyle {
     pub container_insets: f32,
     /// How far past the target the pointer's tip goes (`myCalloutShift`).
     pub callout_shift: f32,
-    /// Whether the pointer is near the balloon's left end rather than at its middle (`myPointerShiftedToStart`).
-    pub pointer_to_start: bool,
+    pub pointer_place: PointerPlace,
     /// How far the target moves for a balloon that goes to the other side of it (`myPositionChangeYShift`).
     pub position_change_shift: f32,
     /// The pointer's color where it isn't the balloon's (`myPointerColor`).
     pub pointer_fill: Option<Hsla>,
+    /// Whether it keeps the mouse from what is under it (`myBlockClicks`).
+    pub blocks_clicks: bool,
 }
 
 /// `BalloonImpl`'s pointer for a top or bottom edge (`TOPBOTTOM_POINTER_WIDTH`,
@@ -86,9 +100,10 @@ impl BalloonStyle {
             shadow: SHADOW_SIZE,
             container_insets: CONTAINER_INSETS,
             callout_shift: 4.,
-            pointer_to_start: false,
+            pointer_place: PointerPlace::Middle,
             position_change_shift: 0.,
             pointer_fill: None,
+            blocks_clicks: false,
         }
     }
 
@@ -199,17 +214,24 @@ fn updated_bounds(
     let (w, h) = size;
     // `StartupUiUtil.getCenterPoint` of an empty rectangle: Java's division of the negative width.
     let center_x = target.0 + ((-(w as i32)) / 2) as f32;
+    // Where an edge starts that is `length` long, for a target `at` along it.
+    let along = |at: f32, length: f32, center: f32| match style.pointer_place {
+        PointerPlace::Start if (length as i32) / 2 > START_OFFSET => at - START_OFFSET as f32,
+        PointerPlace::Middle | PointerPlace::Start => center,
+        // `getDistance`: no nearer to either corner than there is room for the pointer.
+        PointerPlace::FromCorner(distance) => {
+            let indent = style.arc + ((style.pointer_width as i32) / 2) as f32;
+            at - if distance < indent { indent } else { distance.min(length - indent) }
+        }
+    };
     let (x, y) = if pointer {
-        let to_start = style.pointer_to_start && (w as i32) / 2 > START_OFFSET;
-        let x = if to_start { target.0 - START_OFFSET as f32 } else { center_x };
         match position {
-            Position::Below => (x, target.1),
-            Position::Above => (x, target.1 - h),
+            Position::Below => (along(target.0, w, center_x), target.1),
+            Position::Above => (along(target.0, w, center_x), target.1 - h),
             Position::AtLeft | Position::AtRight => {
-                let to_start = style.pointer_to_start && (h as i32) / 2 > START_OFFSET;
                 let center_y = target.1 + ((-(h as i32)) / 2) as f32;
                 let x = if position == Position::AtLeft { target.0 - w } else { target.0 };
-                (x, if to_start { target.1 - START_OFFSET as f32 } else { center_y })
+                (x, along(target.1, h, center_y))
             }
         }
     } else {
@@ -487,6 +509,32 @@ pub fn shadow_image(source: &RenderImage, size: i32) -> Option<(Arc<RenderImage>
     Some((Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])), -(size as i32) - 5, -(size as i32) + 2))
 }
 
+/// The shadows made, by the picture of what casts them, which `java2d` keeps too.
+#[derive(Default)]
+struct ShadowCache(std::collections::HashMap<gpui::ImageId, Option<Shadow>>);
+
+impl gpui::Global for ShadowCache {}
+
+/// The most shadows kept; the cache starts over past it.
+const SHADOW_LIMIT: usize = 64;
+
+/// A shadow and where it goes ([`shadow_image`]).
+type Shadow = (Arc<RenderImage>, i32, i32);
+
+/// [`shadow_image`], made once: a balloon is drawn again with all else in the window.
+fn shadow_of(source: &RenderImage, size: i32, cx: &mut App) -> Option<Shadow> {
+    if let Some(shadow) = cx.default_global::<ShadowCache>().0.get(&source.id) {
+        return shadow.clone();
+    }
+    let shadow = shadow_image(source, size);
+    let cache = &mut cx.default_global::<ShadowCache>().0;
+    if cache.len() >= SHADOW_LIMIT {
+        cache.clear();
+    }
+    cache.insert(source.id, shadow.clone());
+    shadow
+}
+
 /// The frames a balloon fades in or out in.
 const FADE_FRAMES: u32 = 8;
 
@@ -528,7 +576,7 @@ pub fn render(
     let scale = window.scale_factor();
     let shadow = (style.shadow > 0.)
         .then(|| {
-            java2d::render_path(&segments, paint, cw, ch, scale, cx).and_then(|image| shadow_image(&image, (style.shadow / 2.) as i32))
+            java2d::render_path(&segments, paint, cw, ch, scale, cx).and_then(|image| shadow_of(&image, (style.shadow / 2.) as i32, cx))
         })
         .flatten();
     let (content_x, content_y) = placement.content_origin(style);
@@ -577,6 +625,17 @@ pub fn render(
     )
     .absolute()
     .size_full();
+    // The balloon without its pointer (`getPointlessContentRec`).
+    let (mut body_width, mut body_height) = (px(local.width), px(local.height));
+    let (mut body_x, mut body_y) = (px(local.x), px(local.y));
+    let length = px(if local.pointer { style.pointer_length } else { 0. });
+    match local.position {
+        Position::Below => (body_y, body_height) = (body_y + length, body_height - length),
+        Position::Above => body_height -= length,
+        Position::AtLeft => body_width -= length,
+        Position::AtRight => (body_x, body_width) = (body_x + length, body_width - length),
+    }
+    let blocker = style.blocks_clicks.then(|| div().absolute().left(body_x).top(body_y).w(body_width).h(body_height).occlude());
     let theme = cx.theme();
     gpui::deferred(
         gpui::anchored().position(point(px(cx0), px(cy0))).child(
@@ -590,6 +649,7 @@ pub fn render(
                 .text_size(theme.ui_font_size)
                 .child(shape_layer)
                 .child(div().absolute().left(px(local.x)).top(px(local.y)).w(px(local.width)).h(px(local.height)).cursor_default())
+                .children(blocker)
                 .child(div().absolute().left(px(content_x - cx0)).top(px(content_y - cy0)).child(content)),
         ),
     )
@@ -614,9 +674,10 @@ mod tests {
             shadow: 0.,
             container_insets: 2.,
             callout_shift: 0.,
-            pointer_to_start: true,
+            pointer_place: PointerPlace::Start,
             position_change_shift: 0.,
             pointer_fill: None,
+            blocks_clicks: false,
         };
         let placed = place(&style, (869., 220.), (1342., 701.), Position::AtLeft, (1400., 1000.));
         assert!(placed.position == Position::AtLeft && placed.pointer);

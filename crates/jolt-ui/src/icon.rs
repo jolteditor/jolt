@@ -47,6 +47,8 @@ struct Style {
     stroke: Option<u32>,
     /// In shades of this color (`IconUtil.colorize`), as `0xRRGGBBAA`.
     tint: Option<u32>,
+    /// What is filled in the first color and lines in the second (`GotItComponentBuilder.adjustIcon`), as `0xRRGGBBAA`.
+    parts: Option<(u32, u32)>,
     /// Some tones brighter, or darker below 0 (`IconUtil.brighter`).
     tones: i32,
     /// In grays (`IconUtil.desaturate`).
@@ -118,6 +120,9 @@ fn icon_svg(path: &str, style: Style, cx: &App) -> Option<Vec<u8>> {
     }?;
     let svg = match style.tint {
         Some(rgba) => jolt_icons::colorize(&svg, color_from_u32(rgba)).into_owned(),
+        None if let Some((fill, stroke)) = style.parts => {
+            jolt_icons::checkbox::fill_and_stroke(&svg, color_from_u32(fill), color_from_u32(stroke)).into_owned()
+        }
         None if style.tones != 0 => jolt_icons::brighten(&svg, style.tones).into_owned(),
         None if style.desaturated => jolt_icons::desaturate(&svg).into_owned(),
         None => svg.into_owned(),
@@ -408,6 +413,12 @@ impl Icon {
     /// Draws the icon in shades of `color` (`IconUtil.colorize`).
     pub fn tint(mut self, color: Hsla) -> Self {
         self.style.tint = Some(color_to_u32(color));
+        self
+    }
+
+    /// Draws what the icon fills in one color, and its lines in another (`GotItComponentBuilder.adjustIcon`).
+    pub fn fill_and_stroke(mut self, fill: Hsla, stroke: Hsla) -> Self {
+        self.style.parts = Some((color_to_u32(fill), color_to_u32(stroke)));
         self
     }
 

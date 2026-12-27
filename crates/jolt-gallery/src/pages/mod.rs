@@ -8,6 +8,7 @@ mod completion;
 mod dialogs;
 mod documentation;
 mod fields;
+mod got_it;
 mod lists;
 mod panels;
 mod popups;
@@ -92,6 +93,7 @@ pub const PAGES: &[Page] = &[
     page!("tooltips", "Tooltips", POPUPS, ["help_tooltip", "validation_popup", "expandable_items"], popups::tooltips),
     page!("hints", "Editor hints", POPUPS, ["editor_hint", "parameter_info"], balloons::hints),
     page!("balloons", "Balloons", POPUPS, ["balloon", "tool_window_balloon", "label_balloon"], balloons::balloons),
+    page!("got-it", "Got It tooltips", POPUPS, ["got_it_tooltip"], got_it::got_it),
     page!("notifications", "Notifications", POPUPS, ["notification_balloon"], balloons::notifications),
     page!("dialogs", "Dialogs", DIALOGS, ["dialog", "alert_dialog", "input_dialog", "progress_dialog", "window_header"], dialogs::dialogs),
     page!("input-popup", "Input popup", DIALOGS, ["input_popup"], dialogs::input_popup),

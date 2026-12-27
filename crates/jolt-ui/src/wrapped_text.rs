@@ -453,17 +453,18 @@ fn is_kanji(c: char) -> bool {
 /// and other characters, a number whose digits a period or comma joins, or one ideograph) and
 /// closing punctuation or dashes. So a line may break after whitespace, after the punctuation or
 /// dashes ending a word when another word follows ("8:" | "36"), before opening punctuation that
-/// follows a word, and between ideographs; never next to a no-break space, nor at an apostrophe or
+/// follows a word, and between ideographs; never next to a no-break space there, nor at an apostrophe or
 /// dollar sign, which join the words around them.
 pub(crate) fn breaks_between(before: Option<char>, previous: char, next: char, wide: bool) -> bool {
+    // Without a `BreakIterator` a no-break space doesn't hold on to white space before it (`WhitespaceBasedBreakIterator`).
+    if !wide {
+        return is_space(previous) && !is_space(next);
+    }
     if is_glue(previous) || is_glue(next) {
         return false;
     }
     if is_space(previous) {
         return !is_space(next);
-    }
-    if !wide {
-        return false;
     }
     if is_space(next) || matches!(previous, '\'' | '$') || matches!(next, '\'' | '$') {
         return false;
@@ -607,6 +608,8 @@ mod tests {
     fn lines_of_latin_text_break_at_white_space_alone() {
         assert_eq!(breaks_in("a well-known (one) aaa(bbb)", false), vec![2, 13, 19]);
         assert_eq!(breaks_in("a\u{A0}b  c", false), vec![5]);
+        // White space ends a line also before a no-break space, but not where the JDK decides.
+        assert_eq!((breaks_in("a \u{A0}b", false), breaks_in("a \u{A0}b", true)), (vec![2], vec![]));
         assert!(is_wide("and so on\u{2026}") && !is_wide("na\u{EF}ve /a/\u{200B}b") && !is_wide(ICON));
     }
 
