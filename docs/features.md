@@ -276,7 +276,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The window's name and icon in the dock.
   - On Wayland windows and popups have the shadow that the Java runtime gives IntelliJ's (`window_shadow.rs`): darker for the active
     window, none for a maximized one or in full screen, and clicks in it go to what is behind. On X11 IntelliJ's window has none either.
-  - A project's first window is no larger than the screen (`IdeProjectFrameAllocator.setDefaultSize`).
+  - A project's first window is no larger than the screen (`IdeProjectFrameAllocator.setDefaultSize`), nor is a saved one
+    (`FrameBoundsConverter`). GNOME maximizes large ones, and once restored they are partly behind the dock, as IntelliJ's are.
 - **Missing:**
   - The title bar that the Java runtime draws for dialogs on Wayland: light or dark as the desktop is, with round corners at the top and
     the title in the middle. Jolt's dialogs have the header that they have on Windows.
