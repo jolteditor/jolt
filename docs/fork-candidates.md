@@ -2739,3 +2739,18 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   has the text cursor and no hover look; without any history a press on it does nothing, and ⌥↓ opens an empty list.
 - **Jolt:** the same (`search_history.rs`).
 - **Fork:** the last search first, starting over after typing; the hand and a hover look over the icon, and no arrow without a history.
+
+### The line for older notifications can name the wrong kind
+
+- **IntelliJ:** three notifications show at once, and older ones are folded into a line such as "1 more notification". When a suggestion
+  arrives as the fourth, the oldest notification gives way, but the line says "1 more suggestion": the text is made for the kind that
+  arrived (`ActionCenterBalloonLayout.createCollapsedData`). The line opens the Notifications tool window and closes the balloons.
+- **Jolt:** the same text (`notification_balloon.rs`, `fold_for`).
+- **Fork:** name the kind that was folded; a click that unfolds them in place.
+
+### A held letter doesn't repeat on macOS
+
+- **IntelliJ:** a letter that is held down shows macOS's menu of accents and doesn't repeat, as in every Mac application. The editor has
+  code of its own for it (`EditorImpl.replaceInputMethodText`, `ide.mac.pressAndHold.workaround`).
+- **Jolt:** the same, as macOS does it.
+- **Fork:** a setting that lets held letters repeat, for Jolt alone (`ApplePressAndHoldEnabled` in its own defaults).

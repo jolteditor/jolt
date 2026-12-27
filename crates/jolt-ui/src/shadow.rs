@@ -16,6 +16,17 @@ pub enum Shadow {
     Notification,
 }
 
+/// The side that has no shadow, where another balloon is beside it (`hideSide`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HiddenSide {
+    /// The corners at the top. The sides start further down, under what covers the top.
+    TopCorners,
+    Bottom,
+}
+
+/// How far down the sides start then.
+const COVERED_TOP: f32 = 7.;
+
 impl Shadow {
     fn group(self) -> &'static str {
         match self {
@@ -37,6 +48,20 @@ impl Shadow {
     /// `paintShadow` in a component `width` by `height`, around what is within its insets, with corners of `arc` and a line of
     /// `border` around it.
     pub fn paint(self, width: f32, height: f32, arc: f32, border: Option<Hsla>, theme: &Theme) -> Vec<Div> {
+        self.paint_without(None, width, height, arc, border, theme)
+    }
+
+    /// `paintShadow` without the shadow at a side.
+    pub fn paint_without(
+        self,
+        hidden: Option<HiddenSide>,
+        width: f32,
+        height: f32,
+        arc: f32,
+        border: Option<Hsla>,
+        theme: &Theme,
+    ) -> Vec<Div> {
+        let (corners, below) = (hidden != Some(HiddenSide::TopCorners), hidden != Some(HiddenSide::Bottom));
         let insets = self.insets(theme);
         let (left, top) = (insets.left as f32, insets.top as f32);
         let (right_width, bottom_height) = (insets.right as f32, insets.bottom as f32);
@@ -51,29 +76,33 @@ impl Shadow {
         };
         let mut parts = Vec::new();
         if arc > 0. {
+            parts.extend([square(left, top, "topLeft"), square(right - arc, top, "topRight")]);
+            if below {
+                parts.extend([square(right - arc, bottom - arc, "bottomRight"), square(left, bottom - arc, "bottomLeft")]);
+            }
+        }
+        parts.push(gradient_rect((left, 0., inner_width, top), (0., 0.), color("top", 0), (0., top), color("top", 1)));
+        if below {
+            let bounds = (left, bottom, inner_width, bottom_height);
+            parts.push(gradient_rect(bounds, (0., 0.), color("bottom", 1), (0., bottom_height), color("bottom", 0)));
+        }
+        let (side_top, side_height) = if corners { (top, inner_height) } else { (top + COVERED_TOP, inner_height - COVERED_TOP) };
+        parts.extend([
+            gradient_rect((0., side_top, left, side_height), (0., 0.), color("left", 0), (left, 0.), color("left", 1)),
+            gradient_rect((right, side_top, right_width, side_height), (0., 0.), color("right", 1), (right_width, 0.), color("right", 0)),
+        ]);
+        if corners {
             parts.extend([
-                square(left, top, "topLeft"),
-                square(right - arc, top, "topRight"),
-                square(right - arc, bottom - arc, "bottomRight"),
-                square(left, bottom - arc, "bottomLeft"),
+                corner(0., 0., insets.left, insets.top, "topLeft", (left, top)),
+                corner(right, 0., insets.right, insets.top, "topRight", (0., top)),
             ]);
         }
-        parts.extend([
-            gradient_rect((left, 0., inner_width, top), (0., 0.), color("top", 0), (0., top), color("top", 1)),
-            gradient_rect(
-                (left, bottom, inner_width, bottom_height),
-                (0., 0.),
-                color("bottom", 1),
-                (0., bottom_height),
-                color("bottom", 0),
-            ),
-            gradient_rect((0., top, left, inner_height), (0., 0.), color("left", 0), (left, 0.), color("left", 1)),
-            gradient_rect((right, top, right_width, inner_height), (0., 0.), color("right", 1), (right_width, 0.), color("right", 0)),
-            corner(0., 0., insets.left, insets.top, "topLeft", (left, top)),
-            corner(right, 0., insets.right, insets.top, "topRight", (0., top)),
-            corner(right, bottom, insets.right, insets.bottom, "bottomRight", (0., 0.)),
-            corner(0., bottom, insets.left, insets.bottom, "bottomLeft", (left, 0.)),
-        ]);
+        if below {
+            parts.extend([
+                corner(right, bottom, insets.right, insets.bottom, "bottomRight", (0., 0.)),
+                corner(0., bottom, insets.left, insets.bottom, "bottomLeft", (left, 0.)),
+            ]);
+        }
         if let Some(border) = border {
             // `drawRect`, whose lines are a pixel wide around what it is around; one color doesn't show twice at the corners.
             parts.push(

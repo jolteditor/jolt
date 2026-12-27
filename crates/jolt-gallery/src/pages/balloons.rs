@@ -190,10 +190,29 @@ pub fn notifications(window: &mut Window, cx: &mut App) -> Content {
         ("Warning", new(warning)),
         ("Error", new(Notification { actions: vec![action("Update project")], ..error })),
     ];
+    // Numbered, a suggestion for each `s`.
+    let mut several = |name: &'static str, kinds: &str| {
+        let balloons = cx.new(|cx| {
+            let mut balloons = NotificationBalloons::new(window, cx);
+            for (index, kind) in kinds.chars().enumerate() {
+                let (number, kind) = (index + 1, kind == 's');
+                let text = format!("The text of number {number}.");
+                let notification = Notification::new("gallery", format!("Title {number}"), text, NotificationType::Information);
+                balloons.notify(Notification { suggestion: kind, ..notification }, cx);
+            }
+            balloons
+        });
+        (name, balloons)
+    };
+    let folded = [several("One more", "tttt"), several("Several more", "tttttt"), several("Of two kinds", "ttsst")];
     Content::new(move |_, _| {
         // They stack up at the bottom right of what they are in.
         let specimens = shown.iter().map(|(name, balloons)| still(*name, div().relative().w(px(400.)).h(px(140.)).child(balloons.clone())));
         let specimens = specimens.collect();
-        vec![section("Notifications", specimens).note("The buttons at the top right show while the mouse is over one.")]
+        let folded = folded.iter().map(|(name, balloons)| still(*name, div().relative().w(px(400.)).h(px(400.)).child(balloons.clone())));
+        vec![
+            section("Notifications", specimens).note("The buttons at the top right show while the mouse is over one."),
+            section("More", folded.collect()).note("Three show at once. Older ones are counted under the next of their kind."),
+        ]
     })
 }

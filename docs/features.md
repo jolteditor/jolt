@@ -902,16 +902,19 @@ chooses its viewer with one.
 
 - **Works:** balloons, raised by Git and for language servers that aren't installed. The mouse over one is an arrow, or a hand
   over its links and the text that expands it; what is behind it gets no clicks. Links and buttons react a few pixels
-  around them too.
+  around them too. Three show at once; older ones are folded into a line under the next of their kind ("2 more
+  notifications"), and a window too small for them shows fewer.
 - **Checked:** against the reference, light: a balloon with a button and a link, its links hovered and beside them; the cursor at
   900 points of it and at 296 of the main window.
 - **Not checked:** the underline of links in tool windows' balloons; dark.
 - **Checked** too, in the reference: with the menu of the ⋮ button open, the buttons still react to the mouse, one click on the close
   button closes both, and the menu goes when its balloon does. The buttons stay while the mouse is on the part of the menu over the
   balloon, and go on the rest of it.
-- **Differs:** over a button the mouse is always an arrow (see fork-candidates).
-- **Missing:** balloons past the visible maximum are dropped; the Notifications tool window is
-  empty; the balloon's Settings opens an empty page.
+- **Checked** against the reference, light and dark: the line for older ones, for one and for two kinds, and which of six rows of
+  notifications it folds.
+- **Differs:** over a button the mouse is always an arrow (see fork-candidates). A middle click on the line for older ones leaves no gap.
+- **Missing:** the Notifications tool window is empty, so the line for older ones can't open it yet; the balloon's Settings opens an
+  empty page.
 
 #### Crash reports
 

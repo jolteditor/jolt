@@ -12,7 +12,7 @@
 //! of the tool window pane (`ActionCenterBalloonLayout`): a card with a soft shadow holding the
 //! type's icon, the title, the wrapped content and the actions (a suggestion's first as a
 //! button, the rest as links), with close and "more" buttons at its top right while the mouse is
-//! over it. A balloon fades out ten seconds after the next input (`BalloonImpl`), the mouse over
+//! over it. There are three at most: older ones are folded into a line under the next of their kind, which tells how many they are. A balloon fades out ten seconds after the next input (`BalloonImpl`), the mouse over
 //! it pausing that.
 
 use std::rc::Rc;
@@ -30,8 +30,9 @@ use crate::html::{self, HtmlStyle};
 use crate::link_label::LinkLabel;
 use crate::list_popup::{ListEntry, ListItem, ListPopup};
 use crate::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuItem};
-use crate::shadow::{Shadow, gradient_rect};
-use crate::text_metrics::java_string_width;
+use crate::shadow::{HiddenSide, Shadow, gradient_rect};
+use crate::text_metrics::{centered, java_string_width};
+use crate::unported::Unported as _;
 use crate::wrapped_text::{self, Run};
 use crate::{ActiveTheme, FontMetrics, Theme};
 
@@ -184,6 +185,13 @@ const FADE_FRAMES: u32 = 8;
 const FADE_CYCLE: Duration = Duration::from_millis(200);
 /// `ActionCenterBalloonLayout`: balloons shown at once.
 const MAX_VISIBLE: usize = 3;
+/// The insets of the window's `ActionCenterBalloonLayout` (`ProjectFrameHelper`).
+const WINDOW_INSET: f32 = 8.;
+/// The border of the line that tells of the folded ones (`CollapseInfo.titleLabel`).
+const FOLDED_TOP: f32 = 10.;
+const FOLDED_BOTTOM: f32 = 4.;
+/// How much of it is under its balloon (`CollapseInfo.calculateSize`).
+const FOLDED_OVERLAP: f32 = 7. + 2. * SHADOW;
 
 /// `BalloonLayoutConfiguration`: the spaces of a balloon of two lines or of three.
 #[derive(Clone, Copy)]
@@ -452,9 +460,18 @@ enum Timer {
     Fading,
 }
 
+/// The notifications folded into the line under a balloon (`CollapseInfo`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Folded {
+    count: usize,
+    /// It calls them suggestions, as the one was that made the first of them give way (`titleEnd`).
+    suggestions: bool,
+}
+
 struct Balloon {
     id: u64,
     notification: Notification,
+    folded: Option<Folded>,
     expanded: bool,
     /// The mouse was over it when it last moved (`BalloonImpl.myLastMoveWasInsideBalloon`).
     hovered: bool,
@@ -510,9 +527,10 @@ impl NotificationBalloons {
     pub fn notify(&mut self, notification: Notification, cx: &mut Context<Self>) {
         self.next_id += 1;
         let delay = if notification.sticky { STICKY_DELAY } else { DELAY };
-        self.balloons.push(Balloon {
+        let mut balloon = Balloon {
             id: self.next_id,
             notification,
+            folded: None,
             expanded: false,
             hovered: false,
             button: None,
@@ -520,13 +538,42 @@ impl NotificationBalloons {
             generation: 0,
             opacity: 1.,
             bounds: Rc::default(),
-        });
-        // Older balloons beyond those shown give way (`ActionCenterBalloonLayout` folds them into
-        // a "more notifications" balloon, not ported).
-        while self.balloons.len() > MAX_VISIBLE {
-            self.remove(self.balloons[0].id, cx);
+        };
+        if self.balloons.len() >= MAX_VISIBLE {
+            self.fold_for(&mut balloon, cx);
         }
+        self.balloons.push(balloon);
         cx.notify();
+    }
+
+    /// Makes room for a new balloon: the oldest gives way of its own kind, or without two of these, of the other. The next of the same
+    /// kind, which may be the new one, tells of it (`doCollapse`).
+    fn fold_for(&mut self, new: &mut Balloon, cx: &mut Context<Self>) {
+        let kind = new.notification.suggestion;
+        let of_kind = |kind: bool| self.balloons.iter().enumerate().filter(move |(_, balloon)| balloon.notification.suggestion == kind);
+        let mut same = of_kind(kind).map(|(index, _)| index);
+        let (old, host) = match (same.next(), same.next()) {
+            (Some(old), host) => (old, host),
+            (None, _) => (0, Some(1)),
+        };
+        let mut folded = self.balloons[old].folded.take().unwrap_or(Folded { count: 0, suggestions: kind });
+        folded.count += 1;
+        let old = self.balloons[old].id;
+        host.map_or(new, |host| &mut self.balloons[host]).folded = Some(folded);
+        self.remove(old, cx);
+    }
+
+    /// Lets the oldest go that a small window has no room for (`BalloonLayoutImpl.relayout`).
+    fn fit(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let room = f32::from(window.viewport_size().height) - 2. * WINDOW_INSET;
+        let height = |balloon: &Balloon, cx: &App| {
+            let below = balloon.folded.map_or(0., |_| folded_height(cx) - FOLDED_OVERLAP);
+            layout(&balloon.notification, balloon.expanded, window, cx).card_height + 2. * SHADOW + below
+        };
+        let mut heights: Vec<(u64, f32)> = self.balloons.iter().map(|balloon| (balloon.id, height(balloon, cx))).collect();
+        while heights.iter().map(|(_, height)| height).sum::<f32>() > room {
+            self.remove(heights.remove(0).0, cx);
+        }
     }
 
     /// An input event in the window: waiting timers start (`BalloonImpl`'s AWT event listener).
@@ -931,16 +978,80 @@ impl NotificationBalloons {
         }
 
         let bounds = balloon.bounds.clone();
-        div()
+        let hidden = balloon.folded.map(|_| HiddenSide::Bottom);
+        let balloon_itself = div()
             .relative()
             .flex_none()
             .w(px(width))
             .h(px(height))
             .opacity(balloon.opacity)
-            .children(Shadow::Notification.paint(width, height, SHADOW_ARC, None, theme))
+            .children(Shadow::Notification.paint_without(hidden, width, height, SHADOW_ARC, None, theme))
             .child(card)
-            .child(canvas(move |element_bounds, _, _| bounds.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
+            .child(canvas(move |element_bounds, _, _| bounds.set(element_bounds), |_, _, _, _| {}).absolute().size_full());
+        let Some(folded) = balloon.folded else { return balloon_itself.into_any_element() };
+        // Its line reaches under it.
+        div()
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h(px(height + folded_height(cx) - FOLDED_OVERLAP))
+            .child(self.render_folded(id, folded, window, cx).top(px(height - FOLDED_OVERLAP)))
+            .child(balloon_itself)
             .into_any_element()
+    }
+
+    /// The line that tells of the notifications folded into it (`CollapseInfo`).
+    fn render_folded(&self, id: u64, folded: Folded, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = cx.theme();
+        let (width, height) = (FIXED_WIDTH, folded_height(cx));
+        let metrics = folded_metrics(cx);
+        let arc = theme.int("Notification.arc", 12) as f32 / 2.;
+        let (text, font, size) = (folded_text(folded, cx), label_font(theme), theme.ui_font_size - px(1.));
+        let x = centered(width - 2. * SHADOW, java_string_width(&text, &font, size, window).into());
+        let text = div()
+            .absolute()
+            .left(px(x))
+            .top(metrics.top_for_baseline(FOLDED_TOP as i32 + metrics.ascent))
+            .line_height(metrics.line_height())
+            .whitespace_nowrap()
+            .font(font)
+            .text_size(size)
+            .text_color(theme.color_or("Notification.MoreButton.foreground", 0x8C8C8C))
+            .child(text);
+        let card = div()
+            .id(("balloon-folded", id))
+            .occlude()
+            // `BalloonImpl`'s `isCloseClick`.
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(balloon) = this.balloon(id) {
+                        balloon.folded = None;
+                    }
+                    cx.notify();
+                }),
+            )
+            .absolute()
+            .left(px(SHADOW))
+            .top(px(SHADOW))
+            .w(px(width - 2. * SHADOW))
+            .h(px(height - 2. * SHADOW))
+            .rounded(px(arc))
+            .bg(theme.color_or("Notification.MoreButton.background", 0x3A3C3D))
+            .child(
+                div().absolute().size_full().rounded(px(arc)).border_1().border_color(theme.color_or("Notification.borderColor", 0x33353B)),
+            )
+            .cursor_pointer()
+            .child(text)
+            // It opens the Notifications tool window, which shows nothing yet (`ActionCenter.showLog`).
+            .unported();
+        div()
+            .absolute()
+            .left_0()
+            .w(px(width))
+            .h(px(height))
+            .children(Shadow::Notification.paint_without(Some(HiddenSide::TopCorners), width, height, SHADOW_ARC, None, theme))
+            .child(card)
     }
 
     /// The close and "more" buttons at the top right, over a mask that hides the title under them
@@ -1059,6 +1170,28 @@ impl NotificationBalloons {
     }
 }
 
+/// The metrics of that line's font (`JBFont.medium`).
+fn folded_metrics(cx: &App) -> FontMetrics {
+    let theme = cx.theme();
+    FontMetrics::new(&theme.ui_font_family, theme.ui_font_size - px(1.), gpui::FontWeight::NORMAL, cx)
+}
+
+/// The height of that line with its shadow (`CollapseInfo.fullHeight`).
+fn folded_height(cx: &App) -> f32 {
+    FOLDED_TOP + folded_metrics(cx).height as f32 + FOLDED_BOTTOM + 2. * SHADOW
+}
+
+/// `notifications.collapse.balloon.title`.
+fn folded_text(folded: Folded, cx: &App) -> SharedString {
+    const BUNDLE: &str = "messages.IdeBundle";
+    let count = folded.count.to_string();
+    let (key, one) = if folded.suggestions { ("suggestion", "suggestion") } else { ("timeline", "notification") };
+    let what = ActionTexts::message(BUNDLE, &format!("notifications.collapse.balloon.title.{key}"), &[&count], cx)
+        .unwrap_or_else(|| if folded.count == 1 { one.into() } else { format!("{one}s").into() });
+    ActionTexts::message(BUNDLE, "notifications.collapse.balloon.title", &[&count, &what], cx)
+        .unwrap_or_else(|| format!("{count} more {what}").into())
+}
+
 /// The text of the link to the actions that don't fit.
 pub(crate) fn more_text(cx: &App) -> SharedString {
     ActionTexts::message("messages.IdeCoreBundle", "notifications.action.more", &[], cx).unwrap_or_else(|| "More".into())
@@ -1081,6 +1214,7 @@ fn more_button_bounds() -> (f32, f32, f32, f32) {
 
 impl Render for NotificationBalloons {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.fit(window, cx);
         // Newest on top: the column lists them newest first, its bottom on the pane's.
         let balloons: Vec<AnyElement> = self.balloons.iter().rev().map(|balloon| self.render_balloon(balloon, window, cx)).collect();
         div()
@@ -1216,5 +1350,80 @@ mod tests {
         assert_eq!(balloons.read_with(cx, |balloons, _| balloons.balloons[0].button), Some(ActionButton::Close));
         cx.simulate_event(MouseExitEvent { position: close, pressed_button: None, modifiers: Modifiers::default() });
         assert!(!balloons.read_with(cx, |balloons, _| balloons.balloons[0].hovered));
+    }
+
+    /// What is shown from the oldest on: the title of each, and what the line under it says.
+    fn shown(balloons: &gpui::Entity<NotificationBalloons>, cx: &mut VisualTestContext) -> Vec<(String, Option<String>)> {
+        cx.update(|_, cx| {
+            let balloons = &balloons.read(cx).balloons;
+            let line = |balloon: &Balloon| balloon.folded.map(|folded| folded_text(folded, cx).to_string());
+            balloons.iter().map(|balloon| (balloon.notification.title.to_string(), line(balloon))).collect()
+        })
+    }
+
+    /// Raises notifications numbered from 1, a suggestion for each `s`.
+    fn raise(kinds: &str, height: f32, cx: &mut TestAppContext) -> Vec<(String, Option<String>)> {
+        let (balloons, cx) = cx.add_window_view(NotificationBalloons::new);
+        cx.simulate_resize(gpui::size(px(400.), px(height)));
+        for (index, kind) in kinds.chars().enumerate() {
+            let notification = Notification::new("test", (index + 1).to_string(), "Text", NotificationType::Information);
+            balloons.update(cx, |balloons, cx| balloons.notify(Notification { suggestion: kind == 's', ..notification }, cx));
+        }
+        cx.run_until_parked();
+        shown(&balloons, cx)
+    }
+
+    /// As the reference build folds them.
+    #[gpui::test]
+    fn older_notifications_fold_into_the_next_of_their_kind(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let mut check = |kinds: &str, expected: &[(&str, Option<&str>)]| {
+            let shown = raise(kinds, 800., cx);
+            let shown: Vec<_> = shown.iter().map(|(title, line)| (title.as_str(), line.as_deref())).collect();
+            assert_eq!(shown, expected, "{kinds}");
+        };
+        check("ttt", &[("1", None), ("2", None), ("3", None)]);
+        check("tttt", &[("2", Some("1 more notification")), ("3", None), ("4", None)]);
+        check("tttttt", &[("4", Some("3 more notifications")), ("5", None), ("6", None)]);
+        check("ttss", &[("1", None), ("2", None), ("4", Some("1 more suggestion"))]);
+        check("ttsst", &[("2", Some("1 more notification")), ("4", Some("1 more suggestion")), ("5", None)]);
+        check("ttstts", &[("4", Some("2 more notifications")), ("5", None), ("6", Some("1 more suggestion"))]);
+        // The line has the name of what came, not of what gave way.
+        check("ttts", &[("2", Some("1 more suggestion")), ("3", None), ("4", None)]);
+    }
+
+    /// `BalloonLayoutImpl.relayout`: the oldest go, with their line.
+    #[gpui::test]
+    fn a_small_window_shows_fewer(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let titles = |shown: Vec<(String, Option<String>)>| shown.into_iter().map(|(title, _)| title).collect::<Vec<_>>();
+        let (balloons, window) = cx.add_window_view(NotificationBalloons::new);
+        balloons.update(window, |balloons, cx| balloons.notify(Notification::new("test", "1", "Text", NotificationType::Information), cx));
+        window.run_until_parked();
+        let one = balloons.read_with(window, |balloons, _| f32::from(balloons.balloons[0].bounds.get().size.height));
+        let line = window.update(|_, cx| folded_height(cx)) - FOLDED_OVERLAP;
+        let room = |balloons: f32, lines: f32| balloons * one + lines * line + 2. * WINDOW_INSET;
+        assert_eq!(titles(raise("tttt", room(3., 1.), cx)), ["2", "3", "4"]);
+        assert_eq!(titles(raise("tttt", room(3., 1.) - 1., cx)), ["3", "4"]);
+        assert_eq!(titles(raise("ttt", room(1., 0.), cx)), ["3"]);
+        assert!(raise("t", room(1., 0.) - 1., cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn a_middle_click_hides_the_line(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (balloons, cx) = cx.add_window_view(NotificationBalloons::new);
+        for title in ["1", "2", "3", "4"] {
+            balloons.update(cx, |balloons, cx| {
+                balloons.notify(Notification::new("test", title, "Text", NotificationType::Information), cx);
+            });
+        }
+        cx.run_until_parked();
+        let bounds = balloons.read_with(cx, |balloons, _| balloons.balloons[0].bounds.get());
+        let line = point(bounds.center().x, bounds.bottom() + px(8.));
+        cx.simulate_mouse_down(line, MouseButton::Middle, Modifiers::default());
+        cx.run_until_parked();
+        let folded = shown(&balloons, cx).into_iter().map(|(_, line)| line).collect::<Vec<_>>();
+        assert_eq!(folded, [None, None, None]);
     }
 }
