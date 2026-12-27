@@ -124,6 +124,11 @@ impl Jolt {
                 std::thread::sleep(Duration::from_secs(1));
                 Ok(())
             }
+            "hold" => {
+                drop(updater);
+                self.act(&["update".into()])?;
+                wait(|| self.shared.join("quit").exists())
+            }
             _ => {
                 let outcome = updater.take_outcome().context("no outcome")?;
                 let way = format!("{} to {}", outcome.from, outcome.to);
@@ -209,9 +214,12 @@ impl Setup {
 
     /// Starts an update, and has its lock as soon as the Jolt that started it ends, before the helper does.
     fn update_and_take_lock(&self) -> Result<fs::File> {
-        let mut jolt = self.start("linger")?;
-        // It is Jolt's until then. The helper only looks for it now and then, while this waits in line.
+        let mut jolt = self.start("hold")?;
         wait(|| self.shared().join("caches/updates").exists() && self.state().join("plan.json").exists())?;
+        // The helper doesn't go for the update's lock while a Jolt runs, which this passes for until it has that lock.
+        let running = fs::File::open(self.state().join("running.lock"))?;
+        running.lock_shared()?;
+        fs::write(self.shared().join("quit"), "")?;
         let lock = fs::File::open(self.state().join("update.lock"))?;
         lock.lock()?;
         ensure!(jolt.wait()?.success());
