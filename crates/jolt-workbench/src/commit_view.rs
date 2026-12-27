@@ -290,6 +290,8 @@ impl CommitView {
             }
             ChangesTreeEvent::InclusionChanged => {
                 this.nothing_missing(cx);
+                // Its boxes follow the tree's (`LocalChangeListDiffRequest`'s inclusion).
+                this.update_preview(true, cx);
                 cx.notify();
             }
             ChangesTreeEvent::ContextMenu(position) => cx.emit(ShowChangesMenu { position: *position }),
