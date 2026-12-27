@@ -25,6 +25,7 @@ use crate::java2d::{self, Paint, Stroke, StrokeControl};
 use crate::link_label::LinkLabel;
 use crate::list_popup::ListEntry;
 use crate::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuItem};
+use crate::selectable_text::{Selectable, SelectableKind};
 use crate::text_metrics::centered;
 use crate::wrapped_text::{self, Run, WrappedText};
 use crate::{ActiveTheme as _, icon};
@@ -259,6 +260,7 @@ impl RenderOnce for InlineBanner {
         let text_height = text_height.max(BUTTON_ROOM.1);
         let open = Rc::new(|url: &SharedString, _: &mut Window, cx: &mut App| cx.open_url(url));
         let text = WrappedText::new(runs, text_width, size).links(links, open);
+        let text = text.selectable(Selectable::new(SharedString::from(format!("{}-text", self.id)), SelectableKind::EditorPane));
 
         let mut banner = div().relative().flex_none().w(px(self.width)).text_size(size).child(banner_box(look.background, look.border));
         if let Some(path) = icon_path {

@@ -532,7 +532,8 @@ impl PushDialog {
         .left_0()
         .size_full();
         let (width, height) = self.details_viewport.get();
-        let (panel, _) = commit_details::render_in(details, &self.details_refs, width, Some(height), false, window, cx);
+        let (panel, _) =
+            commit_details::render_in(details, &self.details_refs, width, Some(height), false, &self.details_scroll, window, cx);
         div()
             .relative()
             .size_full()

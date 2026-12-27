@@ -56,7 +56,7 @@ pub struct TextFieldKey {
 }
 
 /// The field's key context, under the editor keymap's "Editor": its bindings come first.
-const KEY_CONTEXT: &str = "TextField";
+pub(crate) const KEY_CONTEXT: &str = "TextField";
 /// What a text area has besides, one that takes tabs, and one that takes Enter.
 pub(crate) const AREA_KEY_CONTEXT: &str = "TextArea";
 const TABS_KEY_CONTEXT: &str = "TextAreaTabs";
@@ -66,7 +66,7 @@ const TAB_SIZE: f32 = 8.;
 /// What a password field shows for each character: `DarculaPasswordFieldUI.installDefaults` on macOS, `JPasswordField`'s own elsewhere.
 const ECHO: char = if cfg!(target_os = "macos") { '•' } else { '*' };
 /// The part of its color that the caret of a text has that is only read, as the reference draws it.
-const READ_ONLY_CARET: f32 = 64. / 255.;
+pub(crate) const READ_ONLY_CARET: f32 = 64. / 255.;
 /// `TextField.caretBlinkRate`.
 const BLINK_RATE: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -198,7 +198,8 @@ pub fn bind_keys(cx: &mut App) {
     }
 }
 
-use crate::words::{java_next_word as next_word, java_previous_word as previous_word, java_word_at as word_at};
+use crate::text_moves::{Moves, selected_by_presses};
+use crate::words::{java_next_word as next_word, java_previous_word as previous_word};
 
 /// A change Swing's undo manager keeps as one step (`AbstractDocument.DefaultDocumentEvent` under
 /// `SwingUndoUtil`'s `UndoManager`): text inserted or removed at a character offset. Replacing
@@ -276,14 +277,15 @@ thread_local! {
 /// `JTextComponent`'s: its selection, caret (character offsets) and text.
 pub fn describe_focused(window: &Window, cx: &App) -> Option<String> {
     let fields: Vec<_> = FIELDS.with_borrow(|fields| fields.iter().filter_map(|field| field.upgrade()).collect());
-    fields.into_iter().find(|field| field.read(cx).focus_handle.is_focused(window)).map(|field| {
+    let focused = fields.into_iter().find(|field| field.read(cx).focus_handle.is_focused(window)).map(|field| {
         let field = field.read(cx);
         let (start, end) = match field.anchor {
             Some(anchor) => (anchor.min(field.caret), anchor.max(field.caret)),
             None => (field.caret, field.caret),
         };
         format!("selectionStart={start} selectionEnd={end} caretPos={} text='{}'", field.caret, field.shown())
-    })
+    });
+    focused.or_else(|| crate::selectable_text::describe_focused(window, cx))
 }
 
 /// How far a `JTextField` scrolls its text, all in whole pixels, to show its caret: `FieldView.adjustAllocation` keeps the
@@ -944,7 +946,6 @@ impl TextField {
         let (start, end) = self.selection();
         let has_selection = start != end;
         let len = self.len();
-        let (line_start, line_end) = self.row_at(self.caret);
         let action = match key.action.as_ref() {
             action if self.is_password => match action {
                 // `PasswordField.focusInputMap`: Basic's goes to the ends where a field's goes by words, Aqua's has nothing there.
@@ -965,17 +966,6 @@ impl TextField {
             action => action,
         };
         match action {
-            // `NextVisualPositionAction`: a selection collapses to the side moved toward.
-            "caret-backward" if has_selection => self.move_to(start, false, cx),
-            "caret-forward" if has_selection => self.move_to(end, false, cx),
-            "caret-backward" => self.move_to(self.caret.saturating_sub(1), false, cx),
-            "caret-forward" => self.move_to(self.caret + 1, false, cx),
-            "selection-backward" => self.move_to(self.caret.saturating_sub(1), true, cx),
-            "selection-forward" => self.move_to(self.caret + 1, true, cx),
-            "caret-previous-word" => self.move_to(previous_word(&chars, self.caret), false, cx),
-            "caret-next-word" => self.move_to(next_word(&chars, self.caret), false, cx),
-            "selection-previous-word" => self.move_to(previous_word(&chars, self.caret), true, cx),
-            "selection-next-word" => self.move_to(next_word(&chars, self.caret), true, cx),
             // A text area's Up and Down (`TextArea.focusInputMap`).
             _ if self.multiline && matches!(key.key.as_ref(), "up" | "down" | "shift-up" | "shift-down") => {
                 self.move_line(key.key.ends_with("down"), key.key.starts_with("shift"), cx);
@@ -991,24 +981,7 @@ impl TextField {
                 window.focus_next(cx);
                 return;
             }
-            "caret-begin-line" => self.move_to(line_start, false, cx),
-            "caret-end-line" => self.move_to(line_end, false, cx),
-            // Aqua's: to the end of the line, and from there on to the next one's.
-            "caret-begin-line-and-up" if self.caret > line_start => self.move_to(line_start, false, cx),
-            "caret-begin-line-and-up" => self.move_to(self.row_at(self.caret.saturating_sub(1)).0, false, cx),
-            "caret-end-line-and-down" if self.caret < line_end => self.move_to(line_end, false, cx),
-            "caret-end-line-and-down" => self.move_to(self.row_at((self.caret + 1).min(len)).1, false, cx),
-            "selection-begin-line" => self.move_to(line_start, true, cx),
-            "selection-end-line" => self.move_to(line_end, true, cx),
-            "caret-begin" => self.move_to(0, false, cx),
-            "caret-end" => self.move_to(len, false, cx),
-            // Aqua's page moves in one line: none, and with Shift a selection to the start,
-            // either way (`VerticalPageAction` finds the start for a point a page off the line).
-            "aqua-page-up" | "aqua-page-down" => {}
-            "selection-begin" | "selection-page-up" | "selection-page-down" | "selection-page-left" => self.move_to(0, true, cx),
-            "selection-end" | "selection-page-right" => self.move_to(len, true, cx),
             "select-all" => self.select_all(cx),
-            "unselect" => self.move_to(self.caret, false, cx),
             "copy-to-clipboard" | "cut-to-clipboard" if has_selection => {
                 let text: String = chars[start..end].iter().collect();
                 crate::clipboard::write(text, cx);
@@ -1041,7 +1014,13 @@ impl TextField {
             }
             "undo" => self.undo(cx),
             "redo" => self.redo(cx),
-            _ => {}
+            action => {
+                let row_at = |index| self.row_at(index);
+                let moved = Moves { chars: &chars, caret: self.caret, selection: (start, end), row_at: &row_at }.by_key(action);
+                if let Some((target, extend)) = moved {
+                    self.move_to(target, extend, cx);
+                }
+            }
         }
         self.show_caret(cx);
     }
@@ -1120,10 +1099,6 @@ impl TextField {
             id @ ("EditorPreviousWord" | "EditorPreviousWordWithSelection") if self.is_password => {
                 self.move_to(0, id.ends_with("Selection"), cx)
             }
-            "EditorNextWord" => self.move_to(next_word(self.caret), false, cx),
-            "EditorNextWordWithSelection" => self.move_to(next_word(self.caret), true, cx),
-            "EditorPreviousWord" => self.move_to(previous_word(self.caret), false, cx),
-            "EditorPreviousWordWithSelection" => self.move_to(previous_word(self.caret), true, cx),
             id @ ("EditorUp" | "EditorDown" | "EditorUpWithSelection" | "EditorDownWithSelection") if self.line_count() > 1 => {
                 self.move_line(id.starts_with("EditorDown"), id.ends_with("Selection"), cx);
                 return;
@@ -1132,14 +1107,6 @@ impl TextField {
                 self.move_page(id.starts_with("EditorPageDown"), id.ends_with("Selection"), cx);
                 return;
             }
-            "EditorLineStart" => self.move_to(line_start, false, cx),
-            "EditorLineStartWithSelection" => self.move_to(line_start, true, cx),
-            "EditorLineEnd" => self.move_to(line_end, false, cx),
-            "EditorLineEndWithSelection" => self.move_to(line_end, true, cx),
-            "EditorTextStart" => self.move_to(0, false, cx),
-            "EditorTextStartWithSelection" => self.move_to(0, true, cx),
-            "EditorTextEnd" => self.move_to(len, false, cx),
-            "EditorTextEndWithSelection" => self.move_to(len, true, cx),
             "EditorEscape" if self.escape(cx) => {}
             "$SelectAll" => self.select_all(cx),
             "EditorSelectLine" | "EditorSelectSingleLineAtCaret" => self.select_range(line_start, line_end, cx),
@@ -1217,9 +1184,14 @@ impl TextField {
             }
             "$Undo" => self.undo(cx),
             "$Redo" => self.redo(cx),
-            _ => {
-                cx.propagate();
-                return;
+            id => {
+                let row_at = |index| self.line_at(index);
+                let moved = Moves { chars: &chars, caret: self.caret, selection: (start, end), row_at: &row_at }.by_action(id);
+                let Some((target, extend)) = moved else {
+                    cx.propagate();
+                    return;
+                };
+                self.move_to(target, extend, cx);
             }
         }
         self.show_caret(cx);
@@ -1254,24 +1226,20 @@ impl TextField {
         let index = self.index_at(event.position);
         // `DefaultCaret`: a press puts the caret there (shift extends the selection), a second
         // selects the word there (`selectWord`), a third the line (`selectLine`). Dragged on, it selects from there.
-        let from = match event.click_count {
-            2 => {
-                let chars: Vec<char> = self.text.chars().collect();
-                // `BasicPasswordFieldUI.installKeyboardActions` has `select-line` for this too.
-                let (start, end) = if self.is_password { (0, chars.len()) } else { word_at(&chars, index) };
+        let chars: Vec<char> = self.text.chars().collect();
+        let selected = match event.click_count {
+            // `BasicPasswordFieldUI.installKeyboardActions` has `select-line` for this too.
+            2 if self.is_password => Some(((0, chars.len()), 0)),
+            presses => selected_by_presses(&chars, index, presses, self.row_at(index)),
+        };
+        let from = match selected {
+            Some(((start, end), from)) => {
                 self.anchor = Some(start);
                 self.caret = end;
                 self.show_caret(cx);
-                start
+                from
             }
-            count if count >= 3 => {
-                let (start, end) = self.row_at(index);
-                self.anchor = Some(start);
-                self.caret = end;
-                self.show_caret(cx);
-                index
-            }
-            _ => {
+            None => {
                 self.move_to(index, event.modifiers.shift, cx);
                 self.anchor.unwrap_or(index)
             }

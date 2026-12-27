@@ -15,6 +15,7 @@ use gpui::{
 use crate::button::Button;
 use crate::html::{self, HtmlStyle};
 use crate::scrollbar::{Scrollbar, vertical_pane};
+use crate::selectable_text::{Selectable, SelectableKind};
 use crate::text_metrics::java_string_width;
 use crate::{ActiveTheme, FontMetrics, button, wrapped_text};
 
@@ -218,6 +219,8 @@ pub struct AlertDialog {
     focus_handle: FocusHandle,
     /// The options' buttons' focus handles.
     button_focus: Vec<FocusHandle>,
+    /// The title's and the message's.
+    text_focus: [FocusHandle; 2],
 }
 
 impl Focusable for AlertDialog {
@@ -317,11 +320,15 @@ impl Message {
         }
     }
 
-    fn render(&self, cx: &App) -> gpui::Div {
+    fn render(&self, focus_handle: &FocusHandle, cx: &App) -> gpui::Div {
         // `BrowserHyperlinkListener`.
         let open = std::rc::Rc::new(|url: &SharedString, _: &mut Window, cx: &mut App| cx.open_url(url));
         let text = wrapped_text::WrappedText::new(self.runs.clone(), self.width, cx.theme().ui_font_size);
-        let text = text.break_words().links(self.links.clone(), open);
+        let text = text.break_words().links(self.links.clone(), open).selectable(Selectable {
+            scroll: Some(self.scroll.clone()),
+            focus_handle: Some(focus_handle.clone()),
+            ..Selectable::new("alert-message-text", SelectableKind::EditorPane)
+        });
         let place = div().w(px(self.width)).h(px(self.height));
         if self.text_height <= self.height {
             return place.child(text);
@@ -388,6 +395,7 @@ impl AlertDialog {
                 on_close: Some(on_close),
                 focus_handle: cx.focus_handle(),
                 button_focus: (0..option_count).map(|_| cx.focus_handle()).collect(),
+                text_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             });
             let focus = dialog.read(cx).button_focus.get(preferred).cloned().unwrap_or_else(|| dialog.focus_handle(cx));
             window.focus(&focus, cx);
@@ -506,15 +514,19 @@ impl Render for AlertDialog {
                     }
                 }))
         });
+        // A text pane too, though of one line.
+        let title_size = theme.ui_font_size + px(1.);
+        let run = wrapped_text::Run::new(self.title.clone(), font.clone().bold(), foreground);
+        let title_width = java_string_width(&run.text, &run.font, title_size, window);
+        let title_text = wrapped_text::WrappedText::new(vec![run], f32::from(title_width) + 1., title_size);
         let title = not_draggable(div())
             .absolute()
             .left(px(text_x))
-            .top(title.top_for_baseline(title.label_baseline(TOP as i32, title.height)))
-            .line_height(title.line_height())
-            .whitespace_nowrap()
-            .font_weight(FontWeight::BOLD)
-            .text_size(theme.ui_font_size + px(1.))
-            .child(self.title.clone());
+            .top(px((title.label_baseline(TOP as i32, title.height) - title.ascent) as f32))
+            .child(title_text.selectable(Selectable {
+                focus_handle: Some(self.text_focus[0].clone()),
+                ..Selectable::new("alert-title", SelectableKind::EditorPane)
+            }));
         div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -537,7 +549,7 @@ impl Render for AlertDialog {
             .child(not_draggable(div()).absolute().left(px(LEFT)).top(px(TOP)).child(crate::icon(self.icon.path()).size(px(ICON_SIZE))))
             .child(title)
             // The message's text pane, over the panel.
-            .child(not_draggable(self.message.render(cx)).absolute().left(px(text_x)).top(px(message_top)))
+            .child(not_draggable(self.message.render(&self.text_focus[1], cx)).absolute().left(px(text_x)).top(px(message_top)))
             .children(check_box)
             .child(div().absolute().right(px(RIGHT)).top(px(buttons_top)).flex().children(buttons))
             .children(help)

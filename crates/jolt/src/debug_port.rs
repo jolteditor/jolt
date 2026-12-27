@@ -459,7 +459,9 @@ impl State {
                 "fieldstate" => {
                     // fieldstate: the focused text field's selection, caret and text, as the
                     // reference's `textfield` reports them.
-                    return jolt_ui::text_field::describe_focused(window, cx).ok_or_else(|| "no focused text field".into());
+                    let state = jolt_ui::text_field::describe_focused(window, cx).ok_or("no focused text field")?;
+                    // A reply is one line.
+                    return Ok(state.replace('\n', "\\n"));
                 }
                 "logsel" => {
                     // logsel: the Git log table's selection, as the reference's `tablesel`.

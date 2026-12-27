@@ -2866,5 +2866,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   spares the others while Alt is held (`ToolWindowHeader`), and Java reports the middle button as Alt (`BUTTON2_MASK` is `ALT_MASK`).
   On the title and the tabs both hide or close just that. Nothing says that either does something. A tab that was pressed closes as the
   button is let go, even after the mouse has left it (`ToolWindowContentUi.initMouseListeners`).
-- **Jolt:** the same (`window_actions.rs`, `hides_side`; `press.rs`, `CloseClicks`).
+- **Jolt:** the same (`window_actions.rs`, `hides_side`; `press.rs`, `Releases`).
 - **Fork:** the same for both buttons everywhere on the header, the whole side with a modifier only; no closing once the mouse has left.
+
+### Texts that can be copied treat their selection in three ways
+
+- **IntelliJ:** once something else has the focus, a copyable label gives its selection up (`JBLabel.setCopyable`), the text of a
+  banner, a notification or a message dialog hides it until the focus is back (`JEditorPane`), and a text pane of
+  `Messages.configureMessagePaneUi` keeps it in gray on macOS (`JTextPane` with the system's look). Links lose their color in the
+  selection in the first two only. The cursor is the arrow in all of them, so nothing tells that the text can be selected.
+- **Jolt:** the same (`selectable_text.rs`, `SelectableKind`).
+- **Fork:** one way for all: a gray selection without the focus, and the text cursor over the text.

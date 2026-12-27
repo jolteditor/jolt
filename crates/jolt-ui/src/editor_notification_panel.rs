@@ -12,14 +12,16 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
-    canvas, div, prelude::*, px,
+    App, Bounds, ClickEvent, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
+    Styled, Window, canvas, div, prelude::*, px,
 };
 
 use crate::current_theme::editor_tabs;
 use crate::help_tooltip::HelpTooltip;
 use crate::hyperlink_label::HyperlinkLabel;
-use crate::text_metrics::java_string_width;
+use crate::selectable_text::{Selectable, SelectableKind};
+use crate::text_metrics::{java_advances_width, java_string_width};
+use crate::wrapped_text::{self, Run, WrappedText};
 use crate::{ActiveTheme, FontMetrics, Insets, Theme, icon};
 
 /// The icons' size.
@@ -250,7 +252,23 @@ impl RenderOnce for EditorNotificationPanel {
         let id = self.id.clone();
         let width = window.use_keyed_state(SharedString::from(format!("{id}-width")), cx, |_, _| Rc::new(Cell::new(px(f32::MAX))));
         let width = width.read(cx).clone();
+        let font_size = cx.theme().ui_font_size;
         let truncated = needed > width.get();
+        // `JBLabel.paint`: up to a character before where the dots start, not in the middle of one.
+        let shown = truncated.then(|| {
+            const ELLIPSIS: &str = "...";
+            let dots = java_string_width(ELLIPSIS, &font, font_size, window);
+            let mut ends: Vec<Pixels> = vec![px(0.)];
+            for ch in self.text.chars() {
+                let advance = java_advances_width(ch.encode_utf8(&mut [0; 4]), &font, font_size, window);
+                ends.push(*ends.last().expect("the start") + advance);
+            }
+            let room = width.get() - dots;
+            let closest = (0..ends.len()).min_by_key(|at| (ends[*at] - room).abs()).unwrap_or(0);
+            let end = (ends[closest.saturating_sub(1)] + px(0.5)).floor();
+            let dots = wrapped_text::text_at(ELLIPSIS, font.clone(), foreground, font_size, end.into(), metrics.ascent, cx);
+            (end, dots)
+        });
         let frame = |outset: f32| {
             div()
                 .absolute()
@@ -260,19 +278,27 @@ impl RenderOnce for EditorNotificationPanel {
                 .h(px(height - frame_y - (bottom - 1.)))
                 .rounded(px(arc / 2. + outset))
         };
+        // The panel is as wide as its pane, which only a frame tells.
+        let measure = move |area: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+            let before = width.replace(area.size.width);
+            if (needed > before) != (needed > area.size.width) || needed > before && before != area.size.width {
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        };
+        let run = Run::new(self.text.clone(), font.clone(), foreground);
+        let text = WrappedText::new(vec![run], f32::from(needed) + 1., font_size);
+        let text = text.selectable(Selectable::new(SharedString::from(format!("{id}-selection")), SelectableKind::Label));
         let mut label = div()
             .id(SharedString::from(format!("{id}-text")))
             .absolute()
             .left(px(text_x))
-            .top(px(row_y) + metrics.top_for_baseline(metrics.label_baseline(0, row as i32)))
+            .top(px(row_y + (metrics.label_baseline(0, row as i32) - metrics.ascent) as f32))
             .right(px(right + links + LABEL_RIGHT))
-            .line_height(metrics.line_height())
-            .whitespace_nowrap()
+            .h(px(metrics.height as f32))
             .overflow_hidden()
-            .text_ellipsis()
-            .text_color(foreground)
-            .child(canvas(move |area, _, _| width.set(area.size.width), |_, _, _, _| {}).absolute().size_full())
-            .child(self.text.clone());
+            .child(canvas(measure, |_, _, _, _| {}).absolute().size_full())
+            .child(div().h_full().overflow_hidden().when_some(shown.as_ref(), |text, (end, _)| text.w(*end)).child(text))
+            .children(shown.map(|(_, dots)| dots));
         // `updateTextLabelTooltip`.
         if truncated {
             label = HelpTooltip::new(self.text.clone()).install_on(label, SharedString::from(format!("{id}-text")), window, cx);

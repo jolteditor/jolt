@@ -15,6 +15,7 @@ use std::cmp::Ordering;
 use chrono::{Local, TimeZone as _};
 use gpui::{AnyElement, App, Hsla, IntoElement, ParentElement as _, Styled, Window, canvas, div, px};
 use jolt_git::{CommitDetails as GitDetails, RefKind};
+use jolt_ui::selectable_text::{Selectable, SelectableKind};
 use jolt_ui::wrapped_text::{self, Run, WrappedText};
 use jolt_ui::{ActiveTheme as _, FontMetrics};
 
@@ -162,21 +163,30 @@ fn date_and_time(time: i64) -> (String, String) {
         .unwrap_or_default()
 }
 
-/// The panel for `details` in `width`, and its height.
-pub fn render(details: &Details, refs: &RefsState, width: f32, window: &Window, cx: &App) -> (AnyElement, f32) {
-    render_in(details, refs, width, None, true, window, cx)
+/// The panel for `details` in `width`, and its height. `scroll` is the pane it is in.
+pub fn render(
+    details: &Details,
+    refs: &RefsState,
+    width: f32,
+    scroll: &gpui::ScrollHandle,
+    window: &Window,
+    cx: &App,
+) -> (AnyElement, f32) {
+    render_in(details, refs, width, None, true, scroll, window, cx)
 }
 
 /// The panel as a scroll pane shows it straight in its viewport (`ViewportLayout` stretches a
 /// view shorter than the viewport to fill it): `viewport` tall at least, its rows sharing the
 /// rest. Without `refs_set`, the references were never set (`setRefs`), so their panels stay
 /// visible, empty.
+#[allow(clippy::too_many_arguments)]
 pub fn render_in(
     details: &Details,
     refs: &RefsState,
     width: f32,
     viewport: Option<f32>,
     refs_set: bool,
+    scroll: &gpui::ScrollHandle,
     window: &Window,
     cx: &App,
 ) -> (AnyElement, f32) {
@@ -238,6 +248,11 @@ pub fn render_in(
     let message_lines = wrapped_text::layout(&message_runs, message_width, editor_size, false, window, cx);
     let author_lines = wrapped_text::layout(&author_runs, message_width, size, true, window, cx);
 
+    let selectable = |part: &'static str| {
+        let id = gpui::SharedString::from(format!("commit-{}-{part}", details.hash));
+        Selectable { scroll: Some(scroll.clone()), ..Selectable::new(id, SelectableKind::EditorPane) }
+    };
+
     // The panel's rows, each with its preferred height (a MigLayout column, `flowY`).
     let mut rows: Vec<(AnyElement, f32)> = Vec::new();
 
@@ -248,7 +263,7 @@ pub fn render_in(
             .pt(px(EXTERNAL_BORDER))
             .pl(px(SIDE_BORDER))
             .pb(px(INTERNAL_BORDER))
-            .child(WrappedText::new(message_runs, message_width, editor_size))
+            .child(WrappedText::new(message_runs, message_width, editor_size).laid_out(message_lines).selectable(selectable("message")))
             .into_any_element(),
         EXTERNAL_BORDER + message_height + INTERNAL_BORDER,
     ));
@@ -281,7 +296,7 @@ pub fn render_in(
             .pt(px(INTERNAL_BORDER))
             .pl(px(SIDE_BORDER))
             .pb(px(INTERNAL_BORDER))
-            .child(WrappedText::new(author_runs, message_width, size).break_words())
+            .child(WrappedText::new(author_runs, message_width, size).laid_out(author_lines).selectable(selectable("author")))
             .children(email_marks)
             .into_any_element(),
         INTERNAL_BORDER + author_height + INTERNAL_BORDER,

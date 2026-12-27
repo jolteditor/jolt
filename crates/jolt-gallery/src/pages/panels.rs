@@ -260,6 +260,10 @@ pub fn banners(_: &mut Window, _: &mut App) -> Content {
                 "Over an editor",
                 vec![
                     still("Information", wide(banner("info", Status::Info, "The file changed on the disk."))),
+                    still("Cut off", {
+                        let text = "The file changed on the disk, and so did what is shown here.";
+                        div().w(px(300.)).child(banner("cut-off", Status::Info, text).flat())
+                    }),
                     still("Warning", wide(banner("warning", Status::Warning, "This file is generated. Changes to it will be lost."))),
                     still("From edge to edge", wide(banner("flat", Status::Info, "The file changed on the disk.").flat())),
                 ],

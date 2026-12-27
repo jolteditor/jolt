@@ -899,6 +899,20 @@ chooses its viewer with one.
   and the bar's edge, with every button.
 - **Not checked:** dividers with a real mouse; Windows and Linux.
 
+#### Texts to select and copy
+
+- **Works:** the texts of notifications, banners over an editor and in a panel, message dialogs, the trust question and a commit's
+  details can be selected and copied: by a drag, a double or triple click and ⇧-click, and with the keys of a text field. A drag that
+  begins on a link selects, a click follows it. A notification's text can't be selected while it is folded, and a long one scrolls
+  with the drag. On Linux the middle button pastes what is selected. In dialogs Tab goes to these texts too, elsewhere it passes over
+  them.
+- **Differs:** Select All copies the text alone; IntelliJ puts a line break in front of it.
+- **Missing:** the same in documentation popups, in the names of branches and tags of a commit's details, and in the crash report's
+  texts; ⌘T and ⌘Space, which go through the links of a text and open them.
+- **Checked:** against the reference: clicks and drags in and around the text, which keys move the caret, the look in both themes with
+  a part selected, with and without the focus, and a banner whose text is cut off. In Jolt by tests.
+- **Not checked:** a real mouse; Windows and Linux.
+
 #### Main toolbar
 
 - **Works:**
@@ -1055,7 +1069,7 @@ chooses its viewer with one.
 - **Checked** against the reference, light and dark: the line for older ones, for one and for two kinds, and which of six rows of
   notifications it folds; a text of 14 lines shortened and whole, one of eight whole.
 - **Differs:** over a button the mouse is always an arrow (see fork-candidates). A middle click on the line for older ones leaves no gap.
-- **Missing:** selecting and copying a whole text (`TextCaret`); the Notifications tool window is empty, so the line for older ones can't open it yet; the balloon's Settings opens an
+- **Missing:** the Notifications tool window is empty, so the line for older ones can't open it yet; the balloon's Settings opens an
   empty page.
 
 #### Crash reports

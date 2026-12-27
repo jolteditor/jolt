@@ -1,17 +1,21 @@
 //! Text and icons.
 
+use std::rc::Rc;
+
 use gpui::{App, FontWeight, ParentElement as _, SharedString, Styled as _, Window, canvas, div, px};
 use jolt_ui::badge::{Badge, BadgeColor};
 use jolt_ui::bookmark_icon::{BookmarkIcon, BookmarkIconSize};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
+use jolt_ui::html::{self, HtmlStyle};
+use jolt_ui::selectable_text::{Selectable, SelectableKind};
 use jolt_ui::shortcut_text::ShortcutsCell;
 use jolt_ui::text_effect::{self, Effect, Metrics};
 use jolt_ui::text_icon::TextIcon;
 use jolt_ui::wrapped_text::{Run, WrappedText};
 use jolt_ui::{ActiveTheme as _, FontMetrics, current_theme, fonts, icon, icon_row};
 
-use crate::gallery::Content;
-use crate::specimen::{section, still};
+use crate::gallery::{Content, say};
+use crate::specimen::{Specimen, draggable, section, still};
 
 const LONG: &str = "Text goes on the next line where it doesn't fit. A word longer than a line, such as \
                     aVeryLongNameOfSomethingInAProgramThatNobodyWouldWrite, breaks only if asked to.";
@@ -65,6 +69,15 @@ pub fn text(_: &mut Window, _: &mut App) -> Content {
                 ],
             ),
             section(
+                "To select and copy",
+                vec![
+                    selectable("Label", SelectableKind::Label, 260., cx),
+                    selectable("Editor pane", SelectableKind::EditorPane, 200., cx),
+                    selectable("Text pane", SelectableKind::TextPane, 200., cx),
+                ],
+            )
+            .note("With the mouse or the keys. They differ in what happens to the selection once something else has the focus."),
+            section(
                 "Effects",
                 vec![
                     still("Underscore", effect(Effect::LineUnderscore)),
@@ -90,6 +103,21 @@ pub fn text(_: &mut Window, _: &mut App) -> Content {
             ),
         ]
     })
+}
+
+fn selectable(name: &'static str, kind: SelectableKind, width: f32, cx: &App) -> Specimen {
+    let theme = cx.theme();
+    let font = fonts::ui_font(&theme.ui_font_family);
+    let style = HtmlStyle {
+        bold: font.clone().bold(),
+        font,
+        color: theme.color_or("EditorPane.foreground", 0xBFBFBF),
+        link: theme.color_or("Link.activeForeground", 0x548AF7),
+    };
+    let html = "One two <b>three</b> four five six<br>seven <a href='link'>a link</a> eight nine ten eleven twelve<br>A new line here.";
+    let (runs, links): (Vec<_>, Vec<_>) = html::runs(html, &style).into_iter().map(|run| (run.run, run.link)).unzip();
+    let text = WrappedText::new(runs, width, theme.ui_font_size).links(links, Rc::new(|_, _, cx| say("Followed the link", cx)));
+    draggable(name, text.selectable(Selectable::new(name, kind))).mouse_at(30., 8.).then_mouse_at(70., 42.)
 }
 
 pub fn icons(_: &mut Window, _: &mut App) -> Content {

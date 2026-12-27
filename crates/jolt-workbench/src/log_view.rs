@@ -3604,7 +3604,7 @@ impl GitLogView {
                 list = list.child(line());
                 height += 1.;
             }
-            let (panel, panel_height) = commit_details::render(details, refs, width, window, cx);
+            let (panel, panel_height) = commit_details::render(details, refs, width, &self.details_scroll, window, cx);
             list = list.child(panel);
             height += panel_height;
         }

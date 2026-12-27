@@ -14,11 +14,12 @@
 //! its tallest font, with no spacing between lines.
 
 use gpui::{
-    App, Font, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, div, px,
+    App, Font, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled, StyledText, Window, div, px,
 };
 
 use crate::link_label::html_underline;
+use crate::selectable_text::{Selectable, Selection};
 use crate::text_metrics::{FontMetrics, TextSource, java_advances_width, java_string_width};
 
 /// The text of a run that is an icon.
@@ -500,13 +501,22 @@ pub struct WrappedText {
     /// Each run's link, and what a click on one does.
     links: Vec<Option<SharedString>>,
     open: Option<OpenLink>,
+    /// See [`Self::selectable`].
+    selectable: Option<Selectable>,
+    /// See [`Self::laid_out`].
+    lines: Option<Vec<Line>>,
 }
 
 type OpenLink = std::rc::Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 
 impl WrappedText {
     pub fn new(runs: Vec<Run>, width: f32, size: Pixels) -> Self {
-        Self { runs, width, size, break_words: false, line_height: None, links: Vec::new(), open: None }
+        Self { runs, width, size, break_words: false, line_height: None, links: Vec::new(), open: None, selectable: None, lines: None }
+    }
+
+    /// Draws lines that were laid out already.
+    pub fn laid_out(self, lines: Vec<Line>) -> Self {
+        Self { lines: Some(lines), ..self }
     }
 
     /// Lines so many times as tall as the font ([`layout_spaced`]).
@@ -527,38 +537,56 @@ impl WrappedText {
         (self.links, self.open) = (links, Some(open));
         self
     }
+
+    /// The text can be selected and copied.
+    pub fn selectable(self, how: Selectable) -> Self {
+        Self { selectable: Some(how), ..self }
+    }
 }
 
 impl RenderOnce for WrappedText {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let lines = layout_spaced(&self.runs, self.width, self.size, self.break_words, self.line_height, window, cx);
-        let mut text = div().relative().w(px(self.width)).h(px(height(&lines))).text_size(self.size);
-        for line in &lines {
-            for (piece, place) in line.pieces.iter().cloned().zip(1..) {
-                let baseline = (line.top + line.ascent) as i32;
-                let (run, width) = (piece.run, piece.width);
-                let size = self.runs[run].size.unwrap_or(self.size);
-                let line_under = underline_at(&piece.font, piece.color, size, width, window, cx);
-                let content = text_at(piece.text, piece.font, piece.color, size, piece.x, baseline, cx);
-                let link = self.links.get(run).cloned().flatten().zip(self.open.clone());
-                text = match link {
-                    None => text.child(content),
-                    Some((link, open)) => {
-                        let id = (line.top as usize) * 1000 + place;
-                        let group = SharedString::from(format!("link-{id}"));
-                        text.child(
-                            content
-                                .id(("link", id))
-                                .group(group.clone())
-                                .cursor_pointer()
-                                .on_click(move |_, window, cx| open(&link, window, cx))
-                                .child(line_under(group)),
-                        )
-                    }
-                };
-            }
+        let lines =
+            self.lines.unwrap_or_else(|| layout_spaced(&self.runs, self.width, self.size, self.break_words, self.line_height, window, cx));
+        let selection = self.selectable.map(|how| Selection::new(how, &lines, &self.runs, self.size, window, cx));
+        let place = div().relative().w(px(self.width)).h(px(height(&lines)));
+        let mut text = div().relative().size_full().text_size(self.size);
+        let pieces = lines.iter().flat_map(|line| line.pieces.iter().zip(1..).map(move |(piece, place)| (line, piece.clone(), place)));
+        for (index, (line, piece, place)) in pieces.enumerate() {
+            let baseline = (line.top + line.ascent) as i32;
+            let (run, width) = (piece.run, piece.width);
+            let size = self.runs[run].size.unwrap_or(self.size);
+            let line_under = underline_at(&piece.font, piece.color, size, width, window, cx);
+            let colored = selection.as_ref().and_then(|selection| selection.colored(index, &piece.text));
+            let highlights = colored.map(|(range, color)| (range, HighlightStyle { color: Some(color), ..Default::default() }));
+            let shown = StyledText::new(piece.text).with_highlights(highlights);
+            let content = text_at(shown, piece.font, piece.color, size, piece.x, baseline, cx);
+            let link = self.links.get(run).cloned().flatten().zip(self.open.clone());
+            text = match link {
+                None => text.child(content),
+                Some((link, open)) => {
+                    let id = (line.top as usize) * 1000 + place;
+                    let group = SharedString::from(format!("link-{id}"));
+                    let follows = selection.as_ref().map(Selection::follows_links);
+                    text.child(
+                        content
+                            .id(("link", id))
+                            .group(group.clone())
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if follows.as_ref().is_none_or(|follows| follows(cx)) {
+                                    open(&link, window, cx)
+                                }
+                            })
+                            .child(line_under(group)),
+                    )
+                }
+            };
         }
-        text
+        match selection {
+            Some(selection) => selection.wrap(place, text, cx),
+            None => place.child(text),
+        }
     }
 }
 
@@ -577,7 +605,7 @@ pub(crate) fn underline_at(
 }
 
 /// Text on one line whose baseline is at `baseline`.
-pub fn text_at(text: SharedString, font: Font, color: Hsla, size: Pixels, x: f32, baseline: i32, cx: &App) -> gpui::Div {
+pub fn text_at(text: impl IntoElement, font: Font, color: Hsla, size: Pixels, x: f32, baseline: i32, cx: &App) -> gpui::Div {
     let (top, line_height) = FontMetrics::new(&font.family, size, font.weight, cx).whole_line(baseline);
     div()
         .absolute()

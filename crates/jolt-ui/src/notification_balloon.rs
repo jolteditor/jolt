@@ -33,10 +33,11 @@ use crate::list_popup::{ListEntry, ListItem, ListPopup};
 use crate::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuItem};
 use crate::press::is_close_press;
 use crate::scrollbar::{Scrollbar, gradient_edges, vertical_pane};
+use crate::selectable_text::{Selectable, SelectableKind};
 use crate::shadow::{HiddenSide, Shadow, gradient_rect};
 use crate::text_metrics::{centered, clip_string, java_string_width};
 use crate::unported::Unported as _;
-use crate::wrapped_text::{self, Run};
+use crate::wrapped_text::{self, Run, WrappedText};
 use crate::{ActiveTheme, FontMetrics, Theme};
 
 /// `NotificationType`, which picks the icon (`NotificationsUtil.getIcon`, as the New UI maps
@@ -242,6 +243,7 @@ struct Geometry {
 
 struct ContentGeometry {
     y: f32,
+    runs: Vec<Run>,
     lines: Vec<wrapped_text::Line>,
     full_height: f32,
     /// The height shown: the lines' or, collapsed, as many lines as fit.
@@ -301,7 +303,7 @@ fn layout(notification: &Notification, expanded: bool, window: &Window, cx: &App
         let wrap = if natural > MAX_WIDTH { MAX_WIDTH_STYLE } else { center_width };
         let lines = wrapped_text::layout(&runs, wrap, size, true, window, cx);
         full_height = wrapped_text::height(&lines);
-        content = Some(lines);
+        content = Some((runs, lines));
     }
     let config = if has_title && has_content && has_actions
         || has_content && content_height(if has_title || has_actions { 1 } else { 2 }, theme, cx) < full_height
@@ -418,7 +420,7 @@ fn layout(notification: &Notification, expanded: bool, window: &Window, cx: &App
             top += config.title_actions;
         }
     }
-    let content = content.map(|lines| {
+    let content = content.map(|(runs, lines)| {
         // "..." over the last character of the last line shown (`getCollapsedTextEndLocation`): the space it wrapped at, or its
         // line break.
         let ellipsis = collapsed
@@ -431,7 +433,7 @@ fn layout(notification: &Notification, expanded: bool, window: &Window, cx: &App
                 Some((center_x + end.floor(), BORDER_TOP + top + line.top))
             })
             .flatten();
-        ContentGeometry { y: BORDER_TOP + top, lines, full_height, height: content_shown, ellipsis }
+        ContentGeometry { y: BORDER_TOP + top, runs, lines, full_height, height: content_shown, ellipsis }
     });
     let expand = collapsible.then(|| {
         let x = center_x + center_width - ICON_SIZE - RIGHT_ACTIONS_OFFSET;
@@ -908,24 +910,15 @@ impl NotificationBalloons {
             );
         }
         if let Some(content) = &geometry.content {
-            let mut text = div().relative().w(px(center_width)).h(px(content.full_height));
-            for line in &content.lines {
-                for piece in &line.pieces {
-                    let baseline = (line.top + line.ascent) as i32;
-                    text = text.child(
-                        div()
-                            .absolute()
-                            .left(px(piece.x))
-                            .top(metrics.top_for_baseline(baseline))
-                            .line_height(metrics.line_height())
-                            .whitespace_nowrap()
-                            .font(piece.font.clone())
-                            .text_size(size)
-                            .text_color(piece.color)
-                            .child(piece.text.clone()),
-                    );
-                }
-            }
+            let text = WrappedText::new(content.runs.clone(), center_width, size).laid_out(content.lines.clone());
+            // `TextCaret`: not while there is more of it than shows. Opened again nothing is selected (`text.select(0, 0)`).
+            let text = match geometry.expand.is_some() && !balloon.expanded {
+                true => text,
+                false => text.selectable(Selectable {
+                    scroll: Some(balloon.scroll.clone()),
+                    ..Selectable::new(("balloon-selection", id), SelectableKind::EditorPane)
+                }),
+            };
             let scrolls = balloon.expanded && content.height < content.full_height;
             // `CenteredLayoutWithActions`: a pane that scrolls ends a pixel before the border.
             let width = if scrolls { center_width - 1. } else { center_width };

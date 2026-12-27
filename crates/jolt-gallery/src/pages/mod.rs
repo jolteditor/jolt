@@ -109,7 +109,13 @@ pub const PAGES: &[Page] = &[
     page!("inline-banners", "Inline banners", PANELS, ["inline_banner"], panels::inline_banners),
     page!("banners", "Banners and titles", PANELS, ["editor_notification_panel", "title_panel"], panels::banners),
     page!("empty-text", "Empty text", PANELS, ["status_text"], panels::empty_text),
-    page!("text", "Text", TEXT, ["colored_text", "wrapped_text", "text_effect", "shortcut_text", "keymap_text"], text::text),
+    page!(
+        "text",
+        "Text",
+        TEXT,
+        ["colored_text", "selectable_text", "wrapped_text", "text_effect", "shortcut_text", "keymap_text"],
+        text::text
+    ),
     page!("icons", "Icons", TEXT, ["icon", "bookmark_icon", "text_icon", "badge"], text::icons),
     page!("colors", "Colors", THEME, ["theme", "current_theme"], theme::colors),
     page!("shadows", "Shadows", THEME, ["shadow"], theme::shadows),
@@ -151,6 +157,7 @@ const NOT_SHOWN: &[(&str, &str)] = &[
     ("strings", "text"),
     ("text_metrics", "measures text"),
     ("tree_state", "saves which nodes are expanded"),
+    ("text_moves", "where keys and presses take the caret of a text"),
     ("type_ahead", "typing the start of an item in lists and combo boxes"),
     ("ui_settings", "settings"),
     ("drop_target", "what trees and tables that rows are dropped on share"),

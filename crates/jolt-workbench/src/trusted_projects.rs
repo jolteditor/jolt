@@ -24,6 +24,7 @@ use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::dialog::{FocusNextComponent, FocusPreviousComponent};
 use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
 use jolt_ui::help_tooltip::HelpTooltip;
+use jolt_ui::selectable_text::{Selectable, SelectableKind};
 use jolt_ui::strings::shorten_text_with_symbol;
 use jolt_ui::text_metrics::java_text_width;
 use jolt_ui::wrapped_text::{self, Run, WrappedText};
@@ -340,16 +341,17 @@ impl Render for StartupDialog {
             .top(px(layout.buttons_top + (button::height(cx) - button::HELP_SIZE) / 2.))
             .child(jolt_ui::unported::wrap(HelpButton::new("trust-help"), true));
         let theme = cx.theme();
-        let text = |(runs, size): (Vec<Run>, Pixels), top: f32, focus: &FocusHandle| {
-            alert_dialog::not_draggable(div())
-                .track_focus(focus)
-                .absolute()
-                .left(px(text_x()))
-                .top(px(top))
-                .child(WrappedText::new(runs, text_width(), size).break_words())
+        let text = |id: &'static str, (runs, size): (Vec<Run>, Pixels), top: f32, focus: &FocusHandle| {
+            alert_dialog::not_draggable(div()).absolute().left(px(text_x())).top(px(top)).child(
+                WrappedText::new(runs, text_width(), size)
+                    .break_words()
+                    .selectable(Selectable { focus_handle: Some(focus.clone()), ..Selectable::new(id, SelectableKind::EditorPane) }),
+            )
         };
-        let texts =
-            [text(title_run(&self.title, cx), layout.title_top, &self.texts[0]), text(message_run(cx), layout.message_top, &self.texts[1])];
+        let texts = [
+            text("trust-title", title_run(&self.title, cx), layout.title_top, &self.texts[0]),
+            text("trust-message", message_run(cx), layout.message_top, &self.texts[1]),
+        ];
         div()
             .key_context(alert_dialog::KEY_CONTEXT)
             .track_focus(&self.focus_handle)
