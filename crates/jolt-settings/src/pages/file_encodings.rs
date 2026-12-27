@@ -582,6 +582,7 @@ mod tests {
         assert_eq!(mappings.rows[1].path, Path::new("/p/b10.txt"));
         assert_eq!(mappings.compare(PATH, 0, 1), Ordering::Greater);
         assert_eq!(mappings.compare(ENCODING, 0, 1), Ordering::Less);
-        assert_eq!(mappings.target(&mappings.rows[1]), (Some(".../".to_owned()), "b10.txt".to_owned()));
+        let folder = format!("...{}", std::path::MAIN_SEPARATOR);
+        assert_eq!(mappings.target(&mappings.rows[1]), (Some(folder), "b10.txt".to_owned()));
     }
 }
