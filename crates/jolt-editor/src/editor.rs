@@ -581,6 +581,16 @@ struct ShownHint {
     _keys: gpui::Subscription,
 }
 
+/// Where the caret goes in an editor that is still to get its size.
+#[derive(Clone, Copy)]
+enum FirstScroll {
+    /// `scrollToCaret(ScrollType.CENTER)`.
+    Center,
+    Top,
+    /// `scrollToCaret(ScrollType.RELATIVE)`.
+    Relative,
+}
+
 pub struct Editor {
     whole_occurrence: bool,
     wrap_occurrence: bool,
@@ -826,13 +836,10 @@ pub struct Editor {
     /// A file's editor's icons area starts at `START_ICON_AREA_WIDTH` and a gap follows it; a
     /// diff editor's line numbers take `DIFF_LINE_NUMBERS_COLOR` on the changes.
     kind: EditorKind,
-    /// An offset to put the caret at and center on once the editor has a size
-    /// (`scrollToCaret(ScrollType.CENTER)` on an editor not laid out yet).
-    center_pending: bool,
+    /// Where the caret goes in the view once the editor has a size.
+    once_shown: Option<FirstScroll>,
     /// How far below the top of the view the caret's row goes once the editor has a size ([`ViewState`]).
     from_top_pending: Option<f32>,
-    /// Its line goes to the view's top instead, for what IntelliJ centers in the empty view that it is until then.
-    top_pending: bool,
     /// The syntax tree being made in the background, or one that could not be.
     parsing: Option<gpui::Task<()>>,
     highlights: highlighting::Cache,
@@ -1450,8 +1457,15 @@ impl Editor {
         if self.painted.get().size.height > px(0.) {
             self.scroll_caret_to_center(cx);
         } else {
-            self.center_pending = true;
+            self.once_shown = Some(FirstScroll::Center);
         }
+    }
+
+    /// `scrollToCaret(ScrollType.RELATIVE)` as a text field gets the focus (`EditorTextField.requestFocus`), which has a
+    /// size only once it shows.
+    pub fn scroll_to_caret_once_shown(&mut self, cx: &mut Context<Self>) {
+        self.once_shown = Some(FirstScroll::Relative);
+        cx.notify();
     }
 
     /// `DiffUtil.moveCaret`: the caret to a line's start, one caret, nothing selected; it
@@ -1751,9 +1765,8 @@ impl Editor {
             programmatic: false,
             unseen: false,
             kind: EditorKind::MainEditor,
-            center_pending: false,
+            once_shown: None,
             from_top_pending: None,
-            top_pending: false,
             parsing: None,
             highlights: Default::default(),
         };
@@ -1959,7 +1972,7 @@ impl Editor {
         if self.painted.get().size.height > px(0.) {
             self.scroll_caret_to_center(cx);
         } else {
-            self.center_pending = true;
+            self.once_shown = Some(FirstScroll::Center);
         }
     }
 
@@ -3619,7 +3632,7 @@ impl Editor {
                 self.guard_completion(true);
                 self.perform_and_note(action, window, cx);
                 self.guard_completion(false);
-                self.follow_completion(window, cx);
+                self.follow_completion(action.id == "EditorBackSpace", window, cx);
             }
             completion::Handled::No => {
                 // `EscapeHandler` of a template, then of the hints.
@@ -4602,16 +4615,15 @@ impl Render for Editor {
         self.follow_rows(cx);
         self.keep_top_row(cx);
         self.update_search_marks(cx);
-        if self.center_pending || self.from_top_pending.is_some() {
+        if self.once_shown.is_some() || self.from_top_pending.is_some() {
             if self.painted.get().size.height > px(0.) {
-                let centers = std::mem::take(&mut self.center_pending);
+                let scroll = self.once_shown.take();
                 self.scroll_at_once();
-                if !centers {
-                    self.scroll_as_before(cx);
-                } else if std::mem::take(&mut self.top_pending) {
-                    self.scroll_caret_to_top(cx);
-                } else {
-                    self.scroll_caret_to_center(cx);
+                match scroll {
+                    None => self.scroll_as_before(cx),
+                    Some(FirstScroll::Center) => self.scroll_caret_to_center(cx),
+                    Some(FirstScroll::Top) => self.scroll_caret_to_top(cx),
+                    Some(FirstScroll::Relative) => self.scroll_to_caret(cx),
                 }
                 self.from_top_pending = None;
             } else {

@@ -745,6 +745,15 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `breaks_between` in `jolt-ui/src/wrapped_text.rs` follows the same rules.
 - **Fork:** break with Unicode's line breaking algorithm (UAX #14), which keeps those together.
 
+### The log's text popup doesn't always suggest branches
+
+- **IntelliJ:** in the Branch filter's Select… popup nothing is suggested after a separator at the very start of the text or right
+  behind one of another kind: the prefix is searched from the place after the last separator only if that isn't 0
+  (`BranchFilterPopupComponent.getCompletionPrefixProvider`). A `-` or `/` typed at the end of the text doesn't open the list,
+  though it does further on in it: the text isn't parsed again yet when `TypedAutoPopupImpl.isAutoPopup` looks for an element there.
+- **Jolt:** the same (`typed_branch` in `log_filters.rs`, `pop_up_for_typed` in `completion.rs`).
+- **Fork:** look behind any separator, and open the list for every character that can be in a name.
+
 ### Empty reference rows in the push dialog's commit details
 
 - **IntelliJ:** `PushLog` shows a commit in a `CommitDetailsPanel` but only calls `setCommit`, never

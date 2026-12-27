@@ -10,6 +10,9 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/completion/CompletionProgressIndicator.java
 // - platform/lang-impl/src/com/intellij/codeInsight/completion/DefaultCharFilter.java
 // - platform/lang-impl/src/com/intellij/codeInsight/editorActions/CompletionAutoPopupHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/TypedAutoPopupImpl.java
+// - platform/lang-impl/src/com/intellij/util/textCompletion/TextCompletionContributor.java
+// - platform/lang-impl/src/com/intellij/util/textCompletion/TextCompletionCharFilter.java
 // - platform/analysis-impl/src/com/intellij/codeInsight/completion/BaseCompletionLookupArranger.java
 // - platform/analysis-impl/src/com/intellij/codeInsight/completion/impl/CamelHumpMatcher.java
 // - platform/lsp-impl/src/impl/features/completion/LspCompletionItemInsertHandler.kt
@@ -196,6 +199,24 @@ pub trait CompletionProvider {
     fn suggests_after(&self, character: char, cx: &App) -> bool;
 }
 
+/// What to choose from in a text field that is only for that (`ValuesCompletionProvider`): nothing else is suggested there.
+pub struct FieldValues {
+    pub values: Vec<SharedString>,
+    /// What parts one value in the text from the next.
+    pub separators: &'static [char],
+    /// What is typed of a value, at the end of the text before the caret (`TextCompletionProvider.getPrefix`).
+    pub typed: fn(&str) -> &str,
+    /// `getAdvertisement`.
+    pub tip: SharedString,
+}
+
+impl FieldValues {
+    /// `TextCompletionProviderBase.acceptChar`.
+    fn has(&self, character: char) -> bool {
+        !self.separators.contains(&character)
+    }
+}
+
 /// The language of text without one.
 pub(crate) const PLAIN_TEXT: &str = "text";
 
@@ -206,6 +227,7 @@ pub(super) struct Completion {
     /// Where nothing was found, and how often that was asked for.
     unanswered: Option<(usize, usize)>,
     provider: Option<Rc<dyn CompletionProvider>>,
+    values: Option<Rc<FieldValues>>,
     session: Option<Session>,
     /// The session changes the text or the caret itself (`performGuardedChange`).
     guarded: bool,
@@ -577,6 +599,15 @@ enum Typed {
 }
 
 impl Editor {
+    /// Has only these values suggested.
+    pub fn set_completion_values(&mut self, values: Option<Rc<FieldValues>>) {
+        self.completion.values = values;
+    }
+
+    pub(super) fn completes_values(&self) -> bool {
+        self.completion.values.is_some()
+    }
+
     pub fn set_completion_provider(&mut self, provider: Option<Rc<dyn CompletionProvider>>) {
         self.completion.provider = provider;
     }
@@ -764,6 +795,18 @@ impl Editor {
     /// Asks for suggestions at the caret, if there is anyone to ask.
     fn ask_for_completion(&self, explicit: bool, is_smart: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Task<()>> {
         let caret = self.caret_offset();
+        if let Some(values) = self.completion.values.clone() {
+            // `TextCompletionContributor.fillCompletionVariants`, before all others.
+            let typed = (values.typed)(&self.document.text(0, caret)).chars().count();
+            let items = values.values.iter().map(|value| CompletionItem { before: Some(typed), ..CompletionItem::new(value.clone()) });
+            let found = CompletionList { items: items.collect(), is_incomplete: false };
+            return Some(cx.spawn_in(window, async move |this, cx| {
+                this.update_in(cx, |_, window, cx| {
+                    cx.defer_in(window, move |this, window, cx| this.completion_found(caret, found, window, cx));
+                })
+                .ok();
+            }));
+        }
         if self.completion.provider.is_none() && (self.one_line || is_smart) {
             return None;
         }
@@ -906,6 +949,16 @@ impl Editor {
             arrange_choices(&session.list.items, &typed, &session.arranged, session.touched)
         } else if session.lists_templates {
             arrange_templates(&session.list.items, typed, &session.arranged, session.touched)
+        } else if self.completes_values() {
+            let texts: Vec<SharedString> = session.list.items.iter().map(|item| item.text.clone()).collect();
+            let choices = CompletionStatistics::of(PLAIN_TEXT, cx);
+            let compare = jolt_ui::strings::natural_compare;
+            let typed = session.list.items.first().and_then(typed);
+            let items = typed.map(|typed| crate::text_completion::arrange(&texts, &typed, settings.sort_by_name, &choices, compare));
+            let items = items.unwrap_or_default();
+            let kept = session.arranged.current().filter(|_| session.touched || !again && session.lookup.is_some());
+            let selected = kept.and_then(|kept| items.iter().position(|index| *index == kept)).unwrap_or(0);
+            Arranged { items, selected }
         } else {
             let again = again || session.lookup.is_none();
             let choices = CompletionStatistics::of(self.completion_language(), cx);
@@ -1128,6 +1181,9 @@ impl Editor {
         }
         let is_inside = self.document.rope().get_char(session.caret).is_some_and(is_identifier_part);
         let tips = completion_tips(is_inside, session.explicit, self.one_line, settings, cx);
+        if let Some(values) = &self.completion.values {
+            return Rc::new([values.tip.clone()].into_iter().chain(tips.iter().cloned()).collect());
+        }
         // `FilePathCompletionContributor`.
         let is_extendable = session.presses == 1 && self.project_files.is_some();
         let finds_more = is_extendable && session.path.as_ref().is_some_and(|path| path.kind != PathKind::Shell);
@@ -1364,7 +1420,7 @@ impl Editor {
     }
 
     /// The list follows what is before the caret now (`appendPrefix`, `truncatePrefix`).
-    pub(super) fn follow_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn follow_completion(&mut self, is_backspace: bool, window: &mut Window, cx: &mut Context<Self>) {
         let caret = self.caret_offset();
         let invocation = self.command_invocation(cx);
         if self.completion.session.as_ref().is_some_and(|session| session.caret != caret) {
@@ -1372,7 +1428,8 @@ impl Editor {
         }
         let Some(session) = &mut self.completion.session else { return };
         let was = std::mem::replace(&mut session.caret, caret);
-        session.opened_at = session.opened_at.min(caret);
+        let opened_at = session.opened_at;
+        session.opened_at = opened_at.min(caret);
         let before = std::mem::replace(&mut session.invocation, invocation);
         // What is typed goes on with a command's name, or is the second dot.
         let goes_on = session.invocation.as_ref().zip(before.as_ref()).is_some_and(|(now, before)| now.range.start == before.range.start)
@@ -1386,7 +1443,9 @@ impl Editor {
         let origin =
             session.arranged.current().and_then(|index| session.list.items.get(index)).and_then(|item| self.typed_for(session, item));
         let origin = origin.map_or(self.identifier_start(session.asked_at.min(caret)), |range| range.start);
-        let left = caret < origin || session.asked_at > caret && session.list.items.is_empty() && start == caret;
+        // `BackspaceHandler`: also once nothing is left of what was typed when it opened.
+        let is_gone = is_backspace && caret == origin && origin < opened_at;
+        let left = caret < origin || is_gone || session.asked_at > caret && session.list.items.is_empty() && start == caret;
         let added = (caret > was).then(|| self.document.text(was, caret)).unwrap_or_default();
         if is_second && !self.wants_only_commands(session) {
             // `registerRestartPatterns`: other code can come after them.
@@ -1394,7 +1453,10 @@ impl Editor {
             return self.complete(explicit, window, cx);
         }
         let is_path = session.path.is_some();
-        let is_part = |character: char| is_identifier_part(character) || character == '-' || character == '.' && is_path;
+        let is_part = |character: char| match &self.completion.values {
+            Some(values) => values.has(character),
+            None => is_identifier_part(character) || character == '-' || character == '.' && is_path,
+        };
         if !goes_on && (left || !added.chars().all(is_part)) {
             return self.close_completion(cx);
         }
@@ -1414,6 +1476,10 @@ impl Editor {
 
     /// `DefaultCharFilter.acceptChar`, for a list that shows.
     fn typed_in_completion(&self, session: &Session, character: char, cx: &App) -> Typed {
+        // `TextCompletionCharFilter`.
+        if let Some(values) = &self.completion.values {
+            return if values.has(character) { Typed::AddToPrefix } else { Typed::Hide };
+        }
         // `CommandCompletionCharFilter`.
         if let Some(invocation) = session.invocation.as_ref().filter(|_| !session.offered.commands_are_empty()) {
             if character == '.' && invocation.dots == 1 && invocation.typed().is_empty() {
@@ -1522,7 +1588,9 @@ impl Editor {
         let is_in_list = shown.is_some_and(|session| session.lookup.is_some());
         let typed = match shown {
             Some(session) if is_in_list => self.typed_in_completion(session, character, cx),
-            Some(_) if is_identifier_part(character) => Typed::AddToPrefix,
+            Some(_) if self.completion.values.as_ref().map_or_else(|| is_identifier_part(character), |values| values.has(character)) => {
+                Typed::AddToPrefix
+            }
             // A server may still know a command that is called so.
             Some(session) if character == ' ' && session.waits_for_name() => Typed::AddToPrefix,
             _ => Typed::Hide,
@@ -1537,7 +1605,7 @@ impl Editor {
                     self.replace_typed(None, text, cx)
                 }
                 self.guard_completion(false);
-                return self.follow_completion(window, cx);
+                return self.follow_completion(false, window, cx);
             }
             Typed::SelectAndFinish => return self.choose_with(false, Some(text), formats, window, cx),
             Typed::Hide => self.close_completion(cx),
@@ -1552,7 +1620,11 @@ impl Editor {
         // `setAddCompletionChar`.
         let is_template = session.and_then(|session| session.arranged.current().map(|index| &session.list.items[index]));
         let is_template = is_template.is_some_and(CompletionItem::is_template);
-        let text = text.filter(|_| !is_template);
+        let text = match &self.completion.values {
+            // `CompletionCharInsertHandler`: a character that parts values goes behind this one, the line break of Enter too.
+            Some(values) => text.or((!replace).then_some("\n")).filter(|text| !text.chars().all(|character| values.has(character))),
+            None => text.filter(|_| !is_template),
+        };
         let character = text.and_then(|text| text.chars().next());
         let is_taken = self.choose_completion(if replace { Some('\t') } else { character }, window, cx);
         if let Some(character) = character.filter(|_| !is_taken) {
@@ -1582,7 +1654,11 @@ impl Editor {
             return;
         }
         let caret = self.caret_offset();
-        let asks = if is_identifier_part(character) {
+        let asks = if let Some(values) = &self.completion.values {
+            // `TypedAutoPopupImpl.isAutoPopup` finds nothing at the end of the text, which isn't parsed again yet.
+            let is_known = is_identifier_part(character) || character == '.' || caret < self.document.len_chars();
+            values.has(character) && is_known
+        } else if is_identifier_part(character) {
             let start = self.position_of(self.identifier_start(caret));
             // A number.
             !self.document.char_at(start.line, start.column).is_some_and(|first| first.is_ascii_digit())
@@ -1835,6 +1911,68 @@ mod tests {
         other.update(cx, |_, window, _| window.activate_window()).unwrap();
         settle(cx);
         assert_eq!(state(cx), None);
+    }
+
+    /// A field of values suggests them for any part of theirs that is typed, and each one chosen parts from the next.
+    #[gpui::test]
+    fn a_field_suggests_its_values(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        fn since_separator(before: &str) -> &str {
+            before.rsplit(['|', '\n']).next().unwrap_or_default()
+        }
+        let window = cx.add_window(|window, cx| {
+            let mut editor = Editor::new(Arc::new(Document::from_text("")), window, cx);
+            let values = ["release-1.0", "feature/login", "login-10", "login-9"].map(SharedString::from).to_vec();
+            editor.set_completion_values(Some(Rc::new(FieldValues {
+                values,
+                separators: &['|', '\n'],
+                typed: since_separator,
+                tip: "Values".into(),
+            })));
+            editor
+        });
+        window.update(cx, |editor, window, cx| (window.activate_window(), window.focus(&editor.focus_handle.clone(), cx))).unwrap();
+        type Step = fn(&mut Editor, &mut Window, &mut Context<Editor>);
+        // What the text and the list are after it.
+        let mut after = |step: Step| {
+            window.update(cx, step).unwrap();
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(500));
+            }
+            let shown = |editor: &mut Editor, _: &mut Window, _: &mut Context<Editor>| {
+                let session = editor.completion.session.as_ref().filter(|session| session.lookup.is_some());
+                let texts = |session: &Session| {
+                    let items = session.arranged.items.iter().map(|index| session.list.items[*index].text.to_string());
+                    items.collect::<Vec<_>>().join(" ")
+                };
+                (editor.document.contents(), session.map(texts).unwrap_or_default())
+            };
+            window.update(cx, shown).unwrap()
+        };
+        fn type_each(text: &str, editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+            text.chars().for_each(|c| editor.type_text(&c.to_string(), window, cx));
+        }
+        fn perform(id: &str, editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+            editor.perform(&PerformAction { id: id.to_owned().into() }, window, cx);
+        }
+        let shows = |text: &str, list: &str| (text.to_owned(), list.to_owned());
+        // What starts with it is first, numbers by their value.
+        assert_eq!(after(|this, window, cx| type_each("L", this, window, cx)), shows("L", "login-9 login-10 feature/login release-1.0"));
+        // Any character but a separator goes on with it, and Enter puts a line break behind.
+        assert_eq!(after(|this, window, cx| type_each("ogin-1", this, window, cx)), shows("Login-1", "login-10"));
+        assert_eq!(after(|this, window, cx| this.choose_with(false, None, false, window, cx)), shows("login-10\n", ""));
+        // Tab puts none.
+        assert_eq!(after(|this, window, cx| type_each("rel", this, window, cx)), shows("login-10\nrel", "release-1.0"));
+        assert_eq!(after(|this, window, cx| this.choose_with(true, None, false, window, cx)), shows("login-10\nrelease-1.0", ""));
+        assert_eq!(after(|this, window, cx| type_each("|", this, window, cx)), shows("login-10\nrelease-1.0|", ""));
+        // The list goes with the last of the letters it opened for.
+        assert_eq!(after(|this, window, cx| type_each("f", this, window, cx)), shows("login-10\nrelease-1.0|f", "feature/login"));
+        assert_eq!(after(|this, window, cx| perform("EditorBackSpace", this, window, cx)), shows("login-10\nrelease-1.0|", ""));
+        // Asked for, all of them show, the last ones chosen first.
+        let all = "release-1.0 login-10 feature/login login-9";
+        assert_eq!(after(|this, window, cx| perform("CodeCompletion", this, window, cx)), shows("login-10\nrelease-1.0|", all));
+        assert_eq!(after(|this, window, cx| perform("EditorEscape", this, window, cx)), shows("login-10\nrelease-1.0|", ""));
     }
 
     fn how(settings: &CompletionSettings) -> How<'_> {

@@ -11,6 +11,7 @@
 //! Suggestions while typing in an editable combo box (`ComboBoxWithAutoCompletion`): the items that have what is typed in
 //! them, in the list that editors show theirs in.
 
+use std::cmp::Ordering;
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Subscription, WeakEntity, Window, point};
@@ -67,8 +68,14 @@ fn has(text: &str, prefix: &str) -> bool {
 }
 
 /// The items with `prefix` in them, those that start with it first, then those chosen before, else by name. What is typed
-/// whole comes first of all (`CompletionLookupArrangerImpl.isPrefixItem`).
-fn arrange(items: &[SharedString], prefix: &str, by_name: bool, choices: &Choices) -> Vec<usize> {
+/// whole comes first of all (`CompletionLookupArrangerImpl.isPrefixItem`). `compare` orders those alike in all that.
+pub(crate) fn arrange(
+    items: &[SharedString],
+    prefix: &str,
+    by_name: bool,
+    choices: &Choices,
+    compare: impl Fn(&str, &str) -> Ordering,
+) -> Vec<usize> {
     let lower = prefix.to_lowercase();
     let key = |index: usize| {
         let item = items[index].to_lowercase();
@@ -81,11 +88,16 @@ fn arrange(items: &[SharedString], prefix: &str, by_name: bool, choices: &Choice
             true => jolt_ui::strings::natural_compare(&items[*a], &items[*b]),
             false => {
                 let recent = choices.weight(&items[*b]).cmp(&choices.weight(&items[*a]));
-                recent.then_with(|| items[*a].encode_utf16().cmp(items[*b].encode_utf16()))
+                recent.then_with(|| compare(&items[*a], &items[*b]))
             }
         })
     });
     found
+}
+
+/// `String.compareTo`.
+fn by_text(a: &str, b: &str) -> Ordering {
+    a.encode_utf16().cmp(b.encode_utf16())
 }
 
 /// `completeTillTypedCharOccurrence`: the start of an item up to the first `typed` in it that goes on from `prefix`.
@@ -263,7 +275,7 @@ impl TextCompletion {
         let settings = CompletionSettings::get(cx);
         let (start, prefix) = self.prefix(cx);
         let items = self.items(cx);
-        let shown = arrange(&items, &prefix, settings.sort_by_name, &CompletionStatistics::of(PLAIN_TEXT, cx));
+        let shown = arrange(&items, &prefix, settings.sort_by_name, &CompletionStatistics::of(PLAIN_TEXT, cx), by_text);
         // `hideAutopopupIfMeaningless`: what they say is all there already.
         let rest: String = self.text.chars().skip(start).collect();
         let touched = self.session.as_ref().is_some_and(|session| session.touched);
@@ -491,15 +503,15 @@ mod tests {
 
     fn texts(items: &[&'static str], prefix: &str, by_name: bool) -> Vec<String> {
         let items: Vec<SharedString> = items.iter().map(|item| SharedString::from(*item)).collect();
-        arrange(&items, prefix, by_name, &Choices::default()).into_iter().map(|index| items[index].to_string()).collect()
+        arrange(&items, prefix, by_name, &Choices::default(), by_text).into_iter().map(|index| items[index].to_string()).collect()
     }
 
     #[test]
     fn what_was_chosen_comes_before_the_others_of_its_kind() {
         let items = ["Feature-x", "mirror/release-1.0", "release-1.0", "release-1.1"].map(SharedString::from);
         let choices = Choices { last: 2, stamps: [("mirror/release-1.0".to_owned(), 1), ("release-1.1".to_owned(), 2)].into() };
-        assert_eq!(arrange(&items, "re", false, &choices), [3, 2, 1, 0]);
-        assert_eq!(arrange(&items, "re", true, &choices), [2, 3, 0, 1]);
+        assert_eq!(arrange(&items, "re", false, &choices, by_text), [3, 2, 1, 0]);
+        assert_eq!(arrange(&items, "re", true, &choices, by_text), [2, 3, 0, 1]);
     }
 
     #[test]

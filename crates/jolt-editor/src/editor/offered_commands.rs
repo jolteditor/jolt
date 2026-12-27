@@ -184,7 +184,7 @@ impl Editor {
     pub(super) fn command_invocation(&self, cx: &App) -> Option<Invocation> {
         let caret = self.caret_offset();
         let is_within = || self.document.rope().get_char(caret).is_some_and(|c| c.is_alphanumeric() || c == '_');
-        if !self.has_commands(cx) || is_within() {
+        if self.completes_values() || !self.has_commands(cx) || is_within() {
             return None;
         }
         Invocation::find(&self.document, caret).filter(|found| found.range.start > 0)

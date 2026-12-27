@@ -100,7 +100,7 @@ impl Editor {
     }
 
     fn scroll_to_view(&mut self, state: &ViewState, cx: &mut Context<Self>) {
-        self.center_pending = false;
+        self.once_shown = None;
         self.from_top_pending = Some(state.from_top);
         if self.painted.get().size.height > px(0.) {
             self.scroll_as_before(cx);

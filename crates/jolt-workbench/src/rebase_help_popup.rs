@@ -110,7 +110,7 @@ impl RebaseHelp {
         let text = f32::from(java_string_width(EXPLANATION, &font, theme.ui_font_size, window));
         let link = LinkLabel::size(LINK_TEXT, true, window, cx).0 + 2. * ACTION_FOCUS_INSET;
         let width = text.max(link).max(IMAGE_SIZE.width) + 2. * FLOW_GAP;
-        size(width, Self::rows(window, cx)[3] + jolt_ui::list_popup::ad_height(cx))
+        size(width, Self::rows(window, cx)[3] + jolt_ui::list_popup::ad_height(&AD_TEXT.into(), width, window, cx))
     }
 
     fn picture(&self, window: &Window, cx: &App) -> Option<Arc<RenderImage>> {
@@ -157,7 +157,7 @@ impl Render for RebaseHelp {
             .bg(theme.color_or("Panel.background", 0x191A1C))
             .child(text)
             .children(picture)
-            .child(div().absolute().left_0().top(px(bottom)).child(jolt_ui::list_popup::render_ad(AD_TEXT.into(), width, cx)))
+            .child(div().absolute().left_0().top(px(bottom)).child(jolt_ui::list_popup::render_ad(AD_TEXT.into(), width, window, cx)))
             .child(self.render_link(link, cx))
             .children(self.menu.render(window));
         jolt_ui::popup_window::bordered(jolt_ui::popup_window::default_content_border(cx), content)

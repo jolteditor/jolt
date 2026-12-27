@@ -1,10 +1,12 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-// Modified by the Jolt authors: ported to Rust from platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorView.java (measureMetrics, getLineHeight).
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorView.java (measureMetrics, getLineHeight)
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorSizeManager.java (getPreferredSize)
 
 //! The editor's line metrics.
 
-use gpui::{App, FontWeight, Pixels, SharedString, px};
-use jolt_ui::{FontMetrics, Theme};
+use gpui::{App, FontWeight, Pixels, SharedString, Size, Window, px, size};
+use jolt_ui::{ActiveTheme, FontMetrics, Theme};
 
 /// `ide.new.ui.editor.normalized.line.height`.
 const NORMALIZED_LINE_HEIGHT: f32 = 18.;
@@ -96,4 +98,18 @@ impl EditorMetrics {
     pub fn line_height_px(&self) -> Pixels {
         px(self.line_height as f32)
     }
+}
+
+/// How large a text field of several lines in the interface's font wants to be for `text`, without its border
+/// (`EditorTextField.getPreferredSize`): as wide as its longest line and one more column, as tall as its lines.
+pub fn field_size(text: &str, window: &Window, cx: &App) -> Size<f32> {
+    let theme = cx.theme();
+    let font = jolt_ui::fonts::fractional_ui_font(&theme.ui_font_family);
+    let metrics = EditorMetrics::new(&font.family, theme.ui_font_size, Spacing::of(theme), cx);
+    let width = |line: &str| {
+        let letters = jolt_ui::text_metrics::java_advances_width(line, &font, theme.ui_font_size, window);
+        (f32::from(letters) + metrics.letter_spacing * line.chars().count() as f32).trunc()
+    };
+    let widest = text.split('\n').map(width).fold(0., f32::max);
+    size((widest + metrics.space_width).trunc(), (text.split('\n').count() as i32 * metrics.line_height) as f32)
 }

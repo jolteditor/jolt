@@ -155,8 +155,11 @@ impl Editor {
         self.blink(joined(places.into_iter().filter(|place| !place.is_empty()).collect()), Some(BLINKS), cx);
         if let Some(first) = first.filter(|_| !is_in_view) {
             // `ScrollType.MAKE_VISIBLE`: what isn't in view gets to its center.
-            self.top_pending = self.painted.get().size.height <= px(0.);
             self.move_caret_and_center(first, cx);
+            if self.once_shown.is_some() {
+                // In the empty view that it is until it shows, IntelliJ's center is the top.
+                self.once_shown = Some(super::FirstScroll::Top);
+            }
         }
         cx.notify();
     }

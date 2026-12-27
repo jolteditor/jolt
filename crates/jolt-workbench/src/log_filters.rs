@@ -454,6 +454,19 @@ pub(crate) fn branch_names(refs: &[Ref]) -> HashSet<String> {
     std::iter::once("HEAD".to_owned()).chain(refs.iter().filter(|r| r.kind != RefKind::Tag).map(|r| r.name.clone())).collect()
 }
 
+/// What is typed of a branch at the end of `before` (`BranchFilterPopupComponent.getCompletionPrefixProvider`): all since the
+/// last separator or `..`, without the minuses that leave a branch out. As in IntelliJ, a separator at the very start or
+/// right behind another kind of one isn't seen.
+pub(crate) fn typed_branch(before: &str) -> &str {
+    let mut start = 0;
+    for separator in ["|", "\n", ".."] {
+        if let Some(at) = before.rfind(separator).filter(|at| *at > start) {
+            start = at + separator.len();
+        }
+    }
+    before[start..].trim_start_matches('-')
+}
+
 /// The rows reachable from `heads` in the graph of `parents`.
 pub(crate) fn reachable(parents: &[Vec<usize>], heads: impl IntoIterator<Item = usize>) -> Vec<bool> {
     let mut seen = vec![false; parents.len()];
@@ -583,6 +596,15 @@ pub(crate) fn date_presets(now: chrono::DateTime<chrono::Local>) -> [(&'static s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_branch_is_typed_since_the_last_separator() {
+        let typed = [("ma", "ma"), ("master|fe", "fe"), ("a\n-fe", "fe"), ("a|b..c", "c"), ("master..", ""), ("-", ""), ("a-b", "a-b")];
+        for (before, expected) in typed {
+            assert_eq!(typed_branch(before), expected, "{before:?}");
+        }
+        assert_eq!(typed_branch("|ma"), "|ma");
+    }
 
     fn commit(author: &str, email: &str, time: i64) -> Commit {
         Commit {

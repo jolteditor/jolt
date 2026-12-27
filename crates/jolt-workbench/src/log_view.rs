@@ -1123,10 +1123,24 @@ impl GitLogView {
         };
         let separators: &'static [char] = if kind == FilterKind::Paths { &['\n'] } else { crate::multiline_popup::SEPARATORS };
         let root = self.repository.as_ref().map(|repository| repository.root().to_owned());
+        // `getAllValues`.
+        let completed = match kind {
+            FilterKind::Branch => {
+                let names = log_filters::branch_names(&self.refs).into_iter().collect();
+                Some(crate::multiline_popup::completion(names, Some(log_filters::typed_branch)))
+            }
+            FilterKind::User => {
+                let users = log_filters::user_names(&log_filters::all_users(&self.all_commits));
+                let names = std::iter::once(log_filters::ME_TEXT.to_owned()).chain(users).collect();
+                Some(crate::multiline_popup::completion(names, None))
+            }
+            _ => None,
+        };
         let view = cx.entity().downgrade();
         crate::multiline_popup::MultilinePopup::open(
             values.unwrap_or_default().join("\n"),
             separators,
+            completed,
             origin,
             window,
             move |values, cx| {

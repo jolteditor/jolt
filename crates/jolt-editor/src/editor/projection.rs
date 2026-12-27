@@ -320,11 +320,7 @@ fn wrap_offsets(doc: &Document, lines: Range<usize>, room: &Room, folds: &Map, i
                     .take(BASIC_LOOK_BACK_LENGTH)
                     .find(|&i| basic(row[i]))
                     .map(|i| i + 1)
-                    .or_else(|| {
-                        (first + 1..=limit)
-                            .rev()
-                            .find(|&i| matches!(row[i - 1], ' ' | '\t' | ',' | ';' | ')') || matches!(row[i], '(' | '.'))
-                    })
+                    .or_else(|| crate::text_actions::wrap_position(&row[first..], limit - first).map(|at| first + at))
                     .unwrap_or(limit)
             };
             let n = folds.0.partition_point(|(_, d)| d.end <= base + at);
@@ -761,6 +757,16 @@ mod tests {
         assert_eq!(shown(1..8), ["b", "h"]);
         assert_eq!(shown(3..6), Vec::<String>::new());
         assert_eq!(shown(8..9), ["i"]);
+    }
+
+    #[test]
+    fn rows_break_before_a_sign_behind_a_word() {
+        let wrapped = |text: &str| Projection::build(Arc::new(Document::from_text(text)), 12, &[], None, Beside::default()).doc.contents();
+        assert_eq!(wrapped("some-long-names"), "some-long⤦\n⤥-names");
+        // A place by a rule only if the row isn't much shorter then.
+        assert_eq!(wrapped("a(b+c+d+e+f+g"), "a(b+c+d+e+f⤦\n⤥+g");
+        assert_eq!(wrapped("abcde(ab-cd-ef"), "abcde⤦\n⤥(ab-cd-ef");
+        assert_eq!(wrapped("abcdefghijklmnop"), "abcdefghijk⤦\n⤥lmnop");
     }
 
     #[test]

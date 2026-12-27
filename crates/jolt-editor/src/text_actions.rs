@@ -109,7 +109,7 @@ fn preferred_wrap(line: &[char], margin: usize, tab: usize) -> Option<usize> {
 }
 
 /// `calculateWrapPosition` with the default rules: the place to wrap a line at up to `preferred`.
-fn wrap_position(line: &[char], preferred: usize) -> Option<usize> {
+pub(crate) fn wrap_position(line: &[char], preferred: usize) -> Option<usize> {
     const WEIGHT: usize = 10;
     const NON_ID_WEIGHT: usize = (WEIGHT - 1) / 2;
     let is_id = |c: char| c == '_' || c == '$' || c.is_ascii_alphanumeric();

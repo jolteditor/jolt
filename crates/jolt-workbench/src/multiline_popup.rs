@@ -1,19 +1,22 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/filter/MultilinePopupBuilder.java
+// - platform/lang-impl/src/com/intellij/util/textCompletion/TextCompletionProviderBase.java
+// - platform/lang-impl/src/com/intellij/util/textCompletion/ValuesCompletionProvider.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorTablessBorder.java
 
 //! The popup the log's filters show for Select… (`MultilinePopupBuilder`): an editor of values,
 //! one a line or separated by the given characters, with an ad telling how to finish. Cmd+Enter
 //! (Ctrl+Enter) closes it with the values; Escape or a click outside cancels it.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point,
     Render, Styled, Window, div, px,
 };
-use jolt_editor::{Document, Editor};
+use jolt_editor::{Document, Editor, EditorEvent, FieldValues};
 use jolt_ui::ActiveTheme;
 use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 
@@ -41,6 +44,21 @@ fn separators_text(separators: &[char]) -> String {
     text
 }
 
+/// The completion of these values (`MyCompletionProvider`). `typed` tells what is typed of one, else all since the last
+/// separator is.
+pub fn completion(values: Vec<String>, typed: Option<fn(&str) -> &str>) -> FieldValues {
+    fn since_separator(before: &str) -> &str {
+        before.rsplit(SEPARATORS).next().unwrap_or_default()
+    }
+    FieldValues {
+        values: values.into_iter().map(Into::into).collect(),
+        separators: SEPARATORS,
+        typed: typed.unwrap_or(since_separator),
+        // VcsLogBundle's `vcs.log.filter.popup.advertisement.text`.
+        tip: format!("Select one or more values separated with {}", separators_text(SEPARATORS)).into(),
+    }
+}
+
 /// `getSelectedValues`: the text split at the separators, each value trimmed, empty ones left out.
 pub fn values(text: &str, separators: &[char]) -> Vec<String> {
     text.split(|c| separators.contains(&c)).map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned).collect()
@@ -52,6 +70,8 @@ type CloseHandler = Box<dyn FnOnce(Option<Vec<String>>, &mut App)>;
 pub struct MultilinePopup {
     editor: Entity<Editor>,
     ad: gpui::SharedString,
+    /// How wide the popup was as the ad was put in lines, which stay as they are.
+    ad_width: f32,
     separators: &'static [char],
     mouse: Entity<WindowMouse>,
     on_close: Option<CloseHandler>,
@@ -76,16 +96,22 @@ impl MultilinePopup {
     pub fn open(
         initial: String,
         separators: &'static [char],
+        completed: Option<FieldValues>,
         origin: Point<Pixels>,
         parent: &Window,
         on_close: impl FnOnce(Option<Vec<String>>, &mut App) + 'static,
         cx: &mut App,
     ) {
         let ad = Self::ad_text(separators);
-        // The content's least size and the ad (`JBPopup.setMinimumSize`, `setAdText`): the editor
-        // wants little, so the ad and the least size decide.
-        let width = jolt_ui::list_popup::ad_width(&ad, MIN_WIDTH, parent, cx).max(MIN_WIDTH).ceil();
-        let height = MIN_HEIGHT;
+        // `setAdText`: the text goes into lines before the editor is there, so as wide as it is.
+        let ad_width = jolt_ui::list_popup::ad_width(&ad, MIN_WIDTH, parent, cx).ceil();
+        let ad_height = jolt_ui::list_popup::ad_height(&ad.clone().into(), ad_width, parent, cx);
+        // The content's preferred size, at least `setMinimumSize`'s, and not more than the screen has room for.
+        let field = jolt_editor::metrics::field_size(&initial, parent, cx).map(|side| side + 2. * (FIELD_BORDER + EDITOR_BORDER));
+        let screen = jolt_ui::popup_window::allowed_bounds(parent, cx).map(|screen| screen.size.map(f32::from));
+        let most = screen.unwrap_or(gpui::size(f32::MAX, f32::MAX));
+        let width = ad_width.max(MIN_WIDTH).max(field.width).min(most.width);
+        let height = MIN_HEIGHT.max(field.height + ad_height).min(most.height);
         let origin = jolt_ui::popup_window::fitted(origin, gpui::size(width, height), parent, cx);
         let options = gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(origin, gpui::size(px(width), px(height))))),
@@ -117,20 +143,39 @@ impl MultilinePopup {
                     editor.set_line_cursor_width(1., cx);
                     let end = initial.len();
                     editor.set_text(&initial, end, cx);
+                    editor.scroll_to_caret_once_shown(cx);
+                    editor.set_completion_values(completed.map(Rc::new));
                     editor
                 });
                 cx.observe(&editor, |_, _, cx| cx.notify()).detach();
-                Self { editor, ad: ad.into(), separators, mouse: cx.new(|_| WindowMouse::default()), on_close: Some(Box::new(on_close)) }
+                cx.subscribe(&editor, |_, _, event: &EditorEvent, cx| {
+                    if let EditorEvent::OpenSettings(page) = event {
+                        jolt_settings::open_at(None, page, cx);
+                    }
+                })
+                .detach();
+                Self {
+                    editor,
+                    ad: ad.into(),
+                    ad_width,
+                    separators,
+                    mouse: cx.new(|_| WindowMouse::default()),
+                    on_close: Some(Box::new(on_close)),
+                }
             });
             // A click outside cancels it (`setCancelOnClickOutside`).
             popup.update(cx, |_, cx| {
                 owned.hold_in(window, cx);
-                cx.observe_window_activation(window, |popup, window, cx| {
-                    if !window.is_window_active() {
-                        popup.close(false, window, cx);
-                    }
-                })
-                .detach();
+                let id = window.window_handle().window_id();
+                let has_focus = move |_: &Self, _: &mut App| jolt_ui::popup_window::owns_popup(id);
+                let handle = window.window_handle();
+                let close = move |_: &mut Self, cx: &mut Context<Self>| {
+                    let popup = cx.entity();
+                    cx.defer(move |cx| {
+                        handle.update(cx, |_, window, cx| popup.update(cx, |popup, cx| popup.close(false, window, cx))).ok();
+                    });
+                };
+                jolt_ui::popup_window::close_unless_focused(window, cx, has_focus, close).detach();
             });
             let focus = popup.read(cx).editor.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
@@ -155,8 +200,9 @@ impl Render for MultilinePopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let background = theme.color_or("Panel.background", 0x191A1C);
+        // `EditorTextField.getBackground` (`UIUtil.getTextFieldBackground`).
+        let field = theme.color_or("TextField.background", 0x191A1C);
         let border = theme.color_or("Borders.color", 0x26282C);
-        let width = f32::from(window.viewport_size().width);
         div()
             .size_full()
             .relative()
@@ -195,9 +241,9 @@ impl Render for MultilinePopup {
                     .flex_1()
                     .min_h_0()
                     .p(px(FIELD_BORDER))
-                    .child(div().size_full().border(px(EDITOR_BORDER)).border_color(border).child(self.editor.clone())),
+                    .child(div().size_full().bg(field).border(px(EDITOR_BORDER)).border_color(border).child(self.editor.clone())),
             )
-            .child(jolt_ui::list_popup::render_ad(self.ad.clone(), width, cx))
+            .child(jolt_ui::list_popup::render_ad(self.ad.clone(), self.ad_width, window, cx))
             .child(resize_zones(&self.mouse, gpui::size(MIN_WIDTH, MIN_HEIGHT)))
     }
 }

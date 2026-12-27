@@ -670,7 +670,6 @@ chooses its viewer with one.
 - **Checked** against the reference: Merge, Pull and Rebase, dark and light: texts typed step by step, the list's place, size and
   pixels, its menu.
 - **Not checked:** a text longer than the field; the list's edges on screen.
-- **Missing:** the same in the log filters' Select… popup (`MultilinePopupBuilder`).
 
 #### Validation tooltips
 
@@ -2081,7 +2080,7 @@ chooses its viewer with one.
 #### Soft wraps
 
 - **Works:**
-  - Lines wrap at spaces; toggled for one editor from its gutter menu.
+  - Lines wrap at spaces, else before or after a sign, else anywhere; toggled for one editor from its gutter menu.
   - Markdown, `.txt`, `.rst` and `.adoc` files open wrapped; the names are an option.
   - Wrapped rows start at their line's indentation, and more if set. The signs show on the caret's line only, or on all.
   - An edit wraps only the lines it changed.
@@ -2095,7 +2094,8 @@ chooses its viewer with one.
     by Extend Selection's caret, which stays now), clicks and drags; the signs' places; switching wrapping on and off, light.
 - **Differs:** files over 2.5 MB don't wrap by themselves. The sign at a row's end can be one point off where the row ends on a
   whole pixel: IntelliJ's sums of character widths fall just below it there.
-- **Missing:** showing whitespace in wrapped rows marks their indentation too; an edit in wrapped lines in a split
+- **Missing:** languages' own places to wrap (`LineWrapPositionStrategy` of Markdown, Java, JSON, Python and XML).
+  Showing whitespace in wrapped rows marks their indentation too; an edit in wrapped lines in a split
   editor wraps the whole text again. Bold text in a font that isn't monospaced counts as wide as plain text.
 - **Not checked:** a font that isn't monospaced; where completion and other popups open in lines with wide characters.
 
@@ -4486,16 +4486,18 @@ Apache 2.0.
   - Paths: Select… (a path a line), Select in Tree…, recent paths; "src/ + 1"; commits from
     `git log --full-history --simplify-merges -- paths`.
   - Typing in the Branch and User popups filters them (`FlatSpeedSearchPopup`).
-  - Select… in Branch and User opens the text popup (`MultilinePopupBuilder`); Cmd+Enter applies.
+  - Select… in Branch and User opens the text popup (`MultilinePopupBuilder`); Cmd+Enter applies. It is as large as its text.
+  - Typing there lists the branches, or the users and "me": any that contain it, for a branch also after `..` or a minus.
+    Enter puts one in with a line break, Tab without one; ⌃Space lists all, Escape closes only the list.
   - The tab is named after the filters; Reset Filters clears them; a wider filter row moves filters
     behind the expand icon, the text field shrinking to 150.
   - Empty states: "No commits matching filters" with Reset Filters.
 - **Checked:** each popup and step, positions, a star toggled, filtered tables, the filter row with
-  values and hovered, the cross's tooltip, clearing, tab names, popup typing, the text popup.
-- **Differs:** the text popup's ad lays out a few pixels wider than IntelliJ's.
+  values and hovered, the cross's tooltip, clearing, tab names, popup typing. The text popup with one, four and a long
+  value, and its lists key by key, dark; one list, light.
+- **Not checked:** a press outside the text popup while its list shows, with a real mouse; more values than the screen has room for.
 - **Missing:**
   - Recent values and filters aren't saved with the project.
-  - Completion in the text popup.
   - Tabbing to a filter (focus ring, Enter and Down to open, Delete to clear).
   - The toolbar's overflow shows in the frame, not a window of its own.
   - Reset Filters' link is checked against the code only.
