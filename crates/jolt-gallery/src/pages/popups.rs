@@ -220,6 +220,7 @@ pub fn tooltips(_: &mut Window, cx: &mut App) -> Content {
                 vec![
                     rested("Title", button("title", HelpTooltip::new("Refresh"))),
                     rested("Shortcut", button("shortcut", HelpTooltip::new("Refresh").shortcut(Some("⌘R".into())))),
+                    rested("Second line", button("appendix", HelpTooltip::new("Add new changes to index").appendix(Some("⌥⌘A".into())))),
                     rested("Description", button("description", HelpTooltip::new("Refresh").description(text))),
                     rested("Link", button("link", HelpTooltip::new("Refresh").description(text).link("Learn more", None))),
                 ],

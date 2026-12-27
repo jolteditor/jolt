@@ -372,7 +372,7 @@ impl EditorArea {
     }
 
     /// The same, read when it has none.
-    fn document_of(&mut self, file: &Stored, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<Editor>> {
+    pub(super) fn document_of(&mut self, file: &Stored, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<Editor>> {
         match file {
             Stored::Disk(path) => self.document_editor(path, None, window, cx),
             Stored::Index(path) => self.cached_staged(path).or_else(|| {

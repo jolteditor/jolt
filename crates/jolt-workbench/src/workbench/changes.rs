@@ -147,8 +147,8 @@ impl Workbench {
         .detach();
     }
 
-    /// `ScheduleForAdditionAction.Manager.addUnversionedFilesToVcsInBackground`: `git add` of the selected files.
-    fn add_to_vcs(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+    /// `ScheduleForAdditionAction.Manager.performUnversionedFilesAddition`: `git add` of the selected files, once all is saved.
+    pub(super) fn add_to_vcs(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = self.commit_view.read(cx).repository().cloned() else { return };
         let root = repository.root().to_path_buf();
         let paths: Vec<PathBuf> = files.iter().filter_map(|file| Some(file.strip_prefix(&root).ok()?.to_path_buf())).collect();

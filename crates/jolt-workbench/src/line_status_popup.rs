@@ -8,6 +8,7 @@
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/RollbackLineStatusAction.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/PartialLocalLineStatusTracker.kt (MyLineStatusMarkerRenderer)
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/commit/CommitChunkComponent.kt
+// - plugins/git4idea/backend/src/index/GitStageLineStatusTracker.kt (MyLineStatusMarkerPopupRenderer)
 // - platform/vcs-impl/src/com/intellij/vcs/commit/AmendCommitHandlerImpl.kt
 
 //! A VCS marker's popup (`LineStatusMarkerPopupPanel`): a toolbar with the previous and next
@@ -15,16 +16,19 @@
 //! (`ChangelistsLocalLineStatusTracker`), the toolbar adds the changelists group, and a field
 //! beside it commits the range alone (`CommitChunkPanel`).
 
+mod staging;
+
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Task, WeakEntity,
-    Window, div, px,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Task, WeakEntity, Window, div, px,
 };
-use jolt_diff::{ComparisonPolicy, Utf16Text};
+use jolt_diff::{ComparisonPolicy, DiffFragment, Utf16Text};
 use jolt_editor::line_status::LineStatusRange;
 use jolt_editor::markup::RangeHighlighter;
 use jolt_editor::{Document, Editor, Excerpt};
@@ -38,6 +42,7 @@ use crate::commit_input_border;
 use crate::commit_message::{self, CommitMessage};
 use crate::diff_viewer::DiffType;
 use crate::message_history::{self, FieldBounds};
+pub(crate) use staging::Staging;
 
 /// `LineStatusMarkerPopupPanel`'s toolbar border: `JBUI.Borders.empty(3, 0)` around the toolbar,
 /// then `VersionControl.MarkerPopup.borderInsets`, `JBUI.insets(3, 8, 3, 10)` in the New UI.
@@ -49,9 +54,42 @@ const FRAGMENT_INSET: f32 = 2.;
 const WINDOW_GAP: f32 = 10.;
 const HORIZONTAL_SCROLLBAR: f32 = 20.;
 
+/// `createEditorPane`'s label: the gap under it.
+const LABEL_GAP: f32 = 2.;
+
 /// Lines without the last one's break (`DiffUtil.getLinesContent`).
 fn content(lines: &str) -> &str {
     lines.strip_suffix('\n').unwrap_or(lines)
+}
+
+fn lines_of(text: &str, lines: Range<usize>) -> Vec<String> {
+    text.split_inclusive('\n').skip(lines.start).take(lines.len()).map(str::to_owned).collect()
+}
+
+fn kind_of(word: &DiffFragment) -> DiffType {
+    DiffType::of(word.start_offset1 == word.end_offset1, word.start_offset2 == word.end_offset2)
+}
+
+/// What the popup's buttons and links do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PopupAction {
+    Previous,
+    Next,
+    Rollback,
+    ShowDiff,
+    Copy,
+    Stage,
+    Unstage,
+}
+
+/// Old lines in the popup, in an editor.
+struct Fragment {
+    /// What they are, where the popup has two (`createEditorPane`).
+    label: Option<SharedString>,
+    text: String,
+    editor: Entity<Editor>,
+    /// The size that shows all of them, with the label.
+    size: (f32, f32),
 }
 
 /// `CommitChunkPanel`'s `Spec`: the gap before the field, its width before and after it takes
@@ -85,7 +123,7 @@ pub(crate) struct PopupHost {
     /// The editor it is over, whose changed words are marked meanwhile.
     pub editor: WeakEntity<Editor>,
     pub _watch: gpui::Subscription,
-    pub _menu: Option<gpui::Subscription>,
+    pub _menus: Vec<gpui::Subscription>,
 }
 
 /// The commit field's state the popups share (`CommitChunkService`): the message, kept when a
@@ -153,8 +191,12 @@ pub(crate) struct LineStatusPopup {
     old: Vec<String>,
     /// The base's text, from which a commit of the range is made.
     base: Arc<String>,
-    /// The base's lines in an editor, and the size that shows all of them.
-    fragment: Option<(Entity<Editor>, (f32, f32))>,
+    /// The old lines, none for new ones: the base's, or the staged ones and the base's.
+    fragments: Vec<Fragment>,
+    /// With the staging area, what the index has there, and the links.
+    staging: Option<(Staging, staging::Links)>,
+    /// Where it was asked for, and shows again.
+    anchor: Option<gpui::Point<gpui::Pixels>>,
     /// The room that the window leaves (`LineStatusMarkerPopupPanel.getPreferredSize`).
     room: (f32, f32),
     /// The commit field's message and file before its editor exists, with changelists.
@@ -174,18 +216,37 @@ impl LineStatusPopup {
         owner: WeakEntity<crate::editor_area::EditorArea>,
         (path, base): (PathBuf, Arc<String>),
         (range, ranges): (LineStatusRange, Vec<LineStatusRange>),
-        origin: gpui::Point<gpui::Pixels>,
+        (origin, anchor): (gpui::Point<gpui::Pixels>, Option<gpui::Point<gpui::Pixels>>),
+        staging: Option<Staging>,
         commit: Option<&mut ChunkCommitState>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let old: Vec<String> =
-            base.split_inclusive('\n').skip(range.vcs_line1).take(range.vcs_line2 - range.vcs_line1).map(str::to_owned).collect();
-        let fragment = (!old.is_empty()).then(|| {
-            let mut document = Document::from_text(content(&old.concat()));
+        let old = lines_of(&base, range.vcs_line1..range.vcs_line2);
+        let mut fragment = |label: Option<SharedString>, lines: &[String]| {
+            let text = content(&lines.concat()).to_owned();
+            let mut document = Document::from_text(&text);
             document.set_language(&path);
-            let size = Excerpt::field_size(&document, cx);
-            (cx.new(|cx| Excerpt::field(Arc::new(document), Vec::new(), window, cx)), size)
+            let (mut width, mut height) = Excerpt::field_size(&document, cx);
+            if let Some(label) = &label {
+                let (label_width, label_height) = Self::label_size(label, window, cx);
+                (width, height) = (width.max(label_width), height + label_height + LABEL_GAP);
+            }
+            let editor = cx.new(|cx| Excerpt::field(Arc::new(document), Vec::new(), window, cx));
+            Fragment { label, text, editor, size: (width, height) }
+        };
+        let fragments = match staging.as_ref().filter(|staging| staging.has_both()) {
+            Some(staging) => {
+                let staged = lines_of(&staging.text, staging.lines.line1..staging.lines.line2);
+                // GitBundle `stage.content.staged`, `GitUtil.HEAD`.
+                vec![fragment(Some("Staged".into()), &staged), fragment(Some("HEAD".into()), &old)]
+            }
+            None if old.is_empty() => Vec::new(),
+            None => vec![fragment(None, &old)],
+        };
+        let staging = staging.map(|staging| {
+            let links = staging::Links::new(&staging.lines, window, cx);
+            (staging, links)
         });
         let frame = window.viewport_size();
         let room = (f32::from(frame.width) - WINDOW_GAP, f32::from(frame.height - origin.y) - WINDOW_GAP);
@@ -199,7 +260,9 @@ impl LineStatusPopup {
             ranges,
             old,
             base,
-            fragment,
+            fragments,
+            staging,
+            anchor,
             room,
             commit_init,
             commit: None,
@@ -209,32 +272,55 @@ impl LineStatusPopup {
         }
     }
 
+    /// The editor with the base's lines, if they are the only ones.
     pub fn fragment(&self) -> Option<&Entity<Editor>> {
-        self.fragment.as_ref().map(|(editor, _)| editor)
+        self.fragments.first().filter(|_| self.fragments.len() == 1).map(|fragment| &fragment.editor)
+    }
+
+    /// The editors with the staged lines and the last commit's, if both show.
+    pub fn panes(&self) -> Vec<Entity<Editor>> {
+        let panes = self.fragments.iter().filter(|_| self.fragments.len() > 1);
+        panes.map(|fragment| fragment.editor.clone()).collect()
+    }
+
+    fn label_size(text: &SharedString, window: &Window, cx: &App) -> (f32, f32) {
+        let theme = cx.theme();
+        let size = jolt_ui::fonts::small_font_size(theme.ui_font_size);
+        let width = jolt_ui::text_metrics::java_string_width(text, &jolt_ui::fonts::ui_font(&theme.ui_font_family), size, window);
+        let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
+        (f32::from(width), metrics.height as f32)
     }
 
     /// Marks the words that changed in the old lines, and says how to mark those in the `current` text
     /// (`installWordDiff`).
     pub fn word_highlighters(&mut self, current: &Document, cx: &mut Context<Self>) -> Vec<RangeHighlighter> {
         let range = self.range;
-        let Some((fragment, _)) = self.fragment.as_ref().filter(|_| highlights_words() && range.line1 < range.line2) else {
+        if !highlights_words() || range.line1 == range.line2 {
             return Vec::new();
-        };
+        }
         let index = |line: usize| if line < current.line_count() { current.char_index(line, 0) } else { current.len_chars() };
         let start = index(range.line1);
-        let texts = [self.old.concat(), current.text(start, index(range.line2))].map(|text| Utf16Text::new(content(&text)));
-        let Ok(words) = jolt_diff::compare_words(&texts[0].units, &texts[1].units, ComparisonPolicy::Default) else { return Vec::new() };
-        let theme = cx.theme();
-        let kinds = words.iter().map(|word| DiffType::of(word.start_offset1 == word.end_offset1, word.start_offset2 == word.end_offset2));
-        let (mut old, mut new) = (Vec::new(), vec![DiffType::Modified.ignored_lines(range.line1..range.line2, theme)]);
-        for (word, kind) in words.iter().zip(kinds) {
-            let at = |text: &Utf16Text, start: usize, end: usize| text.char_offset(start)..text.char_offset(end);
-            old.push(kind.inline(at(&texts[0], word.start_offset1, word.end_offset1), theme));
-            let inner = at(&texts[1], word.start_offset2, word.end_offset2);
-            new.push(kind.inline(start + inner.start..start + inner.end, theme));
+        let new = Utf16Text::new(content(&current.text(start, index(range.line2))));
+        let mut compared: Vec<Vec<DiffFragment>> = Vec::new();
+        // A pane without lines isn't compared (`hasStagedLines`, `hasVcsLines`).
+        for fragment in self.fragments.iter().filter(|fragment| !fragment.text.is_empty()) {
+            let old = Utf16Text::new(&fragment.text);
+            let Ok(words) = jolt_diff::compare_words(&old.units, &new.units, ComparisonPolicy::Default) else { continue };
+            let theme = cx.theme();
+            let at = |word: &DiffFragment| old.char_offset(word.start_offset1)..old.char_offset(word.end_offset1);
+            let marks = words.iter().map(|word| kind_of(word).inline(at(word), theme)).collect();
+            fragment.editor.update(cx, |editor, cx| editor.set_highlighters(marks, cx));
+            compared.push(words);
         }
-        fragment.update(cx, |editor, cx| editor.set_highlighters(old, cx));
-        new
+        let words = match &compared[..] {
+            [] => return Vec::new(),
+            [words] => words.iter().map(|word| (word.start_offset2..word.end_offset2, kind_of(word))).collect(),
+            [staged, vcs, ..] => staging::merged_words(staged, vcs),
+        };
+        let theme = cx.theme();
+        let at = |range: Range<usize>| start + new.char_offset(range.start)..start + new.char_offset(range.end);
+        let words = words.into_iter().map(|(range, kind)| kind.inline(at(range), theme));
+        std::iter::once(DiffType::Modified.ignored_lines(range.line1..range.line2, theme)).chain(words).collect()
     }
 
     /// Whether the popup has the changelists group and the commit field.
@@ -286,15 +372,34 @@ impl LineStatusPopup {
     /// the commit field), and under it the fragment's lines inside their border; no larger than
     /// the window leaves room for.
     pub fn size(&self, cx: &App) -> (f32, f32) {
-        let commit_width = self.commit_size(cx).map_or(0., |(width, _)| width);
-        let row = 1. + BORDER_INSETS.1 + self.toolbar_width() + commit_width + BORDER_INSETS.3 + 1.;
-        let top = 1. + BORDER_INSETS.0 + self.row_height(cx) + BORDER_INSETS.2;
-        let Some((_, (width, lines))) = self.fragment else { return (row, top + 1.) };
-        let (width, mut height) = (row.max(width + 2. * (1. + FRAGMENT_INSET)), top + lines + 2. * (1. + FRAGMENT_INSET));
+        let row = 1. + BORDER_INSETS.1 + self.toolbar_width() + self.additional_width(cx) + BORDER_INSETS.3 + 1.;
+        let top = self.toolbar_height(cx);
+        if self.fragments.is_empty() {
+            return (row, top + 1.);
+        }
+        let width = self.fragments.iter().map(|fragment| fragment.size.0 + 2. * (1. + FRAGMENT_INSET)).fold(row, f32::max);
+        let mut height = top + self.pane_heights().iter().sum::<f32>();
         if width > self.room.0 {
             height += HORIZONTAL_SCROLLBAR;
         }
         (width.min(self.room.0), if self.room.1 > 0. { height.min(self.room.1) } else { height })
+    }
+
+    /// The toolbar panel's height with its line at the top.
+    fn toolbar_height(&self, cx: &App) -> f32 {
+        1. + BORDER_INSETS.0 + self.row_height(cx) + BORDER_INSETS.2
+    }
+
+    /// How wide what is beside the toolbar is: the commit field or the links (`createAdditionalInfoPanel`).
+    fn additional_width(&self, cx: &App) -> f32 {
+        let links = self.staging.as_ref().map(|(_, links)| links.width());
+        links.or_else(|| self.commit_size(cx).map(|(width, _)| width)).unwrap_or_default()
+    }
+
+    /// The heights of the old lines in their borders; two of them have one line between them.
+    fn pane_heights(&self) -> Vec<f32> {
+        let height = |(index, fragment): (usize, &Fragment)| fragment.size.1 + 2. * FRAGMENT_INSET + if index == 0 { 2. } else { 1. };
+        self.fragments.iter().enumerate().map(height).collect()
     }
 
     /// Closes the popup (`closeActivePopup`).
@@ -459,13 +564,67 @@ impl LineStatusPopup {
         });
     }
 
+    /// The links' actions: stages what isn't staged of the change, or takes back what is.
+    fn stage(&mut self, stages: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(editor), owner, path) = (self.editor.upgrade(), self.owner.clone(), self.path.clone()) else { return };
+        let (change, anchor) = ((self.range, stages), self.anchor);
+        window.defer(cx, move |window, cx| {
+            owner.update(cx, |area, cx| area.stage_change(&editor, &path, change, anchor, window, cx)).ok();
+        });
+    }
+
+    /// Whether something of the change can be rolled back: with the staging area, what isn't staged.
+    fn can_roll_back(&self) -> bool {
+        self.staging.as_ref().is_none_or(|(staging, _)| staging.lines.has_unstaged)
+    }
+
+    /// The popup's action whose shortcut was pressed in its editor (`LineStatusMarkerPopupPanel.buildToolbar`,
+    /// `createStageLinkButton`), before the editor's own: `id` is what the keymap has for the same keys.
+    pub fn action_of_shortcut(&self, id: &str, cx: &App) -> Option<PopupAction> {
+        let strokes = |id: &str| jolt_ui::popup_menu::ActionKeystrokes::of(id, cx);
+        let pressed = strokes(id);
+        let is_pressed = |ids: &[&str]| ids.contains(&id) || ids.iter().any(|id| strokes(id).iter().any(|stroke| pressed.contains(stroke)));
+        let index = self.ranges.iter().position(|range| *range == self.range).unwrap_or(0);
+        let lines = self.staging.as_ref().map(|(staging, _)| staging.lines);
+        let diff: &[&str] = if lines.is_some() { &["Diff.ShowDiff"] } else { &["Vcs.ShowDiffChangedLines", "Diff.ShowDiff"] };
+        if index > 0 && is_pressed(&["VcsShowPrevChangeMarker"]) {
+            Some(PopupAction::Previous)
+        } else if index + 1 < self.ranges.len() && is_pressed(&["VcsShowNextChangeMarker"]) {
+            Some(PopupAction::Next)
+        } else if self.can_roll_back() && is_pressed(&["Vcs.RollbackChangedLines"]) {
+            Some(PopupAction::Rollback)
+        } else if is_pressed(diff) {
+            Some(PopupAction::ShowDiff)
+        } else if !self.old.is_empty() && is_pressed(&["$Copy"]) {
+            Some(PopupAction::Copy)
+        } else if lines.is_some_and(|lines| lines.has_unstaged) && is_pressed(&["Git.Stage.Add"]) {
+            Some(PopupAction::Stage)
+        } else if lines.is_some_and(|lines| lines.has_staged) && is_pressed(&["Git.Stage.Reset"]) {
+            Some(PopupAction::Unstage)
+        } else {
+            None
+        }
+    }
+
+    pub fn perform(&mut self, action: PopupAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            PopupAction::Previous => self.show_neighbour(false, window, cx),
+            PopupAction::Next => self.show_neighbour(true, window, cx),
+            PopupAction::Rollback => self.rollback(window, cx),
+            PopupAction::ShowDiff => self.show_diff(window, cx),
+            PopupAction::Copy => self.copy(window, cx),
+            PopupAction::Stage => self.stage(true, window, cx),
+            PopupAction::Unstage => self.stage(false, window, cx),
+        }
+    }
+
     /// `RollbackLineStatusAction.rollback`: the range's lines become the base's again.
     fn rollback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let range = self.range;
         self.close(cx);
-        let (Some(editor), base) = (self.editor.upgrade(), self.base.clone()) else { return };
+        let (Some(editor), path) = (self.editor.upgrade(), self.path.clone()) else { return };
         editor.update(cx, |editor, cx| editor.move_caret_to_change(range, cx));
-        crate::editor_area::roll_back_changes(&editor, base, vec![range], window, cx);
+        self.owner.update(cx, |area, cx| area.roll_back_changes(&editor, &path, vec![range], window, cx)).ok();
     }
 
     /// `ShowLineStatusRangeDiffAction`: the range's lines in a comparison of their own.
@@ -482,7 +641,6 @@ impl LineStatusPopup {
     /// `CopyLineStatusRangeAction`: the base's lines of the range.
     pub fn copy(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         jolt_ui::clipboard::write(self.old.concat(), cx);
-        self.close(cx);
     }
 }
 
@@ -602,6 +760,43 @@ impl LineStatusPopup {
     }
 }
 
+impl LineStatusPopup {
+    /// The old lines, in `height`: alone, or the staged ones over the last commit's, each under its label.
+    fn render_fragments(&self, height: f32, border: gpui::Hsla, background: gpui::Hsla, cx: &App) -> Vec<gpui::AnyElement> {
+        let theme = cx.theme();
+        let label_size = jolt_ui::fonts::small_font_size(theme.ui_font_size);
+        let label_color = theme.color_or("Label.disabledForeground", 0x6F737A);
+        let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, label_size, gpui::FontWeight::NORMAL, cx);
+        let heights = match self.pane_heights()[..] {
+            [first, second] => vec![staging::pane_heights((first, second), height).0, staging::pane_heights((first, second), height).1],
+            _ => vec![height],
+        };
+        let pane = |(index, (fragment, height)): (usize, (&Fragment, f32))| {
+            let label = fragment.label.clone().map(|text| {
+                let line = div().absolute().top(metrics.top_for_baseline(metrics.label_baseline(0, metrics.height)));
+                let line = line.line_height(metrics.line_height()).text_size(label_size).text_color(label_color);
+                div().relative().flex_none().h(px(metrics.height as f32 + LABEL_GAP)).child(line.whitespace_nowrap().child(text))
+            });
+            div()
+                .id(("lst-fragment", index))
+                .occlude()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .h(px(height))
+                .border_1()
+                .when(index > 0, |d| d.border_t_0())
+                .border_color(border)
+                .bg(background)
+                .p(px(FRAGMENT_INSET))
+                .children(label)
+                .child(div().flex_1().min_h_0().child(fragment.editor.clone()))
+                .into_any_element()
+        };
+        self.fragments.iter().zip(heights).enumerate().map(pane).collect()
+    }
+}
+
 impl Render for LineStatusPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let commit_field = self.render_commit_field(window, cx);
@@ -640,17 +835,21 @@ impl Render for LineStatusPopup {
             .button(
                 ActionButton::new("lst-rollback", icon("AllIcons.Actions.Rollback", "expui/vcs/revert.svg"))
                     .action("Vcs.RollbackChangedLines", None)
+                    .disabled(!self.can_roll_back())
                     .on_click(cx.listener(|this, _, window, cx| this.rollback(window, cx))),
             )
             .button(
                 ActionButton::new("lst-diff", icon("AllIcons.Actions.Diff", "expui/vcs/diff.svg"))
-                    // `ShowLineStatusRangeDiffAction`: its own shortcuts, then Show Diff's.
-                    .help(
+                    .help(if self.staging.is_some() {
+                        // `StageShowDiffAction`.
+                        jolt_ui::help_tooltip::HelpTooltip::for_action("Diff.ShowDiff", None, cx)
+                    } else {
+                        // `ShowLineStatusRangeDiffAction`: its own shortcuts, then Show Diff's.
                         jolt_ui::help_tooltip::HelpTooltip::for_action("Vcs.ShowDiffChangedLines", None, cx).shortcut(
                             jolt_ui::popup_menu::ActionShortcuts::text("Vcs.ShowDiffChangedLines", cx)
                                 .or_else(|| jolt_ui::popup_menu::ActionShortcuts::text("Diff.ShowDiff", cx)),
-                        ),
-                    )
+                        )
+                    })
                     .on_click(cx.listener(|this, _, window, cx| this.show_diff(window, cx))),
             )
             .button(
@@ -673,11 +872,11 @@ impl Render for LineStatusPopup {
         } else {
             toolbar
         };
-        let commit_width = self.commit_size(cx).map_or(0., |(width, _)| width);
-        let toolbar_width = toolbar.preferred_width(cx.theme()) + commit_width + BORDER_INSETS.1 + BORDER_INSETS.3 + 2.;
-        let fragment = self.fragment().cloned();
-        let has_fragment = fragment.is_some();
+        let toolbar_width = toolbar.preferred_width(cx.theme()) + self.additional_width(cx) + BORDER_INSETS.1 + BORDER_INSETS.3 + 2.;
+        let links = self.staging.as_ref().map(|(_, links)| links.render(row_height, window, cx));
+        let has_fragment = !self.fragments.is_empty();
         let (width, height) = self.size(cx);
+        let panes = self.render_fragments(height - self.toolbar_height(cx), border, fragment_background, cx);
         // The panel's painted parts take the mouse; the space right of the toolbar passes it to
         // the editor (`emptyPanel`'s `transferEvent`).
         div()
@@ -709,21 +908,11 @@ impl Render for LineStatusPopup {
                         // The toolbar at the top of its column (`addToTop`), padded 3 above and
                         // below (`empty(3, 0)`).
                         .child(div().flex_none().w(px(self.toolbar_width())).py(px(TOOLBAR_PADDING_Y)).child(toolbar))
+                        .children(links)
                         .children(commit_field),
                 ),
             )
-            .children(fragment.map(|fragment| {
-                div()
-                    .id("lst-fragment")
-                    .occlude()
-                    .flex_1()
-                    .border_1()
-                    .border_color(border)
-                    .bg(fragment_background)
-                    .min_h_0()
-                    .p(px(FRAGMENT_INSET))
-                    .child(fragment)
-            }))
+            .children(panes)
             .children(self.menu.render(window))
     }
 }

@@ -12,8 +12,13 @@
 //! The lines a document changed against its VCS base (`LineStatusTracker`'s ranges), and how
 //! the gutter marks them in the New UI: rounded bars beside the folding outline.
 
+pub(crate) mod painting;
+mod staged;
+
 use std::ops::Range;
 use std::sync::Arc;
+
+pub use staged::{StagedChanges, StagedLines};
 
 /// A changed range (`Range`): the document's lines `line1..line2` replace the base's
 /// `vcs_line1..vcs_line2`.
@@ -65,11 +70,13 @@ pub struct MarkedRange {
     pub inner: Option<Arc<[InnerRange]>>,
     /// Marked by an outline (`DefaultLineFlags.isIgnored`).
     pub is_ignored: bool,
+    /// With git's staging area, what the index has there.
+    pub staged: Option<StagedLines>,
 }
 
 impl From<LineStatusRange> for MarkedRange {
     fn from(range: LineStatusRange) -> Self {
-        Self { range, inner: None, is_ignored: false }
+        Self { range, inner: None, is_ignored: false, staged: None }
     }
 }
 
@@ -125,12 +132,50 @@ pub struct LineRows {
     pub own: Option<Range<usize>>,
 }
 
+/// What the mark of rows shows besides their kind (`VisibleRangeMerger.FlagsProvider`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowFlags {
+    /// `DefaultLineFlags`.
+    Default { is_ignored: bool },
+    /// `StageLineFlags`: whether something of the rows is staged, and whether something isn't. They are those of one of the ranges,
+    /// or of several: in IntelliJ, two ranges' flags are never equal.
+    Stage { range: Option<usize>, is_staged: bool, is_unstaged: bool },
+}
+
+impl RowFlags {
+    fn of(marked: &MarkedRange, index: usize) -> Self {
+        match marked.staged {
+            Some(staged) => Self::Stage { range: Some(index), is_staged: staged.has_staged, is_unstaged: staged.has_unstaged },
+            None => Self::Default { is_ignored: marked.is_ignored },
+        }
+    }
+
+    /// `FlagsProvider.mergeFlags`.
+    fn merged(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Default { is_ignored }, Self::Default { is_ignored: other }) => Self::Default { is_ignored: is_ignored && other },
+            _ => {
+                let ((staged, unstaged), (other_staged, other_unstaged)) = (self.staging(), other.staging());
+                Self::Stage { range: None, is_staged: staged || other_staged, is_unstaged: unstaged || other_unstaged }
+            }
+        }
+    }
+
+    /// Whether something is staged, and whether something isn't.
+    fn staging(self) -> (bool, bool) {
+        match self {
+            Self::Stage { is_staged, is_unstaged, .. } => (is_staged, is_unstaged),
+            Self::Default { .. } => (false, true),
+        }
+    }
+}
+
 /// Rows to be marked in one color (`ChangedLines`); none, at the top of `rows.start`, for deleted lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChangedRows {
     pub rows: Range<usize>,
     pub kind: RangeType,
-    pub is_ignored: bool,
+    pub flags: RowFlags,
 }
 
 /// Changes that touch each other (`ChangesBlock`).
@@ -141,6 +186,14 @@ pub struct ChangesBlock {
 }
 
 impl ChangesBlock {
+    /// From its first change to its last.
+    fn rows(&self) -> Range<usize> {
+        match (self.changes.first(), self.changes.last()) {
+            (Some(first), Some(last)) => first.rows.start..last.rows.end,
+            _ => 0..0,
+        }
+    }
+
     /// `LineStatusMarkerDrawUtil.isBlockUnderY`: whether `y` is in the block, each row being `line_height` tall. A third of a line around deleted lines' place counts (`getTriangleAimGap`).
     pub fn is_under(&self, y: f32, line_height: f32) -> bool {
         let (Some(first), Some(last)) = (self.changes.first(), self.changes.last()) else { return false };
@@ -155,12 +208,12 @@ impl ChangesBlock {
         }
         let Some(last) = self.changes.pop() else { return self.changes.push(new) };
         let kind = if last.kind == new.kind { last.kind } else { RangeType::Modified };
-        let is_ignored = last.is_ignored && new.is_ignored;
+        let flags = last.flags.merged(new.flags);
         if last.rows.is_empty() && new.rows.is_empty() {
-            self.changes.push(ChangedRows { kind, is_ignored, ..last });
+            self.changes.push(ChangedRows { kind, flags, ..last });
         } else if last.rows.is_empty() && new.kind == RangeType::Equal || new.rows.is_empty() && last.kind == RangeType::Equal {
             self.changes.extend([last, new]);
-        } else if last.kind == new.kind && last.is_ignored == new.is_ignored {
+        } else if last.kind == new.kind && last.flags == new.flags {
             let rows = last.rows.start.min(new.rows.start)..last.rows.end.max(new.rows.end);
             self.changes.push(ChangedRows { rows, ..last });
         } else {
@@ -169,7 +222,7 @@ impl ChangesBlock {
                 self.changes.push(ChangedRows { rows: last.rows.start..both.start, ..last });
             }
             if both.start != both.end {
-                self.changes.push(ChangedRows { rows: both.clone(), kind, is_ignored });
+                self.changes.push(ChangedRows { rows: both.clone(), kind, flags });
             }
             if new.rows.end != both.end {
                 self.changes.push(ChangedRows { rows: both.end..new.rows.end, ..new });
@@ -182,14 +235,17 @@ impl ChangesBlock {
 /// several lines show in, as some are folded, is a modified one.
 pub fn visible_blocks(ranges: &[MarkedRange], visible: (usize, usize), rows: impl Fn(usize) -> LineRows) -> Vec<ChangesBlock> {
     let mut blocks: Vec<ChangesBlock> = Vec::new();
-    let shown = ranges.iter().skip_while(|marked| marked.range.line2 < visible.0).take_while(|marked| marked.range.line1 <= visible.1 + 1);
-    for MarkedRange { range, inner, is_ignored } in shown {
+    let shown = ranges.iter().enumerate();
+    let shown =
+        shown.skip_while(|(_, marked)| marked.range.line2 < visible.0).take_while(|(_, marked)| marked.range.line1 <= visible.1 + 1);
+    for (index, marked) in shown {
+        let MarkedRange { range, inner, is_ignored, .. } = marked;
         let mut append = |rows: Range<usize>, kind| {
             match blocks.last() {
                 Some(block) if block.changes.last().is_some_and(|last| last.rows.end >= rows.start) => {}
                 _ => blocks.push(ChangesBlock::default()),
             }
-            let new = ChangedRows { rows, kind, is_ignored: *is_ignored };
+            let new = ChangedRows { rows, kind, flags: RowFlags::of(marked, index) };
             blocks.last_mut().expect("just added").append(*range, new);
         };
         match inner.as_ref().filter(|_| !is_ignored) {
@@ -276,7 +332,7 @@ pub fn follow_edit(ranges: &[MarkedRange], first: usize, last: usize, inserted: 
         let old = marked.range;
         let is_touched = old.line1 <= last && first < old.line2;
         let range = LineStatusRange { line1: moved(old.line1), line2: moved(old.line2), ..old };
-        MarkedRange { range, inner: marked.inner.clone().filter(|_| !is_touched), is_ignored: marked.is_ignored }
+        MarkedRange { range, inner: marked.inner.clone().filter(|_| !is_touched), ..marked.clone() }
     });
     ranges.filter(|MarkedRange { range, .. }| range.line1 != range.line2 || range.vcs_line1 != range.vcs_line2).collect()
 }
@@ -378,10 +434,33 @@ mod tests {
 
     #[test]
     fn a_block_is_under_the_pointer_near_deleted_lines() {
-        let deleted = ChangedRows { rows: 2..2, kind: RangeType::Deleted, is_ignored: false };
+        let deleted = ChangedRows { rows: 2..2, kind: RangeType::Deleted, flags: RowFlags::Default { is_ignored: false } };
         let block = ChangesBlock { changes: vec![deleted], ranges: Vec::new() };
         let under = |y| block.is_under(y, 22.);
         assert_eq!([36., 37., 50., 51.].map(under), [false, true, true, false]);
+    }
+
+    #[test]
+    fn staged_rows_are_told_apart() {
+        let marked = |line1, line2, has_staged, has_unstaged| MarkedRange {
+            staged: Some(StagedLines { line1, line2, has_staged, has_unstaged }),
+            ..LineStatusRange { line1, line2, vcs_line1: line1, vcs_line2: line2 }.into()
+        };
+        let blocks = |ranges: &[MarkedRange], rows: &dyn Fn(usize) -> LineRows| -> Vec<_> {
+            let changes = visible_blocks(ranges, (0, 100), rows).into_iter().flat_map(|block| block.changes);
+            changes.map(|change| (change.rows, change.flags.staging())).collect()
+        };
+        // Lines 2 to 4 are folded into row 2, which has both ranges.
+        let folded = |line: usize| match line {
+            0..=1 => LineRows { all: line..line + 1, own: Some(line..line + 1) },
+            2..=4 => LineRows { all: 2..3, own: None },
+            _ => LineRows { all: line - 2..line - 1, own: Some(line - 2..line - 1) },
+        };
+        let ranges = [marked(1, 3, true, false), marked(4, 6, false, true)];
+        assert_eq!(blocks(&ranges, &folded), [(1..2, (true, false)), (2..3, (true, true)), (3..4, (false, true))]);
+        // Two of a kind stay apart too.
+        let ranges = [marked(1, 3, true, false), marked(4, 6, true, false)];
+        assert_eq!(blocks(&ranges, &folded), [(1..2, (true, false)), (2..3, (true, false)), (3..4, (true, false))]);
     }
 
     #[test]

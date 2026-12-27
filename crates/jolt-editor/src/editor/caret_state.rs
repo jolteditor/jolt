@@ -376,6 +376,32 @@ mod tests {
     }
 
     #[gpui::test]
+    fn going_to_a_change_keeps_the_selection(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the themes"));
+        let document = Document::from_text("one\ntwo\nthree\nfour\n");
+        let window = cx.add_window(|window, cx| Editor::new(std::sync::Arc::new(document), window, cx));
+        let done = window.update(cx, |editor, window, cx| {
+            let place = |line, column| Position { line, column };
+            editor.put_carets(vec![CaretState::selecting((place(0, 3), place(2, 5)), place(2, 5))], 0);
+            editor.go_to_line_start(3, cx);
+            assert_eq!((editor.caret(), editor.own_caret().selection()), (place(3, 0), (place(0, 3), place(2, 5))));
+            editor.perform_all(&["EditorRight".to_owned()], window, cx);
+            assert_eq!((editor.caret(), editor.selection()), (place(3, 1), None));
+            editor.put_carets(vec![CaretState::selecting((place(0, 3), place(2, 5)), place(3, 0))], 0);
+            editor.perform_all(&["EditorEscape".to_owned()], window, cx);
+            assert_eq!((editor.caret(), editor.selection()), (place(3, 0), None));
+            editor.go_to_line_start(3, cx);
+            // The popup starts where the caret's line does: at the text's left, or at the fold that holds that place.
+            let left = editor.line_status_anchor(cx).x;
+            editor.put_carets(vec![CaretState::selecting((place(0, 3), place(2, 5)), place(2, 5))], 0);
+            editor.perform_all(&["CollapseSelection".to_owned()], window, cx);
+            editor.caret = place(1, 0);
+            editor.line_status_anchor(cx).x - left
+        });
+        assert!(done.unwrap() > gpui::px(10.));
+    }
+
+    #[gpui::test]
     fn changes_leave_a_caret_apart_from_its_selection(cx: &mut gpui::TestAppContext) {
         let mut done = |text: &str, actions: &[&str]| after("a.java", text, actions, cx);
         let (text, caret) = done("|a b\nc d", &["$SelectAll", "EditorIndentSelection"]);

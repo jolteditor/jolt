@@ -5,7 +5,6 @@
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/LineStatusActionBase.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/RollbackLineStatusAction.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/ShowDiffLineStatusAction.java
-// - platform/diff-impl/src/com/intellij/openapi/vcs/ex/LineStatusTrackerBase.kt (rollbackChanges)
 // - plugins/git4idea/backend/src/index/GitStageLineStatusTracker.kt (when it saves)
 // - plugins/git4idea/backend/src/index/GitStageLineStatusTrackerProvider.kt (loadContent)
 
@@ -17,7 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{AppContext as _, Context, Entity};
-use jolt_editor::{Editor, line_status::LineStatusRange};
+use jolt_editor::Editor;
+use jolt_editor::line_status::{LineStatusRange, MarkedRange, StagedChanges};
 
 use super::{EditorArea, TabContent};
 
@@ -32,6 +32,18 @@ pub(super) struct LineStatusBases {
     unchanged: HashMap<PathBuf, Unchanged>,
 }
 
+impl LineStatusBases {
+    /// What a file's changes are against.
+    pub fn base(&self, path: &Path) -> Option<Arc<String>> {
+        self.bases.get(path).cloned().flatten()
+    }
+
+    /// What the index has of a file.
+    pub fn staged_content(&self, path: &Path) -> Option<Arc<String>> {
+        self.staged.get(path).cloned().flatten()
+    }
+}
+
 /// With the staging area, whether the staged text is the last commit's and whether the file's text is the staged one
 /// (`GitStageLineStatusTracker.isTrackerEmpty`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,11 +53,6 @@ struct Unchanged {
 }
 
 impl Unchanged {
-    fn of(base: &str, staged: &str, text: &str) -> Self {
-        let is_same = |before, after| jolt_editor::line_status::compute(before, after).is_empty();
-        Self { staged: is_same(base, staged), unstaged: is_same(staged, text) }
-    }
-
     /// What is saved when it was `before` (`MyDocumentTrackerHandler.afterBulkRangeChange`).
     fn to_save(self, before: Option<Self>) -> ToSave {
         // `wasEmpty` before the contents are there.
@@ -61,24 +68,41 @@ struct ToSave {
     staged: bool,
 }
 
-/// `LineStatusTrackerBase.rollbackChanges`: the ranges' lines become those of the last commit's text `base` again, in one step.
-pub(crate) fn roll_back_changes(
-    editor: &Entity<Editor>,
-    base: Arc<String>,
-    ranges: Vec<LineStatusRange>,
-    window: &mut gpui::Window,
-    cx: &mut gpui::App,
-) {
-    let roll_back = move |editor: &mut Editor, _: &mut gpui::Window, cx: &mut Context<Editor>| {
-        let (document, base) = (editor.document().clone(), jolt_editor::Document::from_text(&base));
-        let old = |range: &LineStatusRange| {
-            crate::diff_viewer::apply_modification(&document, range.line1..range.line2, &base, range.vcs_line1..range.vcs_line2)
+/// What a file's text is compared with, as far as it is known already.
+struct Bases {
+    file: PathBuf,
+    base: Option<Option<Arc<String>>>,
+    /// With the staging area, what the index has of the file.
+    staged: Option<Option<Option<Arc<String>>>>,
+    /// The staged document's text, which may not be in the index yet.
+    staged_document: Option<String>,
+}
+
+/// A file's bases and its changes against them.
+struct Compared {
+    base: Option<Arc<String>>,
+    staged: Option<Arc<String>>,
+    ranges: Option<Vec<MarkedRange>>,
+    unchanged: Option<Unchanged>,
+}
+
+impl Bases {
+    fn compare(self, text: &str) -> Compared {
+        let base = self.base.unwrap_or_else(|| load_base(&self.file));
+        let Some(staged) = self.staged else {
+            let ranges = base.as_ref().map(|base| jolt_editor::line_status::compute_marked(base, text));
+            return Compared { base, staged: None, ranges, unchanged: None };
         };
-        let edits: Vec<_> = ranges.iter().filter_map(old).map(|(start, end, text)| (start..end, text)).collect();
-        let name = jolt_ui::popup_menu::ActionTexts::message("messages.DiffBundle", "rollback.change.command.name", &[], cx);
-        editor.in_named_command(name, |editor| editor.replace_differences(&edits, cx));
-    };
-    editor.update(cx, |editor, cx| editor.change_with_access(roll_back, window, cx));
+        // `GitStageLineStatusTrackerProvider`: a file that isn't in the index has no markers, and one that isn't in the last commit is
+        // compared with nothing.
+        let Some(staged) = staged.unwrap_or_else(|| load_staged(&self.file)) else {
+            return Compared { base: None, staged: None, ranges: None, unchanged: None };
+        };
+        let base = base.unwrap_or_default();
+        let changes = StagedChanges::compute(&base, self.staged_document.as_ref().unwrap_or(&staged), text);
+        let unchanged = Unchanged { staged: !changes.has_staged(), unstaged: !changes.has_unstaged() };
+        Compared { base: Some(base), staged: Some(staged), ranges: Some(changes.ranges()), unchanged: Some(unchanged) }
+    }
 }
 
 impl EditorArea {
@@ -118,68 +142,78 @@ impl EditorArea {
     /// Recomputes a file's markers against its base, reading the base first if it has none yet. Then the document is saved if it has
     /// no changes any more.
     pub(super) fn refresh_line_status(&mut self, path: &Path, cx: &mut Context<Self>) {
-        // A file changed without an editor (Replace in Files) has no tracker.
-        if self.documents.iter().any(|document| document.path == path && !document.compared) {
-            return;
-        }
-        let Some(editor) = self.cached_editor(path) else { return };
-        let text = editor.read(cx).document().rope().clone();
-        let rope = text.clone();
-        let generation = {
-            let next = self.line_status.generations.get(path).map_or(0, |g| g + 1);
-            self.line_status.generations.insert(path.to_path_buf(), next);
-            next
-        };
-        let base = self.line_status.bases.get(path).cloned();
-        let has_staging_area = crate::VcsSettings::get(cx).staging_area;
-        let staged = self.line_status.staged.get(path).cloned();
-        let staged_document = self.staged_text(path, cx);
-        let file = path.to_path_buf();
-        let task = cx.background_spawn(async move {
-            let text = text.to_string();
-            let base = base.unwrap_or_else(|| load_base(&file));
-            let ranges = base.as_ref().map(|base| jolt_editor::line_status::compute_marked(base, &text));
-            let staged = if has_staging_area { staged.unwrap_or_else(|| load_staged(&file)) } else { None };
-            let unchanged = staged
-                .as_ref()
-                .map(|staged| Unchanged::of(base.as_ref().map_or("", |base| base), staged_document.as_ref().unwrap_or(staged), &text));
-            (base, ranges, staged, unchanged)
+        let Some((bases, text, generation)) = self.to_compare(path, cx) else { return };
+        let task = cx.background_spawn({
+            let text = text.clone();
+            async move { bases.compare(&text.to_string()) }
         });
         let path = path.to_path_buf();
         cx.spawn(async move |this, cx| {
-            let (base, ranges, staged, unchanged) = task.await;
+            let compared = task.await;
             this.update(cx, |this, cx| {
-                if this.line_status.generations.get(&path) != Some(&generation) {
-                    return;
-                }
-                // `ChangelistsLocalStatusTrackerProvider.isTrackedFile`: not with a conflict.
-                let is_conflicted = crate::commit_view::FileStatuses::of(&path, cx) == Some(Some(jolt_git::FileStatus::Conflict));
-                let partial = base.as_ref().zip(ranges.as_ref()).filter(|_| !has_staging_area && !is_conflicted);
-                this.partial_changes.update(cx, |changes, cx| match partial {
-                    Some((base, ranges)) => changes.compared_as(&path, base, rope, ranges.iter().map(|marked| marked.range), cx),
-                    None => changes.remove(&path, cx),
-                });
-                this.line_status.bases.insert(path.clone(), base);
-                this.line_status.staged.insert(path.clone(), staged);
-                let to_save = if has_staging_area {
-                    unchanged.map(|now| now.to_save(this.line_status.unchanged.insert(path.clone(), now)))
-                } else {
-                    // `LocalLineStatusTrackerImpl.LocalDocumentTrackerHandler`.
-                    ranges.as_ref().map(|ranges| ToSave { file: ranges.is_empty(), staged: false })
-                };
-                let mut editors = this.editors_of(&path);
-                // A comparison's document without a tab, whose changes the annotations of its side leave out.
-                editors.extend(this.cached_editor(&path).filter(|cached| !editors.contains(cached)));
-                for editor in editors {
-                    editor.update(cx, |editor, cx| editor.set_line_status(ranges.clone(), cx));
-                }
-                if let Some(to_save) = to_save {
-                    this.save_when_unchanged(path, to_save, cx);
+                if this.line_status.generations.get(&path) == Some(&generation) {
+                    this.compared(path, text, compared, cx);
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// The same at once, when something has to know the markers.
+    pub(super) fn refresh_line_status_now(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some((bases, text, _)) = self.to_compare(path, cx) else { return };
+        let compared = bases.compare(&text.to_string());
+        self.compared(path.to_path_buf(), text, compared, cx);
+    }
+
+    /// What a file's text is to be compared with, that text, and the comparison's number.
+    fn to_compare(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<(Bases, ropey::Rope, u64)> {
+        // A file changed without an editor (Replace in Files) has no tracker.
+        if self.documents.iter().any(|document| document.path == path && !document.compared) {
+            return None;
+        }
+        let text = self.cached_editor(path)?.read(cx).document().rope().clone();
+        let generation = self.line_status.generations.entry(path.to_path_buf()).and_modify(|number| *number += 1).or_default();
+        let generation = *generation;
+        let has_staging_area = crate::VcsSettings::get(cx).staging_area;
+        let bases = Bases {
+            file: path.to_path_buf(),
+            base: self.line_status.bases.get(path).cloned(),
+            staged: has_staging_area.then(|| self.line_status.staged.get(path).cloned()),
+            staged_document: self.staged_text(path, cx),
+        };
+        Some((bases, text, generation))
+    }
+
+    /// Takes the comparison of a file's `text`.
+    fn compared(&mut self, path: PathBuf, text: ropey::Rope, compared: Compared, cx: &mut Context<Self>) {
+        let Compared { base, staged, ranges, unchanged } = compared;
+        let has_staging_area = crate::VcsSettings::get(cx).staging_area;
+        // `ChangelistsLocalStatusTrackerProvider.isTrackedFile`: not with a conflict.
+        let is_conflicted = crate::commit_view::FileStatuses::of(&path, cx) == Some(Some(jolt_git::FileStatus::Conflict));
+        let partial = base.as_ref().zip(ranges.as_ref()).filter(|_| !has_staging_area && !is_conflicted);
+        self.partial_changes.update(cx, |changes, cx| match partial {
+            Some((base, ranges)) => changes.compared_as(&path, base, text, ranges.iter().map(|marked| marked.range), cx),
+            None => changes.remove(&path, cx),
+        });
+        self.line_status.bases.insert(path.clone(), base);
+        self.line_status.staged.insert(path.clone(), staged);
+        let to_save = if has_staging_area {
+            unchanged.map(|now| now.to_save(self.line_status.unchanged.insert(path.clone(), now)))
+        } else {
+            // `LocalLineStatusTrackerImpl.LocalDocumentTrackerHandler`.
+            ranges.as_ref().map(|ranges| ToSave { file: ranges.is_empty(), staged: false })
+        };
+        let mut editors = self.editors_of(&path);
+        // A comparison's document without a tab, whose changes the annotations of its side leave out.
+        editors.extend(self.cached_editor(&path).filter(|cached| !editors.contains(cached)));
+        for editor in editors {
+            editor.update(cx, |editor, cx| editor.set_line_status(ranges.clone(), cx));
+        }
+        if let Some(to_save) = to_save {
+            self.save_when_unchanged(path, to_save, cx);
+        }
     }
 
     /// `saveDocumentWhenUnchanged`.
@@ -220,13 +254,10 @@ impl EditorArea {
             return cx.propagate();
         }
         let changes = editor.read(cx).selected_changes();
-        let (Some(first), Some(last), Some(base)) = (changes.first(), changes.last(), self.line_status.bases.get(&path).cloned().flatten())
-        else {
-            return;
-        };
         if id == "Vcs.RollbackChangedLines" {
-            return roll_back_changes(&editor, base, changes, window, cx);
+            return self.roll_back_changes(&editor, &path, changes, window, cx);
         }
+        let (Some(first), Some(last), Some(base)) = (changes.first(), changes.last(), self.line_status.base(&path)) else { return };
         let range = LineStatusRange { line2: last.line2, vcs_line2: last.vcs_line2, ..*first };
         self.show_range_diff(&path, &base, &editor, range, window, cx);
     }
@@ -258,7 +289,7 @@ impl EditorArea {
         cx: &mut Context<Self>,
     ) {
         self.close_line_status_popup(cx);
-        let Some(base) = self.line_status.bases.get(path).cloned().flatten() else { return };
+        let Some(base) = self.line_status.base(path) else { return };
         let origin = anchor.unwrap_or_else(|| editor.read(cx).line_status_anchor(cx));
         let theirs = editor.read(cx).document().clone();
         let ranges = editor.read(cx).line_status();
@@ -266,6 +297,8 @@ impl EditorArea {
         // With changelists (`ChangelistsLocalLineStatusTracker`), not the staging area's tracker,
         // the popup has the changelists group and the commit field.
         let changelists = !crate::VcsSettings::get(cx).staging_area;
+        let staged = editor.read(cx).staged_lines(&range).zip(self.staged_base(path, cx));
+        let staging = staged.map(|(lines, text)| crate::line_status_popup::Staging { lines, text });
         let commit = changelists.then_some(&mut self.chunk_commit);
         let popup = cx.new(|cx| {
             crate::line_status_popup::LineStatusPopup::new(
@@ -273,7 +306,8 @@ impl EditorArea {
                 owner,
                 (path.to_path_buf(), base),
                 (range, ranges),
-                origin,
+                (origin, anchor),
+                staging,
                 commit,
                 window,
                 cx,
@@ -282,14 +316,22 @@ impl EditorArea {
         // `installMasterEditorWordHighlighters`.
         let marks = popup.update(cx, |popup, cx| popup.word_highlighters(&theirs, cx));
         editor.update(cx, |editor, cx| editor.set_highlighters(marks, cx));
-        let menu = popup.read(cx).fragment().cloned().map(|fragment| {
+        let (fragment, panes) = (popup.read(cx).fragment().cloned(), popup.read(cx).panes());
+        let mut menus = Vec::from_iter(fragment.map(|fragment| {
             let (editor, path) = (editor.clone(), path.to_path_buf());
             cx.subscribe_in(&fragment, window, move |area, _, event: &jolt_editor::EditorEvent, window, cx| {
                 if let jolt_editor::EditorEvent::ContentPopup { position } = event {
                     area.show_fragment_menu(&editor, &path, (range, anchor), *position, window, cx);
                 }
             })
-        });
+        }));
+        menus.extend(panes.into_iter().map(|pane| {
+            cx.subscribe_in(&pane, window, |area, pane, event: &jolt_editor::EditorEvent, window, cx| {
+                if let jolt_editor::EditorEvent::ContentPopup { position } = event {
+                    area.show_pane_menu(pane, *position, window, cx);
+                }
+            })
+        }));
         popup.update(cx, |popup, cx| popup.init_commit(window, cx));
         // `setupEditorListeners`: the popup closes when the editor's text, selection, caret or
         // scroll position changes (which a mouse press in it does too).
@@ -302,7 +344,7 @@ impl EditorArea {
             }
         });
         self.line_status_popup =
-            Some(crate::line_status_popup::PopupHost { popup, origin, editor: editor.downgrade(), _watch: watch, _menu: menu });
+            Some(crate::line_status_popup::PopupHost { popup, origin, editor: editor.downgrade(), _watch: watch, _menus: menus });
         cx.notify();
     }
 
@@ -312,6 +354,20 @@ impl EditorArea {
             host.editor.update(cx, |editor, cx| editor.set_highlighters(Vec::new(), cx)).ok();
             cx.notify();
         }
+    }
+
+    /// A shortcut of the popup, pressed in its editor: whether it is one.
+    pub(super) fn perform_in_line_status_popup(&mut self, id: &str, window: &mut gpui::Window, cx: &mut Context<Self>) -> bool {
+        let Some(host) = &self.line_status_popup else { return false };
+        let is_in_editor = |editor: Entity<Editor>| gpui::Focusable::focus_handle(editor.read(cx), cx).contains_focused(window, cx);
+        if !host.editor.upgrade().is_some_and(is_in_editor) {
+            return false;
+        }
+        let popup = host.popup.clone();
+        let Some(action) = popup.read(cx).action_of_shortcut(id, cx) else { return false };
+        // It changes this area.
+        window.defer(cx, move |window, cx| popup.update(cx, |popup, cx| popup.perform(action, window, cx)));
+        true
     }
 
     /// Closes it on Escape, its editor taking the focus back.
@@ -354,6 +410,28 @@ impl EditorArea {
         use jolt_ui::popup_menu::ContextMenu;
         ContextMenu::show(self, |area| &mut area.context_menu, entries(), position, chosen, window, cx);
         ContextMenu::keep_for_toggles(self, |area| &mut area.context_menu, move |_, _, _| entries(), window, cx);
+    }
+
+    /// The menu of the staged lines and of the last commit's under them, that of any text field
+    /// (`IdeActions.GROUP_BASIC_EDITOR_POPUP`).
+    fn show_pane_menu(
+        &mut self,
+        pane: &Entity<Editor>,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        use jolt_ui::popup_menu::{ActionGroups, ContextMenu, MenuItem, present};
+        let has_selection = pane.read(cx).has_selection();
+        let entries = present(ActionGroups::entries("BasicEditorPopupMenu", cx), &|item: &mut MenuItem| {
+            let is_copy = item.id == "$Copy";
+            item.set_enabled(is_copy);
+            !is_copy || has_selection
+        });
+        let chosen = |_: &mut Self, id: gpui::SharedString, window: &mut gpui::Window, cx: &mut Context<Self>| {
+            window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx);
+        };
+        ContextMenu::show(self, |area| &mut area.context_menu, entries, position, chosen, window, cx);
     }
 
     /// The VCS state changed (a commit, a checkout, a rollback): every open file's base is read
@@ -434,8 +512,17 @@ mod tests {
     #[test]
     fn saves_when_the_changes_begin_or_end() {
         let state = |staged, unstaged| Unchanged { staged, unstaged };
-        assert_eq!(Unchanged::of("a\nb\n", "a\r\nb\r\n", "a\nc\n"), state(true, false));
-        assert_eq!(Unchanged::of("a\nb\n", "a\nc\n", "a\nc\n"), state(false, true));
+        let compared = |base: Option<&str>, staged: Option<&str>, text: &str| {
+            let known = |text: Option<&str>| text.map(|text| Arc::new(text.to_owned()));
+            let bases = Bases { file: PathBuf::new(), base: Some(known(base)), staged: Some(Some(known(staged))), staged_document: None };
+            bases.compare(text)
+        };
+        assert_eq!(compared(Some("a\nb\n"), Some("a\r\nb\r\n"), "a\nc\n").unchanged, Some(state(true, false)));
+        assert_eq!(compared(Some("a\nb\n"), Some("a\nc\n"), "a\nc\n").unchanged, Some(state(false, true)));
+        // A new file is all staged, and one that isn't in the index has no markers.
+        let new = compared(None, Some("a\n"), "a\n");
+        assert_eq!((new.unchanged, new.ranges.unwrap().len()), (Some(state(false, true)), 1));
+        assert!(compared(Some("a\n"), None, "b\n").ranges.is_none());
         let save = |file, staged| ToSave { file, staged };
         // The first of several changes is staged, then another one, then the last.
         assert_eq!(state(false, false).to_save(Some(state(true, false))), save(false, true));

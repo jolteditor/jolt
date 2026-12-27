@@ -185,8 +185,7 @@ impl EditorArea {
     ) {
         editor.update(cx, |editor, cx| {
             let line = if range.line1 == range.line2 { range.line2 } else { range.line2 - 1 };
-            let offset = editor.document().char_index(line.min(editor.document().line_count() - 1), 0);
-            editor.select_range(offset, offset, cx);
+            editor.go_to_line_start(line, cx);
         });
         // `runActionOnScrollingFinished`.
         let (editor, path) = (editor.clone(), path.to_path_buf());

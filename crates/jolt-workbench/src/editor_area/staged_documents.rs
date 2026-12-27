@@ -87,7 +87,7 @@ impl EditorArea {
         Some(editor)
     }
 
-    fn staged_text_changed(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub(super) fn staged_text_changed(&mut self, path: &Path, cx: &mut Context<Self>) {
         let Some(document) = self.staged_document(path) else { return };
         let was_unsaved = document.state.dirty;
         document.state.changed(document.editor.read(cx).document());

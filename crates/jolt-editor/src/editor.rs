@@ -1260,6 +1260,11 @@ impl Editor {
         self.line_status.iter().flat_map(|ranges| ranges.iter()).map(|marked| marked.range).collect()
     }
 
+    /// What git's index has where a range of [`Self::line_status`] is, with the staging area.
+    pub fn staged_lines(&self, range: &crate::line_status::LineStatusRange) -> Option<crate::line_status::StagedLines> {
+        self.line_status.iter().flat_map(|ranges| ranges.iter()).find(|marked| marked.range == *range)?.staged
+    }
+
     /// The blocks of changes at a height in the window (`LineStatusMarkerDrawUtil.getSelectedRanges`).
     fn line_status_at(&self, y: Pixels, cx: &App) -> Vec<crate::line_status::LineStatusRange> {
         let Some(ranges) = self.line_status.as_ref().filter(|_| self.embedded.is_none()) else { return Vec::new() };
@@ -1287,7 +1292,15 @@ impl Editor {
         let start = Position { line: self.caret.line, column: 0 };
         let row = self.projection(cx).map_or(start.line, |view| view.visual(start).line) + 1;
         let y = bounds.origin.y + self.metrics(cx).line_height_px() * row as f32 - self.scroll.y;
-        point(bounds.origin.x + self.text_x(cx) - px(3.), y)
+        point(self.line_status_anchor_x(cx), y)
+    }
+
+    /// `HintManagerImpl.getHintPosition` for the start of the caret's line: with that in a fold, the fold's start.
+    fn line_status_anchor_x(&self, cx: &App) -> Pixels {
+        let start = Position { line: self.caret.line, column: 0 };
+        let shown = self.projection(cx).map_or(start, |view| view.visual(start));
+        let x = px(self.x_of_shown(shown, cx).trunc()) - self.scroll.x;
+        self.painted.get().origin.x + self.text_x(cx) + x - px(3.)
     }
 
     /// The changes whose marker is under a window point in the gutter's marker area
@@ -1974,6 +1987,15 @@ impl Editor {
         } else {
             self.once_shown = Some(FirstScroll::Center);
         }
+    }
+
+    /// `CaretModel.moveToOffset` to a line's start and `scrollToCaret(ScrollType.CENTER)`: what is selected stays selected,
+    /// and other carets stay.
+    pub fn go_to_line_start(&mut self, line: usize, cx: &mut Context<Self>) {
+        let line = line.min(self.document.line_count().saturating_sub(1));
+        self.move_to(self.own_caret().with_caret(Position { line, column: 0 }), cx);
+        self.merge_carets();
+        self.scroll_caret_to_center(cx);
     }
 
     /// Whether an input method has text here that it isn't done with.
@@ -3116,10 +3138,11 @@ impl Editor {
         if let Some(&range) = changes.first() {
             let bounds = self.painted.get();
             let line_height = self.metrics(cx).line_height_px();
-            let row = ((event.position.y - bounds.origin.y + self.scroll.y) / line_height).floor() + 1.;
+            // A click right where a line begins shows it there, over the line.
+            let row = ((event.position.y - bounds.origin.y + self.scroll.y).floor() / line_height).ceil();
             let y = bounds.origin.y + line_height * row - self.scroll.y;
-            let x = bounds.origin.x + self.text_x(cx) - px(3.);
-            cx.emit(EditorEvent::LineStatusPopup { range, anchor: (changes.len() == 1).then(|| point(x, y)) });
+            let anchor = point(self.line_status_anchor_x(cx), y);
+            cx.emit(EditorEvent::LineStatusPopup { range, anchor: (changes.len() == 1).then_some(anchor) });
             return;
         }
         if self.press_hint(event, window, cx) || self.press_lens(event, cx) || self.is_press_on_lenses(event.position, cx) {
@@ -3972,7 +3995,9 @@ impl Editor {
         if matches!(base, "EditorUp" | "EditorDown" | "EditorPageUp" | "EditorPageDown") {
             return self.move_by_rows(base, page, extend, window, cx);
         }
-        let sideways = matches!(base, "EditorLeft" | "EditorRight") && (extend || selection.is_none());
+        // `MoveCaretLeftOrRightHandler`: a selection that the caret isn't at only goes away.
+        let around = selection.filter(|(start, end)| *start <= self.caret && self.caret <= *end);
+        let sideways = matches!(base, "EditorLeft" | "EditorRight") && (extend || around.is_none());
         if sideways && self.move_aside(base == "EditorRight", extend, cx) {
             return;
         }
@@ -4010,13 +4035,13 @@ impl Editor {
                 return;
             }
             // Without shift, a selection collapses to its start or end.
-            "EditorLeft" => match selection {
+            "EditorLeft" => match around {
                 Some((start, _)) if !extend => start,
                 _ if column > 0 => Position { line, column: column - 1 },
                 _ if line > 0 => Position { line: line - 1, column: self.document.line_len(line - 1) },
                 _ => self.caret,
             },
-            "EditorRight" => match selection {
+            "EditorRight" => match around {
                 Some((_, end)) if !extend => end,
                 _ if column < self.document.line_len(line) => Position { line, column: column + 1 },
                 _ if line < last_line => Position { line: line + 1, column: 0 },
@@ -5223,64 +5248,17 @@ impl Frame {
             let x = self.gutter_x(bounds, gutter.extra_right_free_painters_x() + crate::line_status::MARKER_OFFSET, width);
             let half = (crate::line_status::DELETED_MARKER_HALF_HEIGHT * scale).round();
             let blocks = marker_blocks(ranges, &self.source, self.projection.as_deref(), (first, last.saturating_sub(1)));
-            // `LineStatusMarkerDrawUtil.groupBlocks`: those under the pointer's height in the free painters area are painted
-            // last, and wider by `getHoveredMarkerExtraWidth` to the left.
-            let is_hovered = |block: &crate::line_status::ChangesBlock| {
-                self.marker_hover_y.is_some_and(|y| block.is_under(f32::from(y - line_top(0)), f32::from(line_height)))
+            let color = |key: &'static str| scheme.color(key).map(hsla);
+            let area = crate::line_status::painting::MarkerArea {
+                x,
+                width,
+                half,
+                top: line_top(0),
+                line_height,
+                hover_y: self.marker_hover_y,
+                color: &color,
             };
-            let (hovered, others): (Vec<_>, Vec<_>) = blocks.iter().partition(|block| is_hovered(block));
-            let blocks = others
-                .into_iter()
-                .map(|block| (block, 0.))
-                .chain(hovered.into_iter().map(|block| (block, crate::line_status::HOVERED_MARKER_EXTRA_WIDTH)));
-            let color = |key| scheme.color(key).map(hsla);
-            let border = color(crate::line_status::BORDER_COLOR_KEY);
-            // `paintRect`'s and `paintTriangle`'s place for rows, or for lines removed between two rows.
-            let place = |rows: &std::ops::Range<usize>, extra: f32| {
-                let (top, bottom) = if rows.is_empty() {
-                    let y = line_top(rows.start).max(line_top(0) + px(half));
-                    (y - px(half) + px(1.), y + px(half) - px(1.))
-                } else {
-                    (line_top(rows.start) + px(1.), line_top(rows.end) - px(1.))
-                };
-                Bounds::new(point(x - px(extra), top), size(px(width + extra), bottom - top))
-            };
-            let rounded = |quad: gpui::PaintQuad| {
-                let radius = quad.bounds.size.width / 2.;
-                quad.corner_radii(radius)
-            };
-            let outlined = |bounds, color| rounded(gpui::outline(bounds, color, gpui::BorderStyle::Solid));
-            for (block, extra) in blocks {
-                // `paintChangedLines`: the changed lines, then the outlines, then the removed lines.
-                let (removed, changed): (Vec<_>, Vec<_>) = block.changes.iter().partition(|change| change.rows.is_empty());
-                let (ignored, marked): (Vec<_>, Vec<_>) = changed.into_iter().partition(|change| change.is_ignored);
-                for change in marked {
-                    if let Some(color) = color(change.kind.color_key()) {
-                        window.paint_quad(rounded(fill(place(&change.rows, extra), color)));
-                    }
-                }
-                let all = block.changes[0].rows.start..block.changes[block.changes.len() - 1].rows.end;
-                match border {
-                    Some(border) if !all.is_empty() => window.paint_quad(outlined(place(&all, 0.), border)),
-                    Some(_) => {}
-                    None => {
-                        for change in ignored {
-                            if let Some(color) = color(change.kind.ignored_color_key()) {
-                                window.paint_quad(outlined(place(&change.rows, 0.), color));
-                            }
-                        }
-                    }
-                }
-                for change in removed {
-                    if !change.is_ignored {
-                        if let Some(color) = color(change.kind.color_key()) {
-                            window.paint_quad(rounded(fill(place(&change.rows, extra), color)));
-                        }
-                    } else if let Some(color) = border.or_else(|| color(change.kind.ignored_color_key())) {
-                        window.paint_quad(outlined(place(&change.rows, 0.), color));
-                    }
-                }
-            }
+            area.paint(&blocks, window, cx);
         }
 
         // Text annotations (`paintAnnotations`): column after column from the gutter's left edge,
@@ -5711,6 +5689,11 @@ impl Frame {
             for row in rows {
                 let place = Bounds::from_corners(point(px(row.left), px(row.top)), point(px(row.right), px(row.bottom)));
                 window.paint_quad(fill(place, style.color));
+                // It starts beside the gutter's separator (`EditorGutterComponentImpl.paintEditorBackgrounds`).
+                if gutter.width > 0. {
+                    let place = gutter_rect(gutter.separator_x + 1., gutter.width, px(row.top), px(row.bottom - row.top));
+                    window.paint_quad(fill(place, style.color));
+                }
             }
         }
 
@@ -5720,10 +5703,11 @@ impl Frame {
             if let (Some(color), Some((start, end))) = (highlighter.background, painted.exact)
                 && start == end
                 && (first..last).contains(&start.line)
-                && let Some(row) = self.rows(start, end, first, last, bounds, text_area, true, window).first()
+                && let Some(row) = self.rows(start, end, first, last, bounds, text_area, false, window).first()
             {
                 window.with_content_mask(Some(ContentMask { bounds: self.text_clip(text_area) }), |window| {
-                    let place = Bounds::new(point(px(row.left - 1.), px(row.top)), size(px(2.), line_height));
+                    // `EditorImpl.visualPositionToXY` cuts off the part of a pixel.
+                    let place = Bounds::new(point(px(row.left.floor() - 1.), px(row.top)), size(px(2.), line_height));
                     window.paint_quad(fill(place, color));
                 });
             }

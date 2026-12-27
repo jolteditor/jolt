@@ -12,6 +12,7 @@
 //!   or dispatch a named action to the focused element.
 //! - `tabs NAME JSON`: sets an option of the Editor Tabs page, by its key in the settings, without saving it (`tabs placement "bottom"`), or
 //!   whether single clicks open preview tabs (`tabs preview true`). `tabs places` tells where the labels are, and where a dragged tab would go.
+//! - `git NAME JSON`: sets an option of the Git page, by its key in the settings, without saving it.
 //! - `appearance NAME true|false`: turns an option of the Appearance page on or off, by its key in the settings, without saving it.
 //! - `openproject PATH`: opens another project, as Open does.
 //! - `update`: updates Jolt from the feed at `JOLT_UPDATE_FEED`, signed with `JOLT_UPDATE_KEY`, and restarts it.
@@ -684,6 +685,17 @@ impl State {
                     let id = args.first().ok_or("expected ID")?.to_string();
                     let project = jolt_workbench::OpenProjects::find(Some(window.window_handle().window_id()), cx);
                     jolt_settings::open_at(project.map(|project| (project.name, project.root)), id.leak(), cx);
+                }
+                // git NAME JSON: one of the options of Settings | Version Control | Git, by its name in the saved settings.
+                "git" => {
+                    let [name, value] = args[..] else { return Err("expected NAME JSON".into()) };
+                    let mut options = cx.try_global::<jolt_settings::GitOptions>().cloned().unwrap_or_default().to_json();
+                    let value = serde_json::from_str(value).map_err(|e| e.to_string())?;
+                    if options.insert(name.to_owned(), value).is_none() {
+                        return Err(format!("no option {name}"));
+                    }
+                    cx.set_global(jolt_settings::GitOptions::from_json(&options));
+                    cx.refresh_windows();
                 }
                 // appearance NAME true|false: one of the options of Settings | Appearance, by its name in the saved settings.
                 "appearance" => {

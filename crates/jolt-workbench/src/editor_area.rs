@@ -47,9 +47,10 @@ mod partial_commits;
 mod places;
 pub(crate) mod revision_files;
 mod scratches;
+mod stage_changes;
 mod staged_documents;
 mod sticky_lines;
-pub(crate) use line_status::{FileChanges, changed_lines, changes_of, line_status_ranges, roll_back_changes};
+pub(crate) use line_status::{FileChanges, changed_lines, changes_of, line_status_ranges};
 pub(crate) mod storage;
 pub(crate) mod tab_drag;
 mod tab_layout;
@@ -2133,6 +2134,8 @@ impl Render for EditorArea {
             .capture_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
                 if action.id == "EditorEscape" {
                     this.escape_line_status_popup(window, cx);
+                } else if this.perform_in_line_status_popup(&action.id, window, cx) {
+                    cx.stop_propagation();
                 }
             }))
             .track_focus(&self.focus_handle)

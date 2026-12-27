@@ -3066,15 +3066,7 @@ impl Workbench {
                 }
             }
             "Annotate" => self.annotate(context.path.clone(), window, cx),
-            // `ScheduleForAdditionAction`: `git add`, then the Commit tool window reads the state.
-            "Git.Add" => {
-                if let Some(vcs) = &context.vcs {
-                    if let Err(error) = vcs.repository.add(std::slice::from_ref(&vcs.relative)) {
-                        log::error!("cannot add {}: {error}", context.path.display());
-                    }
-                    self.commit_view.update(cx, |view, cx| view.refresh(cx));
-                }
-            }
+            "Git.Add" => self.add_to_vcs(std::slice::from_ref(&context.path), window, cx),
             _ => log::info!("action {id} is not ported yet"),
         }
         cx.notify();

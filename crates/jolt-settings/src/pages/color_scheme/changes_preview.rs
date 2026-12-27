@@ -42,7 +42,7 @@ fn changes() -> [(MarkedRange, &'static str); 8] {
             InnerRange { line1, line2: lines, kind }
         });
         let inner = Some(parts.collect());
-        MarkedRange { range: LineStatusRange { line1, line2: line1 + lines, vcs_line1: 0, vcs_line2: 1 }, inner, is_ignored: false }
+        MarkedRange { inner, ..LineStatusRange { line1, line2: line1 + lines, vcs_line1: 0, vcs_line2: 1 }.into() }
     };
     let plain = |line1, line2, vcs_line2| MarkedRange::from(LineStatusRange { line1, line2, vcs_line1: 0, vcs_line2 });
     let ignored = |marked| MarkedRange { is_ignored: true, ..marked };

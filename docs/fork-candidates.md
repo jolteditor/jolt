@@ -578,6 +578,27 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`rollback_dialog.rs`).
 - **Fork:** roll back only the ticked changes, or say that all of them go.
 
+### Staging a change from the gutter can't be undone
+
+- **IntelliJ:** Stage and Unstage in the popup change the text of the index, whose undo steps are its own
+  (`git.stage.separate.undo.stack`). ⌘Z in the editor takes back an earlier edit of the file, or asks to undo the last caret move.
+- **Jolt:** the same (`editor_area/stage_changes.rs`).
+- **Fork:** a step in the editor's undo, or Undo in the popup.
+
+### Staged marks grow less under the mouse
+
+- **IntelliJ:** a hovered mark widens by 3 pixels, but with the staging area by one on each side (`GitStageLineStatusTracker`'s
+  renderer paints them on its own). A removal that is partly staged is the classic UI's triangle, half filled.
+- **Jolt:** the same (`crates/jolt-editor/src/line_status/painting.rs`).
+- **Fork:** one look for all marks, with a sign for those staged.
+
+### A change's popup starts in the middle of a line beside a fold
+
+- **IntelliJ:** the popup starts at the x of the first character of the caret's line, wherever the caret is
+  (`LineStatusMarkerPopupService.showPopupAt`). With that character in a fold it is the fold's x, though the change is elsewhere.
+- **Jolt:** the same (`Editor::line_status_anchor_x`).
+- **Fork:** always at the text's left.
+
 ### A change chosen by lines counts as many
 
 - **IntelliJ:** once a line of a change is ticked on its own, the tree and the comparison count each of the change's lines, gone and

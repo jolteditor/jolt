@@ -80,6 +80,8 @@ pub struct HelpTooltip {
     shortcut: Option<SharedString>,
     /// The shortcut is a gray remark instead.
     remark: bool,
+    /// See [`Self::appendix`].
+    appendix: Option<SharedString>,
     description: Option<SharedString>,
     link: Option<TooltipLink>,
     panel: Option<PanelOf>,
@@ -138,6 +140,7 @@ impl HelpTooltip {
             not_html: false,
             shortcut: None,
             remark: false,
+            appendix: None,
             description: None,
             link: None,
             panel: None,
@@ -176,6 +179,12 @@ impl HelpTooltip {
     pub fn remark(mut self, remark: Option<SharedString>) -> Self {
         self.shortcut = remark;
         self.remark = true;
+        self
+    }
+
+    /// Smaller text on a line under the title, such as a shortcut (`DiffUtil.createTooltipText`).
+    pub fn appendix(mut self, appendix: Option<SharedString>) -> Self {
+        self.appendix = appendix;
         self
     }
 
@@ -568,15 +577,7 @@ impl State {
                     Some(panel) => Some(panel(window, cx)?),
                     None => None,
                 };
-                let layout = TipLayout::new(
-                    &tooltip.title,
-                    tooltip.not_html,
-                    tooltip.shortcut.as_ref(),
-                    tooltip.description.as_ref(),
-                    tooltip.link.as_ref().map(|link| &link.text),
-                    window,
-                    cx,
-                );
+                let layout = TipLayout::of(&tooltip, window, cx);
                 let size = panel.as_ref().map_or_else(|| layout.size(), |panel| panel.size);
                 let offset = tooltip.alignment.point_for(owner.size, size, mouse, cx);
                 // In screen points: the owner's window's origin and the point in it.
@@ -777,6 +778,15 @@ struct TipRow {
     link: bool,
 }
 
+/// `DiffUtil.createTooltipText`'s second line: its `margin-top:5px`, as Swing's labels take it.
+const APPENDIX_MARGIN: i32 = 6;
+
+/// Its `font-size:small`: to the label's font as Swing's small size is to its medium one, in whole points. Checked with the usual
+/// 13 points only.
+fn appendix_size(font_size: Pixels) -> Pixels {
+    (font_size * (12. / 14.)).floor()
+}
+
 /// The lines of a label's HTML: `<br>` and list items (`<ul>`, `<li>`, unstyled and unindented as
 /// the tooltips' lists ask) break them; other tags are dropped and entities decoded.
 fn html_lines(html: &str) -> Vec<String> {
@@ -806,6 +816,7 @@ impl TipLayout {
         title: &SharedString,
         not_html: bool,
         shortcut: Option<&SharedString>,
+        appendix: Option<&SharedString>,
         description: Option<&SharedString>,
         link: Option<&SharedString>,
         window: &Window,
@@ -821,7 +832,7 @@ impl TipLayout {
         // `INFO_COLOR`: `ToolTip.infoForeground`, else `ContextHelp.FOREGROUND`.
         let info = t.color_chain(&["ToolTip.infoForeground", "Label.infoForeground"], if t.is_dark() { 0x8C8C8C } else { 0x787878 });
         let font = crate::fonts::ui_font(&t.ui_font_family);
-        let gap = t.int("HelpTooltip.verticalGap", 4);
+        let gap = std::cell::Cell::new(APPENDIX_MARGIN);
         // `HelpTooltip.maxWidth`: a label wider than this wraps in a `<div>` this wide.
         let max_width = px(t.int("HelpTooltip.maxWidth", 250) as f32);
         // `XmlStringUtil.stripHtml`.
@@ -902,7 +913,7 @@ impl TipLayout {
                     Some(shortcut) => line.strip_suffix(&format!("\u{a0}\u{a0}{shortcut}")).unwrap_or(&line).to_owned(),
                     None => line,
                 };
-                let gap_before = if index == 0 && (!rows.is_empty() || label.is_some()) { gap } else { 0 };
+                let gap_before = if index == 0 && (!rows.is_empty() || label.is_some()) { gap.get() } else { 0 };
                 let slanted = slanted.filter(|slanted| index == 0 && text.starts_with(*slanted));
                 let text = text[slanted.map_or(0, str::len)..].to_owned();
                 let slanted = slanted.map(|slanted| slanted.to_owned().into());
@@ -932,6 +943,10 @@ impl TipLayout {
             };
             component(text.split("<br>").map(|line| line.trim().to_owned()).collect(), shortcut, header_size, foreground);
         }
+        if let Some(appendix) = appendix {
+            component(vec![appendix.to_string()], None, appendix_size(header_size), foreground);
+        }
+        gap.set(t.int("HelpTooltip.verticalGap", 4));
         // `PARAGRAPH_SPLITTER`.
         let split = |text: &'static str| move |part: &str| part.split(text).map(str::to_owned).collect::<Vec<_>>();
         let paragraphs = description.map(|text| split("<p>")(text).iter().flat_map(|part| split("<p/>")(part)).collect::<Vec<_>>());
@@ -953,7 +968,8 @@ impl TipLayout {
             width = width.max(crate::text_metrics::java_string_width(link, &link_font, size, window) + px(2. * LINK_FOCUS_INSET));
         }
         // `textBorder`: a title with a description, or a description with a link, is multiline.
-        multiline |= wraps || several || description.is_some_and(|d| !d.is_empty()) && (!title.is_empty() || link.is_some());
+        multiline |=
+            wraps || several || appendix.is_some() || description.is_some_and(|d| !d.is_empty()) && (!title.is_empty() || link.is_some());
         let insets = if multiline {
             t.defaults().insets("HelpTooltip.defaultTextBorderInsets").unwrap_or(Insets::new(12, 16, 16, 16))
         } else {
@@ -973,7 +989,8 @@ impl TipLayout {
 
     fn of(tooltip: &HelpTooltip, window: &Window, cx: &App) -> Self {
         let link = tooltip.link.as_ref().map(|link| &link.text);
-        let layout = Self::new(&tooltip.title, tooltip.not_html, tooltip.shortcut.as_ref(), tooltip.description.as_ref(), link, window, cx);
+        let (shortcut, appendix) = (tooltip.shortcut.as_ref(), tooltip.appendix.as_ref());
+        let layout = Self::new(&tooltip.title, tooltip.not_html, shortcut, appendix, tooltip.description.as_ref(), link, window, cx);
         Self { shortcut_color: tooltip.remark.then(crate::color_util::gray), ..layout }
     }
 
@@ -1063,13 +1080,13 @@ pub struct TipPanel(pub SharedString);
 
 impl TipPanel {
     pub fn size(&self, window: &Window, cx: &App) -> gpui::Size<Pixels> {
-        TipLayout::new(&self.0, false, None, None, None, window, cx).size()
+        TipLayout::new(&self.0, false, None, None, None, None, window, cx).size()
     }
 }
 
 impl gpui::Render for TipPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        TipLayout::new(&self.0, false, None, None, None, window, cx).render_with_link(None, false, window, cx)
+        TipLayout::new(&self.0, false, None, None, None, None, window, cx).render_with_link(None, false, window, cx)
     }
 }
 
@@ -1179,7 +1196,7 @@ mod tests {
         cx.update(|window, cx| {
             let title =
                 "<html>See <code>git reset</code>:<ul><li><b>Mixed</b> resets</li><li><b>Hard</b> as <em>well</em></li></ul></html>";
-            let layout = TipLayout::new(&title.into(), false, None, None, None, window, cx);
+            let layout = TipLayout::new(&title.into(), false, None, None, None, None, window, cx);
             let label = layout.rich.expect("a label");
             assert_eq!((label.lines, layout.rows.len()), (3, 0));
             assert!(layout.multiline);
@@ -1196,7 +1213,7 @@ mod tests {
         let cx = &mut cx;
         let lines = |text: String, cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
-                let layout = TipLayout::new(&"".into(), false, None, Some(&text.into()), None, window, cx);
+                let layout = TipLayout::new(&"".into(), false, None, None, Some(&text.into()), None, window, cx);
                 layout.rows.into_iter().map(|row| row.text.to_string()).collect::<Vec<_>>()
             })
         };

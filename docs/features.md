@@ -3982,17 +3982,29 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Rollback Lines (⌥⌘Z) and Show Diff for Lines at the carets or for the selected lines. Without a change there, ⌥⌘Z opens
     Git's Rollback dialog.
   - Show Diff compares the range alone, with a line around it, in a tab of its own ("Diff for Range").
+  - With git's staging area, marks tell staged, unstaged and partly staged changes apart (`line_status/staged.rs`). The popup has
+    Stage and Unstage, and shows the old texts of the index and of `HEAD` where they differ, with their changed words. Rollback
+    takes back what isn't staged.
+  - Staging from the popup changes the index when files are saved, at once if that begins or ends the file's staged or unstaged
+    changes. It is no undo step of the editor.
+  - Keys while the popup is open: ⌥⌘A stages, ⌥⌘Z rolls back or, with nothing to roll back, unstages, ⌘D shows the diff, ⌘C copies the
+    old lines, ⌃⌥⇧↓ and ⌃⌥⇧↑ go on. The old texts have their menu (Cut, Copy, Paste).
+  - Going to a change keeps what is selected. Beside a fold the popup starts where the caret's line does.
 - **Checked:** the popup and its tooltips, pixel for pixel; changed words, light and dark; a deletion, light; the menu's
   size and entries; the markers' places and widths, plain, folded and hovered (light); white space changes, dark and light, with
   hover and popup; Rollback Lines at a caret, a selection and for all, and its undoing: text, caret, selection and view; ranges
-  at the start, in the middle and at the end of a file, light and dark. Not checked: a popup wider or
-  taller than the window; markers in wrapped lines against the reference; Rollback Lines with several carets.
+  at the start, in the middle and at the end of a file, light and dark. With the staging area: all kinds of marks, plain and
+  hovered; every popup, the links' tooltips and hand, light and dark; staging, unstaging and rolling back by links and keys, with
+  the index and the file compared after each; new, unversioned and removed files; long changes in a low window; folds; a selection.
+- **Not checked:** markers in wrapped lines against the reference; Rollback Lines with several carets; the staging area's marks in a
+  file with other line separators or encodings; the popup in detached windows.
 - **Missing:**
   - Rollback Lines and Show Diff for Lines in the sides of a comparison that can be edited.
   - The changelists group does nothing (no changelists); the balloon's Edit Commit Message link.
   - Settings | Version Control with its Gutter options (markers in the gutter, in the error stripe, white space), all on here.
   - The outline of changes left out of the commit.
-  - Separate staged and unstaged markers.
+  - Show Diff with the staging area compares two texts, `HEAD` and the file; IntelliJ shows three, with the index between them. There
+    is no viewer for three texts yet, so Compare HEAD, Staged and Local Versions is missing too.
   - The Commit view's own commits don't show the commit balloon.
 
 ### Environments and remote
