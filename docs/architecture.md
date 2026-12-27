@@ -138,6 +138,7 @@ If Cargo can't fetch it by itself, use git's program: `CARGO_NET_GIT_FETCH_WITH_
 | `wayland-window-shadow` | `Window::set_client_shadow`: a shadow around a window or popup on Wayland |
 | `linux-corner-clip` | `Window::set_corner_clip`: rounds a window's corners on Linux, whatever is drawn in them |
 | `linux-clipboard-async` | On Linux, `read_clipboard_async` doesn't wait on the main thread for the program that owns the clipboard |
+| `windows-clipboard-async` | The same on Windows, where a remote desktop or a virtual machine can take seconds to answer |
 | `wayland-mouse-position` | On Wayland, a window that the pointer isn't over no longer takes its place in another window for its own, with tooltips and hover styles nobody asked for |
 | `linux-fixed-size-windows` | On Linux, a window that isn't resizable keeps its size, and tiling window managers leave it floating |
 | `open-dialog-folder` | `PathPromptOptions::directory`: the folder that the system's open dialog starts in |
