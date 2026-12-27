@@ -306,7 +306,7 @@ pub async fn close_others(gallery: AnyWindowHandle, cx: &mut AsyncApp) -> Result
 pub fn picture(window: AnyWindowHandle, part: Option<Bounds<Pixels>>, cx: &mut AsyncApp) -> Result<(RgbaImage, f32)> {
     window.update(cx, |_, window, cx| {
         draw_now(window, cx);
-        let (image, scale) = (window.render_to_image()?, window.scale_factor());
+        let (image, scale) = (jolt_platform::picture(window)?, window.scale_factor());
         let Some(part) = part else { return Ok((image, scale)) };
         let part = part.dilate(px(MARGIN));
         let pixels = |value: Pixels, most: u32| ((f32::from(value) * scale).round().max(0.) as u32).min(most);

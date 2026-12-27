@@ -2102,16 +2102,17 @@ mod tests {
         let mut items = entries(100);
         items[99].submenu = Some(entries(2).into_iter().map(MenuEntry::Item).collect());
         let items = items.into_iter().map(MenuEntry::Item).collect();
-        let (menu, cx) = cx.add_window_view(|_, cx| PopupMenu::new(items, point(px(10.), px(10.)), cx));
-        cx.run_until_parked();
+        let (menu, mut cx) = cx.add_window_view(|_, cx| PopupMenu::new(items, point(px(10.), px(10.)), cx));
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         let screen = cx.update(|window, cx| f32::from(window.display(cx).expect("a screen").visible_bounds().size.height));
         let shown = |cx: &mut gpui::VisualTestContext| menu.read_with(cx, |menu, _| (menu.shift(0), menu.windows.len()));
         let wait = |cx: &mut gpui::VisualTestContext| {
             for _ in 0..3 {
-                cx.run_until_parked();
-                cx.executor().advance_clock(EDGE_PERIOD);
+                cx.run_until_parked_with_frame();
+                cx.advance_clock(EDGE_PERIOD);
             }
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         };
         let full = menu.read_with(cx, |menu, cx| level_height(&menu.entries, menu.look, cx));
         assert!(full > screen);
@@ -2131,12 +2132,12 @@ mod tests {
         assert_eq!(shown(cx), (full - screen, 1));
         // The submenu of its last item is on the screen, and closes once the menu scrolls.
         menu.update(cx, |menu, cx| menu.choose(0, 99, None, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(shown(cx), (full - screen, 2));
         let bottom = menu.read_with(cx, |menu, _| f32::from(menu.windows[1].place.bounds.bottom()));
         assert!(bottom <= screen && bottom > screen - 100., "{bottom} of {screen}");
         menu.update(cx, |menu, cx| menu.scroll_level(0, -WHEEL_STEP, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(shown(cx), (full - screen - WHEEL_STEP, 1));
     }
 }

@@ -43,7 +43,7 @@ impl Trace {
         }
         if let Some(handle) = cx.windows().into_iter().find(|h| h.window_id() == self.window) {
             let _ = handle.update(cx, |_, window, cx| {
-                window.simulate_next_frame(cx);
+                window.run_next_frame_callbacks(cx);
                 window.draw(cx).clear(cx);
             });
         }

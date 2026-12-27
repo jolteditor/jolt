@@ -434,9 +434,9 @@ pub fn styled_editor_font(
     let mut font = editor_font(family, ligatures);
     font.weight = weight;
     if !features.is_empty() {
-        let mut all = font.features.0.as_ref().clone();
-        all.extend(features.iter().map(|tag| (tag.clone(), 1)));
-        font.features = gpui::FontFeatures(Arc::new(all));
+        // Those that are no feature's name turn nothing on.
+        let asked = features.iter().filter_map(|tag| Some((tag.parse().ok()?, 1)));
+        font.features = gpui::FontFeatures::new(font.features.tag_value_list().iter().copied().chain(asked));
     }
     if let Some(fallback) = fallback {
         font.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![fallback.to_string()]));
@@ -447,5 +447,8 @@ pub fn styled_editor_font(
 /// An editor font, with or without ligatures.
 pub fn editor_font(family: &SharedString, ligatures: bool) -> gpui::Font {
     let on = u32::from(ligatures);
-    gpui::Font { features: gpui::FontFeatures(Arc::new(vec![("calt".into(), on), ("liga".into(), on)])), ..gpui::font(family.clone()) }
+    gpui::Font {
+        features: gpui::FontFeatures::new([(gpui::FontFeatureTag::CALT, on), (crate::fonts::LIGA, on)]),
+        ..gpui::font(family.clone())
+    }
 }

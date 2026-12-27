@@ -138,7 +138,8 @@ mod tests {
     #[gpui::test]
     fn a_click_and_space_turn_it(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
-        let (switches, cx) = cx.add_window_view(|_, _| Switches { on: [false; 2] });
+        let (switches, mut cx) = cx.add_window_view(|_, _| Switches { on: [false; 2] });
+        let cx = &mut cx;
         let click = |cx: &mut gpui::VisualTestContext, x: f32| {
             cx.simulate_click(gpui::point(px(x), px(HEIGHT / 2.)), gpui::Modifiers::default());
         };

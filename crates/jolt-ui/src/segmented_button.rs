@@ -481,7 +481,7 @@ mod tests {
         assert_eq!(moved(None, 1, 0), None);
     }
 
-    fn choice(count: usize, cx: &mut TestAppContext) -> (Entity<SegmentedChoice>, &mut VisualTestContext) {
+    fn choice(count: usize, cx: &mut TestAppContext) -> (Entity<SegmentedChoice>, VisualTestContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
         cx.add_window_view(|_, cx| {
             let segments = (0..count).map(|index| Segment::text(format!("Choice {index}")).enabled(index != 2)).collect();
@@ -491,7 +491,8 @@ mod tests {
 
     #[gpui::test]
     fn a_click_selects_and_does_not_focus(cx: &mut TestAppContext) {
-        let (choice, cx) = choice(3, cx);
+        let (choice, mut cx) = choice(3, cx);
+        let cx = &mut cx;
         let width = cx.update(|window, cx| choice.read(cx).segments[0].size(window, cx).0);
         let click = |index: f32, cx: &mut VisualTestContext| {
             cx.simulate_click(point(px(INSETS + (index + 0.5) * width), px(INSETS + 5.)), Modifiers::default());
@@ -510,7 +511,8 @@ mod tests {
 
     #[gpui::test]
     fn many_choices_make_a_combo_box(cx: &mut TestAppContext) {
-        let (choice, cx) = choice(SegmentedChoice::MAX_BUTTONS + 1, cx);
+        let (choice, mut cx) = choice(SegmentedChoice::MAX_BUTTONS + 1, cx);
+        let cx = &mut cx;
         assert!(choice.read_with(cx, |choice, _| choice.combo.is_some()));
         choice.update(cx, |choice, cx| choice.set_selected(2, cx));
         assert_eq!(choice.read_with(cx, |choice, _| choice.selected()), Some(0), "a disabled one can't be chosen");

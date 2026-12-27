@@ -237,11 +237,11 @@ mod tests {
         });
         for text in ["x", "y"] {
             window.update(cx, |editor, window, cx| editor.type_text(text, window, cx)).unwrap();
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
         let undo = PerformAction { id: "EditorDelete".into() };
         window.update(cx, |editor, window, cx| editor.perform(&undo, window, cx)).unwrap();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         (window.update(cx, |editor, _, _| editor.document().contents()).unwrap(), file.asked.get())
     }
 

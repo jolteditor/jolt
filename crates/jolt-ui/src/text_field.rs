@@ -1419,7 +1419,8 @@ impl Render for TextField {
                             let Some([vertical, horizontal]) = this.bars.as_ref() else { return };
                             let most = |bar: &Entity<Scrollbar>| bar.read(cx).range().get().max_offset();
                             let most = point(most(horizontal), most(vertical));
-                            let delta = event.delta.pixel_delta(row);
+                            let page = this.layout.as_ref().map_or_else(Default::default, |layout| layout.bounds.size);
+                            let delta = event.delta.pixel_delta(row, page);
                             let x = (this.scroll_x - delta.x).clamp(px(0.), most.x);
                             let y = (this.scroll_y - delta.y).clamp(px(0.), most.y);
                             // One with nothing more to show leaves the wheel to the pane around it (`JBScrollPane`).
@@ -1731,7 +1732,7 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
     /// A text area with `text`, 200 wide and 100 high, which has the focus.
-    fn area<'a>(text: &str, wrap: LineWrap, cx: &'a mut TestAppContext) -> (Entity<TextField>, &'a mut VisualTestContext) {
+    fn area<'a>(text: &str, wrap: LineWrap, cx: &'a mut TestAppContext) -> (Entity<TextField>, VisualTestContext) {
         cx.update(|cx| {
             crate::init("Islands Dark", cx).expect("the theme");
             bind_keys(cx);
@@ -1752,7 +1753,7 @@ mod tests {
             TextField::focus(&field, window, cx);
             Area(field)
         });
-        (area.read_with(cx, |area, _| area.0.clone()), cx)
+        (area.read_with(&cx, |area, _| area.0.clone()), cx)
     }
 
     /// The first character of each row, the caret, and what is selected.
@@ -1766,7 +1767,8 @@ mod tests {
     #[gpui::test]
     fn the_caret_goes_by_rows(cx: &mut TestAppContext) {
         let text = format!("{}\nEnd", "words and ".repeat(9));
-        let (field, cx) = area(&text, LineWrap::Words, cx);
+        let (field, mut cx) = area(&text, LineWrap::Words, cx);
+        let cx = &mut cx;
         let (rows, ..) = state(&field, cx);
         assert!(rows.len() > 3 && rows[1..rows.len() - 1].iter().all(|start| text.as_bytes()[start - 1] == b' '), "{rows:?}");
         let mut after = |keys: &str| {
@@ -1798,7 +1800,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn alt_and_the_arrows_go_by_line_ends(cx: &mut TestAppContext) {
-        let (field, cx) = area("one\ntwo\nthree", LineWrap::None, cx);
+        let (field, mut cx) = area("one\ntwo\nthree", LineWrap::None, cx);
+        let cx = &mut cx;
         let mut after = |caret: usize, keys: &str| {
             field.update(cx, |field, cx| field.select_range(caret, caret, cx));
             cx.simulate_keystrokes(keys);
@@ -1809,7 +1812,7 @@ mod tests {
     }
 
     /// A field of one line in a form's border, 200 wide, with the focus.
-    fn line<'a>(text: &str, cx: &'a mut TestAppContext) -> (Entity<TextField>, &'a mut VisualTestContext) {
+    fn line(text: &str, cx: &mut TestAppContext) -> (Entity<TextField>, VisualTestContext) {
         cx.update(|cx| {
             crate::init("Islands Dark", cx).expect("the theme");
             bind_keys(cx);
@@ -1826,7 +1829,7 @@ mod tests {
             TextField::focus(&field, window, cx);
             Form(field)
         });
-        (form.read_with(cx, |form, _| form.0.clone()), cx)
+        (form.read_with(&cx, |form, _| form.0.clone()), cx)
     }
 
     fn mouse(at: (f32, f32), click_count: usize, cx: &mut VisualTestContext) {
@@ -1845,7 +1848,8 @@ mod tests {
 
     #[gpui::test]
     fn a_drag_goes_on_outside_of_the_field(cx: &mut TestAppContext) {
-        let (field, cx) = line("one two three", cx);
+        let (field, mut cx) = line("one two three", cx);
+        let cx = &mut cx;
         let selection = |cx: &VisualTestContext| state(&field, cx).2;
         mouse((40., 64.), 1, cx);
         let from = state(&field, cx).1;
@@ -1867,7 +1871,8 @@ mod tests {
 
     #[gpui::test]
     fn a_drag_after_a_double_click_goes_on_from_the_word(cx: &mut TestAppContext) {
-        let (field, cx) = line("one two three", cx);
+        let (field, mut cx) = line("one two three", cx);
+        let cx = &mut cx;
         mouse((40., 64.), 2, cx);
         let (start, end) = state(&field, cx).2;
         assert_eq!((start, end), (4, 7));
@@ -1877,7 +1882,8 @@ mod tests {
 
     #[gpui::test]
     fn a_press_beside_the_text_places_the_caret(cx: &mut TestAppContext) {
-        let (field, cx) = line("one two three", cx);
+        let (field, mut cx) = line("one two three", cx);
+        let cx = &mut cx;
         mouse((198., 64.), 1, cx);
         release((198., 64.), cx);
         assert_eq!(state(&field, cx).1, 13);
@@ -1895,14 +1901,16 @@ mod tests {
 
     #[gpui::test]
     fn another_text_has_nothing_to_undo(cx: &mut TestAppContext) {
-        let (field, cx) = line("", cx);
+        let (field, mut cx) = line("", cx);
+        let cx = &mut cx;
         let undo = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
         cx.simulate_input("typed");
         field.update(cx, |field, cx| field.set_text("/a/path", cx));
         cx.simulate_keystrokes(undo);
         assert_eq!(field.read_with(cx, |field, _| field.text().to_owned()), "/a/path");
         // An area takes that back too, as its document has it as a change.
-        let (area, cx) = area("first", LineWrap::None, cx);
+        let (area, mut cx) = area("first", LineWrap::None, cx);
+        let cx = &mut cx;
         area.update(cx, |area, cx| area.set_text("second", cx));
         cx.simulate_keystrokes(undo);
         cx.simulate_keystrokes(undo);
@@ -1911,7 +1919,8 @@ mod tests {
 
     #[gpui::test]
     fn escape_clears_a_search_field(cx: &mut TestAppContext) {
-        let (field, cx) = line("fix", cx);
+        let (field, mut cx) = line("fix", cx);
+        let cx = &mut cx;
         cx.simulate_keystrokes("escape");
         assert_eq!(field.read_with(cx, |field, _| field.text().to_owned()), "fix");
         field.update(cx, |field, _| field.clear_on_escape());
@@ -1921,23 +1930,25 @@ mod tests {
 
     #[gpui::test]
     fn enter_starts_a_new_line_in_an_area(cx: &mut TestAppContext) {
-        let (field, cx) = area("one two", LineWrap::None, cx);
+        let (field, mut cx) = area("one two", LineWrap::None, cx);
+        let cx = &mut cx;
         field.update(cx, |field, cx| field.select_range(3, 4, cx));
         cx.simulate_keystrokes("enter");
         field.read_with(cx, |field, _| assert_eq!((field.text(), field.caret()), ("one\ntwo", 4)));
         field.update(cx, |field, _| field.set_read_only(true));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_keystrokes("enter");
         field.read_with(cx, |field, _| assert_eq!(field.text(), "one\ntwo"));
     }
 
     #[gpui::test]
     fn an_area_takes_tabs(cx: &mut TestAppContext) {
-        let (field, cx) = area("ab", LineWrap::None, cx);
+        let (field, mut cx) = area("ab", LineWrap::None, cx);
+        let cx = &mut cx;
         cx.simulate_keystrokes("tab");
         field.read_with(cx, |field, _| assert_eq!((field.text(), field.caret()), ("\tab", 1)));
         field.update(cx, |field, cx| field.set_text("a\tb", cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         field.read_with(cx, |field, _| {
             let row = &field.layout.as_ref().expect("a layout").rows[0];
             let (after, tab) = (row.x(2), row.x(1));
@@ -1946,7 +1957,7 @@ mod tests {
             assert_eq!([row.closest(tab + px(2.)), row.closest(after - px(2.)), row.closest(after + px(100.))], [1, 2, 3]);
         });
         field.update(cx, |field, _| field.set_read_only(true));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_keystrokes("tab");
         field.read_with(cx, |field, _| assert_eq!(field.text(), "a\tb"));
     }
@@ -1954,7 +1965,8 @@ mod tests {
     /// The digits of a color field, 48 pixels wide inside its margins of 9 and 6: how far IntelliJ scrolls them.
     #[gpui::test]
     fn a_password_stays_in_its_field(cx: &mut TestAppContext) {
-        let (field, cx) = area("", LineWrap::None, cx);
+        let (field, mut cx) = area("", LineWrap::None, cx);
+        let cx = &mut cx;
         field.update(cx, |field, cx| {
             (field.multiline, field.takes_tabs, field.is_password, field.echo) = (false, false, true, Some(ECHO));
             field.set_text("one twö three", cx);

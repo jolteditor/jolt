@@ -287,7 +287,7 @@ mod tests {
         }
     }
 
-    fn host(cx: &mut TestAppContext) -> (Entity<Host>, &mut VisualTestContext) {
+    fn host(cx: &mut TestAppContext) -> (Entity<Host>, VisualTestContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
         cx.add_window_view(|_, cx| {
             let places = Rc::new(RefCell::new(Vec::new()));
@@ -319,22 +319,23 @@ mod tests {
         cx.update(|window, cx| {
             panel.update(cx, |panel, cx| panel.swipe(id, direction, move |_, _| done.set(done.get() + 1), window, cx));
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// The cards that are drawn `ms` later, and where.
     fn after(ms: u64, host: &Entity<Host>, cx: &mut VisualTestContext) -> Vec<(usize, f32)> {
         for _ in 0..ms / 10 {
-            cx.executor().advance_clock(STEP);
-            cx.run_until_parked();
+            cx.advance_clock(STEP);
+            cx.run_until_parked_with_frame();
         }
         host.read_with(cx, |host, _| host.places.borrow().clone())
     }
 
     #[gpui::test]
     fn cards_slide_in_and_out(cx: &mut TestAppContext) {
-        let (host, cx) = host(cx);
-        cx.run_until_parked();
+        let (host, mut cx) = host(cx);
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         let done = Rc::new(Cell::new(0));
         assert_eq!(after(0, &host, cx), [(0, 0.)]);
         // As high as the highest card.
@@ -364,7 +365,8 @@ mod tests {
 
     #[gpui::test]
     fn cards_show_at_once_in_a_circle(cx: &mut TestAppContext) {
-        let (host, cx) = host(cx);
+        let (host, mut cx) = host(cx);
+        let cx = &mut cx;
         let panel = host.read_with(cx, |host, _| host.panel.clone());
         let step = |act: fn(&mut SlidingPanel, &mut Window, &mut Context<SlidingPanel>), cx: &mut VisualTestContext| {
             cx.update(|window, cx| panel.update(cx, |panel, cx| act(panel, window, cx)));
@@ -379,9 +381,10 @@ mod tests {
 
     #[gpui::test]
     fn the_focus_leaves_a_card_that_hides(cx: &mut TestAppContext) {
-        let (host, cx) = host(cx);
+        let (host, mut cx) = host(cx);
+        let cx = &mut cx;
         cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let done = Rc::new(Cell::new(0));
         let focuses = host.read_with(cx, |host, _| host.focuses.clone());
         let focused = |cx: &mut VisualTestContext| cx.update(|window, _| focuses.iter().position(|focus| focus.is_focused(window)));

@@ -1122,7 +1122,7 @@ mod tests {
     const NAMES: [&str; 4] = ["master", "feature", "fix", "main"];
 
     /// A list of `NAMES` with the focus.
-    fn shown(change: impl FnOnce(JbList) -> JbList, cx: &mut TestAppContext) -> (Entity<JbList>, &mut VisualTestContext) {
+    fn shown(change: impl FnOnce(JbList) -> JbList, cx: &mut TestAppContext) -> (Entity<JbList>, VisualTestContext) {
         cx.update(|cx| {
             crate::init("Islands Dark", cx).expect("the theme");
             bind_keys(cx);
@@ -1147,7 +1147,8 @@ mod tests {
 
     #[gpui::test]
     fn the_selected_rows_are_copied(cx: &mut TestAppContext) {
-        let (list, cx) = shown(|list| list.with_text(|item| NAMES[item].to_owned()).with_multiple_selection(), cx);
+        let (list, mut cx) = shown(|list| list.with_text(|item| NAMES[item].to_owned()).with_multiple_selection(), cx);
+        let cx = &mut cx;
         assert_eq!(after("down shift-down", &list, cx), [1, 2]);
         cx.simulate_keystrokes(COPY);
         assert_eq!(cx.read(crate::clipboard::read).as_deref(), Some("feature\nfix"));
@@ -1157,7 +1158,8 @@ mod tests {
 
     #[gpui::test]
     fn typing_goes_to_a_row(cx: &mut TestAppContext) {
-        let (list, cx) = shown(|list| list.with_text(|item| NAMES[item].to_owned()), cx);
+        let (list, mut cx) = shown(|list| list.with_text(|item| NAMES[item].to_owned()), cx);
+        let cx = &mut cx;
         assert_eq!(after("f", &list, cx), [1]);
         assert_eq!(after("i", &list, cx), [2]);
         assert_eq!(after("x", &list, cx), [2]);
@@ -1165,7 +1167,8 @@ mod tests {
 
     #[gpui::test]
     fn select_all_takes_what_is_found(cx: &mut TestAppContext) {
-        let (list, cx) = shown(|list| list.with_speed_search(|item| NAMES[item].to_owned()).with_multiple_selection(), cx);
+        let (list, mut cx) = shown(|list| list.with_speed_search(|item| NAMES[item].to_owned()).with_multiple_selection(), cx);
+        let cx = &mut cx;
         assert_eq!(after(SELECT_ALL, &list, cx), [0, 1, 2, 3]);
         assert_eq!(after("home f", &list, cx), [1]);
         assert_eq!(after(SELECT_ALL, &list, cx), [1, 2]);
@@ -1174,7 +1177,8 @@ mod tests {
 
     #[gpui::test]
     fn tab_reaches_a_list(cx: &mut TestAppContext) {
-        let (list, cx) = shown(|list| list, cx);
+        let (list, mut cx) = shown(|list| list, cx);
+        let cx = &mut cx;
         list.update_in(cx, |list, window, cx| {
             window.blur(cx);
             window.focus_next(cx);

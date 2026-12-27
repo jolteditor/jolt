@@ -118,19 +118,19 @@ mod tests {
 
     /// Answers the chooser that opened, checking what it lets choose, with `path`.
     fn choose(path: &str, folder: bool, cx: &mut VisualTestContext) {
-        cx.run_until_parked();
-        assert!(cx.did_prompt_for_paths(), "no chooser opened for {path}");
-        cx.simulate_path_prompt_response(|options| {
+        cx.run_until_parked_with_frame();
+        assert!(cx.platform().did_prompt_for_paths(), "no chooser opened for {path}");
+        cx.platform().simulate_path_prompt_response(|options| {
             assert_eq!((options.files, options.directories, options.multiple), (!folder, folder, false));
             Some(vec![path.into()])
         });
-        cx.run_until_parked();
-        assert!(!cx.did_prompt_for_paths(), "another chooser opened");
+        cx.run_until_parked_with_frame();
+        assert!(!cx.platform().did_prompt_for_paths(), "another chooser opened");
     }
 
     /// A key presses a button as it comes up.
     fn press_space(cx: &mut VisualTestContext) {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let keystroke = gpui::Keystroke::parse("space").expect("a key");
         cx.simulate_event(gpui::KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false });
         cx.simulate_event(gpui::KeyUpEvent { keystroke });
@@ -139,8 +139,9 @@ mod tests {
     #[gpui::test]
     fn the_button_opens_the_chooser(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
-        let (fields, cx) = cx.add_window_view(|_, cx| Fields(std::array::from_fn(|_| cx.new(TextField::new))));
-        cx.run_until_parked();
+        let (fields, mut cx) = cx.add_window_view(|_, cx| Fields(std::array::from_fn(|_| cx.new(TextField::new))));
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         let height = cx.update(|_, cx| field_height(cx));
         // The margin at the right and half of the button.
         let button = |row: f32| point(px(WIDTH - FIELD_INSETS - 6. - 10.), px(height * (row + 0.5)));
@@ -157,8 +158,8 @@ mod tests {
 
         // The text takes the focus and opens nothing; the shortcut does.
         cx.simulate_click(point(px(20.), px(height / 2.)), Modifiers::default());
-        cx.run_until_parked();
-        assert!(!cx.did_prompt_for_paths());
+        cx.run_until_parked_with_frame();
+        assert!(!cx.platform().did_prompt_for_paths());
         cx.simulate_keystrokes("shift-enter");
         choose("/bin/sh", false, cx);
 
@@ -180,9 +181,9 @@ mod tests {
 
         // A disabled field's button does nothing.
         first.update(cx, |field, cx| field.set_enabled(false, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_click(button(0.), Modifiers::default());
-        cx.run_until_parked();
-        assert!(!cx.did_prompt_for_paths());
+        cx.run_until_parked_with_frame();
+        assert!(!cx.platform().did_prompt_for_paths());
     }
 }

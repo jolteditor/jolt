@@ -88,7 +88,7 @@ mod tests {
         });
         let owner = cx.add_window(|_, _| Nothing);
         owner.update(cx, |_, window, cx| open(window, cx)).expect("the window");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let dialog = cx.windows().into_iter().find(|window| *window != *owner).expect("the dialog");
         (VisualTestContext::from_window(dialog, cx), asked)
     }

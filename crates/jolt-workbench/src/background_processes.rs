@@ -173,12 +173,12 @@ mod tests {
         let (long, short) = (start("long", cx), start("short", cx));
         processes.update(cx, |this, cx| this.finish(short, cx));
         assert!(titles(cx).is_empty());
-        cx.executor().advance_clock(SHOW_DELAY);
-        cx.run_until_parked();
+        cx.advance_clock(SHOW_DELAY);
+        cx.run_until_parked_with_frame();
         assert_eq!(titles(cx), ["long"]);
         processes.update(cx, |this, cx| this.finish(long, cx));
-        cx.executor().advance_clock(UPDATE_INTERVAL);
-        cx.run_until_parked();
+        cx.advance_clock(UPDATE_INTERVAL);
+        cx.run_until_parked_with_frame();
         assert!(titles(cx).is_empty());
     }
 
@@ -194,7 +194,7 @@ mod tests {
         for _ in 0..2 {
             processes.update(cx, |this, cx| this.cancel(id, cx));
         }
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(asked.get(), 1);
         processes.read_with(cx, |this, _| assert!(this.processes[0].stopping));
     }

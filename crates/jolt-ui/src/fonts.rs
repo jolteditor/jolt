@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use gpui::{App, Pixels, px};
+use gpui::{App, FontFeatureTag, Pixels, px};
 
 /// The family name of the bundled UI font. The New UI uses Inter at 13 (`LafManagerImpl.useInterFont`).
 pub const UI_FONT_FAMILY: &str = "Inter";
@@ -223,10 +223,14 @@ pub fn relative_size(size: Pixels, offset: i32) -> Pixels {
     size * MULTIPLIER.powi(offset)
 }
 
+const KERN: FontFeatureTag = FontFeatureTag::expect_valid(*b"kern");
+/// Standard ligatures.
+pub(crate) const LIGA: FontFeatureTag = FontFeatureTag::expect_valid(*b"liga");
+
 /// The OpenType features of UI text. Java2D lays out text without any (no kerning, ligatures or
 /// contextual alternates) unless a font asks for them, and IntelliJ's UI fonts don't.
 pub fn ui_font_features() -> gpui::FontFeatures {
-    gpui::FontFeatures(std::sync::Arc::new(vec![("kern".into(), 0), ("liga".into(), 0), ("calt".into(), 0)]))
+    gpui::FontFeatures::new([(KERN, 0), (LIGA, 0), (FontFeatureTag::CALT, 0)])
 }
 
 /// The UI font as a gpui font, with [`ui_font_features`].
@@ -246,12 +250,12 @@ pub fn painter_fractional_metrics() -> bool {
 /// another order, so that the text system tells this text apart and keeps its exact advances
 /// (`integer_metrics`).
 pub fn fractional_ui_font_features() -> gpui::FontFeatures {
-    gpui::FontFeatures(std::sync::Arc::new(vec![("calt".into(), 0), ("liga".into(), 0), ("kern".into(), 0)]))
+    gpui::FontFeatures::new([(FontFeatureTag::CALT, 0), (LIGA, 0), (KERN, 0)])
 }
 
 /// The features of UI text drawn with integer metrics whatever the UI's own: [`ui_font_features`]' in one more order.
 pub(crate) fn integer_ui_font_features() -> gpui::FontFeatures {
-    gpui::FontFeatures(std::sync::Arc::new(vec![("liga".into(), 0), ("kern".into(), 0), ("calt".into(), 0)]))
+    gpui::FontFeatures::new([(LIGA, 0), (KERN, 0), (FontFeatureTag::CALT, 0)])
 }
 
 /// The UI font of a component that draws its text itself without setting up its graphics (`Graphics.drawString` with
@@ -263,24 +267,20 @@ pub fn integer_ui_font(family: &gpui::SharedString) -> gpui::Font {
 /// The feature that marks a font's text as drawn into an image: a stylistic set left off, as it is
 /// anyway, so the glyphs don't change but the font gets an id of its own (gpui keys fonts by their
 /// features), which the text system rasterizes as an image's text (see `integer_metrics`).
-const IMAGE_TEXT_MARK: &str = "ss20";
+const IMAGE_TEXT_MARK: FontFeatureTag = FontFeatureTag::expect_valid(*b"ss20");
 
 /// `font` for text Java2D draws into an image (a `BufferedImage`) rather than on screen, as the
 /// icons it generates from text: CoreGraphics smooths text only on screen (font smoothing, which
 /// thickens the glyphs), so an image's text is thinner. On Windows it has no ClearType.
 pub fn image_text_font(font: gpui::Font) -> gpui::Font {
-    let mut features = (*font.features.0).clone();
-    features.push((IMAGE_TEXT_MARK.into(), 0));
-    gpui::Font { features: gpui::FontFeatures(std::sync::Arc::new(features)), ..font }
+    let features = font.features.tag_value_list().iter().copied().chain([(IMAGE_TEXT_MARK, 0)]);
+    gpui::Font { features: gpui::FontFeatures::new(features), ..font }
 }
 
 /// Whether [`image_text_font`] marked the features, and the features without the mark.
 pub(crate) fn image_text_mark(features: &gpui::FontFeatures) -> (bool, gpui::FontFeatures) {
-    match features.0.last() {
-        Some((tag, 0)) if tag == IMAGE_TEXT_MARK => {
-            let unmarked = features.0[..features.0.len() - 1].to_vec();
-            (true, gpui::FontFeatures(std::sync::Arc::new(unmarked)))
-        }
+    match features.tag_value_list() {
+        [unmarked @ .., (IMAGE_TEXT_MARK, 0)] => (true, gpui::FontFeatures::new(unmarked.iter().copied())),
         _ => (false, features.clone()),
     }
 }

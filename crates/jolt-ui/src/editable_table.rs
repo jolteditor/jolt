@@ -546,9 +546,10 @@ mod tests {
         });
         let model = Rc::new(RefCell::new(Names([["a", "b"], ["c", "d"]].map(|row| row.map(str::to_owned)))));
         let shown = model.clone();
-        let (editable, cx) = cx.add_window_view(|_, cx| {
+        let (editable, mut cx) = cx.add_window_view(|_, cx| {
             EditableTable::new(["First", "Second"].map(|name| TableColumn::new(name, 100.)).to_vec(), shown, 25., cx)
         });
+        let cx = &mut cx;
         cx.simulate_resize(size(px(200.), px(200.)));
         let state = |cx: &gpui::VisualTestContext| {
             editable.read_with(cx, |editable, cx| {

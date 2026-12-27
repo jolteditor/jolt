@@ -553,7 +553,7 @@ mod tests {
     #[gpui::test]
     fn long_messages_scroll(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
         let mut heights = |message: String| {
             cx.update(|window, cx| {
                 let message = Message::new(&message, 4000., window, cx);

@@ -1,7 +1,7 @@
 # Architecture
 
-Jolt ports the IntelliJ Platform from `intellij-community` to Rust, with [gpui](https://crates.io/crates/gpui)
-for the UI. The first goal is the look and feel: the New UI with the Islands theme (IntelliJ's
+Jolt ports the IntelliJ Platform from `intellij-community` to Rust, with [gpui](https://github.com/zed-industries/gpui)
+for the UI, at a commit of its `master`, which is far ahead of the releases on crates.io (`Cargo.toml` names it). The first goal is the look and feel: the New UI with the Islands theme (IntelliJ's
 default since 2025.3), its frame layout, menus, tabs and tool windows. IDE functionality comes later.
 
 ## Upstream checkout
@@ -49,7 +49,7 @@ IntelliJ's unscaled pixels map one to one to gpui's logical pixels: gpui applies
 | `jolt-icons` | Embedded SVG icons with `_dark` variants and theme color patching | `platform/icons`, the icon `ColorPalette` patcher |
 | `jolt-actions` | Actions and groups read from IntelliJ's bundled action descriptors, their texts from its message bundles and shortcuts from its keymaps; menus built from groups | `ActionPluginRegistrar.kt`, `DefaultActionGroup.java`, `MacOSDefaultKeymap.kt` |
 | `jolt-ui` | gpui building blocks: the active theme, `JBUI.CurrentTheme` metrics, icons, action buttons, separators; later popups, lists, trees, scrollbars, text fields | `platform/util/ui`, `platform/platform-api` UI components, Jewel |
-| `jolt-platform` | What gpui runs on: its own platform, with Swing's integer text metrics, windows that report a larger screen scale for the zoomed UI, and the places of macOS's window buttons | None |
+| `jolt-platform` | What gpui runs on: its own platform, with Swing's integer text metrics, windows that report a larger screen scale for the zoomed UI, windows' shadows on Wayland, and the places of macOS's window buttons | None |
 | `jolt-gallery` | A program for development, not released: the components of `jolt-ui` in their variants and in any theme, and captures of them in every state | None |
 | `jolt-editor` | The text editor: rope-backed documents with IntelliJ's file size limits, line metrics, the New UI gutter, and painting of only the visible lines (text, line numbers, caret row, right margin, caret) | `editor/impl/view/EditorView.java`, `EditorPainter.java`, `EditorCaretPainter.java`, `EditorGutterLayout.java`, `EditorGutterComponentImpl.java` |
 | `jolt-git` | Git repositories: finds them, reads `HEAD`, and runs the `git` executable for status and commits, as git4idea does | `git4idea`: `GitChangesCollector.java`, `GitIndexStatusUtil.kt`, `GitRepositoryReader.kt`, `GitRepositoryCommitter.kt` |

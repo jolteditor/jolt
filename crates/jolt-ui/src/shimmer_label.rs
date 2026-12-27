@@ -245,13 +245,14 @@ mod tests {
     #[gpui::test]
     fn it_is_drawn_again_only_while_it_shimmers(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
-        let (host, cx) = cx.add_window_view(|_, _| Host(true, 0));
+        let (host, mut cx) = cx.add_window_view(|_, _| Host(true, 0));
+        let cx = &mut cx;
         let drawn = |cx: &mut gpui::VisualTestContext| {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             let before = host.read_with(cx, |host, _| host.1);
             for _ in 0..5 {
-                cx.executor().advance_clock(FRAME);
-                cx.run_until_parked();
+                cx.advance_clock(FRAME);
+                cx.run_until_parked_with_frame();
             }
             host.read_with(cx, |host, _| host.1) - before
         };

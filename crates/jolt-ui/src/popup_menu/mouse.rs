@@ -357,8 +357,8 @@ pub(crate) fn owner_mouse(
                 cx.defer(move |cx| dismiss(cx));
             }
         });
-        window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
-            if phase == DispatchPhase::Capture && !event.delta.pixel_delta(gpui::px(1.)).is_zero() {
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture && !event.delta.pixel_delta(gpui::px(1.), window.viewport_size()).is_zero() {
                 let dismiss = turned.clone();
                 cx.defer(move |cx| dismiss(cx));
             }
@@ -440,27 +440,27 @@ mod tests {
     const AT: Point<Pixels> = point(px(40.), px(30.));
     const BESIDE: Point<Pixels> = point(px(10.), px(300.));
 
-    struct Fixture<'a> {
+    struct Fixture {
         host: Entity<Host>,
-        cx: &'a mut VisualTestContext,
+        cx: VisualTestContext,
     }
 
-    impl<'a> Fixture<'a> {
-        fn new(cx: &'a mut TestAppContext) -> Self {
+    impl Fixture {
+        fn new(cx: &mut TestAppContext) -> Self {
             cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
             let (host, cx) = cx.add_window_view(|_, _| Host { menu: ContextMenu::default(), log: Vec::new() });
             Self { host, cx }
         }
 
         fn menu(&self) -> Option<Entity<PopupMenu>> {
-            self.host.read_with(self.cx, |host, _| host.menu.open.as_ref().and_then(|open| open.menu.clone()))
+            self.host.read_with(&self.cx, |host, _| host.menu.open.as_ref().and_then(|open| open.menu.clone()))
         }
 
         /// The armed items of the levels, `+` for an open level without one, and what happened since the last time.
         fn state(&mut self) -> String {
-            self.cx.run_until_parked();
+            self.cx.run_until_parked_with_frame();
             let armed = self.menu().map(|menu| {
-                menu.read_with(self.cx, |menu, _| {
+                menu.read_with(&self.cx, |menu, _| {
                     let name = |(level, index): (usize, &Option<usize>)| match index {
                         Some(index) => menu.item((level, *index)).expect("an item").text.to_string(),
                         None => "+".into(),
@@ -470,21 +470,21 @@ mod tests {
             });
             let windows = self.cx.update(|_, cx| cx.windows().len());
             assert_eq!(windows, 1 + armed.as_ref().map_or(0, |armed| armed.split(" > ").count()));
-            let log = self.host.update(self.cx, |host, _| std::mem::take(&mut host.log));
+            let log = self.host.update(&mut self.cx, |host, _| std::mem::take(&mut host.log));
             format!("{}{}", armed.unwrap_or("closed".into()), log.into_iter().map(|line| format!(", {line}")).collect::<String>())
         }
 
         fn wait(&mut self, time: Duration) {
-            self.cx.run_until_parked();
-            self.cx.executor().advance_clock(time);
-            self.cx.run_until_parked();
+            self.cx.run_until_parked_with_frame();
+            self.cx.advance_clock(time);
+            self.cx.run_until_parked_with_frame();
         }
 
         /// The middle of an item that shows, in the host's window.
         fn item(&mut self, name: &str) -> Point<Pixels> {
-            self.cx.run_until_parked();
+            self.cx.run_until_parked_with_frame();
             let menu = self.menu().expect("a menu");
-            let on_screen = menu.read_with(self.cx, |menu, cx| {
+            let on_screen = menu.read_with(&self.cx, |menu, cx| {
                 let items = (0..menu.windows.len()).flat_map(|level| {
                     let count = menu.level_entries(level).map_or(0, <[MenuEntry]>::len);
                     (0..count).map(move |index| (level, index))
@@ -498,7 +498,7 @@ mod tests {
 
         fn press(&mut self, button: MouseButton, position: Point<Pixels>) {
             self.cx.simulate_event(MouseDownEvent { button, position, click_count: 1, ..Default::default() });
-            self.cx.run_until_parked();
+            self.cx.run_until_parked_with_frame();
         }
 
         #[cfg(not(target_os = "windows"))]
@@ -533,8 +533,8 @@ mod tests {
 
         fn own(&mut self, act: impl FnOnce(&mut PopupMenu, Point<Pixels>, &mut Context<PopupMenu>), position: Point<Pixels>) {
             let at = position + self.cx.update(|window, _| window.bounds().origin);
-            self.menu().expect("a menu").update(self.cx, |menu, cx| act(menu, at, cx));
-            self.cx.run_until_parked();
+            self.menu().expect("a menu").update(&mut self.cx, |menu, cx| act(menu, at, cx));
+            self.cx.run_until_parked_with_frame();
         }
     }
 
@@ -753,7 +753,7 @@ mod tests {
         RIGHT_HELD.set(true);
         test.press(MouseButton::Right, AT);
         test.wait(LONG);
-        let shown = |test: &Fixture| test.menu().expect("a menu").read_with(test.cx, |menu, _| (menu.windows.len(), menu.position));
+        let shown = |test: &Fixture| test.menu().expect("a menu").read_with(&test.cx, |menu, _| (menu.windows.len(), menu.position));
         assert_eq!(shown(&test).0, 0);
         test.drag(MouseButton::Right, BESIDE);
         test.release(MouseButton::Right, BESIDE);

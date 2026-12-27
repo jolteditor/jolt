@@ -492,8 +492,9 @@ mod tests {
     #[gpui::test]
     fn a_press_tells_its_crumb(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
-        let (shown, cx) = cx.add_window_view(|_, _| Shown(Vec::new()));
-        cx.run_until_parked();
+        let (shown, mut cx) = cx.add_window_view(|_, _| Shown(Vec::new()));
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         let none = gpui::Modifiers::none();
         for x in [20., 90.] {
             cx.simulate_mouse_move(point(px(x), px(10.)), None, none);
@@ -502,7 +503,7 @@ mod tests {
         }
         cx.simulate_mouse_down(point(px(20.), px(10.)), MouseButton::Right, none);
         cx.simulate_mouse_down(point(px(900.), px(10.)), MouseButton::Left, none);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let bottom = cx.update(|_, cx| Breadcrumbs::new("", Vec::new()).metrics(cx).2.height + 2 * TOP_BOTTOM);
         assert_eq!(
             shown.read_with(cx, |shown, _| shown.0.clone()),

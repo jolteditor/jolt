@@ -1772,7 +1772,7 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
 
     /// A 400 wide table: Subject 200, Author 100 and Date 100.
-    fn shown(change: impl FnOnce(&mut TableLook), cx: &mut TestAppContext) -> (Entity<Table>, &mut VisualTestContext) {
+    fn shown(change: impl FnOnce(&mut TableLook), cx: &mut TestAppContext) -> (Entity<Table>, VisualTestContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
         let mut look = TableLook::default();
         change(&mut look);
@@ -1785,6 +1785,7 @@ mod tests {
             table
         });
         cx.simulate_resize(gpui::size(px(400.), px(200.)));
+        cx.run_frame();
         (table, cx)
     }
 
@@ -1805,6 +1806,7 @@ mod tests {
         press(from, 1, cx);
         for x in to {
             cx.simulate_mouse_move(at(*x), MouseButton::Left, Modifiers::none());
+            cx.run_frame();
         }
         release(*to.last().unwrap_or(&from), 1, cx);
     }
@@ -1815,7 +1817,8 @@ mod tests {
 
     #[gpui::test]
     fn the_header_moves_and_resizes_the_columns(cx: &mut TestAppContext) {
-        let (table, cx) = shown(|_| {}, cx);
+        let (table, mut cx) = shown(|_| {}, cx);
+        let cx = &mut cx;
         assert_eq!(columns(&table, cx), (vec![0, 1, 2], vec![200., 100., 100.]));
         drag(199., &[205., 219.], cx);
         assert_eq!(columns(&table, cx), (vec![0, 1, 2], vec![220., 90., 90.]));
@@ -1828,13 +1831,15 @@ mod tests {
         assert_eq!(columns(&table, cx), (vec![2, 1, 0], vec![90., 90., 220.]));
         // A wider table shares its room by the widths that the drag left.
         cx.simulate_resize(gpui::size(px(430.), px(200.)));
+        cx.run_frame();
         assert_eq!(columns(&table, cx).1, [100., 100., 230.]);
         table.read_with(cx, |table, _| assert_eq!((table.column_width(0), table.column_place(0), table.column_at_place(0)), (230., 2, 2)));
     }
 
     #[gpui::test]
     fn a_release_tells_the_hint_where_the_pointer_is(cx: &mut TestAppContext) {
-        let (table, cx) = shown(|_| {}, cx);
+        let (table, mut cx) = shown(|_| {}, cx);
+        let cx = &mut cx;
         let key = |cx: &VisualTestContext| table.read_with(cx, |table, _| table.header_expandable.key().copied());
         press(250., 1, cx);
         // The columns change places, and the pointer is over the other one.
@@ -1855,7 +1860,8 @@ mod tests {
 
     #[gpui::test]
     fn a_double_click_on_an_edge_fits_the_column(cx: &mut TestAppContext) {
-        let (table, cx) = shown(|_| {}, cx);
+        let (table, mut cx) = shown(|_| {}, cx);
+        let cx = &mut cx;
         let double = |x: f32, cx: &mut VisualTestContext| {
             for count in 1..=2 {
                 press(x, count, cx);
@@ -1876,7 +1882,8 @@ mod tests {
 
     #[gpui::test]
     fn a_header_may_keep_its_columns(cx: &mut TestAppContext) {
-        let (table, cx) = shown(|look| (look.reorderable, look.resizable) = (false, false), cx);
+        let (table, mut cx) = shown(|look| (look.reorderable, look.resizable) = (false, false), cx);
+        let cx = &mut cx;
         drag(199., &[219., 250.], cx);
         drag(250., &[296., 390.], cx);
         assert_eq!(columns(&table, cx), (vec![0, 1, 2], vec![200., 100., 100.]));
@@ -1884,7 +1891,8 @@ mod tests {
 
     #[gpui::test]
     fn a_press_in_the_header_leaves_the_focus(cx: &mut TestAppContext) {
-        let (table, cx) = shown(|_| {}, cx);
+        let (table, mut cx) = shown(|_| {}, cx);
+        let cx = &mut cx;
         let focused = |cx: &mut VisualTestContext| table.update_in(cx, |table, window, _| table.focus_handle.is_focused(window));
         drag(250., &[], cx);
         assert!(!focused(cx));
@@ -1894,7 +1902,8 @@ mod tests {
 
     #[gpui::test]
     fn all_rows_are_selected_and_copied(cx: &mut TestAppContext) {
-        let (table, cx) = shown(|_| {}, cx);
+        let (table, mut cx) = shown(|_| {}, cx);
+        let cx = &mut cx;
         cx.update(|_, cx| bind_keys(cx));
         table.update_in(cx, |table, window, cx| {
             table.set_multiple_selection();
@@ -1915,9 +1924,10 @@ mod tests {
 
     #[gpui::test]
     fn a_disabled_table_takes_no_focus(cx: &mut TestAppContext) {
-        let (table, cx) = shown(|_| {}, cx);
+        let (table, mut cx) = shown(|_| {}, cx);
+        let cx = &mut cx;
         table.update(cx, |table, cx| table.set_enabled(false, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         table.update_in(cx, |table, window, cx| {
             window.focus_next(cx);
             assert!(!table.focus_handle.is_focused(window));
@@ -1940,7 +1950,8 @@ mod tests {
 
     #[gpui::test]
     fn a_click_on_a_name_sorts(cx: &mut TestAppContext) {
-        let (table, cx) = shown(|_| {}, cx);
+        let (table, mut cx) = shown(|_| {}, cx);
+        let cx = &mut cx;
         // The rows in the order Subject has them, and Author, and Date, which doesn't sort.
         let keys = Rc::new(std::cell::RefCell::new([vec![4, 2, 3, 1, 0], vec![0, 0, 1, 0, 0]]));
         let compared = keys.clone();
@@ -2032,7 +2043,8 @@ mod tests {
     #[gpui::test]
     fn a_press_goes_on_selecting(cx: &mut TestAppContext) {
         for multiple in [false, true] {
-            let (table, cx) = shown(|_| {}, cx);
+            let (table, mut cx) = shown(|_| {}, cx);
+            let cx = &mut cx;
             table.update(cx, |table, cx| {
                 table.multiple = multiple;
                 table.set_row_count(40, cx);
@@ -2051,8 +2063,8 @@ mod tests {
             drag_to_row(8., cx);
             let first = rows(cx).last().copied().unwrap_or_default();
             let wait = |cx: &mut VisualTestContext| {
-                cx.executor().advance_clock(mouse_drag::AUTOSCROLL_DELAY);
-                cx.run_until_parked();
+                cx.advance_clock(mouse_drag::AUTOSCROLL_DELAY);
+                cx.run_until_parked_with_frame();
             };
             wait(cx);
             wait(cx);
@@ -2066,7 +2078,8 @@ mod tests {
 
     #[gpui::test]
     fn a_dragged_row_changes_places(cx: &mut TestAppContext) {
-        let (table, cx) = shown(|_| {}, cx);
+        let (table, mut cx) = shown(|_| {}, cx);
+        let cx = &mut cx;
         table.update(cx, |table, cx| {
             table.set_row_count(5, cx);
             table.set_row_dragging(|_, other, _| other != 4);

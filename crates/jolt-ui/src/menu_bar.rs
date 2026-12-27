@@ -785,7 +785,7 @@ mod tests {
             vec![menu("File", &["Open", "Save"]), menu("Edit", &["Undo", "Redo"])]
         };
         let names = Rc::new(menus());
-        let (bar, cx) = cx.add_window_view(|_, cx| {
+        let (bar, mut cx) = cx.add_window_view(|_, cx| {
             let mut bar = MenuBar::new(Rc::new(move |_| menus()));
             let bounds = Bounds::new(Point::default(), size(px(400.), px(40.)));
             let names = Some(Names { menus: names, count: 2, opacity: 1. });
@@ -793,7 +793,8 @@ mod tests {
             bar.set_header(Some(Header { bounds, background, gradient: None, colored: false, merged: false, names }));
             bar
         });
-        cx.run_until_parked();
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         let chosen = Rc::new(std::cell::RefCell::new(Vec::new()));
         let log = chosen.clone();
         let _events = cx.update(|_, cx| cx.subscribe(&bar, move |_, MenuBarEvent::Chosen(id), _| log.borrow_mut().push(id.to_string())));
@@ -806,12 +807,15 @@ mod tests {
         let left = MouseButton::Left;
         let press = |position, cx: &mut gpui::VisualTestContext| {
             cx.simulate_event(gpui::MouseDownEvent { button: left, position, click_count: 1, ..Default::default() });
+            cx.run_until_parked_with_frame();
         };
         let drag = |position, cx: &mut gpui::VisualTestContext| {
             cx.simulate_event(gpui::MouseMoveEvent { position, pressed_button: Some(left), ..Default::default() });
+            cx.run_until_parked_with_frame();
         };
         let release = |position, cx: &mut gpui::VisualTestContext| {
             cx.simulate_event(MouseUpEvent { button: left, position, click_count: 1, ..Default::default() });
+            cx.run_until_parked_with_frame();
         };
         // The open menu, with its window, and whether an entry is armed.
         let state = |cx: &mut gpui::VisualTestContext| {

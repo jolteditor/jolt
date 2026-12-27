@@ -11,8 +11,8 @@ use std::rc::{Rc, Weak};
 use crate::rounded_scene::RoundedCorners;
 use gpui::popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity};
 use gpui::{
-    AnyWindowHandle, Bounds, DispatchEventResult, ForegroundExecutor, Hsla, Pixels, PlatformInput, PlatformInputHandler, PlatformWindow,
-    Point, RequestFrameOptions, Scene, Size, WindowBounds, WindowKind, WindowParams, point, px, size,
+    AnyWindowHandle, Bounds, DispatchEventResult, DrawOutcome, ForegroundExecutor, Hsla, Pixels, PlatformInput, PlatformInputHandler,
+    PlatformWindow, Point, RequestFrameOptions, Scene, Size, WindowBounds, WindowKind, WindowParams, point, px, size,
 };
 
 type OnInput = Box<dyn FnMut(PlatformInput) -> DispatchEventResult>;
@@ -51,9 +51,11 @@ pub fn anchor(params: &mut WindowParams) {
     let Some(owner) = find(popup.parent) else { return };
     // `AbstractPopup.fitIntoParentBounds`: "The Wayland server may refuse to show a popup whose top-left corner is located
     // outside the parent toplevel's bounds."
-    params.bounds.origin = nearest(params.bounds.origin, owner.frame().content_bounds());
+    let mut bounds = params.window_bounds.get_bounds();
+    bounds.origin = nearest(bounds.origin, owner.frame().content_bounds());
+    params.window_bounds = WindowBounds::Windowed(bounds);
     let origin = owner.window().bounds().origin;
-    let (anchor, offset) = anchored(params.bounds.origin, owner.content_bounds());
+    let (anchor, offset) = anchored(bounds.origin, owner.content_bounds());
     let anchor = anchor - origin;
     popup.anchor_rect = Bounds::new(anchor, size(px(1.), px(1.)));
     popup.offset = offset;
@@ -142,7 +144,7 @@ impl WindowCell {
         this
     }
 
-    pub fn draw(&self, scene: &Scene) {
+    pub fn draw(&self, scene: &Scene) -> DrawOutcome {
         let window = self.window();
         match self.corners.get() {
             Some(corners) => window.draw(&corners.apply(scene, window.content_size(), window.scale_factor())),

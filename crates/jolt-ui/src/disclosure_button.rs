@@ -312,7 +312,8 @@ mod tests {
     #[gpui::test]
     fn the_button_and_its_action_are_pressed_apart(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
-        let (shown, cx) = cx.add_window_view(|_, _| Shown::default());
+        let (shown, mut cx) = cx.add_window_view(|_, _| Shown::default());
+        let cx = &mut cx;
         let clicks = |cx: &mut VisualTestContext| shown.update(cx, |shown, _| std::mem::take(&mut shown.clicks));
         cx.simulate_click(point(px(60.), px(20.)), Modifiers::default());
         assert_eq!(clicks(cx), ["button"]);

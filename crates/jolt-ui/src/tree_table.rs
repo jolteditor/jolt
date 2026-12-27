@@ -288,12 +288,12 @@ mod tests {
 
     use super::*;
 
-    fn shown(cx: &mut TestAppContext) -> (Entity<TreeTable<&'static str>>, &mut VisualTestContext) {
+    fn shown(cx: &mut TestAppContext) -> (Entity<TreeTable<&'static str>>, VisualTestContext) {
         cx.update(|cx| {
             crate::init("Islands Dark", cx).expect("the theme");
             crate::table::bind_keys(cx);
         });
-        let (table, cx) = cx.add_window_view(|_, cx| {
+        let (table, mut cx) = cx.add_window_view(|_, cx| {
             let columns = ["Name", "Size"].map(|name| TableColumn::new(name, 100.));
             let mut table = TreeTable::new(columns.into(), |_, _, _, _, _| Rc::new(|_, _| div().into_any_element()), cx);
             let (leaf, branch) = (TreeNode::leaf, TreeNode::branch);
@@ -308,7 +308,7 @@ mod tests {
             let focus = table.focus_handle(cx);
             window.focus(&focus, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         (table, cx)
     }
 
@@ -329,13 +329,14 @@ mod tests {
         for click_count in 1..=times {
             cx.simulate_event(MouseDownEvent { position, click_count, button: MouseButton::Left, ..Default::default() });
             cx.simulate_event(gpui::MouseUpEvent { position, click_count, button: MouseButton::Left, ..Default::default() });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
     }
 
     #[gpui::test]
     fn presses_as_in_the_reference(cx: &mut TestAppContext) {
-        let (table, cx) = shown(cx);
+        let (table, mut cx) = shown(cx);
+        let cx = &mut cx;
         assert_eq!(state(&table, cx), "src- editor- caret.rs folding.rs main.rs docs Cargo.toml");
         click(80., 3, 1, cx);
         assert_eq!(state(&table, cx), "src- editor- caret.rs [folding.rs] main.rs docs Cargo.toml");
@@ -357,7 +358,8 @@ mod tests {
 
     #[gpui::test]
     fn keys_as_in_the_reference(cx: &mut TestAppContext) {
-        let (table, cx) = shown(cx);
+        let (table, mut cx) = shown(cx);
+        let cx = &mut cx;
         table.update(cx, |table, cx| {
             table.set_expanded(&"editor", false, cx);
             table.select(Some(&"src"), cx);
@@ -383,7 +385,8 @@ mod tests {
     /// `JTree.removeDescendantSelectedPaths`.
     #[gpui::test]
     fn a_collapsed_node_takes_the_selection_of_those_under_it(cx: &mut TestAppContext) {
-        let (table, cx) = shown(cx);
+        let (table, mut cx) = shown(cx);
+        let cx = &mut cx;
         table.update(cx, |table, cx| {
             table.select(Some(&"folding.rs"), cx);
             table.set_expanded(&"src", false, cx);

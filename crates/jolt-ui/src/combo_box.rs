@@ -1906,7 +1906,8 @@ mod tests {
             ComboBox::editable(vec!["one".into(), "two".into()], "one", cx)
         });
         let shown = combo.clone();
-        let (host, cx) = crate::button::tests::shown(move |_, _| div().w(px(200.)).child(shown.clone()).into_any_element(), cx);
+        let (host, mut cx) = crate::button::tests::shown(move |_, _| div().w(px(200.)).child(shown.clone()).into_any_element(), cx);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             let focus = combo.focus_handle(cx);
             window.focus(&focus, cx);

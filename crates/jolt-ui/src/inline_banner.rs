@@ -442,8 +442,9 @@ mod tests {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
         let log = Log::default();
         let shown = log.clone();
-        let (_, cx) = cx.add_window_view(move |_, _| Host(shown));
-        cx.run_until_parked();
+        let (_, mut cx) = cx.add_window_view(move |_, _| Host(shown));
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         // Where the window that was opened last is in the banner's.
         let menu_at = |cx: &mut VisualTestContext| {
             let menu = *cx.windows().last().expect("the menu's window");
@@ -453,7 +454,7 @@ mod tests {
         };
         let click = |cx: &mut VisualTestContext, x: f32, y: f32| {
             cx.simulate_click(point(px(x), px(y)), Modifiers::default());
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             log.borrow_mut().drain(..).collect::<Vec<_>>()
         };
         // From the right: close, the menu and the gear, each 26 wide and 2 apart.
@@ -465,7 +466,7 @@ mod tests {
         let border = cx.update(|_, cx| crate::popup_window::border_inset(crate::popup_window::default_content_border(cx)));
         assert_eq!(at, (MINIMUM_WIDTH - 7. - 28. - 26. - 16. - border, 7. + 26. - border));
         VisualTestContext::from_window(list, cx).simulate_keystrokes("down enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(log.borrow_mut().drain(..).collect::<Vec<_>>(), ["two"]);
         // Under the text: the button, and the menu with the link.
         let text = cx.update(|_, cx| {
@@ -480,7 +481,7 @@ mod tests {
         let button = cx.update(|_, cx| crate::button::height(cx));
         assert_eq!(at, (left + 78. + 16. - 10., INSET + text.max(16.) + GAP + button + 2. - 6. - 1.));
         cx.simulate_keystrokes("down enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(*log.borrow(), ["settings"]);
     }
 }

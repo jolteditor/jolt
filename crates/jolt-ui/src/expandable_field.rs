@@ -457,7 +457,7 @@ mod tests {
     }
 
     fn opened(cx: &mut VisualTestContext) -> WindowHandle<Expanded> {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.windows().iter().find_map(|window| window.downcast::<Expanded>()).expect("the popup")
     }
 
@@ -468,13 +468,14 @@ mod tests {
             crate::text_field::bind_keys(cx);
             cx.set_global(ActionKeystrokes(Rc::new(|_| vec!["shift-enter".into()])));
         });
-        let (form, cx) = cx.add_window_view(|_, cx| Form(cx.new(TextField::new)));
+        let (form, mut cx) = cx.add_window_view(|_, cx| Form(cx.new(TextField::new)));
+        let cx = &mut cx;
         let field = form.read_with(cx, |form, _| form.0.clone());
         field.update(cx, |field, cx| {
             field.set_text("-a -b", cx);
             field.select_range(2, 2, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let owner = cx.update(|window, _| window.window_handle());
 
         // The button.
@@ -490,7 +491,7 @@ mod tests {
         inner.simulate_keystrokes("enter");
         area.read_with(&inner, |area, _| assert_eq!((area.text(), area.caret()), ("-a\n\n-\nb\n-c", 6)));
         inner.simulate_keystrokes("backspace escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(cx.windows(), [owner]);
         field.read_with(cx, |field, _| assert_eq!((field.text(), field.caret()), ("-a -b -c", 5)));
 
@@ -502,15 +503,15 @@ mod tests {
         let area = popup.read_with(cx, |expanded, _| expanded.area.clone()).expect("the area");
         area.update(cx, |area, cx| area.set_text("other", cx));
         VisualTestContext::from_window(popup.into(), cx).simulate_keystrokes("shift-enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(cx.windows(), [owner]);
         field.read_with(cx, |field, _| assert_eq!(field.text(), "-a -b -c"));
 
         // Neither does a disabled one open.
         field.update(cx, |field, cx| field.set_enabled(false, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_click(point(px(180.), px(17.)), Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(cx.windows(), [owner]);
     }
 }

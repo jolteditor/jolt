@@ -221,7 +221,7 @@ fn open(crash: Rc<Crash>, cx: &mut App) {
             false
         }
         DialogResult::Left(_) => {
-            cx.write_to_clipboard(ClipboardItem::new_string(crash.details()));
+            cx.write_clipboard(gpui::ClipboardKind::Standard, ClipboardItem::new_string(crash.details()));
             shown.update(cx, |view, cx| view.tell_copied(copy_bounds.get(), window, cx));
             false
         }

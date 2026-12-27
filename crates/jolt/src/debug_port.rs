@@ -191,17 +191,19 @@ impl State {
             "menubar" => {
                 // menubar NAME: the menu bar menu's items, disabled ones in brackets, submenus' items indented.
                 jolt_workbench::main_menu::catch_up(cx);
-                fn list(items: &[gpui::OwnedMenuItem], depth: usize, out: &mut Vec<String>) {
+                fn list(items: &[gpui::MenuItem], depth: usize, out: &mut Vec<String>) {
                     for item in items {
                         match item {
-                            gpui::OwnedMenuItem::Action { name, disabled, .. } => {
-                                out.push(format!("{}{}", "  ".repeat(depth), if *disabled { format!("[{name}]") } else { name.clone() }))
-                            }
-                            gpui::OwnedMenuItem::Submenu(menu) => {
+                            gpui::MenuItem::Action { name, disabled, .. } => out.push(format!(
+                                "{}{}",
+                                "  ".repeat(depth),
+                                if *disabled { format!("[{name}]") } else { name.to_string() }
+                            )),
+                            gpui::MenuItem::Submenu(menu) => {
                                 out.push(format!("{}{} >", "  ".repeat(depth), menu.name));
                                 list(&menu.items, depth + 1, out);
                             }
-                            gpui::OwnedMenuItem::Separator | gpui::OwnedMenuItem::SystemMenu(_) => {}
+                            gpui::MenuItem::Separator | gpui::MenuItem::SystemMenu(_) => {}
                         }
                     }
                 }
@@ -217,13 +219,13 @@ impl State {
                 // mainmenu PATH: writes the whole menu bar as `menu` writes a popup's entries, a submenu's
                 // id being its name and an unported item's "(unported)" a flag.
                 jolt_workbench::main_menu::catch_up(cx);
-                fn list(items: &[gpui::OwnedMenuItem], path: &[&str], out: &mut String) {
+                fn list(items: &[gpui::MenuItem], path: &[&str], out: &mut String) {
                     for item in items {
                         let indent = "  ".repeat(path.len());
                         match item {
-                            gpui::OwnedMenuItem::Separator => out.push_str(&format!("{indent}---\n")),
-                            gpui::OwnedMenuItem::SystemMenu(menu) => out.push_str(&format!("{indent}{} >\t#{}\n", menu.name, menu.name)),
-                            gpui::OwnedMenuItem::Submenu(menu) => {
+                            gpui::MenuItem::Separator => out.push_str(&format!("{indent}---\n")),
+                            gpui::MenuItem::SystemMenu(menu) => out.push_str(&format!("{indent}{} >\t#{}\n", menu.name, menu.name)),
+                            gpui::MenuItem::Submenu(menu) => {
                                 let path = [path, &[menu.name.as_ref()]].concat();
                                 let checked = crate::platform::is_submenu_checked(&path);
                                 let flags = if menu.disabled {
@@ -236,7 +238,7 @@ impl State {
                                 out.push_str(&format!("{indent}{} >{flags}\t#{}\n", menu.name, menu.name));
                                 list(&menu.items, &path, out);
                             }
-                            gpui::OwnedMenuItem::Action { name, action, checked, disabled, .. } => {
+                            gpui::MenuItem::Action { name, action, checked, disabled, .. } => {
                                 let id = action
                                     .as_any()
                                     .downcast_ref::<jolt_ui::PerformAction>()
@@ -724,7 +726,7 @@ impl State {
                         window.refresh();
                         window.draw(cx).clear(cx);
                     }
-                    let image = window.render_to_image().map_err(|error| error.to_string())?;
+                    let image = jolt_platform::picture(window).map_err(|error| error.to_string())?;
                     let image = match &args[1..] {
                         [] => image,
                         [x, y, w, h] => {

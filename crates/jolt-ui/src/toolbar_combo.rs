@@ -474,7 +474,14 @@ impl RenderOnce for ToolbarCombo {
                     cx.stop_propagation();
                 })
             })
-            .when(!split, |whole| crate::popup_window::opens_popup(whole.on_click(move |_, window, cx| on_click(window, cx))));
+            // gpui makes a click of a key that is let go, which was one as it was pressed.
+            .when(!split, |whole| {
+                crate::popup_window::opens_popup(whole.on_click(move |event, window, cx| {
+                    if !matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                        on_click(window, cx)
+                    }
+                }))
+            });
         match self.tooltip {
             Some(tooltip) => tooltip.install_on(whole, ElementId::from((self.id, "tooltip")), window, cx),
             None => whole,
@@ -531,9 +538,10 @@ mod tests {
     fn clicks_and_keys_do_what_their_part_does(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
         let said = Rc::new(RefCell::new(Vec::new()));
-        let (shown, cx) = cx.add_window_view(|_, _| Shown(said.clone(), true));
+        let (shown, mut cx) = cx.add_window_view(|_, _| Shown(said.clone(), true));
+        let cx = &mut cx;
         cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let told = || std::mem::take(&mut *said.borrow_mut());
         let split = cx.update(|_, cx| {
             let line = FontMetrics::new(&cx.theme().ui_font_family, cx.theme().ui_font_size, FontWeight::NORMAL, cx).height;
@@ -554,7 +562,7 @@ mod tests {
             shown.1 = false;
             cx.notify()
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_click(point(px(50.), px(12.)), Default::default());
         cx.simulate_click(point(px(90.), px(split + 5.)), Default::default());
         cx.simulate_keystrokes("down");

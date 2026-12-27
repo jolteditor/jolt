@@ -980,7 +980,7 @@ mod tests {
 
     use super::*;
 
-    fn open(cx: &mut TestAppContext) -> (Entity<GotItTooltips>, &mut VisualTestContext) {
+    fn open(cx: &mut TestAppContext) -> (Entity<GotItTooltips>, VisualTestContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
         let (tooltips, cx) = cx.add_window_view(GotItTooltips::new);
         cx.simulate_resize(size(px(900.), px(700.)));
@@ -1000,7 +1000,8 @@ mod tests {
 
     #[gpui::test]
     fn one_shows_at_a_time_until_it_was_seen(cx: &mut TestAppContext) {
-        let (tooltips, cx) = open(cx);
+        let (tooltips, mut cx) = open(cx);
+        let cx = &mut cx;
         let log = Log::default();
         tooltips.update(cx, |tooltips, cx| {
             tooltips.show(GotItTooltip::new("first", "One").on_seen(logs(&log, "first")), at(400., 300.), cx);
@@ -1008,7 +1009,7 @@ mod tests {
             tooltips.show(GotItTooltip::new("gone", "Two").on_seen(logs(&log, "gone")), Rc::new(|_, _| None), cx);
             tooltips.show(GotItTooltip::new("last", "Three").on_seen(logs(&log, "last")), at(100., 100.), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let shown =
             |cx: &mut VisualTestContext| tooltips.read_with(cx, |tooltips, _| tooltips.shown.as_ref().map(|s| s.tooltip.id.clone()));
         assert_eq!(shown(cx).as_deref(), Some("first"));
@@ -1017,14 +1018,15 @@ mod tests {
         cx.simulate_keystrokes("escape");
         assert_eq!(shown(cx).as_deref(), Some("last"), "the one that points at nothing is left out");
         tooltips.update_in(cx, |tooltips, window, cx| tooltips.hide("last", window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(shown(cx), None);
         assert_eq!(*log.borrow(), ["first"], "one that was hidden wasn't seen");
     }
 
     #[gpui::test]
     fn the_buttons_close_it(cx: &mut TestAppContext) {
-        let (tooltips, cx) = open(cx);
+        let (tooltips, mut cx) = open(cx);
+        let cx = &mut cx;
         let log = Log::default();
         let tooltip = || {
             GotItTooltip::new("a", "Text")
@@ -1034,7 +1036,7 @@ mod tests {
                 .on_seen(logs(&log, "seen"))
         };
         tooltips.update(cx, |tooltips, cx| tooltips.show(tooltip(), at(400., 300.), cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         // The balloon starts 23 before the target, its pointer is 8 high, its insets are 5 and 8 and its content's 7 and 8.
         let (left, top) = (400. - 23. + 8. + 8., 300. + 8. + 5. + 7.);
         let line = cx.update(|_, cx| {
@@ -1051,7 +1053,7 @@ mod tests {
         press(cx, left + 72. + 16. + 5., button_y + 14.);
         assert_eq!(log.borrow()[1..], ["skip", "seen"]);
         tooltips.update(cx, |tooltips, cx| tooltips.show(tooltip(), at(400., 300.), cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         press(cx, left + 2., button_y + 2.);
         assert_eq!(log.borrow()[3..], ["button", "seen"]);
         assert!(!tooltips.read_with(cx, |tooltips, _| tooltips.is_showing("a")));
@@ -1059,7 +1061,8 @@ mod tests {
 
     #[gpui::test]
     fn a_focused_one_is_used_with_the_keyboard(cx: &mut TestAppContext) {
-        let (tooltips, cx) = open(cx);
+        let (tooltips, mut cx) = open(cx);
+        let cx = &mut cx;
         let log = Log::default();
         let before = cx.update(|window, cx| {
             let before = cx.focus_handle();
@@ -1069,7 +1072,7 @@ mod tests {
         let tooltip = GotItTooltip::new("a", "Text").secondary_button("Skip", logs(&log, "skip")).on_button(logs(&log, "button")).focused();
         for (keys, pressed) in [("enter", "button"), ("tab enter", "skip"), ("tab shift-tab enter", "button"), ("space", "button")] {
             tooltips.update(cx, |tooltips, cx| tooltips.show(tooltip.clone(), at(400., 300.), cx));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             cx.simulate_keystrokes(keys);
             if keys == "space" {
                 cx.simulate_event(gpui::KeyUpEvent { keystroke: Keystroke::parse(keys).expect("a key") });
@@ -1081,45 +1084,48 @@ mod tests {
 
     #[gpui::test]
     fn one_with_a_timeout_goes_by_itself(cx: &mut TestAppContext) {
-        let (tooltips, cx) = open(cx);
+        let (tooltips, mut cx) = open(cx);
+        let cx = &mut cx;
         let there = Rc::new(std::cell::Cell::new(false));
         let target: GotItTarget = {
             let there = there.clone();
             Rc::new(move |_, _| there.get().then(|| point(px(400.), px(300.))))
         };
         tooltips.update(cx, |tooltips, cx| tooltips.show(GotItTooltip::new("a", "Text").timeout(DEFAULT_TIMEOUT), target, cx));
-        cx.run_until_parked();
-        cx.executor().advance_clock(DEFAULT_TIMEOUT * 2);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
+        cx.advance_clock(DEFAULT_TIMEOUT * 2);
+        cx.run_until_parked_with_frame();
         assert!(tooltips.read_with(cx, |tooltips, _| tooltips.is_showing("a")), "its time starts when it shows");
         there.set(true);
         tooltips.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
-        cx.executor().advance_clock(DEFAULT_TIMEOUT);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
+        cx.advance_clock(DEFAULT_TIMEOUT);
+        cx.run_until_parked_with_frame();
         assert!(!tooltips.read_with(cx, |tooltips, _| tooltips.is_showing("a")));
     }
 
     #[gpui::test]
     fn one_goes_with_what_it_points_at(cx: &mut TestAppContext) {
-        let (tooltips, cx) = open(cx);
+        let (tooltips, mut cx) = open(cx);
+        let cx = &mut cx;
         let there = Rc::new(std::cell::Cell::new(true));
         let target: GotItTarget = {
             let there = there.clone();
             Rc::new(move |_, _| there.get().then(|| point(px(400.), px(300.))))
         };
         tooltips.update(cx, |tooltips, cx| tooltips.show(GotItTooltip::new("a", "Text"), target, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(tooltips.read_with(cx, |tooltips, _| tooltips.is_showing("a")));
         there.set(false);
         tooltips.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(!tooltips.read_with(cx, |tooltips, _| tooltips.is_showing("a")));
     }
 
     #[gpui::test]
     fn texts_have_boxes_icons_and_links(cx: &mut TestAppContext) {
-        let (_, cx) = open(cx);
+        let (_, mut cx) = open(cx);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             let keys = |id: &str| (id == "GotoAction").then(|| vec!["Ctrl".into(), "A".into()]);
             cx.set_global(ActionTextKeys(Rc::new(keys)));

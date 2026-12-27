@@ -67,7 +67,8 @@ mod tests {
 
     fn with_editor(text: &str, cx: &mut gpui::TestAppContext, check: impl FnOnce(&mut Editor, &mut Context<Editor>)) {
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).unwrap());
-        let (editor, cx) = cx.add_window_view(|window, cx| Editor::new(Arc::new(Document::from_text(text)), window, cx));
+        let (editor, mut cx) = cx.add_window_view(|window, cx| Editor::new(Arc::new(Document::from_text(text)), window, cx));
+        let cx = &mut cx;
         editor.update(cx, check);
     }
 

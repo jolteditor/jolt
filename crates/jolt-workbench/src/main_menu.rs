@@ -1042,8 +1042,8 @@ mod tests {
             cx.update(|cx| set_undo([Some(name.to_owned()), None], cx));
         }
         assert_eq!(rebuilt.get(), 0);
-        cx.executor().advance_clock(REBUILD_DELAY);
-        cx.run_until_parked();
+        cx.advance_clock(REBUILD_DELAY);
+        cx.run_until_parked_with_frame();
         assert_eq!(rebuilt.get(), 1);
         cx.update(|cx| {
             set_undo([None, None], cx);

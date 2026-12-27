@@ -355,7 +355,7 @@ mod tests {
 
     use super::*;
 
-    fn gallery(cx: &mut TestAppContext) -> (Entity<Gallery>, &mut VisualTestContext) {
+    fn gallery(cx: &mut TestAppContext) -> (Entity<Gallery>, VisualTestContext) {
         cx.update(|cx| {
             jolt_ui::init("Islands Dark", cx).expect("the theme");
             crate::actions::init(cx);
@@ -365,10 +365,11 @@ mod tests {
 
     #[gpui::test]
     fn every_page_draws(cx: &mut TestAppContext) {
-        let (gallery, cx) = gallery(cx);
+        let (gallery, mut cx) = gallery(cx);
+        let cx = &mut cx;
         for page in PAGES {
             gallery.update(cx, |gallery, cx| gallery.show(page, cx));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             gallery.read_with(cx, |gallery, cx| {
                 assert!(gallery.contents.contains_key(page.id), "{} was not drawn", page.id);
                 assert_eq!(gallery.tree.read(cx).selected(), Some(&Node::Page(page.id)));
@@ -378,15 +379,16 @@ mod tests {
 
     #[gpui::test]
     fn the_tree_and_the_theme_box_choose(cx: &mut TestAppContext) {
-        let (gallery, cx) = gallery(cx);
+        let (gallery, mut cx) = gallery(cx);
+        let cx = &mut cx;
         let page = PAGES.last().expect("a page");
         gallery.update(cx, |gallery, cx| gallery.tree.update(cx, |tree, cx| tree.select(Some(Node::Page(page.id)), cx)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         gallery.read_with(cx, |gallery, _| assert_eq!(gallery.page.id, page.id));
 
         let light = themes().iter().position(|(id, _)| *id == "Islands Light").expect("the light theme");
         gallery.update(cx, |gallery, cx| gallery.themes.update(cx, |_, cx| cx.emit(ComboBoxEvent::Changed(light))));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|_, cx| assert_eq!(cx.theme().id(), "Islands Light"));
     }
 
@@ -399,7 +401,7 @@ mod tests {
             cx.set_global(Specimens::recorded());
         });
         cx.update(|cx| open(Some("search-fields"), true, cx).detach());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let window = cx.windows()[0].downcast::<Gallery>().expect("the gallery");
         // The field without text, in the section after those of the search fields and the ones with a history.
         let field = |cx: &mut TestAppContext| {
@@ -410,14 +412,14 @@ mod tests {
             let x = if x < 0. { bounds.right() + px(x) } else { bounds.left() + px(x) };
             let at = gpui::point(x, bounds.top() + px(3. + BUTTON / 2.));
             VisualTestContext::from_window(window.into(), cx).simulate_click(at, gpui::Modifiers::default());
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         };
         let height = field(cx).bounds.size.height;
         click(6. + BUTTON / 2., cx);
         assert_eq!(cx.windows().len(), 2, "the earlier searches");
         let list = cx.windows()[1];
         VisualTestContext::from_window(list, cx).simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(cx.windows().len(), 1);
         // The options' buttons, 4 apart, 2 from the frame, and 8 after the new line's.
         let extras = 3. + 2. + 3. * BUTTON + 2. * 4.;
@@ -433,14 +435,14 @@ mod tests {
             cx.set_global(Specimens::recorded());
         });
         cx.update(|cx| open(Some("tree"), true, cx).detach());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let window = cx.windows()[0].downcast::<Gallery>().expect("the gallery");
         let mut turn = |name: &str, x: f32, y: f32| {
             let placed = cx.update(|cx| cx.global::<Specimens>().placed().into_iter().find(|placed| placed.name == name));
             let position = placed.expect("the tree").bounds.center();
             let delta = gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y)));
             VisualTestContext::from_window(window.into(), cx).simulate_event(gpui::ScrollEvent { position, delta, ..Default::default() });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             window.update(cx, |gallery, _, _| f32::from(gallery.scroll.offset().y)).expect("the window")
         };
         // Down and sideways: it has more rows than fit, and a name wider than it.
@@ -462,23 +464,23 @@ mod tests {
         let (mut opened, mut stay) = (0, Vec::new());
         for page in PAGES.iter().filter(|page| page.id != "dialogs") {
             cx.update(|cx| open(Some(page.id), true, cx).detach());
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             let window = cx.windows()[0];
             let placed = cx.update(|cx| cx.global::<Specimens>().placed());
             let press = |at, cx: &mut TestAppContext| {
                 // As the system does: a press goes to the front window, and a popup that wants the focus gets it.
                 window.update(cx, |_, window, _| window.activate_window()).ok();
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 VisualTestContext::from_window(window, cx).simulate_click(at, gpui::Modifiers::default());
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 // `close_on_focus_lost` waits for the focus to settle.
-                cx.executor().advance_clock(std::time::Duration::from_millis(60));
-                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(60));
+                cx.run_until_parked_with_frame();
                 let popups: Vec<_> = cx.windows().into_iter().filter(|other| *other != window).collect();
                 for popup in &popups {
                     popup.update(cx, |_, window, cx| window.focused(cx).is_some().then(|| window.activate_window())).ok();
                 }
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 popups.len()
             };
             for placed in placed.iter().filter(|placed| matches!(placed.kind, Kind::Opened | Kind::OpenedAtEnd)) {
@@ -493,11 +495,11 @@ mod tests {
                     for popup in cx.windows().into_iter().filter(|other| *other != window) {
                         popup.update(cx, |_, window, _| window.remove_window()).ok();
                     }
-                    cx.run_until_parked();
+                    cx.run_until_parked_with_frame();
                 }
             }
             window.update(cx, |_, window, _| window.remove_window()).ok();
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
         assert!(stay.is_empty() && opened > 20, "of {opened}, these stay: {stay:#?}");
     }
@@ -511,13 +513,13 @@ mod tests {
             cx.set_global(Specimens::recorded());
         });
         cx.update(|cx| open(Some("documentation"), true, cx).detach());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let window = cx.windows()[0];
         let placed = cx.update(|cx| cx.global::<Specimens>().placed());
         let [first, second] = [0, 1].map(|index: usize| placed[index].bounds.center());
         let after = [first, second, second].map(|at| {
             VisualTestContext::from_window(window, cx).simulate_click(at, gpui::Modifiers::default());
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             cx.windows().len() - 1
         });
         assert_eq!(after, [1, 1, 0]);
@@ -532,7 +534,7 @@ mod tests {
         });
         cx.update(jolt_ui::text_field::bind_keys);
         cx.update(|cx| open(Some("tooltips"), true, cx).detach());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let window = cx.windows()[0];
         let field = cx.update(|cx| cx.global::<Specimens>().placed().into_iter().find(|placed| placed.name == "An error"));
         let field = field.expect("the field").bounds;
@@ -541,7 +543,7 @@ mod tests {
         let mut input = VisualTestContext::from_window(window, cx);
         let none = gpui::Modifiers::default();
         let shown = |input: &mut VisualTestContext| {
-            input.run_until_parked();
+            input.run_until_parked_with_frame();
             input.windows().len() - 1
         };
         input.simulate_mouse_move(field.center(), None, none);
@@ -573,7 +575,7 @@ mod tests {
         for page in PAGES {
             // One for each, as a window that was used may keep something open.
             cx.update(|cx| open(Some(page), true, cx).detach());
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             let window = cx.windows()[0].downcast::<Gallery>().expect("the gallery");
             let owner = window.update(cx, |_, window, _| window.bounds().origin).expect("the window");
             assert_ne!(owner, gpui::Point::default(), "the test needs a window away from the screen's corner");
@@ -585,7 +587,7 @@ mod tests {
                 for at in [placed.bounds.center(), end] {
                     let mut input = VisualTestContext::from_window(window.into(), cx);
                     input.simulate_click(at, gpui::Modifiers::default());
-                    cx.run_until_parked();
+                    cx.run_until_parked_with_frame();
                     for popup in cx.windows().into_iter().filter(|other| other.window_id() != window.window_id()) {
                         let shown = popup.update(cx, |_, window, _| window.bounds()).expect("the popup");
                         let beside = shown.left() < component.right() && shown.right() > component.left();
@@ -599,11 +601,11 @@ mod tests {
                         opened.insert(page);
                         popup.update(cx, |_, window, _| window.remove_window()).ok();
                     }
-                    cx.run_until_parked();
+                    cx.run_until_parked_with_frame();
                 }
             }
             window.update(cx, |_, window, _| window.remove_window()).ok();
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
         assert_eq!(opened.len(), PAGES.len(), "opened only {opened:?}");
     }

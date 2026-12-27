@@ -771,7 +771,8 @@ mod tests {
 
     #[gpui::test]
     fn a_press_on_the_opener_only_closes_its_popup(cx: &mut gpui::TestAppContext) {
-        let (button, cx) = cx.add_window_view(|_, _| Button::default());
+        let (button, mut cx) = cx.add_window_view(|_, _| Button::default());
+        let cx = &mut cx;
         let click = |cx: &mut gpui::VisualTestContext| {
             cx.simulate_click(point(px(20.), px(20.)), gpui::Modifiers::none());
             button.read_with(cx, |button, _| button.opened)

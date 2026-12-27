@@ -697,21 +697,22 @@ mod tests {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
         let rows =
             |_: &mut Window, _: &mut Context<Rows>| Rows { scroll: ScrollHandle::new(), width: 100., expandable: Default::default() };
-        let (rows, cx) = cx.add_window_view(rows);
+        let (rows, mut cx) = cx.add_window_view(rows);
+        let cx = &mut cx;
         cx.update(|window, _| window.activate_window());
         // In the third row.
         let position = point(px(50.), px(50.));
         let hover = |cx: &mut VisualTestContext| {
             cx.simulate_mouse_move(position, None, gpui::Modifiers::default());
-            cx.executor().advance_clock(SHOW_DELAY);
-            cx.run_until_parked();
+            cx.advance_clock(SHOW_DELAY);
+            cx.run_until_parked_with_frame();
             // For the new key's item to be drawn.
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-            cx.run_until_parked();
+            cx.update(|window, cx| window.run_next_frame_callbacks(cx));
+            cx.run_until_parked_with_frame();
         };
         let turn = |y: f32, cx: &mut VisualTestContext| {
             cx.simulate_event(ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(0.), px(y))), ..Default::default() });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         };
         let origin = cx.update(|window, _| window.bounds().origin);
         // Its key and its left top corner in the owner's window.
@@ -739,7 +740,7 @@ mod tests {
             rows.width = 90.;
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(hint(cx), Some((2, 90., 2. * ROW - 30. - BORDER)));
         // Its row partly out of the view.
         turn(-15., cx);

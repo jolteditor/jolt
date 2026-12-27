@@ -260,7 +260,7 @@ mod tests {
         }
     }
 
-    fn form<'a>(texts: &[&str], cx: &'a mut TestAppContext) -> (Entity<TextField>, Entity<SearchHistory>, &'a mut VisualTestContext) {
+    fn form<'a>(texts: &[&str], cx: &'a mut TestAppContext) -> (Entity<TextField>, Entity<SearchHistory>, VisualTestContext) {
         cx.update(|cx| {
             crate::init("Islands Dark", cx).expect("the theme");
             crate::text_field::bind_keys(cx);
@@ -271,15 +271,16 @@ mod tests {
             let history = SearchHistory::new(&field, texts, cx);
             Form(field, history, cx.focus_handle())
         });
-        let (field, history) = form.read_with(cx, |form, _| (form.0.clone(), form.1.clone()));
-        cx.run_until_parked();
+        let (field, history) = form.read_with(&cx, |form, _| (form.0.clone(), form.1.clone()));
+        cx.run_until_parked_with_frame();
         (field, history, cx)
     }
 
     /// The reference build's, from the same texts.
     #[gpui::test]
     fn remembers_five(cx: &mut TestAppContext) {
-        let (field, history, cx) = form(&["zebra", "color scheme", "font", "keymap"], cx);
+        let (field, history, mut cx) = form(&["zebra", "color scheme", "font", "keymap"], cx);
+        let cx = &mut cx;
         let after = [
             (" FONT ", "FONT zebra color scheme keymap"),
             ("zebra", "zebra FONT color scheme keymap"),
@@ -300,7 +301,8 @@ mod tests {
     /// The reference build's.
     #[gpui::test]
     fn goes_back(cx: &mut TestAppContext) {
-        let (field, history, cx) = form(&["color scheme", "font", "keymap"], cx);
+        let (field, history, mut cx) = form(&["color scheme", "font", "keymap"], cx);
+        let cx = &mut cx;
         cx.update(|window, cx| TextField::focus(&field, window, cx));
         let next = |cx: &mut VisualTestContext| {
             cx.simulate_keystrokes("alt-up");
@@ -316,16 +318,17 @@ mod tests {
 
     #[gpui::test]
     fn lists_them(cx: &mut TestAppContext) {
-        let (field, history, cx) = form(&["color scheme", "font", "keymap"], cx);
+        let (field, history, mut cx) = form(&["color scheme", "font", "keymap"], cx);
+        let cx = &mut cx;
         let owner = cx.update(|window, _| window.window_handle());
         let list = |cx: &mut VisualTestContext| {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             let window = cx.windows().into_iter().find(|window| *window != owner).expect("the list");
             VisualTestContext::from_window(window, cx)
         };
         // Beside the icon a press is the field's own.
         cx.simulate_click(point(px(29.), px(17.)), Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(cx.windows(), [owner]);
 
         // What is in the field is remembered first.
@@ -338,7 +341,7 @@ mod tests {
         assert_eq!(place.origin - frame, point(px(2. - border), px(34. - border)));
         assert_eq!(f32::from(place.size.height), 4. * 24. + 16. + 2. * border);
         popup.simulate_keystrokes("down enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(cx.windows(), [owner]);
         let shown = |cx: &mut VisualTestContext| field.read_with(cx, |field, _| (field.text().to_owned(), field.caret()));
         assert_eq!(shown(cx), ("color scheme".into(), 12));
@@ -348,22 +351,23 @@ mod tests {
         // The key; Escape leaves the text.
         cx.simulate_keystrokes("alt-down");
         list(cx).simulate_keystrokes("down escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!((cx.windows().len(), shown(cx).0), (1, "color scheme".into()));
     }
 
     #[gpui::test]
     fn remembers_as_the_focus_goes(cx: &mut TestAppContext) {
-        let (field, history, cx) = form(&[], cx);
+        let (field, history, mut cx) = form(&[], cx);
+        let cx = &mut cx;
         let owner = cx.update(|window, _| window.window_handle());
         // Nothing to list.
         cx.simulate_click(point(px(16.), px(17.)), Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(cx.windows(), [owner]);
         // The key opens the list all the same.
         cx.update(|window, cx| TextField::focus(&field, window, cx));
         cx.simulate_keystrokes("alt-down");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let list = cx.windows().into_iter().find(|window| *window != owner).expect("the list");
         let mut list = VisualTestContext::from_window(list, cx);
         let border = crate::popup_window::border_inset(list.update(|_, cx| crate::popup_window::default_content_border(cx)));
@@ -374,14 +378,14 @@ mod tests {
             window.activate_window();
             cx.focus_handle()
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         for (remembers, stored) in [(false, ""), (true, "font")] {
             history.update(cx, |history, _| history.remember_on_blur(remembers));
             cx.update(|window, cx| TextField::focus(&field, window, cx));
             field.update(cx, |field, cx| field.set_text("font", cx));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             cx.update(|window, cx| window.focus(&other, cx));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             assert_eq!(history.read_with(cx, |history, _| history.stored()), stored);
         }
     }

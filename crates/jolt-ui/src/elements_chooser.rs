@@ -205,12 +205,13 @@ mod tests {
             crate::init("Islands Dark", cx).expect("the theme");
             crate::table::bind_keys(cx);
         });
-        let (chooser, cx) = cx.add_window_view(|window, cx| {
+        let (chooser, mut cx) = cx.add_window_view(|window, cx| {
             let elements = (0..5).map(|row| Element { text: format!("{row}").into(), icon: None, marked: row > 0 });
             let chooser = ElementsChooser::new(elements.collect(), cx);
             window.focus(&chooser.focus_handle(cx), cx);
             chooser
         });
+        let cx = &mut cx;
         let mut after = |keys: &str| {
             cx.simulate_keystrokes(keys);
             chooser.read_with(cx, |chooser, cx| {

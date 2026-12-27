@@ -579,7 +579,7 @@ mod tests {
         assert_eq!([100, 60, 0].map(|value| track.position(value)), [11., 82., 188.]);
     }
 
-    fn slider(vertical: bool, cx: &mut TestAppContext) -> (gpui::Entity<Slider>, &mut VisualTestContext) {
+    fn slider(vertical: bool, cx: &mut TestAppContext) -> (gpui::Entity<Slider>, VisualTestContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
         cx.add_window_view(|_, cx| {
             let slider = Slider::new(0, 100, 60, cx);
@@ -590,7 +590,8 @@ mod tests {
     #[gpui::test]
     fn keys_and_presses(cx: &mut TestAppContext) {
         for vertical in [false, true] {
-            let (slider, cx) = slider(vertical, cx);
+            let (slider, mut cx) = slider(vertical, cx);
+            let cx = &mut cx;
             let value = |cx: &mut VisualTestContext| slider.read_with(cx, |slider, _| slider.value());
             let at = |along: f32| if vertical { point(px(10.), px(along)) } else { point(px(along), px(10.)) };
             // Beside the thumb, toward the greater values, which are at the top or at the right.
@@ -616,7 +617,8 @@ mod tests {
     #[gpui::test]
     fn one_that_snaps_goes_from_tick_to_tick(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
-        let (slider, cx) = cx.add_window_view(|_, cx| Slider::new(0, 100, 50, cx).with_ticks(0, 25).snapping());
+        let (slider, mut cx) = cx.add_window_view(|_, cx| Slider::new(0, 100, 50, cx).with_ticks(0, 25).snapping());
+        let cx = &mut cx;
         let value = |cx: &mut VisualTestContext| slider.read_with(cx, |slider, _| slider.value());
         cx.simulate_mouse_down(point(px(100.), px(10.)), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_move(point(px(140.), px(10.)), MouseButton::Left, Modifiers::default());
@@ -635,7 +637,8 @@ mod tests {
 
     #[gpui::test]
     fn a_disabled_one_stays_as_it_is(cx: &mut TestAppContext) {
-        let (slider, cx) = slider(false, cx);
+        let (slider, mut cx) = slider(false, cx);
+        let cx = &mut cx;
         slider.update(cx, |slider, cx| slider.set_enabled(false, cx));
         cx.simulate_click(point(px(180.), px(10.)), Modifiers::default());
         cx.simulate_keystrokes("home");

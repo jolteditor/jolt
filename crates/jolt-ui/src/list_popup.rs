@@ -3421,7 +3421,8 @@ mod step_tests {
     #[gpui::test]
     fn a_list_without_rows_has_room_for_ten(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
-        let (popup, cx) = cx.add_window_view(|_, cx| ListPopup::new(None, Vec::new(), cx));
+        let (popup, mut cx) = cx.add_window_view(|_, cx| ListPopup::new(None, Vec::new(), cx));
+        let cx = &mut cx;
         let titled = cx.update(|_, cx| cx.new(|cx| ListPopup::new(Some("Choose Language".into()), Vec::new(), cx)));
         let sizes = cx.update(|window, cx| [&popup, &titled].map(|popup| popup.read(cx).size(window, cx)));
         // A title takes the place of the inset at the top.

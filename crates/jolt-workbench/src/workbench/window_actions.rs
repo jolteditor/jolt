@@ -317,7 +317,8 @@ impl Workbench {
             "ToggleFullScreen" => window.toggle_fullscreen(),
             "MinimizeCurrentWindow" if cfg!(target_os = "macos") => window.minimize_window(),
             "ZoomCurrentWindow" if cfg!(target_os = "macos") => window.zoom_window(),
-            "EmojiAndSymbols" if cfg!(target_os = "macos") => window.show_character_palette(),
+            #[cfg(target_os = "macos")]
+            "EmojiAndSymbols" => window.show_character_palette(),
             _ => return false,
         }
         cx.notify();

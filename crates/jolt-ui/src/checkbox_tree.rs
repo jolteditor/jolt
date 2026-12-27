@@ -514,14 +514,15 @@ mod tests {
     #[gpui::test]
     fn a_click_on_a_box_selects_its_row_alone(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
-        let (tree, cx) = cx.add_window_view(|_, cx| {
+        let (tree, mut cx) = cx.add_window_view(|_, cx| {
             let mut tree =
                 CheckboxTree::new((0..5).map(TreeNode::leaf).collect(), CheckPolicy::DEFAULT, |row| format!("row {row}").into(), cx);
             tree.tree.update(cx, |tree, _| tree.set_multiple_selection(true));
             tree.set_node_enabled(3, false, cx);
             tree
         });
-        cx.run_until_parked();
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         let doubles = Rc::new(std::cell::Cell::new(0));
         let count = doubles.clone();
         let inner = tree.read_with(cx, |tree, _| tree.tree.clone());

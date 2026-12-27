@@ -120,12 +120,13 @@ mod tests {
         });
         let caret = text.chars().position(|c| c == '|').unwrap();
         let document = Arc::new(Document::from_text(&text.replace('|', "")));
-        let (editor, cx) = cx.add_window_view(|window, cx| {
+        let (editor, mut cx) = cx.add_window_view(|window, cx| {
             let mut editor = Editor::new(document, window, cx);
             editor.set_embedded("", cx);
             editor.set_field_margin(FieldMargin { column: 10, shown: true, wraps_typing: true }, cx);
             editor
         });
+        let cx = &mut cx;
         let shown = |editor: &Editor| {
             let mut text: Vec<char> = editor.text().chars().collect();
             text.insert(editor.caret_offset(), '|');
@@ -160,7 +161,8 @@ mod tests {
     fn wraps_long_lines(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).unwrap());
         let document = Arc::new(Document::from_text("aaa bbb ccc ddd eee\nx\naaa bbb ccc ddd"));
-        let (editor, cx) = cx.add_window_view(|window, cx| Editor::new(document, window, cx));
+        let (editor, mut cx) = cx.add_window_view(|window, cx| Editor::new(document, window, cx));
+        let cx = &mut cx;
         editor.update(cx, |editor, cx| {
             editor.wrap_long_lines(1..3, 10, cx);
             assert_eq!(editor.text(), "aaa bbb ccc ddd eee\nx\naaa bbb \nccc ddd");

@@ -353,7 +353,8 @@ mod tests {
     fn enter_commits_before_it_confirms(cx: &mut gpui::TestAppContext) {
         let field = cx.new(TextField::new);
         let shown = field.clone();
-        let (host, cx) = crate::button::tests::shown(move |_, _| Spinner::new(shown.clone(), 1, 50).into_any_element(), cx);
+        let (host, mut cx) = crate::button::tests::shown(move |_, _| Spinner::new(shown.clone(), 1, 50).into_any_element(), cx);
+        let cx = &mut cx;
         let state = |cx: &gpui::VisualTestContext| {
             (field.read_with(cx, |field, _| field.text().to_owned()), host.read_with(cx, |host, _| host.done))
         };

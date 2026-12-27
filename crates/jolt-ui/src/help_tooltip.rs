@@ -1015,7 +1015,8 @@ mod tests {
     #[gpui::test]
     fn a_word_fits_with_the_space_after_it(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         let lines = |text: String, cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
                 let layout = TipLayout::new(&"".into(), false, None, Some(&text.into()), None, window, cx);

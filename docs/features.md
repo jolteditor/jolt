@@ -313,7 +313,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Active popups show macOS's brighter key-window rim (`47494F` vs `43454B`); unchecked against an
     active reference.
   - Windows 11 rounded corners and border color (DWM).
-  - On Windows every popup is 4 pixels too high (`WindowBorderOffset` in gpui).
   - Light themes are checked only for the popups named above.
 
 #### Message dialogs

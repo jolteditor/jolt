@@ -235,7 +235,7 @@ fn put(item: ClipboardItem, rich: Option<Rich>, cx: &mut App) {
         cx.set_global(PrivateRich(rich));
         return;
     }
-    cx.write_to_clipboard(item);
+    cx.write_clipboard(gpui::ClipboardKind::Standard, item);
     if let Some(rich) = rich {
         add_rich(&rich);
     }
@@ -243,7 +243,7 @@ fn put(item: ClipboardItem, rich: Option<Rich>, cx: &mut App) {
 
 /// What the clipboard holds.
 pub fn item(cx: &App) -> Option<ClipboardItem> {
-    cx.try_global::<Private>().map_or_else(|| cx.read_from_clipboard(), |private| private.0.clone())
+    cx.try_global::<Private>().map_or_else(|| cx.read_clipboard(gpui::ClipboardKind::Standard), |private| private.0.clone())
 }
 
 pub fn read(cx: &App) -> Option<String> {

@@ -2572,7 +2572,7 @@ mod tests {
     }
 
     /// Nine rows in a window.
-    fn rows(several: bool, cx: &mut gpui::TestAppContext) -> (Entity<Tree<usize>>, &mut gpui::VisualTestContext) {
+    fn rows(several: bool, cx: &mut gpui::TestAppContext) -> (Entity<Tree<usize>>, gpui::VisualTestContext) {
         cx.update(|cx| {
             crate::init("Islands Dark", cx).expect("the theme");
             bind_keys(cx);
@@ -2584,7 +2584,7 @@ mod tests {
             window.focus(&tree.focus_handle(cx), cx);
             tree
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         (tree, cx)
     }
 
@@ -2633,7 +2633,8 @@ mod tests {
             (Ok((2, both)), &[2], 2),
         ];
         for (is_single, steps) in [(false, several), (true, single)] {
-            let (tree, cx) = rows(!is_single, cx);
+            let (tree, mut cx) = rows(!is_single, cx);
+            let cx = &mut cx;
             for (step, selected, anchor) in steps {
                 match step {
                     Ok((row, modifiers)) => cx.simulate_click(row_at(&tree, *row, cx), *modifiers),
@@ -2649,7 +2650,8 @@ mod tests {
 
     #[gpui::test]
     fn a_double_click_opens_on_release(cx: &mut gpui::TestAppContext) {
-        let (tree, cx) = rows(false, cx);
+        let (tree, mut cx) = rows(false, cx);
+        let cx = &mut cx;
         let opened = Rc::new(std::cell::Cell::new(0));
         let count = opened.clone();
         let _events = cx.update(|_, cx| {
@@ -2683,7 +2685,7 @@ mod tests {
             crate::init("Islands Dark", cx).expect("the theme");
             bind_keys(cx);
         });
-        let (tree, cx) = cx.add_window_view(|window, cx| {
+        let (tree, mut cx) = cx.add_window_view(|window, cx| {
             let mut tree = Tree::new(TreeLayout::from_theme(cx), |_, _, _, _| paint_nothing(), cx);
             tree.set_roots(["docs", "src", "target"].map(TreeNode::leaf).to_vec(), cx);
             tree.set_multiple_selection(true);
@@ -2692,6 +2694,7 @@ mod tests {
             window.focus(&tree.focus_handle(cx), cx);
             tree
         });
+        let cx = &mut cx;
         let copy = if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" };
         cx.simulate_keystrokes("shift-down");
         cx.simulate_keystrokes(copy);

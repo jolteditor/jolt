@@ -1266,37 +1266,38 @@ mod tests {
     use super::*;
 
     /// A window with a notification, over which the mouse opened its menu, and the button that closes it.
-    fn with_menu_open(cx: &mut TestAppContext) -> (gpui::Entity<NotificationBalloons>, gpui::Point<Pixels>, &mut VisualTestContext) {
+    fn with_menu_open(cx: &mut TestAppContext) -> (gpui::Entity<NotificationBalloons>, gpui::Point<Pixels>, VisualTestContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
-        let (balloons, cx) = cx.add_window_view(NotificationBalloons::new);
-        balloons.update(cx, |balloons, cx| {
+        let (balloons, mut cx) = cx.add_window_view(NotificationBalloons::new);
+        balloons.update(&mut cx, |balloons, cx| {
             balloons.notify(Notification::new("test", "Large file", "It opens read-only.", NotificationType::Information), cx);
         });
         cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
-        let bounds = balloons.read_with(cx, |balloons, _| balloons.balloons[0].bounds.get());
+        cx.run_until_parked_with_frame();
+        let bounds = balloons.read_with(&cx, |balloons, _| balloons.balloons[0].bounds.get());
         let center =
             |(x, y, width, height): (f32, f32, f32, f32)| bounds.origin + point(px(SHADOW + x + width / 2.), px(SHADOW + y + height / 2.));
         cx.simulate_mouse_move(bounds.center(), None, Modifiers::default());
         cx.simulate_mouse_move(center(more_button_bounds()), None, Modifiers::default());
         cx.simulate_click(center(more_button_bounds()), Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(cx.windows().len(), 2, "the menu shows");
         let (own, menu) = (cx.update(|window, _| window.window_handle()), cx.windows());
         let menu = menu.into_iter().find(|window| *window != own).expect("the menu");
-        menu.update(cx, |_, window, _| window.activate_window()).ok();
-        cx.run_until_parked();
+        menu.update(&mut cx, |_, window, _| window.activate_window()).ok();
+        cx.run_until_parked_with_frame();
         (balloons, center(close_button_bounds()), cx)
     }
 
     /// The buttons work while the menu shows: the press closes the menu, the click the notification.
     #[gpui::test]
     fn the_close_button_works_under_an_open_menu(cx: &mut TestAppContext) {
-        let (balloons, close, cx) = with_menu_open(cx);
+        let (balloons, close, mut cx) = with_menu_open(cx);
+        let cx = &mut cx;
         cx.update(|window, _| window.activate_window());
         cx.simulate_click(close, Modifiers::default());
-        cx.executor().advance_clock(Duration::from_millis(60));
-        cx.run_until_parked();
+        cx.advance_clock(Duration::from_millis(60));
+        cx.run_until_parked_with_frame();
         assert!(balloons.read_with(cx, |balloons, _| balloons.is_empty()));
         assert_eq!(cx.windows().len(), 1);
     }
@@ -1304,12 +1305,13 @@ mod tests {
     /// `Disposer.register(myBalloon, popup)`.
     #[gpui::test]
     fn a_notification_takes_its_menu_with_it(cx: &mut TestAppContext) {
-        let (balloons, _, cx) = with_menu_open(cx);
+        let (balloons, _, mut cx) = with_menu_open(cx);
+        let cx = &mut cx;
         let id = balloons.read_with(cx, |balloons, _| balloons.balloons[0].id);
         balloons.update(cx, |balloons, cx| balloons.fade_out(id, cx));
         for _ in 0..FADE_FRAMES + 1 {
-            cx.executor().advance_clock(FADE_CYCLE / FADE_FRAMES);
-            cx.run_until_parked();
+            cx.advance_clock(FADE_CYCLE / FADE_FRAMES);
+            cx.run_until_parked_with_frame();
         }
         assert!(balloons.read_with(cx, |balloons, _| balloons.is_empty()));
         assert_eq!(cx.windows().len(), 1, "the menu went with it");
@@ -1318,7 +1320,8 @@ mod tests {
     /// The buttons stay while the mouse is over the balloon's place, though the menu is in front of it (`BalloonImpl.isInside`).
     #[gpui::test]
     fn buttons_show_through_the_menu(cx: &mut TestAppContext) {
-        let (balloons, close, cx) = with_menu_open(cx);
+        let (balloons, close, mut cx) = with_menu_open(cx);
+        let cx = &mut cx;
         let seen =
             |cx: &mut VisualTestContext| balloons.read_with(cx, |balloons, _| (balloons.balloons[0].hovered, balloons.balloons[0].button));
         assert_eq!(seen(cx), (true, Some(ActionButton::More)));
@@ -1343,7 +1346,8 @@ mod tests {
     #[gpui::test]
     fn more_shows_the_other_actions(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
-        let (balloons, cx) = cx.add_window_view(NotificationBalloons::new);
+        let (balloons, mut cx) = cx.add_window_view(NotificationBalloons::new);
+        let cx = &mut cx;
         let pressed = Rc::new(std::cell::RefCell::new(Vec::new()));
         let action = |name: &'static str| {
             let pressed = pressed.clone();
@@ -1354,7 +1358,7 @@ mod tests {
             let notification = Notification::new("test", "Title", "Text", NotificationType::Information);
             balloons.notify(Notification { actions, suggestion: true, ..notification }, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let card = balloons.read_with(cx, |balloons, _| balloons.balloons[0].bounds.get()).inset(px(SHADOW));
         let geometry = |balloons: &NotificationBalloons, window: &Window, cx: &App| {
             let geometry = layout(&balloons.balloons[0].notification, false, window, cx);
@@ -1362,10 +1366,10 @@ mod tests {
         };
         let (_, x, y, width, height) = cx.update(|window, cx| geometry(balloons.read(cx), window, cx));
         cx.simulate_click(card.origin + point(px(x + width / 2.), px(y + height / 2.)), Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(balloons.read_with(cx, |balloons, _| balloons.menu.is_open()));
         cx.simulate_keystrokes("down down enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(*pressed.borrow(), ["Three"]);
         assert!(balloons.read_with(cx, |balloons, _| balloons.is_empty()), "it expired");
     }
@@ -1373,9 +1377,10 @@ mod tests {
     /// Without a menu, they go as the mouse leaves the window.
     #[gpui::test]
     fn buttons_go_with_the_mouse(cx: &mut TestAppContext) {
-        let (balloons, close, cx) = with_menu_open(cx);
+        let (balloons, close, mut cx) = with_menu_open(cx);
+        let cx = &mut cx;
         balloons.update(cx, |balloons, cx| balloons.menu.close(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_mouse_move(close, None, Modifiers::default());
         assert_eq!(balloons.read_with(cx, |balloons, _| balloons.balloons[0].button), Some(ActionButton::Close));
         cx.simulate_event(MouseExitEvent { position: close, pressed_button: None, modifiers: Modifiers::default() });
@@ -1393,13 +1398,14 @@ mod tests {
 
     /// Raises notifications numbered from 1, a suggestion for each `s`.
     fn raise(kinds: &str, height: f32, cx: &mut TestAppContext) -> Vec<(String, Option<String>)> {
-        let (balloons, cx) = cx.add_window_view(NotificationBalloons::new);
+        let (balloons, mut cx) = cx.add_window_view(NotificationBalloons::new);
+        let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(400.), px(height)));
         for (index, kind) in kinds.chars().enumerate() {
             let notification = Notification::new("test", (index + 1).to_string(), "Text", NotificationType::Information);
             balloons.update(cx, |balloons, cx| balloons.notify(Notification { suggestion: kind == 's', ..notification }, cx));
         }
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shown(&balloons, cx)
     }
 
@@ -1427,9 +1433,10 @@ mod tests {
     fn a_small_window_shows_fewer(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
         let titles = |shown: Vec<(String, Option<String>)>| shown.into_iter().map(|(title, _)| title).collect::<Vec<_>>();
-        let (balloons, window) = cx.add_window_view(NotificationBalloons::new);
+        let (balloons, mut window) = cx.add_window_view(NotificationBalloons::new);
+        let window = &mut window;
         balloons.update(window, |balloons, cx| balloons.notify(Notification::new("test", "1", "Text", NotificationType::Information), cx));
-        window.run_until_parked();
+        window.run_until_parked_with_frame();
         let one = balloons.read_with(window, |balloons, _| f32::from(balloons.balloons[0].bounds.get().size.height));
         let line = window.update(|_, cx| folded_height(cx)) - FOLDED_OVERLAP;
         let room = |balloons: f32, lines: f32| balloons * one + lines * line + 2. * WINDOW_INSET;
@@ -1442,17 +1449,18 @@ mod tests {
     #[gpui::test]
     fn a_middle_click_hides_the_line(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
-        let (balloons, cx) = cx.add_window_view(NotificationBalloons::new);
+        let (balloons, mut cx) = cx.add_window_view(NotificationBalloons::new);
+        let cx = &mut cx;
         for title in ["1", "2", "3", "4"] {
             balloons.update(cx, |balloons, cx| {
                 balloons.notify(Notification::new("test", title, "Text", NotificationType::Information), cx);
             });
         }
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let bounds = balloons.read_with(cx, |balloons, _| balloons.balloons[0].bounds.get());
         let line = point(bounds.center().x, bounds.bottom() + px(8.));
         cx.simulate_mouse_down(line, MouseButton::Middle, Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let folded = shown(&balloons, cx).into_iter().map(|(_, line)| line).collect::<Vec<_>>();
         assert_eq!(folded, [None, None, None]);
     }
@@ -1460,17 +1468,18 @@ mod tests {
     #[gpui::test]
     fn a_whole_text_of_over_ten_lines_scrolls(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
-        let (balloons, cx) = cx.add_window_view(NotificationBalloons::new);
+        let (balloons, mut cx) = cx.add_window_view(NotificationBalloons::new);
+        let cx = &mut cx;
         let text = vec!["Line"; 14].join("<br>");
         balloons.update(cx, |balloons, cx| {
             balloons.notify(Notification::new("test", "Files changed", text, NotificationType::Information), cx);
         });
         let scrolled = |cx: &mut VisualTestContext| {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             let bounds = balloons.read_with(cx, |balloons, _| balloons.balloons[0].bounds.get());
             let delta = gpui::ScrollDelta::Pixels(point(px(0.), px(-1000.)));
             cx.simulate_event(gpui::ScrollEvent { position: bounds.center(), delta, ..Default::default() });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             balloons.read_with(cx, |balloons, _| -f32::from(balloons.balloons[0].scroll.offset().y))
         };
         // Shortened it stays at its first lines.

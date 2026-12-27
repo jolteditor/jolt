@@ -19,18 +19,29 @@ use std::sync::Arc;
 use anyhow::Result;
 use futures::channel::oneshot;
 use gpui::{
-    Action, ActivationPolicy, ActivityGuard, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, ClipboardItem, ClipboardReadError,
-    CursorStyle, ForegroundExecutor, GraphicalEnvironment, Keymap, Menu, MenuItem, OwnedMenu, PathPromptOptions, Platform, PlatformDisplay,
-    PlatformGestures, PlatformInfo, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, PowerMode,
-    ScreenCaptureSource, SystemNotification, SystemNotificationResponse, Task, ThermalState, WindowAppearance, WindowButtonLayout,
-    WindowParams, WindowingRequest,
+    Action, ActivityGuard, AnyWindowHandle, AppLifecyclePhase, ClipboardImagePreferences, ClipboardItem, ClipboardKind, ClipboardReadError,
+    CursorStyle, ForegroundExecutor, GraphicalEnvironment, Keymap, Menu, MenuCommandState, MenuItem, PathPromptOptions, Platform,
+    PlatformDisplay, PlatformGestures, PlatformInfo, PlatformKeyboardLayout, PlatformTextSystem, PlatformWindow, PowerMode,
+    SystemNotification, SystemNotificationResponse, Task, ThermalState, WindowAppearance, WindowButtonLayout, WindowParams,
+    WindowingRequest,
 };
-use smallvec::SmallVec;
 
 #[cfg(feature = "debug-port")]
 thread_local! {
     /// The answer that a test has for the next file chooser: a path, or none as if it was cancelled.
     pub static CHOSEN_PATH: std::cell::Cell<Option<Option<PathBuf>>> = const { std::cell::Cell::new(None) };
+}
+
+/// What a window shows, for a file.
+#[cfg(feature = "debug-port")]
+pub fn picture(window: &gpui::Window) -> Result<image::RgbaImage> {
+    let drawn = window.render_to_image()?;
+    let (width, height) = (drawn.size().width.0 as u32, drawn.size().height.0 as u32);
+    let mut pixels = drawn.into_bytes();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    image::RgbaImage::from_raw(width, height, pixels).ok_or_else(|| anyhow::anyhow!("a picture of another size"))
 }
 
 thread_local! {
@@ -103,10 +114,6 @@ impl Platform for JoltPlatform {
         self.inner.platform_info()
     }
 
-    fn background_executor(&self) -> BackgroundExecutor {
-        self.inner.background_executor()
-    }
-
     fn foreground_executor(&self) -> ForegroundExecutor {
         self.inner.foreground_executor()
     }
@@ -117,6 +124,10 @@ impl Platform for JoltPlatform {
 
     fn run(&self, on_finish_launching: Box<dyn 'static + FnOnce()>) {
         self.inner.run(on_finish_launching)
+    }
+
+    fn quits_after_last_window_by_default(&self) -> bool {
+        self.inner.quits_after_last_window_by_default()
     }
 
     fn quit(&self) {
@@ -139,18 +150,22 @@ impl Platform for JoltPlatform {
         self.inner.activate(ignoring_other_apps)
     }
 
-    fn set_activation_policy(&self, policy: ActivationPolicy) {
+    #[cfg(target_os = "macos")]
+    fn set_activation_policy(&self, policy: gpui::ActivationPolicy) {
         self.inner.set_activation_policy(policy)
     }
 
+    #[cfg(target_os = "macos")]
     fn hide(&self) {
         self.inner.hide()
     }
 
+    #[cfg(target_os = "macos")]
     fn hide_other_apps(&self) {
         self.inner.hide_other_apps()
     }
 
+    #[cfg(target_os = "macos")]
     fn unhide_other_apps(&self) {
         self.inner.unhide_other_apps()
     }
@@ -178,23 +193,12 @@ impl Platform for JoltPlatform {
         self.inner.window_stack()
     }
 
-    fn is_screen_capture_supported(&self) -> bool {
-        self.inner.is_screen_capture_supported()
-    }
-
-    fn screen_capture_sources(&self) -> oneshot::Receiver<anyhow::Result<Vec<Rc<dyn ScreenCaptureSource>>>> {
-        self.inner.screen_capture_sources()
-    }
-
     fn open_window(&self, handle: AnyWindowHandle, options: WindowParams) -> anyhow::Result<Box<dyn PlatformWindow>> {
         let places_buttons = options.titlebar.as_ref().is_some_and(|titlebar| titlebar.traffic_light_position.is_some());
-        #[cfg(target_os = "windows")]
-        let (is_popup, own_title_bar) =
-            (options.kind == gpui::WindowKind::PopUp, options.titlebar.as_ref().is_none_or(|titlebar| titlebar.appears_transparent));
-        #[cfg(target_os = "windows")]
-        let cloak = is_popup.then(windows_frame::CloakAsShown::new);
         #[allow(unused_mut)]
         let mut options = scaled_window::window_params(options, self.options.app_id);
+        #[cfg(target_os = "windows")]
+        let is_windowed = matches!(options.window_bounds, gpui::WindowBounds::Windowed(_));
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         let (owner, focusable) = {
             let owner = if let gpui::WindowKind::AnchoredPopup(popup) = &options.kind { Some(popup.parent) } else { None };
@@ -214,7 +218,9 @@ impl Platform for JoltPlatform {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         let window = window_cell::WindowCell::new(window, handle, owner, focusable, self.foreground_executor());
         #[cfg(target_os = "windows")]
-        drop(cloak);
+        if is_windowed {
+            windows_frame::make_room(window.as_ref());
+        }
         #[cfg(target_os = "macos")]
         if let Some(view) = native_view(window.as_ref()) {
             // gpui_platform_macos uses NSViewLayerContentsRedrawDuringViewResize.
@@ -224,11 +230,7 @@ impl Platform for JoltPlatform {
             // (especially the project widget) don't move between submissions.
             view.setLayerContentsPlacement(objc2_app_kit::NSViewLayerContentsPlacement::TopLeft);
         }
-        #[allow(unused_mut)]
-        let mut window = scaled_window::ScaledWindow::new(window, places_buttons, self.options, self.foreground_executor());
-        #[cfg(target_os = "windows")]
-        window.correct_frame(is_popup, own_title_bar);
-        Ok(Box::new(window))
+        Ok(Box::new(scaled_window::ScaledWindow::new(window, places_buttons, self.options, self.foreground_executor())))
     }
 
     fn window_appearance(&self) -> WindowAppearance {
@@ -336,18 +338,15 @@ impl Platform for JoltPlatform {
         self.inner.gestures()
     }
 
-    fn set_menus(&self, menus: Vec<Menu>, keymap: &Keymap) {
-        self.inner.set_menus(menus, keymap)
-    }
-
-    fn get_menus(&self) -> Option<Vec<OwnedMenu>> {
-        self.inner.get_menus()
+    fn install_menus(&self, menus: &[Menu], keymap: &Keymap) {
+        self.inner.install_menus(menus, keymap)
     }
 
     fn set_dock_menu(&self, menu: Vec<MenuItem>, keymap: &Keymap) {
         self.inner.set_dock_menu(menu, keymap)
     }
 
+    #[cfg(target_os = "windows")]
     fn perform_dock_menu_action(&self, action: usize) {
         self.inner.perform_dock_menu_action(action)
     }
@@ -356,7 +355,12 @@ impl Platform for JoltPlatform {
         self.inner.add_recent_document(path)
     }
 
-    fn update_jump_list(&self, menus: Vec<MenuItem>, entries: Vec<SmallVec<[PathBuf; 2]>>) -> Task<Vec<SmallVec<[PathBuf; 2]>>> {
+    #[cfg(target_os = "windows")]
+    fn update_jump_list(
+        &self,
+        menus: Vec<MenuItem>,
+        entries: Vec<smallvec::SmallVec<[PathBuf; 2]>>,
+    ) -> Task<Vec<smallvec::SmallVec<[PathBuf; 2]>>> {
         self.inner.update_jump_list(menus, entries)
     }
 
@@ -368,7 +372,7 @@ impl Platform for JoltPlatform {
         self.inner.on_will_open_app_menu(callback)
     }
 
-    fn on_validate_app_menu_command(&self, callback: Box<dyn FnMut(&dyn Action) -> bool>) {
+    fn on_validate_app_menu_command(&self, callback: Box<dyn FnMut(&dyn Action) -> Option<MenuCommandState>>) {
         self.inner.on_validate_app_menu_command(callback)
     }
 
@@ -382,6 +386,10 @@ impl Platform for JoltPlatform {
 
     fn on_thermal_state_change(&self, callback: Box<dyn FnMut()>) {
         self.inner.on_thermal_state_change(callback)
+    }
+
+    fn prevent_app_nap(&self, reason: &str) -> ActivityGuard {
+        self.inner.prevent_app_nap(reason)
     }
 
     fn prevent_idle_sleep(&self, reason: &str) -> Task<Result<ActivityGuard>> {
@@ -444,45 +452,29 @@ impl Platform for JoltPlatform {
         self.inner.should_auto_hide_scrollbars()
     }
 
-    fn read_from_clipboard(&self) -> Option<ClipboardItem> {
-        if self.is_isolated() {
+    fn read_clipboard(&self, kind: ClipboardKind) -> Option<ClipboardItem> {
+        if self.is_isolated() && kind == ClipboardKind::Standard {
             return CLIPBOARD.with_borrow(Clone::clone);
         }
-        self.inner.read_from_clipboard()
+        self.inner.read_clipboard(kind)
     }
 
-    fn write_to_clipboard(&self, item: ClipboardItem) {
-        if self.is_isolated() {
+    fn write_clipboard(&self, kind: ClipboardKind, item: ClipboardItem) {
+        if self.is_isolated() && kind == ClipboardKind::Standard {
             return CLIPBOARD.set(Some(item));
         }
-        self.inner.write_to_clipboard(item)
+        self.inner.write_clipboard(kind, item)
     }
 
-    fn read_from_clipboard_async(&self) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
-        if self.is_isolated() {
-            return Task::ready(Ok(self.read_from_clipboard()));
+    fn set_clipboard_image_preferences(&self, preferences: ClipboardImagePreferences) {
+        self.inner.set_clipboard_image_preferences(preferences)
+    }
+
+    fn read_clipboard_async(&self, kind: ClipboardKind) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
+        if self.is_isolated() && kind == ClipboardKind::Standard {
+            return Task::ready(Ok(self.read_clipboard(kind)));
         }
-        self.inner.read_from_clipboard_async()
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    fn read_from_primary(&self) -> Option<ClipboardItem> {
-        self.inner.read_from_primary()
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    fn write_to_primary(&self, item: ClipboardItem) {
-        self.inner.write_to_primary(item)
-    }
-
-    #[cfg(target_os = "macos")]
-    fn read_from_find_pasteboard(&self) -> Option<ClipboardItem> {
-        self.inner.read_from_find_pasteboard()
-    }
-
-    #[cfg(target_os = "macos")]
-    fn write_to_find_pasteboard(&self, item: ClipboardItem) {
-        self.inner.write_to_find_pasteboard(item)
+        self.inner.read_clipboard_async(kind)
     }
 
     fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
@@ -504,10 +496,6 @@ impl Platform for JoltPlatform {
 
     fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout> {
         self.inner.keyboard_layout()
-    }
-
-    fn keyboard_mapper(&self) -> Rc<dyn PlatformKeyboardMapper> {
-        self.inner.keyboard_mapper()
     }
 
     fn on_keyboard_layout_change(&self, callback: Box<dyn FnMut()>) {

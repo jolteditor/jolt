@@ -2069,7 +2069,7 @@ impl Editor {
         let line_height = self.metrics(cx).line_height_px();
         self.hint = None;
         self.close_link(cx);
-        let delta = event.delta.pixel_delta(line_height);
+        let delta = event.delta.pixel_delta(line_height, self.painted.get().size);
         self.reveal_column = false;
         let before = self.scroll;
         self.scroll.x -= delta.x;

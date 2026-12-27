@@ -162,23 +162,24 @@ mod tests {
     #[gpui::test]
     fn keys_and_events_close_the_popup(cx: &mut TestAppContext) {
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
-        let (popups, cx) = cx.add_window_view(|_, _| Popups { shown: None, shows_fix: true, documents_on_hover: true });
+        let (popups, mut cx) = cx.add_window_view(|_, _| Popups { shown: None, shows_fix: true, documents_on_hover: true });
+        let cx = &mut cx;
         let shows = Shows { problem: true, documentation: true };
         for close in ["escape", "a", "a fix", "a link"] {
             popups.update_in(cx, |this, window, cx| this.show(shows, Bounds::default(), window, cx));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             assert_eq!(cx.windows().len(), 2, "before {close}");
             match close {
                 "a fix" => popups.update_in(cx, |this, window, cx| this.answer(PopupEvent::RunFix, window, cx)),
                 "a link" => popups.update_in(cx, |this, window, cx| this.answer(PopupEvent::LinkOpened, window, cx)),
                 key => cx.simulate_keystrokes(key),
             }
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             assert_eq!(cx.windows().len(), 1, "after {close}");
         }
         popups.update_in(cx, |this, window, cx| this.show(shows, Bounds::default(), window, cx));
         popups.update_in(cx, |this, window, cx| this.answer(PopupEvent::ShowFixes(false), window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!((cx.windows().len(), popups.read_with(cx, |this, _| this.shows_fix)), (2, false));
     }
 }

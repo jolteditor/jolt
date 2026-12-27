@@ -244,10 +244,7 @@ mod tests {
 
     /// A box with the first `chosen` of its items chosen, and what its events said.
     #[allow(clippy::type_complexity)]
-    fn combo_box(
-        chosen: usize,
-        cx: &mut TestAppContext,
-    ) -> (Entity<MultiSelectComboBox>, Rc<RefCell<Vec<String>>>, &mut VisualTestContext) {
+    fn combo_box(chosen: usize, cx: &mut TestAppContext) -> (Entity<MultiSelectComboBox>, Rc<RefCell<Vec<String>>>, VisualTestContext) {
         cx.update(|cx| {
             crate::init("Islands Light", cx).expect("the theme");
             crate::combo_box::bind_keys(cx);
@@ -263,7 +260,7 @@ mod tests {
                 .detach();
             combo
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         (combo, events, cx)
     }
 
@@ -273,7 +270,7 @@ mod tests {
 
     /// The chosen items, the others, and whether the list is open.
     fn state(combo: &Entity<MultiSelectComboBox>, cx: &mut VisualTestContext) -> (String, String, bool) {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         combo.read_with(cx, |combo, cx| {
             let list = combo.combo_box.read(cx);
             (names(combo), list.items().iter().map(|item| item.as_ref()).collect::<Vec<_>>().join(" "), list.is_open())
@@ -286,7 +283,7 @@ mod tests {
 
     /// Where the cross of the first of the chosen items is.
     fn first_cross(combo: &Entity<MultiSelectComboBox>, cx: &mut VisualTestContext) -> f32 {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|window, cx| {
             let combo = combo.read(cx);
             // `ComboBox.padding` inside the insets.
@@ -301,7 +298,8 @@ mod tests {
     /// Each step's outcome is the reference build's.
     #[gpui::test]
     fn chooses_with_the_keys(cx: &mut TestAppContext) {
-        let (combo, events, cx) = combo_box(2, cx);
+        let (combo, events, mut cx) = combo_box(2, cx);
+        let cx = &mut cx;
         cx.update(|window, cx| window.focus(&combo.focus_handle(cx), cx));
         let steps = [
             ("up", as_told("Java Kotlin", "Python Go Rust TypeScript", false)),
@@ -328,13 +326,14 @@ mod tests {
 
     #[gpui::test]
     fn an_open_list_stays_as_tall(cx: &mut TestAppContext) {
-        let (combo, _, cx) = combo_box(2, cx);
+        let (combo, _, mut cx) = combo_box(2, cx);
+        let cx = &mut cx;
         cx.update(|window, cx| window.focus(&combo.focus_handle(cx), cx));
         cx.simulate_keystrokes("down");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let list = *cx.windows().last().expect("the list");
         let height = |cx: &mut VisualTestContext| {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             list.update(cx, |_, window, _| window.bounds().size.height).expect("the list")
         };
         let before = height(cx);
@@ -347,7 +346,8 @@ mod tests {
 
     #[gpui::test]
     fn chooses_with_the_mouse(cx: &mut TestAppContext) {
-        let (combo, events, cx) = combo_box(2, cx);
+        let (combo, events, mut cx) = combo_box(2, cx);
+        let cx = &mut cx;
         let all = "Python Go Rust TypeScript";
         // The box is a button, next to the names and on them.
         for x in [200., 20., WIDTH - 10.] {
@@ -367,9 +367,10 @@ mod tests {
 
     #[gpui::test]
     fn disabled_does_nothing(cx: &mut TestAppContext) {
-        let (combo, events, cx) = combo_box(2, cx);
+        let (combo, events, mut cx) = combo_box(2, cx);
+        let cx = &mut cx;
         combo.update(cx, |combo, cx| combo.set_enabled(false, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         for x in [first_cross(&combo, cx), 200., WIDTH - 10.] {
             click(x, cx);
             assert_eq!(state(&combo, cx), as_told("Java Kotlin", "Python Go Rust TypeScript", false));
@@ -379,7 +380,8 @@ mod tests {
 
     #[gpui::test]
     fn other_items_keep_the_chosen_ones(cx: &mut TestAppContext) {
-        let (combo, events, cx) = combo_box(2, cx);
+        let (combo, events, mut cx) = combo_box(2, cx);
+        let cx = &mut cx;
         combo.update(cx, |combo, cx| combo.set_items(["Go", "Kotlin", "Zig"].map(SharedString::from).to_vec(), cx));
         assert_eq!(state(&combo, cx), as_told("Kotlin", "Go Zig", false));
         assert!(events.borrow().is_empty());

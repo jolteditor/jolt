@@ -196,7 +196,8 @@ mod tests {
             let click = move |_: &ClickEvent, _: &mut Window, cx: &mut App| host.update(cx, |host, _| host.done = id);
             crate::ActionButton::new(id, "expui/general/add.svg").on_click(click).into_any_element()
         };
-        let (host, cx) = shown(move |host, _| side_by_side([button(host, "First"), button(host, "Second")]), cx);
+        let (host, mut cx) = shown(move |host, _| side_by_side([button(host, "First"), button(host, "Second")]), cx);
+        let cx = &mut cx;
         let held = || HELD.with_borrow(|held| held.as_ref().and_then(WeakEntity::upgrade));
         let left = MouseButton::Left;
         cx.simulate_mouse_down(FIRST, left, Modifiers::none());
@@ -231,7 +232,8 @@ mod tests {
         let plain = move |host: &gpui::Entity<Host>, _: &gpui::FocusHandle| {
             side_by_side([link(host, "First").into_any_element(), link(host, "Second").action().into_any_element()])
         };
-        let (host, cx) = shown(plain, cx);
+        let (host, mut cx) = shown(plain, cx);
+        let cx = &mut cx;
         let (left, none) = (MouseButton::Left, Modifiers::none());
         assert!(done(&host, cx, &[FIRST], left, none));
         assert!(!done(&host, cx, &[FIRST, OUTSIDE, FIRST], left, none));
@@ -256,7 +258,8 @@ mod tests {
             *keep.borrow_mut() = Some(focus.clone());
             crate::button::Button::new("button", "A button").focus_handle(focus.clone()).into_any_element()
         };
-        let (_, cx) = shown(content, cx);
+        let (_, mut cx) = shown(content, cx);
+        let cx = &mut cx;
         let focus = kept.borrow().clone().expect("the button's focus");
         assert!(focuses(MouseButton::Left)(cx, &focus));
         assert!(!focuses(MouseButton::Right)(cx, &focus));

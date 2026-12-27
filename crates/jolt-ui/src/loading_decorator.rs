@@ -274,9 +274,9 @@ mod tests {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
         let decorator = cx.new(|cx| LoadingDecorator::new(LoadingPlace::Corner, cx).delay(Duration::from_millis(500)));
         let pass = |cx: &mut TestAppContext, ms: u64| {
-            cx.run_until_parked();
-            cx.background_executor.advance_clock(Duration::from_millis(ms));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
+            cx.advance_clock(Duration::from_millis(ms));
+            cx.run_until_parked_with_frame();
         };
         let shows = |cx: &mut TestAppContext| {
             decorator.read_with(cx, |decorator, _| match decorator.phase {

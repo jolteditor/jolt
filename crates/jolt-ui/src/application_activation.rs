@@ -98,9 +98,9 @@ mod tests {
         cx.update(init);
         let (frame, dialog) = (WindowActivation::default(), WindowActivation::default());
         let after = |cx: &mut gpui::TestAppContext, time: Duration| {
-            cx.run_until_parked();
-            cx.executor().advance_clock(time);
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
+            cx.advance_clock(time);
+            cx.run_until_parked_with_frame();
             cx.update(|cx| ApplicationActivation::is_active(cx))
         };
         assert!(!after(cx, SETTLING));

@@ -3,17 +3,16 @@
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use crate::PlatformOptions;
 use anyhow::Result;
 use futures::channel::oneshot;
 use gpui::{
-    A11yCallbacks, Bounds, Capslock, Decorations, DispatchEventResult, DisplayId, ExternalDragPayload, FileDropEvent, ForegroundExecutor,
-    GpuSpecs, KeyDownEvent, KeybindingKeystroke, Modifiers, NativeViewId, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
-    PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, Scene, ScrollDelta, Size,
-    SystemWindowTab, TextInputConfiguration, TextInputStateChange, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowControlArea, WindowControls, WindowDecorations, WindowInsets, WindowParams, WindowVisibility, px,
+    A11yCallbacks, Bounds, Capslock, Decorations, DispatchEventResult, DisplayId, DrawOutcome, ExternalDragPayload, FileDropEvent,
+    ForegroundExecutor, GpuSpecs, KeyDownEvent, KeybindingKeystroke, Modifiers, NativeViewId, Pixels, PlatformAtlas, PlatformDisplay,
+    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, Scene,
+    ScrollDelta, Size, TextInputConfiguration, TextInputStateChange, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    WindowControlArea, WindowControls, WindowInsets, WindowParams, WindowVisibility, px,
 };
 use jolt_ui::application_activation::WindowActivation;
 use jolt_ui::ide_scale::{self, factor, from_screen, to_screen};
@@ -36,10 +35,6 @@ pub(super) struct ScaledWindow {
     fake_full_screen: Option<Cell<bool>>,
     /// Whether the app places the system's window buttons, in a title bar of its own.
     places_buttons: bool,
-    /// How far the window was moved down to its place as it opened (`windows_frame`).
-    lowered: Pixels,
-    #[cfg(target_os = "windows")]
-    cloak: Option<crate::windows_frame::Cloak>,
     options: PlatformOptions,
     executor: ForegroundExecutor,
     activation: WindowActivation,
@@ -88,13 +83,18 @@ fn unscaled_window_bounds(bounds: WindowBounds) -> WindowBounds {
 }
 
 pub(super) fn window_params(mut params: WindowParams, app_id: &str) -> WindowParams {
-    params.bounds = screen_bounds(params.bounds);
+    params.window_bounds = match params.window_bounds {
+        WindowBounds::Windowed(bounds) => WindowBounds::Windowed(screen_bounds(bounds)),
+        WindowBounds::Maximized(bounds) => WindowBounds::Maximized(screen_bounds(bounds)),
+        WindowBounds::Fullscreen(bounds) => WindowBounds::Fullscreen(screen_bounds(bounds)),
+    };
     params.window_min_size = params.window_min_size.map(screen_size);
     params.app_id = Some(app_id.to_owned());
     params
 }
 
 /// A window's content, at the bottom of its frame.
+#[cfg(any(target_os = "macos", test))]
 fn below_title_bar(frame: Bounds<Pixels>, content: Size<Pixels>) -> Bounds<Pixels> {
     Bounds::new(gpui::point(frame.origin.x, frame.bottom() - content.height), content)
 }
@@ -148,9 +148,6 @@ impl ScaledWindow {
             _rescaled: rescaled,
             fake_full_screen: fakes.then(Cell::default),
             places_buttons,
-            lowered: px(0.),
-            #[cfg(target_os = "windows")]
-            cloak: None,
             options,
             executor,
             activation: Default::default(),
@@ -177,13 +174,14 @@ impl ScaledWindow {
         self.inner.window_mut()
     }
 
-    /// Puts right what gpui leaves of a window that was just opened (`windows_frame`).
-    #[cfg(target_os = "windows")]
-    pub fn correct_frame(&mut self, is_popup: bool, own_title_bar: bool) {
-        self.cloak = is_popup.then(|| crate::windows_frame::Cloak::put_on(self.inner().as_ref()));
-        if own_title_bar {
-            self.lowered = crate::windows_frame::correct(self.inner().as_ref());
-        }
+    /// Where the content is, in the system's units. gpui has what is around it in its bounds on macOS and Windows.
+    fn content_bounds(&self) -> Bounds<Pixels> {
+        let bounds = self.inner().bounds();
+        #[cfg(target_os = "macos")]
+        let bounds = below_title_bar(bounds, self.inner().content_size());
+        #[cfg(target_os = "windows")]
+        let bounds = crate::windows_frame::content_bounds(self.inner().as_ref()).unwrap_or(bounds);
+        bounds
     }
 
     /// Keeps the window buttons where the app has them, except in full screen, where they are in the system's own bar.
@@ -251,22 +249,16 @@ macro_rules! forward_mut {
 }
 
 impl PlatformWindow for ScaledWindow {
-    /// Where the content is, for a place in it to be found on the screen. gpui has the title bar in them on macOS, unless the
-    /// content is under it, and on no other system.
+    /// Where the content is, for a place in it to be found on the screen.
     fn bounds(&self) -> Bounds<Pixels> {
-        let bounds = self.inner().bounds();
-        unscaled_bounds(if cfg!(target_os = "macos") { below_title_bar(bounds, self.inner().content_size()) } else { bounds })
+        unscaled_bounds(self.content_bounds())
     }
 
     fn window_bounds(&self) -> WindowBounds {
-        let raised = |mut bounds: Bounds<Pixels>| {
-            bounds.origin.y -= self.lowered;
-            bounds
-        };
         let bounds = unscaled_window_bounds(match self.inner().window_bounds() {
-            WindowBounds::Windowed(bounds) => WindowBounds::Windowed(raised(bounds)),
-            WindowBounds::Maximized(bounds) => WindowBounds::Maximized(raised(bounds)),
-            WindowBounds::Fullscreen(bounds) => WindowBounds::Fullscreen(raised(bounds)),
+            // It opens there again (`windows_frame::make_room`).
+            WindowBounds::Windowed(_) if cfg!(target_os = "windows") => WindowBounds::Windowed(self.content_bounds()),
+            bounds => bounds,
         });
         if self.fake_full_screen.is_some() && self.is_fullscreen() { WindowBounds::Fullscreen(bounds.get_bounds()) } else { bounds }
     }
@@ -381,23 +373,15 @@ impl PlatformWindow for ScaledWindow {
         self.inner().show_window_menu(to_screen(position))
     }
 
-    fn set_exclusive_zone(&self, zone: Pixels) {
-        self.inner().set_exclusive_zone(zone * factor())
-    }
-
     fn set_input_region(&self, region: Option<&[Bounds<Pixels>]>) {
         let region = region.map(|region| region.iter().map(|bounds| bounds.map(|value| value * factor())).collect::<Vec<_>>());
         self.inner().set_input_region(region.as_deref())
     }
 
     // The system may lay its title bar out for each of these, and in between.
-    fn draw(&self, scene: &Scene) {
+    fn draw(&self, scene: &Scene) -> DrawOutcome {
         self.space_buttons();
-        self.inner.draw(scene);
-        #[cfg(target_os = "windows")]
-        if let Some(cloak) = &self.cloak {
-            cloak.take_off();
-        }
+        self.inner.draw(scene)
     }
 
     fn activate(&self) {
@@ -410,11 +394,13 @@ impl PlatformWindow for ScaledWindow {
         self.space_buttons();
     }
 
+    #[cfg(target_os = "macos")]
     fn set_edited(&mut self, edited: bool) {
         self.inner_mut().set_edited(edited);
         self.space_buttons();
     }
 
+    #[cfg(target_os = "macos")]
     fn set_document_path(&self, path: Option<&Path>) {
         self.inner().set_document_path(path);
         self.space_buttons();
@@ -431,8 +417,24 @@ impl PlatformWindow for ScaledWindow {
         self.inner().set_client_inset(inset * factor())
     }
 
-    fn set_client_corner_radii(&self, radii: gpui::Corners<Pixels>) {
-        self.inner().set_client_corner_radii(radii.map(|radius| *radius * factor()))
+    gpui::if_x11! {
+        fn map_window(&mut self) -> Result<()> {
+            self.inner_mut().map_window()
+        }
+    }
+
+    gpui::if_wayland! {
+        fn set_exclusive_zone(&self, zone: Pixels) {
+            self.inner().set_exclusive_zone(zone * factor())
+        }
+
+        fn set_exclusive_edge(&self, edge: gpui::layer_shell::Anchor) {
+            self.inner().set_exclusive_edge(edge)
+        }
+
+        fn set_client_corner_radii(&self, radii: gpui::Corners<Pixels>) {
+            self.inner().set_client_corner_radii(radii.map(|radius| *radius * factor()))
+        }
     }
 
     // SAFETY: the caller keeps the inner window's contract.
@@ -469,33 +471,47 @@ impl PlatformWindow for ScaledWindow {
         fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
         fn on_button_layout_changed(&self, callback: Box<dyn FnMut()>);
         fn schedule_frame(&self);
-        fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
+        fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas>;
         fn is_subpixel_rendering_supported(&self) -> bool;
         fn get_title(&self) -> String;
-        fn tabbed_windows(&self) -> Option<Vec<SystemWindowTab>>;
+        #[cfg(target_os = "macos")]
+        fn tabbed_windows(&self) -> Option<Vec<gpui::SystemWindowTab>>;
+        #[cfg(target_os = "macos")]
         fn tab_bar_visible(&self) -> bool;
         fn can_preview_files(&self) -> bool;
         fn preview_file(&self, path: &Path, dismiss: Vec<KeybindingKeystroke>);
-        fn toggle_simple_fullscreen(&self);
-        fn is_simple_fullscreen(&self) -> bool;
         #[cfg(target_os = "macos")]
+        fn toggle_simple_fullscreen(&self);
+        #[cfg(target_os = "macos")]
+        fn is_simple_fullscreen(&self) -> bool;
         fn set_native_titlebar_visibility(&self, visible: bool);
+        #[cfg(target_os = "macos")]
         fn show_character_palette(&self);
         fn titlebar_double_click(&self, is_resizable: bool, is_minimizable: bool);
+        #[cfg(target_os = "macos")]
         fn on_move_tab_to_new_window(&self, callback: Box<dyn FnMut()>);
+        #[cfg(target_os = "macos")]
         fn on_merge_all_windows(&self, callback: Box<dyn FnMut()>);
+        #[cfg(target_os = "macos")]
         fn on_select_previous_tab(&self, callback: Box<dyn FnMut()>);
+        #[cfg(target_os = "macos")]
         fn on_select_next_tab(&self, callback: Box<dyn FnMut()>);
+        #[cfg(target_os = "macos")]
         fn on_toggle_tab_bar(&self, callback: Box<dyn FnMut()>);
+        #[cfg(target_os = "macos")]
         fn merge_all_windows(&self);
+        #[cfg(target_os = "macos")]
         fn move_tab_to_new_window(&self);
+        #[cfg(target_os = "macos")]
         fn toggle_window_tab_overview(&self);
+        #[cfg(target_os = "macos")]
         fn set_tabbing_identifier(&self, identifier: Option<String>);
         fn native_window_state(&self) -> Option<Vec<u8>>;
         fn restore_native_window_state(&self, state: &[u8]);
         #[cfg(target_os = "windows")]
         fn get_raw_handle(&self) -> windows::Win32::Foundation::HWND;
-        fn request_decorations(&self, decorations: WindowDecorations);
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        fn request_decorations(&self, decorations: gpui::WindowDecorations);
         fn can_start_external_drag(&self) -> bool;
         fn start_external_drag(&self, payload: &ExternalDragPayload) -> bool;
         fn start_window_resize(&self, edge: ResizeEdge);
@@ -514,13 +530,12 @@ impl PlatformWindow for ScaledWindow {
         fn a11y_tree_update(&self, update: gpui::accesskit::TreeUpdate);
         fn a11y_update_window_bounds(&self);
         #[cfg(feature = "debug-port")]
-        fn render_to_image(&self, scene: &Scene) -> Result<image::RgbaImage>;
+        fn render_to_image(&self, scene: &Scene) -> Result<gpui::BgraImage>;
     }
 
     forward_mut! {
         fn set_text_input_configuration(&mut self, configuration: TextInputConfiguration);
         fn set_app_id(&mut self, app_id: &str);
-        fn map_window(&mut self) -> Result<()>;
     }
 }
 

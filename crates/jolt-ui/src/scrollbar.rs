@@ -1078,7 +1078,7 @@ mod tests {
         }
     }
 
-    fn nested(style: Style, cx: &mut TestAppContext) -> (Entity<Nested>, &mut VisualTestContext) {
+    fn nested(style: Style, cx: &mut TestAppContext) -> (Entity<Nested>, VisualTestContext) {
         cx.update(|cx| {
             crate::init("Islands Dark", cx).expect("the theme");
             cx.set_global(CurrentStyle { style, fixed: true });
@@ -1088,13 +1088,14 @@ mod tests {
             let (down, across) = (for_handle(&pane, cx), for_handle_horizontal(&pane, cx));
             Nested { page: (page.clone(), for_handle(&page, cx)), pane: (pane, down, across), list: Default::default() }
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         (view, cx)
     }
 
     #[gpui::test]
     fn only_the_bar_of_what_scrolls_shows(cx: &mut TestAppContext) {
-        let (view, cx) = nested(Style::Overlay, cx);
+        let (view, mut cx) = nested(Style::Overlay, cx);
+        let cx = &mut cx;
         // The thumbs of the page and of the pane in it, once a turn of the wheel at `y` has drawn.
         let shown = |cx: &mut VisualTestContext| {
             view.read_with(cx, |view, cx| [&view.page.1, &view.pane.1, &view.pane.2].map(|bar| bar.read(cx).thumb.value() > 0.))
@@ -1102,13 +1103,13 @@ mod tests {
         let turn = |y: f32, by: f32, cx: &mut VisualTestContext| {
             let delta = ScrollDelta::Pixels(point(px(0.), px(by)));
             cx.simulate_event(ScrollEvent { position: point(px(50.), px(y)), delta, ..Default::default() });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             shown(cx)
         };
         let rest = |cx: &mut VisualTestContext| {
             for _ in 0..40 {
-                cx.executor().advance_clock(Duration::from_millis(50));
-                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(50));
+                cx.run_until_parked_with_frame();
             }
             shown(cx)
         };
@@ -1130,12 +1131,13 @@ mod tests {
     }
 
     fn keeps_the_wheel(style: Style, cx: &mut TestAppContext) {
-        let (view, cx) = nested(style, cx);
+        let (view, mut cx) = nested(style, cx);
+        let cx = &mut cx;
         let turn = |y: f32, by: (f32, f32), cx: &mut VisualTestContext| {
             let position = point(px(50.), px(y));
             cx.simulate_mouse_move(position, None, gpui::Modifiers::default());
             cx.simulate_event(ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(by.0), px(by.1))), ..Default::default() });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             view.read_with(cx, |view, _| {
                 let list = view.list.0.borrow().base_handle.offset();
                 let whole = |offset: Point<Pixels>| (f32::from(offset.x) as i32, f32::from(offset.y) as i32);

@@ -1032,12 +1032,13 @@ mod tests {
         let millis = Duration::from_millis;
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
         let document = std::sync::Arc::new(crate::document::Document::from_text("one two three\nfour five\n"));
-        let (editor, cx) = cx.add_window_view(|window, cx| crate::Editor::new(document, window, cx));
+        let (editor, mut cx) = cx.add_window_view(|window, cx| crate::Editor::new(document, window, cx));
+        let cx = &mut cx;
         cx.update(|window, cx| {
             window.activate_window();
             window.focus(&editor.focus_handle(cx), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         // The columns and lines the carets are drawn at, and the opacity.
         let drawn = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -1052,55 +1053,57 @@ mod tests {
         let perform = |ids: &[&str], cx: &mut gpui::VisualTestContext| {
             let ids: Vec<_> = ids.iter().map(|id| id.to_string()).collect();
             editor.update_in(cx, |editor, window, cx| editor.perform_all(&ids, window, cx));
+            // The carets set off with the frame that shows the change.
+            cx.update(|window, cx| window.draw(cx).clear(cx));
         };
         assert_eq!(drawn(cx), (vec![(0., 0.)], 1.));
-        cx.executor().advance_clock(millis(100));
+        cx.advance_clock(millis(100));
         drawn(cx);
 
         perform(&["EditorLineEnd"], cx);
         assert_eq!(drawn(cx), (vec![(0., 0.)], 1.));
-        cx.executor().advance_clock(millis(40));
+        cx.advance_clock(millis(40));
         let (on_its_way, opacity) = drawn(cx);
         assert!(on_its_way[0].0 > 11. && on_its_way[0].0 < 13. && opacity == 1., "{on_its_way:?}");
-        cx.executor().advance_clock(millis(100));
+        cx.advance_clock(millis(100));
         assert_eq!(drawn(cx).0, [(13., 0.)]);
 
         // It shows for a while after its move, then fades out.
-        cx.executor().advance_clock(millis(440));
+        cx.advance_clock(millis(440));
         assert_eq!(drawn(cx).1, 1.);
-        cx.executor().advance_clock(millis(250));
+        cx.advance_clock(millis(250));
         let opacity = drawn(cx).1;
         assert!(opacity > 0. && opacity < 1., "{opacity}");
-        cx.executor().advance_clock(millis(200));
+        cx.advance_clock(millis(200));
         assert_eq!(drawn(cx).1, 0.);
 
         // Typing shows it at once, and it glides on.
         editor.update_in(cx, |editor, window, cx| editor.type_text("!", window, cx));
         assert_eq!(drawn(cx), (vec![(13., 0.)], 1.));
-        cx.executor().advance_clock(millis(200));
+        cx.advance_clock(millis(200));
         assert_eq!(drawn(cx).0, [(14., 0.)]);
 
         // One below appears at its place, the other stays; both move together.
         perform(&["EditorLineStart"], cx);
-        cx.executor().advance_clock(millis(200));
+        cx.advance_clock(millis(200));
         drawn(cx);
         perform(&["EditorCloneCaretBelow"], cx);
         let mut places = drawn(cx).0;
         places.sort_by(|a, b| a.1.total_cmp(&b.1));
         assert_eq!(places, [(0., 0.), (0., 1.)]);
-        cx.executor().advance_clock(millis(200));
+        cx.advance_clock(millis(200));
         drawn(cx);
         perform(&["EditorNextWord"], cx);
-        cx.executor().advance_clock(millis(20));
+        cx.advance_clock(millis(20));
         assert!(drawn(cx).0.iter().all(|(column, _)| *column > 0.5));
-        cx.executor().advance_clock(millis(200));
+        cx.advance_clock(millis(200));
         drawn(cx);
 
         // At once without the option.
         cx.update(|_, cx| cx.set_global(EditorSettings { smooth_caret: false, smooth_blink: false, ..Default::default() }));
         perform(&["EditorEscape", "EditorTextStart"], cx);
         assert_eq!(drawn(cx), (vec![(0., 0.)], 1.));
-        cx.executor().advance_clock(millis(510));
+        cx.advance_clock(millis(510));
         assert_eq!(drawn(cx).1, 0.);
     }
 }

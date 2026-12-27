@@ -257,7 +257,7 @@ impl FileAnnotation {
             SHOW_DIFF => return line.map_or((), |line| self.show_diff(line, window, cx)),
             COPY_REVISION => {
                 if let Some(commit) = line.and_then(|line| self.commit(line)) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(commit.hash.clone()));
+                    cx.write_clipboard(gpui::ClipboardKind::Standard, ClipboardItem::new_string(commit.hash.clone()));
                 }
                 return;
             }

@@ -143,8 +143,9 @@ mod tests {
     #[gpui::test]
     fn reformats_a_message_in_one_step(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).unwrap());
-        let (editor, cx) = cx
+        let (editor, mut cx) = cx
             .add_window_view(|window, cx| Editor::new(std::sync::Arc::new(Document::from_text("Subject\nbody that is long")), window, cx));
+        let cx = &mut cx;
         editor.update(cx, |editor, cx| {
             apply(&Fix::Reformat, &profile(), editor, cx);
             assert_eq!(editor.text(), "Subject\n\nbody that \nis long");

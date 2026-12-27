@@ -205,10 +205,11 @@ mod tests {
     #[gpui::test]
     fn the_page_answers_clicks_and_keys(cx: &mut TestAppContext) {
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
-        let (suggestions, cx) = cx.add_window_view(|_, _| Suggestions::new());
+        let (suggestions, mut cx) = cx.add_window_view(|_, _| Suggestions::new());
+        let cx = &mut cx;
         let open = |cx: &mut VisualTestContext| {
             suggestions.update_in(cx, |this, window, cx| this.open(Bounds::default(), window, cx));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         };
         open(cx);
         for (key, expected) in [("up", 4), ("down", 0), ("down", 1), ("pagedown", 4), ("pageup", 0)] {

@@ -49,7 +49,7 @@ where
         interactivity: {
             let mut interactivity = Interactivity::new();
             interactivity.element_id = Some(id);
-            interactivity.base_style = Box::new(base_style);
+            interactivity.base_style = base_style;
             interactivity
         },
         scroll_handle: None,

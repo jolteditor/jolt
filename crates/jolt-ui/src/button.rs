@@ -894,7 +894,7 @@ pub(crate) mod tests {
     pub fn shown(
         content: impl Fn(&Entity<Host>, &FocusHandle) -> gpui::AnyElement + 'static,
         cx: &mut TestAppContext,
-    ) -> (Entity<Host>, &mut VisualTestContext) {
+    ) -> (Entity<Host>, VisualTestContext) {
         cx.update(|cx| {
             crate::init("Islands Dark", cx).expect("the theme");
             cx.bind_keys([gpui::KeyBinding::new("enter", ConfirmDialog, Some("Dialog"))]);
@@ -914,7 +914,8 @@ pub(crate) mod tests {
             let button = button.on_click(move |_, _, cx| clicked.update(cx, |host, _| host.done = "Merge"));
             button.on_arrow(move |_, _, cx| opened.update(cx, |host, _| host.done = "Options")).into_any_element()
         };
-        let (host, cx) = shown(content, cx);
+        let (host, mut cx) = shown(content, cx);
+        let cx = &mut cx;
         let focused = |cx: &mut VisualTestContext| {
             let focus = host.read_with(cx, |host, _| host.focus.clone());
             cx.update(|window, _| focus.is_focused(window))
@@ -932,7 +933,7 @@ pub(crate) mod tests {
 
     #[gpui::test]
     fn enter_presses_the_focused_button_off_macos(cx: &mut TestAppContext) {
-        let (host, cx) = shown(
+        let (host, mut cx) = shown(
             |host, focus| {
                 let host = host.clone();
                 let cancel = move |_: &ClickEvent, _: &mut Window, cx: &mut App| host.update(cx, |host, _| host.done = "Cancel");
@@ -940,6 +941,7 @@ pub(crate) mod tests {
             },
             cx,
         );
+        let cx = &mut cx;
         cx.simulate_keystrokes("enter");
         assert_eq!(host.read_with(cx, |host, _| host.done), if cfg!(target_os = "macos") { "OK" } else { "Cancel" });
     }

@@ -16,6 +16,8 @@ impl Wheel {
     pub fn turn(&mut self, delta: &ScrollDelta) -> i32 {
         self.0 -= match delta {
             ScrollDelta::Lines(lines) => lines.y,
+            // `WHEEL_BLOCK_SCROLL`: a turn is a page.
+            ScrollDelta::Pages(pages) => pages.y,
             ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / PIXELS_PER_TURN,
         };
         let turned = self.0.trunc();
