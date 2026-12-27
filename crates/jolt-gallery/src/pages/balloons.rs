@@ -9,7 +9,7 @@ use jolt_ui::editor_hint::{EditorHint, HintLink};
 use jolt_ui::label_balloon::LabelBalloons;
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationBalloons, NotificationType};
 use jolt_ui::parameter_info::{ParameterInfo, Signature};
-use jolt_ui::tool_window_balloon::{BalloonLink, BalloonPlace, BalloonPosition, MessageType, ToolWindowBalloon};
+use jolt_ui::tool_window_balloon::{BalloonLink, BalloonPlace, MessageType, ToolWindowBalloon};
 
 use crate::gallery::{Content, say};
 use crate::specimen::{opened, section, still};
@@ -110,7 +110,7 @@ pub fn balloons(_: &mut Window, cx: &mut App) -> Content {
             let host = shown_tool_window.clone();
             opened(name, move |bounds, _, cx| {
                 let point = gpui::point(bounds.right(), bounds.center().y);
-                let target = Rc::new(move |_: &Window, _: &App| Some(BalloonPlace { point, position: Some(BalloonPosition::AtRight) }));
+                let target = Rc::new(move |_: &Window, _: &App| Some(BalloonPlace { point, position: Some(Position::AtRight) }));
                 let link = BalloonLink {
                     prefix: "".into(),
                     text: "Show details".into(),

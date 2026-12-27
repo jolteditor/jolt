@@ -107,11 +107,16 @@ impl BalloonStyle {
         }
     }
 
+    /// The size of a balloon without a pointer around content of `content` size (`getPointlessBorder`), without the shadow.
+    fn body(&self, content: (f32, f32)) -> (f32, f32) {
+        let (top, left, bottom, right) = self.insets;
+        (content.0 + left + right, content.1 + top + bottom)
+    }
+
     /// The balloon's size around content of `content` size (`getContentSizeFor`: the pointless
     /// border's insets with the pointer's length on the target's side), without the shadow.
     pub fn size(&self, content: (f32, f32), position: Position) -> (f32, f32) {
-        let (top, left, bottom, right) = self.insets;
-        let (width, height) = (content.0 + left + right, content.1 + top + bottom);
+        let (width, height) = self.body(content);
         match position {
             Position::AtLeft | Position::AtRight => (width + self.pointer_length, height),
             Position::Below | Position::Above => (width, height + self.pointer_length),
@@ -353,15 +358,14 @@ fn place_in(style: &BalloonStyle, content: (f32, f32), point: (f32, f32), prefer
     }
     let bounds = updated_bounds(style, position, target, size, true, pane);
     let pointer = ok_to_have_pointer(style, position, target, bounds);
-    let (x, y, width, height) = if pointer { bounds } else { updated_bounds(style, position, target, size, false, pane) };
+    // `createComponent` again with `getPointlessBorder`.
+    let (x, y, width, height) = if pointer { bounds } else { updated_bounds(style, position, target, style.body(content), false, pane) };
     Placement { position, x, y, width, height, target, pointer }
 }
 
 /// Where a balloon without a pointer shows: around `point` (`setShowCallout(false)`).
 pub fn place_without_pointer(style: &BalloonStyle, content: (f32, f32), point: (f32, f32), pane: (f32, f32)) -> Placement {
-    let (top, left, bottom, right) = style.insets;
-    let size = (content.0 + left + right, content.1 + top + bottom);
-    let (x, y, width, height) = updated_bounds(style, Position::Below, point, size, false, pane);
+    let (x, y, width, height) = updated_bounds(style, Position::Below, point, style.body(content), false, pane);
     Placement { position: Position::Below, x, y, width, height, target: point, pointer: false }
 }
 

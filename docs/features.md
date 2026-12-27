@@ -549,7 +549,7 @@ chooses its viewer with one.
   the disabled ones gray and passes over them.
 - **Checked:** the gallery's page against the reference in Islands Light and Dark, 54 pictures: only glyph edges differ. The clipboard's
   comparison before and after: no difference but for a pressed segment, which now shows it.
-- **Not checked:** an error's and a warning's outline against the reference.
+- **Not checked:** an error's and a warning's outline against the reference; icons in the combo box's list, which nothing asks for yet.
 
 #### Lists
 
@@ -815,7 +815,6 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
   - Used by the Git log's labels.
   - Editor hints (`jolt_ui::editor_hint`): shown at once, hidden by a key, scrolling, a press outside
     or 300 ms after the mouse moves away.
-- **Missing:** side positions as fallbacks, `setToolTipText` tooltips through it, and the tool window balloon still has its own copy of the shape.
 
 #### Got It tooltips
 

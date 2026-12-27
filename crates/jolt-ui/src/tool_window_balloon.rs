@@ -13,15 +13,14 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point, Render, RenderImage, SharedString, Styled,
-    Window, canvas, div, point, px,
+    App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Styled, Window, div,
+    point, px,
 };
 
-use crate::java2d::{self, Paint, Segment, Stroke, quad};
+use crate::balloon::{self, BalloonStyle, Pane, Placement, PointerPlace, Position};
 use crate::link_label::LinkLabel;
 use crate::wrapped_text::{self, Run};
 use crate::{ActiveTheme, FontMetrics, Theme};
@@ -34,20 +33,13 @@ pub enum MessageType {
     Error,
 }
 
-/// The side of what it points at that a balloon is on (`Balloon.Position`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BalloonPosition {
-    AtLeft,
-    AtRight,
-}
-
 /// Where a balloon shows.
 #[derive(Clone, Copy, Debug)]
 pub struct BalloonPlace {
     /// The point it points at, in the window.
     pub point: Point<Pixels>,
     /// The side it is on if it fits there; without one it has no pointer and lies over the point (`setShowPointer(false)`).
-    pub position: Option<BalloonPosition>,
+    pub position: Option<Position>,
 }
 
 /// Where a balloon shows, asked for each time it is drawn, as what it points at may move or be laid
@@ -65,32 +57,21 @@ pub struct BalloonLink {
     pub run: Rc<dyn Fn(&mut Window, &mut App)>,
 }
 
-/// The New UI's border insets (`setBorderInsets(9, 7, 11, 7)`), the content's padding
-/// (`Borders.empty(2, 4)`), the pointer (`setPointerSize(16, 8)`: its base along the edge and
-/// its length) and the corners' radius (`setCornerRadius(8)`).
-const BORDER_TOP: f32 = 9.;
-const BORDER_LEFT: f32 = 7.;
-const BORDER_BOTTOM: f32 = 11.;
-const BORDER_RIGHT: f32 = 7.;
+/// The New UI's border insets (`setBorderInsets(9, 7, 11, 7)`): top, left, bottom, right. The content's padding
+/// (`Borders.empty(2, 4)`), the pointer (`setPointerSize(16, 8)`: its base along the edge and its length) and the corners' radius
+/// (`setCornerRadius(8)`).
+const BORDER_INSETS: (f32, f32, f32, f32) = (9., 7., 11., 7.);
 const PADDING_Y: f32 = 2.;
 const PADDING_X: f32 = 4.;
 const POINTER_WIDTH: f32 = 16.;
 const POINTER_LENGTH: f32 = 8.;
 const ARC: f32 = 8.;
-/// `ide.balloon.shadow.size`: the room around the balloon for its shadow.
-const SHADOW_SIZE: f32 = 24.;
-/// `ScreenUtil.moveToFit`'s padding inside the window (`BalloonPopupBuilderImpl`'s container
-/// insets).
-const FIT_PADDING: f32 = 2.;
 /// The icon's size, and `(int)(JLabel.getIconTextGap() * 1.5)`.
 const ICON_SIZE: f32 = 16.;
 const ICON_GAP: f32 = 6.;
-/// `BalloonImpl.getUpdatedBounds`: the pointer at most this far below the balloon's top.
-const MAX_POINTER_OFFSET: i32 = 20;
 /// `IdeTooltipManager`: text wider than this share of the window wraps.
 const MAX_WIDTH_SHARE: f32 = 0.8;
-/// The fade-in and fade-out (`BalloonPopupBuilderImpl`'s 500 ms animation cycle, in 8 frames).
-const FADE_FRAMES: u32 = 8;
+/// The fade-in and fade-out (`BalloonPopupBuilderImpl`'s animation cycle).
 const FADE_CYCLE: Duration = Duration::from_millis(500);
 /// `BalloonImpl`: clicks in the first 100 ms after showing don't hide it.
 const CLICK_GUARD: Duration = Duration::from_millis(100);
@@ -108,8 +89,6 @@ struct Shown {
     generation: u64,
     /// The balloon's shape in the window, for clicks.
     shape: Rc<RefCell<Option<gpui::Bounds<Pixels>>>>,
-    /// The shadow image, made once (`ShadowBorderPainter.createShadow`).
-    shadow: RefCell<Option<(f32, Option<(Arc<RenderImage>, i32, i32)>)>>,
 }
 
 /// The balloon a window shows for its tool windows (one at a time, as each tool window entry
@@ -145,26 +124,14 @@ impl ToolWindowBalloon {
             hiding: false,
             generation,
             shape: Rc::default(),
-            shadow: RefCell::default(),
         });
-        // Fades in: 0/8 to 7/8, then opaque.
-        cx.spawn(async move |this, cx| {
-            for frame in 1..=FADE_FRAMES {
-                cx.background_executor().timer(FADE_CYCLE / FADE_FRAMES).await;
-                let going = this
-                    .update(cx, |this, cx| {
-                        let Some(shown) = this.shown.as_mut().filter(|shown| shown.generation == generation && !shown.hiding) else {
-                            return false;
-                        };
-                        shown.opacity = frame as f32 / FADE_FRAMES as f32;
-                        cx.notify();
-                        true
-                    })
-                    .unwrap_or(false);
-                if !going {
-                    return;
-                }
-            }
+        balloon::fade(FADE_CYCLE, cx, move |this, progress, cx| {
+            let Some(shown) = this.shown.as_mut().filter(|shown| shown.generation == generation && !shown.hiding) else {
+                return false;
+            };
+            shown.opacity = progress;
+            cx.notify();
+            true
         })
         .detach();
         cx.notify();
@@ -180,24 +147,14 @@ impl ToolWindowBalloon {
         shown.hiding = true;
         let generation = shown.generation;
         let from = shown.opacity;
-        cx.spawn(async move |this, cx| {
-            for frame in (0..FADE_FRAMES).rev() {
-                cx.background_executor().timer(FADE_CYCLE / FADE_FRAMES).await;
-                let going = this
-                    .update(cx, |this, cx| {
-                        let Some(shown) = this.shown.as_mut().filter(|shown| shown.generation == generation) else { return false };
-                        shown.opacity = shown.opacity.min(from).min(frame as f32 / FADE_FRAMES as f32);
-                        if frame == 0 {
-                            this.shown = None;
-                        }
-                        cx.notify();
-                        true
-                    })
-                    .unwrap_or(false);
-                if !going {
-                    return;
-                }
+        balloon::fade(FADE_CYCLE, cx, move |this, progress, cx| {
+            let Some(shown) = this.shown.as_mut().filter(|shown| shown.generation == generation) else { return false };
+            shown.opacity = from.min(1. - progress);
+            if progress >= 1. {
+                this.shown = None;
             }
+            cx.notify();
+            true
         })
         .detach();
     }
@@ -236,100 +193,34 @@ pub(crate) fn colors(kind: MessageType, theme: &Theme) -> (Hsla, Hsla, Hsla) {
     }
 }
 
-/// A balloon's place in the window, without its shadow.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Place {
-    x: f32,
-    y: f32,
-    width: f32,
-    /// Where its pointer is, and the tip from the balloon's origin.
-    pointer: Option<(BalloonPosition, f32, f32)>,
+/// Its look (`ToolWindowManagerNotifications`), with the pointer near its top or left end (`setPointerShiftedToStart`).
+fn style(fill: Hsla, border: Hsla) -> BalloonStyle {
+    BalloonStyle {
+        fill,
+        border,
+        arc: ARC,
+        insets: BORDER_INSETS,
+        pointer_width: POINTER_WIDTH,
+        pointer_length: POINTER_LENGTH,
+        shadow: balloon::SHADOW_SIZE,
+        container_insets: balloon::CONTAINER_INSETS,
+        callout_shift: 0.,
+        pointer_place: PointerPlace::Start,
+        position_change_shift: 0.,
+        pointer_fill: None,
+        blocks_clicks: false,
+    }
 }
 
-/// `BalloonImpl.show`: where the balloon for `target` goes in a window of the size `window`. Its content is `width` wide and
-/// `height` high without the pointer's room.
-fn place(target: BalloonPlace, width: f32, height: f32, window: (f32, f32)) -> Place {
-    use BalloonPosition::{AtLeft, AtRight};
-    let (tx, ty) = (f32::from(target.point.x), f32::from(target.point.y));
-    // `ScreenUtil.moveToFit`: the balloon and its shadow kept inside the window.
-    let fit = |at: f32, length: f32, room: f32| (at.min(room - FIT_PADDING - SHADOW_SIZE - length)).max(SHADOW_SIZE + FIT_PADDING);
-    let with_pointer = width + POINTER_LENGTH;
-    // `getUpdatedBounds`: the tip half the height down, at most 20 (`myPointerShiftedToStart`).
-    let y = fit(ty - ((height as i32) / 2).min(MAX_POINTER_OFFSET) as f32, height, window.1);
-    let unfitted = |position| if position == AtLeft { tx - with_pointer } else { tx };
-    let pointed = |position| {
-        let x = fit(unfitted(position), with_pointer, window.0);
-        // `isOkToHavePointer`: the point outside of the balloon, near enough, and away from the corners.
-        let inside = x < tx && tx < x + with_pointer && y < ty && ty < y + height;
-        let distance = if position == AtLeft { tx - (x + width) } else { x + POINTER_LENGTH - tx };
-        let near = (POINTER_LENGTH - 1. ..=2. * POINTER_LENGTH).contains(&distance);
-        let (from, to) = (ty - POINTER_WIDTH / 2., ty + POINTER_WIDTH / 2.);
-        let along = y + ARC - 1. <= from && to <= y + height - ARC + 1.;
-        let tip = if position == AtLeft { (tx - x).max(with_pointer) } else { 0. };
-        (!inside && near && along).then_some(Place { x, y, width: with_pointer, pointer: Some((position, tip, ty - y)) })
-    };
-    // How much of the balloon with its shadow is in the window on a side. (The ones above and below aren't tried.)
-    let shown = |position| {
-        let x = unfitted(position) - SHADOW_SIZE;
-        (x + with_pointer + 2. * SHADOW_SIZE).min(window.0) - x.max(FIT_PADDING)
-    };
-    target
-        .position
-        .and_then(|position| {
-            pointed(position).or_else(|| {
-                let other = if position == AtLeft { AtRight } else { AtLeft };
-                if shown(other) > shown(position) { pointed(other) } else { None }
-            })
-        })
-        .unwrap_or_else(|| {
-            let centered = |at: f32, length: f32| at - (length as i32 / 2) as f32;
-            Place { x: fit(centered(tx, width), width, window.0), y: fit(centered(ty, height), height, window.1), width, pointer: None }
-        })
-}
-
-/// `BalloonImpl.Position.AT_RIGHT`'s and `AT_LEFT`'s shape (`Shaper`), its corners quadratic curves, the pointer
-/// on the left or right edge; or, without a pointer, `RoundRectangle2D`.
-/// `(x, y)` is the content rectangle's origin.
-fn shape(x: f32, y: f32, width: f32, height: f32, pointer: Option<(BalloonPosition, f32, f32)>) -> Vec<Segment> {
-    let p = |px: f32, py: f32| (x + px, y + py);
-    let (w, h) = (width, height);
-    match pointer {
-        Some((BalloonPosition::AtLeft, tip, py)) => {
-            let r = w - 1. - POINTER_LENGTH;
-            vec![
-                Segment::Move(p(tip, py).0, p(tip, py).1),
-                Segment::Line(p(r, py + POINTER_WIDTH / 2.).0, p(r, py + POINTER_WIDTH / 2.).1),
-                Segment::Line(p(r, h - 1. - ARC).0, p(r, h - 1. - ARC).1),
-                quad(p(r, h - 1. - ARC), p(r, h - 1.), p(r - ARC, h - 1.)),
-                Segment::Line(p(ARC, h - 1.).0, p(ARC, h - 1.).1),
-                quad(p(ARC, h - 1.), p(0., h - 1.), p(0., h - 1. - ARC)),
-                Segment::Line(p(0., ARC).0, p(0., ARC).1),
-                quad(p(0., ARC), p(0., 0.), p(ARC, 0.)),
-                Segment::Line(p(r - ARC, 0.).0, p(r - ARC, 0.).1),
-                quad(p(r - ARC, 0.), p(r, 0.), p(r, ARC)),
-                Segment::Line(p(r, py - POINTER_WIDTH / 2.).0, p(r, py - POINTER_WIDTH / 2.).1),
-                Segment::Close,
-            ]
+/// `BalloonImpl.show`: where the balloon for `target` goes in a window's pane.
+fn place(style: &BalloonStyle, content: (f32, f32), target: BalloonPlace, pane: Pane) -> Placement {
+    let point = (f32::from(target.point.x), f32::from(target.point.y));
+    match target.position {
+        Some(position) => balloon::place(style, content, point, position, pane),
+        None => {
+            let placement = balloon::place_without_pointer(style, content, (point.0, point.1 - pane.top), (pane.width, pane.height));
+            Placement { y: placement.y + pane.top, target: point, ..placement }
         }
-        Some((BalloonPosition::AtRight, _, py)) => {
-            let l = POINTER_LENGTH;
-            vec![
-                Segment::Move(p(0., py).0, p(0., py).1),
-                Segment::Line(p(l, py - POINTER_WIDTH / 2.).0, p(l, py - POINTER_WIDTH / 2.).1),
-                Segment::Line(p(l, ARC).0, p(l, ARC).1),
-                quad(p(l, ARC), p(l, 0.), p(l + ARC, 0.)),
-                Segment::Line(p(w - 1. - ARC, 0.).0, p(w - 1. - ARC, 0.).1),
-                quad(p(w - 1. - ARC, 0.), p(w - 1., 0.), p(w - 1., ARC)),
-                Segment::Line(p(w - 1., h - 1. - ARC).0, p(w - 1., h - 1. - ARC).1),
-                quad(p(w - 1., h - 1. - ARC), p(w - 1., h - 1.), p(w - 1. - ARC, h - 1.)),
-                Segment::Line(p(l + ARC, h - 1.).0, p(l + ARC, h - 1.).1),
-                quad(p(l + ARC, h - 1.), p(l, h - 1.), p(l, h - 1. - ARC)),
-                Segment::Line(p(l, py + POINTER_WIDTH / 2.).0, p(l, py + POINTER_WIDTH / 2.).1),
-                Segment::Close,
-            ]
-        }
-        // `RoundRectangle2D` (x, y, w - 1, h - 1) with an arc of twice the radius.
-        None => java2d::round_rectangle(x, y, w - 1., h - 1., 2. * ARC, 2. * ARC),
     }
 }
 
@@ -381,43 +272,20 @@ impl Render for ToolWindowBalloon {
         let icon_room = if shown.icon.is_some() { ICON_SIZE + ICON_GAP } else { 0. };
         let text_height = if shown.icon.is_some() { text_height.max(ICON_SIZE) } else { text_height };
 
-        // The content rectangle, without the pointer's room.
-        let width = BORDER_LEFT + PADDING_X + icon_room + text_width + PADDING_X + BORDER_RIGHT;
-        let height = BORDER_TOP + PADDING_Y + text_height + PADDING_Y + BORDER_BOTTOM;
-        let Place { x, y, width, pointer } = place(target, width, height, (f32::from(viewport.width), f32::from(viewport.height)));
+        let content_size = (icon_room + text_width + 2. * PADDING_X, text_height + 2. * PADDING_Y);
+        let style = style(fill, border);
+        let placement = place(&style, content_size, target, Pane::of(window, cx));
+        *shown.shape.borrow_mut() =
+            Some(gpui::Bounds::new(point(px(placement.x), px(placement.y)), gpui::size(px(placement.width), px(placement.height))));
 
-        let component_width = width + 2. * SHADOW_SIZE;
-        let component_height = height + 2. * SHADOW_SIZE;
-        let segments = shape(SHADOW_SIZE, SHADOW_SIZE, width, height, pointer);
-        let paint = Paint { fill: Some(fill), stroke: Some(Stroke::new(border, 1.)), normalize: crate::java2d::StrokeControl::Normalize };
-        let scale = window.scale_factor();
-        let shadow = {
-            let mut cached = shown.shadow.borrow_mut();
-            if cached.as_ref().is_none_or(|(cached_scale, _)| *cached_scale != scale) {
-                let image = java2d::render_path(&segments, paint, component_width, component_height, scale, cx)
-                    .and_then(|image| crate::balloon::shadow_image(&image, (SHADOW_SIZE / 2.) as i32));
-                *cached = Some((scale, image));
-            }
-            cached.as_ref().and_then(|(_, image)| image.clone())
-        };
-        let origin = point(px(x - SHADOW_SIZE), px(y - SHADOW_SIZE));
-        *shown.shape.borrow_mut() = Some(gpui::Bounds::new(point(px(x), px(y)), gpui::size(px(width), px(height))));
-
-        let pointer_room = if matches!(pointer, Some((BalloonPosition::AtRight, ..))) { POINTER_LENGTH } else { 0. };
-        let icon_x = pointer_room + BORDER_LEFT + PADDING_X;
-        let text_x = icon_x + icon_room;
-        let text_y = BORDER_TOP + PADDING_Y;
         // The text's pane takes the mouse; the balloon around it doesn't (`setBlockClicksThroughBalloon` is off).
         let mut content =
-            div().absolute().left(px(SHADOW_SIZE + text_x)).top(px(SHADOW_SIZE + text_y)).w(px(text_width)).h(px(text_height)).occlude();
+            div().absolute().left(px(PADDING_X + icon_room)).top(px(PADDING_Y)).w(px(text_width)).h(px(text_height)).occlude();
         for row in &rows {
             content = row.render(content, &metrics, size, &code_style, cx);
         }
 
-        let icon = shown
-            .icon
-            .clone()
-            .map(|icon| div().absolute().left(px(SHADOW_SIZE + icon_x)).top(px(SHADOW_SIZE + text_y)).child(crate::icon(icon)));
+        let icon = shown.icon.clone().map(|icon| div().absolute().left(px(PADDING_X)).top(px(PADDING_Y)).child(crate::icon(icon)));
         for (index, (link, (link_width, _))) in shown.links.iter().zip(&link_sizes).enumerate() {
             let run = link.run.clone();
             let this = cx.weak_entity();
@@ -451,42 +319,8 @@ impl Render for ToolWindowBalloon {
             }
         }
 
-        let shape_layer = canvas(
-            move |_, _, _| {},
-            move |bounds, _, window, cx| {
-                if let Some((shadow, dx, dy)) = &shadow {
-                    // In device pixels from the component's origin, drawn unscaled.
-                    let size = shadow.size(0);
-                    let shadow_bounds = gpui::Bounds::new(
-                        point(bounds.origin.x + px(*dx as f32 / scale), bounds.origin.y + px(*dy as f32 / scale)),
-                        gpui::size(px(i32::from(size.width) as f32 / scale), px(i32::from(size.height) as f32 / scale)),
-                    );
-                    window.paint_image(shadow_bounds, shadow_bounds, Default::default(), shadow.clone(), 0, false).ok();
-                }
-                let segments =
-                    shape(f32::from(bounds.origin.x) + SHADOW_SIZE, f32::from(bounds.origin.y) + SHADOW_SIZE, width, height, pointer);
-                java2d::paint_path(&segments, paint, bounds, window, cx);
-            },
-        )
-        .absolute()
-        .size_full();
-
-        gpui::deferred(
-            gpui::anchored().position(origin).child(
-                div()
-                    .relative()
-                    .w(px(component_width))
-                    .h(px(component_height))
-                    .opacity(shown.opacity)
-                    .child(shape_layer)
-                    // What is under it gets the mouse, but not to show its cursor.
-                    .child(div().absolute().left(px(SHADOW_SIZE)).top(px(SHADOW_SIZE)).w(px(width)).h(px(height)).cursor_default())
-                    .children(icon)
-                    .child(content),
-            ),
-        )
-        .with_priority(1)
-        .into_any_element()
+        let content = div().relative().w(px(content_size.0)).h(px(content_size.1)).children(icon).child(content);
+        balloon::render(&style, &placement, shown.opacity, content.into_any_element(), window, cx)
     }
 }
 
@@ -698,26 +532,30 @@ fn code_row(
 mod tests {
     use super::*;
 
-    const WINDOW: (f32, f32) = (1200., 800.);
+    fn at(x: f32, y: f32, position: Option<Position>) -> Placement {
+        let style = style(gpui::black(), gpui::black());
+        let (top, left, bottom, right) = BORDER_INSETS;
+        let target = BalloonPlace { point: point(px(x), px(y)), position };
+        place(&style, (200. - left - right, 60. - top - bottom), target, (1200., 800.).into())
+    }
 
-    fn at(x: f32, y: f32, position: Option<BalloonPosition>) -> Place {
-        place(BalloonPlace { point: point(px(x), px(y)), position }, 200., 60., WINDOW)
+    /// Its side, origin and width.
+    fn on(place: Placement) -> (Option<Position>, f32, f32, f32) {
+        (place.pointer.then_some(place.position), place.x, place.y, place.width)
     }
 
     #[test]
     fn a_balloon_goes_to_the_side_with_room() {
         // A button on the left bar asks for the left, one on the right bar for the right.
-        let left = at(35., 400., Some(BalloonPosition::AtLeft));
-        assert_eq!(left, Place { x: 35., y: 380., width: 208., pointer: Some((BalloonPosition::AtRight, 0., 20.)) });
-        let right = at(1166., 400., Some(BalloonPosition::AtRight));
-        assert_eq!(right, Place { x: 958., y: 380., width: 208., pointer: Some((BalloonPosition::AtLeft, 208., 20.)) });
+        assert_eq!(on(at(35., 400., Some(Position::AtLeft))), (Some(Position::AtRight), 35., 380., 208.));
+        assert_eq!(on(at(1166., 400., Some(Position::AtRight))), (Some(Position::AtLeft), 958., 380., 208.));
     }
 
     #[test]
     fn a_balloon_that_cannot_point_lies_over_the_point() {
         // At the frame's very edge (the More button of the right bar) and near the bottom.
-        assert_eq!(at(1200., 400., Some(BalloonPosition::AtLeft)), Place { x: 974., y: 370., width: 200., pointer: None });
-        assert_eq!(at(35., 790., Some(BalloonPosition::AtLeft)).pointer, None);
-        assert_eq!(at(600., 770., None), Place { x: 500., y: 714., width: 200., pointer: None });
+        assert_eq!(on(at(1200., 400., Some(Position::AtLeft))), (None, 974., 370., 200.));
+        assert!(!at(35., 790., Some(Position::AtLeft)).pointer);
+        assert_eq!(on(at(600., 770., None)), (None, 500., 714., 200.));
     }
 }

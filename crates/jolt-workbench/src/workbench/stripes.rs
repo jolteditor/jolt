@@ -14,11 +14,12 @@
 
 use gpui::{AnyElement, Edges, Hsla, linear_color_stop, linear_gradient, point, size};
 use jolt_ui::FontMetrics;
+use jolt_ui::balloon::Position;
 use jolt_ui::current_theme::tool_window::stripe;
 use jolt_ui::help_tooltip::Alignment;
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::splitter::MOUSE_ZONE;
-use jolt_ui::tool_window_balloon::{BalloonPlace, BalloonPosition, BalloonTarget};
+use jolt_ui::tool_window_balloon::{BalloonPlace, BalloonTarget};
 
 use super::docked_areas::DraggedDivider;
 use super::stripe_drag::{LEFT_COLUMN, RIGHT_COLUMN, SEPARATOR_HEIGHT};
@@ -667,12 +668,11 @@ pub(super) fn balloon_target(id: &'static str, bounds: &super::StripeBounds, but
         if let Some(button) = bounds.get(id) {
             // It asks for the side toward the frame's edge, where the balloon doesn't fit.
             let on_right = bounds.get(RIGHT_COLUMN).is_some_and(|bar| button.left() >= bar.left());
-            let (x, position) =
-                if on_right { (button.left(), BalloonPosition::AtRight) } else { (button.right(), BalloonPosition::AtLeft) };
+            let (x, position) = if on_right { (button.left(), Position::AtRight) } else { (button.right(), Position::AtLeft) };
             return Some(BalloonPlace { point: point(x, middle(button)), position: Some(position) });
         }
         if let Some(more) = bounds.get(MORE_TOOL_WINDOWS) {
-            return Some(BalloonPlace { point: point(more.right(), middle(more)), position: Some(BalloonPosition::AtLeft) });
+            return Some(BalloonPlace { point: point(more.right(), middle(more)), position: Some(Position::AtLeft) });
         }
         // `createPositionTracker` for the tool windows' pane, without a pointer. Without bars the pane is a gap away from the frame's
         // sides, which IntelliJ counts twice.
