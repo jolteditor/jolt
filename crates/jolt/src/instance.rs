@@ -137,15 +137,16 @@ impl Folders<'_> {
         let port_file = self.port_file();
         let address = if is_long(&port_file) { redirection(&port_file)? } else { port_file };
         let mut stream = UnixStream::connect(address)?;
+        stream.set_read_timeout(Some(CONNECT_TIMEOUT))?;
         allow_activation();
         let folder = folder.as_os_str().to_owned();
         send(&mut stream, std::iter::once(&folder).chain(arguments))?;
-        stream.set_read_timeout(Some(CONNECT_TIMEOUT))?;
         if receive(&mut stream)? != [ACK] {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "malformed acknowledgement"));
         }
-        // The answer may take as long as the other Jolt is busy.
-        stream.set_read_timeout(None)?;
+        // The answer may take as long as the other Jolt is busy. macOS refuses this once the other end is closed, but then the
+        // answer is there already, and asking again would do everything twice.
+        let _ = stream.set_read_timeout(None);
         let answer = receive(&mut stream)?;
         let [code, message] = answer.as_slice() else {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "malformed answer"));
