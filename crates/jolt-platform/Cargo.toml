@@ -30,9 +30,3 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [target.'cfg(target_os = "windows")'.dependencies]
 # The window handle in gpui's platform interface: the version gpui uses.
 windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
-
-[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
-# The surfaces of windows' shadows, on gpui's own connection: the versions gpui uses.
-rustix = { version = "1", features = ["fs"] }
-wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
-wayland-client = "0.31"

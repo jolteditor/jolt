@@ -8,13 +8,11 @@
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::rc::{Rc, Weak};
 
-use crate::rounded_scene::RoundedCorners;
-use crate::shadow_shape::ShadowLook;
-use crate::window_shadow::WindowShadow;
+use crate::bordered_scene::bordered;
 use gpui::popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity};
 use gpui::{
-    AnyWindowHandle, Bounds, DispatchEventResult, DrawOutcome, ForegroundExecutor, Hsla, Pixels, PlatformInput, PlatformInputHandler,
-    PlatformWindow, Point, RequestFrameOptions, Scene, Size, WindowBounds, WindowKind, WindowParams, point, px, size,
+    AnyWindowHandle, Bounds, ClientShadow, Corners, DispatchEventResult, DrawOutcome, ForegroundExecutor, Hsla, Pixels, PlatformInput,
+    PlatformInputHandler, PlatformWindow, Point, RequestFrameOptions, Scene, Size, WindowBounds, WindowKind, WindowParams, point, px, size,
 };
 
 type OnInput = Box<dyn FnMut(PlatformInput) -> DispatchEventResult>;
@@ -23,6 +21,25 @@ type OnActive = Box<dyn FnMut(bool)>;
 thread_local! {
     static WINDOWS: RefCell<Vec<Weak<WindowCell>>> = const { RefCell::new(Vec::new()) };
 }
+
+/// How the corners of a window look, in the system's units. gpui rounds them, as Wayland and X11 leave windows square.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RoundedCorners {
+    radius: Pixels,
+    /// The line along a popup's edge. A frame draws its own.
+    border: Option<Hsla>,
+}
+
+/// The shadow around a frame or dialog on Wayland. The Java runtime draws it for IntelliJ, with nothing about it in IntelliJ's own code.
+/// Its license isn't one to port from, so these values were worked out from how the shadow looks: over a white ground every pixel around
+/// a frame and a popup is within two levels of 255.
+fn frame_shadow(is_active: bool, corners: Option<RoundedCorners>) -> ClientShadow {
+    let corner_radius = corners.map_or(px(10.5), |corners| corners.radius);
+    ClientShadow { reach: px(10.), corner_radius, opacity: if is_active { 0.627 } else { 0.25 } }
+}
+
+/// The shadow of a popup.
+const POPUP_SHADOW: ClientShadow = ClientShadow { reach: px(5.), corner_radius: px(5.5), opacity: 0.25 };
 
 fn find(handle: AnyWindowHandle) -> Option<Rc<WindowCell>> {
     WINDOWS.with_borrow(|windows| windows.iter().filter_map(Weak::upgrade).find(|window| window.handle == handle && !window.closed.get()))
@@ -89,8 +106,6 @@ pub struct WindowCell {
     focusable: Cell<bool>,
     closed: Cell<bool>,
     corners: Cell<Option<RoundedCorners>>,
-    /// Gone before the window, whose surface it belongs to.
-    shadow: RefCell<Option<WindowShadow>>,
     /// Where in the window the mouse holds it, while it moves a popup.
     held_at: Cell<Option<Point<Pixels>>>,
     /// The size asked for before the first frame, which gpui drops for a popup on Wayland; none once that was drawn.
@@ -120,7 +135,6 @@ impl WindowCell {
     ) -> Rc<Self> {
         let is_active = window.is_active();
         let owner = owner.and_then(find);
-        let shadow = RefCell::new(WindowShadow::new(&*window));
         let this = Rc::new(Self {
             handle,
             window: RefCell::new(window),
@@ -128,7 +142,6 @@ impl WindowCell {
             owner,
             closed: Cell::new(false),
             corners: Cell::new(None),
-            shadow,
             held_at: Cell::new(None),
             early_size: Cell::new(Some(None)),
             has_keyboard: Cell::new(is_active),
@@ -150,19 +163,29 @@ impl WindowCell {
         this
     }
 
+    /// The corners asked for, or else those of a frame or dialog, whose content draws the line along them.
+    fn shown_corners(&self) -> Option<RoundedCorners> {
+        self.corners.get().or_else(|| {
+            let window = self.window();
+            let radius =
+                jolt_ui::window_header::corner_radius(window.window_decorations(), window.is_maximized() || window.is_fullscreen());
+            (self.owner.is_none() && radius > px(0.)).then_some(RoundedCorners { radius, border: None })
+        })
+    }
+
     pub fn draw(&self, scene: &Scene) -> DrawOutcome {
         let window = self.window();
-        if let Some(shadow) = &mut *self.shadow.borrow_mut() {
-            let look = match self.owner {
-                Some(_) => ShadowLook::POPUP,
-                None => ShadowLook::of_frame(self.has_keyboard.get()),
-            };
-            let size = window.content_size().map(|side| f32::from(side) as usize);
-            shadow.show((!window.is_maximized() && !window.is_fullscreen()).then_some(look), size.width, size.height);
-        }
-        match self.corners.get() {
-            Some(corners) => window.draw(&corners.apply(scene, window.content_size(), window.scale_factor())),
-            None => window.draw(scene),
+        let corners = self.shown_corners();
+        window.set_client_shadow(Some(match self.owner {
+            Some(_) => POPUP_SHADOW,
+            None => frame_shadow(self.has_keyboard.get(), corners),
+        }));
+        window.set_corner_clip(Corners::all(corners.map_or(px(0.), |corners| corners.radius)));
+        match corners {
+            Some(RoundedCorners { radius, border: Some(color) }) => {
+                window.draw(&bordered(scene, window.content_size(), window.scale_factor(), radius, color))
+            }
+            _ => window.draw(scene),
         }
     }
 
@@ -387,7 +410,6 @@ impl WindowCell {
             owner.focus();
         }
         self.closed.set(true);
-        self.shadow.take();
         self.on_close.take();
         let is_own = |window: &Rc<Self>| window.owner.as_ref().is_some_and(|owner| Rc::ptr_eq(owner, self));
         let popups = WINDOWS.with_borrow(|windows| windows.iter().filter_map(Weak::upgrade).filter(is_own).collect::<Vec<_>>());

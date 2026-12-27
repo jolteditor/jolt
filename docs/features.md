@@ -271,11 +271,13 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - A popup belongs to the window that it opens from, which has the keyboard for it (`window_cell.rs`): typing in it, input methods, the
     focus going back as it closes, and closing as another program becomes active.
   - On Wayland popups stay in their frame (`WaylandUtil.getValidBoundsForPopup`) and the desktop moves one that would leave the screen.
-    They have round corners with a border (`rounded_scene.rs`), which the Java runtime draws there.
+    They have round corners with a border (`bordered_scene.rs`), which the Java runtime draws there.
   - Popups move with the mouse on X11 (`WindowCell::start_window_move`), and are resized with it on both.
   - The window's name and icon in the dock.
-  - On Wayland windows and popups have the shadow that the Java runtime gives IntelliJ's (`window_shadow.rs`): darker for the active
+  - On Wayland windows and popups have the shadow that the Java runtime gives IntelliJ's (`frame_shadow`): darker for the active
     window, none for a maximized one or in full screen, and clicks in it go to what is behind. On X11 IntelliJ's window has none either.
+  - The project's windows have round corners, as GNOME's own do (`window_header::corner_radius`), but not beside the screen's edges;
+    on Wayland dialogs too. On X11 those have the desktop's frame. IntelliJ's are square ([why](fork-candidates.md#square-windows-on-linux)).
   - A project's first window is no larger than the screen (`IdeProjectFrameAllocator.setDefaultSize`), nor is a saved one
     (`FrameBoundsConverter`). GNOME maximizes large ones, and once restored they are partly behind the dock, as IntelliJ's are.
 - **Missing:**
@@ -293,7 +295,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   menu, a tooltip, the branches popup with its step, Search Everywhere, Recent Files, Find in Files, completion, the settings with a
   combo box. On X11 moving those popups, and resizing the branches popup and Search Everywhere. On Wayland also a cut-off tree row's hint, dragging a tab, a maximized window and a status bar popup in the corner.
 - **Checked against IntelliJ** (Islands Dark): the line around the window on both, and on Wayland the shadows of the active and the inactive
-  window, a dialog, a popup, and a window beside another half of the screen, pixel by pixel over a white window.
+  window, a dialog, a popup, and a window beside another half of the screen, pixel by pixel over a white window. That was before the
+  corners were round.
+- **Checked enlarged:** the round corners of the project's window on Wayland and X11, of the settings and of a menu, over dark and white.
 - **Not checked:** the rest against IntelliJ, scaled screens, input methods, other desktops than GNOME, and a graphics card: the virtual
   machine's own 3D driver crashes when Jolt draws its first frame, and with OpenGL there icons are in the wrong places.
 

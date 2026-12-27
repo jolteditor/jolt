@@ -3011,3 +3011,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   and keeps the lead (`JTable.selectAll`), so Down then goes on from the row selected before.
 - **Jolt:** the same (`go_to` in `tree.rs`, `table_key` in `table.rs`).
 - **Fork:** the keys with ⇧ move the selection, as in lists; ⌘A does nothing.
+
+## Changed already
+
+Where Jolt is meant to differ from IntelliJ today.
+
+### Square windows on Linux
+
+- **IntelliJ:** its windows have square corners on Linux, where a window that draws its own title bar also has to round itself. The Java
+  runtime does so for popups on Wayland and for the title bar it draws for dialogs there, not for a project's window.
+- **Jolt:** windows that draw their own title bar are as round as those of GNOME's own programs: libadwaita's `--window-radius`, 15 pixels, and square while
+  maximized, in full screen or tiled (`corner_radius` in `crates/jolt-ui/src/window_header.rs`).

@@ -122,7 +122,8 @@ changed there and not worked around here. What only serves to match IntelliJ, su
 - Each change has a branch of its own on top of gpui's `main`, with as many commits as it needs, a test and a release note, as gpui
   asks for. Such a branch can be offered to gpui as it is, and is deleted once gpui has the change.
 - `jolt` is gpui's `main` with all of these branches merged, and those of open pull requests that Jolt needs. Take only what is needed:
-  open ones aren't reviewed yet.
+  open ones aren't reviewed yet, so read them first. It is the repository's default branch.
+- The top of its README says what `jolt` has that gpui doesn't. Change it, in the branch `readme`, with every change merged or dropped.
 - Each state of `jolt` that Jolt uses gets a tag, `jolt-YYYY-MM-DD` (with `.2` and so on for more in a day). `Cargo.toml` has its commit.
   Never move or delete a tag: older versions of Jolt are built from it.
 - To update: rebase each branch on gpui's new `main`, make `jolt` anew from `main` and the branches, push them, tag it, put the commit
@@ -133,6 +134,11 @@ If Cargo can't fetch it by itself, use git's program: `CARGO_NET_GIT_FETCH_WITH_
 | Branch | Change |
 |---|---|
 | `windows-popup-focus` | On Windows, a click on a popup that was opened without the focus leaves it where it is |
+| `wayland-window-shadow` | `Window::set_client_shadow`: a shadow around a window or popup on Wayland |
+| `linux-corner-clip` | `Window::set_corner_clip`: rounds a window's corners on Linux, whatever is drawn in them |
+| gpui's pull request [871](https://github.com/zed-industries/gpui/pull/871) | On Wayland, closing a popup closes the popups opened from it first. In the other order the desktop ends the app |
+| gpui's pull request [1019](https://github.com/zed-industries/gpui/pull/1019) | `WindowKind::AnchoredPopup` on macOS and Windows. Jolt doesn't open such popups there yet |
+| `readme` | The top of the fork's README, which lists all of these |
 
 ## Milestones
 

@@ -114,7 +114,6 @@ impl Render for Satellite {
             window.defer(cx, |window, _| window.remove_window());
         }
         let header = jolt_ui::window_header::titled(self.title.clone(), true, window, cx);
-        let border = jolt_ui::window_header::border(window, cx);
         let resize = jolt_ui::window_header::resize_handler(Default::default(), window, cx);
         let theme = cx.theme();
         div()
@@ -125,7 +124,7 @@ impl Render for Satellite {
             .flex_col()
             .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
             .text_size(theme.ui_font_size)
-            .when_some(border, |frame, border| frame.border_1().border_color(border))
+            .map(|frame| jolt_ui::window_header::bordered(frame, window, cx))
             .children(header)
             .child(div().flex_1().min_h_0().children(frame))
             .children(resize)

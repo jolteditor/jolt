@@ -986,7 +986,6 @@ fn set_min_size(window: &Window, min: Size<Pixels>) {
 impl Render for DialogWrapper {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title_bar = title_bar(self.title.clone(), window, cx);
-        let border = crate::window_header::border(window, cx);
         let resize = crate::window_header::resize_handler(self.set_min_size, window, cx);
         let error = self.error.as_ref().and_then(|error| error(cx));
         let metrics = {
@@ -1178,7 +1177,7 @@ impl Render for DialogWrapper {
             }))
             .children(options_popup)
             .children(blocker)
-            .when_some(border, |dialog, border| dialog.border_1().border_color(border))
+            .map(|dialog| crate::window_header::bordered(dialog, window, cx))
             .children(resize)
     }
 }

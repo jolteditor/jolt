@@ -64,7 +64,6 @@ impl Render for Detached {
         // Where the window manager has no title bars: on Windows and macOS this window has the system's.
         let draws_title = cfg!(not(any(target_os = "windows", target_os = "macos")));
         let title = draws_title.then(|| jolt_ui::window_header::titled(title, false, window, cx)).flatten();
-        let border = title.is_some().then(|| jolt_ui::window_header::border(window, cx)).flatten();
         let resize = title.is_some().then(|| jolt_ui::window_header::resize_handler(Default::default(), window, cx)).flatten();
         let theme = cx.theme();
         let insets = floating_insets(theme);
@@ -98,7 +97,7 @@ impl Render for Detached {
             }))
             .flex()
             .flex_col()
-            .when_some(border, |frame, border| frame.border_1().border_color(border))
+            .when(title.is_some(), |frame| jolt_ui::window_header::bordered(frame, window, cx))
             .children(title)
             .child(content)
             .children(menu)

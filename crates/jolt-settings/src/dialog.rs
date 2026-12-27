@@ -851,7 +851,6 @@ impl Render for SettingsDialog {
         let left = self.render_left(rows, left_width, window, cx).into_any_element();
         let (dragged, moved) = (cx.weak_entity(), cx.weak_entity());
         let title_bar = self.render_title_bar(window, cx);
-        let frame_border = jolt_ui::window_header::border(window, cx);
         let least = gpui::size(WIDTH, HEIGHT);
         let resize = jolt_ui::window_header::resize_handler(least, window, cx);
         div()
@@ -945,7 +944,7 @@ impl Render for SettingsDialog {
             )
             .child(div().h(px(1.)).w_full().flex_none().bg(border))
             .child(self.render_buttons(cx))
-            .when_some(frame_border, |dialog, border| dialog.border_1().border_color(border))
+            .map(|dialog| jolt_ui::window_header::bordered(dialog, window, cx))
             .children(resize)
     }
 }

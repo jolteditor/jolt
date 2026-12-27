@@ -355,6 +355,33 @@ pub fn border(window: &Window, cx: &App) -> Option<Hsla> {
     }
 }
 
+/// How round a window is that draws its own title bar, in the system's units: libadwaita's `--window-radius`, which GNOME's windows
+/// have. IntelliJ leaves these windows square on Linux (docs/fork-candidates.md).
+const CORNER_RADIUS: Pixels = px(15.);
+
+/// The radius of the corners of a frame or dialog, in the system's units. As in libadwaita (`window.csd`) it is none while the window
+/// covers the screen, maximized or in full screen, or is tiled at any side.
+pub fn corner_radius(decorations: Decorations, covers_screen: bool) -> Pixels {
+    match decorations {
+        Decorations::Client { tiling } if !tiling.is_tiled() && !covers_screen => CORNER_RADIUS,
+        _ => px(0.),
+    }
+}
+
+/// Puts the line around the window on `root`, its whole content.
+pub fn bordered<E: Styled + ParentElement>(root: E, window: &Window, cx: &App) -> E {
+    let Some(color) = border(window, cx) else { return root };
+    let root = root.border_1().border_color(color);
+    let radius = corner_radius(window.window_decorations(), window.is_maximized() || window.is_fullscreen());
+    if radius == px(0.) {
+        return root;
+    }
+    // The window's corners are cut off as it is drawn. This is the line along them, which goes over the content: in the root's
+    // place, whose own line it starts from.
+    let corners = div().absolute().inset(px(-1.)).border_1().border_color(color).rounded(radius / crate::ide_scale::factor());
+    root.child(corners)
+}
+
 /// The sides of the window that can't be dragged to resize it; none while the system has a frame of its own for that.
 fn resizable_sides(window: &Window, cx: &App) -> Option<Tiling> {
     look(window, cx).filter(|look| *look != Look::Windows)?;

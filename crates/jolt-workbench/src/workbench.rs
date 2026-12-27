@@ -4569,7 +4569,6 @@ impl Render for Workbench {
         // `createIdeFrame`'s least size, on the screen.
         let least = gpui::size(px(crate::MIN_FRAME_SIZE.0), px(crate::MIN_FRAME_SIZE.1)).map(|side| side / jolt_ui::ide_scale::factor());
         let resize = jolt_ui::window_header::resize_handler(least, window, cx);
-        let frame_border = jolt_ui::window_header::border(window, cx);
         let status_bar = frame_options::shows_status_bar(cx).then(|| self.render_status_bar(window, cx));
         let workbench = cx.weak_entity();
         let on_widget: main_toolbar::WidgetClick = std::rc::Rc::new(move |widget, bounds, window, cx| {
@@ -4896,7 +4895,7 @@ impl Render for Workbench {
             .child(self.menu_bar.clone())
             .children(self.modal_progress.clone())
             .children(blocker)
-            .when_some(frame_border, |frame, border| frame.border_1().border_color(border))
+            .map(|frame| jolt_ui::window_header::bordered(frame, window, cx))
             .children(resize)
     }
 }
