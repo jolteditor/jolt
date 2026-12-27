@@ -88,8 +88,10 @@ pub(super) struct Cell {
 }
 
 /// `listCellRenderer`'s row (`LcrRow`): its cells one after the other `LCR_GAP` apart from the
-/// left, and those aligned right at the end.
-fn lcr_row(left: Vec<Part>, right: Vec<Part>, window: &Window, cx: &App) -> Cell {
+/// left, and those aligned right at the end. In a row too narrow for them the first of those gives
+/// way, down to nothing (`ColumnsSizeCalculator.calculateResizedWidths`: only a cell with an
+/// alignment is resizable); the others keep their width, and what sticks out of the row is cut.
+fn lcr_row(left: Vec<Part>, mut right: Vec<Part>, window: &Window, cx: &App) -> Cell {
     let theme = cx.theme();
     let row_height = f32::from(jolt_ui::current_theme::list::row_height(theme));
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
@@ -114,10 +116,11 @@ fn lcr_row(left: Vec<Part>, right: Vec<Part>, window: &Window, cx: &App) -> Cell
         (placed, (x - LCR_GAP).max(0.))
     };
     let inset = content_inset(cx);
-    let (left, left_width) = lay_out(left);
-    let (right, right_width) = lay_out(right);
-    let gap = if left.is_empty() || right.is_empty() { 0. } else { LCR_GAP };
-    let width = 2. * inset + left_width + gap + right_width;
+    let last = right.split_off(right.len().min(1));
+    let [(left, left_width), (right, right_width), (last, last_width)] = [left, right, last].map(lay_out);
+    let gap = |after: &Vec<_>, before: &Vec<_>| if after.is_empty() || before.is_empty() { 0. } else { LCR_GAP };
+    let (right_gap, last_gap) = (gap(&left, &right), gap(&right, &last));
+    let width = 2. * inset + left_width + right_gap + right_width + last_gap + last_width;
     let draw = move |parts: &[(Part, f32, f32)]| -> Vec<gpui::AnyElement> {
         let draw = |(part, x, width): &(Part, f32, f32)| match part {
             Part::Icon(path, disabled) => {
@@ -142,11 +145,30 @@ fn lcr_row(left: Vec<Part>, right: Vec<Part>, window: &Window, cx: &App) -> Cell
     };
     let painter: CellPainter = Rc::new(move |_, _| {
         div()
-            .relative()
             .size_full()
-            .overflow_hidden()
-            .child(div().absolute().top_0().left(px(inset)).w(px(left_width)).h_full().children(draw(&left)))
-            .child(div().absolute().top_0().right(px(inset)).w(px(right_width)).h_full().children(draw(&right)))
+            .pl(px(inset - TEXT_BORDER))
+            .pr(px(inset))
+            .child(
+                // With the first text's border, which lies outside the row's content (`visualPaddings`).
+                div()
+                    .size_full()
+                    .pl(px(TEXT_BORDER))
+                    .flex()
+                    .overflow_hidden()
+                    .child(div().relative().flex_none().w(px(left_width)).h_full().children(draw(&left)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .pl(px(right_gap))
+                            .flex()
+                            .justify_end()
+                            .overflow_hidden()
+                            .child(div().relative().w(px(right_width)).min_w_0().h_full().overflow_hidden().children(draw(&right))),
+                    )
+                    .child(div().relative().flex_none().ml(px(last_gap)).w(px(last_width)).h_full().children(draw(&last))),
+            )
             .into_any_element()
     });
     Cell { painter, width }

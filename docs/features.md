@@ -2641,6 +2641,7 @@ What the language servers tell about a declaration, in a row of its own above it
     (`HintHelper.setSearchInProgress`).
   - Files: names, folders before them, a line (`name:12`), several selected and opened at once. Names
     are in their Git status's color.
+  - A name too long for its row takes the place at the right from its location, and is cut at the row's end; the mouse over it shows the rest.
   - Folders come after the files; opening one selects it in the Project tool window.
   - Filter: the file types on Files (kept for the project), the sources on All (kept for the app).
     All, None, Invert, several rows at once, resizing. "Reset filter" when it hides every result.
