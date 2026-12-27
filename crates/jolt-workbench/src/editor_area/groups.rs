@@ -419,19 +419,37 @@ impl EditorArea {
         let saved = self.groups.selected.get(&side);
         self.tabs.iter().position(|t| t.in_side(side) && Some(&t.path) == saved).or_else(|| self.tabs.iter().rposition(|t| t.in_side(side)))
     }
-    /// The places of a group's tabs in the area's list.
-    pub(super) fn members(&self, side: usize) -> Vec<usize> {
-        (0..self.tabs.len()).filter(|&index| self.tabs[index].in_side(side)).collect()
+    /// The places of a group's tabs in the area's list, in the order they have while they aren't sorted (`JBTabsImpl.visibleInfos`). New
+    /// tabs get their places in this one, also while it doesn't show.
+    pub(super) fn unsorted_members(&self, side: usize) -> impl Iterator<Item = usize> {
+        (0..self.tabs.len()).filter(move |&index| self.tabs[index].in_side(side))
     }
-    /// Before the tab at `index` leaves the group `side`: selects the one beside it there, if it was.
-    pub(super) fn select_neighbor(&mut self, index: usize, side: usize) {
+    /// The places of a group's tabs in the area's list, in the order in which they show (`JBTabsImpl.getVisibleInfos`).
+    pub(super) fn members(&self, side: usize, cx: &App) -> Vec<usize> {
+        let members = self.unsorted_members(side);
+        if !TabOptions::get(cx).sorted {
+            return members.collect();
+        }
+        // `sortTabsAlphabetically`: the pinned ones, then the others.
+        let mut named: Vec<_> = members.map(|index| (!self.tabs[index].pinned, self.tab_title(index, cx), index)).collect();
+        named.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| jolt_ui::strings::natural_compare(&a.1, &b.1)));
+        named.into_iter().map(|(_, _, index)| index).collect()
+    }
+    /// `EditorWindow.computeIndexToSelect`: another tab becomes the selected one of `side` in place of that at `index`, which goes.
+    pub(super) fn select_neighbor(&mut self, index: usize, side: usize, cx: &App) {
         if self.selected(side) != Some(index) {
             return;
         }
-        let members = self.members(side);
-        let place = members.iter().position(|&member| member == index);
-        if let Some(neighbor) = place.and_then(|place| tab_drag::neighbor(&members, place)) {
-            self.groups.selected.insert(side, self.tabs[neighbor].path.clone());
+        let members = self.members(side, cx);
+        let Some(place) = members.iter().position(|&member| member == index) else { return };
+        let tab_of = |path: &PathBuf| members.iter().copied().find(|&member| member != index && self.tabs[member].path == *path);
+        let next = match TabOptions::get(cx).on_close {
+            NextTab::Left => None,
+            NextTab::Right => members.get(place + 1).copied(),
+            NextTab::Recent => self.history.recent.iter().find_map(tab_of),
+        };
+        if let Some(next) = next.or_else(|| tab_drag::neighbor(&members, place)) {
+            self.groups.selected.insert(side, self.tabs[next].path.clone());
         }
     }
     pub(super) fn choose_side(&mut self, i: usize, side: usize) {
@@ -499,7 +517,7 @@ impl EditorArea {
         let side = tab.side;
         self.note_closed(i, side, cx);
         self.keep_view(i, cx);
-        self.select_neighbor(i, side);
+        self.select_neighbor(i, side, cx);
         if !self.remove_view(i, side) {
             return false;
         }
@@ -545,8 +563,9 @@ impl EditorArea {
     }
 
     pub(super) fn open_in_side(&mut self, dest: usize, path: PathBuf, offset: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let after = self.selected(dest).or(self.active);
-        let index = self.open_tab(dest, after, path, false, window, cx);
+        let selected = self.selected(dest);
+        let was_selected = selected.map(|index| self.tabs[index].path.clone());
+        let index = self.open_tab(dest, selected.or(self.active), path, false, window, cx);
         self.tabs[index].mirror(dest, window, cx);
         self.choose_side(index, dest);
         self.normalize_groups();
@@ -556,7 +575,7 @@ impl EditorArea {
         {
             editor.update(cx, |editor, cx| editor.move_caret_and_center(offset, cx));
         }
-        self.trim_group(dest, cx);
+        self.trim_group(dest, was_selected.as_deref(), cx);
     }
 
     pub(crate) fn tab_action(&mut self, id: &str, i: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -573,6 +592,7 @@ impl EditorArea {
             "PinActiveEditorTab" => {
                 self.tabs[i].preview = false;
                 self.tabs[i].pinned ^= true;
+                self.keep_pinned_first();
             }
             "KeepTabOpen" => self.tabs[i].preview = false,
             "TabList" => self.show_hidden_tabs(side, None, window, cx),
@@ -582,8 +602,12 @@ impl EditorArea {
             "CloseContent" => self.close_tab(i, window, cx),
             "CloseAllEditorsButActive" => self.close_unpinned(side, |other, _| other != i, window, cx),
             "CloseAllEditors" => self.close_where(side, |_, _| true, window, cx),
-            "CloseAllToTheLeft" => self.close_unpinned(side, |other, _| other < i, window, cx),
-            "CloseAllToTheRight" => self.close_unpinned(side, |other, _| other > i, window, cx),
+            "CloseAllToTheLeft" | "CloseAllToTheRight" => {
+                let members = self.members(side, cx);
+                let Some(place) = members.iter().position(|&member| member == i) else { return false };
+                let doomed = if id == "CloseAllToTheLeft" { &members[..place] } else { &members[place + 1..] };
+                self.close_unpinned(side, |other, _| doomed.contains(&other), window, cx);
+            }
             "CloseAllReadonly" => self.close_unpinned(
                 side,
                 |_, path| std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly()),
@@ -671,7 +695,7 @@ impl EditorArea {
                 let i = self.active.unwrap_or(0);
                 self.normalize_groups();
                 self.activate(i, window, cx);
-                self.trim_group(side, cx);
+                self.trim_group(side, None, cx);
             }
             "NextSplitter" | "PrevSplitter" => {
                 let Some(next) = self.groups.layout.beside(side, id == "NextSplitter") else { return false };
@@ -689,7 +713,7 @@ impl EditorArea {
             }
             _ => {
                 let Some(step) = TabStep::of(id) else { return false };
-                let members = self.members(side);
+                let members = self.members(side, cx);
                 let selected = members.iter().position(|member| *member == i).unwrap_or_default();
                 let Some(&tab) = step.target(selected, members.len()).and_then(|target| members.get(target)) else { return false };
                 let place = self.place(cx);

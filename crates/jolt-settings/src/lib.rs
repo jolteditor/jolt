@@ -55,7 +55,7 @@ pub use pages::{
 };
 pub use storage::{
     AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, SearchEverywherePreview, TreePresentation, caches_dir, config_dir, save,
-    saved_theme, search_history, set_editor_settings, use_canary_folders,
+    saved_theme, search_history, set_editor_settings, set_tab_options, use_canary_folders,
 };
 pub use text_diff::{BreadcrumbsPlacement, CONTEXT_RANGES, HighlightPolicy, IgnorePolicy, TextDiffSettings};
 pub use theme_sync::ThemeSync;
@@ -256,4 +256,4 @@ fn open_dialog_now(project: Option<(SharedString, PathBuf)>, filter: &'static st
     })
     .detach();
 }
-pub use pages::TabOptions;
+pub use pages::{NextTab, TabOptions};

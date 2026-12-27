@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use jolt_ui::action_toolbar::BUTTON_WIDTH;
 
+use super::tab_rows::{Place, Rows};
+
 /// `DEADZONE_FOR_DECLARE_TAB_HIDDEN`: a tab cut off by no more than this isn't hidden.
 const HIDDEN_DEADZONE: f32 = 10.;
 /// `JBTabsImpl.tabHGap`: labels overlap by the border's thickness.
@@ -122,6 +124,115 @@ impl SingleRow {
     }
 }
 
+/// `JBTabsImpl.effectiveLayout`.
+pub(super) enum TabsLayout {
+    Single(SingleRow),
+    Rows(Rows),
+}
+
+impl TabsLayout {
+    pub fn vertical(&self) -> bool {
+        matches!(self, Self::Single(row) if row.vertical)
+    }
+
+    /// Along the row or column.
+    pub fn room(&self) -> f32 {
+        match self {
+            Self::Single(row) => row.room,
+            Self::Rows(rows) => rows.room,
+        }
+    }
+
+    /// `getActionsInsets` before and after the buttons.
+    pub fn actions(&self) -> (f32, f32) {
+        match self {
+            Self::Single(row) => row.actions,
+            Self::Rows(rows) => rows.actions,
+        }
+    }
+
+    pub fn row_count(&self) -> usize {
+        match self {
+            Self::Single(_) => 1,
+            Self::Rows(rows) => rows.count(),
+        }
+    }
+
+    /// The same with another length of the rows.
+    pub fn row_count_in(&self, room: f32) -> usize {
+        match self {
+            Self::Single(_) => 1,
+            Self::Rows(rows) => Rows { room, ..rows.clone() }.count(),
+        }
+    }
+
+    /// The row with the button that lists the hidden labels, if there is one (`moreRect`).
+    pub fn more(&self) -> Option<usize> {
+        match self {
+            Self::Single(row) => row.overflows().then_some(0),
+            Self::Rows(rows) => rows.lay_out(0.).more.map(|(row, _)| row),
+        }
+    }
+
+    /// How long the part that scrolls is, and how much of it shows (`LayoutPassInfo`).
+    fn lengths(&self) -> (f32, f32) {
+        match self {
+            Self::Single(row) => (row.required(), row.extent()),
+            Self::Rows(rows) => {
+                let layout = rows.lay_out(0.);
+                (layout.required, layout.extent)
+            }
+        }
+    }
+
+    /// How far the scroll bar scrolls it.
+    pub fn most(&self) -> f32 {
+        match self {
+            Self::Single(row) => row.most(),
+            Self::Rows(_) => {
+                let (required, extent) = self.lengths();
+                (required - extent).max(0.)
+            }
+        }
+    }
+
+    /// How far the layout lets it go. Rows leave that to the scroll bar.
+    pub fn layout_most(&self) -> f32 {
+        match self {
+            Self::Single(row) => row.layout_most(),
+            Self::Rows(_) => self.lengths().0,
+        }
+    }
+
+    pub fn scrolled_to(&self, selected: usize, offset: f32) -> f32 {
+        match self {
+            Self::Single(row) => row.scrolled_to(selected, offset),
+            Self::Rows(rows) => rows.scrolled_to(selected, offset),
+        }
+    }
+
+    pub fn places(&self, offset: f32) -> Vec<Option<Place>> {
+        match self {
+            Self::Single(row) => {
+                let place = |along| Place { row: 0, along, insets: None };
+                row.places(offset).into_iter().map(|along| along.map(place)).collect()
+            }
+            Self::Rows(rows) => rows.lay_out(offset).places.into_iter().map(Some).collect(),
+        }
+    }
+
+    /// `isTabHidden`: cut off by more than a little.
+    pub fn is_hidden(&self, index: usize, place: Option<&Place>) -> bool {
+        match self {
+            Self::Single(row) => row.is_hidden(index, place.map(|place| &place.along)),
+            Self::Rows(rows) => place.is_none_or(|place| {
+                let length = place.along.end - place.along.start;
+                place.along.start < -HIDDEN_DEADZONE || length < rows.preferred(index, place) - HIDDEN_DEADZONE
+            }),
+        }
+    }
+}
+
 /// `JBTabsImpl.scrollBarModel`, a `BoundedRangeModel`: the value and the extent stay within the maximum, and each is set as far as
 /// the others let it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -132,14 +243,15 @@ pub(super) struct ScrollModel {
 }
 
 impl ScrollModel {
-    /// `updateScrollBarModel`: takes over how far the layout has scrolled `row`, or as much of it as the extent of the layout
+    /// `updateScrollBarModel`: takes over how far the layout has scrolled, or as much of it as the extent of the layout
     /// before allows. So a row that shrinks scrolls no further than the bar does (`SingleRow::most`), but one that grows may stay
     /// scrolled as far as its layout lets it, and then its extent is less.
-    pub fn update(&mut self, row: &SingleRow, offset: f32) -> f32 {
-        self.maximum = row.required();
+    pub fn update(&mut self, layout: &TabsLayout, offset: f32) -> f32 {
+        let (maximum, extent) = layout.lengths();
+        self.maximum = maximum;
         self.extent = self.extent.min(self.maximum);
         self.value = offset.min(self.maximum - self.extent).max(0.);
-        self.extent = row.extent().min(self.maximum - self.value);
+        self.extent = extent.min(self.maximum - self.value);
         self.value
     }
 }
@@ -211,8 +323,8 @@ mod tests {
         let sized = |room| SingleRow { room, ..row() };
         let mut model = ScrollModel::default();
         let mut show = |room, offset: f32| {
-            let row = sized(room);
-            (model.update(&row, offset.min(row.layout_most())) - row.most(), row.extent() - model.extent)
+            let (most, extent, row) = (sized(room).most(), sized(room).extent(), TabsLayout::Single(sized(room)));
+            (model.update(&row, offset.min(row.layout_most())) - most, extent - model.extent)
         };
         // At its end.
         let end = sized(720.).most();

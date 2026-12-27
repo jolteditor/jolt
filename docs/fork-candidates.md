@@ -1095,6 +1095,33 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `Strip::drop_index` in `tab_strip.rs`.
 - **Fork:** find the place in the row as it is without that label.
 
+### The backgrounds of tabs that shrink have different widths
+
+- **IntelliJ:** `IslandsTabPainterAdapter.calcTabLabelWidth` ends a tab's background after its content. Where tabs shrink a little, the room
+  of the close button goes to the name, and one whose name needs less has a background narrower than the tab.
+- **Jolt:** `TabGeometry::layout` in `crates/jolt-workbench/src/editor_area.rs`.
+- **Fork:** draw it over the whole tab.
+
+### Tabs that shrink count an icon that isn't shown
+
+- **IntelliJ:** `CompressibleTabsRow.createTabInsets` takes the gap between icon and name also with "Show file icon" off, so that the tabs
+  end up shorter than they need to be.
+- **Jolt:** `TabInsets` in `crates/jolt-workbench/src/editor_area/tab_rows.rs`.
+- **Fork:** leave the gap out then.
+
+### A tab longer than the first row leaves that empty
+
+- **IntelliJ:** `WrapMultiRowLayout.doSplitToRows` starts a new row before a tab that doesn't fit, also if none is in the row yet.
+- **Jolt:** `Rows::split` in `tab_rows.rs`.
+- **Fork:** put at least one tab in each row, and cut it off.
+
+### Only a row of pinned tabs at the top pins a tab dropped at its end
+
+- **IntelliJ:** `DockableEditorTabbedContainer.add` sets `dropInPinnedRow` for tabs above the editor alone. Below it the tab goes first among
+  the ones that aren't pinned, in the other row.
+- **Jolt:** `DropPlace::in_pinned_row` in `tab_drag.rs`.
+- **Fork:** the same for both.
+
 ### A pinned tab changes places with another
 
 - **IntelliJ:** `JBTabsImpl.groupPinnedFirst` swaps a pinned tab with the first one that isn't, which lands where the pinned

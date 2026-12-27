@@ -11,7 +11,7 @@ mod default_exclusions;
 mod editor_appearance;
 mod editor_general;
 mod tabs;
-pub use tabs::{TabOptions, TabsPage};
+pub use tabs::{NextTab, TabOptions, TabsPage};
 mod diff;
 mod file_encodings;
 mod folding;

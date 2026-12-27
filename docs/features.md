@@ -2101,7 +2101,7 @@ What the language servers tell about a declaration, in a row of its own above it
 #### Editor tabs and splits
 
 - **Works:**
-  - The tab menu; 7 of IntelliJ's tab options in Settings.
+  - The tab menu; IntelliJ's tab options in Settings, all of them.
   - The ⋮ button's menu: recent files and places, Go to File, closing, reopening, bookmarking the open tabs, splits, the settings.
   - Reopen Closed Tab opens the tabs closed in that split, the last one first, where they were.
   - Tabs, the frame's title and detached windows' titles show the folders that differ for open files
@@ -2110,12 +2110,16 @@ What the language servers tell about a declaration, in a row of its own above it
     narrower by dragging its edge (75 at least), which each group remembers.
   - Tabs that don't fit scroll with the wheel or the thin bar over them, and go back to the selected one 2 s after the
     pointer left. Those cut off fade out; a hovered or pinned one in a column keeps its button and fades its name.
+  - Instead of scrolling, they can shrink, or go on in further rows; pinned ones can have a row of their own.
   - The arrow button and Window | Editor Tabs | Show Hidden Tabs list the hidden ones, with their close and pin buttons.
   - Pinned tabs come first. Unpinning by the pin; ⌥-click on the close button closes the others.
   - Dragging a tab along its row or column: the others make room for it as it goes. Dragged out, it goes to any place in a
     row, to another group, to a side of an editor, which splits it, or into a window of its own; a label or a shaded area shows
     where. Escape cancels it, and so does releasing ⌥ where only ⌥ may drag.
-  - A closed tab passes the selection to the one before it.
+  - Tabs sorted by name, until one is dragged: a notification offers to sort them again, or always. Opening new ones at the end.
+  - A closed tab passes the selection to the one before it, the one after it, or the one used last, as chosen in Settings. Over the tab
+    limit the ones used least go first, or the unchanged ones; a lower limit applies at once.
+  - The dot on tabs with unsaved changes and the tooltips can be turned off.
   - The divider between groups sits on whole pixels and stops at the groups' least sizes.
   - Going round the splits (⌥⇥, ⌥⇧⇥), stretching one to a side, and Maximize Editor / Normalize Splits, which moves the dividers
     over 350 ms.
@@ -2135,6 +2139,9 @@ What the language servers tell about a declaration, in a row of its own above it
   dragging along, out, between groups and into splits, with the tabs at each side,
   pinned, cut off and scrolled, in light and dark; the divider at every step. In Jolt only: ⌥-click, the names' settings row,
   detached windows, tooltips hiding on a press or a drag, and the new group taking the focus.
+  - The options: 4 to 28 tabs that shrink, in up to 11 rows and with a pinned row, above, below and beside the editor, hovered, in
+    narrow frames, with splits, in light and dark; dragging within and between rows; the wheel and the bar over two rows; the order
+    while sorted, after dragging and after sorting ends; what is selected after closing; both limits; the Settings page in every state.
   - Stretching, maximizing and normalizing two, three and nested splits; the Editor Tabs menu in each, and from a tool window; tabs clicked
     once to four times, with ⇧, ⌥, ⌘ and the middle button, released elsewhere; preview tabs; the close button clicked twice;
     tab steps in the Project and Problems windows. In light.
@@ -2144,10 +2151,13 @@ What the language servers tell about a declaration, in a row of its own above it
   - On screen, as the screen was locked: the list's edges and the image of a dragged tab. The editor's scroll bar was
     darker in the reference at times then, for no known reason.
   - Tabs with a file color, themes without islands, Linux and Windows.
+  - Several rows in detached windows, and dragging tabs between rows below the editor and another group.
   - Opening again: preview tabs, wrapped lines, files with a server.
   - Where ⌥⇥ goes: ported from the source only, as the reference doesn't move the focus while in the background. Tab steps in Find and
     Hierarchy.
 - **Differs:**
+  - Tabs with unsaved changes have their dot unless turned off; IntelliJ shows none unless turned on.
+  - A sorted tab dropped back on its own place: IntelliJ shows the tabs unsorted until something lays them out again.
   - A file pinned in one group is pinned in the others too, and moving it in one group moves it in the others.
   - Unsplitting beyond the tab limit closes the least recently used tabs; IntelliJ leaves out those added last.
   - Opening a file that is open in a detached window goes to that window; IntelliJ opens it in the active group too, except from
@@ -2157,8 +2167,6 @@ What the language servers tell about a declaration, in a row of its own above it
     how many steps the movement had.
 - **Missing:**
   - A detached window's tab can only go back as a whole: not to a place or side of a group, nor into another window.
-  - Tabs in several rows, pinned tabs in a row of their own, sorting by name, opening new tabs at the end, "Mark modified"
-    with an asterisk, turning tooltips off, and the page's closing policy.
   - The buttons for editor and preview beside a Markdown file's tabs.
   - IntelliJ's advanced settings for a double click on a tab: doing nothing, or maximizing the split too.
   - Detached windows hold a single tab: no dropping other tabs in, no splits; only closing, saving,
@@ -3805,8 +3813,6 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     live and postfix templates.
   - Git: an error on a protected branch whose pattern isn't valid (`validateProtectedBranchesPatterns`), and the patterns from GitHub
     in grey after the user's own.
-  - Editor Tabs: tabs in one row that shrink, or in several; pinned tabs in their own row; Mark modified; Show full path on mouse
-    hover; the tab order; the opening policy but for the preview tab, and the closing policy.
   - Code Folding: the JSON group. HTML colors: the levels of the tag tree. Keymap: the groups Tool Windows, External Tools,
     External Build Systems and Debugger Actions. Actions on Save: Rearrange code, Update copyright, Build project and
     the choice of an inspection profile.

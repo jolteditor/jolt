@@ -24,7 +24,7 @@ impl EditorArea {
         if tab.is_diff() {
             return;
         }
-        let place = self.tabs[..index].iter().filter(|tab| tab.in_side(side)).count();
+        let place = self.members(side, cx).iter().position(|&member| member == index).unwrap_or_default();
         self.closed.push(ClosedTab { path: tab.path.clone(), side, index: place, pinned: tab.pinned });
         if self.closed.iter().filter(|old| old.side == side).count() >= jolt_settings::view_modes::tab_limit(cx)
             && let Some(oldest) = self.closed.iter().position(|old| old.side == side)
@@ -63,6 +63,7 @@ impl EditorArea {
             return;
         }
         let place = self.place(cx);
+        let was_selected = self.selected(side).map(|index| self.tabs[index].path.clone());
         let index = match self.tabs.iter().position(|tab| tab.path == old.path) {
             Some(index) if self.tabs[index].in_side(side) => index,
             Some(index) => {
@@ -85,7 +86,7 @@ impl EditorArea {
         self.choose_side(index, side);
         self.activate(index, window, cx);
         self.left_tab(place);
-        self.trim_group(side, cx);
+        self.trim_group(side, was_selected.as_deref(), cx);
     }
 
     /// The closed tabs of groups that are gone go with them. The last group of all stays, empty, as the first one.

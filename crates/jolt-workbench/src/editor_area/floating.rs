@@ -293,7 +293,7 @@ impl EditorArea {
                     area.update(cx, |area, cx| {
                         let Some(i) = area.tabs.iter().position(|t| t.path == path && t.in_side(source)) else { return };
                         area.choose_side(i, source);
-                        area.select_neighbor(i, source);
+                        area.select_neighbor(i, source, cx);
                         let tab = &mut area.tabs[i];
                         tab.preview = false;
                         tab.side = side;

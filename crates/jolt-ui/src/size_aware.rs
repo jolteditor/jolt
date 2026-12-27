@@ -15,6 +15,67 @@ pub fn with_allocation<R: IntoElement>(build: impl FnOnce(Bounds<Pixels>, &mut W
     SizeAware(Some(move |bounds, window: &mut Window, cx: &mut App| build(bounds, window, cx).into_any_element()))
 }
 
+/// Room as wide as the parent, and as high as `height` says for that width.
+pub fn height_for_width(height: impl Fn(Pixels) -> Pixels + 'static) -> impl IntoElement {
+    HeightForWidth(Some(height))
+}
+
+struct HeightForWidth<F>(Option<F>);
+
+impl<F: Fn(Pixels) -> Pixels + 'static> Element for HeightForWidth<F> {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        _: &mut App,
+    ) -> (LayoutId, ()) {
+        let height = self.0.take().expect("the element is laid out once");
+        let style = Style { size: Size { width: relative(1.).into(), height: gpui::Length::Auto }, ..Default::default() };
+        let measure = move |known: Size<Option<Pixels>>, available: Size<AvailableSpace>, _: &mut Window, _: &mut App| {
+            let width = known.width.unwrap_or(match available.width {
+                AvailableSpace::Definite(width) => width,
+                AvailableSpace::MinContent | AvailableSpace::MaxContent => Pixels::ZERO,
+            });
+            size(width, known.height.unwrap_or_else(|| height(width)))
+        };
+        (window.request_measured_layout(style, measure), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+}
+
 struct SizeAware<F>(Option<F>);
 
 impl<F: FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> AnyElement + 'static> Element for SizeAware<F> {

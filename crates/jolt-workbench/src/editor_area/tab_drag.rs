@@ -4,6 +4,7 @@
 // - platform/platform-api/src/com/intellij/ui/tabs/TabsUtil.java
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/DragHelper.java
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/JBTabsImpl.kt
+// - platform/platform-api/src/com/intellij/ui/tabs/impl/multiRow/MultiRowLayout.kt
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/singleRow/SingleRowLayout.java
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/singleRow/SingleRowLayoutStrategy.java
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/DockableEditorTabbedContainer.kt
@@ -18,8 +19,11 @@ use std::ops::Range;
 
 use gpui::{MouseMoveEvent, MouseUpEvent, Point, WeakEntity};
 use jolt_ui::UiSettings;
+use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType};
+use jolt_ui::popup_menu::ActionTexts;
 
 use super::groups::DragImage;
+use super::tab_rows::Place;
 use super::tab_strip::{Strip, TabButton};
 use super::*;
 
@@ -55,13 +59,14 @@ enum Stage {
 
 /// A tab moving along its row or column.
 struct Along {
-    /// How far from the label's start it was pressed (`myHoldDelta`).
-    hold: f32,
+    /// How far from the label's start and its top it was pressed (`myHoldDelta`).
+    hold: (f32, f32),
     /// Where the label is, and how long it was when it was pressed (`dragRec`), which may be more than it is in its new place.
     start: f32,
     length: f32,
-    /// Where its place in the row is (`dragOriginalRec`).
+    /// Where its place in the row is (`dragOriginalRec`), and the top of that row.
     place: Range<f32>,
+    top: f32,
 }
 
 impl TabDrag {
@@ -96,9 +101,23 @@ pub(super) struct DropPlace {
     pub side: usize,
     pub index: Option<usize>,
     pub zone: Option<Zone>,
+    /// Whether the pointer is in the row that only pinned tabs are in (`dropInPinnedRow`).
+    pub in_pinned_row: bool,
 }
 
 impl DropPlace {
+    /// `index` without the dragged tab, which was at the place `start` of the group `from`, and has left it by then.
+    fn place_without(self, start: usize, from: usize) -> Option<usize> {
+        self.index.map(|place| if self.side == from && start < place { place - 1 } else { place })
+    }
+
+    /// `DockableEditorTabbedContainer.isSameWindowCenterDrop`: nothing happens to a tab dropped over the middle of its own group's
+    /// editors, or on its own place unless that says whether it is pinned.
+    fn keeps(self, start: usize, from: usize, options: &TabOptions) -> bool {
+        let is_own_place = || !options.pinned_apart && self.place_without(start, from).is_none_or(|place| place == start);
+        self.side == from && (self.zone == Some(Zone::Center) || self.zone.is_none() && is_own_place())
+    }
+
     /// `JBTabsImpl.doLayout`: where the label for the dragged tab shows among a group's `count` labels, of which the one at
     /// `same` is the same file's.
     pub fn label(self, count: usize, same: Option<usize>) -> Option<usize> {
@@ -261,6 +280,8 @@ impl EditorArea {
             cx.notify();
             return;
         };
+        let Place { row, along: place, .. } = place;
+        let top = strip.row_y(row);
         let length = place.end - place.start;
         let start = if let Stage::Along(along) = &drag.stage { along.start } else { place.start };
         if strip.is_drag_out(start + length, by, self.column_width(drag.side, &strip.labels)) {
@@ -287,37 +308,51 @@ impl EditorArea {
         cx.notify();
         let Stage::Along(along) = &mut drag.stage else {
             // The first event doesn't move it yet.
-            drag.stage = Stage::Along(Along { hold: strip.along(drag.pressed) - place.start, start: place.start, length, place });
+            let hold = (strip.along(drag.pressed) - place.start, strip.across(drag.pressed) - top);
+            drag.stage = Stage::Along(Along { hold, start: place.start, length, place, top });
             return;
         };
-        let start = strip.fit(strip.along(position) - along.hold, along.length);
+        let start = strip.fit(strip.along(position) - along.hold.0, along.length);
         let before = std::mem::replace(&mut along.start, start);
         let labels = self.met_labels(&strip, index, before..before + length, cx);
-        if let Some(target) = most_overlapping(&labels, index, start..start + along.length, &along.place) {
+        let dragged = Dragged {
+            tab: index,
+            along: start..start + along.length,
+            top: strip.fit_across(strip.across(position) - along.hold.1),
+            height: strip.row_height(),
+            place: along.place.clone(),
+            place_top: along.top,
+        };
+        if let Some(target) = most_overlapping(&labels, &dragged) {
             // `JBTabsImpl.reallocate`.
             self.move_tab(index, target);
             self.keep_pinned_first();
             let strip = self.strip(drag.side, window, cx);
             let index = self.tabs.iter().position(|tab| tab.in_side(drag.side) && tab.path == drag.path);
-            let place = strip.zip(index).and_then(|(strip, index)| strip.places[strip.label_of(index)?].clone());
-            along.place = place.unwrap_or(0. ..0.);
+            let place = strip.zip(index).and_then(|(strip, index)| {
+                let Place { row, along, .. } = strip.places[strip.label_of(index)?].clone()?;
+                Some((along, strip.row_y(row)))
+            });
+            (along.place, along.top) = place.unwrap_or((0. ..0., 0.));
         }
     }
 
     /// The tabs of a row whose labels the tab `dragged` can meet, itself at `place`, those on top first.
     fn met_labels(&self, strip: &Strip, dragged: usize, place: Range<f32>, cx: &App) -> Vec<MetLabel> {
         let options = TabOptions::get(cx);
+        let selected = self.selected(self.groups.dragged.as_ref().map_or_else(|| self.side(), |drag| drag.side));
         let mut labels = vec![];
         for (label, bounds) in strip.labels.iter().zip(&strip.places) {
-            let (Some(tab), Some(bounds)) = (label.tab, bounds) else { continue };
+            let (Some(tab), Some(Place { row, along: bounds, .. })) = (label.tab, bounds) else { continue };
             let bounds = if tab == dragged { place.clone() } else { bounds.clone() };
             // In a column no button is in the middle of a label.
-            let button = TabButton::of(&self.tabs[tab], &options).filter(|_| !strip.row.vertical).map(|_| {
-                let given = strip.given(&bounds, &label.geometry);
-                let start = bounds.start + f32::from(label.geometry.layout(given, &options, self.tabs[tab].pinned, false).close_x);
-                start..start + f32::from(TabGeometry::ICON_SIZE)
+            let button = TabButton::of(&self.tabs[tab], &options).filter(|_| !strip.layout.vertical()).and_then(|_| {
+                let state = TabState { pinned: self.tabs[tab].pinned, hovered: false, selected: selected == Some(tab) };
+                let layout = label.geometry.layout(strip.given(&bounds, &label.geometry), &options, state);
+                let start = bounds.start + f32::from(layout.close_x?);
+                Some(start..start + f32::from(TabGeometry::ICON_SIZE))
             });
-            labels.push(MetLabel { tab, bounds, button });
+            labels.push(MetLabel { tab, bounds, top: strip.row_y(*row), button });
         }
         labels.sort_by_key(|label| std::cmp::Reverse(self.tabs[label.tab].order));
         labels
@@ -384,7 +419,9 @@ impl EditorArea {
             Some(_) => None,
             None => Zone::at(position, bounds),
         };
-        Some(DropPlace { side, index, zone })
+        // A row of theirs at the bottom doesn't count.
+        let in_pinned_row = options.pinned_apart && options.placement == 0 && (0. ..strip.row_height()).contains(&strip.across(position));
+        Some(DropPlace { side, index, zone, in_pinned_row })
     }
 
     /// `DockableEditorTabbedContainer.getTabsAt`: the group at a point, or the one whose row is a little farther on.
@@ -417,14 +454,23 @@ impl EditorArea {
         }
         self.point_at_tabs(position, window, cx);
         cx.notify();
+        let target = self.groups.target.take();
+        let index = self.tabs.iter().position(|tab| tab.in_side(drag.side) && tab.path == drag.path);
+        // Its place among the shown ones, before they are no longer sorted.
+        let start = self.members(drag.side, cx).iter().position(|&member| Some(member) == index).unwrap_or_default();
+        // `MyDragSession.process`: not for a window of its own, nor over the middle of an editor. Nor for a tab that stays
+        // (`dragOutFinished`).
+        let is_kept = |target: DropPlace| target.zone == Some(Zone::Center) || target.keeps(start, drag.side, &TabOptions::get(cx));
+        let keeps_order = matches!(drag.stage, Stage::Out) && target.is_none_or(is_kept);
+        if !matches!(drag.stage, Stage::Cancelled) && !keeps_order {
+            self.stop_sorting(window, cx);
+        }
         if matches!(drag.stage, Stage::Out) {
-            let target = self.groups.target.take();
             if let Some(target) = target {
                 // `resetDropOver`.
                 self.settle_labels(target.side, window, cx);
             }
             self.groups.image = None;
-            let index = self.tabs.iter().position(|tab| tab.in_side(drag.side) && tab.path == drag.path);
             cx.stop_active_drag(window);
             if let Some(index) = index {
                 if let Some(source) = dock_to {
@@ -432,7 +478,7 @@ impl EditorArea {
                         self.dock(drag.side, source, cx);
                     }
                 } else if let Some(target) = target {
-                    self.drop_tab(index, drag.side, target, window, cx);
+                    self.drop_tab((index, start), drag.side, target, window, cx);
                 } else {
                     self.choose_side(index, drag.side);
                     self.detach(index, Some(position), window, cx);
@@ -443,41 +489,61 @@ impl EditorArea {
         true
     }
 
-    /// `EditorTabbedContainerDragOutDelegate.dragOutFinished` and `DockableEditorTabbedContainer.add`: the tab at `index` leaves
-    /// the group `from`, and opens in its new place.
-    fn drop_tab(&mut self, index: usize, from: usize, target: DropPlace, window: &mut Window, cx: &mut Context<Self>) {
-        let members = self.members(from);
-        let Some(start) = members.iter().position(|&member| member == index) else { return };
+    /// `DragHelper.disableSortingIfNeed`: tabs that were dragged stay where they are from now on, unless the user wants them sorted
+    /// always.
+    fn stop_sorting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let options = TabOptions::get(cx);
+        if !options.sorted || options.keep_sorted {
+            return;
+        }
+        jolt_settings::set_tab_options(TabOptions { sorted: false, ..options }, cx);
+        let text = |key: &str| ActionTexts::message("messages.IdeBundle", key, &[], cx).unwrap_or_default();
+        let title = text("alphabetical.mode.is.on.notification");
+        let mut notification = Notification::new("System Messages", title, "", NotificationType::Information);
+        let sort = |always: bool| {
+            move |_: &mut Window, cx: &mut App| {
+                let options = TabOptions::get(cx);
+                jolt_settings::set_tab_options(TabOptions { sorted: true, keep_sorted: options.keep_sorted || always, ..options }, cx);
+            }
+        };
+        notification.actions.push(NotificationAction::expiring(text("editor.tabs.enable.sorting"), sort(false)));
+        notification.actions.push(NotificationAction::expiring(text("editor.tabs.always.keep.sorting"), sort(true)));
+        crate::workbench::notify(window, notification, cx);
+    }
+
+    /// `EditorTabbedContainerDragOutDelegate.dragOutFinished` and `DockableEditorTabbedContainer.add`: the tab at `index`, whose label
+    /// was at the place `start` of the group `from`, leaves that, and opens in its new place.
+    fn drop_tab(&mut self, (index, start): (usize, usize), from: usize, target: DropPlace, window: &mut Window, cx: &mut Context<Self>) {
+        if target.keeps(start, from, &TabOptions::get(cx)) {
+            return;
+        }
         let stays = target.side == from;
         let was_selected = self.selected(from) == Some(index);
         let pinned = self.tabs[index].pinned;
-        // Counted without the tab, which has left its place by then.
-        let place = target.index.map(|place| if stays && start < place { place - 1 } else { place });
-        // `isSameWindowCenterDrop`.
-        let is_own_place = target.zone.is_none() && place.is_none_or(|place| place == start);
-        if stays && (target.zone == Some(Zone::Center) || is_own_place) {
-            return;
-        }
+        let place = target.place_without(start, from);
+        let others = self.members(target.side, cx).into_iter().filter(|&member| !stays || member != index);
+        let others: Vec<_> = others.map(|member| self.tabs[member].pinned).collect();
+        let after_pinned = place.and_then(|place| others.get(place.checked_sub(1)?)) == Some(&true);
+        let joins_pinned = target.in_pinned_row && after_pinned;
+        // `isDroppedToOriginalPlace`.
+        let keeps_pin = pinned && stays && place == Some(start);
         let (dest, pin) = match target.zone.filter(|zone| *zone != Zone::Center) {
             // `splitOnDrop`.
             Some(zone) => {
                 let (down, before) = (matches!(zone, Zone::Top | Zone::Bottom), matches!(zone, Zone::Left | Zone::Top));
                 (self.groups.add(target.side, down, before), pinned)
             }
-            None => {
-                let others = self.members(target.side).into_iter().filter(|&member| !stays || member != index);
-                let others: Vec<_> = others.map(|member| self.tabs[member].pinned).collect();
-                (target.side, is_pinned_at(place, &others, pinned))
-            }
+            None => (target.side, joins_pinned || keeps_pin || is_pinned_at(place, &others, pinned)),
         };
         // On a side of its own group it leaves that for a new one.
         let stays = dest == from;
         if !stays {
-            self.select_neighbor(index, from);
+            self.select_neighbor(index, from, cx);
         }
         let path_of = |area: &Self, index: usize| area.tabs[index].path.clone();
         let active = self.active.map(|active| path_of(self, active));
         let selected = self.selected(dest).map(|index| path_of(self, index));
+        let selected_before = selected.clone();
         let place_of = |area: &Self, path: Option<PathBuf>| area.tabs.iter().position(|tab| Some(&tab.path) == path.as_ref());
         self.choose_side(index, from);
         let index = if !stays && self.tabs[index].in_side(dest) {
@@ -490,7 +556,7 @@ impl EditorArea {
             self.active = place_of(self, active.clone());
             self.settle_labels(from, window, cx);
             (tab.side, tab.pinned, tab.preview, tab.order) = (dest, pin, false, added_order());
-            let members = self.members(dest);
+            let members: Vec<_> = self.unsorted_members(dest).collect();
             let after = |index: usize| index + 1;
             let index = match place {
                 Some(place) if place < members.len() => members[place],
@@ -510,7 +576,7 @@ impl EditorArea {
         }
         self.activate(index, window, cx);
         if !stays {
-            self.trim_group(dest, cx);
+            self.trim_group(dest, selected_before.as_deref(), cx);
         }
     }
 
@@ -535,28 +601,50 @@ impl EditorArea {
     }
 }
 
-/// A label that a dragged one can meet, on the axis of its row.
+/// A label that a dragged one can meet: where it is on the axis of its row, and the top of that row.
 struct MetLabel {
     tab: usize,
     bounds: Range<f32>,
+    top: f32,
     button: Option<Range<f32>>,
 }
 
-/// `DragHelper.findMostOverlapping`: the tab to change places with, looked for at both ends of the dragged one, which gets
-/// `to` a new place from the `place` that it has in the row. Across the row there is none to find, as the labels are as high as it.
-fn most_overlapping(labels: &[MetLabel], dragged: usize, to: Range<f32>, place: &Range<f32>) -> Option<usize> {
-    let Range { start, end } = to;
-    let free = if start < place.start { place.end - end } else { start - place.start };
+/// The label of a dragged tab.
+struct Dragged {
+    tab: usize,
+    /// Where it gets to (`dragRec`).
+    along: Range<f32>,
+    top: f32,
+    height: f32,
+    /// The place that it has among the others (`dragOriginalRec`).
+    place: Range<f32>,
+    place_top: f32,
+}
+
+/// `DragHelper.findMostOverlapping`: the tab to change places with, looked for at both ends of the dragged one, else above and
+/// below it.
+fn most_overlapping(labels: &[MetLabel], dragged: &Dragged) -> Option<usize> {
+    let &Dragged { along: Range { start, end }, top, height, ref place, .. } = dragged;
     // `findLabel`: what is on top there, but neither the dragged label, where it was until now, nor a button.
-    let label_at = |at: f32| {
-        let label = labels.iter().find(|label| label.bounds.contains(&at))?;
-        (label.tab != dragged && !label.button.as_ref().is_some_and(|button| button.contains(&at))).then_some(label)
+    let label_at = |(at, across): (f32, f32)| {
+        let is_there = |label: &&MetLabel| label.bounds.contains(&at) && (label.top..label.top + height).contains(&across);
+        let label = labels.iter().find(is_there)?;
+        (label.tab != dragged.tab && !label.button.as_ref().is_some_and(|button| button.contains(&at))).then_some(label)
     };
-    let overlap = |label: &MetLabel| end.min(label.bounds.end) - start.max(label.bounds.start);
-    // Not one that is much longer than the way it went.
-    let fits = |label: &&MetLabel| label.bounds.end - label.bounds.start <= free + free * 0.3;
-    let candidates = [start, end].into_iter().filter_map(label_at).filter(fits);
-    candidates.reduce(|most, other| if overlap(other) > overlap(most) { other } else { most }).map(|label| label.tab)
+    let overlap = |label: &MetLabel| {
+        let along = end.min(label.bounds.end) - start.max(label.bounds.start);
+        along.max(0.) * ((top + height).min(label.top + height) - top.max(label.top)).max(0.)
+    };
+    let most = |points: [(f32, f32); 2], length: &dyn Fn(&MetLabel) -> f32, free: f32| {
+        // Not one that is much longer than the way it went.
+        let labels = points.into_iter().filter_map(label_at).filter(|label| length(label) <= free + free * 0.3);
+        labels.reduce(|most, other| if overlap(other) > overlap(most) { other } else { most }).map(|label| label.tab)
+    };
+    let free = if start < place.start { place.end - end } else { start - place.start };
+    let middle = top + (height / 2.).floor();
+    let beside = most([(start, middle), (end, middle)], &|label| label.bounds.end - label.bounds.start, free);
+    let center = start + ((end - start) / 2.).floor();
+    beside.or_else(|| most([(center, top), (center, top + height)], &|_| height, (top - dragged.place_top).abs()))
 }
 
 /// Whether a tab dropped before the one at `place` is pinned there (`DockableEditorTabbedContainer.add`): among the pinned ones it
@@ -595,28 +683,42 @@ mod tests {
     /// Tabs 100 long with their buttons at 78, overlapping by 1; the later ones on top. The tab 1 was at `before` until now.
     fn labels(before: f32) -> Vec<MetLabel> {
         let bounds = |tab: usize| if tab == 1 { before..before + 100. } else { tab as f32 * 99. ..tab as f32 * 99. + 100. };
-        let label = |tab| MetLabel { tab, bounds: bounds(tab), button: Some(bounds(tab).start + 78. ..bounds(tab).start + 94.) };
+        let button = |tab: usize| bounds(tab).start + 78. ..bounds(tab).start + 94.;
+        let label = |tab| MetLabel { tab, bounds: bounds(tab), top: 0., button: Some(button(tab)) };
         (0..4).rev().map(label).collect()
+    }
+
+    /// The tab 1 dragged to `start`, and down to `top`.
+    fn dragged(start: f32, top: f32) -> Dragged {
+        Dragged { tab: 1, along: start..start + 100., top, height: 41., place: 99. ..199., place_top: 0. }
     }
 
     #[test]
     fn a_tab_takes_the_place_of_one_that_it_covers_most_of() {
-        let place = 99. ..199.;
-        let at = |start: f32| most_overlapping(&labels(start - 1.), 1, start..start + 100., &place);
+        let at = |start: f32| most_overlapping(&labels(start - 1.), &dragged(start, 0.));
         assert_eq!(at(130.), None);
         // 77 to the right are enough for 100.
         assert_eq!(at(99. + 76.), None);
         // Its end is over the other's button then.
         assert_eq!(at(99. + 77.), None);
         assert_eq!(at(99. + 95.), Some(2));
-        let back = |start: f32| most_overlapping(&labels(start + 1.), 1, start..start + 100., &place);
+        let back = |start: f32| most_overlapping(&labels(start + 1.), &dragged(start, 0.));
         assert_eq!(back(99. - 76.), None);
         assert_eq!(back(99. - 77.), Some(0));
     }
 
     #[test]
+    fn a_tab_takes_the_place_of_one_in_the_next_row() {
+        let mut labels = labels(99.);
+        labels.push(MetLabel { tab: 4, bounds: 0. ..200., top: 41., button: None });
+        // 32 down are enough for 41.
+        assert_eq!(most_overlapping(&labels, &dragged(99., 31.)), None);
+        assert_eq!(most_overlapping(&labels, &dragged(99., 32.)), Some(4));
+    }
+
+    #[test]
     fn a_label_shows_where_the_tab_would_go_but_not_beside_its_own() {
-        let place = |index| DropPlace { side: 0, index, zone: None };
+        let place = |index| DropPlace { side: 0, index, zone: None, in_pinned_row: false };
         assert_eq!(place(Some(1)).label(4, None), Some(1));
         assert_eq!(place(Some(4)).label(4, None), Some(4));
         // Out of the row it has a place at its end, where nothing shows.
@@ -669,12 +771,12 @@ mod tests {
         let drop = |index, cx: &mut gpui::TestAppContext| {
             let dropped = area(cx).update(cx, |area, window, cx| {
                 let side = area.side();
-                let target = DropPlace { side, index: None, zone: Some(Zone::Right) };
-                area.drop_tab(index, side, target, window, cx);
+                let target = DropPlace { side, index: None, zone: Some(Zone::Right), in_pinned_row: false };
+                area.drop_tab((index, index), side, target, window, cx);
                 let name = |index: usize| area.tabs[index].name.to_string();
                 let new = area.side();
                 assert_ne!(new, side);
-                (area.active.map(name), area.selected(side).map(name), area.members(side).into_iter().map(name).collect::<Vec<_>>())
+                (area.active.map(name), area.selected(side).map(name), area.members(side, cx).into_iter().map(name).collect::<Vec<_>>())
             });
             dropped.expect("the window")
         };
@@ -682,6 +784,102 @@ mod tests {
         assert_eq!(drop(0, cx), (Some("a".into()), Some("c".into()), names(&["b", "c"])));
         // The selected one: its neighbor takes over.
         assert_eq!(drop(2, cx), (Some("c".into()), Some("b".into()), names(&["a", "b"])));
+    }
+
+    /// What is in the group of the selected tab, in the order it shows in, and the selected tab.
+    fn tabs(area: &EditorArea, cx: &App) -> (String, String) {
+        let name = |index: usize| area.tabs[index].name.to_string();
+        let names: Vec<_> = area.members(area.side(), cx).into_iter().map(name).collect();
+        (names.join(" "), area.active.map(name).unwrap_or_default())
+    }
+
+    fn open(area: &mut EditorArea, names: &[&str], window: &mut Window, cx: &mut Context<EditorArea>) {
+        for name in names {
+            area.open_at_path(name.into(), OpenMode::Select, window, cx);
+        }
+    }
+
+    #[gpui::test]
+    fn the_options_say_which_tab_is_selected_next(cx: &mut gpui::TestAppContext) {
+        let mut close = |on_close| {
+            let closed = area(cx).update(cx, |area, window, cx| {
+                cx.set_global(TabOptions { on_close, ..TabOptions::default() });
+                area.activate(0, window, cx);
+                area.activate(1, window, cx);
+                area.close(1, cx);
+                tabs(area, cx).1
+            });
+            closed.expect("the window")
+        };
+        assert_eq!(close(NextTab::Left), "a");
+        assert_eq!(close(NextTab::Right), "c");
+        assert_eq!(close(NextTab::Recent), "a");
+        let closed = area(cx).update(cx, |area, window, cx| {
+            cx.set_global(TabOptions { on_close: NextTab::Right, ..TabOptions::default() });
+            area.activate(0, window, cx);
+            area.activate(2, window, cx);
+            // None to the right.
+            area.close(2, cx);
+            let left = tabs(area, cx).1;
+            cx.set_global(TabOptions { on_close: NextTab::Recent, ..TabOptions::default() });
+            area.close(1, cx);
+            (left, tabs(area, cx).1)
+        });
+        assert_eq!(closed.expect("the window"), ("b".to_owned(), "a".to_owned()));
+    }
+
+    #[gpui::test]
+    fn tabs_are_sorted_with_the_pinned_ones_first(cx: &mut gpui::TestAppContext) {
+        let shown = area(cx).update(cx, |area, window, cx| {
+            open(area, &["b10", "b9", "B1"], window, cx);
+            let opened = tabs(area, cx);
+            area.tabs[5].pinned = true;
+            area.tabs[1].pinned = true;
+            cx.set_global(TabOptions { sorted: true, ..TabOptions::default() });
+            let sorted = tabs(area, cx);
+            cx.set_global(TabOptions::default());
+            (opened, sorted, tabs(area, cx))
+        });
+        let (opened, sorted, back) = shown.expect("the window");
+        let pair = |names: &str| (names.to_owned(), "B1".to_owned());
+        assert_eq!(opened, pair("a b c b10 b9 B1"));
+        assert_eq!(sorted, pair("b B1 a b9 b10 c"));
+        assert_eq!(back, opened);
+    }
+
+    #[gpui::test]
+    fn new_tabs_open_beside_the_selected_one_or_at_the_end(cx: &mut gpui::TestAppContext) {
+        let shown = area(cx).update(cx, |area, window, cx| {
+            area.activate(0, window, cx);
+            open(area, &["d"], window, cx);
+            let beside = tabs(area, cx).0;
+            cx.set_global(TabOptions { open_at_end: true, ..TabOptions::default() });
+            area.activate(0, window, cx);
+            open(area, &["e"], window, cx);
+            (beside, tabs(area, cx).0)
+        });
+        assert_eq!(shown.expect("the window"), ("a d b c".to_owned(), "a d b c e".to_owned()));
+    }
+
+    #[gpui::test]
+    fn beyond_the_limit_the_least_used_tabs_close(cx: &mut gpui::TestAppContext) {
+        let shown = area(cx).update(cx, |area, window, cx| {
+            cx.set_global(TabOptions { limit: 3, ..TabOptions::default() });
+            // Only c was visited: those that never were close first.
+            open(area, &["d"], window, cx);
+            let first = tabs(area, cx).0;
+            open(area, &["e", "f"], window, cx);
+            (first, tabs(area, cx).0)
+        });
+        assert_eq!(shown.expect("the window"), ("b c d".to_owned(), "d e f".to_owned()));
+        // Not in the history; unchanged ones and others; the last used of them.
+        let mut ranks =
+            [closing_rank(Some(1), false), closing_rank(Some(2), true), closing_rank(Some(4), false), closing_rank(None, false)];
+        ranks.sort();
+        assert_eq!(
+            ranks,
+            [closing_rank(None, false), closing_rank(Some(2), true), closing_rank(Some(4), false), closing_rank(Some(1), false)]
+        );
     }
 
     #[test]

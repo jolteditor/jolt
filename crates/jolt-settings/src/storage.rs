@@ -842,6 +842,13 @@ pub fn set_editor_settings(settings: EditorSettings, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// Uses these options of the editors' tabs from now on.
+pub fn set_tab_options(options: crate::TabOptions, cx: &mut App) {
+    cx.set_global(options);
+    save(cx);
+    cx.refresh_windows();
+}
+
 /// Writes the applied settings.
 pub fn save(cx: &App) {
     let theme = cx.theme();
