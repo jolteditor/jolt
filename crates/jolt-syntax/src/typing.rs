@@ -76,7 +76,7 @@ impl Language {
             "c_sharp" => Typing { string_break: Some(" +"), line_comments: &["///", "//"], ..C_LIKE },
             "php" => Typing { line_comments: &["//", "#"], ..C_LIKE },
             "css" => Typing { line_comments: &[], line_comment: None, ..C_LIKE },
-            "json" => Typing { quotes: "\"", indent: 2, ..C_LIKE },
+            "json" => Typing { quotes: "\"'", indent: 2, continuation: 4, ..C_LIKE },
             "python" => Typing { line_comment: Some("# "), colon_blocks: true, ..HASH },
             "yaml" => Typing { colon_blocks: true, indent: 2, ..HASH },
             "ruby" => Typing { quotes: "\"'`", indent: 2, ..HASH },

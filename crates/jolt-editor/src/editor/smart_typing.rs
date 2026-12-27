@@ -191,17 +191,25 @@ impl Editor {
                 rule(&code, selection, forward)
             })
             .collect();
-        edits.iter().any(Option::is_some).then_some(edits)
+        // Two carets can ask for the same place, such as a value's end.
+        let mut ends = edits.iter().flatten().scan(0, |end, edit| Some(std::mem::replace(end, edit.range.end) <= edit.range.start));
+        (edits.iter().any(Option::is_some) && ends.all(|fits| fits)).then_some(edits)
     }
 
     /// Types a character with what comes with it; whether there was more to do than to insert it.
     pub(super) fn type_smartly(&mut self, character: char, cx: &mut Context<Self>) -> bool {
         let quoted = std::mem::take(&mut self.quoted_at);
+        let spaced = std::mem::take(&mut self.spaced_at);
+        // `removeRedundantWhitespaceIfAfterColon`
+        if character == ' ' && !spaced.is_empty() && self.caret_offsets() == spaced {
+            return true;
+        }
         let may_be_tags = || self.document.syntax().is_some_and(|syntax| syntax.language().has_tags());
         let is_smart = matches!(character, '(' | ')' | '[' | ']' | '{' | '}' | '<' | '"' | '\'' | '`')
             || matches!(character, '>' | '/' | '=' | '?') && may_be_tags()
             // An item of a YAML list.
             || character == ' ' && self.document.syntax().is_some_and(|syntax| syntax.language().name == "yaml")
+            || matches!(character, ':' | ',') && self.document.syntax().is_some_and(|syntax| syntax.language().name == "json")
             // `end` and what else ends a block.
             || matches!(character, 'd' | 'e' | 'f' | ' ') && self.document.syntax().is_some_and(|syntax| syntax.language().name == "ruby");
         if !is_smart || self.marked.is_some() {
@@ -218,6 +226,26 @@ impl Editor {
         // `restoreStickySelection`, between the quotes or brackets.
         self.sticky_start = self.anchor.filter(|_| sticks);
         true
+    }
+
+    /// Gives the blank lines with one of the carets the indentation that End goes to, in one step.
+    pub(super) fn indent_blank_lines(&mut self, cx: &mut Context<Self>) {
+        if !SmartKeysSettings::get(cx).smart_end || self.has_virtual_space(cx) {
+            return;
+        }
+        // Each line for the first caret on it.
+        let mut lines: Vec<_> = self.carets().into_iter().filter(|own| !own.selects()).map(|own| own.caret).collect();
+        lines.sort_unstable();
+        lines.dedup_by_key(|at| at.line);
+        let first: Vec<_> = lines.into_iter().map(|at| self.char_index(at)).collect();
+        let rule = |code: &Code, selection: Range<usize>, _| code.line_end(selection.start).filter(|_| first.contains(&selection.start));
+        let Some(edits) = self.smart_edits(rule, cx) else { return };
+        if edits.iter().flatten().all(|edit| edit.range.is_empty() && edit.text.is_empty()) {
+            return;
+        }
+        let ends: Vec<_> = self.ranges().into_iter().map(|(_, end)| self.char_index(end)).collect();
+        let edits = edits.into_iter().zip(ends).map(|(edit, end)| edit.or_else(|| Some(SmartEdit::new(end..end, String::new(), 0))));
+        self.make_smart_edits(edits.collect(), "", false, cx);
     }
 
     /// Every caret without a selection.
@@ -239,7 +267,7 @@ impl Editor {
             "EditorBackSpace" => self.smart_edits(|code, selection, _| code.backspace(Some(selection).filter(Range::is_empty)?.start), cx),
             "EditorTab" => return self.tab_out(cx),
             "EditorLineEnd" if SmartKeysSettings::get(cx).smart_end && self.end_at_indent(cx) => return true,
-            "EditorLineEnd" if self.secondary.is_empty() && SmartKeysSettings::get(cx).smart_end => {
+            "EditorLineEnd" if SmartKeysSettings::get(cx).smart_end => {
                 let caret = self.caret_offset();
                 self.smart_edits(|code, _, _| code.line_end(caret), cx)
             }
@@ -266,7 +294,9 @@ impl Editor {
                         caret: typed.chars().count(),
                         anchor: None,
                         closes: false,
+                        after: 0,
                         quotes: false,
+                        spaced: false,
                     }
                 })
             })
@@ -280,13 +310,14 @@ impl Editor {
             return self.move_caret(caret, cx);
         }
         let brings_quotes = edits.iter().all(|edit| edit.quotes);
+        let brings_blanks = edits.iter().all(|edit| edit.spaced);
         let mut shift = 0_isize;
         let mut closed = Vec::new();
         for edit in &edits {
             let caret = (edit.range.start + edit.caret).saturating_add_signed(shift);
             let length = edit.text.chars().count();
             if edit.closes {
-                closed.push(TabOut { range: caret..caret, length: length - edit.caret });
+                closed.push(TabOut { range: caret..caret, length: length - edit.caret - edit.after });
             }
             shift += length as isize - edit.range.len() as isize;
         }
@@ -314,6 +345,9 @@ impl Editor {
         }
         if brings_quotes {
             self.quoted_at = self.caret_offsets();
+        }
+        if brings_blanks {
+            self.spaced_at = self.caret_offsets();
         }
     }
 

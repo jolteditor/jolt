@@ -576,7 +576,7 @@ fn code_folding(settings: &mut CodeFoldingSettings) -> [(&'static str, &mut bool
     ]
 }
 
-fn smart_keys(settings: &mut SmartKeysSettings) -> [(&'static str, &mut bool); 16] {
+fn smart_keys(settings: &mut SmartKeysSettings) -> [(&'static str, &mut bool); 25] {
     [
         ("smartHome", &mut settings.smart_home),
         ("smartEnd", &mut settings.smart_end),
@@ -594,6 +594,15 @@ fn smart_keys(settings: &mut SmartKeysSettings) -> [(&'static str, &mut bool); 1
         ("quotesAfterEquals", &mut settings.tags.quotes),
         ("sameTagNames", &mut settings.tags.same_names),
         ("wholeCssNames", &mut settings.tags.whole_css_names),
+        ("yamlKeysOnPaste", &mut settings.yaml_keys_on_paste),
+        ("jsonCommaOnEnter", &mut settings.json.comma_on_enter),
+        ("jsonCommaAfterPair", &mut settings.json.comma_after_pair),
+        ("jsonCommasOnPaste", &mut settings.json.commas_on_paste),
+        ("jsonEscapePasted", &mut settings.json.escape_pasted),
+        ("jsonQuoteNames", &mut settings.json.quote_names),
+        ("jsonSpaceAfterColon", &mut settings.json.space_after_colon),
+        ("jsonColonOutOfQuotes", &mut settings.json.colon_out),
+        ("jsonCommaOutOfQuotes", &mut settings.json.comma_out),
     ]
 }
 

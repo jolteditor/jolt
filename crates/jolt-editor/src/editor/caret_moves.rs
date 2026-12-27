@@ -476,6 +476,26 @@ mod tests {
         window.update(cx, update).unwrap()
     }
 
+    /// End gives every blank line with a caret its indentation.
+    #[gpui::test]
+    fn the_end_of_blank_lines(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let mut document = Document::from_text("class A {\n    void f() {\n\n         \n        int a;\n    }\n}");
+        document.set_language(std::path::Path::new("A.java"));
+        let window = cx.add_window(|window, cx| Editor::new(Arc::new(document), window, cx));
+        let update = |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
+            let before = editor.document.contents();
+            editor.set_caret(Position { line: 2, column: 0 }, false, cx);
+            editor.perform_all(&[CLONE, CLONE, "EditorLineEnd"].map(str::to_owned), window, cx);
+            assert_eq!(editor.shown_carets(cx).split(" of").next(), Some("2:8 3:8 4:14"));
+            assert_eq!(editor.document.contents(), before.replace("{\n\n", "{\n        \n"));
+            editor.undo(cx);
+            assert_eq!(editor.document.contents(), before);
+            assert_eq!(editor.carets().len(), 3);
+        };
+        window.update(cx, update).unwrap();
+    }
+
     #[gpui::test]
     fn a_block_caret_covers_the_character_clicked(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {

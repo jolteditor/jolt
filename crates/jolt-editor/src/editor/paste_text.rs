@@ -101,7 +101,12 @@ impl Editor {
             if single && !lines && part.contains('\\') {
                 let range = self.char_index(start)..self.char_index(end);
                 let code = Code::new(&self.document, range.clone(), SmartKeysSettings::get(cx));
-                if let Some(unescaped) = code.string_text(&range).and_then(|_| pasting::unescape(&part)) {
+                let unescaped = if code.is_in_json_string(&range) {
+                    pasting::unescape_json(&part)
+                } else {
+                    code.string_text(&range).and_then(|_| pasting::unescape(&part))
+                };
+                if let Some(unescaped) = unescaped {
                     raw = Some(std::mem::replace(&mut part, unescaped));
                 }
             }

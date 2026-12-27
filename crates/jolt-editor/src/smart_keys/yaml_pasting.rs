@@ -121,6 +121,7 @@ impl Code<'_> {
         }
         let text_column = self.block_text_column(caret);
         if selection.is_empty()
+            && self.settings.yaml_keys_on_paste
             && text_column.is_none()
             && let Some(edit) = key_sequence(text).and_then(|keys| self.pasted_keys(caret, &keys))
         {

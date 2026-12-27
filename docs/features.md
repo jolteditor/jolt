@@ -1440,7 +1440,7 @@ chooses its viewer with one.
   - The advanced setting that undoes the text at once, wherever the caret is.
   - Dragging text to and from other apps and other windows; the outline sliding back after a drop that did nothing.
   - Colors with copied text on Linux and Windows (the clipboard gets plain text); colors in text dragged or pasted.
-  - Java's text blocks and JSON, Markdown and Python's own paste rules.
+  - Java's text blocks and Markdown and Python's own paste rules.
   - Focusing the gutter.
   - Scrolling to the bottom doesn't scroll sideways.
 
@@ -1715,23 +1715,27 @@ chooses its viewer with one.
     `;;`. Unlike there, not after `echo then`, also before a comment, and `a) b ;;` stays where it is.
   - Ruby has only a TextMate grammar's rules in IntelliJ; here Enter goes in after what opens a block, also `a { |b|`, but not
     after `if a then b end` or `def a(b) = c`. Typing `end`, `else`, `rescue` or `when` moves the line to where its block starts.
+  - JSON (Smart Keys | JSON, all options): Enter adds the comma that is missing and goes on after the value, also from inside it;
+    a bracket or quote before another value brings a comma; `:` quotes the name and adds a blank; pasted properties and entries
+    get and lose commas, and text pasted into a string is escaped. IntelliJ also breaks `{ x }` into lines there.
+  - Another quote typed over one of a string's changes both, and what is escaped between them. In Java the third quote opens a text
+    block with its end below, and Enter in the first line keeps to its lines.
   - Braces in HTML's scripts and styles indent; text in `<pre>` stays as it is.
   - `}` under a wrongly indented blank line is put right; IntelliJ leaves it when it can't reformat.
   - Deleting to a word's end or start at `""` takes the two quotes, not the comma beside them.
 - **Missing:**
   - Reformat block on `}`, the choices for reformatting on paste, documentation comment stubs, adding carets with a double Option
     (marked on the page).
-  - A quote typed over a selected quote doesn't replace both.
   - Pasted text only knows the lexer rules.
-  - Enter after `"""` doesn't make a text block.
-  - End on a blank line at several carets.
   - Languages inside others, such as scripts in HTML.
 - **Checked:** against the reference, in Java: Enter in 245 places (233 the same; the others are above, or nested array
   braces), End and Backspace on 159 blank lines (309 of 318), `{` in 45 places (all), 246 word moves (none differ), and
   deletions by words. Enter in 50 places in HTML (46).
 - **Checked:** Enter at every third line of 46 real files, against how they are written: Rust 99.7 %, Go 97.8 %, JavaScript and
   TypeScript 95.5 %, Java 94.4 %. The misses looked at were mostly a project's own style, or comments the test had joined.
-- **Checked:** the settings page, light: only text and check box edges differ. In Jolt with rust-analyzer: together with suggestions, snippets and parameter info,
+- **Checked:** Enter and typing in JSON in 73 places against the reference: 67 the same, the others are its formatter's lines and the
+  indentation in arrays and unfinished texts; IntelliJ's own typing and paste tests. Quotes, text blocks and End at several carets.
+- **Checked:** the settings pages, light: only text and check box edges differ. In Jolt with rust-analyzer: together with suggestions, snippets and parameter info,
   keys as the system sends them, three carets, undo.
 
 #### YAML's structure
@@ -1757,8 +1761,8 @@ chooses its viewer with one.
   - Below a text over several lines without quotes, a `? ` key or `a: - b`, Enter goes to the key; IntelliJ often one level deeper.
   - Lines that Move Statement takes out of their list keep their indentation. A comment at the top of the file moves too.
   - Text pasted into a `|` or `>` text is indented to it.
-- **Missing:** the options on Settings | Editor | General | Smart Keys | YAML (both on here), Auto-Indent Lines, languages
-  inside YAML's texts, quotes added around what is pasted.
+  - Smart Keys | YAML turns off that `one.two` becomes keys.
+- **Missing:** Auto-Indent Lines, languages inside YAML's texts, quotes added around what is pasted.
 
 #### Tags
 
@@ -3914,8 +3918,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 #### Settings dialog
 
-- **Works:** 33 of 64 pages (the Color Scheme pages, Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code
-  Completion and its Popup, Smart Keys and its HTML/CSS, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
+- **Works:** 35 of 66 pages (the Color Scheme pages, Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code
+  Completion and its Popup, Smart Keys and its YAML, JSON and HTML/CSS, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
   [Commit](#commit), Default Exclusions, Actions on Save, Diff & Merge); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap.

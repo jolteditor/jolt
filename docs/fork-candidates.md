@@ -770,6 +770,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 ## Editing
 
+### Enter before a value in JSON goes past it
+
+- **IntelliJ:** Enter anywhere at or in a value moves on to the next line after it, with a comma: `"a": |5` becomes `"a": 5,` and a new
+  line (`handleJsonValue` in `json/src/com/intellij/json/editor/JsonEnterHandler.java`). A long string can't be broken either.
+- **Jolt:** the same (`enter_in_json` in `crates/jolt-editor/src/smart_keys/json.rs`).
+- **Fork:** break the line before the value; go past it only from inside or after it.
+
 ### The words that end a block in a shell script stay where they are typed
 
 - **IntelliJ:** Enter goes in after `do` and `then`, but typing `done`, `fi`, `else` or `esac` leaves them there; only `}` moves back

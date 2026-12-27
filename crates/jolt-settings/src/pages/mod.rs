@@ -21,13 +21,13 @@ mod git;
 mod inlay_hints;
 pub mod keymap;
 mod language_boxes;
+mod language_smart_keys;
 mod live_templates;
 mod postfix_templates;
 mod smart_keys;
 mod sticky_lines;
 mod tool_window_preview;
 mod updates;
-mod web_smart_keys;
 
 use gpui::{AnyView, App, AppContext as _, Context, Entity, EventEmitter, Render, SharedString, Window};
 
@@ -54,7 +54,6 @@ pub use postfix_templates::{PostfixTemplatesPage, edit_postfix_template};
 pub use smart_keys::SmartKeysPage;
 pub use sticky_lines::{ID as STICKY_LINES, StickyLinesPage};
 pub use updates::{ID as UPDATES, UpdateOptions, UpdateService, UpdatesPage};
-pub use web_smart_keys::WebSmartKeysPage;
 
 /// A page's margin: none, `(11, 16, 16, 16)`, or `(5, 16, 10, 16)` for a UI DSL page
 /// (`ConfigurableCardPanel`).
@@ -242,7 +241,7 @@ settings_page!(TabsPage, Dsl { set_width preferred_width });
 settings_page!(EditorAppearancePage, Dsl { set_width preferred_width });
 settings_page!(CompletionPopupPage, Dsl { set_width preferred_width });
 settings_page!(SmartKeysPage, Dsl { set_width preferred_width });
-settings_page!(WebSmartKeysPage, Dsl { set_width preferred_width });
+settings_page!(language_smart_keys::LanguageSmartKeysPage, Dsl { set_width preferred_width });
 settings_page!(StickyLinesPage, Dsl {} with_option_links);
 settings_page!(BreadcrumbsPage, Dsl {} with_option_links);
 settings_page!(CodeFoldingPage, Dsl { set_width preferred_width });
@@ -355,7 +354,8 @@ fn create<P: SettingsPage>(new: impl FnOnce(&mut Context<P>) -> P, cx: &mut App)
 }
 
 /// The pages Jolt has ported, but for those of the color scheme ([`color_scheme::PAGES`]).
-const PORTED: [PortedPage; 26] = {
+const PORTED: [PortedPage; 28] = {
+    use language_smart_keys::{JSON, LanguageSmartKeysPage, WEB, YAML};
     macro_rules! page {
         ($id:expr, $new:expr $(, $hits:expr)?) => {
             PortedPage { id: $id, create: |cx| create($new, cx), search_hits: page!(@ $($hits)?) }
@@ -384,7 +384,9 @@ const PORTED: [PortedPage; 26] = {
         page!(sticky_lines::ID, StickyLinesPage::new, sticky_lines::search_hits),
         page!(breadcrumbs::ID, BreadcrumbsPage::new, breadcrumbs::search_hits),
         page!(smart_keys::ID, SmartKeysPage::new, smart_keys::search_hits),
-        page!(web_smart_keys::ID, WebSmartKeysPage::new, web_smart_keys::search_hits),
+        page!(WEB.id, |cx| LanguageSmartKeysPage::new(&WEB, cx), |cx| WEB.search_hits(cx)),
+        page!(YAML.id, |cx| LanguageSmartKeysPage::new(&YAML, cx), |cx| YAML.search_hits(cx)),
+        page!(JSON.id, |cx| LanguageSmartKeysPage::new(&JSON, cx), |cx| JSON.search_hits(cx)),
         page!(folding::ID, CodeFoldingPage::new, folding::search_hits),
         page!(editor_general::ID, EditorGeneralPage::new, editor_general::search_hits),
         page!(code_editing::ID, CodeEditingPage::new, code_editing::search_hits),

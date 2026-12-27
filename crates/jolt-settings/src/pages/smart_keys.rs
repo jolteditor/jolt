@@ -99,9 +99,10 @@ impl SmartKeysPage {
         self.preferred_width
     }
 
-    /// The settings with this page's options. Those of its subpage stay.
+    /// The settings with this page's options. Those of its subpages stay.
     fn changed(&self, cx: &App) -> SmartKeysSettings {
-        SmartKeysSettings { tags: SmartKeysSettings::get(cx).tags, ..self.settings }
+        let SmartKeysSettings { tags, json, yaml_keys_on_paste, .. } = SmartKeysSettings::get(cx);
+        SmartKeysSettings { tags, json, yaml_keys_on_paste, ..self.settings }
     }
 
     pub fn is_modified(&self, cx: &App) -> bool {
@@ -165,4 +166,24 @@ pub(crate) fn search_hits(cx: &mut App) -> Vec<SharedString> {
     let others = ["group.enter.title", "combobox.smart.backspace", "combobox.paste.reformat"];
     let keys: Vec<_> = options.chain(others).chain(BACKSPACE.map(|(_, key)| key)).chain(PASTE).collect();
     keys.into_iter().map(|key| text(key, cx)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn the_subpages_options_stay(cx: &mut gpui::TestAppContext) {
+        let page = cx.new(SmartKeysPage::new);
+        cx.update(|cx| {
+            let mut settings = SmartKeysSettings::get(cx);
+            (settings.json.comma_on_enter, settings.yaml_keys_on_paste, settings.tags.quotes) = (false, false, false);
+            cx.set_global(settings);
+            page.update(cx, |page, cx| {
+                assert!(!page.is_modified(cx));
+                page.apply(cx);
+            });
+            assert!(SmartKeysSettings::get(cx) == settings);
+        });
+    }
 }

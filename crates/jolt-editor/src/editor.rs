@@ -607,6 +607,8 @@ pub struct Editor {
     tag_names: Option<tag_names::TagNames>,
     /// The carets between quotes that `=` brought, as offsets, until something else is typed.
     quoted_at: Vec<usize>,
+    /// Where a blank came with a colon.
+    spaced_at: Vec<usize>,
     /// Runs an action "in different CamelHumps mode".
     other_humps: bool,
     /// Comment with Line Comment is what was done last.
@@ -1615,6 +1617,7 @@ impl Editor {
             occurrences: Default::default(),
             tab_outs: Vec::new(),
             quoted_at: Vec::new(),
+            spaced_at: Vec::new(),
             grouped: None,
             tag_names: None,
             other_humps: false,
@@ -3695,7 +3698,7 @@ impl Editor {
             return;
         }
         let formats = base == "EditorEnter" && !self.for_each_caret && self.can_format_typed();
-        if id == base && !self.for_each_caret && self.smart_action(base, cx) {
+        if id == base && (!self.for_each_caret || base == "EditorLineEnd") && self.smart_action(base, cx) {
             if formats {
                 self.format_typed('\n', window, cx);
             }

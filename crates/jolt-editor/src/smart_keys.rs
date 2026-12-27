@@ -23,11 +23,14 @@
 //! of them on the brackets outside strings and comments, which the syntax tree tells.
 
 mod going_on;
+mod json;
 mod plain_text;
 mod tags;
 mod words;
 mod yaml;
 mod yaml_pasting;
+
+pub(crate) use json::with_commas;
 
 use std::ops::Range;
 
@@ -52,13 +55,17 @@ pub(crate) struct Edit {
     pub anchor: Option<usize>,
     /// It ended with a bracket or quote of its own accord, which Tab goes past (`TabOutScopesTracker`).
     pub closes: bool,
+    /// How many characters follow the bracket or quote that closes.
+    pub after: usize,
     /// It brought quotes that the user may type too (`QUOTE_INSERTED_AT`).
     pub quotes: bool,
+    /// It ended with a blank that the user may type too (`myWhitespaceAdded`).
+    pub spaced: bool,
 }
 
 impl Edit {
     pub(crate) fn new(range: Range<usize>, text: String, caret: usize) -> Self {
-        Self { range, text, caret, anchor: None, closes: false, quotes: false }
+        Self { range, text, caret, anchor: None, closes: false, after: 0, quotes: false, spaced: false }
     }
 }
 
@@ -199,7 +206,11 @@ impl IndentStyle {
     pub fn of(document: &Document, typing: Option<Typing>) -> Self {
         let (level, tabs) = indent_style(document, typing);
         let continuation = document.code_style().continuation;
-        let continuation = continuation.unwrap_or_else(|| level * typing.map_or(1, |typing| typing.continuation));
+        // `IndentOptionsAdjusterImpl`: with other spaces than usual it stays; with tabs it goes along.
+        let continuation = continuation.unwrap_or_else(|| match typing {
+            Some(typing) if typing.continuation > 1 && !tabs => typing.indent * typing.continuation,
+            _ => level * typing.map_or(1, |typing| typing.continuation),
+        });
         Self { level, tabs, tab: document.tab_size(), continuation }
     }
 
@@ -409,6 +420,18 @@ impl<'a> Code<'a> {
 
     /// What typing a character over `selection` does, if not only that. `forward`: the caret is at the selection's end.
     pub fn typed(&self, selection: Range<usize>, forward: bool, character: char) -> Option<Edit> {
+        if self.is_json() {
+            return self.typed_in_json(&selection, forward, character).or_else(|| self.typed_here(selection, forward, character));
+        }
+        self.typed_here(selection, forward, character)
+    }
+
+    fn typed_here(&self, selection: Range<usize>, forward: bool, character: char) -> Option<Edit> {
+        if selection.len() == 1
+            && let Some(edit) = self.replace_quotes(&selection, character)
+        {
+            return Some(edit);
+        }
         if !selection.is_empty()
             && let Some(edit) = self.surround(&selection, forward, character)
         {
@@ -450,6 +473,39 @@ impl<'a> Code<'a> {
             _ => None,
         }
         .filter(|_| self.document.len_chars() >= caret)
+    }
+
+    /// `replaceQuotesBySelected`: another quote over one of a string's changes both.
+    fn replace_quotes(&self, selection: &Range<usize>, character: char) -> Option<Edit> {
+        let selected = self.at(selection.start).filter(|selected| is_quote(*selected) && *selected != character)?;
+        if !self.settings.pair_quotes || !is_quote(character) {
+            return None;
+        }
+        let starts = |literal: &Range<usize>| literal.start == selection.start;
+        let is_around = |literal: &Range<usize>| literal.len() >= 2 && (starts(literal) || literal.end == selection.end);
+        let (literal, _) = self.literals.iter().find(|(literal, kind)| *kind == Literal::String && is_around(literal))?;
+        if self.at(literal.start) != Some(selected) || self.at(literal.end - 1) != Some(selected) {
+            return None;
+        }
+        let body = self.document.text(literal.start + 1, literal.end - 1);
+        // Where a string is made of parts, only one without quotes changes.
+        if matches!(self.language(), "bash" | "html" | "xml") && body.contains([selected, character]) {
+            return None;
+        }
+        let mut text = String::from(character);
+        let mut escaped = false;
+        for c in body.chars() {
+            if escaped && c == selected {
+                text.pop();
+            } else if !escaped && c == character {
+                text.push('\\');
+            }
+            escaped = !escaped && c == '\\';
+            text.push(c);
+        }
+        text.push(character);
+        let caret = if starts(literal) { 1 } else { text.chars().count() };
+        Some(Edit::new(literal.clone(), text, caret))
     }
 
     /// `SelectionQuotingTypedHandler`.
@@ -504,6 +560,7 @@ impl<'a> Code<'a> {
         if !next.is_none_or(|next| next.is_whitespace() || matches!(next, ';' | ',' | ')' | ']' | '}' | '{' | '.'))
             && !starts_comment()
             && !self.is_yaml()
+            && !self.is_json()
         {
             return None;
         }
@@ -579,6 +636,15 @@ impl<'a> Code<'a> {
             let mut edit = Edit::new(selection, character.to_string().repeat(4), 1);
             edit.closes = true;
             return Some(edit);
+        }
+        // `JavaQuoteHandler`: the third quote of a text block, unless what follows is one's end. The closing ones go below.
+        if two && caret.checked_sub(3).and_then(|at| self.at(at)) != Some(character) && character == '"' && self.language() == "java" {
+            let after = self.document.text(selection.end, self.document.len_chars());
+            if after.matches("\"\"\"").count() % 2 == 0 {
+                let indent = self.continued(&self.statement_indent(caret - 2));
+                let place = 2 + indent.chars().count();
+                return Some(Edit::new(selection, format!("\"\n{indent}\"\"\""), place));
+            }
         }
         // `isAppropriateElementTypeForLiteral`.
         let starts_literal = self.literals.iter().any(|(literal, _)| literal.start == selection.end);
@@ -834,7 +900,8 @@ impl<'a> Code<'a> {
                     return Some(self.line_indent(previous));
                 }
                 let in_first_line = self.whole_line_start(open) == self.whole_line_start(previous);
-                in_first_line.then(|| self.below_first(open).unwrap_or_else(|| self.continued(&self.line_indent(open))))
+                let inside = |indent: &str| if self.is_json() { self.deeper(indent) } else { self.continued(indent) };
+                in_first_line.then(|| self.below_first(open).unwrap_or_else(|| inside(&self.line_indent(open))))
             }
             // The same between braces, which IntelliJ's Java leaves at the line's own.
             ',' if self.language() != "java" && open.is_some_and(|open| self.has_items_beside(self.brackets[open].0, previous)) => {
@@ -849,6 +916,7 @@ impl<'a> Code<'a> {
             _ if !colon_blocks && !self.has_word_blocks() && next != Some('{') && self.awaits_statement(previous) => {
                 Some(self.deeper(&self.line_indent(previous)))
             }
+            ':' if self.is_json() => Some(self.continued(&self.line_indent(previous))),
             ';' if !colon_blocks => Some(self.statement_indent(previous)),
             '}' if !colon_blocks => {
                 let open = self.bracket_at(previous).and_then(|index| opening_index(&self.brackets, index))?;
@@ -906,6 +974,11 @@ impl<'a> Code<'a> {
 
     /// What Enter over `selection` does.
     pub fn enter(&self, selection: Range<usize>) -> Edit {
+        let in_json = if self.is_json() && selection.is_empty() { self.enter_in_json(selection.start) } else { None };
+        in_json.unwrap_or_else(|| self.enter_here(selection))
+    }
+
+    fn enter_here(&self, selection: Range<usize>) -> Edit {
         let caret = selection.start;
         let start = self.line_start(caret);
         let blanks_end = self.skip_blanks(start).min(caret);
@@ -942,6 +1015,10 @@ impl<'a> Code<'a> {
             return edit;
         }
         if let Some((literal, _)) = self.literal_around(caret).filter(|(_, kind)| *kind == Literal::String) {
+            // `JavaEnterInTextBlockHandler`.
+            if let Some(indent) = self.indent_of_text_block(literal, caret) {
+                return plain(selection, &indent);
+            }
             // `EnterInStringLiteralHandler`.
             if let Some((quote, breaker)) = self.string_breaker(literal).filter(|_| self.at(caret - 1) != Some('\\')) {
                 let text = format!("{quote}{breaker}");
@@ -985,6 +1062,21 @@ impl<'a> Code<'a> {
         }
         let indent = self.settings.indent_on_enter.then(|| self.indent_after(last, rest_character, selection.start..rest)).flatten();
         plain(selection.start..rest, &indent.unwrap_or(own_indent))
+    }
+
+    /// How far the lines of a Java text block go in, for a caret in its first one.
+    fn indent_of_text_block(&self, literal: &Range<usize>, caret: usize) -> Option<String> {
+        let text = self.document.text(literal.start, literal.end);
+        let is_block = self.language() == "java" && text.len() >= 6 && text.starts_with("\"\"\"") && text.ends_with("\"\"\"");
+        if !is_block || caret < literal.start + 3 || self.line_start(caret) != self.line_start(literal.start) {
+            return None;
+        }
+        let mut below = text.lines().skip(1).peekable();
+        if below.peek().is_none() {
+            return Some(self.continued(&self.statement_indent(literal.start)));
+        }
+        let line = below.find(|line| !line.trim().is_empty())?;
+        Some(line[..line.len() - line.trim_start().len()].to_owned())
     }
 
     /// `getMaxRBraceCount` and `generateStringToInsert`.
@@ -1082,7 +1174,7 @@ mod tests {
     use std::path::Path;
 
     /// Applies what a key does to a text with `|` for the caret and `<<`, `>>` around a selection before it.
-    fn after(name: &str, text: &str, key: impl Fn(&Code, Range<usize>) -> Option<Edit>) -> String {
+    pub(super) fn after(name: &str, text: &str, key: impl Fn(&Code, Range<usize>) -> Option<Edit>) -> String {
         let (text, selected) = match (text.find("<<"), text.find(">>")) {
             (Some(start), Some(end)) => {
                 (text.replacen("<<", "", 1).replacen(">>", "", 1), text[..start].chars().count()..text[..end].chars().count() - 2)
@@ -1114,6 +1206,41 @@ mod tests {
     }
     pub(super) fn backspace(name: &str, text: &str) -> String {
         after(name, text, |code, selected| code.backspace(selected.start))
+    }
+
+    #[test]
+    fn another_quote_changes_both() {
+        let cases = [
+            ("a.java", r#"s = <<">>ab";"#, '\'', "s = '|ab';"),
+            ("a.java", r#"s = "ab<<">>;"#, '\'', "s = 'ab'|;"),
+            ("a.java", r#"s = <<'>>a\'b"c';"#, '"', r#"s = "|a'b\"c";"#),
+            ("a.java", r#"s = <<">>a\\";"#, '`', r"s = `|a\\`;"),
+            ("a.xml", r#"<a b=<<">>c"/>"#, '\'', "<a b='|c'/>"),
+            ("a.xml", r#"<a b="c<<">>/>"#, '\'', "<a b='c'|/>"),
+            ("a.xml", r#"<a b=<<">>c'd"/>"#, '\'', r#"<a b='"|'c'd"/>"#),
+            ("a.json", r#"{<<">>a": 1}"#, '\'', "{'|a': 1}"),
+            ("a.sh", r#"a=<<">>$b""#, '\'', "a='|$b'"),
+            ("a.py", "a = <<'>>b'", '"', r#"a = "|b""#),
+            ("a.py", "a = f<<'>>b{c}'", '"', r#"a = f"'|"b{c}'"#),
+        ];
+        for (name, text, character, expected) in cases {
+            assert_eq!(typed(name, text, character), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn text_blocks_in_java() {
+        let quotes = r#"class A {
+    String s = ""|;
+}"#;
+        let block = quotes.replace("\"\"|", "\"\"\"\n            |\"\"\"");
+        assert_eq!(typed("a.java", quotes, '"'), block);
+        // The quotes of the next one end this one.
+        let other = "class A {\n    String s = \"\"|;\n    String t = \"\"\"\n        a\"\"\";\n}";
+        assert!(typed("a.java", other, '"').contains("            |\"\"\";\n    String t"));
+        assert_eq!(enter("a.java", &quotes.replace("\"\"|", "\"\"\"|\"\"\"")), block);
+        let filled = quotes.replace("\"\"|", "\"\"\"|\n\n      a\n    \"\"\"");
+        assert_eq!(enter("a.java", &filled), filled.replace("|\n", "\n      |\n"));
     }
 
     /// The answers of IntelliJ's YAML plugin, most of them for its own tests' files.

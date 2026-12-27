@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use crate::SmartKeysSettings;
 use crate::document::Document;
-use crate::smart_keys::{Code, Edit};
+use crate::smart_keys::{Code, Edit, with_commas};
 
 /// How long to wait for the pasted text's strings and comments.
 const PARSE_BUDGET: std::time::Duration = std::time::Duration::from_millis(50);
@@ -30,6 +30,10 @@ fn normalized(text: &str) -> String {
 
 /// Pasting `text` over `selection`; the caret goes after it. `raw` is how a string it was copied from has it.
 pub(crate) fn paste(document: &Document, selection: Range<usize>, text: &str, raw: Option<&str>, settings: SmartKeysSettings) -> Edit {
+    with_commas(document, pasted(document, selection, text, raw, settings), settings)
+}
+
+fn pasted(document: &Document, selection: Range<usize>, text: &str, raw: Option<&str>, settings: SmartKeysSettings) -> Edit {
     let text = normalized(text);
     let plain = |text: String| {
         let caret = text.chars().count();
@@ -47,6 +51,9 @@ pub(crate) fn paste(document: &Document, selection: Range<usize>, text: &str, ra
     }
     if code.is_yaml() {
         return code.pasted_in_yaml(&selection, &text);
+    }
+    if code.is_in_json_string(&selection) {
+        return plain(escape(&text, '"'));
     }
     if let Some((quote, breaker)) = code.string_text(&selection) {
         return plain(match raw.filter(|raw| fits_string(raw, quote)) {
@@ -101,6 +108,38 @@ pub(crate) fn unescape(text: &str) -> Option<String> {
         }
     }
     (unescaped != text).then_some(unescaped)
+}
+
+/// What the text of a JSON string stands for: also `\/` and `\u00e9` (`replaceUnicodeEscapeSequences`). None if it has no escapes.
+pub(crate) fn unescape_json(text: &str) -> Option<String> {
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\\') {
+        plain.push_str(&rest[..at]);
+        let escape: String = rest[at..].chars().take(2).collect();
+        // A character of two halves, or one.
+        let half = |at: usize| rest.get(at..at + 6)?.strip_prefix("\\u").and_then(|code| u16::from_str_radix(code, 16).ok());
+        let halves: Vec<u16> =
+            if escape == "\\u" { [half(at), half(at + 6)].into_iter().map_while(|half| half).collect() } else { Vec::new() };
+        let decoded = char::decode_utf16(halves.iter().copied()).next().and_then(Result::ok);
+        let length = match decoded {
+            Some(c) => {
+                plain.push(c);
+                6 * c.len_utf16()
+            }
+            None if escape == "\\/" => {
+                plain.push('/');
+                2
+            }
+            None => {
+                plain.push_str(&unescape(&escape).unwrap_or_else(|| escape.clone()));
+                escape.len()
+            }
+        };
+        rest = &rest[at + length..];
+    }
+    plain.push_str(rest);
+    (plain != text).then_some(plain)
 }
 
 /// `isSuitableForContext`: no quote or line break that isn't escaped.
@@ -226,11 +265,11 @@ pub(crate) fn paste_line(document: &Document, caret: usize, text: &str, settings
     }
     let (line, column) = document.position_of(caret);
     let start = document.char_index(line, 0);
-    let mut edit = paste(document, start..start, &text, None, settings);
+    let mut edit = pasted(document, start..start, &text, None, settings);
     // The line's own blanks stay.
     edit.range.end = start;
     edit.caret += column;
-    edit
+    with_commas(document, edit, settings)
 }
 
 #[cfg(test)]
@@ -301,6 +340,36 @@ mod tests {
         assert_eq!(unescape(r#"a\n\"\d"#).as_deref(), Some("a\n\"\\d"));
         assert_eq!(unescape("a"), None);
         assert!(fits_string(r#"a\"b\\"#, '"') && !fits_string(r#"a\\"b"#, '"'));
+    }
+
+    /// IntelliJ's own cases, from `JsonCopyPasteTest`.
+    #[test]
+    fn json_gets_its_commas() {
+        let cases = [
+            ("{\"p\": \"|\"}", "\"quoted\"", "{\"p\": \"\\\"quoted\\\"|\"}"),
+            ("{\"|\": \"foo\"}", "lorem\tdolor", "{\"lorem\\tdolor|\": \"foo\"}"),
+            ("{\"q\": \"foo\"|}", "\"x\": 5", "{\"q\": \"foo\",\"x\": 5|}"),
+            ("{\"q\": \"foo\"|}", "\"x\": 5,", "{\"q\": \"foo\",\"x\": 5|}"),
+            ("{|\"q\": \"foo\"}", "\"x\": 5", "{\"x\": 5|,\"q\": \"foo\"}"),
+            ("{|\"q\": \"foo\"}", "\"x\": 5,", "{\"x\": 5,|\"q\": \"foo\"}"),
+            ("{\"s\": \"foo\",|\"q\": \"foo\"}", "\"x\": 5", "{\"s\": \"foo\",\"x\": 5|,\"q\": \"foo\"}"),
+            ("[4|]", "\"a\"", "[4,\"a\"|]"),
+            ("[4|]", "\"a\",", "[4,\"a\"|]"),
+            ("[|4]", "\"a\"", "[\"a\"|,4]"),
+            ("[3,|4]", "\"a\"", "[3,\"a\"|,4]"),
+            ("{\"q\": 5|}", "  \t \"a\": true  \t ", "{\"q\": 5,  \t \"a\": true  \t |}"),
+            ("[|\"q\"]", "  \t \"a\"  \t ", "[  \t \"a\",  \t |\"q\"]"),
+            ("{\"q\": 5|}", "\"x\": {\"y\": [1]}", "{\"q\": 5,\"x\": {\"y\": [1]}|}"),
+            ("{\"q\": |}", "[1]", "{\"q\": [1]|}"),
+        ];
+        for (text, paste, expected) in cases {
+            assert_eq!(pasted("a.json", text, paste), expected, "{text}");
+        }
+        let (document, caret) = document("a.json", "{\n  \"react\"|: \"^16.5.2\",\n  \"b\": 1\n}");
+        let edit = paste_line(&document, caret.start, "    \"react-dom\": \"^16.5.2\"\n", SmartKeysSettings::default());
+        let expected = "{\n  \"react-dom\": \"^16.5.2\",\n  \"react\"|: \"^16.5.2\",\n  \"b\": 1\n}";
+        assert_eq!(applied(&document, edit), expected);
+        assert_eq!(unescape_json(r#"a\"\/\t\u00e9\ud83d\ude00\d"#).as_deref(), Some("a\"/\té😀\\d"));
     }
 
     /// IntelliJ's own cases, from `plugins/yaml/backend/testData/org/jetbrains/yaml/paste/data`, where some don't say where the

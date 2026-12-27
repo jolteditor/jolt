@@ -515,6 +515,41 @@ impl Default for TagSettings {
     }
 }
 
+/// The options of Editor | General | Smart Keys | JSON (`JsonEditorOptions`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JsonSettings {
+    /// `COMMA_ON_ENTER`.
+    pub comma_on_enter: bool,
+    /// `COMMA_ON_MATCHING_BRACES`.
+    pub comma_after_pair: bool,
+    /// `COMMA_ON_PASTE`.
+    pub commas_on_paste: bool,
+    /// `ESCAPE_PASTED_TEXT`.
+    pub escape_pasted: bool,
+    /// `AUTO_QUOTE_PROP_NAME`.
+    pub quote_names: bool,
+    /// `AUTO_WHITESPACE_AFTER_COLON`.
+    pub space_after_colon: bool,
+    /// `COLON_MOVE_OUTSIDE_QUOTES` and `COMMA_MOVE_OUTSIDE_QUOTES`.
+    pub colon_out: bool,
+    pub comma_out: bool,
+}
+
+impl Default for JsonSettings {
+    fn default() -> Self {
+        Self {
+            comma_on_enter: true,
+            comma_after_pair: true,
+            commas_on_paste: true,
+            escape_pasted: true,
+            quote_names: true,
+            space_after_colon: true,
+            colon_out: false,
+            comma_out: false,
+        }
+    }
+}
+
 /// The options of Editor | General | Smart Keys that work (`CodeInsightSettings`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SmartKeysSettings {
@@ -541,6 +576,9 @@ pub struct SmartKeysSettings {
     /// `SMART_BACKSPACE`.
     pub backspace: SmartBackspace,
     pub tags: TagSettings,
+    pub json: JsonSettings,
+    /// `YAMLEditorOptions.isUseSmartPaste`: `one.two:` becomes keys below each other.
+    pub yaml_keys_on_paste: bool,
 }
 
 impl Default for SmartKeysSettings {
@@ -559,6 +597,8 @@ impl Default for SmartKeysSettings {
             close_comment_on_enter: true,
             backspace: SmartBackspace::AutoIndent,
             tags: TagSettings::default(),
+            json: JsonSettings::default(),
+            yaml_keys_on_paste: true,
         }
     }
 }

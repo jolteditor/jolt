@@ -126,6 +126,9 @@ impl Editor {
         {
             return false;
         }
+        if action.id == "EditorLineEnd" {
+            self.indent_blank_lines(cx);
+        }
         let carets = self.carets();
         let mut memories: Vec<_> = carets.iter().map(|caret| self.memory_of(caret.pair())).collect();
         self.secondary.clear();
