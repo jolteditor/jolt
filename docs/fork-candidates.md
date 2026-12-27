@@ -2469,8 +2469,15 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 ### ⌃Space does nothing in an empty branch field
 
 - **IntelliJ:** completion in the branch fields has nothing to offer without a text, asked for or not (`ComboBoxWithAutoCompletion`).
-- **Jolt:** the same (`crates/jolt-editor/src/text_completion.rs`).
+- **Jolt:** the same (`Editor::ask_for_completion`).
 - **Fork:** list every branch.
+
+### Rebase's --root forgets a commit typed
+
+- **IntelliJ:** `--root` makes the upstream field one that isn't edited (`GitRebaseDialog.updateUpstreamField`). It shows the branch its
+  text names; a hash or another text goes, and is still gone once `--root` is switched off.
+- **Jolt:** the same (`ComboBox::set_editable`).
+- **Fork:** keep the text, and show it gray.
 
 ### Merge mixes local and remote branches
 

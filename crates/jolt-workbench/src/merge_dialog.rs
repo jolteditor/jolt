@@ -16,6 +16,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, px,
     size,
 };
+use jolt_editor::box_editor::editor_of;
 use jolt_editor::{Document, Editor};
 use jolt_git::{RefKind, Repository};
 use jolt_ui::combo_box::ComboBox;
@@ -131,9 +132,9 @@ impl MergeDialog {
             .or_else(|| tracked_name.filter(|name| branches.contains(name)))
             .or_else(|| branches.first().cloned())
             .unwrap_or_default();
-        let branch = branch_field(branches.iter().map(|b| SharedString::from(b.clone())).collect(), &preselected, &root, cx);
+        let branch = branch_field(branches.iter().map(|b| SharedString::from(b.clone())).collect(), &preselected, &root, window, cx);
         observe_field(&branch, cx);
-        if let Some(editor) = branch.read(cx).editor().cloned() {
+        if let Some(editor) = editor_of(&branch, cx) {
             editor.update(cx, |field, cx| field.select_all(cx));
         }
         let message = cx.new(|cx| {

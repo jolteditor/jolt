@@ -14,6 +14,7 @@ use gpui::{
     AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Render, SharedString, Size,
     StatefulInteractiveElement as _, Styled, Window, div, px, size,
 };
+use jolt_editor::box_editor::editor_of;
 use jolt_git::{RefKind, Repository};
 use jolt_ui::combo_box::{ComboBox, Flat};
 use jolt_ui::validation_popup::ValidationTooltip;
@@ -196,7 +197,7 @@ pub(crate) struct RebaseDialog {
 }
 
 impl RebaseDialog {
-    pub fn new(repository: &Repository, root: std::path::PathBuf, window: &Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(repository: &Repository, root: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let refs = repository.refs().unwrap_or_default();
         let sorted = |kind: RefKind| {
             let mut names: Vec<String> = refs.iter().filter(|r| r.kind == kind).map(|r| r.name.clone()).collect();
@@ -207,8 +208,8 @@ impl RebaseDialog {
         // `updateBaseFields`: the local branches, the remote ones, then the tags.
         let refs: Vec<SharedString> =
             local_branches.iter().cloned().chain(sorted(RefKind::RemoteBranch)).chain(sorted(RefKind::Tag)).map(Into::into).collect();
-        let field = |items: Vec<SharedString>, placeholder: &str, cx: &mut Context<Self>| {
-            crate::pull_dialog::completed_field(items, "", placeholder, MIDDLE_FIELD, &root, cx)
+        let mut field = |items: Vec<SharedString>, placeholder: &str, cx: &mut Context<Self>| {
+            crate::pull_dialog::completed_field(items, "", placeholder, MIDDLE_FIELD, &root, window, cx)
         };
         let upstream = field(refs.clone(), "branch or hash", cx);
         let onto = field(refs, "new base (branch or hash)", cx);
@@ -226,7 +227,7 @@ impl RebaseDialog {
         let new_base = saved.as_ref().and_then(|value| value.get("newBase")).and_then(|value| value.as_str()).map(str::to_owned);
         if let Some(base) = new_base.filter(|base| !base.is_empty() && repository.resolves(base)) {
             upstream.update(cx, |combo, cx| combo.set_value(&base, cx));
-            if let Some(editor) = upstream.read(cx).editor().cloned() {
+            if let Some(editor) = editor_of(&upstream, cx) {
                 editor.update(cx, |field, cx| field.select_all(cx));
             }
         }
@@ -432,12 +433,16 @@ impl RebaseDialog {
         }
         // `updatePlaceholders`.
         let placeholder = if onto { "old base (branch or hash)" } else { "branch or hash" };
-        if let Some(editor) = self.upstream.read(cx).editor().cloned() {
-            editor.update(cx, |field, _| field.set_placeholder(placeholder));
+        if let Some(editor) = editor_of(&self.upstream, cx) {
+            editor.update(cx, |field, cx| field.set_embedded(placeholder, cx));
         }
         // `updateUpstreamField`.
         let root = self.options.contains(RebaseOption::Root);
-        self.upstream.update(cx, |combo, cx| combo.set_enabled(!root, cx));
+        // `updateUpstreamField`.
+        self.upstream.update(cx, |combo, cx| {
+            combo.set_enabled(!root, cx);
+            combo.set_editable(!root, cx);
+        });
         // The upstream field has no line at its right where the branch's field follows it.
         let switch = self.switch_branch();
         self.upstream.update(cx, |combo, _| combo.set_flat(Flat { right: !switch, ..MIDDLE_FIELD }));

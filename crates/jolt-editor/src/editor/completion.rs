@@ -13,6 +13,7 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/editorActions/TypedAutoPopupImpl.java
 // - platform/lang-impl/src/com/intellij/util/textCompletion/TextCompletionContributor.java
 // - platform/lang-impl/src/com/intellij/util/textCompletion/TextCompletionCharFilter.java
+// - platform/lang-impl/src/com/intellij/codeInsight/completion/ComboEditorCompletionContributor.java
 // - platform/analysis-impl/src/com/intellij/codeInsight/completion/BaseCompletionLookupArranger.java
 // - platform/analysis-impl/src/com/intellij/codeInsight/completion/impl/CamelHumpMatcher.java
 // - platform/lsp-impl/src/impl/features/completion/LspCompletionItemInsertHandler.kt
@@ -199,21 +200,56 @@ pub trait CompletionProvider {
     fn suggests_after(&self, character: char, cx: &App) -> bool;
 }
 
-/// What to choose from in a text field that is only for that (`ValuesCompletionProvider`): nothing else is suggested there.
+/// What to choose from in a text field that is only for that: nothing else is suggested there.
 pub struct FieldValues {
-    pub values: Vec<SharedString>,
-    /// What parts one value in the text from the next.
-    pub separators: &'static [char],
+    /// What there is to choose from now.
+    pub values: Rc<dyn Fn(&App) -> Vec<SharedString>>,
     /// What is typed of a value, at the end of the text before the caret (`TextCompletionProvider.getPrefix`).
     pub typed: fn(&str) -> &str,
-    /// `getAdvertisement`.
-    pub tip: SharedString,
+    pub kind: ValuesKind,
+}
+
+pub enum ValuesKind {
+    /// Any number of values in a text (`TextFieldWithCompletion` with a `ValuesCompletionProvider`).
+    Several {
+        /// What parts one from the next.
+        separators: &'static [char],
+        /// `getAdvertisement`.
+        tip: SharedString,
+    },
+    /// The value of a combo box (`ComboBoxWithAutoCompletion`), suggested after every change of the text.
+    One {
+        /// Called before the list shows.
+        on_request: Rc<dyn Fn(&mut App)>,
+    },
+    /// The items of a combo box (`ComboEditorCompletionContributor`), only when they are asked for: they are matched and
+    /// ordered as code is, and the one chosen takes the place of the whole text.
+    Items,
 }
 
 impl FieldValues {
-    /// `TextCompletionProviderBase.acceptChar`.
-    fn has(&self, character: char) -> bool {
-        !self.separators.contains(&character)
+    /// Whether a character goes on with the value typed (`TextCompletionProviderBase.acceptChar`), if this decides that.
+    fn has(&self, character: char) -> Option<bool> {
+        match self.kind {
+            ValuesKind::Several { separators, .. } => Some(!separators.contains(&character)),
+            ValuesKind::One { .. } | ValuesKind::Items => None,
+        }
+    }
+
+    fn is_items(&self) -> bool {
+        matches!(self.kind, ValuesKind::Items)
+    }
+
+    fn is_one(&self) -> bool {
+        matches!(self.kind, ValuesKind::One { .. })
+    }
+
+    /// The comparison of two that are as good (`ValuesCompletionProvider`'s descriptor, `String.compareTo`).
+    fn compare(&self, a: &str, b: &str) -> std::cmp::Ordering {
+        match self.kind {
+            ValuesKind::Several { .. } => jolt_ui::strings::natural_compare(a, b),
+            ValuesKind::One { .. } | ValuesKind::Items => a.encode_utf16().cmp(b.encode_utf16()),
+        }
     }
 }
 
@@ -228,6 +264,8 @@ pub(super) struct Completion {
     unanswered: Option<(usize, usize)>,
     provider: Option<Rc<dyn CompletionProvider>>,
     values: Option<Rc<FieldValues>>,
+    /// The text of a combo box has changed, for which values are to be suggested.
+    wants_values: bool,
     session: Option<Session>,
     /// The session changes the text or the caret itself (`performGuardedChange`).
     guarded: bool,
@@ -608,6 +646,59 @@ impl Editor {
         self.completion.values.is_some()
     }
 
+    /// Whether a character goes on with the value typed, in a field of values that says so itself.
+    fn value_has(&self, character: char) -> Option<bool> {
+        self.completion.values.as_ref().and_then(|values| values.has(character))
+    }
+
+    fn completes_one_value(&self) -> bool {
+        self.completion.values.as_ref().is_some_and(|values| values.is_one())
+    }
+
+    /// The document listener of `ComboBoxWithAutoCompletion`: its values are suggested after a change by the user, unless that
+    /// empties the text or puts a value into an empty one (`isValueReplaced`).
+    pub(super) fn value_changed(&mut self, change: &crate::DocumentChange, cx: &mut Context<Self>) {
+        if self.programmatic || !self.completes_one_value() || self.completion.session.is_some() {
+            return;
+        }
+        let length = self.document.len_chars();
+        let was_empty = change.range.is_empty() && length == change.inserted;
+        let is_value = was_empty
+            && self.completion.values.as_ref().is_some_and(|values| {
+                let text = self.text();
+                (values.values)(cx).iter().any(|value| **value == *text)
+            });
+        if length > 0 && !is_value {
+            self.request_values(cx);
+        }
+    }
+
+    /// `ComboBoxWithAutoCompletion.showCompletion`, once the change is done.
+    fn request_values(&mut self, cx: &mut Context<Self>) {
+        self.completion.wants_values = true;
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            let Some(id) = this.upgrade().map(|this| this.entity_id()) else { return };
+            cx.with_window(id, |window, cx| {
+                this.update(cx, |this, cx| {
+                    let values = this.completion.values.clone().filter(|_| std::mem::take(&mut this.completion.wants_values));
+                    let Some(ValuesKind::One { on_request }) = values.as_ref().map(|values| &values.kind) else { return };
+                    let on_request = on_request.clone();
+                    cx.defer(move |cx| on_request(cx));
+                    if this.completion.session.is_none() && CompletionSettings::get(cx).auto_popup {
+                        this.complete(false, window, cx);
+                    }
+                })
+                .ok();
+            });
+        });
+    }
+
+    /// Closes the list of suggestions, if there is one.
+    pub fn hide_suggestions(&mut self, cx: &mut Context<Self>) {
+        self.close_completion(cx);
+    }
+
     pub fn set_completion_provider(&mut self, provider: Option<Rc<dyn CompletionProvider>>) {
         self.completion.provider = provider;
     }
@@ -798,7 +889,18 @@ impl Editor {
         if let Some(values) = self.completion.values.clone() {
             // `TextCompletionContributor.fillCompletionVariants`, before all others.
             let typed = (values.typed)(&self.document.text(0, caret)).chars().count();
-            let items = values.values.iter().map(|value| CompletionItem { before: Some(typed), ..CompletionItem::new(value.clone()) });
+            // `CompletionPhase.shouldSkipAutoPopup`: there is nothing before the caret.
+            if !explicit && (self.document.len_chars() == 0 || values.is_items()) {
+                return None;
+            }
+            let rest = if values.is_items() { self.document.len_chars() - caret } else { 0 };
+            let items = (values.values)(cx);
+            let items = items.into_iter().enumerate().map(|(index, value)| CompletionItem {
+                before: Some(typed),
+                after: (rest, rest),
+                rank: u8::try_from(index).unwrap_or(u8::MAX),
+                ..CompletionItem::new(value)
+            });
             let found = CompletionList { items: items.collect(), is_incomplete: false };
             return Some(cx.spawn_in(window, async move |this, cx| {
                 this.update_in(cx, |_, window, cx| {
@@ -949,10 +1051,10 @@ impl Editor {
             arrange_choices(&session.list.items, &typed, &session.arranged, session.touched)
         } else if session.lists_templates {
             arrange_templates(&session.list.items, typed, &session.arranged, session.touched)
-        } else if self.completes_values() {
+        } else if let Some(values) = self.completion.values.as_ref().filter(|values| !values.is_items()) {
             let texts: Vec<SharedString> = session.list.items.iter().map(|item| item.text.clone()).collect();
             let choices = CompletionStatistics::of(PLAIN_TEXT, cx);
-            let compare = jolt_ui::strings::natural_compare;
+            let compare = |a: &str, b: &str| values.compare(a, b);
             let typed = session.list.items.first().and_then(typed);
             let items = typed.map(|typed| crate::text_completion::arrange(&texts, &typed, settings.sort_by_name, &choices, compare));
             let items = items.unwrap_or_default();
@@ -1016,8 +1118,11 @@ impl Editor {
         let inserts = if session.is_smart { settings.insert_single_smart } else { settings.insert_single };
         if let ([only], true, true, false) = (&arranged.items[..], is_new && inserts, session.explicit, waiting) {
             let item = &session.list.items[*only];
+            // `DefaultCompletionContributor.handleAutoCompletionPossibility`: not where nothing is typed.
             let starts = !item.is_template()
-                && typed(item).is_some_and(|typed| PrefixMatcher::new(typed, settings.case).is_start_match(&item.match_text));
+                && typed(item)
+                    .filter(|typed| session.is_smart || !typed.is_empty())
+                    .is_some_and(|typed| PrefixMatcher::new(typed, settings.case).is_start_match(&item.match_text));
             if starts && self.identifier_end(session.caret) == session.caret {
                 let session = self.completion.session.as_mut().expect("just seen");
                 session.arranged = arranged;
@@ -1182,7 +1287,10 @@ impl Editor {
         let is_inside = self.document.rope().get_char(session.caret).is_some_and(is_identifier_part);
         let tips = completion_tips(is_inside, session.explicit, self.one_line, settings, cx);
         if let Some(values) = &self.completion.values {
-            return Rc::new([values.tip.clone()].into_iter().chain(tips.iter().cloned()).collect());
+            return match &values.kind {
+                ValuesKind::Several { tip, .. } => Rc::new([tip.clone()].into_iter().chain(tips.iter().cloned()).collect()),
+                ValuesKind::One { .. } | ValuesKind::Items => tips,
+            };
         }
         // `FilePathCompletionContributor`.
         let is_extendable = session.presses == 1 && self.project_files.is_some();
@@ -1369,7 +1477,11 @@ impl Editor {
     /// The editor's actions while the list shows (`LookupActionHandler`, `BackspaceHandler`).
     pub(super) fn completion_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Handled {
         if id == "CodeCompletion" || id == "SmartTypeCompletion" {
-            if self.completion.provider.is_none() && self.one_line {
+            if self.completes_one_value() {
+                // `installForceCompletionShortCut`: as after a change.
+                self.close_completion(cx);
+                self.request_values(cx);
+            } else if self.completion.provider.is_none() && !self.completes_values() && self.one_line {
                 cx.propagate();
             } else {
                 self.complete_for(true, id == "SmartTypeCompletion", window, cx);
@@ -1453,9 +1565,9 @@ impl Editor {
             return self.complete(explicit, window, cx);
         }
         let is_path = session.path.is_some();
-        let is_part = |character: char| match &self.completion.values {
-            Some(values) => values.has(character),
-            None => is_identifier_part(character) || character == '-' || character == '.' && is_path,
+        let is_part = |character: char| {
+            let has = self.value_has(character);
+            has.unwrap_or_else(|| is_identifier_part(character) || character == '-' || character == '.' && is_path)
         };
         if !goes_on && (left || !added.chars().all(is_part)) {
             return self.close_completion(cx);
@@ -1477,8 +1589,8 @@ impl Editor {
     /// `DefaultCharFilter.acceptChar`, for a list that shows.
     fn typed_in_completion(&self, session: &Session, character: char, cx: &App) -> Typed {
         // `TextCompletionCharFilter`.
-        if let Some(values) = &self.completion.values {
-            return if values.has(character) { Typed::AddToPrefix } else { Typed::Hide };
+        if let Some(has) = self.value_has(character) {
+            return if has { Typed::AddToPrefix } else { Typed::Hide };
         }
         // `CommandCompletionCharFilter`.
         if let Some(invocation) = session.invocation.as_ref().filter(|_| !session.offered.commands_are_empty()) {
@@ -1535,7 +1647,7 @@ impl Editor {
     }
 
     /// Types text, with what shows by itself for it (`TypedAction`).
-    pub(super) fn type_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn type_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.refuses_as_viewer(cx) {
             return;
         }
@@ -1588,9 +1700,7 @@ impl Editor {
         let is_in_list = shown.is_some_and(|session| session.lookup.is_some());
         let typed = match shown {
             Some(session) if is_in_list => self.typed_in_completion(session, character, cx),
-            Some(_) if self.completion.values.as_ref().map_or_else(|| is_identifier_part(character), |values| values.has(character)) => {
-                Typed::AddToPrefix
-            }
+            Some(_) if self.value_has(character).unwrap_or_else(|| is_identifier_part(character)) => Typed::AddToPrefix,
             // A server may still know a command that is called so.
             Some(session) if character == ' ' && session.waits_for_name() => Typed::AddToPrefix,
             _ => Typed::Hide,
@@ -1607,14 +1717,39 @@ impl Editor {
                 self.guard_completion(false);
                 return self.follow_completion(false, window, cx);
             }
+            Typed::SelectAndFinish if self.complete_until(character, window, cx) => return,
             Typed::SelectAndFinish => return self.choose_with(false, Some(text), formats, window, cx),
             Typed::Hide => self.close_completion(cx),
         }
         self.finish_typing(character, formats, window, cx);
     }
 
+    /// `completeTillTypedCharOccurrence`: puts in the selected item up to the first `character` in it that goes on from what is
+    /// typed, whether there is one. The list stays.
+    fn complete_until(&mut self, character: char, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let session = self.completion.session.as_ref();
+        let Some((session, item)) = session.and_then(|session| Some((session, session.selected_item()?))) else { return false };
+        let Some(typed) = self.typed_for(session, item) else { return false };
+        let expanded = format!("{}{character}", self.document.text(typed.start, typed.end));
+        let matcher = PrefixMatcher::new(expanded.clone(), CompletionSettings::get(cx).case);
+        let is_value = self.completes_values();
+        let matches = |text: &str| if is_value { crate::text_completion::has(text, &expanded) } else { matcher.matches(text) };
+        let text = &item.match_text;
+        let mut starts = text.match_indices(character).map(|(at, found)| &text[..at + found.len()]);
+        let Some(start) = starts.find(|start| matches(start)).map(str::to_owned) else { return false };
+        self.guard_completion(true);
+        self.edit(typed.start, typed.end, &start, false, cx);
+        self.guard_completion(false);
+        let caret = self.caret_offset();
+        if let Some(session) = &mut self.completion.session {
+            session.caret = caret;
+        }
+        self.follow_completion(false, window, cx);
+        true
+    }
+
     /// Chooses the selected item, then types `text` after it. A template goes on once its place is said.
-    fn choose_with(&mut self, replace: bool, text: Option<&str>, formats: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn choose_with(&mut self, replace: bool, text: Option<&str>, formats: bool, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.completion.session.as_ref();
         let is_choice = session.is_some_and(|session| session.is_choice);
         // `setAddCompletionChar`.
@@ -1622,11 +1757,18 @@ impl Editor {
         let is_template = is_template.is_some_and(CompletionItem::is_template);
         let text = match &self.completion.values {
             // `CompletionCharInsertHandler`: a character that parts values goes behind this one, the line break of Enter too.
-            Some(values) => text.or((!replace).then_some("\n")).filter(|text| !text.chars().all(|character| values.has(character))),
-            None => text.filter(|_| !is_template),
+            Some(values) if matches!(values.kind, ValuesKind::Several { .. }) => {
+                let is_part = |character: char| values.has(character) == Some(true);
+                text.or((!replace).then_some("\n")).filter(|text| !text.chars().all(is_part))
+            }
+            _ => text.filter(|_| !is_template),
         };
         let character = text.and_then(|text| text.chars().next());
+        let caret = self.caret_offset();
+        let has_rest = replace && self.identifier_end(caret) > caret;
         let is_taken = self.choose_completion(if replace { Some('\t') } else { character }, window, cx);
+        // For the value put in nothing is suggested, only for the change that takes away what was left of the one before.
+        self.completion.wants_values = has_rest && self.completes_one_value();
         if let Some(character) = character.filter(|_| !is_taken) {
             self.finish_typing(character, formats, window, cx);
             // `handleCompletionChar`.
@@ -1654,10 +1796,10 @@ impl Editor {
             return;
         }
         let caret = self.caret_offset();
-        let asks = if let Some(values) = &self.completion.values {
+        let asks = if let Some(has) = self.value_has(character) {
             // `TypedAutoPopupImpl.isAutoPopup` finds nothing at the end of the text, which isn't parsed again yet.
             let is_known = is_identifier_part(character) || character == '.' || caret < self.document.len_chars();
-            values.has(character) && is_known
+            has && is_known
         } else if is_identifier_part(character) {
             let start = self.position_of(self.identifier_start(caret));
             // A number.
@@ -1924,10 +2066,9 @@ mod tests {
             let mut editor = Editor::new(Arc::new(Document::from_text("")), window, cx);
             let values = ["release-1.0", "feature/login", "login-10", "login-9"].map(SharedString::from).to_vec();
             editor.set_completion_values(Some(Rc::new(FieldValues {
-                values,
-                separators: &['|', '\n'],
+                values: Rc::new(move |_| values.clone()),
                 typed: since_separator,
-                tip: "Values".into(),
+                kind: ValuesKind::Several { separators: &['|', '\n'], tip: "Values".into() },
             })));
             editor
         });

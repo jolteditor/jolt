@@ -15,7 +15,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, px,
     size,
 };
-use jolt_editor::TextCompletion;
+use jolt_editor::box_editor::{box_with_editor_field, editor_of, suggest_items};
 use jolt_git::{RefKind, Repository};
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent, Flat};
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts};
@@ -174,7 +174,7 @@ impl PullDialog {
         });
         let remote_width = remote.read(cx).preferred_width(window, cx).max(REMOTE_MIN_WIDTH);
         remote.update(cx, |combo, _| combo.set_width(remote_width));
-        let branch = branch_field(names.iter().map(|n| SharedString::from(n.clone())).collect(), &preselected, &root, cx);
+        let branch = branch_field(names.iter().map(|n| SharedString::from(n.clone())).collect(), &preselected, &root, window, cx);
         let shortcut = ActionShortcuts::text(REFRESH, cx).filter(|text| !text.is_empty()).unwrap_or(FETCH_SHORTCUT.1.into());
         branch.update(cx, |combo, _| combo.set_popup_hint(Some(format!("Press {shortcut} to update branches").into())));
         cx.subscribe(&remote, |this, _, _: &ComboBoxEvent, cx| this.update_branches(cx)).detach();
@@ -342,9 +342,10 @@ pub(crate) fn branch_field<V: 'static>(
     items: Vec<SharedString>,
     text: &str,
     root: &std::path::Path,
+    window: &mut Window,
     cx: &mut Context<V>,
 ) -> Entity<ComboBox> {
-    completed_field(items, text, "Specify branch", LAST_FIELD, root, cx)
+    completed_field(items, text, "Specify branch", LAST_FIELD, root, window, cx)
 }
 
 /// `ComboBoxWithAutoCompletion` as the dialogs make it: editable, with a placeholder, the items like what is typed suggested.
@@ -354,29 +355,28 @@ pub(crate) fn completed_field<V: 'static>(
     placeholder: &str,
     flat: Flat,
     root: &std::path::Path,
+    window: &mut Window,
     cx: &mut Context<V>,
 ) -> Entity<ComboBox> {
-    let placeholder = SharedString::from(placeholder.to_owned());
     let field = cx.new(|cx| {
-        let mut combo = ComboBox::editable(items, text, cx);
+        let mut combo = box_with_editor_field(items, text, window, cx);
         combo.set_flat(flat);
         combo.set_prototype(REF_PROTOTYPE, false);
-        if let Some(editor) = combo.editor() {
-            editor.update(cx, |field, _| field.set_placeholder(placeholder));
-        }
         combo
     });
+    if let Some(editor) = editor_of(&field, cx) {
+        editor.update(cx, |editor, cx| editor.set_embedded(placeholder.to_owned(), cx));
+    }
     let name = SharedString::from(root.file_name().unwrap_or_default().to_string_lossy().into_owned());
     let project = (name, root.to_owned());
-    let show_settings = move |cx: &mut App| jolt_settings::open_at(Some(project.clone()), "editor.preferences.completion.popup", cx);
-    TextCompletion::install(&field, show_settings, cx);
+    suggest_items(&field, move |page, cx| jolt_settings::open_at(Some(project.clone()), page, cx), cx);
     field
 }
 
 /// The dialog renders again as the branch field and its text change.
 pub(crate) fn observe_field<V: 'static>(field: &Entity<ComboBox>, cx: &mut Context<V>) {
     cx.observe(field, |_, _, cx| cx.notify()).detach();
-    if let Some(editor) = field.read(cx).editor().cloned() {
+    if let Some(editor) = editor_of(field, cx) {
         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
     }
 }

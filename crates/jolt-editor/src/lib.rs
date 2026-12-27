@@ -3,6 +3,7 @@
 
 pub mod annotation;
 mod auto_indent;
+pub mod box_editor;
 mod column;
 pub mod command_completion;
 pub mod completion_statistics;
@@ -60,7 +61,7 @@ pub use editor::annotations::annotated_editors;
 pub use editor::code_lens::{CodeLens, CodeLensProvider};
 pub use editor::color_sample::{ColorSample, SampleMark};
 pub use editor::commands::{confirm_undo, undo_question};
-pub use editor::completion::{CompletionDetails, CompletionItem, CompletionList, CompletionProvider, FieldValues};
+pub use editor::completion::{CompletionDetails, CompletionItem, CompletionList, CompletionProvider, FieldValues, ValuesKind};
 pub use editor::context_actions::{ActionProvider, ActionRequest, ChangedText, ContextAction, ShowQuickFixes};
 pub use editor::decorations::Decorations;
 pub use editor::diagnostics::{Diagnostic, FileProblem, Severity, Tag};
@@ -101,6 +102,5 @@ pub use settings::{
     MarkdownSettings, OnSaveSettings, ScrollSettings, SmartBackspace, SmartKeysSettings, StripSpaces, TagSettings, TagTree, ViewMode,
     word_settings,
 };
-pub use text_completion::TextCompletion;
 pub use text_field::{EditorTextField, Outline};
 pub use web_links::{links_in, with_links};

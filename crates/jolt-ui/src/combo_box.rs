@@ -19,6 +19,11 @@ use gpui::{
     ParentElement, Render, SharedString, Styled, Window, actions, div, px,
 };
 
+mod value_editor;
+
+pub use value_editor::BoxEditor;
+use value_editor::ValueEditor;
+
 use crate::copied_rows::CopiesRows;
 use crate::text_field::TextField;
 use crate::text_metrics::java_string_width;
@@ -72,12 +77,6 @@ const ICON_SIZE: f32 = 16.;
 const CHEVRON_SHIFT: f32 = 1.;
 /// The arrow button's rectangle's insets above, below and at the right (`getArrowButtonRect`).
 const ARROW_RECT_INSET: f32 = 3.;
-/// An `EditorComboBoxEditor` (an `EditorTextField`, as `NameSuggestionsField` has): 8 pixels down
-/// and a line tall, its text at 14, measured on the reference build until `EditorTextField` is
-/// ported.
-const EDITOR_TEXT_FIELD_TOP: f32 = 8.;
-const EDITOR_TEXT_FIELD_BASELINE: i32 = 14;
-
 /// `FlatComboBoxUI`, Git's dialogs' combo boxes that join into one field: square, its body inside
 /// `outer` insets (top, left, bottom, right), lines along its top and bottom and at the sides
 /// `left` and `right` ask for, no arrow button background, and the chevron drawn as two lines.
@@ -119,18 +118,6 @@ const EDITOR_FIELD_INSET: i32 = 2;
 const ARROW_AREA_WIDTH: f32 = 28.;
 /// `FlatComboBoxUI.paintArrow`'s chevron: 9 by 5.
 const FLAT_ARROW: (f32, f32) = (9., 5.);
-/// The `EditorTextField` border's insets inside a combo box (`DarculaEditorTextFieldBorder`): 2
-/// above and below, 3 at the sides; the editor is 21 tall, centered in the value's rectangle.
-const FLAT_EDITOR_INSETS: (f32, f32) = (2., 3.);
-
-/// The component an editable combo box edits its value in.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum EditorKind {
-    /// `BasicComboBoxEditor`'s borderless text field, a `ComboBox`'s own.
-    TextField,
-    /// `EditorComboBoxEditor`'s `EditorTextField`.
-    EditorTextField,
-}
 
 actions!(
     combo_box,
@@ -409,8 +396,9 @@ pub struct ComboBox {
     icons: Vec<Option<SharedString>>,
     /// An editable combo box's editor (`ComboBox.setEditable`): its text is the value, and choosing
     /// an item puts the item in it.
-    editor: Option<gpui::Entity<TextField>>,
-    editor_kind: EditorKind,
+    editor: Option<ValueEditor>,
+    /// See [`Self::set_editable`].
+    is_editable: bool,
     component: Option<EditorComponent>,
     /// Items drawn by a `SimpleListCellRenderer`, a label inside the list cells' paddings, rather
     /// than a `listCellRenderer` row.
@@ -490,7 +478,7 @@ impl CopiesRows for ComboBox {
 
 impl Focusable for ComboBox {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        match &self.editor {
+        match self.shown_editor() {
             Some(editor) => editor.focus_handle(cx),
             None => self.focus_handle.clone(),
         }
@@ -523,7 +511,7 @@ impl ComboBox {
             focus_handle: cx.focus_handle().tab_stop(true),
             icons: Vec::new(),
             editor: None,
-            editor_kind: EditorKind::TextField,
+            is_editable: true,
             component: None,
             renderer: Renderer::ListCellRenderer,
             flat: None,
@@ -602,8 +590,8 @@ impl ComboBox {
         if let Some(completed) = &mut self.completed {
             completed.item = self.chosen;
         }
-        if let Some(editor) = &self.editor {
-            editor.update(cx, |field, cx| field.swap_text(value, cx));
+        if let Some(editor) = self.editor.clone() {
+            editor.swap_text(value, cx);
         }
         cx.notify();
     }
@@ -662,15 +650,18 @@ impl ComboBox {
             if completed.item.is_none() || completed.item != item {
                 completed.item = item;
                 let text = item.map(|item| self.items[item].clone()).unwrap_or_default();
-                if editor.read(cx).text() != text.as_ref() {
-                    editor.update(cx, |field, cx| field.swap_text(&text, cx));
+                if editor.text(cx) != text.as_ref() {
+                    editor.swap_text(&text, cx);
                 }
             }
             return;
         }
         let committed = self.committed.clone();
-        if editor.read(cx).text() != committed.as_ref() {
-            editor.update(cx, |field, cx| field.set_text(&committed, cx));
+        if editor.text(cx) != committed.as_ref() {
+            match &editor {
+                ValueEditor::TextField(field) => field.update(cx, |field, cx| field.set_text(&committed, cx)),
+                ValueEditor::Editor(editor) => editor.set_text(&committed, cx),
+            }
         }
         self.chosen = self.items.iter().position(|item| *item == committed);
     }
@@ -763,7 +754,7 @@ impl ComboBox {
         // `getSelectedIndex`: none when a cell's text isn't an item's.
         let selected = match &self.editor {
             Some(editor) if self.is_cell_editor => {
-                let text = editor.read(cx).text().to_owned();
+                let text = editor.text(cx);
                 self.items.iter().position(|item| **item == *text)
             }
             Some(_) => self.chosen,
@@ -950,14 +941,21 @@ impl ComboBox {
     /// opening the list then keeps it.
     pub fn commit_text(&mut self, cx: &App) {
         if let Some(editor) = &self.editor {
-            self.committed = editor.read(cx).text().to_owned().into();
+            self.committed = editor.text(cx).into();
         }
     }
 
     /// An editable combo box showing `text`, with `items` to choose from, edited in a text field
     /// (`ComboBox.setEditable`).
     pub fn editable(items: Vec<SharedString>, text: &str, cx: &mut Context<Self>) -> Self {
-        Self::with_editor(items, text, EditorKind::TextField, cx)
+        let editor = cx.new(|cx| {
+            let mut field = TextField::new(cx);
+            field.set_text(text, cx);
+            // The combo box opens and moves its list on Up and Down (`BasicComboBoxUI.Handler`).
+            field.claim_keys(&["up", "down"]);
+            field
+        });
+        Self::with_editor(items, text, ValueEditor::TextField(editor), cx)
     }
 
     /// Makes it the editor of a table's cell of this size (`ComboBoxCellEditor`): without a border, its list a popup.
@@ -967,26 +965,20 @@ impl ComboBox {
         self.body_height = Some(size.height);
     }
 
-    /// An editable combo box edited in an `EditorTextField` (`EditorComboBoxEditor`).
-    pub fn editable_in_editor(items: Vec<SharedString>, text: &str, cx: &mut Context<Self>) -> Self {
-        Self { renderer: Renderer::Editor, ..Self::with_editor(items, text, EditorKind::EditorTextField, cx) }
+    /// An editable combo box edited in an editor, which shows `text`.
+    pub fn editable_in(editor: std::rc::Rc<dyn BoxEditor>, items: Vec<SharedString>, text: &str, cx: &mut Context<Self>) -> Self {
+        Self::with_editor(items, text, ValueEditor::Editor(editor), cx)
     }
 
-    fn with_editor(items: Vec<SharedString>, text: &str, editor_kind: EditorKind, cx: &mut Context<Self>) -> Self {
-        let editor = cx.new(|cx| {
-            let mut field = TextField::new(cx);
-            field.set_text(text, cx);
-            // The combo box opens and moves its list on Up and Down (`BasicComboBoxUI.Handler`).
-            field.claim_keys(&["up", "down"]);
-            if editor_kind == EditorKind::EditorTextField {
-                field.set_baseline(Some(EDITOR_TEXT_FIELD_BASELINE));
-                field.set_is_editor(true);
-            }
-            field
-        });
+    /// Draws the items in the list as an `EditorComboBoxRenderer`.
+    pub fn set_editor_renderer(&mut self) {
+        self.renderer = Renderer::Editor;
+    }
+
+    fn with_editor(items: Vec<SharedString>, text: &str, editor: ValueEditor, cx: &mut Context<Self>) -> Self {
         let chosen = items.iter().position(|item| item.as_ref() == text);
         let committed = SharedString::from(text.to_owned());
-        Self { editor: Some(editor), editor_kind, chosen, committed, ..Self::new(items, chosen.unwrap_or(0), cx) }
+        Self { editor: Some(editor), chosen, committed, ..Self::new(items, chosen.unwrap_or(0), cx) }
     }
 
     /// An editable combo box showing `component`, with `items` to choose from.
@@ -1005,9 +997,17 @@ impl ComboBox {
         cx.notify();
     }
 
-    /// The editor of an editable combo box.
+    /// The text field of an editable combo box.
     pub fn editor(&self) -> Option<&gpui::Entity<TextField>> {
-        self.editor.as_ref()
+        self.editor.as_ref().and_then(ValueEditor::text_field)
+    }
+
+    /// The editor of a box made with one ([`Self::editable_in`]).
+    pub fn box_editor(&self) -> Option<&dyn BoxEditor> {
+        match self.editor.as_ref()? {
+            ValueEditor::Editor(editor) => Some(&**editor),
+            ValueEditor::TextField(_) => None,
+        }
     }
 
     /// Icons to show before the items, by index.
@@ -1035,13 +1035,36 @@ impl ComboBox {
         self.laid_out_width = Some(width);
     }
 
+    /// `JComboBox.setEditable` of a box with an editor. Without it, the renderer draws the selected item, which the editor gets
+    /// when it is back.
+    pub fn set_editable(&mut self, editable: bool, cx: &mut Context<Self>) {
+        if self.is_editable == editable {
+            return;
+        }
+        self.is_editable = editable;
+        if let Some(editor) = self.editor.as_ref().filter(|_| editable) {
+            let item = self.edited_item(cx).and_then(|item| self.items.get(item)).cloned().unwrap_or_default();
+            editor.set_text(&item, cx);
+        }
+        cx.notify();
+    }
+
+    fn shown_editor(&self) -> Option<&ValueEditor> {
+        self.editor.as_ref().filter(|_| self.is_editable)
+    }
+
+    /// `getSelectedItem` of a box with an editor.
+    fn edited_item(&self, cx: &App) -> Option<usize> {
+        if self.completed.is_some() { self.completed_item(cx) } else { self.chosen }
+    }
+
     pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.enabled = enabled;
         if !enabled {
             self.close_list(cx);
         }
-        if let Some(editor) = &self.editor {
-            editor.update(cx, |field, cx| field.set_enabled(enabled, cx));
+        if let Some(editor) = self.editor.clone() {
+            editor.set_enabled(enabled, cx);
         }
         cx.notify();
     }
@@ -1137,7 +1160,7 @@ impl ComboBox {
     /// The value: an editable box's editor text, else the selected item.
     pub fn selected_text(&self, cx: &App) -> SharedString {
         match &self.editor {
-            Some(editor) => SharedString::from(editor.read(cx).text().to_owned()),
+            Some(editor) => editor.text(cx).into(),
             None => self.items.get(self.selected).cloned().unwrap_or_default(),
         }
     }
@@ -1185,7 +1208,7 @@ impl ComboBox {
     /// The width a text field in it asks for (`getSizeWithButton`): its columns' or, as `createEditor` leaves it without any, its
     /// text's, with the padding, the insets and the arrow button's area.
     fn editor_width(&self, window: &Window, cx: &App) -> f32 {
-        let Some(editor) = self.editor.as_ref().filter(|_| self.editor_kind == EditorKind::TextField && !self.is_cell_editor) else {
+        let Some(editor) = self.editor().filter(|_| !self.is_cell_editor) else {
             return 0.;
         };
         let theme = cx.theme();
@@ -1378,17 +1401,14 @@ impl ComboBox {
     /// `setSelectedIndex`.
     fn select_item(&mut self, index: usize, cx: &mut Context<Self>) {
         self.chosen = Some(index);
-        if let (Some(editor), Some(item)) = (&self.editor, self.items.get(index)) {
+        if let (Some(editor), Some(item)) = (self.editor.clone(), self.items.get(index)) {
             let item = item.clone();
             self.committed = item.clone();
             if let Some(completed) = &mut self.completed {
                 completed.item = Some(index);
-                editor.update(cx, |field, cx| field.swap_text(&item, cx));
+                editor.swap_text(&item, cx);
             } else {
-                editor.update(cx, |field, cx| {
-                    field.set_text(&item, cx);
-                    field.move_to_end(cx);
-                });
+                editor.set_text(&item, cx);
             }
         }
         if self.component.is_some() {
@@ -1419,11 +1439,11 @@ struct Colors {
 impl Render for ComboBox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // `BasicComboBoxUI`'s focus listener: an editor that loses the focus commits its text.
-        if let Some(editor) =
-            self.editor.as_ref().map(|editor| editor.read(cx)).filter(|editor| !editor.focus_handle(cx).is_focused(window))
-            && editor.text() != self.committed.as_ref()
+        if let Some(editor) = self.editor.as_ref().filter(|editor| !editor.focus_handle(cx).is_focused(window))
+            && let text = editor.text(cx)
+            && text != self.committed.as_ref()
         {
-            self.committed = editor.text().to_owned().into();
+            self.committed = text.into();
             // For its owner to see (`item`); not while drawing, when gpui drops it.
             let this = cx.weak_entity();
             cx.defer(move |cx| _ = this.update(cx, |_, cx| cx.notify()));
@@ -1458,7 +1478,7 @@ impl Render for ComboBox {
             div().absolute().left(px(left)).top(px(top)).w(px(wide)).h(px(tall)).child((component.draw)(wide, window, cx))
         });
         let theme = cx.theme();
-        let editable = self.editor.is_some() || self.component.is_some();
+        let editable = self.shown_editor().is_some() || self.component.is_some();
         let colors = Colors {
             // An editable box shows its editor's background (`DarculaComboBoxUI.paint`).
             background: if self.enabled && self.component.is_some() {
@@ -1484,7 +1504,7 @@ impl Render for ComboBox {
         };
         let (font, size) = self.value_font(cx);
         let metrics = FontMetrics::new(&font.family, size, font.weight, cx);
-        let editor_focused = self.editor.as_ref().is_some_and(|editor| editor.read(cx).has_focus(window));
+        let editor_focused = self.editor.as_ref().is_some_and(|editor| editor.has_focus(window, cx));
         let focused = self.enabled && ((self.focus_handle.is_focused(window) && window.is_window_active()) || self.open || editor_focused);
         // The current value's renderer (a `JLabel`) fills `rectangleForCurrentValue`: inside the
         // insets and `ComboBox.padding` (1 above and below), its text centered as Swing centers.
@@ -1603,45 +1623,34 @@ impl Render for ComboBox {
             .h(px(height))
             .child(body)
             .child(div().absolute().left_0().top_0().w(px(width - arrow_width)).h(px(height)).overflow_hidden().map(|area| {
-                match &self.editor {
+                match self.shown_editor() {
                     None if component.is_some() => area.children(component),
                     Some(editor) => {
                         // `DarculaComboBoxUI.layoutEditor`: `rectangleForCurrentValue` (inside the
                         // insets and `ComboBox.padding`), as tall as the editor prefers, which
                         // for a borderless text field is the font's height, and centered in it.
-                        let (top, height) = match self.editor_kind {
-                            // `layoutEditor` in a flat box: the editor's 21 pixels centered in
-                            // the value's rectangle, its text inside the editor's border.
-                            _ if flat.is_some() => {
-                                // The text's top is the field's, its baseline the ascent.
-                                let ascent = metrics.ascent;
-                                if editor.read(cx).baseline() != Some(ascent) {
-                                    editor.update(cx, |field, _| field.set_baseline(Some(ascent)));
-                                }
-                                let rect_height = body_height - 2. * value_padding.top;
-                                let editor_height = metrics.height as f32 + 2. * FLAT_EDITOR_INSETS.0;
-                                (
-                                    body_top + value_padding.top + ((rect_height - editor_height) / 2.).floor() + FLAT_EDITOR_INSETS.0,
-                                    px(metrics.height as f32),
-                                )
+                        let rect_height = (body_height - 2. * value_padding.top) as i32;
+                        let (above, side) = editor.insets();
+                        let (top, height) = match editor {
+                            // As tall as a line inside the editor's border.
+                            ValueEditor::Editor(_) => {
+                                let editor_height = metrics.height as f32 + 2. * above;
+                                (((rect_height as f32 - editor_height) / 2.).floor() + above, metrics.height)
                             }
-                            EditorKind::TextField => {
-                                let rect_height = (body_height - 2. * value_padding.top) as i32;
+                            ValueEditor::TextField(field) => {
                                 let height = metrics.height.min(rect_height);
                                 // A text field as tall as its font draws its text at the
                                 // ascent (`FieldView.adjustAllocation`).
                                 let ascent = metrics.ascent;
-                                if editor.read(cx).baseline() != Some(ascent) {
-                                    editor.update(cx, |field, _| field.set_baseline(Some(ascent)));
+                                if field.read(cx).baseline() != Some(ascent) {
+                                    field.update(cx, |field, _| field.set_baseline(Some(ascent)));
                                 }
-                                (insets + value_padding.top + ((rect_height - height) / 2) as f32, px(height as f32))
+                                (((rect_height - height) / 2) as f32, height)
                             }
-                            EditorKind::EditorTextField => (EDITOR_TEXT_FIELD_TOP, metrics.line_height().max(px(metrics.height as f32))),
                         };
-                        let (left, right) = match flat {
-                            Some(flat) => (value_x + FLAT_EDITOR_INSETS.1, flat.outer.3 + value_padding.right + FLAT_EDITOR_INSETS.1),
-                            None => (insets + value_padding.left, value_padding.right),
-                        };
+                        let (top, height) = (body_top + value_padding.top + top, px(height as f32));
+                        let right = flat.map_or(0., |flat| flat.outer.3) + value_padding.right + side;
+                        let left = value_x + side;
                         area.child(
                             div()
                                 .absolute()
@@ -1649,7 +1658,7 @@ impl Render for ComboBox {
                                 .top(px(top))
                                 .w(px(width - arrow_width - left - right + flat.map_or(0., |flat| flat.outer.3)))
                                 .h(height)
-                                .child(editor.clone()),
+                                .child(editor.draw()),
                         )
                     }
                     // `rectangleForCurrentValue`.
@@ -1659,6 +1668,10 @@ impl Render for ComboBox {
                         area.child(
                             div().absolute().left(px(value_x)).right_0().top(px(body_top + value_padding.top)).h(px(height)).children(row),
                         )
+                    }
+                    None if self.editor.is_some() => {
+                        let item = self.edited_item(cx).and_then(|item| self.items.get(item)).cloned().unwrap_or_default();
+                        area.child(text(item, value_x + self.renderer.text_inset(), value_baseline, colors.text))
                     }
                     None => {
                         let icon = self.icons.get(self.selected).cloned().flatten();
@@ -1749,7 +1762,7 @@ impl Render for ComboBox {
                     }
                 }));
                 combo = combo.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                    if !editor.read(cx).covers(event.position) {
+                    if !editor.covers(event.position, cx) {
                         toggle(event, window, cx);
                     }
                 });

@@ -3149,7 +3149,9 @@ impl Workbench {
     /// the rename. Preview needs the refactoring preview, which Jolt does not have yet.
     fn show_rename(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let scope = self.editors.read(cx).search_everywhere(cx).0.scope_chooser(cx);
-        let content = cx.new(|cx| crate::rename_dialog::RenameDialog::new(&path, scope, cx));
+        let project = (self.toolbar.project_name.clone(), self.root.clone());
+        let on_settings = move |page, cx: &mut App| jolt_settings::open_at(Some(project.clone()), page, cx);
+        let content = cx.new(|cx| crate::rename_dialog::RenameDialog::new(&path, scope, on_settings, window, cx));
         let content_size = content.read(cx).preferred_size(window, cx);
         let focus = content.read(cx).name_focus(cx);
         let (check, valid, result) = (content.downgrade(), content.downgrade(), content.clone());

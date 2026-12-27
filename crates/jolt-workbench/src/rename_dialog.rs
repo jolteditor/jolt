@@ -15,6 +15,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, IntoElement, ParentElement, Render, SharedString, Size,
     Styled, Window, div, px, size,
 };
+use jolt_editor::box_editor::{box_with_editor, editor_of, offer_items};
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::combo_box::{self, ComboBox};
@@ -50,7 +51,14 @@ pub(crate) struct RenameDialog {
 }
 
 impl RenameDialog {
-    pub fn new(path: &Path, scope: Entity<ComboBox>, cx: &mut Context<Self>) -> Self {
+    /// `on_settings` opens a page of the settings.
+    pub fn new(
+        path: &Path,
+        scope: Entity<ComboBox>,
+        on_settings: impl Fn(&'static str, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let is_directory = path.is_dir();
         let old_name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         // `getLabelText`: "Rename {type} '{name}' and its usages to:".
@@ -59,11 +67,13 @@ impl RenameDialog {
         // `NameSuggestionsField`: the name is the one suggestion; all of it is selected, then a
         // file's name without its extension (`selectNameWithoutExtension`).
         let name = cx.new(|cx| {
-            let mut combo = ComboBox::editable_in_editor(vec![old_name.clone().into()], &old_name, cx);
+            let mut combo = box_with_editor(vec![old_name.clone().into()], &old_name, window, cx);
+            combo.set_editor_renderer();
             combo.set_list_popup();
             combo
         });
-        if let Some(editor) = name.read(cx).editor().cloned() {
+        offer_items(&name, on_settings, cx);
+        if let Some(editor) = editor_of(&name, cx) {
             let end = match old_name.rfind('.') {
                 Some(dot) if dot > 0 && !is_directory => old_name[..dot].chars().count(),
                 _ => old_name.chars().count(),
@@ -90,7 +100,7 @@ impl RenameDialog {
 
     /// The new name as typed (`getNewName`, trimmed).
     pub fn new_name(&self, cx: &App) -> String {
-        self.name.read(cx).editor().map(|editor| editor.read(cx).text().trim().to_owned()).unwrap_or_default()
+        self.name.read(cx).selected_text(cx).trim().to_owned()
     }
 
     /// Whether to rename what refers to it too, remembered for next time

@@ -644,7 +644,7 @@ chooses its viewer with one.
   - The plain list is as wide as its box asks for; a longer item is cut off with "...".
   - Items with something at their right ends (`LeftRightRenderer`: Quick Definition's places); without room for both an item covers
     its end.
-  - [Completion while typing](#completion-in-branch-fields) in the branch fields of Merge, Pull and Rebase.
+  - [Completion while typing](#editors-in-combo-boxes) in the branch fields of Merge, Pull and Rebase.
 - **Checked** against the reference, place, size and pixels of the lists:
   - Dark and light: Appearance, Editor General, Code Folding, Font, Live Templates, Postfix Completion, Reset Head.
   - Dark: Stash, Pull, Rebase, Find in Files, Search Everywhere's file mask, Rename.
@@ -655,21 +655,24 @@ chooses its viewer with one.
   list scrolled by dragging; Linux and Windows.
 - **Missing:**
   - Speed search in the closed box (`ComboboxSpeedSearch`: Git's repository field).
-  - A box whose field is an editor (`EditorTextField`): the branch fields of Merge, Pull and Rebase, and Rename's name. Jolt has
-    a text field there, so the selection's color and the editor's own keys differ.
 
-#### Completion in branch fields
+#### Editors in combo boxes
 
-`text_completion.rs` in `jolt-editor`: `ComboBoxWithAutoCompletion`, the editor's completion list for a text field.
+`box_editor.rs` in `jolt-editor`: the branch fields of Merge, Pull and Rebase (`ComboBoxWithAutoCompletion`) and the name in the
+Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor's keys, undo, selection and caret.
 
 - **Works:**
-  - Typing lists the branches that contain the text, any case: those that start with it first, then those chosen before.
+  - Typing in a branch field lists the branches that contain the text, any case: those that start with it first, then those
+    chosen before. ⌃Space asks again, and does nothing in an empty field.
   - The first row is grey until an arrow key makes it the chosen one. Enter inserts, Tab replaces the rest of the name, Escape
     closes only the list; `.`, `,`, `;`, `=`, `(` and Space insert too.
+  - Undo and redo; what is left after either is looked for too.
+  - In Rename's name ⌃Space offers the old name, matched as code is; it takes the place of the whole text.
+  - Rebase's `--root` leaves the upstream field without its editor: the branch shows gray, any other text not at all.
   - The list's menu, tips and settings are the editor's.
-- **Checked** against the reference: Merge, Pull and Rebase, dark and light: texts typed step by step, the list's place, size and
-  pixels, its menu.
-- **Not checked:** a text longer than the field; the list's edges on screen.
+- **Checked** against the reference: Merge (dark and light), Pull, Rebase (with `--onto` and `--root`) and Rename (dark and
+  light): texts typed step by step, undone and chosen, the list's place, size and pixels, its menu; the selection and the caret.
+- **Not checked:** a text longer than the field; a blank typed alone; the list's edges on screen; Linux and Windows.
 
 #### Validation tooltips
 
@@ -775,7 +778,6 @@ chooses its viewer with one.
   - Radio buttons of which none is chosen: Tab passes them by, where it goes to the first one. Jolt has none such.
   - A press on a focusable toolbar button in a window that isn't active gives it the focus in IntelliJ
     (`requestFocusInNonFocusedWindow`).
-  - An editor field's text shifts by a fraction of a pixel.
 
 #### Help tooltips
 

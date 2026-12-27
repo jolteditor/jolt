@@ -34,21 +34,26 @@ pub struct EditorTextField {
     outline: Option<Outline>,
 }
 
+/// The editor of a one-line field holding `text`, in `TextField.font` (`setFontInheritedFromLAF`), which editors lay out with
+/// fractional metrics.
+pub(crate) fn field_editor(text: &str, window: &mut Window, cx: &mut App) -> Entity<Editor> {
+    cx.new(|cx| {
+        let mut editor = Editor::new(Arc::new(Document::from_text(text)), window, cx);
+        editor.set_embedded("", cx);
+        editor.set_one_line(cx);
+        let theme = cx.theme();
+        let font = jolt_ui::fonts::fractional_ui_font(&theme.ui_font_family);
+        let size = theme.ui_font_size;
+        editor.set_field_font(font, size, cx);
+        // `EditorTextField.setupTextFieldEditor`: `setLineCursorWidth(1)`.
+        editor.set_line_cursor_width(1., cx);
+        editor
+    })
+}
+
 impl EditorTextField {
-    /// A one-line field holding `text`, in `TextField.font` (`setFontInheritedFromLAF`).
     pub fn new(text: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::new(Arc::new(Document::from_text(text)), window, cx);
-            editor.set_embedded("", cx);
-            editor.set_one_line(cx);
-            let theme = cx.theme();
-            let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-            let size = theme.ui_font_size;
-            editor.set_field_font(font, size, cx);
-            // `EditorTextField.setupTextFieldEditor`: `setLineCursorWidth(1)`.
-            editor.set_line_cursor_width(1., cx);
-            editor
-        });
+        let editor = field_editor(text, window, cx);
         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
         Self { editor, outline: None }
     }

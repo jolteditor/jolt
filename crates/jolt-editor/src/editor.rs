@@ -2016,6 +2016,17 @@ impl Editor {
         self.move_caret(position, cx);
     }
 
+    /// `EditorTextField.setText`: another text, the caret and the selection where they were, or at its end where they were at the
+    /// old one's.
+    pub fn swap_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let (old, new) = (self.document.len_chars(), text.chars().count());
+        let moved = |at: usize| if at == old && old > 0 { new } else { at.min(new) };
+        let caret = moved(self.caret_offset());
+        let anchor = self.anchor.map(|anchor| moved(self.char_index(anchor)));
+        self.set_text(text, caret, cx);
+        self.anchor = anchor.filter(|anchor| *anchor != caret).map(|anchor| self.position_of(anchor));
+    }
+
     /// Shows a live template's text as another language's (`TemplateEditorUtil.setHighlighter`).
     pub fn set_template_language(&mut self, language: Option<&str>, cx: &mut Context<Self>) {
         let mut document = Document::clone(&self.document);
@@ -2045,11 +2056,14 @@ impl Editor {
         }
         match &self.field_font {
             Some((font, size)) => {
-                let mut spacing = if self.field_font_spaced { Spacing::of(cx.theme()) } else { Spacing::NONE };
+                let of_scheme = Spacing::of(cx.theme());
+                let mut spacing = if self.field_font_spaced { of_scheme } else { Spacing::NONE };
                 if self.one_line {
                     spacing.line = 1.;
                 }
-                EditorMetrics::new(&font.family, *size, spacing, cx)
+                let metrics = EditorMetrics::new(&font.family, *size, spacing, cx);
+                // `getScale` takes the scheme's spacing off, although one line has none.
+                EditorMetrics { scale: if self.one_line { metrics.scale / of_scheme.line } else { metrics.scale }, ..metrics }
             }
             None => {
                 let (_, size) = self.font(cx);
@@ -3551,6 +3565,7 @@ impl Editor {
         self.templates_changed(start, end, change.inserted);
         self.renaming_changed(start, end, change.inserted);
         self.choice_changed(&change, cx);
+        self.value_changed(&change, cx);
         self.parameters.text_changed = true;
         cx.emit(EditorEvent::DocumentChanged(change));
         if let Some(annotation) = self.annotation.as_mut() {
@@ -3603,7 +3618,7 @@ impl Editor {
         cx.notify();
     }
 
-    fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_automatic_parameters();
         // These two look at what is shown.
         if !matches!(&*action.id, "EditorEscape" | "EditorContextInfo") {

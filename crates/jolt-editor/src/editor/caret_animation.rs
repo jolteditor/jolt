@@ -597,7 +597,7 @@ impl Frame {
                 }
                 // `paintCaretBar`: a wider bar is moved a device pixel left when not at the line start so it covers antialiased
                 // pixels; in Islands its ends are rounded, quadratic curves filled with antialiasing.
-                let width = self.caret_width;
+                let width = self.caret_width * self.metrics.scale;
                 let (x, y) = (if x > 0. && width > 1. { left - 1. / device } else { left }, top);
                 let radius = if cx.theme().is_islands() { (width / 2.).min(CARET_DIRECTION_MARK_SIZE) } else { 0. };
                 let path = [

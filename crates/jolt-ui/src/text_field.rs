@@ -395,8 +395,6 @@ pub struct TextField {
     read_only: bool,
     /// See [`Self::set_left_margin`].
     left_margin: Option<Pixels>,
-    /// See [`Self::set_is_editor`].
-    is_editor: bool,
     /// See [`Self::password`].
     is_password: bool,
     /// See [`Self::show_password`].
@@ -468,7 +466,6 @@ impl TextField {
             filter: None,
             read_only: false,
             left_margin: None,
-            is_editor: false,
             is_password: false,
             echo: None,
             empty_text: false,
@@ -664,7 +661,7 @@ impl TextField {
         }
         let old = std::mem::replace(&mut self.text, text.to_owned());
         self.redo.clear();
-        if self.multiline && !self.is_editor {
+        if self.multiline {
             let edits = [Edit::Remove { offset: 0, text: old }, Edit::Insert { offset: 0, text: text.to_owned() }];
             self.undo.extend(edits.into_iter().filter(|edit| !edit.text().is_empty()));
         } else {
@@ -761,11 +758,6 @@ impl TextField {
 
     pub fn is_read_only(&self) -> bool {
         self.read_only
-    }
-
-    /// Has it stand in for an editor of one line (`EditorTextField`), whose selection is only as wide as its text.
-    pub fn set_is_editor(&mut self, is_editor: bool) {
-        self.is_editor = is_editor;
     }
 
     /// Scrolls the text as a `JTextField` with this margin before its text does, which keeps as much in view after the
@@ -1387,7 +1379,7 @@ impl Render for TextField {
         // The press that opened a cell's editor lands on its text as it is before any scrolling.
         let awaits_press = self.pressed.is_some();
         let align = self.align;
-        let (empty_text, is_editor, echo) = (self.empty_text, self.is_editor, self.echo);
+        let (empty_text, echo) = (self.empty_text, self.echo);
         let fixed_baseline = self.baseline;
         // `StatusText.DEFAULT_ATTRIBUTES`: grayed (`NamedColorUtil.getInactiveTextColor`).
         let empty_text_color = theme.color_or("Component.infoForeground", 0x73767C);
@@ -1601,10 +1593,7 @@ impl Render for TextField {
                                     }
                                     // Each row's text and a caret after it, rounded out (`DefaultHighlightPainter.paintLayer`), also
                                     // where the line break is selected too.
-                                    let (x0, x1) = match is_editor {
-                                        true => (row.x(start_byte), row.x(end_byte)),
-                                        false => (row.x(start_byte).floor(), (row.x(end_byte) + px(1.)).ceil()),
-                                    };
+                                    let (x0, x1) = (row.x(start_byte).floor(), (row.x(end_byte) + px(1.)).ceil());
                                     window.paint_quad(fill(
                                         Bounds::new(point(x + x0, line_top + row_height * index as f32), size(x1 - x0, row_height)),
                                         style.selection,
