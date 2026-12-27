@@ -362,8 +362,10 @@ there. Someone who installs one by hand gets no updates.
 - **Not for nothing:** commits that only touch the docs, the logo or the workflows are left for the next one
   (`packaging/plan_canary.sh`).
 - **The notes** are the subjects of the commits since the last canary. The feed has the commit it was made from.
-- **One release on GitHub, `canary`, has them all**, with the files of the newest 30 (`packaging/old_canaries.sh`). With one
-  for each, nobody would find the stable ones. Its tag stays where it was first made, and means nothing.
+- **One release on GitHub, `canary`, has them all**, with the files of the newest 5 (`packaging/old_canaries.sh`): someone
+  may be in the middle of an update, or have an older list of apt's or dnf's. Its description links the newest ones. With one
+  for each, nobody would find the stable ones. Its tag moves to the commit of each canary, so Git tells who fetches tags that it
+  "would clobber" theirs: `git fetch --tags --force`.
 
 ### The other repositories
 

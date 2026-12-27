@@ -92,7 +92,7 @@ jobs:
           if [ -n "$LAST" ]; then git log --reverse --format='- %s' "$LAST..$COMMIT"; else echo "- First version"; fi > notes.md
           target/debug/examples/release feed packages "https://github.com/$GH_REPO/releases/download/canary" "$(date -u +%F)" \
             notes.md "$COMMIT" feed
-      # All of them are in one release, whose tag stays where it is. One for each would bury the stable ones.
+      # All of them are in one release. One for each would bury the stable ones.
       - name: Upload it
         run: |
           # Not with this commit as its target: GitHub refuses that if master has a newer one by now.
@@ -101,10 +101,14 @@ jobs:
           gh release upload canary feed/* --clobber
       - name: Describe it, and delete old versions
         run: |
-          sed -e "s/@VERSION@/$VERSION/" -e "s/@COMMIT@/$COMMIT/" packaging/canary.md > description.md
+          sed -e "s/@VERSION@/$VERSION/g" -e "s/@COMMIT@/$COMMIT/g" packaging/canary.md > description.md
           gh release edit canary --notes-file description.md
+          # It is the release's "Source code" too. The packages are out by now, so a tag that stays behind is no reason to fail:
+          # GitHub may refuse this commit when master has a newer one with other workflows. The next canary moves it then.
+          gh api --method PATCH "repos/$GH_REPO/git/refs/tags/canary" -f sha="$COMMIT" -F force=true --silent ||
+            echo "::warning::The tag canary stays at an older commit"
           id=$(gh api "repos/$GH_REPO/releases/tags/canary" --jq .id)
-          gh api --paginate "repos/$GH_REPO/releases/$id/assets" --jq '.[].name' | packaging/old_canaries.sh 30 |
+          gh api --paginate "repos/$GH_REPO/releases/$id/assets" --jq '.[].name' | packaging/old_canaries.sh 5 |
             while read -r name; do gh release delete-asset canary "$name" --yes; done
       # They are in the release now. A day's canaries would be gigabytes of them.
       - name: Delete the workflow's copies
