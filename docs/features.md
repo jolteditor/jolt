@@ -674,6 +674,7 @@ chooses its viewer with one.
   - Press, drag to an item and let go, also from a name in the menu bar. With the right button, at least 10 pixels and 100 ms, on
     macOS and Linux. A submenu opens at once under the dragged mouse.
   - On the way to a submenu the mouse may cross other items; they are taken once it goes elsewhere for 50 ms.
+  - A submenu that is left is gone at once, without fading, as in the reference (filmed on Windows).
   - Any button chooses on macOS and Linux, the left one on Windows. A click on a disabled item closes the menu.
   - A press outside closes the menu and counts there too, so a right click elsewhere opens the menu there. The wheel closes it too.
   - On Windows a context menu opens when the button is let go.

@@ -381,47 +381,13 @@ pub(crate) fn init() {
 /// `setFocusableWindowState` stays false): a click on it leaves the owner the key window, so the
 /// owner keeps its active look and its focus. GPUI's windows can all become key: the window is
 /// marked, and its class answers `canBecomeKeyWindow` and `canBecomeMainWindow` with NO for a
-/// marked window, as it did before for the others. On Windows a click activates all of them, unless
-/// the window says otherwise. On Linux the platform does it (`popup_window::set_linux_popups`).
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(unused_variables))]
+/// marked window, as it did before for the others. On Windows gpui does it for a popup that is opened
+/// without the focus, on Linux the platform (`popup_window::set_linux_popups`).
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 pub(crate) fn make_unfocusable(window: &Window) {
     #[cfg(target_os = "macos")]
     if let Some(native) = Platform::view(window).and_then(|v| v.window()) {
         unfocusable::mark(objc2::rc::Retained::as_ptr(&native) as *mut objc2::runtime::AnyObject);
-    }
-    #[cfg(target_os = "windows")]
-    if let Some(RawWindowHandle::Win32(handle)) = raw(window) {
-        unfocusable::mark(handle.hwnd.get() as windows_sys::Win32::Foundation::HWND);
-    }
-}
-
-#[cfg(target_os = "windows")]
-mod unfocusable {
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MA_NOACTIVATE, WM_MOUSEACTIVATE, WM_NCDESTROY};
-
-    /// Any number that no other code has for this function and a window.
-    const ID: usize = 1;
-
-    pub(super) fn mark(window: HWND) {
-        // SAFETY: a live window of this thread; the function is part of this program and is taken off before the window is gone.
-        if unsafe { SetWindowSubclass(window, Some(handle), ID, 0) } == 0 {
-            log::warn!("A click on a popup will take the focus: {}", std::io::Error::last_os_error());
-        }
-    }
-
-    unsafe extern "system" fn handle(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
-        if message == WM_MOUSEACTIVATE {
-            return MA_NOACTIVATE as LRESULT;
-        }
-        // SAFETY: Windows calls this for the window's messages, on its thread.
-        unsafe {
-            if message == WM_NCDESTROY {
-                RemoveWindowSubclass(window, Some(handle), ID);
-            }
-            DefSubclassProc(window, message, wparam, lparam)
-        }
     }
 }
 

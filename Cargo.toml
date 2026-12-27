@@ -30,9 +30,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # Resolved paths without the `\\?\` that Windows puts before them, which git and other programs don't take.
 dunce = "1"
 env_logger = "0.11"
-gpui = { git = "https://github.com/zed-industries/gpui", rev = "dae5f99965b8da7f845223060411f6ad9058de72" }
+# Our fork, for what gpui lacks: see "Our gpui" in docs/architecture.md.
+gpui = { git = "https://github.com/jolteditor/gpui", rev = "f96f70f5ace3acb24b6944f1cd35e99a532e5547" }
 # Without `wayland` and `x11`, the Linux build is headless: it runs but opens no window.
-gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "dae5f99965b8da7f845223060411f6ad9058de72", features = ["font-kit", "wayland", "x11"] }
+gpui_platform = { git = "https://github.com/jolteditor/gpui", rev = "f96f70f5ace3acb24b6944f1cd35e99a532e5547", features = ["font-kit", "wayland", "x11"] }
 indexmap = "2"
 log = "0.4"
 roxmltree = "0.21"

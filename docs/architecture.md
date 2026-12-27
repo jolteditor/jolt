@@ -114,6 +114,26 @@ key is Jolt's choice, and may be better than IntelliJ's.
 - Take grammars and rules under permissive licenses only. Zed's own `.scm` files are GPL.
 - Language servers refine the colors (semantic tokens, `editor/semantic.rs`).
 
+## Our gpui
+
+Jolt builds with [jolteditor/gpui](https://github.com/jolteditor/gpui), a fork of gpui, so that what gpui lacks or gets wrong is
+changed there and not worked around here. What only serves to match IntelliJ, such as its text metrics, stays in Jolt.
+
+- Each change has a branch of its own on top of gpui's `main`, with as many commits as it needs, a test and a release note, as gpui
+  asks for. Such a branch can be offered to gpui as it is, and is deleted once gpui has the change.
+- `jolt` is gpui's `main` with all of these branches merged, and those of open pull requests that Jolt needs. Take only what is needed:
+  open ones aren't reviewed yet.
+- Each state of `jolt` that Jolt uses gets a tag, `jolt-YYYY-MM-DD` (with `.2` and so on for more in a day). `Cargo.toml` has its commit.
+  Never move or delete a tag: older versions of Jolt are built from it.
+- To update: rebase each branch on gpui's new `main`, make `jolt` anew from `main` and the branches, push them, tag it, put the commit
+  into `Cargo.toml`, and run the tests. Try popups, menus and typing on macOS, Windows, Wayland and X11.
+
+If Cargo can't fetch it by itself, use git's program: `CARGO_NET_GIT_FETCH_WITH_CLI=true cargo fetch`.
+
+| Branch | Change |
+|---|---|
+| `windows-popup-focus` | On Windows, a click on a popup that was opened without the focus leaves it where it is |
+
 ## Milestones
 
 See [deferred features](deferred.md) for work intentionally left out of these milestones.
