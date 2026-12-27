@@ -67,26 +67,58 @@ pub enum ItemLook {
     Action,
     /// The same in the menus of a menu bar, which `IdeaPopupMenuUI.isPartOfPopupMenu` tells apart from popup menus.
     MainMenu,
-    /// Plain Swing items (`JPopupMenu.add(Action)`), which keep the look and feel's UI
-    /// (`AquaMenuItemUI` on macOS) under IntelliJ's border: as tall as their text, room for a check
-    /// mark before it and for an arrow after it, and no highlight on the armed item.
-    Swing,
+    /// Plain Swing items (`JPopupMenu.add(Action)`) on macOS, which keep the look and feel's own UI (`AquaMenuItemUI`) under
+    /// IntelliJ's border: as tall as their text, and no highlight on the armed item.
+    Aqua,
+    /// The same elsewhere (`IdeaLaf`, a `MetalLookAndFeel` with `BasicMenuItemUI`): the armed item's whole row is highlighted.
+    Basic,
 }
 
-/// A Swing item's room for a check mark before its text and for an arrow after it.
-const SWING_CHECK_AREA: f32 = 16.;
-const SWING_ARROW_AREA: f32 = 21.;
-
 impl ItemLook {
+    /// How items look that a menu has beside IntelliJ's actions (`JPopupMenu.add(Action)`, a `JMenuItem`).
+    pub const PLAIN: Self = if cfg!(target_os = "macos") { Self::Aqua } else { Self::Basic };
+
+    /// A plain item's room before its icon and text, on macOS for a check mark, and after its text, for an arrow.
+    fn plain_rooms(self) -> Option<(f32, f32)> {
+        match self {
+            Self::Action | Self::MainMenu => None,
+            Self::Aqua => Some((16., 21.)),
+            // The gap between the parts, and in front of the arrow, itself 4 pixels wide, and after it.
+            Self::Basic => Some((GAP, 3. * GAP)),
+        }
+    }
+
+    /// Where a plain item's text starts, after the insets and its icon. `BasicMenuItemUI` aligns the texts of a menu.
+    fn plain_text_x(self, icon: &MenuIcon, entries: &[MenuEntry]) -> f32 {
+        let own = icon_width(icon);
+        let widest = || entries.iter().map(|entry| if let MenuEntry::Item(item) = entry { icon_width(&item.icon) } else { 0. });
+        let icon = if self == Self::Basic { widest().fold(own, f32::max) } else { own };
+        self.plain_rooms().map_or(0., |(before, _)| before) + if icon > 0. { icon + GAP } else { 0. }
+    }
+
+    /// `BasicMenuItemUI.getPreferredMenuItemSize` makes both sizes of an item odd.
+    fn preferred(self, size: f32) -> f32 {
+        if self == Self::Basic && size % 2. == 0. { size + 1. } else { size }
+    }
+
     fn height(self, cx: &App) -> f32 {
         match self {
             Self::Action | Self::MainMenu => item_height(cx),
-            Self::Swing => {
+            Self::Aqua | Self::Basic => {
                 let theme = cx.theme();
                 let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-                metrics.height as f32 + 2. * ITEM_INSET_Y
+                self.preferred(metrics.height as f32 + 2. * ITEM_INSET_Y)
             }
         }
+    }
+}
+
+/// How wide an item's icon is, 0 without one.
+fn icon_width(icon: &MenuIcon) -> f32 {
+    match icon {
+        MenuIcon::None | MenuIcon::Unchecked => 0.,
+        MenuIcon::Checked => ICON_SIZE,
+        MenuIcon::Path(path) => jolt_icons::size(path).map_or(ICON_SIZE, |(width, _)| width),
     }
 }
 
@@ -878,7 +910,7 @@ impl PopupMenu {
                         .into_any_element(),
                 ),
                 MenuEntry::Item(item) => {
-                    let selected = armed == Some(index) && item.enabled && self.look != ItemLook::Swing;
+                    let selected = armed == Some(index) && item.enabled && self.look != ItemLook::Aqua;
                     let foreground = if !item.enabled {
                         colors.disabled
                     } else if selected {
@@ -895,7 +927,7 @@ impl PopupMenu {
                     };
                     let text_x = match self.look {
                         ItemLook::Action | ItemLook::MainMenu => item_inset + gutter + GAP,
-                        ItemLook::Swing => item_inset + SWING_CHECK_AREA,
+                        look => item_inset + look.plain_text_x(&item.icon, entries),
                     };
                     let text = |text: SharedString, x: f32, color: Hsla| {
                         div()
@@ -916,24 +948,30 @@ impl PopupMenu {
                         .h(px(item_height))
                         .w(px(width))
                         .when(selected, |row| {
+                            let selection = div().absolute().bg(colors.selection);
+                            if self.look == ItemLook::Basic {
+                                return row.child(selection.size_full());
+                            }
                             // `IdeaMenuUI.paintRoundSelection`.
                             row.child(
-                                div()
-                                    .absolute()
+                                selection
                                     .left(px(self.look.selection_inset()))
                                     .top(px(SELECTION_INSET_Y))
                                     .w(px(width - 2. * self.look.selection_inset()))
                                     .h(px(item_height - 2. * SELECTION_INSET_Y))
-                                    .rounded(px(SELECTION_ARC / 2.))
-                                    .bg(colors.selection),
+                                    .rounded(px(SELECTION_ARC / 2.)),
                             )
                         })
                         .children(icon_path.map(|(path, disabled)| {
                             // As large as it is, centered in the gutter (`checkIconRect`).
                             let (icon_width, icon_height) = jolt_icons::size(&path).unwrap_or((ICON_SIZE, ICON_SIZE));
+                            let icon_x = match self.look.plain_rooms() {
+                                Some((before, _)) => before,
+                                None => (GUTTER / 2.).floor() - (icon_width / 2.).floor(),
+                            };
                             div()
                                 .absolute()
-                                .left(px(item_inset + (GUTTER / 2.).floor() - (icon_width / 2.).floor()))
+                                .left(px(item_inset + icon_x))
                                 .top(px(((item_height - icon_height) / 2.).floor()))
                                 .child(icon(path).area(px(icon_width), px(icon_height)).disabled(disabled))
                         }))
@@ -1144,7 +1182,10 @@ fn item_widths(entries: &[MenuEntry], look: ItemLook, window: &Window, cx: &App)
                     f32::from(crate::text_metrics::integer_string_width(text, &font, theme.ui_font_size, window))
                 }),
                 ItemLook::Action | ItemLook::MainMenu => item_width(item, gutter, look, &text_width),
-                ItemLook::Swing => 2. * look.item_inset() + SWING_CHECK_AREA + text_width(&item.text) + SWING_ARROW_AREA,
+                ItemLook::Aqua | ItemLook::Basic => {
+                    let after = look.plain_rooms().map_or(0., |(_, after)| after);
+                    look.preferred(2. * look.item_inset() + look.plain_text_x(&item.icon, entries) + text_width(&item.text) + after)
+                }
             }),
             MenuEntry::Header(text) => Some(crate::list_popup::header_width(text, window, cx)),
             MenuEntry::Separator => None,
@@ -1865,6 +1906,20 @@ mod tests {
         item.shortcut = Some("⌥F3".into());
         assert_eq!(item_width(&item, GUTTER, ItemLook::Action, &widths), 287.);
         assert_eq!(item_width(&MenuItem::new("x", "Highlight Only Current Declaration"), GUTTER, ItemLook::Action, &widths), 275.);
+    }
+
+    #[test]
+    fn plain_items_follow_the_system() {
+        let item = |icon: MenuIcon| MenuEntry::Item(MenuItem { icon, ..MenuItem::new("x", "x") });
+        let icon = MenuIcon::Path("expui/general/search.svg".into());
+        let entries = [item(MenuIcon::None), item(icon.clone())];
+        // IntelliJ's text is 16 in from the insets on macOS, and after an icon of its own 36; elsewhere all are 24 in with an icon.
+        assert_eq!([&MenuIcon::None, &icon].map(|icon| ItemLook::Aqua.plain_text_x(icon, &entries)), [16., 36.]);
+        assert_eq!([&MenuIcon::None, &icon].map(|icon| ItemLook::Basic.plain_text_x(icon, &entries)), [24., 24.]);
+        assert_eq!(ItemLook::Basic.plain_text_x(&MenuIcon::None, &entries[..1]), 4.);
+        // "Plugins" (44) beside an icon: 107 wide elsewhere, where the sizes are odd.
+        assert_eq!(ItemLook::Basic.preferred(2. * 13. + 24. + 44. + 12.), 107.);
+        assert_eq!((ItemLook::Basic.preferred(19.), ItemLook::Aqua.preferred(18.)), (19., 18.));
     }
 
     #[test]

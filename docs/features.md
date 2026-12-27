@@ -403,7 +403,8 @@ without a page (`TabbedPaneHeader`).
 - **Missing:** titles' mnemonics (`setMnemonicAt`); a page that had the focus doesn't hand it to the next one by itself.
 - **Checked:** the gallery's Tabbed panes page against the reference in Islands Light and Dark, 38 pictures in all: they differ only in
   glyph and pill edges, but for the names of scrolled tabs, which IntelliJ puts in the wrong place (`fork-candidates.md`). Rows for 80
-  widths and the keys from each tab match the reference's too.
+  widths and the keys from each tab match the reference's too. The list of the hidden tabs, as it is on macOS and as on Windows and
+  Linux, with and without icons and an entry under the mouse.
 
 #### Breadcrumbs
 

@@ -1645,13 +1645,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `FilterPopup` in `crates/jolt-workbench/src/search_everywhere/filter.rs`.
 - **Fork:** let the popup take the focus, and make the row as tall as its buttons need.
 
-### The Keyboard Shortcut dialog's menu doesn't highlight its items
+### Two menus don't highlight their items on macOS
 
-- **IntelliJ:** `ShortcutTextField.showPopup` adds plain actions to a `JBPopupMenu`, so the items get the
-  look and feel's own UI (`AquaMenuItemUI`) instead of IntelliJ's: lower rows, another indent and no
-  highlight under the mouse.
-- **Jolt:** `ItemLook::Swing` in `crates/jolt-ui/src/popup_menu.rs`.
-- **Fork:** give it the look of every other menu.
+- **IntelliJ:** `ShortcutTextField.showPopup` (the Keyboard Shortcut dialog) and `DarculaTabbedPaneUI.ShowHiddenTabsButton` (the tabs
+  that a tabbed pane has no room for) add plain items to a `JBPopupMenu`, which get the look and feel's own UI instead of
+  IntelliJ's: lower rows, another indent, and on macOS (`AquaMenuItemUI`) nothing that shows which item the mouse or the arrow keys
+  are on. On Windows and Linux (`BasicMenuItemUI`) the whole row is highlighted, without the rounding of other menus.
+- **Jolt:** `ItemLook::Aqua` and `ItemLook::Basic` in `crates/jolt-ui/src/popup_menu.rs`.
+- **Fork:** give them the look of every other menu.
 
 ### Conflicting shortcuts are listed in no useful order
 

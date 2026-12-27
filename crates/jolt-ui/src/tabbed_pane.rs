@@ -478,7 +478,7 @@ impl State {
                 window.defer(cx, move |window, cx| on_select(index, window, cx));
             }
         };
-        ContextMenu::show_with_look(self, |state| &mut state.menu, entries, ItemLook::Swing, button.bottom_left(), choose, window, cx);
+        ContextMenu::show_with_look(self, |state| &mut state.menu, entries, ItemLook::PLAIN, button.bottom_left(), choose, window, cx);
     }
 }
 

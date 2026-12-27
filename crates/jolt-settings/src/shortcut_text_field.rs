@@ -168,7 +168,7 @@ impl ShortcutTextField {
                 this.set_stroke(stroke.clone(), cx);
             }
         };
-        ContextMenu::show_with_look(self, |this| &mut this.menu, entries, ItemLook::Swing, position, choose, window, cx);
+        ContextMenu::show_with_look(self, |this| &mut this.menu, entries, ItemLook::PLAIN, position, choose, window, cx);
     }
 }
 
