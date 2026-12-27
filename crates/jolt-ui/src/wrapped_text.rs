@@ -19,7 +19,7 @@ use gpui::{
 };
 
 use crate::link_label::html_underline;
-use crate::selectable_text::{Selectable, Selection};
+use crate::selectable_text::{LaidOut, Selectable, Selection};
 use crate::text_metrics::{FontMetrics, TextSource, java_advances_width, java_string_width};
 
 /// The text of a run that is an icon.
@@ -548,7 +548,10 @@ impl RenderOnce for WrappedText {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let lines =
             self.lines.unwrap_or_else(|| layout_spaced(&self.runs, self.width, self.size, self.break_words, self.line_height, window, cx));
-        let selection = self.selectable.map(|how| Selection::new(how, &lines, &self.runs, self.size, window, cx));
+        let selection = self.selectable.map(|how| {
+            let text = LaidOut { lines: &lines, runs: &self.runs, font_size: self.size, at: Default::default(), width: self.width };
+            Selection::new(how, &[text], window, cx)
+        });
         let place = div().relative().w(px(self.width)).h(px(height(&lines)));
         let mut text = div().relative().size_full().text_size(self.size);
         let pieces = lines.iter().flat_map(|line| line.pieces.iter().zip(1..).map(move |(piece, place)| (line, piece.clone(), place)));
@@ -584,7 +587,7 @@ impl RenderOnce for WrappedText {
             };
         }
         match selection {
-            Some(selection) => selection.wrap(place, text, cx),
+            Some(selection) => selection.wrap(place, None, text, cx),
             None => place.child(text),
         }
     }

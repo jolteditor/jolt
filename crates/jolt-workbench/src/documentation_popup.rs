@@ -22,8 +22,7 @@ use gpui::{
 };
 use jolt_editor::{CodeEditingSettings, Editor};
 use jolt_settings::window_state;
-use jolt_ui::ActiveTheme as _;
-use jolt_ui::documentation_pane::{self, Documentation, DocumentationPane, MenuChoice, OpenLink, PaneScroll, PlacedPane};
+use jolt_ui::documentation_pane::{self, Documentation, DocumentationPane, MenuChoice, OpenLink, PaneState, PlacedPane};
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu};
 use jolt_ui::popup_window::{self, GivenSize, PopupCornerType};
 use jolt_ui::window_mouse::{self, WindowMouse, resize_zones};
@@ -120,7 +119,7 @@ impl Place {
 struct DocumentationPopup {
     documentation: Documentation,
     pane: PlacedPane,
-    scroll: PaneScroll,
+    state: PaneState,
     /// The size the user gave it (`manuallyResized`).
     resized: bool,
     bounds: Bounds<Pixels>,
@@ -185,10 +184,10 @@ impl DocumentationPopup {
         let kept = window_state::restore(&root, DIMENSION_KEY, frame, cx).map(|(_, bounds)| bounds.size.map(f32::from));
         let kept = kept.filter(|kept| kept.width > LEAST_KEPT && kept.height > LEAST_KEPT);
         let (pane, size) = laid_out(&documentation, kept, frame, cx);
-        let this = cx.weak_entity();
+        let (this, focus) = (cx.weak_entity(), cx.focus_handle());
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             this.update(cx, |this, cx| {
-                if this.window == Some(window.window_handle()) && this.key(&event.keystroke, cx) {
+                if this.window == Some(window.window_handle()) && this.key(&event.keystroke, window, cx) {
                     cx.stop_propagation();
                 }
             })
@@ -197,7 +196,7 @@ impl DocumentationPopup {
         Self {
             documentation,
             pane,
-            scroll: PaneScroll::new(cx),
+            state: PaneState::new(cx).focused_by(focus.clone()),
             resized: kept.is_some(),
             bounds: place.bounds(size, frame, cx),
             given: GivenSize::new(size, size),
@@ -205,7 +204,7 @@ impl DocumentationPopup {
             root,
             frame: frame.window_handle(),
             window: None,
-            focus: cx.focus_handle(),
+            focus,
             menu: ContextMenu::default(),
             mouse: cx.new(|_| WindowMouse::default()),
             closed: false,
@@ -219,7 +218,7 @@ impl DocumentationPopup {
         let kept = self.resized.then(|| self.bounds.size.map(f32::from));
         let (pane, size) = laid_out(&self.documentation, kept, frame, cx);
         self.pane = pane;
-        self.scroll = PaneScroll::new(cx);
+        self.state = PaneState::new(cx).focused_by(self.focus.clone());
         if !self.resized {
             self.move_to(self.place.bounds(size, frame, cx), cx);
         }
@@ -269,27 +268,34 @@ impl DocumentationPopup {
         cx.notify();
     }
 
-    /// `DocumentationScrollPane.keyboardActions`; whether `stroke` is one, or Escape.
-    fn key(&mut self, stroke: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
-        let modifiers = stroke.modifiers;
-        if self.menu.is_open() || modifiers.alt || modifiers.shift || modifiers.platform {
+    /// Whether `stroke` is a key of the pane, or Escape.
+    fn key(&mut self, stroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.menu.is_open() {
             return false;
         }
-        // `JBScrollBar.getUnitIncrement`, the size of the view's font, and `getBlockIncrement`.
-        let (unit, block) = (f32::from(cx.theme().ui_font_size), self.pane.height);
-        match (stroke.key.as_str(), modifiers.control) {
-            ("escape", false) => self.close(cx),
-            ("up", false) => self.scroll.scroll_by(-unit),
-            ("down", false) => self.scroll.scroll_by(unit),
-            ("pageup", false) => self.scroll.scroll_by(-block),
-            ("pagedown", false) => self.scroll.scroll_by(block),
-            // Alone they move the caret in the text, which scrolls it too.
-            ("home", _) => self.scroll.scroll_by(f32::MIN),
-            ("end", _) => self.scroll.scroll_by(f32::MAX),
-            _ => return false,
+        if stroke.key == "escape" && !stroke.modifiers.modified() {
+            self.close(cx);
+            return true;
         }
-        cx.notify();
-        true
+        let open = Self::open_link(cx);
+        let taken = self.pane.key(&self.state, stroke, &open, window, cx);
+        if taken {
+            cx.notify();
+        }
+        taken
+    }
+
+    /// What following a link does.
+    fn open_link(cx: &Context<Self>) -> OpenLink {
+        let this = cx.weak_entity();
+        Rc::new(move |link, _, cx| {
+            if documentation_pane::is_absolute(link) {
+                cx.open_url(link);
+                let this = this.clone();
+                // A key follows one while the popup is busy with it.
+                cx.defer(move |cx| drop(this.update(cx, |this, cx| this.close(cx))));
+            }
+        })
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -326,21 +332,14 @@ impl Focusable for DocumentationPopup {
 
 impl Render for DocumentationPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.weak_entity();
-        let open: OpenLink = Rc::new(move |link, _, cx| {
-            if documentation_pane::is_absolute(link) {
-                cx.open_url(link);
-                this.update(cx, |this, cx| this.close(cx)).ok();
-            }
-        });
+        let open = Self::open_link(cx);
         let this = cx.weak_entity();
         let more: documentation_pane::OpenMenu =
             Rc::new(move |button, window, cx| drop(this.update(cx, |this, cx| this.show_menu(button, window, cx))));
-        let content = self.pane.render(&self.scroll, &open, Some(&more), window, cx);
+        let content = self.pane.render(&self.state, &open, Some(&more), window, cx);
         div()
             .relative()
             .size_full()
-            .track_focus(&self.focus)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event, window, cx| this.mouse.update(cx, |mouse, cx| mouse.press_to_move(event, window, cx))),

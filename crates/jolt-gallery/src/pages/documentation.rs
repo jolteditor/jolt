@@ -2,13 +2,16 @@
 
 use std::rc::Rc;
 
-use gpui::{App, AppContext as _, Bounds, Context, Keystroke, ParentElement as _, Pixels, Styled as _, Subscription, Window, div, px};
-use jolt_ui::documentation_pane::{self, Documentation, MarkdownText};
+use gpui::{
+    App, AppContext as _, Bounds, Context, Entity, FocusHandle, IntoElement, Keystroke, ParentElement as _, Pixels, Render, Styled as _,
+    Subscription, Window, div, px,
+};
+use jolt_ui::documentation_pane::{self, Documentation, DocumentationPane, MarkdownText, OpenLink, PaneState, PlacedPane};
 use jolt_ui::highlight_hover_popup::{self, Contents, Fix, Place, PopupEvent, ShownPopup};
 
 use crate::gallery::{Content, say};
 use crate::owner::{Owner, watch};
-use crate::specimen::{opened, section, still};
+use crate::specimen::{draggable, opened, section, still};
 
 const FIX: &str = "Remove unused import";
 
@@ -22,6 +25,61 @@ fn documented() -> Documentation {
                       See [the guidelines](https://jolteditor.com)."
                 .into(),
         markdown: true,
+    }
+}
+
+/// Documentation with links of all kinds.
+const LINKS: &str = "Fills [a button](https://jolteditor.com/a) and says so in [a text that goes on in the line after the one that it \
+                     starts in](https://jolteditor.com/b).\n\n- [`Enter` presses it](https://jolteditor.com/c) in a dialog.\n- There is one.\n\n\
+                     | Key | What it does |\n| --- | --- |\n| `Space` | [Presses it](https://jolteditor.com/d) |\n\n\
+                     ```\nlet button = Button::new();\n```\nThe end.";
+
+/// Documentation that can have the focus, as in its popup.
+struct Focused {
+    pane: PlacedPane,
+    state: PaneState,
+    focus: FocusHandle,
+    _keys: Subscription,
+}
+
+impl Focused {
+    /// After so many presses of Tab.
+    fn new(tabs: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let documentation = Documentation {
+            definition: Some("pub fn default_button(mut self, default: bool) -> Self".into()),
+            language: Some("rust".into()),
+            description: LINKS.into(),
+            markdown: true,
+            ..Documentation::default()
+        };
+        let pane = DocumentationPane::new(&documentation, documentation_pane::background(cx), &|_, _| Vec::new(), window, cx);
+        let pane = pane.place(400., window, cx);
+        let (this, focus) = (cx.weak_entity(), cx.focus_handle());
+        let state = PaneState::new(cx).focused_by(focus.clone());
+        for _ in 0..tabs {
+            pane.key(&state, &Keystroke::parse("tab").expect("a key"), &Self::open(), window, cx);
+        }
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            this.update(cx, |this, cx| {
+                if this.focus.is_focused(window) && this.pane.key(&this.state, &event.keystroke, &Self::open(), window, cx) {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        Self { pane, state, focus, _keys: keys }
+    }
+
+    fn open() -> OpenLink {
+        Rc::new(|link, _, cx| say(format!("Followed {link}"), cx))
+    }
+}
+
+impl Render for Focused {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let menu: documentation_pane::OpenMenu = Rc::new(|_, _, cx| say("Asked for its menu", cx));
+        self.pane.render(&self.state, &Self::open(), Some(&menu), window, cx)
     }
 }
 
@@ -109,7 +167,9 @@ impl Owner for Popups {
     }
 }
 
-pub fn documentation(_: &mut Window, cx: &mut App) -> Content {
+pub fn documentation(window: &mut Window, cx: &mut App) -> Content {
+    let mut focused = |tabs| cx.new(|cx| Focused::new(tabs, window, cx));
+    let panes: Vec<Entity<Focused>> = [0, 1, 2, 3, 4].map(&mut focused).into();
     let popups = cx.new(|_| Popups { shown: None, shows_fix: true, documents_on_hover: true });
     Content::new(move |_, cx| {
         let popup = |name: &'static str, problem: bool, documentation: bool| {
@@ -140,6 +200,23 @@ pub fn documentation(_: &mut Window, cx: &mut App) -> Content {
             )
             .note("As in an editor, a press elsewhere or any key closes it."),
             section(
+                "With the focus",
+                vec![
+                    draggable("Text to select", panes[0].clone())
+                        .focused_by(panes[0].read(cx).focus.clone())
+                        .mouse_at(60., 70.)
+                        .then_mouse_at(120., 330.),
+                    still("The first link", panes[1].clone()),
+                    still("A link over two lines", panes[2].clone()),
+                    still("Code in a link", panes[3].clone()),
+                    still("In a table", panes[4].clone()),
+                ],
+            )
+            .note(
+                "As in its popup: Tab goes to the next link, Shift+Tab to the one before, Enter opens it. The arrows and pages scroll. \
+                 Its text can be selected and copied.",
+            ),
+            section(
                 "In a pane",
                 vec![still("Markdown", div().p(px(8.)).bg(background).child(MarkdownText::new(markdown, 360., background)))],
             ),
@@ -149,7 +226,7 @@ pub fn documentation(_: &mut Window, cx: &mut App) -> Content {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{IntoElement, TestAppContext};
+    use gpui::TestAppContext;
 
     use super::*;
 

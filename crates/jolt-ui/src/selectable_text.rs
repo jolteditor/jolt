@@ -34,6 +34,9 @@ pub enum SelectableKind {
     EditorPane,
     /// It turns gray on macOS (`JTextPane` with Aqua's delegate, which Darcula has none of its own for). Links keep their color in it.
     TextPane,
+    /// That of an editor pane. It shows no caret (`JBHtmlPane`), and a drag from beside its text is left to the window, which it
+    /// moves (`DocumentationWindowMoveListener`).
+    Documentation,
 }
 
 impl SelectableKind {
@@ -51,6 +54,8 @@ struct Piece {
     carets: Vec<f32>,
     top: f32,
     height: f32,
+    /// It is an icon, which doesn't look selected (`JBIconView`).
+    is_icon: bool,
 }
 
 impl Piece {
@@ -66,14 +71,28 @@ impl Piece {
     }
 }
 
+/// Lines of text in a pane, which may have more of them.
+pub struct LaidOut<'a> {
+    pub lines: &'a [Line],
+    pub runs: &'a [Run],
+    pub font_size: Pixels,
+    /// Its left top in the pane.
+    pub at: Point<f32>,
+    pub width: f32,
+}
+
 struct Row {
     start: usize,
     /// After its last character, before a line break.
     end: usize,
     /// Its line does in the next row.
     goes_on: bool,
+    /// A line break ends it, and not its text.
+    breaks: bool,
     top: f32,
     height: f32,
+    /// What its text has for its lines, from side to side.
+    across: Range<f32>,
     pieces: Vec<Piece>,
 }
 
@@ -87,7 +106,7 @@ impl Row {
     fn caret(&self, at: usize) -> Bounds<f32> {
         let (x, top, height) = match self.pieces.iter().rfind(|piece| piece.start <= at).or(self.pieces.first()) {
             Some(piece) => (piece.x(at), piece.top, piece.height),
-            None => (0., self.top, self.height),
+            None => (self.across.start, self.top, self.height),
         };
         Bounds::new(point(x, top), size(1., height))
     }
@@ -121,6 +140,8 @@ pub struct SelectableText {
     painted_offset: Point<Pixels>,
     /// The pane that it scrolls in.
     scroll: Option<ScrollHandle>,
+    /// A press beside the text isn't for it.
+    leaves_drags_beside: bool,
     /// What it last told the system is selected.
     shared: (usize, usize),
 }
@@ -160,6 +181,7 @@ impl SelectableText {
             area: Bounds::default(),
             painted_offset: Point::default(),
             scroll: None,
+            leaves_drags_beside: false,
             shared: (0, 0),
         }
     }
@@ -170,24 +192,44 @@ impl SelectableText {
     }
 
     /// Takes on the lines that are drawn. Another text has nothing selected (`JEditorPane.setText`).
-    fn lay_out(&mut self, lines: &[Line], runs: &[Run], font_size: Pixels, window: &Window, cx: &App) {
-        let pieces = lines.iter().flat_map(|line| line.pieces.iter().map(|piece| (piece.text.clone(), piece.x, piece.width, line.top)));
+    fn lay_out(&mut self, texts: &[LaidOut], window: &Window, cx: &App) {
+        let pieces = texts.iter().flat_map(|text| {
+            let pieces = text.lines.iter().flat_map(|line| line.pieces.iter().map(move |piece| (piece, line.top)));
+            pieces.map(|(piece, top)| (piece.text.clone(), text.at.x + piece.x, piece.width, text.at.y + top))
+        });
         let laid_out: Vec<_> = pieces.collect();
-        if laid_out == self.laid_out && lines.len() == self.rows.len() {
+        if laid_out == self.laid_out && texts.iter().map(|text| text.lines.len()).sum::<usize>() == self.rows.len() {
             return;
         }
         let mut chars = Vec::new();
         let mut rows = Vec::new();
+        for (index, text) in texts.iter().enumerate() {
+            if index > 0 {
+                chars.push('\n');
+            }
+            Self::lay_out_text(text, &mut chars, &mut rows, window, cx);
+        }
+        if chars != self.chars {
+            (self.caret, self.anchor, self.drag) = (0, None, None);
+            self.chars = chars;
+        }
+        (self.rows, self.laid_out, self.magic_x) = (rows, laid_out, None);
+    }
+
+    fn lay_out_text(text: &LaidOut, chars: &mut Vec<char>, rows: &mut Vec<Row>, window: &Window, cx: &App) {
+        let LaidOut { lines, runs, font_size, at, width } = text;
         for (index, line) in lines.iter().enumerate() {
             let start = chars.len();
+            let top = at.y + line.top;
             let pieces = line.pieces.iter().map(|piece| {
                 let run = &runs[piece.run];
-                let size = run.size.unwrap_or(font_size);
+                let size = run.size.unwrap_or(*font_size);
                 let metrics = FontMetrics::new(&piece.font.family, size, piece.font.weight, cx);
                 let start = chars.len();
                 chars.extend(piece.text.chars());
                 let is_text = run.icon.is_none() && piece.text != "\t";
-                let mut x = piece.x + run.padding.0;
+                let left = at.x + piece.x;
+                let mut x = left + run.padding.0;
                 let mut carets = vec![x];
                 if is_text {
                     for ch in piece.text.chars() {
@@ -196,8 +238,14 @@ impl SelectableText {
                     }
                     carets.pop();
                 }
-                carets.push(piece.x + piece.width - run.padding.0);
-                Piece { start, carets, top: line.top + line.ascent - metrics.ascent as f32, height: metrics.height as f32 }
+                carets.push(left + piece.width - run.padding.0);
+                Piece {
+                    start,
+                    carets,
+                    top: top + line.ascent - metrics.ascent as f32,
+                    height: metrics.height as f32,
+                    is_icon: run.icon.is_some(),
+                }
             });
             let pieces = pieces.collect();
             let end = chars.len();
@@ -205,13 +253,18 @@ impl SelectableText {
             if line.breaks && !is_last {
                 chars.push('\n');
             }
-            rows.push(Row { start, end, goes_on: !line.breaks && !is_last, top: line.top, height: line.height, pieces });
+            let across = at.x..at.x + width;
+            rows.push(Row {
+                start,
+                end,
+                goes_on: !line.breaks && !is_last,
+                breaks: line.breaks && !is_last,
+                top,
+                height: line.height,
+                across,
+                pieces,
+            });
         }
-        if chars != self.chars {
-            (self.caret, self.anchor, self.drag) = (0, None, None);
-            self.chars = chars;
-        }
-        (self.rows, self.laid_out, self.magic_x) = (rows, laid_out, None);
     }
 
     fn row_of(&self, at: usize) -> usize {
@@ -237,8 +290,33 @@ impl SelectableText {
         match y {
             y if y < 0. => 0,
             y if y > bottom => self.chars.len(),
-            _ => self.rows.iter().rfind(|row| row.top <= y).or(self.rows.first()).map_or(0, |row| row.closest(x)),
+            _ => {
+                // Between two texts it is the end of the closer one, whose margin it is in. In a table it is in that of the cell.
+                let distance = |range: Range<f32>, at: f32| (range.start - at).max(at - range.end).max(0.);
+                let distance = |row: &Row| (distance(row.top..row.top + row.height, y), distance(row.across.clone(), x));
+                let closer = |a: &&Row, b: &&Row| {
+                    let (a, b) = (distance(a), distance(b));
+                    a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+                };
+                // Of two as close the later one.
+                self.rows.iter().rev().min_by(closer).map_or(0, |row| match y - row.top {
+                    y if y < 0. => row.start,
+                    y if y > row.height => row.end,
+                    _ => row.closest(x),
+                })
+            }
         }
+    }
+
+    /// `DocumentationWindowMoveListener.hasTextAt`, there and a little beside it.
+    fn has_text_near(&self, position: Point<Pixels>) -> bool {
+        let has_text_at = |at: Point<Pixels>| {
+            let index = self.index_at(at);
+            let pieces = self.rows.get(self.row_of(index)).into_iter().flat_map(|row| &row.pieces);
+            let piece = pieces.into_iter().find(|piece| (piece.start..piece.end()).contains(&index));
+            piece.is_some_and(|piece| !piece.is_icon && !self.chars[piece.start..piece.end()].iter().all(|ch| ch.is_whitespace()))
+        };
+        [(0., 0.), (3., 0.), (-3., 0.), (0., 3.), (0., -3.)].iter().any(|(x, y)| has_text_at(position + point(px(*x), px(*y))))
     }
 
     fn move_to(&mut self, target: usize, extend: bool, cx: &mut Context<Self>) {
@@ -324,6 +402,10 @@ impl SelectableText {
         match action.id.as_ref() {
             "$SelectAll" => self.select_all(cx),
             "$Copy" if self.copy(cx) => {}
+            // In HTML the whole text is a line to them, as its root element has the head and the body
+            // (`TextComponentDocument.getLineEndOffset`).
+            "EditorLineStart" | "EditorLineStartWithSelection" => self.move_to(0, action.id.ends_with("Selection"), cx),
+            "EditorLineEnd" | "EditorLineEndWithSelection" => self.move_to(self.chars.len(), action.id.ends_with("Selection"), cx),
             id @ ("EditorUp" | "EditorDown" | "EditorUpWithSelection" | "EditorDownWithSelection") => {
                 self.move_row(id.starts_with("EditorDown"), id.ends_with("Selection"), cx)
             }
@@ -341,6 +423,9 @@ impl SelectableText {
 
     /// `DefaultCaret.mousePressed`.
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leaves_drags_beside && !self.has_text_near(event.position) {
+            return;
+        }
         // No component behind it hears of the press, nor gets the focus from it.
         cx.stop_propagation();
         window.prevent_default();
@@ -423,15 +508,16 @@ pub struct Selection {
 }
 
 impl Selection {
-    /// Of lines that were laid out of `runs` with `font_size`.
-    pub fn new(of: Selectable, lines: &[Line], runs: &[Run], font_size: Pixels, window: &mut Window, cx: &mut App) -> Self {
+    /// Of texts that were laid out one after the other.
+    pub fn new(of: Selectable, texts: &[LaidOut], window: &mut Window, cx: &mut App) -> Self {
         let Selectable { id, kind, scroll, focus_handle } = of;
         let state = window.use_keyed_state((id.clone(), "selection"), cx, |_, cx| SelectableText::new(focus_handle, cx));
         let is_focused = state.read(cx).focus_handle.is_focused(window);
         let has_focus = is_focused && window.is_window_active();
         state.update(cx, |text, cx| {
-            text.lay_out(lines, runs, font_size, window, cx);
+            text.lay_out(texts, window, cx);
             text.scroll = scroll;
+            text.leaves_drags_beside = kind == SelectableKind::Documentation;
             if kind == SelectableKind::Label && !has_focus {
                 text.anchor = None;
             }
@@ -448,7 +534,7 @@ impl Selection {
         let caret = match kind {
             // The runtime mixes it with the pane's background, which a label's has none of (`UIUtil.TRANSPARENT_COLOR`, a black one).
             SelectableKind::Label => crate::color_util::mix_percent(gpui::black(), caret, 50).opacity(0.5),
-            SelectableKind::EditorPane | SelectableKind::TextPane => caret.opacity(READ_ONLY_CARET),
+            SelectableKind::EditorPane | SelectableKind::TextPane | SelectableKind::Documentation => caret.opacity(READ_ONLY_CARET),
         };
         Self {
             id,
@@ -459,7 +545,7 @@ impl Selection {
                 false => theme.color_or("TextComponent.selectionBackgroundInactive", 0x0D293E),
             },
             foreground: (!kind.is_aqua()).then(|| theme.color_or("EditorPane.selectionForeground", 0xDFE1E5)),
-            caret: has_focus.then_some(caret),
+            caret: (has_focus && kind != SelectableKind::Documentation).then_some(caret),
             state,
         }
     }
@@ -478,13 +564,13 @@ impl Selection {
         move |cx| !state.read(cx).dragged
     }
 
-    /// `place` with the text in it, on what shows as selected, and with what the mouse and keys do there.
-    pub fn wrap(self, place: Div, text: impl IntoElement, cx: &App) -> Div {
+    /// `place` with the text in it, on what shows as selected, and with what the mouse and keys do there. `under` is what is behind that.
+    pub fn wrap(self, place: Div, under: Option<gpui::AnyElement>, text: impl IntoElement, cx: &App) -> Div {
         let Self { id, state, shown, background, caret, .. } = self;
         let selectable = state.read(cx);
         let mut quads: Vec<(Bounds<f32>, Hsla)> = Vec::new();
         for row in &selectable.rows {
-            for piece in &row.pieces {
+            for piece in row.pieces.iter().filter(|piece| !piece.is_icon) {
                 let (from, to) = (shown.start.max(piece.start), shown.end.min(piece.end()));
                 if from < to {
                     let (left, right) = (piece.x(from), piece.x(to));
@@ -492,7 +578,7 @@ impl Selection {
                 }
             }
             // A line break is a view without a width, of which a pixel is drawn (`DefaultHighlightPainter.paintLayer`).
-            if !row.goes_on && shown.contains(&row.end) {
+            if row.breaks && shown.contains(&row.end) {
                 quads.push((row.caret(row.end), background));
             }
         }
@@ -524,6 +610,7 @@ impl Selection {
             .on_action(move |key: &TextFieldKey, window, cx| keys.update(cx, |text, cx| text.on_key(key, window, cx)))
             .on_action(move |action: &PerformAction, window, cx| actions.update(cx, |text, cx| text.perform(action, window, cx)))
             .on_mouse_down(MouseButton::Left, move |event, window, cx| presses.update(cx, |text, cx| text.on_mouse_down(event, window, cx)))
+            .children(under)
             .child(paint(quads))
             .child(text)
             .children(caret.map(|caret| paint(vec![caret])))

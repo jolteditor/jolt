@@ -20,7 +20,7 @@ use gpui::{
     canvas, div, point, px, size,
 };
 
-use crate::documentation_pane::{self, Documentation, DocumentationPane, OpenLink, PaneScroll, PlacedPane};
+use crate::documentation_pane::{self, Documentation, DocumentationPane, OpenLink, PaneState, PlacedPane};
 use crate::expandable_items::{ExpandableDetails, ExpandableItemsHandler, ExpandedItem, ItemPainter};
 use crate::help_tooltip::HelpTooltip;
 use crate::highlight_hover_popup::Highlight;
@@ -666,7 +666,7 @@ impl Lookup {
             let pane = DocumentationPane::new(documentation, background, &|language, code| highlight(language, code, cx), parent, cx);
             let pane = pane.place(DOCUMENTATION_WIDTH, parent, cx);
             let height = pane.height;
-            let view = cx.new(|cx| BesideLookup { pane, scroll: PaneScroll::new(cx) });
+            let view = cx.new(|cx| BesideLookup { pane, scroll: PaneState::new(cx) });
             let host = PopupHost::open(view, self.documentation_bounds(height, cx), Some(parent.window_handle()), cx);
             *self.documentation.borrow_mut() = Some((host, height));
         }
@@ -1249,7 +1249,7 @@ impl Render for LookupView {
 /// The documentation beside the list.
 struct BesideLookup {
     pane: PlacedPane,
-    scroll: PaneScroll,
+    scroll: PaneState,
 }
 
 impl Render for BesideLookup {

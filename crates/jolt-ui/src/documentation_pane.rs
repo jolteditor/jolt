@@ -2,6 +2,8 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lang-impl/src/com/intellij/codeInsight/documentation/DocumentationEditorPane.java
 // - platform/lang-impl/src/com/intellij/codeInsight/documentation/DocumentationHtmlUtil.kt
+// - platform/lang-impl/src/com/intellij/codeInsight/documentation/DocumentationLinkHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/documentation/DocumentationLinkHighlightPainter.java
 // - platform/lang-impl/src/com/intellij/codeInsight/documentation/DocumentationManager.java (decorate)
 // - platform/lang-impl/src/com/intellij/codeInsight/documentation/DocumentationPanePreferredWidthProvider.kt
 // - platform/lang-impl/src/com/intellij/codeInsight/documentation/DocumentationScrollPane.java
@@ -17,20 +19,24 @@
 //! Documentation as IntelliJ's quick documentation popup shows it: a definition in code, a line, and
 //! a description in Markdown or plain text.
 
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Bounds, Entity, Font, FontStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled, Window, bounds, div, point, px, size,
+    App, Bounds, Entity, FocusHandle, Font, FontStyle, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, Keystroke,
+    ParentElement as _, Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, StyledText, Window,
+    bounds, canvas, div, point, px, size,
 };
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::html::{self, HtmlStyle};
+use crate::java2d::{self, Cap, Segment, Stroke, StrokeControl};
 use crate::list_popup::{ListEntry, ListItem};
 use crate::popup_menu::{ActionShortcuts, ActionTexts};
 use crate::scrollbar::{self, Scrollbar};
+use crate::selectable_text::{LaidOut, Selectable, SelectableKind, Selection};
 use crate::text_metrics::{java_string_width, java_text_width};
 use crate::unported::Unported as _;
 use crate::wrapped_text::{self, ICON, Line, Run};
@@ -450,25 +456,54 @@ impl Style {
 }
 
 enum Paint {
-    Text { text: SharedString, font: Font, color: Hsla, size: Pixels, baseline: i32, strikethrough: bool, link: Option<SharedString> },
-    Icon { link: Option<SharedString> },
-    Box { background: Option<Hsla>, border: Option<Hsla>, radius: f32 },
+    Text {
+        text: SharedString,
+        font: Font,
+        color: Hsla,
+        size: Pixels,
+        baseline: i32,
+        strikethrough: bool,
+        link: Option<SharedString>,
+        /// Which piece of the pane's texts it is. A list item's number is none.
+        piece: Option<usize>,
+    },
+    Icon {
+        link: Option<SharedString>,
+    },
+    Box {
+        background: Option<Hsla>,
+        border: Option<Hsla>,
+        radius: f32,
+    },
 }
 
 impl Paint {
-    fn render(&self, index: usize, area: &Bounds<f32>, open: &OpenLink, window: &Window, cx: &App) -> gpui::AnyElement {
+    /// `selection` is that of the pane if its text can be selected.
+    fn render(
+        &self,
+        index: usize,
+        area: &Bounds<f32>,
+        open: &OpenLink,
+        selection: Option<&Selection>,
+        window: &Window,
+        cx: &App,
+    ) -> gpui::AnyElement {
         let place = |element: gpui::Div| {
             element.absolute().left(px(area.left())).top(px(area.top())).w(px(area.size.width)).h(px(area.size.height))
         };
         let group = |index: usize| SharedString::from(format!("link-{index}"));
         let linked = |element: gpui::Div, link: &Option<SharedString>| match link.clone().zip(Some(open.clone())) {
             None => element.into_any_element(),
-            Some((link, open)) => element
-                .id(("link", index))
-                .group(group(index))
-                .cursor_pointer()
-                .on_click(move |_, window, cx| open(&link, window, cx))
-                .into_any_element(),
+            Some((link, open)) => {
+                let follows = selection.map(Selection::follows_links);
+                let element = element.id(("link", index)).group(group(index)).cursor_pointer();
+                let element = element.on_click(move |_, window, cx| {
+                    if follows.as_ref().is_none_or(|follows| follows(cx)) {
+                        open(&link, window, cx)
+                    }
+                });
+                element.into_any_element()
+            }
         };
         match self {
             Paint::Box { background, border, radius } => place(div())
@@ -477,10 +512,14 @@ impl Paint {
                 .when_some(*border, |element, color| element.border_1().border_color(color))
                 .into_any_element(),
             Paint::Icon { link } => linked(place(div()).child(crate::icon::icon(LINK_ICON).size(px(LINK_ICON_SIZE))), link),
-            Paint::Text { text, font, color, size, baseline, strikethrough, link } => {
-                let text = wrapped_text::text_at(text.clone(), font.clone(), *color, *size, area.left(), *baseline, cx);
+            Paint::Text { text, font, color, size, baseline, strikethrough, link, piece } => {
+                let colored = selection.zip(*piece).and_then(|(selection, piece)| selection.colored(piece, text));
+                let highlights = colored.map(|(range, color)| (range, HighlightStyle { color: Some(color), ..Default::default() }));
+                let shown = StyledText::new(text.clone()).with_highlights(highlights);
+                let text = wrapped_text::text_at(shown, font.clone(), *color, *size, area.left(), *baseline, cx);
                 // `DocumentationWindowMoveListener`: a drag from the text doesn't move the window.
-                let text = text.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                let text =
+                    text.when(selection.is_none(), |text| text.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()));
                 let line = link.as_ref().map(|_| wrapped_text::underline_at(font, *color, *size, area.size.width, window, cx));
                 linked(text.when(*strikethrough, |text| text.line_through()).children(line.map(|line| line(group(index)))), link)
             }
@@ -495,6 +534,24 @@ struct Text {
     size: Pixels,
 }
 
+/// A block's text where it was placed.
+struct PlacedText {
+    lines: Vec<Line>,
+    runs: Vec<Run>,
+    size: Pixels,
+    at: gpui::Point<f32>,
+    width: f32,
+}
+
+/// A link where it was placed, which goes on until its block ends or another one starts.
+struct PlacedLink {
+    link: SharedString,
+    /// What is outlined once it is chosen by Tab.
+    area: Bounds<f32>,
+    /// The top and the height of the line that it starts in.
+    line: (f32, f32),
+}
+
 struct Layout<'a> {
     style: &'a Style,
     window: &'a Window,
@@ -502,6 +559,10 @@ struct Layout<'a> {
     /// Whether the document has characters beyond Latin-1.
     wide: bool,
     paints: Vec<(Bounds<f32>, Paint)>,
+    texts: Vec<PlacedText>,
+    /// How many pieces the texts have.
+    pieces: usize,
+    links: Vec<PlacedLink>,
 }
 
 fn is_wide(blocks: &[Block]) -> bool {
@@ -516,7 +577,11 @@ fn is_wide(blocks: &[Block]) -> bool {
     })
 }
 
-impl Layout<'_> {
+impl<'a> Layout<'a> {
+    fn new(style: &'a Style, blocks: &[Block], window: &'a Window, cx: &'a App) -> Self {
+        Self { style, window, cx, wide: is_wide(blocks), paints: Vec::new(), texts: Vec::new(), pieces: 0, links: Vec::new() }
+    }
+
     fn text<'b>(&self, block: &'b Block) -> Option<(Text, &'b [Span])> {
         let style = self.style;
         let (spans, is_code) = match block {
@@ -576,9 +641,13 @@ impl Layout<'_> {
     fn place_text(&mut self, block: &Block, x: f32, y: f32, width: f32) -> f32 {
         let Some((text, spans)) = self.text(block) else { return y };
         let lines = self.lines(&text, width);
-        for line in &lines {
+        self.place_links(&text, spans, &lines, x, y);
+        let first = self.pieces;
+        self.pieces += lines.iter().map(|line| line.pieces.len()).sum::<usize>();
+        let pieces = lines.iter().flat_map(|line| line.pieces.iter().map(move |piece| (line, piece)));
+        for (index, (line, piece)) in (first..).zip(pieces) {
             let baseline = y + line.top + line.ascent;
-            for piece in line.pieces.iter().filter(|piece| piece.text != "\t") {
+            if piece.text != "\t" {
                 let (run, span) = (&text.runs[piece.run], &spans[piece.run]);
                 let size = run.size.unwrap_or(text.size);
                 let metrics = crate::FontMetrics::new(&piece.font.family, size, piece.font.weight, self.cx);
@@ -595,7 +664,7 @@ impl Layout<'_> {
                     let (background, radius) = (Some(self.style.code_background), self.style.radius);
                     self.paints.push((padded, Paint::Box { background, border: None, radius }));
                 }
-                let text = Paint::Text {
+                let shown = Paint::Text {
                     text: piece.text.clone(),
                     font: piece.font.clone(),
                     color: piece.color,
@@ -603,11 +672,56 @@ impl Layout<'_> {
                     baseline: baseline as i32,
                     strikethrough: span.strikethrough,
                     link: span.link.clone(),
+                    piece: Some(index),
                 };
-                self.paints.push((bounds(point(left + run.padding.0, top), area.size), text));
+                self.paints.push((bounds(point(left + run.padding.0, top), area.size), shown));
             }
         }
-        y + wrapped_text::height(&lines)
+        let bottom = y + wrapped_text::height(&lines);
+        self.texts.push(PlacedText { lines, runs: text.runs, size: text.size, at: point(x, y), width });
+        bottom
+    }
+
+    /// The links of a text whose left top is at `x`, `y`. What is outlined of one is what its paragraph's view makes of the range
+    /// from its start to its end (`CompositeView.modelToView`): around all of it, a line that it has to itself being as high and as
+    /// wide as the line is.
+    fn place_links(&mut self, text: &Text, spans: &[Span], lines: &[Line], x: f32, y: f32) {
+        let mut next = 0;
+        while let Some(start) = (next..spans.len()).find(|index| spans[*index].link.is_some()) {
+            let link = &spans[start].link;
+            next = start + spans[start..].iter().take_while(|span| span.link == *link).count();
+            let is_in = |piece: &&wrapped_text::Piece| (start..next).contains(&piece.run);
+            let with_link: Vec<usize> = (0..lines.len()).filter(|line| lines[*line].pieces.iter().any(|piece| is_in(&piece))).collect();
+            let (Some(first), Some(last), Some(link)) = (with_link.first(), with_link.last(), link) else { continue };
+            let areas = (*first..=*last).flat_map(|index| {
+                let line = &lines[index];
+                let top = y + line.top;
+                let pieces: Vec<_> = line.pieces.iter().filter(is_in).collect();
+                // The line break after it is a part of the line.
+                let goes_on = index < *last || (!line.breaks && index + 1 < lines.len());
+                if pieces.len() == line.pieces.len() && goes_on {
+                    return vec![bounds(point(x, top), size(line.width(), line.height))];
+                }
+                let count = pieces.len();
+                let area = |(place, piece): (usize, &wrapped_text::Piece)| {
+                    let run = &text.runs[piece.run];
+                    let metrics = crate::FontMetrics::new(&piece.font.family, run.size.unwrap_or(text.size), piece.font.weight, self.cx);
+                    let (beside, above) = run.padding;
+                    let area =
+                        bounds(point(x + piece.x, top + line.ascent - metrics.ascent as f32), size(piece.width, metrics.height as f32));
+                    // At its ends the range has the place of a caret, which is moved by what is around inline code
+                    // (`InlineViewEx.modelToView`).
+                    match place == 0 || place + 1 == count {
+                        true => area + point(beside, 0.),
+                        false => bounds(point(area.left(), area.top() - above), size(area.size.width, area.size.height + 2. * above)),
+                    }
+                };
+                pieces.into_iter().enumerate().map(area).collect()
+            });
+            let Some(area) = areas.reduce(|area, other| area.union(&other)) else { continue };
+            let line = (y + lines[*first].top, lines[*first].height);
+            self.links.push(PlacedLink { link: link.clone(), area, line });
+        }
     }
 
     fn rect(&mut self, x: f32, y: f32, width: f32, height: f32, color: Hsla) {
@@ -701,7 +815,7 @@ impl Layout<'_> {
             let text = SharedString::from(format!("{number}."));
             let width = java_text_width(&text, &font, size, self.window).ceil();
             let area = bounds(point(x - MARKER_GAP - width, baseline as f32 - f32::from(size)), gpui::size(width, f32::from(size)));
-            self.paints.push((area, Paint::Text { text, font, color, size, baseline, strikethrough: false, link: None }));
+            self.paints.push((area, Paint::Text { text, font, color, size, baseline, strikethrough: false, link: None, piece: None }));
             return;
         }
         let area = bounds(point(x - MARKER_GAP - MARKER, baseline as f32 - MARKER_ASCENT), size_of(MARKER));
@@ -752,17 +866,23 @@ impl Layout<'_> {
             let mut placed = Vec::new();
             let mut left = x;
             for (cell, width) in row.iter().zip(&widths) {
-                let paints = self.paints.len();
+                let before = (self.paints.len(), self.texts.len(), self.links.len());
                 let inner = width - insets.left - insets.right;
                 let bottom = self.place(std::slice::from_ref(cell), left + insets.left, top + insets.top, inner, 0);
-                placed.push((paints..self.paints.len(), bottom, left, *width));
+                let after = (self.paints.len(), self.texts.len(), self.links.len());
+                placed.push((before, after, bottom, left, *width));
                 left += width;
             }
-            let bottom = placed.iter().map(|cell| cell.1).fold(top, f32::max);
-            for (paints, cell_bottom, left, width) in placed {
+            let bottom = placed.iter().map(|cell| cell.2).fold(top, f32::max);
+            for (before, after, cell_bottom, left, width) in placed {
                 // Cells are centered in their row.
                 let down = ((bottom - cell_bottom) / 2.).floor();
-                for (area, paint) in &mut self.paints[paints] {
+                self.texts[before.1..after.1].iter_mut().for_each(|text| text.at.y += down);
+                for link in &mut self.links[before.2..after.2] {
+                    link.area.origin.y += down;
+                    link.line.0 += down;
+                }
+                for (area, paint) in &mut self.paints[before.0..after.0] {
                     area.origin.y += down;
                     if let Paint::Text { baseline, .. } = paint {
                         *baseline += down as i32;
@@ -860,6 +980,8 @@ pub struct DocumentationPane {
 /// The pane laid out at a width.
 pub struct PlacedPane {
     paints: Vec<(Bounds<f32>, Paint)>,
+    texts: Vec<PlacedText>,
+    links: Vec<PlacedLink>,
     background: Hsla,
     width: f32,
     /// The height it takes, scrolled if its text is taller.
@@ -894,12 +1016,11 @@ impl RenderOnce for HtmlText {
             ..Span::default()
         });
         let block = Block::Text(TextKind::Loose, spans.collect());
-        let wide = is_wide(std::slice::from_ref(&block));
-        let mut layout = Layout { style: &style, window, cx, wide, paints: Vec::new() };
+        let mut layout = Layout::new(&style, std::slice::from_ref(&block), window, cx);
         let height = layout.place_text(&block, 0., 0., self.width);
         let paints = layout.paints;
         let open: OpenLink = Rc::new(|link, _, cx| cx.open_url(link));
-        let paints = paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, &open, window, cx));
+        let paints = paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, &open, None, window, cx));
         div().relative().w(px(self.width)).h(px(height)).children(paints)
     }
 }
@@ -942,11 +1063,11 @@ impl RenderOnce for MarkdownText {
         // Code has the text's size (`getCssFontDeclaration`).
         let code_size = cx.theme().ui_font_size;
         let style = Style { plain: true, text, code_text: text, code_size, ..Style::new(self.background, cx) };
-        let mut layout = Layout { style: &style, window, cx, wide: is_wide(&blocks), paints: Vec::new() };
+        let mut layout = Layout::new(&style, &blocks, window, cx);
         let height = layout.place(&blocks, 0., 0., self.width, 0);
         let paints = layout.paints;
         let open: OpenLink = Rc::new(|link, _, cx| cx.open_url(link));
-        let paints = paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, &open, window, cx));
+        let paints = paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, &open, None, window, cx));
         div().relative().flex_none().w(px(self.width)).h(px(height)).children(paints)
     }
 }
@@ -962,7 +1083,7 @@ impl DocumentationPane {
     pub fn new(documentation: &Documentation, background: Hsla, highlighter: Highlighter, window: &Window, cx: &App) -> Self {
         let blocks = read(documentation, highlighter);
         let style = Style::new(background, cx);
-        let layout = Layout { style: &style, window, cx, wide: is_wide(&blocks), paints: Vec::new() };
+        let layout = Layout::new(&style, &blocks, window, cx);
         // The document starts with the head's line break.
         let width = layout.preferred_width(&blocks, 2. * (css(OUTER) + css(INNER))).max(width_for_length(text_length(&blocks) + 1));
         let preferred_width = (width.clamp(MIN_WIDTH, MAX_WIDTH) + f32::from(scrollbar::THICKNESS)).min(MAX_WIDTH);
@@ -975,7 +1096,7 @@ impl DocumentationPane {
 
     pub fn place(self, width: f32, window: &Window, cx: &App) -> PlacedPane {
         let place = |text_width: f32| {
-            let mut layout = Layout { style: &self.style, window, cx, wide: is_wide(&self.blocks), paints: Vec::new() };
+            let mut layout = Layout::new(&self.style, &self.blocks, window, cx);
             let (mut y, mut blocks) = (VERTICAL_BORDER, self.blocks.as_slice());
             let (left, width) = (css(OUTER), text_width - 2. * css(OUTER));
             if let [path @ Block::Path(_), rest @ ..] = blocks {
@@ -992,14 +1113,15 @@ impl DocumentationPane {
                 }
             }
             let height = layout.place(blocks, left + css(INNER), y, width - 2. * css(INNER), 0);
-            (layout.paints, height)
+            ((layout.paints, layout.texts, layout.links), height)
         };
-        let (mut paints, mut text_height) = place(width);
+        let (mut placed, mut text_height) = place(width);
         let height = (text_height + VERTICAL_BORDER).min(MAX_HEIGHT);
         if text_height > height && scrollbar::style(cx) == scrollbar::Style::Legacy {
-            (paints, text_height) = place(width - f32::from(scrollbar::THICKNESS));
+            (placed, text_height) = place(width - f32::from(scrollbar::THICKNESS));
         }
-        PlacedPane { paints, background: self.background, width, height, text_height }
+        let (paints, texts, links) = placed;
+        PlacedPane { paints, texts, links, background: self.background, width, height, text_height }
     }
 }
 
@@ -1066,21 +1188,29 @@ pub fn menu(shows_on_hover: bool, resized: bool, cx: &App) -> Vec<ListEntry> {
     crate::list_popup::shown_icons(entries, cx)
 }
 
-/// How far a pane is scrolled.
-pub struct PaneScroll {
+/// How far a pane is scrolled, and which of its links is chosen.
+pub struct PaneState {
     handle: ScrollHandle,
     bar: Entity<Scrollbar>,
+    link: Cell<Option<usize>>,
+    /// What to focus it by, if it can have the focus.
+    focus: Option<FocusHandle>,
 }
 
-impl PaneScroll {
+impl PaneState {
     pub fn new(cx: &mut App) -> Self {
         let handle = ScrollHandle::new();
         let bar = scrollbar::for_handle(&handle, cx);
-        Self { handle, bar }
+        Self { handle, bar, link: Cell::new(None), focus: None }
+    }
+
+    /// One that can have the focus: its text can be selected and copied.
+    pub fn focused_by(self, focus: FocusHandle) -> Self {
+        Self { focus: Some(focus), ..self }
     }
 
     /// Scrolls down, or up by less than nothing, no further than there is text.
-    pub fn scroll_by(&self, distance: f32) {
+    fn scroll_by(&self, distance: f32) {
         let offset = self.handle.offset();
         let bottom = f32::from(self.handle.max_offset().y);
         let y = (distance - f32::from(offset.y)).clamp(0., bottom.max(0.));
@@ -1088,17 +1218,110 @@ impl PaneScroll {
     }
 }
 
+/// `DocumentationLinkHighlightPainter`: dots a pixel wide and a pixel apart around a link.
+fn outline(area: Bounds<f32>, color: Hsla) -> gpui::AnyElement {
+    let paint = move |pane: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
+        let origin = pane.origin.map(f32::from);
+        // `drawRect` with a pixel less than the size.
+        let (left, top) = (origin.x + area.left().floor(), origin.y + area.top().floor());
+        let (right, bottom) = (left + (area.size.width + 0.5).floor() - 1., top + (area.size.height + 0.5).floor() - 1.);
+        let path = [
+            Segment::Move(left, top),
+            Segment::Line(right, top),
+            Segment::Line(right, bottom),
+            Segment::Line(left, bottom),
+            Segment::Close,
+        ];
+        let stroke = Stroke { cap: Cap::Butt, ..Stroke::new(color, 1.).dashed(1., 1.) };
+        let paint = java2d::Paint { fill: None, stroke: Some(stroke), normalize: StrokeControl::Normalize };
+        java2d::paint_path(&path, paint, pane, window, cx);
+    };
+    canvas(|_, _, _| {}, paint).absolute().top_0().left_0().size_full().into_any_element()
+}
+
 impl PlacedPane {
+    /// What a key does in the pane with the focus: `DocumentationScrollPane.keyboardActions`, and the actions of
+    /// `DocumentationLinkHandler`. Returns whether it is one of them.
+    pub fn key(&self, state: &PaneState, stroke: &Keystroke, open: &OpenLink, window: &mut Window, cx: &mut App) -> bool {
+        let modifiers = stroke.modifiers;
+        if modifiers.alt || modifiers.platform {
+            return false;
+        }
+        // `JBScrollBar.getUnitIncrement`, the size of the view's font, and `getBlockIncrement`.
+        let (unit, block) = (f32::from(cx.theme().ui_font_size), self.height);
+        match (stroke.key.as_str(), modifiers.control, modifiers.shift) {
+            ("up", false, false) => state.scroll_by(-unit),
+            ("down", false, false) => state.scroll_by(unit),
+            ("pageup", false, false) => state.scroll_by(-block),
+            ("pagedown", false, false) => state.scroll_by(block),
+            ("home", true, false) => state.scroll_by(f32::MIN),
+            ("end", true, false) => state.scroll_by(f32::MAX),
+            // They scroll it sideways, where it has nothing more.
+            ("left" | "right", false, false) => {}
+            ("tab", false, back) => self.choose_link(state, back),
+            ("enter", false, false) => {
+                if let Some(chosen) = state.link.get().and_then(|index| self.links.get(index)) {
+                    open(&chosen.link, window, cx);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Goes to the next link or the one before (`DocumentationEditorPane.highlightLink`), and scrolls to where it starts.
+    fn choose_link(&self, state: &PaneState, back: bool) {
+        let count = self.links.len();
+        let next = match (state.link.get(), back) {
+            _ if count == 0 => return,
+            (None, false) => 0,
+            (None, true) => count - 1,
+            (Some(at), false) => (at + 1) % count,
+            (Some(at), true) => (at + count - 1) % count,
+        };
+        state.link.set(Some(next));
+        let (top, height) = self.links[next].line;
+        let shown = -f32::from(state.handle.offset().y);
+        let above = top - shown;
+        let below = top + height - (shown + self.height);
+        if above < 0. {
+            state.scroll_by(above);
+        } else if below > 0. {
+            state.scroll_by(below);
+        }
+    }
+
     /// Without `menu` the button in the corner has nothing to open.
-    pub fn render(&self, scroll: &PaneScroll, open: &OpenLink, menu: Option<&OpenMenu>, window: &Window, cx: &App) -> gpui::Div {
-        let shown = -f32::from(scroll.handle.offset().y);
+    pub fn render(&self, state: &PaneState, open: &OpenLink, menu: Option<&OpenMenu>, window: &mut Window, cx: &mut App) -> gpui::Div {
+        let selection = state.focus.clone().map(|focus| {
+            let texts = self.texts.iter().map(|text| {
+                let PlacedText { lines, runs, size, at, width } = text;
+                LaidOut { lines, runs, font_size: *size, at: *at, width: *width }
+            });
+            let how = Selectable::new("documentation-text", SelectableKind::Documentation);
+            let how = Selectable { scroll: Some(state.handle.clone()), focus_handle: Some(focus), ..how };
+            Selection::new(how, &texts.collect::<Vec<_>>(), window, cx)
+        });
+        let (window, cx): (&Window, &App) = (window, cx);
+        let shown = -f32::from(state.handle.offset().y);
         let shown = shown - self.height..shown + 2. * self.height;
         let visible = |(_, (area, _)): &(usize, &(Bounds<f32>, Paint))| area.bottom() > shown.start && area.top() < shown.end;
-        let paints = self.paints.iter().enumerate().filter(visible);
-        let text = paints.map(|(index, (area, paint))| paint.render(index, area, open, window, cx));
-        let text = div().relative().w_full().h(px(self.text_height)).children(text);
+        // The boxes are behind what is selected, and the outline is behind them.
+        let (boxes, texts): (Vec<_>, Vec<_>) =
+            self.paints.iter().enumerate().filter(visible).partition(|(_, (_, paint))| matches!(paint, Paint::Box { .. }));
+        let render =
+            |(index, (area, paint)): (usize, &(Bounds<f32>, Paint))| paint.render(index, area, open, selection.as_ref(), window, cx);
+        let chosen = state.link.get().and_then(|index| self.links.get(index));
+        let outline = chosen.map(|chosen| outline(chosen.area, cx.theme().color_or("EditorPane.selectionBackground", 0x2E436E)));
+        let under = div().absolute().size_full().children(outline).children(boxes.into_iter().map(render));
+        let texts = div().relative().size_full().children(texts.into_iter().map(render));
+        let text = div().relative().w_full().h(px(self.text_height));
+        let text = match selection {
+            Some(selection) => selection.wrap(text, Some(under.into_any_element()), texts, cx),
+            None => text.child(under).child(texts),
+        };
         let view =
-            div().id("documentation").size_full().overflow_y_scroll().restrict_scroll_to_axis().track_scroll(&scroll.handle).child(text);
+            div().id("documentation").size_full().overflow_y_scroll().restrict_scroll_to_axis().track_scroll(&state.handle).child(text);
         // Its menu: the documentation tool window, the font size and other settings.
         let more = ActionButton::new("documentation-more", "expui/general/moreVertical.svg").size(px(MORE_BUTTON.1));
         let more = match menu.cloned() {
@@ -1121,7 +1344,7 @@ impl PlacedPane {
             .bg(self.background)
             .child(more);
         let more = if menu.is_some() { more.into_any_element() } else { more.unported().into_any_element() };
-        scrollbar::vertical_pane_over_corner(view, &scroll.handle, &scroll.bar, px(MORE_BUTTON.1 + MORE_BUTTON_MARGIN.1 + BAR_GAP), cx)
+        scrollbar::vertical_pane_over_corner(view, &state.handle, &state.bar, px(MORE_BUTTON.1 + MORE_BUTTON_MARGIN.1 + BAR_GAP), cx)
             .w(px(self.width))
             .h(px(self.height))
             .bg(self.background)
@@ -1131,7 +1354,156 @@ impl PlacedPane {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use gpui::{Context, Modifiers, MouseButton, MouseDownEvent, Render, TestAppContext, VisualTestContext};
+
     use super::*;
+
+    /// A pane with the focus, a hundred pixels high.
+    struct Pane {
+        pane: PlacedPane,
+        state: PaneState,
+        opened: Rc<RefCell<Vec<SharedString>>>,
+        moved: usize,
+    }
+
+    impl Pane {
+        fn new(markdown: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+            let documentation = Documentation { description: markdown.into(), markdown: true, ..Documentation::default() };
+            let pane = DocumentationPane::new(&documentation, gpui::white(), &|_, _| Vec::new(), window, cx);
+            let pane = PlacedPane { height: 100., ..pane.place(400., window, cx) };
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            Self { pane, state: PaneState::new(cx).focused_by(focus), opened: Rc::default(), moved: 0 }
+        }
+
+        fn open(&self) -> OpenLink {
+            let opened = self.opened.clone();
+            Rc::new(move |link, _, _| opened.borrow_mut().push(link.clone()))
+        }
+    }
+
+    impl Render for Pane {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let open = self.open();
+            let moves = cx.listener(|this, _: &MouseDownEvent, _, _| this.moved += 1);
+            div().size_full().on_mouse_down(MouseButton::Left, moves).child(self.pane.render(&self.state, &open, None, window, cx))
+        }
+    }
+
+    fn pane(markdown: &'static str, cx: &mut TestAppContext) -> (Entity<Pane>, VisualTestContext) {
+        cx.update(|cx| {
+            crate::init("Islands Light", cx).expect("the theme");
+            crate::text_field::bind_keys(cx);
+            crate::clipboard::keep_private(None, cx);
+        });
+        let (pane, cx) = cx.add_window_view(|window, cx| Pane::new(markdown, window, cx));
+        cx.run_until_parked_with_frame();
+        (pane, cx)
+    }
+
+    /// Whether the pane has a use for the key, which link is chosen after it, and how far the pane is scrolled.
+    fn key(pane: &Entity<Pane>, key: &'static str, cx: &mut VisualTestContext) -> (bool, Option<usize>, f32) {
+        let stroke = Keystroke::parse(key).expect("a key");
+        let taken = pane.update_in(cx, |this, window, cx| {
+            let taken = this.pane.key(&this.state, &stroke, &this.open(), window, cx);
+            cx.notify();
+            taken
+        });
+        cx.run_until_parked_with_frame();
+        pane.read_with(cx, |this, _| (taken, this.state.link.get(), -f32::from(this.state.handle.offset().y)))
+    }
+
+    const LINKS: &str =
+        "A [link](https://a) and [one *more*](https://b).\n\nOne\n\nTwo\n\nThree\n\nFour\n\n| A | B |\n| - | - |\n| x | [y](https://c) |\n";
+
+    #[gpui::test]
+    fn tab_goes_round_the_links_and_enter_opens_them(cx: &mut TestAppContext) {
+        let (pane, mut cx) = pane(LINKS, cx);
+        let cx = &mut cx;
+        assert_eq!(key(&pane, "enter", cx), (true, None, 0.));
+        assert_eq!(key(&pane, "tab", cx), (true, Some(0), 0.));
+        key(&pane, "enter", cx);
+        assert_eq!(key(&pane, "tab", cx), (true, Some(1), 0.));
+        // It scrolls until the link's line shows.
+        let (_, last, down) = key(&pane, "tab", cx);
+        let (top, height) = pane.read_with(cx, |this, _| this.pane.links[2].line);
+        assert_eq!((last, down), (Some(2), top + height - 100.));
+        key(&pane, "enter", cx);
+        let first = pane.read_with(cx, |this, _| this.pane.links[0].line.0);
+        assert_eq!(key(&pane, "tab", cx), (true, Some(0), first));
+        assert_eq!(key(&pane, "shift-tab", cx), (true, Some(2), down));
+        let opened = pane.read_with(cx, |this, _| this.opened.borrow().clone());
+        assert_eq!(opened, ["https://a", "https://c"]);
+        pane.update_in(cx, |this, _, cx| this.state = PaneState::new(cx));
+        assert_eq!(key(&pane, "shift-tab", cx).1, Some(2));
+    }
+
+    #[gpui::test]
+    fn keys_scroll(cx: &mut TestAppContext) {
+        let (pane, mut cx) = pane(LINKS, cx);
+        let cx = &mut cx;
+        let unit = cx.update(|_, cx| f32::from(cx.theme().ui_font_size));
+        let bottom = pane.read_with(cx, |this, _| f32::from(this.state.handle.max_offset().y));
+        for (stroke, scrolled) in [
+            ("down", unit),
+            ("down", 2. * unit),
+            ("up", unit),
+            ("right", unit),
+            ("pagedown", (unit + 100.).min(bottom)),
+            ("ctrl-end", bottom),
+            ("pageup", bottom - 100.),
+            ("ctrl-home", 0.),
+        ] {
+            assert_eq!(key(&pane, stroke, cx), (true, None, scrolled), "{stroke}");
+        }
+        // These are for the text, or for the application.
+        for stroke in ["home", "end", "shift-down", "cmd-c", "alt-right", "a"] {
+            assert!(!key(&pane, stroke, cx).0, "{stroke}");
+        }
+    }
+
+    fn press(at: (f32, f32), cx: &mut VisualTestContext) {
+        let event = MouseDownEvent { position: point(px(at.0), px(at.1)), click_count: 1, first_mouse: false, ..Default::default() };
+        cx.simulate_event(event);
+    }
+
+    #[gpui::test]
+    fn a_drag_selects_over_blocks_unless_it_starts_beside_the_text(cx: &mut TestAppContext) {
+        let (pane, mut cx) = pane("A [link](https://a).\n\n- One\n- Two\n\nThe end.", cx);
+        let cx = &mut cx;
+        pane.update_in(cx, |this, _, cx| {
+            this.pane.height = 200.;
+            cx.notify();
+        });
+        cx.run_until_parked_with_frame();
+        let lines = pane.read_with(cx, |this, _| this.pane.texts.iter().map(|text| (text.at.x, text.at.y)).collect::<Vec<_>>());
+        let [first, one, two, end] = lines[..] else { panic!("{lines:?}") };
+        press((first.0 + 1., first.1 + 8.), cx);
+        cx.simulate_mouse_move(point(px(two.0 + 100.), px(two.1 + 8.)), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(point(px(two.0 + 100.), px(two.1 + 8.)), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked_with_frame();
+        cx.simulate_keystrokes("secondary-c");
+        let copied = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::clipboard::read(cx));
+        assert_eq!(copied(cx).as_deref(), Some("A link.\nOne\nTwo"));
+        assert_eq!(pane.read_with(cx, |this, _| (this.moved, this.opened.borrow().len())), (0, 0));
+        for (at, moves) in [
+            ((one.0 + 100., one.1 + 8.), true),
+            // The space above a block is its start, that below it its end.
+            ((first.0 + 1., 2.), false),
+            ((end.0 + 10., end.1 + 60.), true),
+            ((first.0 - 6., first.1 + 8.), false),
+            ((end.0 + 10., end.1 + 8.), false),
+        ] {
+            pane.update_in(cx, |this, _, _| this.moved = 0);
+            press(at, cx);
+            cx.simulate_mouse_up(point(px(at.0), px(at.1)), MouseButton::Left, Modifiers::default());
+            assert_eq!(pane.read_with(cx, |this, _| this.moved == 1), moves, "{at:?}");
+        }
+        cx.simulate_keystrokes("secondary-a secondary-c");
+        assert_eq!(copied(cx).as_deref(), Some("A link.\nOne\nTwo\nThe end."));
+    }
 
     fn blocks(markdown: &str) -> Vec<Block> {
         let documentation = Documentation { description: markdown.into(), markdown: true, ..Documentation::default() };

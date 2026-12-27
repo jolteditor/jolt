@@ -932,10 +932,10 @@ chooses its viewer with one.
   details can be selected and copied: by a drag, a double or triple click and ⇧-click, and with the keys of a text field. A drag that
   begins on a link selects, a click follows it. A notification's text can't be selected while it is folded, and a long one scrolls
   with the drag. On Linux the middle button pastes what is selected. In dialogs Tab goes to these texts too, elsewhere it passes over
-  them.
+  them. So can the text of [Quick Documentation](#quick-documentation).
 - **Differs:** Select All copies the text alone; IntelliJ puts a line break in front of it.
-- **Missing:** the same in documentation popups, in the names of branches and tags of a commit's details, and in the crash report's
-  texts; ⌘T and ⌘Space, which go through the links of a text and open them.
+- **Missing:** the same in the documentation shown on hover and beside a completion list, in the names of branches and tags of a
+  commit's details, and in the crash report's texts; ⌘T and ⌘Space, which go through the links of a text and open them.
 - **Checked:** against the reference: clicks and drags in and around the text, which keys move the caret, the look in both themes with
   a part selected, with and without the focus, and a banner whose text is cut off. In Jolt by tests.
 - **Not checked:** a real mouse; Windows and Linux.
@@ -3372,17 +3372,24 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - F1, ⌃J and View | Quick Documentation: the server's documentation of what is at the caret, in a popup under its line, or
     over it where there is no room. It says so if there is none, or if the server is slow.
   - Dragging it beside its text moves it, dragging its edges resizes it. The size is kept; Restore Size forgets it.
-  - ↑, ↓, Page Up, Page Down, Home and End scroll it; Escape and a click elsewhere close it.
+  - ↑, ↓, Page Up, Page Down, ⌃Home and ⌃End scroll it, Home and End go to the first and last line; Escape and a click elsewhere
+    close it.
+  - Tab and ⇧Tab go round its links, with a dotted line around the one chosen, and scroll to it. Enter opens it.
+  - A drag on its text selects, also over several paragraphs and cells, and ⌘C and ⌘A copy and select all of it.
   - The ⋮ menu, here and in the popup shown on hover: Show on Mouse Move, Restore Size.
-- **Missing:** opening the tool window (F1 again, and Show Documentation Popup First), the rest of the ⋮ menu, the middle
-  mouse button with ⌃, documentation in Search Everywhere.
+- **Missing:** opening the tool window (F1 again, and Show Documentation Popup First), the rest of the ⋮ menu, its right-click menu,
+  the font size with ⌘ and the wheel, the middle mouse button with ⌃, documentation in Search Everywhere. The popup shown on hover and
+  the one beside a completion list don't take the focus when they are pressed, so their text can't be selected and Tab doesn't go to
+  their links.
 - **Differs:**
-  - Home and End go to the very top and bottom. IntelliJ goes to the first and last line of text.
+  - Copied text leaves out the icons after links, for which IntelliJ copies a space.
   - Code with tabs can be 2 px narrower.
 - **Checked** against the reference, light: the pixels and sizes of a short, a long and an empty one and one with tabs, one
   made narrower, the menu with and without Restore Size and its place, each key, where a drag moves it. With gopls.
-  Dark: the short one. A slow answer, made up: "Fetching Documentation…", then the documentation.
-- **Not checked:** its edges on the screen.
+  Dark: the short one. A slow answer, made up: "Fetching Documentation…", then the documentation. In both themes: links chosen by
+  Tab (one, one over two lines, one with code in it, one in a table) and a selection over paragraphs, a list, a table and code; where
+  each key scrolls to; where a press counts as one on the text. With rust-analyzer.
+- **Not checked:** its edges on the screen; a real mouse in its text; opening a link by Enter in the browser itself.
 
 #### Quick Definition
 

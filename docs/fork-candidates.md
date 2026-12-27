@@ -2949,3 +2949,19 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   5 pixels too far right. Buttons are right.
 - **Jolt:** the same (`label_line` in `mnemonic.rs`).
 - **Fork:** measure them as buttons do.
+
+### Home and End leave the line in texts that can't be edited
+
+- **IntelliJ:** Home, End, ⌘← and ⌘→ go to the start and end of the whole text in message dialogs, banners, notifications and
+  documentation: to their actions a line of an HTML document is an element under its root, which is the body
+  (`TextComponentDocument.getLineEndOffset`).
+- **Jolt:** the same (`selectable_text.rs`, `perform`), also in messages that are plain text, where IntelliJ keeps to the paragraph.
+- **Fork:** go to the start and end of the line, as in a text field.
+
+### The outline of a link in documentation goes around other text
+
+- **IntelliJ:** a link chosen by Tab gets one rectangle, which for a link over two lines goes around both lines whole
+  (`DocumentationLinkHighlightPainter`, `CompositeView.modelToView`). Beside inline code it begins or ends a few pixels off
+  (`InlineViewEx.modelToView`). It is one pixel of dots in the selection's pale color, which can hardly be seen.
+- **Jolt:** the same (`place_links` and `outline` in `documentation_pane.rs`).
+- **Fork:** a focus ring around each part of the link.

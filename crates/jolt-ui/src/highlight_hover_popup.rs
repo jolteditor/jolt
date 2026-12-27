@@ -19,7 +19,7 @@ use gpui::{
     SharedString, Styled, Window, WindowHandle, div, point, px, size,
 };
 
-use crate::documentation_pane::{self, CodeSpan, Documentation, DocumentationPane, MenuChoice, OpenLink, OpenMenu, PaneScroll, PlacedPane};
+use crate::documentation_pane::{self, CodeSpan, Documentation, DocumentationPane, MenuChoice, OpenLink, OpenMenu, PaneState, PlacedPane};
 use crate::html::{self, HtmlStyle};
 use crate::hyperlink_label::HyperlinkLabel;
 use crate::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, PopupWindow};
@@ -104,7 +104,7 @@ pub enum Fix {
 
 pub struct HighlightHoverPopup {
     message: Option<Message>,
-    documentation: Option<(PlacedPane, PaneScroll)>,
+    documentation: Option<(PlacedPane, PaneState)>,
     has_fix: bool,
     shows_fix: bool,
     documents_on_hover: bool,
@@ -363,7 +363,7 @@ pub fn show(contents: &Contents, place: Place, on_event: OnEvent, parent: &mut W
     let task = cx.open_window(options, move |window, cx| {
         popup_window::configure(window, PopupCornerType::RoundedWindow, popup_window::root_border(cx), cx);
         popup_window::make_unfocusable(window);
-        let documentation = pane.map(|pane| (pane, PaneScroll::new(cx)));
+        let documentation = pane.map(|pane| (pane, PaneState::new(cx)));
         cx.new(|cx| {
             cx.on_release(|this: &mut HighlightHoverPopup, cx| this.close_menu(cx)).detach();
             HighlightHoverPopup { message, documentation, has_fix, shows_fix, documents_on_hover, menu: None, on_event }
