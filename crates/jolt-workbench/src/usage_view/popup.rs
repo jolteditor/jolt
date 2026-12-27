@@ -31,6 +31,7 @@ use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
 use jolt_ui::name_matcher::MinusculeMatcher;
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts, ActionTexts, ContextMenu};
+use jolt_ui::popup_window::GivenSize;
 use jolt_ui::speed_search::SpeedSearchHost as _;
 use jolt_ui::table::{CellState, Table, TableColumn, TableEvent, TableLook};
 use jolt_ui::text_metrics::{java_string_width, java_text_width};
@@ -213,7 +214,7 @@ pub(crate) struct ShowUsages {
     minimum_width: f32,
     outdated: bool,
     /// The size given last, and whether the user has given another (`manuallyResized`).
-    given: Option<Size<f32>>,
+    given: Option<GivenSize>,
     resized: bool,
     closed: bool,
     _keys: gpui::Subscription,
@@ -682,7 +683,8 @@ impl ShowUsages {
         self.minimum_width = width;
         let fixed = Self::header_height(cx) + Self::toolbar_height(cx) + info_height(cx);
         let most = if self.settings.preview_source { MAX_ROWS_WITH_PREVIEW } else { MAX_ROWS };
-        let screen = window.display(cx).or_else(|| cx.primary_display()).map(|display| display.visible_bounds());
+        let screen = cx.primary_display().map(|display| display.visible_bounds());
+        let screen = jolt_ui::popup_window::allowed_bounds(window, cx).or(screen);
         let room = screen.map_or(f32::MAX, |screen| f32::from(screen.bottom() - origin.y));
         let mut height = fitting_height(count, most, row_height(cx), fixed, room);
         if self.settings.preview_source {
@@ -698,10 +700,10 @@ impl ShowUsages {
         }
         let bounds = window.bounds();
         let wanted = self.preferred_size(bounds.origin, window, cx);
-        if self.resized || self.given == Some(wanted) {
+        if self.resized || self.given.is_some_and(|given| given.size() == wanted) {
             return;
         }
-        self.given = Some(wanted);
+        self.given = Some(GivenSize::new(wanted, window.viewport_size().map(f32::from)));
         // `moveToFitScreen`.
         let origin = jolt_ui::popup_window::fitted(bounds.origin, wanted, window, cx);
         window.defer(cx, move |window, cx| {
@@ -712,7 +714,7 @@ impl ShowUsages {
 
     fn bounds_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
         let size = window.viewport_size().map(f32::from);
-        if self.given.is_some_and(|given| (given.width - size.width).abs() >= 1. || (given.height - size.height).abs() >= 1.) {
+        if self.given.as_mut().is_some_and(|given| given.is_changed(size)) {
             self.resized = true;
             cx.notify();
         }
@@ -1311,19 +1313,21 @@ pub(crate) fn show(
 fn open(popup: Entity<ShowUsages>, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
     let size = popup.update(cx, |popup, cx| {
         let size = popup.preferred_size(origin, window, cx);
-        (popup.given, popup.outdated) = (Some(size), false);
+        (popup.given, popup.outdated) = (Some(GivenSize::new(size, size)), false);
         size
     });
     let origin = jolt_ui::popup_window::fitted(origin, size, window, cx);
     let display = window.display(cx).or_else(|| cx.primary_display()).map(|display| display.id());
     let bounds = Bounds::new(origin, size.map(px));
-    let options = jolt_ui::popup_window::resizable_options(bounds, display, ShowUsages::minimum_size(cx));
+    let options = jolt_ui::popup_window::resizable_options(window, bounds, display, ShowUsages::minimum_size(cx));
     let border = jolt_ui::popup_window::default_border(cx);
+    let owned = jolt_ui::popup_window::Owned::by(window);
     cx.open_window(options, move |window, cx| {
         jolt_ui::popup_window::configure(window, jolt_ui::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
         popup.update(cx, |this, cx| {
             let own = window.window_handle();
             this.window = Some(own);
+            owned.hold_in(window, cx);
             cx.observe_window_bounds(window, |this, window, cx| this.bounds_changed(window, cx)).detach();
             cx.subscribe_in(&this.table, window, |this, _, event, _, cx| match event {
                 TableEvent::SelectionChanged(_) => {

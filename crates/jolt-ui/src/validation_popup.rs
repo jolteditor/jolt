@@ -81,7 +81,7 @@ impl ValidationPopup {
         let content = cx.new(|_| Self { lines, warning });
         let mut bounds = Bounds::new(at, size(px(width + border), px(height + border)));
         bounds.origin = origin(bounds, warning, cx);
-        PopupHost::open_with_border(content, bounds, Some(color), cx)
+        PopupHost::open_with_border(content, bounds, Some(color), Some(parent.window_handle()), cx)
     }
 }
 

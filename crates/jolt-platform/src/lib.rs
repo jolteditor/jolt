@@ -1,13 +1,15 @@
 //! The platform that Jolt and its component gallery run on: gpui's own, with the text system that lays UI text out as
 //! IntelliJ's UI does (see `jolt_ui::integer_metrics`) and native resize handling on macOS.
 
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+mod rounded_scene;
 mod scaled_window;
 #[cfg(target_os = "macos")]
 mod window_buttons;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod window_cell;
 #[cfg(target_os = "windows")]
 mod windows_frame;
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-mod x11;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -60,7 +62,10 @@ impl JoltPlatform {
         // The UI's text metrics depend on the default screen, as IntelliJ sets them up at start.
         jolt_ui::fonts::detect_ui_fractional_metrics();
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        inner.set_initial_windowing(WindowingRequest::Windowed(x11::instead_of_wayland(GraphicalEnvironment::detect())));
+        jolt_ui::popup_window::set_linux_popups(jolt_ui::popup_window::LinuxPopups {
+            frame_of: window_cell::frame_of,
+            round_corners: window_cell::round_corners,
+        });
         let text_system = Arc::new(jolt_ui::integer_metrics::IntegerMetricsTextSystem::new(inner.text_system()));
         Self { inner, text_system, options }
     }
@@ -163,7 +168,10 @@ impl Platform for JoltPlatform {
     }
 
     fn active_window(&self) -> Option<AnyWindowHandle> {
-        self.inner.active_window()
+        let active = self.inner.active_window();
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let active = active.map(window_cell::focused);
+        active
     }
 
     fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
@@ -186,10 +194,25 @@ impl Platform for JoltPlatform {
         #[cfg(target_os = "windows")]
         let cloak = is_popup.then(windows_frame::CloakAsShown::new);
         #[allow(unused_mut)]
-        let mut window = self.inner.open_window(handle, scaled_window::window_params(options, self.options.app_id))?;
+        let mut options = scaled_window::window_params(options, self.options.app_id);
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let (owner, focusable) = {
+            let owner = if let gpui::WindowKind::AnchoredPopup(popup) = &options.kind { Some(popup.parent) } else { None };
+            if self.inner.compositor_name() == "Wayland" {
+                window_cell::anchor(&mut options);
+            } else if owner.is_some() {
+                // X11 has it where its bounds are.
+                options.kind = gpui::WindowKind::PopUp;
+            }
+            (owner, options.focus)
+        };
+        #[allow(unused_mut)]
+        let mut window = self.inner.open_window(handle, options)?;
         // Only Wayland's windows take it from the parameters. Without it the desktop shows an X11 window as "Unknown", with no icon.
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         window.set_app_id(self.options.app_id);
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let window = window_cell::WindowCell::new(window, handle, owner, focusable, self.foreground_executor());
         #[cfg(target_os = "windows")]
         drop(cloak);
         #[cfg(target_os = "macos")]

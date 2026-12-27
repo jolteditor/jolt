@@ -263,20 +263,30 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   DPI and scaling).
 - **Missing:** deciding the metrics again when the theme changes.
 
-#### Linux: X11 on Wayland desktops
+#### Linux: Wayland and X11
 
-- **Works:** where a Wayland desktop has Xwayland, as Ubuntu and Fedora do, Jolt runs on that (`jolt-platform/src/x11.rs`), with its
-  name and icon in the dock. `JOLT_WAYLAND=1` runs it on Wayland.
+- **Works:**
+  - Jolt runs on the desktop's own display server, on X11 with `WAYLAND_DISPLAY` empty.
+  - A popup belongs to the window that it opens from, which has the keyboard for it (`window_cell.rs`): typing in it, input methods, the
+    focus going back as it closes, and closing as another program becomes active.
+  - On Wayland popups stay in their frame (`WaylandUtil.getValidBoundsForPopup`) and the desktop moves one that would leave the screen.
+    They have round corners with a border (`rounded_scene.rs`), which the Java runtime draws there.
+  - Popups move with the mouse on X11, and are resized with it on both.
+  - The window's name and icon in the dock.
 - **Missing:**
-  - Popups on Wayland: menus don't show and tooltips are in the middle of the window. They have to become `xdg_popup`s with a place in
-    their window, and the main window has to pass the keyboard on to them. IntelliJ's rules are in `WaylandUtil.kt`.
-  - On X11, text may be blurred on a screen with a fractional scale, as the desktop enlarges the window.
-  - Round corners and a shadow like the desktop's other windows; there is only IntelliJ's line (`Window.undecorated.border`).
-  - A program that Jolt opens, such as a browser that wasn't running, isn't told of Wayland and uses X11 too.
-- **Checked** in Ubuntu 26.04 (GNOME, ARM): the frame, the main menu and the settings dialog; the dock's icon with the window's class
-  set by hand.
-- **Not checked:** the other popups, drags, scaled screens, and a graphics card: the virtual machine's own 3D driver crashes when Jolt
-  draws its first frame, and with OpenGL there icons are in the wrong places.
+  - Round corners and a shadow for the main window, like the desktop's other windows; there is only IntelliJ's line
+    (`Window.undecorated.border`). What IntelliJ has there comes from its Java runtime.
+  - Moving a popup on Wayland, by the mouse or by Jolt. gpui can only open it again elsewhere, as Jolt does for completion and
+    documentation.
+  - Resizing a popup from its left or top edge on Wayland: the opposite edge moves instead.
+  - Resizing the branches popup and the one of a field with several lines.
+  - Shadows of popups. Popups on X11 have square corners, as in IntelliJ.
+  - A place that Search Everywhere was moved to on X11 isn't right on Wayland, where places count from the frame, and the other way round.
+- **Checked** in Ubuntu 26.04 (GNOME, ARM) with a real mouse and keyboard, on Wayland and X11: the main menu with a submenu, a context
+  menu, a tooltip, the branches popup with its step, Search Everywhere, Recent Files, Find in Files, completion, the settings with a
+  combo box. On Wayland also a cut-off tree row's hint, dragging a tab, a maximized window and a status bar popup in the corner.
+- **Not checked:** the same against IntelliJ, scaled screens, input methods, other desktops than GNOME, and a graphics card: the virtual
+  machine's own 3D driver crashes when Jolt draws its first frame, and with OpenGL there icons are in the wrong places.
 
 #### Popup windows
 

@@ -339,9 +339,9 @@ pub fn show(contents: &Contents, place: Place, on_event: OnEvent, parent: &mut W
             Place::Under { at, .. } => at,
             Place::LeftOf(at) => at - gpui::point(px(content.width), px(0.)),
         };
-    if let (Place::Under { line_height, .. }, Some(display)) = (place, parent.display(cx)) {
+    if let (Place::Under { line_height, .. }, Some(allowed)) = (place, popup_window::allowed_bounds(parent, cx)) {
         let above = origin.y - line_height - px(window_size.height);
-        if origin.y + px(window_size.height) > display.visible_bounds().bottom() && above >= px(0.) {
+        if origin.y + px(window_size.height) > allowed.bottom() && above >= px(0.) {
             origin.y = above;
         }
     }
@@ -351,7 +351,7 @@ pub fn show(contents: &Contents, place: Place, on_event: OnEvent, parent: &mut W
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         titlebar: None,
         focus: false,
-        kind: gpui::WindowKind::PopUp,
+        kind: popup_window::kind(parent),
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,

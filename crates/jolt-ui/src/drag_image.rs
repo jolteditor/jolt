@@ -359,6 +359,13 @@ pub(crate) fn make_popup(window: &Window, radius: Option<f32>, shadow: bool, cli
             })
             .detach();
     }
+    #[cfg(target_os = "linux")]
+    if click_through {
+        match raw(window) {
+            Some(RawWindowHandle::Xcb(handle)) => with_x11(|connection| let_mouse_through(connection, handle.window.get())),
+            _ => window.set_input_region(Some(&[])),
+        }
+    }
     #[cfg(not(target_os = "macos"))]
     let _ = (shadow, click_through, cx);
 }
@@ -589,27 +596,72 @@ impl Platform {
         Some((source.bounds().origin + origin) * source.scale_factor())
     }
     fn place(&self, window: &Window, bounds: Bounds<Pixels>, init: Option<DragLook>) {
-        use x11rb::{
-            connection::Connection,
-            protocol::{
-                shape::{ConnectionExt as _, SK, SO},
-                xproto::{ClipOrdering, ConfigureWindowAux, ConnectionExt as _},
-            },
-        };
         let Some(RawWindowHandle::Xcb(h)) = raw(window) else { return };
         let id = h.window.get();
         if init.is_some() {
-            let _ = self.connection.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &[]);
+            let_mouse_through(&self.connection, id);
         }
-        let scale = window.scale_factor();
-        let bounds = ConfigureWindowAux::new()
-            .x(f32::from(bounds.origin.x).round() as i32)
-            .y(f32::from(bounds.origin.y).round() as i32)
-            .width((f32::from(bounds.size.width) * scale).round() as u32)
-            .height((f32::from(bounds.size.height) * scale).round() as u32);
-        let _ = self.connection.configure_window(id, &bounds);
-        let _ = self.connection.flush();
+        let size = bounds.size.map(|side| side * window.scale_factor());
+        configure(&self.connection, id, Bounds::new(bounds.origin, size));
     }
+}
+
+/// Leaves an X11 window no part that takes the mouse.
+#[cfg(target_os = "linux")]
+fn let_mouse_through(connection: &x11rb::rust_connection::RustConnection, window: u32) {
+    use x11rb::{
+        connection::Connection,
+        protocol::{
+            shape::{ConnectionExt as _, SK, SO},
+            xproto::ClipOrdering,
+        },
+    };
+    let _ = connection.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, window, 0, 0, &[]);
+    let _ = connection.flush();
+}
+
+/// Moves an X11 window to `bounds`, in its own units.
+#[cfg(target_os = "linux")]
+fn configure(connection: &x11rb::rust_connection::RustConnection, window: u32, bounds: Bounds<Pixels>) {
+    use x11rb::{
+        connection::Connection,
+        protocol::xproto::{ConfigureWindowAux, ConnectionExt as _},
+    };
+    let bounds = bounds.map(|value| f32::from(value).round());
+    let bounds = ConfigureWindowAux::new()
+        .x(bounds.origin.x as i32)
+        .y(bounds.origin.y as i32)
+        .width(bounds.size.width.max(1.) as u32)
+        .height(bounds.size.height.max(1.) as u32);
+    let _ = connection.configure_window(window, &bounds);
+    let _ = connection.flush();
+}
+
+/// Moves a window to `bounds` on the screen, if it is one of X11's.
+#[cfg(target_os = "linux")]
+pub(crate) fn place_x11_window(window: &Window, bounds: Bounds<Pixels>) -> bool {
+    let Some(RawWindowHandle::Xcb(handle)) = raw(window) else { return false };
+    let scale = window.scale_factor();
+    with_x11(|connection| configure(connection, handle.window.get(), bounds.map(|value| value * scale)));
+    true
+}
+
+/// Acts on the X server through a connection that is kept.
+#[cfg(target_os = "linux")]
+fn with_x11(act: impl FnOnce(&x11rb::rust_connection::RustConnection)) {
+    thread_local! {
+        static CONNECTION: Option<x11rb::rust_connection::RustConnection> = x11rb::connect(None).ok().map(|(connection, _)| connection);
+    }
+    CONNECTION.with(|connection| {
+        if let Some(connection) = connection {
+            act(connection);
+        }
+    });
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+pub(crate) fn place_x11_window(_: &Window, _: Bounds<Pixels>) -> bool {
+    false
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]

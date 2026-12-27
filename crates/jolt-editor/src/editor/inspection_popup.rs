@@ -274,7 +274,7 @@ impl Editor {
         let owner = window.window_handle();
         let editor = cx.weak_entity();
         let view = cx.new(|_| PopupView { content, editor, owner });
-        let host = PopupHost::open(view.clone(), bounds, cx);
+        let host = PopupHost::open(view.clone(), bounds, Some(owner), cx);
         let this = cx.weak_entity();
         // Escape, and any action (`beforeActionPerformed`); typing leaves it.
         let keys = cx.intercept_keystrokes(move |event, window, cx| {

@@ -451,7 +451,7 @@ impl PathCompletion {
         let origin = crate::popup_window::fitted(origin, content, window, cx);
         let bounds = gpui::Bounds::new(origin, content.map(px));
         let label = cx.new(|_| NoSuggestions);
-        self.shown = Some(Shown::Nothing(PopupHost::open(label, bounds, cx)));
+        self.shown = Some(Shown::Nothing(PopupHost::open(label, bounds, Some(window.window_handle()), cx)));
     }
 }
 

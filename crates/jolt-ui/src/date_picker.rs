@@ -152,7 +152,7 @@ impl DatePicker {
             window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(origin, size))),
             titlebar: None,
             focus: true,
-            kind: gpui::WindowKind::PopUp,
+            kind: crate::popup_window::kind(window),
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
@@ -161,6 +161,7 @@ impl DatePicker {
         };
         let picker = cx.entity().downgrade();
         let root = pane.clone();
+        let owned = crate::popup_window::Owned::by(window);
         let task = cx.open_window(options, move |window, cx| {
             // `LafManagerImpl`: a heavyweight popup menu's window is rounded, with the popup's border.
             let border = crate::popup_window::default_border(cx);
@@ -169,6 +170,7 @@ impl DatePicker {
             let focus = root.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
             cx.new(|cx| {
+                owned.hold_in(window, cx);
                 // `MouseClickListener`: a press outside the popup's window hides it.
                 cx.observe_window_activation(window, move |_, window, cx| {
                     if !window.is_window_active() {

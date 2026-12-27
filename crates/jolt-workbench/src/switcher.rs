@@ -288,7 +288,7 @@ pub(crate) fn show(
     let origin = popup_window::centered(window.bounds(), preferred, cx);
     let shown = preferred.max(&MINIMUM_SIZE);
     let bounds = Bounds::new(origin, shown.map(px));
-    let mut options = popup_window::resizable_options(bounds, window.display(cx).map(|display| display.id()), MINIMUM_SIZE);
+    let mut options = popup_window::resizable_options(window, bounds, window.display(cx).map(|display| display.id()), MINIMUM_SIZE);
     options.is_resizable = recent;
     let border = popup_window::default_border(cx);
     let owned = popup_window::Owned::by(window);

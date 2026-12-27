@@ -181,7 +181,7 @@ pub(crate) fn show(
             (window.display(cx).map(|display| display.id()), Bounds::new(origin, DEFAULT_SIZE.map(px)))
         }
     };
-    let options = popup_window::resizable_options(bounds, display, MINIMUM_SIZE);
+    let options = popup_window::resizable_options(window, bounds, display, MINIMUM_SIZE);
     let theme = cx.theme();
     let border = if cfg!(target_os = "macos") && theme.is_dark() { header_background(theme) } else { popup_window::default_border(cx) };
     let owned = popup_window::Owned::by(window);

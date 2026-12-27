@@ -531,7 +531,7 @@ impl Lookup {
         let place = Rc::new(Place {
             anchor: Cell::new(anchor),
             owner: Cell::new(parent.bounds().origin),
-            screen: parent.display(cx).map(|display| display.visible_bounds()),
+            screen: popup_window::allowed_bounds(parent, cx),
             above: Cell::new(false),
         });
         let shortcut = |id: &str, cx: &App| ActionShortcuts::text(id, cx).unwrap_or_default();
@@ -595,7 +595,7 @@ impl Lookup {
         });
         view.update(cx, |view, cx| view.set_contents(contents, true, parent, cx));
         let bounds = view.read(cx).bounds(&place, cx);
-        let shown = Rc::new(PopupHost::open(view.clone(), bounds, cx));
+        let shown = Rc::new(PopupHost::open(view.clone(), bounds, Some(parent.window_handle()), cx));
         *host.borrow_mut() = Some(shown.clone());
         Self { view, host: shown, place, documentation: RefCell::default() }
     }
@@ -663,7 +663,7 @@ impl Lookup {
             let pane = pane.place(DOCUMENTATION_WIDTH, parent, cx);
             let height = pane.height;
             let view = cx.new(|cx| BesideLookup { pane, scroll: PaneScroll::new(cx) });
-            let host = PopupHost::open(view, self.documentation_bounds(height, cx), cx);
+            let host = PopupHost::open(view, self.documentation_bounds(height, cx), Some(parent.window_handle()), cx);
             *self.documentation.borrow_mut() = Some((host, height));
         }
         self.documentation_placed(cx);

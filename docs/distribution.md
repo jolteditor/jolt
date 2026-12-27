@@ -403,7 +403,8 @@ After a release, `canary.yml` and `published.yml` start the workflows of
   none.
 - **Opening folders from the Finder**, and with Jolt's icon in the Dock (`on_open_urls`).
 - **The `jolt` command** on macOS and Windows, where nothing puts it in the `PATH`.
-- **Wayland.** Popups don't work there, so Jolt runs on X11 through Xwayland (`docs/features.md`, "Linux: X11 on Wayland desktops").
+- **Linux with a graphics card.** Jolt was only tried in a virtual machine that draws without one (`docs/features.md`, "Linux: Wayland
+  and X11").
 - **The empty editor's hints** on Linux and Windows: they show the shortcuts of macOS, as they are written in the code
   (`editor_area.rs`) and not taken from the keymap.
 - **Ubuntu 22.04.** The window stays empty with its software renderer (Mesa 23.2). It isn't known whether a graphics card

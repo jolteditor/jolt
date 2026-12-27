@@ -90,13 +90,14 @@ impl MultilinePopup {
             window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(origin, gpui::size(px(width), px(height))))),
             titlebar: None,
             focus: true,
-            kind: gpui::WindowKind::PopUp,
+            kind: jolt_ui::popup_window::kind(parent),
             is_movable: false,
             is_resizable: true,
             is_minimizable: false,
             window_background: gpui::WindowBackgroundAppearance::Transparent,
             ..Default::default()
         };
+        let owned = jolt_ui::popup_window::Owned::by(parent);
         cx.open_window(options, move |window, cx| {
             let border = jolt_ui::popup_window::default_border(cx);
             jolt_ui::popup_window::configure(window, jolt_ui::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
@@ -122,6 +123,7 @@ impl MultilinePopup {
             });
             // A click outside cancels it (`setCancelOnClickOutside`).
             popup.update(cx, |_, cx| {
+                owned.hold_in(window, cx);
                 cx.observe_window_activation(window, |popup, window, cx| {
                     if !window.is_window_active() {
                         popup.close(false, window, cx);

@@ -21,8 +21,13 @@ use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowH
 
 type Resized = Box<dyn FnMut(Size<Pixels>, f32)>;
 
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+type Inner = Box<dyn PlatformWindow>;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+type Inner = Rc<crate::window_cell::WindowCell>;
+
 pub(super) struct ScaledWindow {
-    inner: Box<dyn PlatformWindow>,
+    inner: Inner,
     resized: Rc<OnResize>,
     /// Kept for `ide_scale::on_change`.
     _rescaled: Rc<dyn Fn()>,
@@ -122,8 +127,14 @@ fn unscaled_input(mut input: PlatformInput) -> PlatformInput {
 }
 
 impl ScaledWindow {
-    pub fn new(inner: Box<dyn PlatformWindow>, places_buttons: bool, options: PlatformOptions, executor: ForegroundExecutor) -> Self {
-        let size = Cell::new((inner.content_size(), inner.scale_factor()));
+    pub fn new(inner: Inner, places_buttons: bool, options: PlatformOptions, executor: ForegroundExecutor) -> Self {
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        let window = &inner;
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let window = inner.window();
+        let size = Cell::new((window.content_size(), window.scale_factor()));
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        drop(window);
         let resized = Rc::new(OnResize { callback: RefCell::new(None), size });
         let rescaled: Rc<dyn Fn()> = Rc::new({
             let resized = resized.clone();
@@ -146,12 +157,32 @@ impl ScaledWindow {
         }
     }
 
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    fn inner(&self) -> &Inner {
+        &self.inner
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    fn inner_mut(&mut self) -> &mut Inner {
+        &mut self.inner
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn inner(&self) -> std::cell::Ref<'_, Box<dyn PlatformWindow>> {
+        self.inner.window()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn inner_mut(&mut self) -> std::cell::RefMut<'_, Box<dyn PlatformWindow>> {
+        self.inner.window_mut()
+    }
+
     /// Puts right what gpui leaves of a window that was just opened (`windows_frame`).
     #[cfg(target_os = "windows")]
     pub fn correct_frame(&mut self, is_popup: bool, own_title_bar: bool) {
-        self.cloak = is_popup.then(|| crate::windows_frame::Cloak::put_on(self.inner.as_ref()));
+        self.cloak = is_popup.then(|| crate::windows_frame::Cloak::put_on(self.inner().as_ref()));
         if own_title_bar {
-            self.lowered = crate::windows_frame::correct(self.inner.as_ref());
+            self.lowered = crate::windows_frame::correct(self.inner().as_ref());
         }
     }
 
@@ -160,35 +191,62 @@ impl ScaledWindow {
         #[cfg(target_os = "macos")]
         if let Some(spacing) = self.options.window_button_spacing
             && self.places_buttons
-            && !self.inner.is_fullscreen()
+            && !self.inner().is_fullscreen()
         {
-            super::window_buttons::space(self.inner.as_ref(), f64::from(spacing));
+            super::window_buttons::space(self.inner().as_ref(), f64::from(spacing));
         }
     }
 }
 
-impl HasWindowHandle for ScaledWindow {
-    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-        self.inner.window_handle()
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+impl Drop for ScaledWindow {
+    fn drop(&mut self) {
+        self.inner.close();
     }
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+impl HasWindowHandle for ScaledWindow {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        self.inner().window_handle()
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+impl HasWindowHandle for ScaledWindow {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        let handle = self.inner().window_handle()?.as_raw();
+        // SAFETY: the system's window that it names lives as long as gpui's, which `self` keeps.
+        Ok(unsafe { WindowHandle::borrow_raw(handle) })
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
 impl HasDisplayHandle for ScaledWindow {
     fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
-        self.inner.display_handle()
+        self.inner().display_handle()
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+impl HasDisplayHandle for ScaledWindow {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        let handle = self.inner().display_handle()?.as_raw();
+        // SAFETY: as for the window.
+        Ok(unsafe { DisplayHandle::borrow_raw(handle) })
     }
 }
 
 /// Methods without anything to scale.
 macro_rules! forward {
     ($($(#[$meta:meta])* fn $name:ident(&self $(, $arg:ident: $ty:ty)*) $(-> $ret:ty)?;)*) => {
-        $($(#[$meta])* fn $name(&self $(, $arg: $ty)*) $(-> $ret)? { self.inner.$name($($arg),*) })*
+        $($(#[$meta])* fn $name(&self $(, $arg: $ty)*) $(-> $ret)? { self.inner().$name($($arg),*) })*
     };
 }
 
 macro_rules! forward_mut {
     ($(fn $name:ident(&mut self $(, $arg:ident: $ty:ty)*) $(-> $ret:ty)?;)*) => {
-        $(fn $name(&mut self $(, $arg: $ty)*) $(-> $ret)? { self.inner.$name($($arg),*) })*
+        $(fn $name(&mut self $(, $arg: $ty)*) $(-> $ret)? { self.inner_mut().$name($($arg),*) })*
     };
 }
 
@@ -196,8 +254,8 @@ impl PlatformWindow for ScaledWindow {
     /// Where the content is, for a place in it to be found on the screen. gpui has the title bar in them on macOS, unless the
     /// content is under it, and on no other system.
     fn bounds(&self) -> Bounds<Pixels> {
-        let bounds = self.inner.bounds();
-        unscaled_bounds(if cfg!(target_os = "macos") { below_title_bar(bounds, self.inner.content_size()) } else { bounds })
+        let bounds = self.inner().bounds();
+        unscaled_bounds(if cfg!(target_os = "macos") { below_title_bar(bounds, self.inner().content_size()) } else { bounds })
     }
 
     fn window_bounds(&self) -> WindowBounds {
@@ -205,7 +263,7 @@ impl PlatformWindow for ScaledWindow {
             bounds.origin.y -= self.lowered;
             bounds
         };
-        let bounds = unscaled_window_bounds(match self.inner.window_bounds() {
+        let bounds = unscaled_window_bounds(match self.inner().window_bounds() {
             WindowBounds::Windowed(bounds) => WindowBounds::Windowed(raised(bounds)),
             WindowBounds::Maximized(bounds) => WindowBounds::Maximized(raised(bounds)),
             WindowBounds::Fullscreen(bounds) => WindowBounds::Fullscreen(raised(bounds)),
@@ -221,24 +279,24 @@ impl PlatformWindow for ScaledWindow {
                 let resized = self.resized.clone();
                 self.executor.spawn(async move { resized.call() }).detach();
             }
-            None => self.inner.toggle_fullscreen(),
+            None => self.inner().toggle_fullscreen(),
         }
     }
 
     fn is_fullscreen(&self) -> bool {
-        self.fake_full_screen.as_ref().map_or_else(|| self.inner.is_fullscreen(), Cell::get)
+        self.fake_full_screen.as_ref().map_or_else(|| self.inner().is_fullscreen(), Cell::get)
     }
 
     fn inner_window_bounds(&self) -> WindowBounds {
-        unscaled_window_bounds(self.inner.inner_window_bounds())
+        unscaled_window_bounds(self.inner().inner_window_bounds())
     }
 
     fn content_size(&self) -> Size<Pixels> {
-        unscaled(self.inner.content_size())
+        unscaled(self.inner().content_size())
     }
 
     fn visual_viewport_bounds(&self) -> Bounds<Pixels> {
-        unscaled_bounds(self.inner.visual_viewport_bounds())
+        unscaled_bounds(self.inner().visual_viewport_bounds())
     }
 
     fn resize(&mut self, size: Size<Pixels>) {
@@ -246,15 +304,15 @@ impl PlatformWindow for ScaledWindow {
     }
 
     fn scale_factor(&self) -> f32 {
-        self.inner.scale_factor() * factor()
+        self.inner().scale_factor() * factor()
     }
 
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>> {
-        self.inner.display().map(ScaledDisplay::of)
+        self.inner().display().map(ScaledDisplay::of)
     }
 
     fn mouse_position(&self) -> Point<Pixels> {
-        from_screen(self.inner.mouse_position())
+        from_screen(self.inner().mouse_position())
     }
 
     fn on_input(&self, mut callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
@@ -269,14 +327,22 @@ impl PlatformWindow for ScaledWindow {
     fn on_resize(&self, callback: Resized) {
         *self.resized.callback.borrow_mut() = Some(callback);
         let resized = self.resized.clone();
-        self.inner.on_resize(Box::new(move |size, scale| {
+        self.inner().on_resize(Box::new(move |size, scale| {
             resized.size.set((size, scale));
             resized.call();
         }))
     }
 
     fn on_hit_test_native_view(&self, mut callback: Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>) {
-        self.inner.on_hit_test_native_view(Box::new(move |at| callback(from_screen(at))))
+        self.inner().on_hit_test_native_view(Box::new(move |at| callback(from_screen(at))))
+    }
+
+    fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
+        self.inner.on_request_frame(callback)
+    }
+
+    fn on_close(&self, callback: Box<dyn FnOnce()>) {
+        self.inner.on_close(callback)
     }
 
     fn is_active(&self) -> bool {
@@ -294,17 +360,30 @@ impl PlatformWindow for ScaledWindow {
         }))
     }
 
+    fn set_input_handler(&mut self, handler: PlatformInputHandler) {
+        self.inner.set_input_handler(handler)
+    }
+
+    fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
+        self.inner.take_input_handler()
+    }
+
+    // In the system's units already (`ide_scale::handle_input`).
+    fn update_ime_position(&self, bounds: Bounds<Pixels>) {
+        self.inner.update_ime_position(bounds)
+    }
+
     fn show_window_menu(&self, position: Point<Pixels>) {
-        self.inner.show_window_menu(to_screen(position))
+        self.inner().show_window_menu(to_screen(position))
     }
 
     fn set_exclusive_zone(&self, zone: Pixels) {
-        self.inner.set_exclusive_zone(zone * factor())
+        self.inner().set_exclusive_zone(zone * factor())
     }
 
     fn set_input_region(&self, region: Option<&[Bounds<Pixels>]>) {
         let region = region.map(|region| region.iter().map(|bounds| bounds.map(|value| value * factor())).collect::<Vec<_>>());
-        self.inner.set_input_region(region.as_deref())
+        self.inner().set_input_region(region.as_deref())
     }
 
     // The system may lay its title bar out for each of these, and in between.
@@ -323,38 +402,38 @@ impl PlatformWindow for ScaledWindow {
     }
 
     fn set_title(&mut self, title: &str) {
-        self.inner.set_title(title);
+        self.inner_mut().set_title(title);
         self.space_buttons();
     }
 
     fn set_edited(&mut self, edited: bool) {
-        self.inner.set_edited(edited);
+        self.inner_mut().set_edited(edited);
         self.space_buttons();
     }
 
     fn set_document_path(&self, path: Option<&Path>) {
-        self.inner.set_document_path(path);
+        self.inner().set_document_path(path);
         self.space_buttons();
     }
 
     // The buttons are the system's, whose size stays.
     #[cfg(target_os = "macos")]
     fn set_traffic_light_position(&self, position: Point<Pixels>) {
-        self.inner.set_traffic_light_position(position);
+        self.inner().set_traffic_light_position(position);
         self.space_buttons();
     }
 
     fn set_client_inset(&self, inset: Pixels) {
-        self.inner.set_client_inset(inset * factor())
+        self.inner().set_client_inset(inset * factor())
     }
 
     fn set_client_corner_radii(&self, radii: gpui::Corners<Pixels>) {
-        self.inner.set_client_corner_radii(radii.map(|radius| *radius * factor()))
+        self.inner().set_client_corner_radii(radii.map(|radius| *radius * factor()))
     }
 
     // SAFETY: the caller keeps the inner window's contract.
     unsafe fn attach_native_view(&self, id: NativeViewId, view: std::ptr::NonNull<std::ffi::c_void>) -> Option<Box<dyn std::any::Any>> {
-        unsafe { self.inner.attach_native_view(id, view) }
+        unsafe { self.inner().attach_native_view(id, view) }
     }
 
     forward! {
@@ -374,14 +453,12 @@ impl PlatformWindow for ScaledWindow {
         fn zoom(&self);
         fn debug_state(&self) -> serde_json::Value;
         fn frame_waker(&self) -> Option<Rc<dyn Fn()>>;
-        fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>);
         fn on_visibility_change(&self, callback: Box<dyn FnMut(WindowVisibility)>);
         fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>);
         fn on_moved(&self, callback: Box<dyn FnMut()>);
         fn on_display_changed(&self, callback: Box<dyn FnMut()>);
         fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>);
         fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>);
-        fn on_close(&self, callback: Box<dyn FnOnce()>);
         fn set_focused_native_view(&self, id: Option<NativeViewId>);
         fn on_native_view_focused(&self, callback: Box<dyn FnMut(NativeViewId)>);
         fn on_key_down_before_native_view(&self, callback: Box<dyn FnMut(KeyDownEvent) -> bool>);
@@ -422,8 +499,6 @@ impl PlatformWindow for ScaledWindow {
         fn window_decorations(&self) -> Decorations;
         fn window_controls(&self) -> WindowControls;
         fn gpu_specs(&self) -> Option<GpuSpecs>;
-        // In the system's units already (`ide_scale::handle_input`).
-        fn update_ime_position(&self, bounds: Bounds<Pixels>);
         fn insets(&self) -> WindowInsets;
         fn on_insets_changed(&self, callback: Box<dyn FnMut(WindowInsets)>);
         fn set_back_handler(&self, callback: Box<dyn FnMut()>);
@@ -440,8 +515,6 @@ impl PlatformWindow for ScaledWindow {
     }
 
     forward_mut! {
-        fn set_input_handler(&mut self, handler: PlatformInputHandler);
-        fn take_input_handler(&mut self) -> Option<PlatformInputHandler>;
         fn set_text_input_configuration(&mut self, configuration: TextInputConfiguration);
         fn set_app_id(&mut self, app_id: &str);
         fn map_window(&mut self) -> Result<()>;

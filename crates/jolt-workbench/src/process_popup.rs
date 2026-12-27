@@ -231,15 +231,16 @@ impl ProcessPopup {
             }
         };
         bounds.size = bounds.size.max(&gpui::size(px(MIN_WIDTH), px(MIN_HEIGHT)));
-        if let Some(screen) = display.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display()) {
-            jolt_ui::help_tooltip::move_to_fit(&mut bounds, screen.visible_bounds());
+        let screen = display.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display()).map(|screen| screen.visible_bounds());
+        if let Some(allowed) = popup_window::allowed_bounds_on(screen, frame, cx) {
+            jolt_ui::help_tooltip::move_to_fit(&mut bounds, allowed);
         }
         let options = gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
             display_id: display,
             titlebar: None,
             focus: true,
-            kind: gpui::WindowKind::PopUp,
+            kind: popup_window::kind(frame),
             is_movable: true,
             // The window manager resizes it on Linux (`window_mouse`).
             is_resizable: cfg!(target_os = "linux"),

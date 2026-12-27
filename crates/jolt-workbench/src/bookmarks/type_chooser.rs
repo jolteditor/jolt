@@ -159,8 +159,7 @@ impl TypeChooser {
         let size = chooser.read(cx).size(parent, cx).map(|side| px(side + 2. * border_inset(border)));
         let frame = parent.bounds().origin;
         let mut bounds = Bounds::new(shown_at(frame + place.position, border), size);
-        if let Some(display) = parent.display(cx) {
-            let screen = display.visible_bounds();
+        if let Some(screen) = jolt_ui::popup_window::allowed_bounds(parent, cx) {
             if let Some(bottom) = place.above.filter(|_| bounds.bottom() > screen.bottom()) {
                 bounds.origin.y = frame.y + px(bottom) - size.height;
             }

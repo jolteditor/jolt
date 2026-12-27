@@ -115,7 +115,7 @@ fn open(popup: Entity<FileStructurePopup>, window: &mut Window, cx: &mut App) {
             (window.display(cx).map(|display| display.id()), Bounds::new(origin, size.map(px)))
         }
     };
-    let options = popup_window::resizable_options(bounds, display, minimum_size(cx));
+    let options = popup_window::resizable_options(window, bounds, display, minimum_size(cx));
     let border = popup_window::default_border(cx);
     let owned = popup_window::Owned::by(window);
     cx.open_window(options, move |window, cx| {

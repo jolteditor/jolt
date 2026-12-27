@@ -15,7 +15,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Edges, ElementId, Entity, InteractiveElement, IntoElement,
     ParentElement, Pixels, Point, Render, RenderOnce, StatefulInteractiveElement as _, Styled, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, px,
+    WindowBounds, WindowHandle, WindowOptions, div, point, px,
 };
 
 use crate::action_button::ActionButton;
@@ -192,8 +192,8 @@ fn show_auto_popup(
     let inset = px(2. * crate::popup_window::border_inset(border));
     let mut bounds = Bounds::new(crate::popup_window::shown_at(bounds.origin, border), bounds.size + gpui::size(inset, inset));
     // `setMovable(true)`: fitted on the screen.
-    if let Some(display) = owner.display(cx) {
-        crate::help_tooltip::move_to_fit(&mut bounds, display.visible_bounds());
+    if let Some(allowed) = crate::popup_window::allowed_bounds(owner, cx) {
+        crate::help_tooltip::move_to_fit(&mut bounds, allowed);
     }
     let view =
         cx.new(|_| PopupToolbar { items, state: state.downgrade(), owner: owner.window_handle(), owner_origin: owner.bounds().origin });
@@ -202,7 +202,7 @@ fn show_auto_popup(
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
         focus: false,
-        kind: WindowKind::PopUp,
+        kind: crate::popup_window::kind(owner),
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,

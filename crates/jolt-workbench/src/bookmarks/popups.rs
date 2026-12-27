@@ -83,7 +83,7 @@ pub(crate) fn show_line_bookmarks(
             (window.display(cx).map(|display| display.id()), Bounds::new(origin, SIZE.map(px)))
         }
     };
-    let options = popup_window::resizable_options(bounds, display, gpui::size(0., 0.));
+    let options = popup_window::resizable_options(window, bounds, display, gpui::size(0., 0.));
     let owned = popup_window::Owned::by(window);
     let content = popup.clone();
     cx.open_window(options, move |window, cx| {

@@ -2062,9 +2062,9 @@ impl ListPopup {
 fn max_height(height: f32, window: &Window, cx: &App) -> f32 {
     const MAX_HEIGHT: f32 = 600.;
     let border = 2. * crate::popup_window::border_inset(crate::popup_window::default_content_border(cx));
-    match window.display(cx) {
-        Some(display) => {
-            let screen = f32::from(display.visible_bounds().size.height);
+    match crate::popup_window::allowed_bounds(window, cx) {
+        Some(screen) => {
+            let screen = f32::from(screen.size.height);
             screen - (screen / 4.).floor() - border
         }
         None if height + border > MAX_HEIGHT + 50. => MAX_HEIGHT - border,
@@ -2904,7 +2904,7 @@ impl PopupWindow {
             window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
             titlebar: None,
             focus,
-            kind: gpui::WindowKind::PopUp,
+            kind: crate::popup_window::kind(parent),
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
@@ -3096,8 +3096,7 @@ fn step_origin(mut step: gpui::Bounds<Pixels>, parent: gpui::Bounds<Pixels>, scr
 /// Where a popup `size` large goes as the next step of a row `row_top` down its parent at `parent`.
 pub fn step_position(parent: gpui::Bounds<Pixels>, row_top: Pixels, size: gpui::Size<f32>, cx: &App) -> Point<Pixels> {
     // The screen that the parent's center is on; a new window doesn't know its own.
-    let displays = cx.displays();
-    let screen = displays.iter().find(|display| display.bounds().contains(&parent.center())).map(|display| display.visible_bounds());
+    let screen = crate::popup_window::allowed_bounds_at(parent.center(), cx);
     let at = gpui::point(parent.origin.x + parent.size.width - px(STEP_X_PADDING), parent.origin.y + row_top);
     screen.map_or(at, |screen| step_origin(gpui::Bounds::new(at, size.map(px)), parent, screen))
 }
@@ -3120,6 +3119,7 @@ struct ChainState {
     /// Each step's popup and its window, the root first (`WizardPopup` and its children).
     steps: Vec<(gpui::Entity<ListPopup>, Option<gpui::WindowHandle<ListPopup>>)>,
     closed: bool,
+    owner: gpui::AnyWindowHandle,
     owned: Option<crate::popup_window::Owned>,
     on_event: Option<ChainHandler>,
     on_closed: Option<ClosedHandler>,
@@ -3146,6 +3146,7 @@ impl PopupChain {
         let chain = Self(std::rc::Rc::new(std::cell::RefCell::new(ChainState {
             steps: Vec::new(),
             closed: false,
+            owner: parent.window_handle(),
             owned: Some(crate::popup_window::Owned::by(parent)),
             on_event: Some(std::rc::Rc::new(on_event)),
             on_closed: Some(Box::new(on_closed)),
@@ -3240,10 +3241,11 @@ impl PopupChain {
 
     fn open_window(&self, popup: gpui::Entity<ListPopup>, origin: Point<Pixels>, size: gpui::Size<f32>, cx: &mut App) {
         let origin = crate::popup_window::shown_at(origin, crate::popup_window::default_content_border(cx));
-        let level = {
+        let (level, owner) = {
             let mut state = self.0.borrow_mut();
+            let owner = state.steps.last().and_then(|(_, window)| *window).map_or(state.owner, Into::into);
             state.steps.push((popup.clone(), None));
-            state.steps.len() - 1
+            (state.steps.len() - 1, owner)
         };
         let chain = self.clone();
         cx.subscribe(&popup, move |_, event: &ListPopupEvent, cx| {
@@ -3272,7 +3274,7 @@ impl PopupChain {
             window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(origin, gpui::size(px(size.width), px(size.height))))),
             titlebar: None,
             focus: true,
-            kind: gpui::WindowKind::PopUp,
+            kind: crate::popup_window::kind_in(Some(owner)),
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,

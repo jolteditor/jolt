@@ -25,7 +25,7 @@ use jolt_settings::window_state;
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::documentation_pane::{self, Documentation, DocumentationPane, MenuChoice, OpenLink, PaneScroll, PlacedPane};
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu};
-use jolt_ui::popup_window::{self, PopupCornerType};
+use jolt_ui::popup_window::{self, GivenSize, PopupCornerType};
 use jolt_ui::window_mouse::{self, WindowMouse, resize_zones};
 
 /// `NEW_JAVADOC_LOCATION_AND_SIZE`.
@@ -106,8 +106,8 @@ impl Place {
     pub(crate) fn bounds(self, size: Size<f32>, frame: &Window, cx: &App) -> Bounds<Pixels> {
         let mut origin = self.under;
         let above = self.line_top - px(size.height);
-        if let Some(display) = frame.display(cx)
-            && origin.y + px(size.height) > display.visible_bounds().bottom()
+        if let Some(allowed) = popup_window::allowed_bounds(frame, cx)
+            && origin.y + px(size.height) > allowed.bottom()
             && above >= px(0.)
         {
             origin.y = above;
@@ -123,8 +123,8 @@ struct DocumentationPopup {
     scroll: PaneScroll,
     /// The size the user gave it (`manuallyResized`).
     resized: bool,
-    /// The bounds given to its window, from which only the user's resizing leads away.
     bounds: Bounds<Pixels>,
+    given: GivenSize,
     place: Place,
     root: PathBuf,
     frame: AnyWindowHandle,
@@ -138,7 +138,7 @@ struct DocumentationPopup {
 
 fn open(popup: &Entity<DocumentationPopup>, frame: &mut Window, cx: &mut App) {
     let display = frame.display(cx).map(|display| display.id());
-    let options = popup_window::resizable_options(popup.read(cx).bounds, display, MINIMUM);
+    let options = popup_window::resizable_options(frame, popup.read(cx).bounds, display, MINIMUM);
     let border = popup_window::default_border(cx);
     let owned = popup_window::Owned::by(frame);
     let popup = popup.clone();
@@ -200,6 +200,7 @@ impl DocumentationPopup {
             scroll: PaneScroll::new(cx),
             resized: kept.is_some(),
             bounds: place.bounds(size, frame, cx),
+            given: GivenSize::new(size, size),
             place,
             root,
             frame: frame.window_handle(),
@@ -226,6 +227,7 @@ impl DocumentationPopup {
     }
 
     fn move_to(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        self.given = GivenSize::new(bounds.size.map(f32::from), self.bounds.size.map(f32::from));
         self.bounds = bounds;
         if let Some(own) = self.window {
             cx.defer(move |cx| {
@@ -237,10 +239,8 @@ impl DocumentationPopup {
     /// `PopupResizeListener`.
     fn window_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = window.bounds();
-        let differs = |one: Pixels, other: Pixels| (one - other).abs() >= px(1.);
-        let is_resized = differs(now.size.width, self.bounds.size.width) || differs(now.size.height, self.bounds.size.height);
         self.bounds.origin = now.origin;
-        if !is_resized || self.closed {
+        if self.closed || !self.given.is_changed(now.size.map(f32::from)) {
             return;
         }
         self.bounds = now;

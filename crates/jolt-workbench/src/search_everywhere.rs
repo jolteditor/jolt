@@ -52,6 +52,7 @@ use jolt_ui::field_extensions::Extension;
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::list_popup::{ListEntry, ListItem};
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts, ActionTexts, ContextMenu};
+use jolt_ui::popup_window::GivenSize;
 use jolt_ui::search_field::SearchFieldWithExtension;
 use jolt_ui::status_text::StatusLine;
 use jolt_ui::tabbed_pane::{self, TabbedPane};
@@ -253,7 +254,7 @@ pub(crate) enum Place {
 struct Shown {
     /// `isCompactViewMode`.
     compact: bool,
-    size: gpui::Size<f32>,
+    size: GivenSize,
 }
 
 pub(crate) type OnChoice = Rc<dyn Fn(Choice, &mut App)>;
@@ -904,7 +905,8 @@ impl SearchEverywhere {
     /// expanded, if it has been that or was resized.
     fn store_place(&self, window: &Window, cx: &mut Context<Self>) {
         let bounds = window.bounds();
-        let size = if self.expanded(cx) { bounds.size } else { self.extended_size.map(|size| size.map(px)).unwrap_or_default() };
+        let expanded = self.shown.as_ref().filter(|shown| !shown.compact).map(|shown| shown.size.size());
+        let size = expanded.or(self.extended_size).map(|size| size.map(px)).unwrap_or_default();
         let place = gpui::Bounds::new(bounds.origin, size);
         let Some(display) = window.display(cx).or_else(|| cx.primary_display()) else { return };
         let (root, frame) = (self.source.root().to_owned(), self.frame);
@@ -942,8 +944,9 @@ impl SearchEverywhere {
             return;
         }
         let size = self.preferred_size(compact, cx).max(&Self::minimum_size(compact, cx));
-        self.shown = Some(Shown { compact, size });
-        if window.viewport_size().map(f32::from) != size {
+        let now = window.viewport_size().map(f32::from);
+        self.shown = Some(Shown { compact, size: GivenSize::new(size, now) });
+        if now != size {
             window.resize(size.map(px));
         }
     }
@@ -953,10 +956,9 @@ impl SearchEverywhere {
     fn bounds_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
         let size = window.viewport_size().map(f32::from);
         let Some(shown) = &mut self.shown else { return };
-        if (shown.size.width - size.width).abs() < 1. && (shown.size.height - size.height).abs() < 1. {
+        if !shown.size.is_changed(size) {
             return;
         }
-        shown.size = size;
         let height = if shown.compact { self.preferred_size(false, cx).height } else { size.height };
         self.extended_size = Some(gpui::size(size.width, height));
         cx.notify();
@@ -1865,14 +1867,16 @@ pub(crate) fn show(
     let (display_id, origin) = match saved {
         Some((display, bounds)) => (Some(display), bounds.origin),
         None => {
-            let screen = frame_display.as_ref().map(|display| display.visible_bounds().map(f32::from));
+            let screen = frame_display.as_ref().map(|display| display.visible_bounds());
+            let screen = jolt_ui::popup_window::allowed_bounds_on(screen, window, cx).map(|screen| screen.map(f32::from));
             let expanded = content.read(cx).preferred_size(false, cx).height;
             let origin = first_place(window.bounds().map(f32::from), size, expanded, screen).map(px);
             (frame_display.map(|display| display.id()), origin)
         }
     };
-    let options = jolt_ui::popup_window::resizable_options(gpui::Bounds::new(origin, size.map(px)), display_id, minimum);
+    let options = jolt_ui::popup_window::resizable_options(window, gpui::Bounds::new(origin, size.map(px)), display_id, minimum);
     let root = content.clone();
+    let owned = jolt_ui::popup_window::Owned::by(window);
     cx.open_window(options, move |window, cx| {
         // A heavyweight popup (`AbstractPopup.show`), showing the default border.
         let border = jolt_ui::popup_window::default_border(cx);
@@ -1880,6 +1884,7 @@ pub(crate) fn show(
         root.update(cx, |this, cx| {
             let own = window.window_handle();
             this.window = Some(own);
+            owned.hold_in(window, cx);
             cx.observe_window_bounds(window, |this, window, cx| this.bounds_changed(window, cx)).detach();
             cx.subscribe_in(&this.table, window, |this, _, event, window, cx| match event {
                 TableEvent::SelectionChanged(_) => {

@@ -300,7 +300,7 @@ pub(crate) struct QuickDefinition {
 
 fn open(popup: &Entity<QuickDefinition>, frame: &mut Window, cx: &mut App) {
     let display = frame.display(cx).map(|display| display.id());
-    let options = popup_window::resizable_options(popup.read(cx).bounds, display, MINIMUM);
+    let options = popup_window::resizable_options(frame, popup.read(cx).bounds, display, MINIMUM);
     let border = popup_window::default_border(cx);
     let owned = popup_window::Owned::by(frame);
     let popup = popup.clone();

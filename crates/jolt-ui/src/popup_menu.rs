@@ -1074,7 +1074,7 @@ impl PopupMenu {
     fn places(&self, window: &Window, cx: &App) -> Vec<LevelPlace> {
         let origin = window.bounds().origin.map(f32::from);
         // `adjustPopupLocationToFitScreen`: the invoker's screen less its insets.
-        let screen = window.display(cx).map_or(window.bounds(), |display| display.visible_bounds()).map(f32::from);
+        let screen = crate::popup_window::allowed_bounds(window, cx).unwrap_or(window.bounds()).map(f32::from);
         let mut places = Vec::new();
         let item_height = self.look.height(cx);
         // Where the next level opens: the armed item's bounds.
@@ -1114,7 +1114,7 @@ impl PopupMenu {
                 window_bounds: Some(gpui::WindowBounds::Windowed(place.bounds)),
                 titlebar: None,
                 focus: false,
-                kind: gpui::WindowKind::PopUp,
+                kind: crate::popup_window::kind(window),
                 is_movable: false,
                 is_resizable: false,
                 is_minimizable: false,
@@ -1619,8 +1619,7 @@ impl ContextMenu {
         // `PopupWindow` fits it on the screen.
         let size = popup.read(cx).size_for_window(window, cx).map(px);
         let mut bounds = gpui::Bounds::new(window.bounds().origin + position, size);
-        if let Some(display) = window.display(cx) {
-            let screen = display.visible_bounds();
+        if let Some(screen) = crate::popup_window::allowed_bounds(window, cx) {
             if let Some(bottom) = above.filter(|_| bounds.bottom() > screen.bottom()) {
                 bounds.origin.y = window.bounds().origin.y + px(bottom) - bounds.size.height;
             }

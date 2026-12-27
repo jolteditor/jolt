@@ -33,7 +33,7 @@ where
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         titlebar: None,
         focus: true,
-        kind: gpui::WindowKind::PopUp,
+        kind: crate::popup_window::kind(parent),
         is_movable: true,
         is_resizable: false,
         is_minimizable: false,

@@ -12,13 +12,15 @@
 //! left empty. Otherwise the content draws the border (`PopupBorder`): a rectangle a pixel wide
 //! inside its bounds, which the rounded window clips at the corners.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 use futures::channel::oneshot;
+use gpui::popup::PopupOptions;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Bounds, Context, Div, FocusHandle, Hsla, IntoElement, ParentElement, Pixels, Point, Size, Styled, Window, WindowId, div, point, px,
+    AnyWindowHandle, App, Bounds, Context, Div, FocusHandle, Hsla, IntoElement, ParentElement, Pixels, Point, Size, Styled, Window,
+    WindowId, WindowKind, div, point, px,
 };
 
 use crate::ActiveTheme;
@@ -50,9 +52,9 @@ fn tooltip_radius(cx: &App) -> f32 {
 }
 
 /// Whether the window draws a popup's border itself (`AbstractPopup.show`: on macOS in a dark
-/// theme, `UIUtil.isUnderDarcula`), rather than the content (`PopupBorder`).
+/// theme, `UIUtil.isUnderDarcula`, and on Wayland), rather than the content (`PopupBorder`).
 pub fn window_draws_border(cx: &App) -> bool {
-    cfg!(target_os = "macos") && cx.theme().is_dark()
+    cfg!(target_os = "macos") && cx.theme().is_dark() || wayland_popups(cx).is_some()
 }
 
 /// The border the content draws inside its bounds: the popup's, unless the window draws it.
@@ -105,9 +107,9 @@ fn taken_over_border(cx: &App) -> f32 {
 /// Where a popup `size` large asked for at `origin` goes to be all on the screen
 /// (`AbstractPopup.adjustAndFitToScreen`).
 pub fn fitted(origin: Point<Pixels>, size: Size<f32>, parent: &Window, cx: &App) -> Point<Pixels> {
-    let Some(display) = parent.display(cx) else { return origin };
+    let Some(allowed) = allowed_bounds(parent, cx) else { return origin };
     let mut bounds = Bounds::new(origin, size.map(|side| px(side + taken_over_border(cx))));
-    crate::help_tooltip::move_to_fit(&mut bounds, display.visible_bounds());
+    crate::help_tooltip::move_to_fit(&mut bounds, allowed);
     bounds.origin
 }
 
@@ -155,16 +157,21 @@ pub(crate) fn mouse_listener(on_mouse_move: std::rc::Rc<dyn Fn(gpui::Point<Pixel
 
 /// The window of a popup the user moves and resizes by its content (`setMovable`, `setResizable`;
 /// see [`crate::window_mouse`]).
-pub fn resizable_options(bounds: Bounds<Pixels>, display_id: Option<gpui::DisplayId>, minimum: Size<f32>) -> gpui::WindowOptions {
+pub fn resizable_options(
+    owner: &Window,
+    bounds: Bounds<Pixels>,
+    display_id: Option<gpui::DisplayId>,
+    minimum: Size<f32>,
+) -> gpui::WindowOptions {
     gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         display_id,
         titlebar: None,
         focus: true,
-        kind: gpui::WindowKind::PopUp,
+        kind: kind(owner),
         is_movable: false,
-        // The window manager resizes it on Linux (`window_mouse`).
-        is_resizable: cfg!(target_os = "linux"),
+        // By `window_mouse`.
+        is_resizable: false,
         window_min_size: Some(minimum.map(px)),
         is_minimizable: false,
         window_background: gpui::WindowBackgroundAppearance::Transparent,
@@ -198,6 +205,89 @@ pub fn underneath(component: Bounds<Pixels>, inset: f32, cx: &App) -> Point<Pixe
     point(component.left() + px(inset) - content_left(cx.theme()), component.bottom())
 }
 
+/// What the platform does for popups on Linux, all in the system's units.
+#[derive(Clone, Copy)]
+pub struct LinuxPopups {
+    /// Whether a window is a popup, and the bounds of the frame or dialog that it belongs to in the end or is itself.
+    pub frame_of: fn(AnyWindowHandle) -> Option<(bool, Bounds<Pixels>)>,
+    /// Rounds a window's corners by a radius, with a border, where the system doesn't.
+    pub round_corners: fn(AnyWindowHandle, Pixels, Option<Hsla>),
+}
+
+thread_local! {
+    static LINUX_POPUPS: Cell<Option<LinuxPopups>> = const { Cell::new(None) };
+}
+
+pub fn set_linux_popups(popups: LinuxPopups) {
+    LINUX_POPUPS.set(Some(popups));
+}
+
+fn wayland_popups(cx: &App) -> Option<LinuxPopups> {
+    LINUX_POPUPS.get().filter(|_| cx.compositor_name() == "Wayland")
+}
+
+fn wayland_frame(window: AnyWindowHandle, cx: &App) -> Option<(bool, Bounds<Pixels>)> {
+    let (is_popup, bounds) = (wayland_popups(cx)?.frame_of)(window)?;
+    Some((is_popup, bounds.map(|value| value / crate::ide_scale::factor())))
+}
+
+/// Whether it is a popup that the window manager doesn't handle.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub(crate) fn is_linux_popup(window: &Window) -> bool {
+    LINUX_POPUPS.get().and_then(|popups| (popups.frame_of)(window.window_handle())).is_some_and(|(is_popup, _)| is_popup)
+}
+
+/// Whether it is a popup that Wayland places: it can change its size, but isn't moved once it shows.
+pub(crate) fn is_placed_by_system(window: &Window, cx: &App) -> bool {
+    wayland_frame(window.window_handle(), cx).is_some_and(|(is_popup, _)| is_popup)
+}
+
+/// The kind of window that a popup of `owner`'s is. On Linux it belongs to the window that it opens from ("popup's owner must be a
+/// toplevel, i.e., a window or another popup that is also a window"), which has the keyboard for it. Wayland shows none without.
+pub fn kind(owner: &Window) -> WindowKind {
+    kind_in(Some(owner.window_handle()))
+}
+
+/// [`kind`] by the owner's handle.
+pub fn kind_in(owner: Option<AnyWindowHandle>) -> WindowKind {
+    let is_owner = |owner: &AnyWindowHandle| LINUX_POPUPS.get().is_some_and(|popups| (popups.frame_of)(*owner).is_some());
+    match owner.filter(is_owner) {
+        // The platform places it by its bounds.
+        Some(parent) => WindowKind::AnchoredPopup(PopupOptions {
+            parent,
+            anchor_rect: Bounds::default(),
+            anchor: Default::default(),
+            gravity: Default::default(),
+            constraint_adjustment: Default::default(),
+            offset: Point::default(),
+            grab: false,
+        }),
+        None => WindowKind::PopUp,
+    }
+}
+
+/// Where a popup of `owner`'s may be: on its screen, or in its frame on Wayland, which doesn't tell where the frame is on the
+/// screen (`WaylandUtil.getValidBoundsForPopup`).
+pub fn allowed_bounds(owner: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+    match wayland_frame(owner.window_handle(), cx) {
+        Some((_, frame)) => Some(frame),
+        None => owner.display(cx).map(|display| display.visible_bounds()),
+    }
+}
+
+/// [`allowed_bounds`] for a popup of `owner`'s that goes on another `screen`.
+pub fn allowed_bounds_on(screen: Option<Bounds<Pixels>>, owner: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+    wayland_frame(owner.window_handle(), cx).map(|(_, frame)| frame).or(screen)
+}
+
+/// [`allowed_bounds`] for a popup of the window at `place` on the screen, which may be too new to know its own.
+pub fn allowed_bounds_at(place: Point<Pixels>, cx: &App) -> Option<Bounds<Pixels>> {
+    if let Some((_, frame)) = cx.active_window().and_then(|window| wayland_frame(window, cx)) {
+        return Some(frame);
+    }
+    cx.displays().iter().find(|display| display.bounds().contains(&place)).map(|display| display.visible_bounds())
+}
+
 thread_local! {
     /// The owners of the popups that have the focus, one for each popup.
     static OWNERS: RefCell<Vec<WindowId>> = const { RefCell::new(Vec::new()) };
@@ -213,6 +303,12 @@ impl Owned {
         let owner = owner.window_handle().window_id();
         OWNERS.with_borrow_mut(|owners| owners.push(owner));
         Self(owner)
+    }
+
+    /// Held by the popup's content while that shows in `window`.
+    pub fn hold_in<T: 'static>(self, window: &mut Window, cx: &mut Context<T>) {
+        let held = move |_: &mut T, _: &mut Window, _: &mut Context<T>| _ = &self;
+        cx.observe_window_activation(window, held).detach();
     }
 }
 
@@ -337,6 +433,9 @@ pub fn configure(window: &Window, corner: PopupCornerType, border: Option<Hsla>,
 pub(crate) fn configure_mouse(window: &Window, corner: PopupCornerType, border: Option<Hsla>, click_through: bool, cx: &App) {
     let radius = (corner != PopupCornerType::None).then(|| corner_radius(corner, cx));
     crate::drag_image::make_popup(window, radius, true, click_through, cx);
+    if let Some((popups, radius)) = wayland_popups(cx).zip(radius) {
+        (popups.round_corners)(window.window_handle(), px(radius * crate::ide_scale::factor()), border);
+    }
     if let Some(color) = border.filter(|_| window_draws_border(cx)) {
         crate::drag_image::border_layer(window, 1., color);
     }
@@ -345,19 +444,29 @@ pub(crate) fn configure_mouse(window: &Window, corner: PopupCornerType, border: 
 /// A popup's window that never takes the focus and that can move and change its size while it shows.
 pub struct PopupHost(std::rc::Rc<RefCell<HostState>>);
 
+type OpenWindow = dyn Fn(Bounds<Pixels>, &mut App) -> gpui::Task<anyhow::Result<AnyWindowHandle>>;
+
 struct HostState {
     window: Option<gpui::AnyWindowHandle>,
+    /// Opens another window with the same content.
+    open: std::rc::Rc<OpenWindow>,
     /// Where it should be, and where its window has been put.
     bounds: Bounds<Pixels>,
     shown: Bounds<Pixels>,
+    opening: bool,
     closed: bool,
 }
 
 impl PopupHost {
     /// Shows `content` at `bounds` on the screen, which have the room for a border the content draws
-    /// ([`default_content_border`]).
-    pub fn open<V: gpui::Render + 'static>(content: gpui::Entity<V>, bounds: Bounds<Pixels>, cx: &mut App) -> Self {
-        Self::open_with_border(content, bounds, root_border(cx), cx)
+    /// ([`default_content_border`]), as a popup of `owner`'s.
+    pub fn open<V: gpui::Render + 'static>(
+        content: gpui::Entity<V>,
+        bounds: Bounds<Pixels>,
+        owner: Option<AnyWindowHandle>,
+        cx: &mut App,
+    ) -> Self {
+        Self::open_with_border(content, bounds, root_border(cx), owner, cx)
     }
 
     /// One with a border of its own color.
@@ -365,37 +474,65 @@ impl PopupHost {
         content: gpui::Entity<V>,
         bounds: Bounds<Pixels>,
         border: Option<Hsla>,
+        owner: Option<AnyWindowHandle>,
         cx: &mut App,
     ) -> Self {
-        let state = std::rc::Rc::new(RefCell::new(HostState { window: None, bounds, shown: bounds, closed: false }));
-        let options = gpui::WindowOptions {
-            window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
-            titlebar: None,
-            focus: false,
-            kind: gpui::WindowKind::PopUp,
-            is_movable: false,
-            is_resizable: false,
-            is_minimizable: false,
-            window_background: gpui::WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        };
-        let task = cx.open_window(options, move |window, cx| {
-            configure(window, PopupCornerType::RoundedWindow, border, cx);
-            make_unfocusable(window);
-            content
-        });
-        let host = Self(state.clone());
-        cx.spawn(async move |cx| {
-            let Ok(window) = task.await else { return };
-            let closed = {
-                let mut state = state.borrow_mut();
-                state.window = Some(window.into());
-                state.closed
+        let open = move |bounds, cx: &mut App| {
+            let options = gpui::WindowOptions {
+                window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                titlebar: None,
+                focus: false,
+                kind: kind_in(owner),
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: gpui::WindowBackgroundAppearance::Transparent,
+                ..Default::default()
             };
-            cx.update(|cx| if closed { Self(state).close(cx) } else { Self(state).follow(cx) });
+            let content = content.clone();
+            let task = cx.open_window(options, move |window, cx| {
+                configure(window, PopupCornerType::RoundedWindow, border, cx);
+                make_unfocusable(window);
+                content
+            });
+            cx.spawn(async move |_| task.await.map(Into::into))
+        };
+        let state = HostState { window: None, open: std::rc::Rc::new(open), bounds, shown: bounds, opening: false, closed: false };
+        let host = Self(std::rc::Rc::new(RefCell::new(state)));
+        host.open_window(cx);
+        host
+    }
+
+    /// Opens a window where the popup should be now, in place of the one that shows.
+    fn open_window(&self, cx: &mut App) {
+        let (open, bounds) = {
+            let mut state = self.0.borrow_mut();
+            state.opening = true;
+            state.shown = state.bounds;
+            (state.open.clone(), state.bounds)
+        };
+        let task = open(bounds, cx);
+        let host = Self(self.0.clone());
+        cx.spawn(async move |cx| {
+            let opened = task.await;
+            let (before, closed) = {
+                let mut state = host.0.borrow_mut();
+                state.opening = false;
+                let Ok(window) = opened else { return };
+                (state.window.replace(window).zip(Some(window)), state.closed)
+            };
+            cx.update(|cx| {
+                if let Some((before, window)) = before {
+                    // The new one has something to show by then.
+                    let close = move |_: &mut Window, cx: &mut App| {
+                        cx.defer(move |cx| drop(before.update(cx, |_, window, _| window.remove_window())));
+                    };
+                    window.update(cx, |_, window, _| window.on_next_frame(close)).ok();
+                }
+                if closed { host.close(cx) } else { host.follow(cx) }
+            });
         })
         .detach();
-        host
     }
 
     /// Where it is on the screen.
@@ -419,12 +556,24 @@ impl PopupHost {
         let (window, from, to) = {
             let mut state = self.0.borrow_mut();
             let (from, to) = (state.shown, state.bounds);
-            let Some(window) = state.window.filter(|_| from != to) else { return };
+            let Some(window) = state.window.filter(|_| from != to && !state.opening) else { return };
             state.shown = to;
             (window, from, to)
         };
+        let host = Self(self.0.clone());
         // The window may be what asks for it.
-        cx.defer(move |cx| drop(window.update(cx, |_, window, cx| crate::window_mouse::move_window(window, from, to, cx))));
+        cx.defer(move |cx| {
+            let stays = window.update(cx, |_, window, cx| {
+                let stays = from.origin != to.origin && is_placed_by_system(window, cx);
+                if !stays {
+                    crate::window_mouse::move_window(window, from, to, cx);
+                }
+                stays
+            });
+            if stays.unwrap_or(false) && !host.0.borrow().closed {
+                host.open_window(cx);
+            }
+        });
     }
 
     pub fn window(&self) -> Option<gpui::AnyWindowHandle> {
@@ -443,9 +592,58 @@ impl PopupHost {
     }
 }
 
+/// The size that a popup gave its window last, to tell the user's own changes from it. On Linux a window has its new size a while
+/// after it was given, and may hear of an earlier one until then.
+#[derive(Clone, Copy, Debug)]
+pub struct GivenSize {
+    size: Size<f32>,
+    is_there: bool,
+}
+
+impl GivenSize {
+    /// `now` is the size that the window has.
+    pub fn new(size: Size<f32>, now: Size<f32>) -> Self {
+        Self { size, is_there: is_same_size(size, now) }
+    }
+
+    pub fn size(&self) -> Size<f32> {
+        self.size
+    }
+
+    /// Whether the user made it `now` large.
+    pub fn is_changed(&mut self, now: Size<f32>) -> bool {
+        if is_same_size(self.size, now) {
+            self.is_there = true;
+            return false;
+        }
+        if self.is_there {
+            self.size = now;
+        }
+        self.is_there
+    }
+}
+
+/// Up to the rounding to whole pixels of the screen.
+fn is_same_size(one: Size<f32>, other: Size<f32>) -> bool {
+    (one.width - other.width).abs() < 1. && (one.height - other.height).abs() < 1.
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_user_changes_a_given_size() {
+        let (compact, whole, own) = (gpui::size(700., 88.), gpui::size(700., 600.), gpui::size(800., 500.));
+        let mut given = GivenSize::new(whole, compact);
+        // The compact size is still on its way.
+        assert!(!given.is_changed(compact));
+        assert!(!given.is_changed(gpui::size(700.4, 600.)));
+        assert!(given.is_changed(own));
+        assert_eq!(given.size(), own);
+        assert!(!given.is_changed(own));
+        assert!(GivenSize::new(compact, compact).is_changed(own));
+    }
 
     #[test]
     fn a_popup_goes_beside_another() {

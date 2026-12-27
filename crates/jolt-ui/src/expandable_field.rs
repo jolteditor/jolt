@@ -250,8 +250,7 @@ impl Expansion {
         }
         height = height.max(2. * field_height);
         let mut origin = window.bounds().origin + bounds.origin;
-        if let Some(display) = window.display(cx) {
-            let screen = display.visible_bounds();
+        if let Some(screen) = popup_window::allowed_bounds(window, cx) {
             let below = f32::from(screen.bottom() - origin.y);
             if below < height {
                 let above = f32::from(origin.y - screen.top()) + field_height;
@@ -281,7 +280,7 @@ impl Expansion {
             window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(origin, size_))),
             titlebar: None,
             focus: true,
-            kind: gpui::WindowKind::PopUp,
+            kind: popup_window::kind(window),
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,

@@ -151,8 +151,8 @@ pub fn show(popup: Entity<InputPopup>, parent: &mut Window, cx: &mut App) {
     let size = gpui::size(size.width + inset, size.height + inset);
     let origin = crate::popup_window::centered(parent.bounds(), size, cx);
     let mut bounds = Bounds::new(crate::popup_window::shown_at(origin, crate::popup_window::default_content_border(cx)), size.map(px));
-    if let Some(display) = parent.display(cx) {
-        crate::help_tooltip::move_to_fit(&mut bounds, display.visible_bounds());
+    if let Some(allowed) = crate::popup_window::allowed_bounds(parent, cx) {
+        crate::help_tooltip::move_to_fit(&mut bounds, allowed);
     }
     // The hint goes with the popup, and keeps its place over the field as the title is dragged.
     popup.update(cx, |popup, cx| {

@@ -729,7 +729,7 @@ impl BranchesPopup {
             window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(origin, size(px(width), px(height))))),
             titlebar: None,
             focus: true,
-            kind: gpui::WindowKind::PopUp,
+            kind: jolt_ui::popup_window::kind(window),
             is_movable: true,
             is_resizable: true,
             is_minimizable: false,
@@ -737,11 +737,13 @@ impl BranchesPopup {
             ..Default::default()
         };
         let owner = window.window_handle();
+        let owned = jolt_ui::popup_window::Owned::by(window);
         cx.open_window(options, move |window, cx| {
             // A heavyweight popup (`AbstractPopup.show`), showing the default border.
             let border = jolt_ui::popup_window::default_border(cx);
             jolt_ui::popup_window::configure(window, jolt_ui::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
             let popup = cx.new(|cx| Self::new(repository, model, built, workbench, owner, window, cx));
+            popup.update(cx, |_, cx| owned.hold_in(window, cx));
             let focus = popup.read(cx).tree.focus_handle(cx);
             window.focus(&focus, cx);
             popup
@@ -957,7 +959,7 @@ impl BranchesPopup {
             window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(origin, size(px(list_size.width), px(list_size.height))))),
             titlebar: None,
             focus: true,
-            kind: gpui::WindowKind::PopUp,
+            kind: jolt_ui::popup_window::kind(window),
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
@@ -1045,7 +1047,7 @@ impl BranchesPopup {
             window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(origin, size(px(list_size.width), px(list_size.height))))),
             titlebar: None,
             focus: true,
-            kind: gpui::WindowKind::PopUp,
+            kind: jolt_ui::popup_window::kind_in(Some(parent.into())),
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
@@ -1326,7 +1328,7 @@ impl BranchesPopup {
             window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(origin, size(px(list_size.width), px(list_size.height))))),
             titlebar: None,
             focus: true,
-            kind: gpui::WindowKind::PopUp,
+            kind: jolt_ui::popup_window::kind(window),
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,

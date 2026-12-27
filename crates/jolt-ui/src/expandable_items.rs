@@ -272,7 +272,7 @@ impl ExpandableItems {
             titlebar: None,
             focus: false,
             show: true,
-            kind: gpui::WindowKind::PopUp,
+            kind: crate::popup_window::kind(owner),
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,

@@ -459,11 +459,9 @@ impl IntentionPreview {
     /// Where the list and its screen are.
     fn anchor(&self, cx: &App) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
         let list = (self.list)(cx).1?;
-        let displays = cx.displays();
-        let display = displays.iter().find(|display| display.bounds().contains(&list.origin));
         // Without a screen (it is asleep), any place will do.
         let everywhere = Bounds::new(point(px(0.), px(0.)), size(px(f32::MAX), px(f32::MAX)));
-        Some((list, display.map_or(everywhere, |display| display.visible_bounds())))
+        Some((list, popup_window::allowed_bounds_at(list.origin, cx).unwrap_or(everywhere)))
     }
 
     /// `adjustPosition`: puts the window beside the list, in the size for `contents`.
@@ -480,7 +478,7 @@ impl IntentionPreview {
         let bounds = popup_window::beside(list, wanted, screen);
         match (&self.host, &self.view) {
             (Some(host), _) => host.place(bounds, cx),
-            (None, Some(view)) => self.host = Some(PopupHost::open(view.clone(), bounds, cx)),
+            (None, Some(view)) => self.host = Some(PopupHost::open(view.clone(), bounds, cx.active_window(), cx)),
             (None, None) => {}
         }
     }

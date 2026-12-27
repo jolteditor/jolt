@@ -193,7 +193,7 @@ impl SearchEverywhere {
             titlebar: None,
             // `setFocusable(false)`.
             focus: false,
-            kind: gpui::WindowKind::PopUp,
+            kind: jolt_ui::popup_window::kind(window),
             is_movable: false,
             // The window manager resizes it on Linux (`window_mouse`).
             is_resizable: cfg!(target_os = "linux"),

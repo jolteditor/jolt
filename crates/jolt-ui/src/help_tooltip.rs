@@ -13,8 +13,8 @@ use crate::wrapped_text::{self, Run};
 use crate::{ActiveTheme, Insets};
 use gpui::{
     App, AppContext as _, Bounds, Context, ElementId, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, Pixels, Point,
-    SharedString, StatefulInteractiveElement, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, canvas, div, point, px, size,
+    SharedString, StatefulInteractiveElement, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions,
+    canvas, div, point, px, size,
 };
 use std::time::Duration;
 
@@ -540,8 +540,8 @@ impl State {
                 let mut rect = Bounds::new(window_origin + owner.origin + offset, size);
                 // `AbstractPopup.show` fits the window on the screen (`ScreenUtil.moveToFit`), and a
                 // cursor tooltip that would cover the pointer goes above it.
-                if let Some(display) = window.display(cx) {
-                    move_to_fit(&mut rect, display.visible_bounds());
+                if let Some(allowed) = crate::popup_window::allowed_bounds(window, cx) {
+                    move_to_fit(&mut rect, allowed);
                 }
                 let pointer = window_origin + owner.origin + mouse;
                 if tooltip.alignment == Alignment::Cursor && panel.is_none() && rect.contains(&pointer) {
@@ -563,7 +563,7 @@ impl State {
                     window_bounds: Some(WindowBounds::Windowed(rect)),
                     titlebar: None,
                     focus: false,
-                    kind: WindowKind::PopUp,
+                    kind: crate::popup_window::kind(window),
                     is_movable: false,
                     is_resizable: false,
                     is_minimizable: false,

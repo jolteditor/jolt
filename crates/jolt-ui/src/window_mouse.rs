@@ -63,9 +63,9 @@ impl WindowMouse {
     }
 
     /// `handleDragEvent`.
-    fn drag(&mut self, position: Point<Pixels>, minimum: Size<f32>, window: &Window, cx: &App) {
+    fn drag(&mut self, position: Point<Pixels>, minimum: Size<f32>, window: &mut Window, cx: &App) {
         let Some(session) = self.session else { return };
-        if session.edge.is_none() && platform::move_with_mouse(window, self.press.take()) {
+        if session.edge.is_none() && platform::move_with_mouse(window, self.press.take(), cx) {
             self.session = None;
             return;
         }
@@ -148,7 +148,7 @@ pub fn resize_zones_but(fixed: Tiling, mouse: &Entity<WindowMouse>, minimum: Siz
                 let Some(edge) = edge_at(point(f32::from(position.x), f32::from(position.y)), size, zone(cx), fixed) else { return };
                 cx.stop_propagation();
                 window.prevent_default();
-                if platform::resize_with_mouse(window, edge) {
+                if platform::resize_with_mouse(window, edge, cx) {
                     return;
                 }
                 pressed.update(cx, |mouse, _| mouse.start(Some(edge), event.position, window));
@@ -311,7 +311,7 @@ mod platform {
         Some(bounds.map(|value| value / crate::ide_scale::factor()))
     }
 
-    pub(super) fn set_bounds(window: &Window, bounds: Bounds<f32>, cx: &App) {
+    pub(super) fn set_bounds(window: &mut Window, bounds: Bounds<f32>, cx: &App) {
         let Some(native) = crate::drag_image::native_window(window) else { return };
         let bounds = bounds.map(|value| value * crate::ide_scale::factor());
         // AppKit calls back into GPUI, which must have let go of the window.
@@ -359,7 +359,7 @@ mod platform {
 
     /// `JBR.getWindowMove().startMovingTogetherWithMouse`: the system moves the window, which it can
     /// for a drag of its own making, from where the mouse was pressed.
-    pub(super) fn move_with_mouse(window: &Window, press: Option<Press>) -> bool {
+    pub(super) fn move_with_mouse(window: &Window, press: Option<Press>, _: &App) -> bool {
         let (Some(press), Some(_)) = (press, current_event(LEFT_MOUSE_DRAGGED)) else { return false };
         let Some(native) = crate::drag_image::native_window(window) else { return false };
         // SAFETY: the event is the press on this window, on the AppKit main thread.
@@ -369,7 +369,7 @@ mod platform {
         true
     }
 
-    pub(super) fn resize_with_mouse(_: &Window, _: ResizeEdge) -> bool {
+    pub(super) fn resize_with_mouse(_: &Window, _: ResizeEdge, _: &App) -> bool {
         false
     }
 }
@@ -403,7 +403,7 @@ mod platform {
         })
     }
 
-    pub(super) fn set_bounds(window: &Window, bounds: Bounds<f32>, cx: &App) {
+    pub(super) fn set_bounds(window: &mut Window, bounds: Bounds<f32>, cx: &App) {
         let Some(hwnd) = crate::drag_image::native_window(window) else { return };
         let scale = window.scale_factor();
         let scaled = move |value: f32| (value * scale).round() as i32;
@@ -428,16 +428,17 @@ mod platform {
             .detach();
     }
 
-    pub(super) fn move_with_mouse(_: &Window, _: Option<Press>) -> bool {
+    pub(super) fn move_with_mouse(_: &Window, _: Option<Press>, _: &App) -> bool {
         false
     }
 
-    pub(super) fn resize_with_mouse(_: &Window, _: ResizeEdge) -> bool {
+    pub(super) fn resize_with_mouse(_: &Window, _: ResizeEdge, _: &App) -> bool {
         false
     }
 }
 
-/// On Linux the window manager does both, no smaller than the window's minimum size.
+/// On Linux the window manager does both, no smaller than the window's minimum size, but not for popups. Those are given their
+/// bounds as on the other systems.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod platform {
     use super::*;
@@ -457,14 +458,26 @@ mod platform {
         Some(window.bounds().map(f32::from))
     }
 
-    pub(super) fn set_bounds(_: &Window, _: Bounds<f32>, _: &App) {}
+    /// Wayland leaves the place of a window to the system.
+    pub(super) fn set_bounds(window: &mut Window, bounds: Bounds<f32>, _: &App) {
+        if !crate::drag_image::place_x11_window(window, bounds.map(px)) {
+            window.resize(bounds.size.map(px));
+        }
+    }
 
-    pub(super) fn move_with_mouse(window: &Window, _: Option<Press>) -> bool {
+    pub(super) fn move_with_mouse(window: &Window, _: Option<Press>, cx: &App) -> bool {
+        if crate::popup_window::is_linux_popup(window) {
+            // Wayland has no way to move one.
+            return crate::popup_window::is_placed_by_system(window, cx);
+        }
         window.start_window_move();
         true
     }
 
-    pub(super) fn resize_with_mouse(window: &Window, edge: ResizeEdge) -> bool {
+    pub(super) fn resize_with_mouse(window: &Window, edge: ResizeEdge, _: &App) -> bool {
+        if crate::popup_window::is_linux_popup(window) {
+            return false;
+        }
         window.start_window_resize(edge);
         true
     }
