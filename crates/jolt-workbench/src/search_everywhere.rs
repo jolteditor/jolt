@@ -1488,6 +1488,7 @@ impl SearchEverywhere {
             width += box_width;
             let this = cx.weak_entity();
             let check = CheckBox::new("se-everywhere", label, everywhere)
+                .unfocusable()
                 .on_toggle(move |_, _, cx| _ = this.update(cx, |this, cx| this.toggle_everywhere(cx)));
             // Laid out in the button height from its top (its icon as tall).
             controls.push(div().w(px(box_width)).h(px(button_height)).child(check).into_any_element());

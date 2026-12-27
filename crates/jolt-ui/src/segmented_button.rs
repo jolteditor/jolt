@@ -122,13 +122,14 @@ pub struct SegmentedButton {
     selected: Option<usize>,
     enabled: bool,
     outline: Option<Outline>,
+    focusable: bool,
     focus: Option<FocusHandle>,
     on_select: Option<OnSelect>,
 }
 
 impl SegmentedButton {
     pub fn new(id: impl Into<SharedString>, segments: Vec<Segment>, selected: Option<usize>) -> Self {
-        Self { id: id.into(), segments, selected, enabled: true, outline: None, focus: None, on_select: None }
+        Self { id: id.into(), segments, selected, enabled: true, outline: None, focusable: true, focus: None, on_select: None }
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -139,6 +140,12 @@ impl SegmentedButton {
     /// Its validation state (`JComponent.outline`).
     pub fn outline(mut self, outline: Option<Outline>) -> Self {
         self.outline = outline;
+        self
+    }
+
+    /// Never takes the focus (`setFocusable(false)`).
+    pub fn unfocusable(mut self) -> Self {
+        self.focusable = false;
         self
     }
 
@@ -177,7 +184,7 @@ impl RenderOnce for SegmentedButton {
         let (width, height) = self.preferred_size(window, cx);
         let segment_height = height - 2. * INSETS;
         let id = ElementId::from(self.id.clone());
-        let focus = crate::button::take_focus(&id, self.focus, self.enabled, window, cx);
+        let focus = crate::button::take_focus(&id, self.focus, self.focusable && self.enabled, window, cx);
         // Swing has no focus owner in an inactive window.
         let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active();
         let mouse = window.use_keyed_state(SharedString::from(format!("{}-mouse", self.id)), cx, |_, _| Mouse::default());

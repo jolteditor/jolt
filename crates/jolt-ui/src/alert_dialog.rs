@@ -319,13 +319,14 @@ impl Message {
         }
     }
 
-    fn render(&self, focus_handle: &FocusHandle, cx: &App) -> gpui::Div {
+    fn render(&self, focus_handle: &FocusHandle, one_of: &[FocusHandle], cx: &App) -> gpui::Div {
         // `BrowserHyperlinkListener`.
         let open = std::rc::Rc::new(|url: &SharedString, _: &mut Window, cx: &mut App| cx.open_url(url));
         let text = wrapped_text::WrappedText::new(self.runs.clone(), self.width, cx.theme().ui_font_size);
         let text = text.break_words().links(self.links.clone(), open).selectable(Selectable {
             scroll: Some(self.scroll.clone()),
             focus_handle: Some(focus_handle.clone()),
+            one_of: one_of.to_vec(),
             ..Selectable::new("alert-message-text", SelectableKind::EditorPane)
         });
         let place = div().w(px(self.width)).h(px(self.height));
@@ -524,6 +525,7 @@ impl Render for AlertDialog {
             .top(px((title.label_baseline(TOP as i32, title.height) - title.ascent) as f32))
             .child(title_text.selectable(Selectable {
                 focus_handle: Some(self.text_focus[0].clone()),
+                one_of: self.text_focus.to_vec(),
                 ..Selectable::new("alert-title", SelectableKind::EditorPane)
             }));
         div()
@@ -552,7 +554,12 @@ impl Render for AlertDialog {
             .child(not_draggable(div()).absolute().left(px(LEFT)).top(px(TOP)).child(crate::icon(self.icon.path()).size(px(ICON_SIZE))))
             .child(title)
             // The message's text pane, over the panel.
-            .child(not_draggable(self.message.render(&self.text_focus[1], cx)).absolute().left(px(text_x)).top(px(message_top)))
+            .child(
+                not_draggable(self.message.render(&self.text_focus[1], &self.text_focus, cx))
+                    .absolute()
+                    .left(px(text_x))
+                    .top(px(message_top)),
+            )
             .children(check_box)
             .child(div().absolute().right(px(RIGHT)).top(px(buttons_top)).flex().children(buttons))
             .children(help)

@@ -145,6 +145,8 @@ pub struct SelectableText {
     leaves_drags_beside: bool,
     /// What it last told the system is selected.
     shared: (usize, usize),
+    /// Its caret and selection when it was drawn last.
+    drawn: (usize, usize, usize),
 }
 
 thread_local! {
@@ -184,6 +186,7 @@ impl SelectableText {
             scroll: None,
             leaves_drags_beside: false,
             shared: (0, 0),
+            drawn: (0, 0, 0),
         }
     }
 
@@ -496,11 +499,13 @@ pub struct Selectable {
     pub scroll: Option<ScrollHandle>,
     /// What to focus it by. In dialogs it is a Tab stop (`LayoutFocusTraversalPolicy`), which it isn't by its own.
     pub focus_handle: Option<FocusHandle>,
+    /// Those of all texts of which only one has something selected (`SingleTextSelectionHandler`).
+    pub one_of: Vec<FocusHandle>,
 }
 
 impl Selectable {
     pub fn new(id: impl Into<ElementId>, kind: SelectableKind) -> Self {
-        Self { id: id.into(), kind, scroll: None, focus_handle: None }
+        Self { id: id.into(), kind, scroll: None, focus_handle: None, one_of: Vec::new() }
     }
 }
 
@@ -520,7 +525,7 @@ pub struct Selection {
 impl Selection {
     /// Of texts that were laid out one after the other.
     pub fn new(of: Selectable, texts: &[LaidOut], window: &mut Window, cx: &mut App) -> Self {
-        let Selectable { id, kind, scroll, focus_handle } = of;
+        let Selectable { id, kind, scroll, focus_handle, one_of } = of;
         let state = window.use_keyed_state((id.clone(), "selection"), cx, |_, cx| SelectableText::new(focus_handle, cx));
         let is_focused = state.read(cx).focus_handle.is_focused(window);
         let has_focus = is_focused && window.is_window_active();
@@ -535,6 +540,25 @@ impl Selection {
                 text.share_selection(cx);
             }
         });
+        // `SingleTextSelectionHandler.caretUpdate`.
+        let moved = state.update(cx, |text, _| {
+            let (start, end) = text.selection();
+            let now = (text.caret, start, end);
+            std::mem::replace(&mut text.drawn, now) != now
+        });
+        if moved && !one_of.is_empty() {
+            let texts: Vec<_> = TEXTS.with_borrow(|texts| texts.iter().filter_map(|text| text.upgrade()).collect());
+            for other in texts.into_iter().filter(|text| *text != state) {
+                let text = other.read(cx);
+                let (start, end) = text.selection();
+                if start < end && one_of.contains(&text.focus_handle) {
+                    other.update(cx, |text, cx| {
+                        text.deselect(cx);
+                        text.drawn = (0, 0, 0);
+                    });
+                }
+            }
+        }
         let theme = cx.theme();
         let text = state.read(cx);
         let (start, end) = text.selection();
@@ -649,6 +673,8 @@ mod tests {
         followed: Rc<Cell<usize>>,
         elsewhere: FocusHandle,
         text: &'static str,
+        /// The texts' own, where only one of them has a selection.
+        one_of: Vec<FocusHandle>,
     }
 
     impl Render for Texts {
@@ -660,7 +686,11 @@ mod tests {
                 let followed = self.followed.clone();
                 let open = Rc::new(move |_: &SharedString, _: &mut Window, _: &mut App| followed.set(followed.get() + 1));
                 let text = WrappedText::new(runs.clone(), 600., px(13.)).links(vec![None, Some("link".into()), None], open);
-                div().h(px(100.)).child(text.selectable(Selectable::new(("text", index), kind)))
+                div().h(px(100.)).child(text.selectable(Selectable {
+                    focus_handle: self.one_of.get(index).cloned(),
+                    one_of: self.one_of.clone(),
+                    ..Selectable::new(("text", index), kind)
+                }))
             });
             div().children(texts).child(div().track_focus(&self.elsewhere).size(px(10.)))
         }
@@ -676,7 +706,7 @@ mod tests {
         });
         let kinds = [SelectableKind::EditorPane, SelectableKind::Label];
         let (texts, mut cx) =
-            cx.add_window_view(|_, cx| Texts { kinds, followed: Rc::default(), elsewhere: cx.focus_handle(), text: TEXT });
+            cx.add_window_view(|_, cx| Texts { kinds, followed: Rc::default(), elsewhere: cx.focus_handle(), text: TEXT, one_of: vec![] });
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked_with_frame();
         (texts, cx)
@@ -715,6 +745,58 @@ mod tests {
             let text = texts[0].read(cx);
             text.rows[text.row_of(at)].caret(at).origin.x + 1.
         })
+    }
+
+    #[gpui::test]
+    fn one_of_a_dialogs_texts_has_a_selection(cx: &mut TestAppContext) {
+        let (view, mut cx) = texts(cx);
+        let cx = &mut cx;
+        // A double click in the first text, then one in the second.
+        let in_both = |cx: &mut VisualTestContext| {
+            let mut all = Vec::new();
+            for y in [8., 108.] {
+                mouse((10., y), 2, cx);
+                release((10., y), cx);
+                all.push(focused(cx));
+            }
+            cx.update(|_, cx| all.iter().map(|text| text.read(cx).selected_text()).collect::<Vec<_>>())
+        };
+        view.update(cx, |view, cx| {
+            view.kinds = [SelectableKind::EditorPane; 2];
+            cx.notify();
+        });
+        cx.run_until_parked_with_frame();
+        assert_eq!(in_both(cx), ["One", "One"]);
+    }
+
+    #[gpui::test]
+    fn a_selection_takes_that_of_the_others(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Light", cx).expect("the theme");
+            crate::text_field::bind_keys(cx);
+        });
+        let (_, mut cx) = cx.add_window_view(|_, cx| Texts {
+            kinds: [SelectableKind::EditorPane; 2],
+            followed: Rc::default(),
+            elsewhere: cx.focus_handle(),
+            text: TEXT,
+            one_of: vec![cx.focus_handle(), cx.focus_handle()],
+        });
+        let cx = &mut cx;
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked_with_frame();
+        let mut press = |y: f32, clicks: usize| {
+            mouse((10., y), clicks, cx);
+            release((10., y), cx);
+            focused(cx)
+        };
+        let first = press(8., 2);
+        let second = press(108., 2);
+        let third = press(108., 2);
+        assert_eq!(second, third);
+        cx.update(|_, cx| {
+            assert_eq!((first.read(cx).selected_text(), second.read(cx).selected_text()), (String::new(), "One".to_owned()));
+        });
     }
 
     #[gpui::test]

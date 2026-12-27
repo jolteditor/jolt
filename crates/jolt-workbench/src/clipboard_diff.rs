@@ -643,7 +643,7 @@ impl ClipboardDiff {
             Segment::icon("expui/diff/sideBySide.svg").help(HelpTooltip::new(text("side.by.side.viewer"))),
             Segment::icon("expui/diff/unified.svg").help(HelpTooltip::new(text("unified.viewer"))).unported(),
         ];
-        let chooser = SegmentedButton::new("diff-tool-chooser", segments, Some(0));
+        let chooser = SegmentedButton::new("diff-tool-chooser", segments, Some(0)).unfocusable();
         let (chooser_width, chooser_height) = chooser.preferred_size(window, cx);
         let chooser_padding = SegmentedButton::VISUAL_PADDING;
 

@@ -315,6 +315,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - They open at whole positions. At a fraction macOS made the window a pixel larger than its content.
   - A list popup without rows has room for ten and a half, 256 wide, and says Nothing to show.
   - A press on the button, link, widget or field that opened a popup closes the popup and doesn't open it again.
+  - On Windows 11 the system rounds popups, message dialogs and drag images, and draws the popup's border in its color (DWM).
 - **Checked on screen against the reference:**
   - Name popup with its error, branches popup: bounds, in Islands Dark and Light.
   - Stripe drag image, its tip, a toolbar's overflow, a button's tooltip (Islands Dark).
@@ -328,19 +329,20 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Dragging a name popup, and a real mouse on menus on macOS, are unchecked.
   - Active popups show macOS's brighter key-window rim (`47494F` vs `43454B`); unchecked against an
     active reference.
-  - Windows 11 rounded corners and border color (DWM).
   - Light themes are checked only for the popups named above.
+- **Not checked:** the corners and the border on Windows 11, so far only compiled.
 
 #### Message dialogs
 
 - **Works:** icon, title, wrapped message, "do not ask" check box and buttons, sized and placed as
   `AlertDialog` does; mnemonics size the buttons; the dialog widens to its buttons; focus, Tab,
   Space, Enter, Left and Right, the shortcut of Close (⌘W, Ctrl+F4), as in every dialog; dragging by the panels. A message of over seven lines or 326 letters scrolls in a pane as tall
-  as eight; the links of one in HTML open in the browser.
+  as eight; the links of one in HTML open in the browser. The title and the message are Tab stops, and can be selected and copied, one
+  at a time.
 - **Checked on screen:** the Checkout alert and the Remove Remote question, placement included.
 - **Checked** against the reference, light and dark: a message of 20 lines and one with a link; the size of 16 others.
 - **Missing:**
-  - Pages for the [help](#help-of-dialogs). Selecting and copying the texts, and their place in the Tab order.
+  - Pages for the [help](#help-of-dialogs).
   - Fallback-font measuring off macOS.
   - The File Cache Conflict and Move confirmations aren't ports (their texts and options differ).
 
@@ -752,9 +754,10 @@ chooses its viewer with one.
     button's.
   - Dialogs focus their preferred component, else the default button.
   - Tab reaches the chosen one of several radio buttons; the arrow keys choose the next or previous enabled one, going round.
+  - The controls IntelliJ keeps the focus from don't take it: the buttons beside a field, the calendar's button, the check boxes over the
+    lists of Search Everywhere and the Switcher, the buttons of Search Everywhere's filter, the viewers of a comparison.
 - **Checked:** the Checkout alert and the New Branch dialog.
 - **Missing:**
-  - Buttons IntelliJ makes unfocusable still take focus.
   - Radio buttons of which none is chosen: Tab passes them by, where it goes to the first one. Jolt has none such.
   - A press on a focusable toolbar button in a window that isn't active gives it the focus in IntelliJ
     (`requestFocusInNonFocusedWindow`).
