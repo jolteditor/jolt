@@ -387,12 +387,22 @@ pub fn open_project(
 /// `createIdeFrame`: a frame's least width, and its least height, that of its title bar on macOS.
 pub(crate) const MIN_FRAME_SIZE: (f32, f32) = (340., 28.);
 
+/// `IdeProjectFrameAllocator.setDefaultSize`, in the middle of the `screen` (`setLocationRelativeTo(null)`): where a project's window
+/// opens for the first time.
+fn first_frame_bounds(screen: Bounds<gpui::Pixels>) -> Bounds<gpui::Pixels> {
+    let size = size((screen.size.width - px(20.)).min(px(1400.)), (screen.size.height - px(40.)).min(px(1000.)));
+    let mut bounds = Bounds::centered_at(screen.center(), size.max(&gpui::size(px(MIN_FRAME_SIZE.0), px(MIN_FRAME_SIZE.1))));
+    // A fractional origin makes the window a pixel taller once macOS rounds its frame.
+    bounds.origin = bounds.origin.map(|value| value.round());
+    bounds
+}
+
 fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<WindowHandle<Workbench>>> {
     let title = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let toolbar_height = workbench::header_height(cx);
-    // A fractional origin makes the window a pixel taller once macOS rounds its frame.
-    let mut bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-    bounds.origin = point(bounds.origin.x.round(), bounds.origin.y.round());
+    // Wayland has no first among its screens.
+    let screen = cx.primary_display().or_else(|| cx.displays().into_iter().next()).map(|display| display.visible_bounds());
+    let mut bounds = first_frame_bounds(screen.unwrap_or_else(|| Bounds::new(Default::default(), size(px(1440.), px(1080.)))));
     // Restore the project frame when its title bar is still on a connected display.
     if let Some(layout) = jolt_settings::ProjectProperties::get(&root, "layout")
         && let Ok(frame) = serde_json::from_value::<[f32; 4]>(layout["frame"].clone())
@@ -1016,4 +1026,16 @@ pub fn debug_progress(window: &gpui::Window, spec: &str, cx: &mut App) -> Result
         _ => return Err("expected ID or ID|CANCELLABLE|TITLE|TEXT|DETAILS|FRACTION".into()),
     }
     Ok(panel.read(cx).describe(cx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_first_window_fits_the_screen() {
+        let bounds = |x, y, w, h| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        assert_eq!(first_frame_bounds(bounds(0., 25., 1280., 775.)), bounds(10., 45., 1260., 735.));
+        assert_eq!(first_frame_bounds(bounds(0., 0., 2560., 1440.)), bounds(580., 220., 1400., 1000.));
+    }
 }

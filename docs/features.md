@@ -274,18 +274,26 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     They have round corners with a border (`rounded_scene.rs`), which the Java runtime draws there.
   - Popups move with the mouse on X11 (`WindowCell::start_window_move`), and are resized with it on both.
   - The window's name and icon in the dock.
+  - On Wayland windows and popups have the shadow that the Java runtime gives IntelliJ's (`window_shadow.rs`): darker for the active
+    window, none for a maximized one or in full screen, and clicks in it go to what is behind. On X11 IntelliJ's window has none either.
+  - A project's first window is no larger than the screen (`IdeProjectFrameAllocator.setDefaultSize`).
 - **Missing:**
-  - Round corners and a shadow for the main window, like the desktop's other windows; there is only IntelliJ's line
-    (`Window.undecorated.border`). What IntelliJ has there comes from its Java runtime.
+  - The title bar that the Java runtime draws for dialogs on Wayland: light or dark as the desktop is, with round corners at the top and
+    the title in the middle. Jolt's dialogs have the header that they have on Windows.
   - Moving a popup on Wayland, by the mouse or by Jolt. gpui can only open it again elsewhere, as Jolt does for completion and
     documentation.
   - Resizing a popup from its left or top edge on Wayland: the opposite edge moves instead.
-  - Shadows of popups. Popups on X11 have square corners, as in IntelliJ.
+  - Popups that reach over the frame's edge on Wayland. IntelliJ only has their top left corner in the frame, and the desktop keeps the rest
+    on the screen; Jolt's are in the frame with all of them.
+  - The faint shadow that GNOME gives IntelliJ's popups on X11. It has none for windows that can be transparent, as gpui's are. The corners
+    are square there, as in IntelliJ.
   - A place that Search Everywhere was moved to on X11 isn't right on Wayland, where places count from the frame, and the other way round.
 - **Checked** in Ubuntu 26.04 (GNOME, ARM) with a real mouse and keyboard, on Wayland and X11: the main menu with a submenu, a context
   menu, a tooltip, the branches popup with its step, Search Everywhere, Recent Files, Find in Files, completion, the settings with a
   combo box. On X11 moving those popups, and resizing the branches popup and Search Everywhere. On Wayland also a cut-off tree row's hint, dragging a tab, a maximized window and a status bar popup in the corner.
-- **Not checked:** the same against IntelliJ, scaled screens, input methods, other desktops than GNOME, and a graphics card: the virtual
+- **Checked against IntelliJ** (Islands Dark): the line around the window on both, and on Wayland the shadows of the active and the inactive
+  window, a dialog, a popup, and a window beside another half of the screen, pixel by pixel over a white window.
+- **Not checked:** the rest against IntelliJ, scaled screens, input methods, other desktops than GNOME, and a graphics card: the virtual
   machine's own 3D driver crashes when Jolt draws its first frame, and with OpenGL there icons are in the wrong places.
 
 #### Popup windows

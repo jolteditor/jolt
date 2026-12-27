@@ -4,10 +4,14 @@
 #[cfg(any(target_os = "linux", target_os = "freebsd", test))]
 mod rounded_scene;
 mod scaled_window;
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+mod shadow_shape;
 #[cfg(target_os = "macos")]
 mod window_buttons;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod window_cell;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod window_shadow;
 #[cfg(target_os = "windows")]
 mod windows_frame;
 

@@ -9,6 +9,8 @@ use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::rc::{Rc, Weak};
 
 use crate::rounded_scene::RoundedCorners;
+use crate::shadow_shape::ShadowLook;
+use crate::window_shadow::WindowShadow;
 use gpui::popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity};
 use gpui::{
     AnyWindowHandle, Bounds, DispatchEventResult, DrawOutcome, ForegroundExecutor, Hsla, Pixels, PlatformInput, PlatformInputHandler,
@@ -87,6 +89,8 @@ pub struct WindowCell {
     focusable: Cell<bool>,
     closed: Cell<bool>,
     corners: Cell<Option<RoundedCorners>>,
+    /// Gone before the window, whose surface it belongs to.
+    shadow: RefCell<Option<WindowShadow>>,
     /// Where in the window the mouse holds it, while it moves a popup.
     held_at: Cell<Option<Point<Pixels>>>,
     /// The size asked for before the first frame, which gpui drops for a popup on Wayland; none once that was drawn.
@@ -116,6 +120,7 @@ impl WindowCell {
     ) -> Rc<Self> {
         let is_active = window.is_active();
         let owner = owner.and_then(find);
+        let shadow = RefCell::new(WindowShadow::new(&*window));
         let this = Rc::new(Self {
             handle,
             window: RefCell::new(window),
@@ -123,6 +128,7 @@ impl WindowCell {
             owner,
             closed: Cell::new(false),
             corners: Cell::new(None),
+            shadow,
             held_at: Cell::new(None),
             early_size: Cell::new(Some(None)),
             has_keyboard: Cell::new(is_active),
@@ -146,6 +152,14 @@ impl WindowCell {
 
     pub fn draw(&self, scene: &Scene) -> DrawOutcome {
         let window = self.window();
+        if let Some(shadow) = &mut *self.shadow.borrow_mut() {
+            let look = match self.owner {
+                Some(_) => ShadowLook::POPUP,
+                None => ShadowLook::of_frame(self.has_keyboard.get()),
+            };
+            let size = window.content_size().map(|side| f32::from(side) as usize);
+            shadow.show((!window.is_maximized() && !window.is_fullscreen()).then_some(look), size.width, size.height);
+        }
         match self.corners.get() {
             Some(corners) => window.draw(&corners.apply(scene, window.content_size(), window.scale_factor())),
             None => window.draw(scene),
@@ -373,6 +387,7 @@ impl WindowCell {
             owner.focus();
         }
         self.closed.set(true);
+        self.shadow.take();
         self.on_close.take();
         let is_own = |window: &Rc<Self>| window.owner.as_ref().is_some_and(|owner| Rc::ptr_eq(owner, self));
         let popups = WINDOWS.with_borrow(|windows| windows.iter().filter_map(Weak::upgrade).filter(is_own).collect::<Vec<_>>());
