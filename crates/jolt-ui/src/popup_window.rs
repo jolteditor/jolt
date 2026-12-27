@@ -361,10 +361,16 @@ pub fn opens_popup<E: InteractiveElement + ParentElement>(element: E) -> E {
         })
 }
 
-/// Whether the press that is now let go was on the opener with these `bounds`, and it didn't only close its popup.
-pub(crate) fn was_pressed(bounds: Bounds<Pixels>, window: &Window) -> bool {
-    let own = Opener(window.window_handle().window_id(), bounds);
-    OPENERS.with_borrow(|openers| openers.pressed.is_some_and(|(opener, _)| opener == own))
+/// Whether the press that is now let go was on the opener with these `bounds`, and it didn't only close its popup. Of an opener in this
+/// one, such as a toolbar's button in its cell, it takes the press over: the popup is then this one's.
+pub(crate) fn takes_press(bounds: Bounds<Pixels>, window: &Window) -> bool {
+    let own = window.window_handle().window_id();
+    OPENERS.with_borrow_mut(|openers| {
+        let is_within = |opener: &Opener| opener.0 == own && opener.1.union(&bounds) == bounds;
+        let Some((opener, _)) = openers.pressed.as_mut().filter(|(opener, _)| is_within(opener)) else { return false };
+        opener.1 = bounds;
+        true
+    })
 }
 
 /// Held while a popup with the focus shows, for its owner to stay active.
@@ -723,7 +729,7 @@ fn is_same_size(one: Size<f32>, other: Size<f32>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::StatefulInteractiveElement as _;
+    use gpui::{AppContext as _, Entity, StatefulInteractiveElement as _};
 
     #[test]
     fn only_the_user_changes_a_given_size() {
@@ -788,5 +794,42 @@ mod tests {
         button.update(cx, |button, _| button.popup = None);
         std::thread::sleep(CLOSED_WITHIN);
         assert_eq!(click(cx), 3);
+    }
+
+    /// A toolbar's cell that opens a popup under itself, around a button that is an opener too.
+    struct Cell(Entity<Button>);
+
+    impl gpui::Render for Cell {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let opened = self.0.clone();
+            let icon = crate::ActionButton::new("icon", "expui/general/settings.svg").size(px(30.));
+            let cell = crate::with_bounds(div().p(px(5.)).child(icon), move |_, window, cx| {
+                opened.update(cx, |this, _| {
+                    this.opened += 1;
+                    this.popup = Some(Owned::by(window));
+                });
+            });
+            div().size_full().flex().items_start().child(cell)
+        }
+    }
+
+    #[gpui::test]
+    fn an_opener_in_another_leaves_it_the_press(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (cell, mut cx) = cx.add_window_view(|_, cx| Cell(cx.new(|_| Button::default())));
+        let cx = &mut cx;
+        let button = cell.read_with(cx, |cell, _| cell.0.clone());
+        let click = |at: f32, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_click(point(px(at), px(20.)), gpui::Modifiers::none());
+            button.read_with(cx, |button, _| button.opened)
+        };
+        let (middle, edge) = (20., 2.);
+        assert_eq!(click(middle, cx), 1);
+        // The whole cell has opened it.
+        assert_eq!(click(edge, cx), 1);
+        assert_eq!(click(middle, cx), 1);
+        button.update(cx, |button, _| button.popup = None);
+        std::thread::sleep(CLOSED_WITHIN);
+        assert_eq!(click(edge, cx), 2);
     }
 }

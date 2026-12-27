@@ -18,7 +18,7 @@ use crate::{ActiveTheme, icon};
 pub fn with_bounds(element: gpui::Div, click: impl Fn(&gpui::Bounds<Pixels>, &mut Window, &mut App) + 'static) -> gpui::Div {
     let (element, bounds) = capture_bounds(element);
     crate::popup_window::opens_popup(element).on_mouse_up(MouseButton::Left, move |_, window, cx| {
-        if crate::popup_window::was_pressed(bounds.get(), window) {
+        if crate::popup_window::takes_press(bounds.get(), window) {
             click(&bounds.get(), window, cx);
         }
     })
