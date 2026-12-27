@@ -614,7 +614,7 @@ impl RecentLocations {
         let time_top =
             Self::title_metrics(cx).colored_component_baseline(north as i32) - label.colored_component_baseline(time_height as i32);
         let time = item.place.time.map(|time| {
-            let text = format!(" {}", crate::log_view::pretty_date(time, &chrono::Local::now()));
+            let text = format!(" {}", jolt_ui::date_format::pretty_date(time, &chrono::Local::now()));
             ColoredCell::new(time_height).append(Fragment::new(text, grey).smaller())
         });
         let time_width = time.as_ref().map_or(0., |time| time.preferred_width(window, cx));

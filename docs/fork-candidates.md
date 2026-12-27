@@ -174,7 +174,7 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   circle diameter), so a 1.5 pixel line is 1 device pixel at 1x and 3 at 2x, and node circles are
   odd-sized and placed off center by half a pixel (`selectedCircleRadius`). Many borders are a
   logical pixel, which is 2 device pixels at 2x.
-- **Jolt:** `log_view::GraphMetrics` and the Darcula borders keep these sizes.
+- **Jolt:** `commit_table::graph_painter::GraphMetrics` and the Darcula borders keep these sizes.
 - **Fork:** pick sizes per scale for a consistent look (hairlines of one device pixel, circles
   centered on their line).
 
@@ -320,7 +320,7 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **IntelliJ:** `VcsLogGraphTable.getHoveredBackgroundColor` mixes the opaque hover colour into the
   row background by the hover colour's alpha, as the background's weight. So a nearly opaque white
   (`#FFFFFFED`) gives a row only 7% lighter.
-- **Jolt:** `hovered_background` in `log_view.rs`.
+- **Jolt:** `hovered_background` in `commit_table/cells.rs`.
 - **Fork:** treat the colour's alpha as plain alpha compositing, and fix the theme values to suit.
 
 ### Regrouping a changes tree folds it
@@ -1648,7 +1648,7 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   same keys; the keymap wins, so the table's registration never runs there, while plain tables
   jump to their ends on an arrow that elsewhere moves sideways.
 - **Jolt** binds the log's keymap actions in a key context nested inside `ScrollingUtil`'s, so they
-  win the same way (`log_view::TABLE_ACTIONS`).
+  win the same way (`commit_table::TABLE_ACTIONS`).
 - **Fork** could drop Left and Right from `ScrollingUtil` and keep Home and End for the ends.
 
 ### Lists as wide as an empty text they don't show

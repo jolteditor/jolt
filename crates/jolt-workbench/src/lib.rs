@@ -22,8 +22,10 @@ mod clipboard_diff;
 mod code_lens;
 mod command_actions;
 mod commit_details;
+mod commit_details_list;
 mod commit_input_border;
 mod commit_message;
+mod commit_table;
 mod commit_view;
 mod content_chooser;
 mod contents;
@@ -61,9 +63,11 @@ mod language_service_widget;
 mod layout_code;
 mod line_status_popup;
 mod log_changes;
+mod log_data;
 mod log_filter;
 mod log_filters;
 mod log_graph;
+mod log_refs;
 mod log_view;
 pub mod main_menu;
 mod main_toolbar;
@@ -177,7 +181,7 @@ pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
         // Bound at the tree itself: gpui takes a shortcut without a context, as the menus' are, for the innermost one's.
         ("ChangesTree > Tree", changes_tree::ACTIONS.to_vec()),
         ("DiffPanel > Editor", clipboard_diff::ACTIONS.to_vec()),
-        (log_view::TABLE_KEY_CONTEXT, log_view::TABLE_ACTIONS.to_vec()),
+        (commit_table::TABLE_KEY_CONTEXT, commit_table::TABLE_ACTIONS.to_vec()),
         (log_view::FILTER_POPUP_KEY_CONTEXT, log_view::FILTER_POPUP_ACTIONS.to_vec()),
         (jolt_settings::PATTERNS_LIST_KEY_CONTEXT, jolt_settings::PATTERNS_LIST_ACTIONS.to_vec()),
     ]
@@ -449,7 +453,7 @@ fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<
 /// the rows in view and the view's offset, as the reference's `tablesel` reports a table's.
 pub fn log_selection(window: &gpui::Window, cx: &App) -> Option<String> {
     let workbench = window.root::<workbench::Workbench>().flatten()?;
-    Some(workbench.read(cx).log_view().read(cx).describe_selection(cx))
+    Some(workbench.read(cx).log_view().read(cx).table().read(cx).describe_selection(cx))
 }
 
 /// The files with unsaved changes in a window's workbench, and those whose staged text is unsaved, for development tools; none

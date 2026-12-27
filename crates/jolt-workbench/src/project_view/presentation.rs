@@ -142,7 +142,7 @@ impl Presentation {
             let date: chrono::DateTime<chrono::Local> = time.into();
             self.details.insert(
                 path.to_owned(),
-                format!("{}, {}, {}", date.format("%d/%m/%Y"), date.format(crate::log_view::TIME_FORMAT), file_size(meta.len())),
+                format!("{}, {}, {}", date.format("%d/%m/%Y"), date.format(jolt_ui::date_format::TIME_FORMAT), file_size(meta.len())),
             );
         }
     }

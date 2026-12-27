@@ -19,7 +19,7 @@ use jolt_ui::selectable_text::{Selectable, SelectableKind};
 use jolt_ui::wrapped_text::{self, Run, WrappedText};
 use jolt_ui::{ActiveTheme as _, FontMetrics};
 
-use crate::log_view::{RefColor, label_icon_width, paint_label_icon};
+use crate::commit_table::labels::{RefColor, label_icon_width, paint_label_icon};
 
 /// `CommitDetailsPanel.SIDE_BORDER`, `INTERNAL_BORDER` and `EXTERNAL_BORDER`.
 pub(crate) const SIDE_BORDER: f32 = 14.;
@@ -124,6 +124,19 @@ pub struct LabelKey {
 }
 
 impl LabelKey {
+    pub fn head() -> Self {
+        Self { name: "HEAD".into(), kind: RefKind::LocalBranch, head: true, current: false }
+    }
+
+    pub fn color(&self) -> RefColor {
+        match self.kind {
+            _ if self.head => RefColor::Head,
+            RefKind::LocalBranch => RefColor::LocalBranch,
+            RefKind::RemoteBranch => RefColor::RemoteBranch,
+            RefKind::Tag => RefColor::Tag,
+        }
+    }
+
     fn layout_rank(&self) -> usize {
         if self.head {
             return 6;
@@ -162,7 +175,7 @@ fn date_and_time(time: i64) -> (String, String) {
     Local
         .timestamp_opt(time, 0)
         .single()
-        .map(|moment| (moment.format("%d/%m/%Y").to_string(), moment.format(crate::log_view::TIME_FORMAT).to_string()))
+        .map(|moment| (moment.format("%d/%m/%Y").to_string(), moment.format(jolt_ui::date_format::TIME_FORMAT).to_string()))
         .unwrap_or_default()
 }
 

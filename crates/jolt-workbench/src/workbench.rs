@@ -506,7 +506,7 @@ impl Workbench {
             }
             crate::log_view::LogRequest::ChangesMenu { selected, position } => {
                 let log = this.log_view.read(cx);
-                let is_one_commit = log.action_commits().len() == 1;
+                let is_one_commit = log.table().read(cx).action_commits().len() == 1;
                 let entries = log_changes_menu(*selected, is_one_commit, &|id| log.can_perform_on_changes(id, cx), cx);
                 jolt_ui::popup_menu::ContextMenu::show(
                     this,
@@ -3530,7 +3530,7 @@ impl Workbench {
     fn show_log_menu(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let (commits, editable, rebase_onto) = {
             let log = self.log_view.read(cx);
-            (log.action_commits(), log.commits_editable(), log.rebase_onto_text())
+            (log.table().read(cx).action_commits(), log.commits_editable(cx), log.rebase_onto_text(cx))
         };
         let Some(commit) = commits.first().cloned() else { return };
         let single = commits.len() == 1;
@@ -3638,7 +3638,8 @@ impl Workbench {
                 }
                 "Vcs.Log.GoToParent" | "Vcs.Log.GoToChild" => {
                     let parent = id == "Vcs.Log.GoToParent";
-                    this.log_view.update(cx, |log, cx| log.go_to_relative(parent, cx));
+                    let table = this.log_view.read(cx).table().clone();
+                    table.update(cx, |table, cx| table.go_to_relative(parent, cx));
                 }
                 "Vcs.CherryPick" => this.apply_commits(true, window, cx),
                 "Git.Revert.In.Log" => this.apply_commits(false, window, cx),
@@ -3655,7 +3656,7 @@ impl Workbench {
     /// until one stops on conflicts or fails, then the notification of how it went, with the
     /// commits done before it (`getSuccessfulCommitDetailsIfAny`).
     fn apply_commits(&mut self, cherry_pick: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let mut commits = self.log_view.read(cx).action_commits();
+        let mut commits = self.log_view.read(cx).table().read(cx).action_commits();
         if commits.is_empty() || commits.iter().any(|commit| commit.parents.len() > 1) {
             return;
         }
