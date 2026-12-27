@@ -13,9 +13,11 @@ here=$(dirname "$0")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 app="$work/image/$name.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/bin" "$out"
 
 cp "$program" "$app/Contents/MacOS/jolt"
+# For the PATH, by the command's name.
+ln -s ../../MacOS/jolt "$app/Contents/Resources/bin/$command"
 cp "$here/icon/$command.icns" "$app/Contents/Resources/jolt.icns"
 cp -R "$licenses" "$app/Contents/Resources/licenses"
 echo '{ "updates": "self" }' > "$app/Contents/Resources/install.json"

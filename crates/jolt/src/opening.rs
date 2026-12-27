@@ -61,6 +61,25 @@ impl CommandLine {
         }
         parsed
     }
+
+    /// The same for a Jolt that isn't started in `folder`. Without a path it is `folder`, if someone chose it.
+    #[cfg(target_os = "macos")]
+    pub fn absolute(&self, folder: &Path) -> Vec<OsString> {
+        let mut arguments = Vec::new();
+        for ExternalPath { path, line, column } in &self.paths {
+            if let Some(line) = line {
+                arguments.extend(["--line".into(), line.to_string().into()]);
+            }
+            if *column > 0 {
+                arguments.extend(["--column".into(), column.to_string().into()]);
+            }
+            arguments.push(path.into());
+        }
+        if arguments.is_empty() {
+            arguments.extend(crate::start::chosen(folder).map(OsString::from));
+        }
+        arguments
+    }
 }
 
 /// `file:` addresses from the system, as paths.
@@ -195,6 +214,15 @@ mod tests {
         assert_eq!(paths(&["-p", "-c", "x", "-l", "7", "a"]), [path("a", Some(7), 0)]);
         assert_eq!(paths(&["a", "-l"]), [path("a", None, 0)]);
         assert!(paths(&[]).is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_command_line_means_the_same_in_another_folder() {
+        let parsed = parse(&["-l", "3", "-c", "2", "a b", "/c"], Path::new("/some"));
+        assert_eq!(CommandLine::parse(&parsed.absolute(Path::new("/some")), Path::new("/")), parsed);
+        assert_eq!(parse(&[], Path::new("/some")).absolute(Path::new("/some")), ["/some"]);
+        assert!(parse(&[], Path::new("/")).absolute(Path::new("/")).is_empty());
     }
 
     #[test]

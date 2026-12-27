@@ -60,6 +60,11 @@ pub fn product() -> &'static str {
     if is_canary() { "Jolt Canary" } else { "Jolt" }
 }
 
+/// The command that starts it in a terminal.
+pub fn command() -> &'static str {
+    if is_canary() { "jolt-canary" } else { "jolt" }
+}
+
 /// What the settings page tells of this version; `check` is there if Jolt updates itself.
 fn describe(updated_by: Option<SharedString>, updates_itself: bool, cx: &mut App) {
     let build = option_env!("JOLT_COMMIT").map(|commit| format!("Built from {}", &commit[..commit.len().min(COMMIT_LENGTH)]));

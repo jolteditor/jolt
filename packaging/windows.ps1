@@ -1,9 +1,10 @@
 # Makes the Windows installer, which the updater runs too.
 #
-#   packaging/windows.ps1 PROGRAM LICENSES OUT
+#   packaging/windows.ps1 PROGRAM COMMAND LICENSES OUT
 #
-# PROGRAM is Jolt's release build, LICENSES the folder that licenses.sh makes. Needs NSIS.
-param([Parameter(Mandatory)] $Program, [Parameter(Mandatory)] $Licenses, [Parameter(Mandatory)] $Out)
+# PROGRAM is Jolt's release build, COMMAND that of crates/jolt-command, LICENSES the folder that licenses.sh makes. Needs
+# NSIS.
+param([Parameter(Mandatory)] $Program, [Parameter(Mandatory)] $CommandProgram, [Parameter(Mandatory)] $Licenses, [Parameter(Mandatory)] $Out)
 $ErrorActionPreference = 'Stop'
 
 # Through a pipe, as a program without a console writes to nothing else.
@@ -51,6 +52,8 @@ New-Item -ItemType Directory $files, $pictures, $Out -Force | Out-Null
 try {
     Save-Pictures $pictures
     Copy-Item $Program "$files/jolt.exe"
+    New-Item -ItemType Directory "$files/bin" | Out-Null
+    Copy-Item $CommandProgram "$files/bin/$command.exe"
     Copy-Item $Licenses "$files/licenses" -Recurse
     Set-Content "$files/install.json" '{ "updates": "self" }' -Encoding ascii
     $kilobytes = [math]::Ceiling((Get-ChildItem $files -Recurse -File | Measure-Object Length -Sum).Sum / 1kb)

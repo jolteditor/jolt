@@ -59,6 +59,7 @@ IntelliJ's unscaled pixels map one to one to gpui's logical pixels: gpui applies
 | `jolt-env` | The login shell's environment, for the programs Jolt runs. No gpui dependency | `EnvironmentUtil.java`, `ShellEnvironmentReader.java` |
 | `jolt-update` | Looks for new versions of Jolt and installs them, or puts the old one back. No gpui dependency. `docs/distribution.md` has the reasons | New, but for `ExternalUpdateManager.java` |
 | `jolt-plugins` | Runs the WebAssembly plugins in `plugins/` (see Plugins below). No gpui dependency | None |
+| `jolt-command` | The `jolt` command for terminals on Windows, where Jolt itself has no console | None |
 | `jolt` | The application: startup, main menu, windows | `platform-impl` startup and the main menu action groups |
 
 ## Plugins

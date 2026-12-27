@@ -24,6 +24,7 @@ const IMPLEMENTED: &[&str] = &[
     "Exit",
     "ShowSettings",
     "CheckForUpdate",
+    "CreateLauncherScript",
     "ShowLog",
     "ShowTrustProjectDialog",
     "ShowProcessWindow",
@@ -465,6 +466,7 @@ fn perform(id: &str, cx: &mut App) {
         }
         "CheckForUpdate" => jolt_workbench::check_for_updates(cx),
         "ShowLog" => crate::log_file::show(cx),
+        "CreateLauncherScript" => crate::terminal::show_instructions(cx),
         "ToggleInlayHintsGloballyAction" => {
             let mut settings = jolt_editor::GeneralSettings::get(cx);
             settings.inlay_hints = !settings.inlay_hints;

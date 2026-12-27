@@ -22,6 +22,9 @@ import tempfile
 import threading
 import time
 
+if sys.platform != "win32":
+    import pty
+
 MACOS, WINDOWS = sys.platform == "darwin", sys.platform == "win32"
 HOME = pathlib.Path.home()
 MACHINE = "aarch64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
@@ -107,6 +110,27 @@ def install(package):
             server.shutdown()
 
 
+def try_command(project):
+    """The command in a terminal ends while Jolt goes on, also for what reads its output. The next ones are for the same Jolt."""
+    command = ROOT / ("bin/jolt.exe" if WINDOWS else "Contents/Resources/bin/jolt" if MACOS else "jolt")
+
+    def run(*arguments):
+        terminal = subprocess.DEVNULL if WINDOWS else pty.openpty()[1]
+        environment = {**os.environ, "JOLT_TRUST_ALL_PROJECTS": "1"}
+        started = time.monotonic()
+        done = subprocess.run([command, *arguments], env=environment, stdin=terminal, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, timeout=120)
+        print(f"the command ended with {done.returncode} after {time.monotonic() - started:.1f} s: {done.stdout}", flush=True)
+        return done
+
+    assert run(project).returncode == 0
+    assert is_running(), "Jolt has ended with the command"
+    assert run("--line", "2", project / "main.rs").returncode == 0
+    missing = run(project / "missing.rs")
+    assert missing.returncode == 1 and "missing.rs" in missing.stdout
+    stop()
+
+
 def version_of(package):
     return re.match(r"jolt-(.+?)-(macos|windows|linux)-", package.name)[1]
 
@@ -138,6 +162,7 @@ def main():
 
     install(old)
     assert version() == f"Jolt {version_of(old)}", version()
+    try_command(project)
     with open(out / "jolt.log", "w") as log:
         update(serve, new, project, log)
         assert version() == f"Jolt {version_of(new)}", version()
@@ -163,6 +188,8 @@ def main():
         subprocess.run([ROOT / "uninstall.exe", "/S"], check=True)
         # A copy of it goes on after it has ended.
         wait("Jolt is uninstalled", lambda: not ROOT.exists(), 30)
+        path = subprocess.run(["reg", "query", r"HKCU\Environment", "/v", "Path"], stdout=subprocess.PIPE, text=True).stdout
+        assert str(ROOT).lower() not in path.lower(), f"the PATH still has it: {path}"
         found = subprocess.run(["reg", "query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\com.jolteditor.Jolt"])
         assert found.returncode != 0, "it is still in the list of apps"
     print("ok")

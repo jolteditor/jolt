@@ -191,9 +191,46 @@ pub fn lock_or_activate(folder: &Path, arguments: &[OsString]) -> io::Result<Sta
     with_folders(|folders| folders.lock_or_activate(folder, arguments, CONNECT_TIMEOUT))
 }
 
-/// Gives the command line to the Jolt that runs, if there is one that answers.
+/// `bootstrap.error.still.running`, for the user.
+pub fn still_running(process: Option<u32>) -> String {
+    let process = process.map_or_else(String::new, |process| format!(" ({process})"));
+    format!(
+        "Process \"{}\"{process} is still running and does not respond.\n\nIf it is starting up or shutting down, please try again later.\n\
+         If the process seems stuck, please try killing it (WARNING: unsaved data might be lost).",
+        crate::updates::product()
+    )
+}
+
+/// Gives the command line to the Jolt that runs or is starting, if there is one that answers.
+#[cfg(target_os = "macos")]
 pub fn activate(folder: &Path, arguments: &[OsString]) -> Option<Answer> {
-    with_folders(|folders| folders.connect(folder, arguments)).ok()
+    let start = Instant::now();
+    loop {
+        if let Ok(answer) = with_folders(|folders| folders.connect(folder, arguments)) {
+            return Some(answer);
+        }
+        if !is_running() || start.elapsed() >= CONNECT_TIMEOUT {
+            return None;
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+/// Waits for the Jolt that was started, so that the next command finds it. That takes long when macOS checks a new version.
+#[cfg(target_os = "macos")]
+pub fn wait_until_running() {
+    let start = Instant::now();
+    while !is_running() && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(POLL);
+    }
+}
+
+/// Whether a Jolt has the lock.
+#[cfg(target_os = "macos")]
+fn is_running() -> bool {
+    let locked =
+        with_folders(|folders| Ok(matches!(File::open(folders.config.join(LOCK_FILE))?.try_lock(), Err(TryLockError::WouldBlock))));
+    locked.unwrap_or(false)
 }
 
 fn is_long(path: &Path) -> bool {

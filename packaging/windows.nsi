@@ -93,6 +93,8 @@ Section
   SetOutPath "$INSTDIR"
   File "${FILES}\jolt.exe"
   File "${FILES}\install.json"
+  SetOutPath "$INSTDIR\bin"
+  File "${FILES}\bin\${COMMAND}.exe"
   SetOutPath "$INSTDIR\licenses"
   File "${FILES}\licenses\*"
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -106,6 +108,14 @@ Section
   SetOutPath "$INSTDIR"
   CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\jolt.exe"
   WriteRegStr HKCU "${APP_PATHS}" "" "$INSTDIR\jolt.exe"
+
+  ; The command for terminals. Only once, so that an update doesn't bring back what the user took out.
+  ReadRegStr $0 HKCU "${UNINSTALL}" "AddedToPath"
+  ${If} $0 == ""
+    nsExec::Exec '"$INSTDIR\bin\${COMMAND}.exe" --add-to-path'
+    Pop $0
+    WriteRegStr HKCU "${UNINSTALL}" "AddedToPath" "yes"
+  ${EndIf}
 
   ; The list of installed apps, which winget reads too.
   WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "${NAME}"
@@ -124,6 +134,10 @@ SectionEnd
 ; Only what was installed: the folder may be one with other files. The settings stay.
 Section "Uninstall"
   !insertmacro WAIT_UNTIL_CLOSED
+  nsExec::Exec '"$INSTDIR\bin\${COMMAND}.exe" --remove-from-path'
+  Pop $0
+  Delete "$INSTDIR\bin\${COMMAND}.exe"
+  RMDir "$INSTDIR\bin"
   Delete "$INSTDIR\jolt.exe"
   Delete "$INSTDIR\install.json"
   Delete "$INSTDIR\uninstall.exe"

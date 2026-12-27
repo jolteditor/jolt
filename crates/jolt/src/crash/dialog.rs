@@ -182,7 +182,7 @@ pub(super) fn run(crash: Crash) {
         #[cfg(feature = "debug-port")]
         crate::debug_port::start(cx);
         // As the Jolt that failed, a test instance stays behind.
-        if !(cfg!(feature = "debug-port") && std::env::var("JOLT_BACKGROUND").as_deref() == Ok("1")) {
+        if crate::takes_focus() {
             cx.activate(true);
         }
     });

@@ -12,6 +12,7 @@ mod log_file;
 mod menus;
 mod opening;
 mod start;
+mod terminal;
 mod updates;
 
 use std::path::PathBuf;
@@ -39,6 +40,13 @@ fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     let folder = std::env::current_dir().unwrap_or_default();
     let command_line = opening::CommandLine::parse(&arguments, &folder);
+    let waiting = terminal::Waiting::find();
+    #[cfg(unix)]
+    if waiting.is_none()
+        && let Some(code) = terminal::hand_over(&command_line, &folder)
+    {
+        return code;
+    }
     // Those that the debug port controls run beside each other, with the same folders.
     let is_alone =
         cfg!(feature = "debug-port") && std::env::var_os("JOLT_DEBUG_SOCKET").is_some() && std::env::var_os("JOLT_HANDS_OVER").is_none();
@@ -53,8 +61,11 @@ fn main() -> ExitCode {
             return ExitCode::from(answer.code);
         }
         Some(Ok(instance::Start::Stuck { process })) => {
-            let process = process.map_or_else(String::new, |process| format!(" (process {process})"));
-            eprintln!("{} is running{process} and does not respond. If it is starting or quitting, try again later.", updates::product());
+            let message = instance::still_running(process);
+            eprintln!("{message}");
+            if waiting.is_none() {
+                tell_start_failed(message);
+            }
             return ExitCode::FAILURE;
         }
         // Better two of them than none.
@@ -63,6 +74,9 @@ fn main() -> ExitCode {
             None
         }
     };
+    if let Some(command) = waiting {
+        command.let_go();
+    }
     log_file::init();
     crash::watch();
 
@@ -108,8 +122,7 @@ fn main() -> ExitCode {
         })
         .detach();
 
-        // Development restarts can leave the current application in front.
-        let focus = !(cfg!(feature = "debug-port") && std::env::var("JOLT_BACKGROUND").as_deref() == Ok("1"));
+        let focus = takes_focus();
         let dialog = command_line.dialog.clone();
         opening::start(command_line, urls, requests, focus, cx);
         updates::init(cx);
@@ -123,6 +136,35 @@ fn main() -> ExitCode {
         }
     });
     ExitCode::SUCCESS
+}
+
+/// `StartupErrorReporter.showError`: a dialog without a frame.
+fn tell_start_failed(message: String) {
+    application().run(move |cx: &mut App| {
+        init_ui(cx);
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let options = jolt_ui::alert_dialog::AlertOptions {
+            // `bootstrap.error.title.start.failed`.
+            title: "Start Failed".into(),
+            message: message.into(),
+            options: vec!["OK".into()],
+            default: 0,
+            icon: jolt_ui::alert_dialog::AlertIcon::Error,
+            do_not_ask: None,
+            help: None,
+        };
+        jolt_ui::alert_dialog::AlertDialog::show_over(options, None, |_, _, _| {}, cx);
+        #[cfg(feature = "debug-port")]
+        debug_port::start(cx);
+        if takes_focus() {
+            cx.activate(true);
+        }
+    });
+}
+
+/// Development restarts can leave the current application in front.
+fn takes_focus() -> bool {
+    !(cfg!(feature = "debug-port") && std::env::var("JOLT_BACKGROUND").as_deref() == Ok("1"))
 }
 
 /// gpui on its platform, laying UI text out with IntelliJ's integer metrics (`platform`).

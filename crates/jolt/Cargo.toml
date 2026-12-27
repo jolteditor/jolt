@@ -29,6 +29,9 @@ log.workspace = true
 percent-encoding = "2"
 serde_json.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSView", "objc2-quartz-core"] }
 # The window buttons' places, the menu bar's native items and the debug port.
@@ -41,6 +44,8 @@ uds_windows = "1"
 windows-sys = { version = "0.61", features = [
     "Wdk_System_SystemServices",
     "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_UI_WindowsAndMessaging",
 ] }

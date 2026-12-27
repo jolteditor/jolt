@@ -116,6 +116,23 @@ there is the profile `packaging`, which is much quicker to build.
 
 NSIS rather than Inno Setup, because Inno Setup asks commercial users to buy a license.
 
+### The command
+
+`jolt`, and `jolt-canary` for canary, opens folders and files from a terminal (`docs/features.md`, "Opening from outside").
+
+| Install | Where the command is |
+| --- | --- |
+| Homebrew | Homebrew links to `Contents/Resources/bin` in the app |
+| `install.sh` on macOS | A link in `/usr/local/bin` where the user may write there, else in `~/.local/bin` |
+| Disk image | `Contents/Resources/bin` in the app, which the user adds to the `PATH` (Tools, Create Command-Line Launcher) |
+| Windows | `bin` in the install, which the installer adds to the user's `PATH` |
+| `install.sh` on Linux | A link in `~/.local/bin` |
+| apt and dnf | `/usr/bin` |
+
+- **On Windows it is a program of its own** (`crates/jolt-command`): a terminal doesn't wait for a program without a console, nor
+  show what it writes. It also changes the `PATH`, as strings in NSIS end at 1024 characters, where a long `PATH` would be cut off.
+- **The installer adds it to the `PATH` once.** Who takes it out again keeps it that way through updates. Uninstalling removes it.
+
 ## Who updates an install
 
 An updater that replaces files a package manager owns leaves that manager with wrong records: it
@@ -403,7 +420,6 @@ After a release, `canary.yml` and `published.yml` start the workflows of
 
 - **A welcome screen.** Without a project on the command line, Jolt opens the last one, or asks for a folder if there is
   none.
-- **The `jolt` command** on macOS and Windows, where nothing puts it in the `PATH`.
 - **Linux with a graphics card.** Jolt was only tried in a virtual machine that draws without one (`docs/features.md`, "Linux: Wayland
   and X11").
 - **The empty editor's hints** on Linux and Windows: they show the shortcuts of macOS, as they are written in the code

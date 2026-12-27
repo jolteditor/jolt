@@ -30,8 +30,11 @@ on:
       - packaging/**
       - crates/jolt/build.rs
       - crates/jolt/Cargo.toml
+      - crates/jolt/src/instance.rs
       - crates/jolt/src/main.rs
+      - crates/jolt/src/terminal.rs
       - crates/jolt/src/updates.rs
+      - crates/jolt-command/**
       - crates/jolt-update/**
 
 permissions:
@@ -128,7 +131,7 @@ jobs:
         with:
           tool: cargo-about@0.9.3
       - name: Build
-        run: cargo build --locked --profile $BUILD -p jolt
+        run: cargo build --locked --profile $BUILD -p jolt -p jolt-command
       - name: Collect the licenses
         run: packaging/licenses.sh ${{ matrix.target }} target/licenses
       # Only a release has the real one.
@@ -147,7 +150,7 @@ jobs:
           case $RUNNER_OS in
           macOS) packaging/macos.sh "$1" target/licenses "$2" ;;
           Linux) packaging/linux.sh "$1" target/licenses "$2" ;;
-          Windows) pwsh -NoProfile -File packaging/windows.ps1 "$1.exe" target/licenses "$2" ;;
+          Windows) pwsh -NoProfile -File packaging/windows.ps1 "$1.exe" target/$BUILD/jolt-command.exe target/licenses "$2" ;;
           esac
           END
           bash -e target/package.sh target/$BUILD/jolt target/packages
@@ -216,6 +219,12 @@ jobs:
           if ($process.ExitCode) { throw "the installer ended with $($process.ExitCode)" }
           $version = (& "$folder\jolt.exe" --version | Out-String).Trim()
           if ($version -ne "Jolt $env:JOLT_VERSION") { throw "it installed '$version'" }
+          # The command, as a new terminal finds it.
+          $command = if ($version.Contains('-canary')) { 'jolt-canary' } else { 'jolt' }
+          $path = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if ($path -split ';' -notcontains "$folder\bin") { throw "the PATH has no $folder\bin: $path" }
+          $told = & "$folder\bin\$command.exe" --version
+          if ($told -ne $version) { throw "the command tells '$told'" }
           # The build script chooses the name together with the icon.
           $name = (Get-Item "$folder\jolt.exe").VersionInfo.ProductName
           $expected = if ($version.Contains('-canary')) { 'Jolt Canary' } else { 'Jolt' }
@@ -230,6 +239,7 @@ jobs:
           codesign --display --requirements - "$app" 2> /dev/null | tee /dev/stderr |
             grep -i "certificate .* = H\"$JOLT_SIGN_IDENTITY\"" > /dev/null
           "$app/Contents/MacOS/jolt" --version
+          for command in "$app"/Contents/Resources/bin/*; do "$command" --version; done
           hdiutil detach /tmp/jolt
       - name: Install the .deb and the .rpm
         if: runner.os == 'Linux'
