@@ -4,19 +4,21 @@
 // - platform/platform-impl/src/com/intellij/openapi/fileChooser/ex/FileTextFieldUtil.java
 // - platform/platform-impl/src/com/intellij/openapi/fileChooser/ex/LocalFsFinder.java
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/HintUtil.java (the label without suggestions)
+// - platform/ide-core/src/com/intellij/openapi/fileChooser/FileChooserDescriptor.java (which files a chooser shows)
+// - platform/util/src/com/intellij/openapi/util/io/OSAgnosticPathUtil.java (the user's home)
 
-//! Completion of a folder's path in a text field (`FileTextField`): Code Completion's shortcut lists the folders that go on
-//! with what is before the caret, and from then on typing does. Enter takes the whole path of the one chosen, Tab puts its
-//! name in the place of the one at the caret.
+//! Completion of a path in a text field (`FileTextField`): Code Completion's shortcut lists the folders, and the files if the
+//! field takes any, that go on with what is before the caret, and from then on typing does. Enter takes the whole path of the
+//! one chosen, Tab puts its name in the place of the one at the caret.
 
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Styled,
     Subscription, Window, div, point, px, size,
 };
 
+use crate::browse_field::Browse;
 use crate::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle, PopupWindow};
 use crate::name_matcher::{MatchingMode, build_matcher};
 use crate::popup_menu::ActionKeystrokes;
@@ -37,10 +39,55 @@ const HINT_ICON_GAP: f32 = 6.;
 const SEPARATOR: char = std::path::MAIN_SEPARATOR;
 const IGNORES_CASE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
-/// The folders that go on with a path (`CompletionResult`).
+/// What the app knows of files by their names (`FileTypeManager`).
+#[derive(Clone, Copy)]
+pub struct FileTypes {
+    /// The icon of a file, not of a folder. It may read the file.
+    pub icon: fn(&Path) -> &'static str,
+    /// Whether files and folders of this name show nowhere (`isFileIgnored`).
+    pub is_ignored: fn(&str) -> bool,
+}
+
+impl gpui::Global for FileTypes {}
+
+impl FileTypes {
+    fn get(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or(Self { icon: |_| "fileTypes/text.svg", is_ignored: |_| false })
+    }
+}
+
+/// `FileChooserDescriptor.isFileVisible`: folders always, as what is chosen may be in them.
+fn is_visible(path: &Path, what: Browse, hidden: bool, types: FileTypes) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    (path.is_dir() || what != Browse::Folder && path.exists()) && !(types.is_ignored)(&name) && (hidden || !is_hidden(path, &name))
+}
+
+/// `FileElement.isFileHidden`.
+fn is_hidden(_path: &Path, name: &str) -> bool {
+    #[cfg(windows)]
+    {
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 2;
+        let attributes = std::fs::metadata(_path).map(|data| std::os::windows::fs::MetadataExt::file_attributes(&data));
+        if attributes.is_ok_and(|attributes| attributes & FILE_ATTRIBUTE_HIDDEN != 0) {
+            return true;
+        }
+    }
+    cfg!(unix) && name.starts_with('.')
+}
+
+/// `OSAgnosticPathUtil.expandUserHome`: `path` with the user's home for a `~` at its start.
+pub fn expand_user_home(path: &str) -> String {
+    let home = |rest: &str| std::env::home_dir().map(|home| format!("{}{rest}", home.display()));
+    let rest = path.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with(['/', '\\']));
+    rest.and_then(home).unwrap_or_else(|| path.to_owned())
+}
+
+/// The folders and files that go on with a path (`CompletionResult`).
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Suggestions {
     variants: Vec<PathBuf>,
+    /// The variants' icons.
+    icons: Vec<&'static str>,
     preselected: Option<usize>,
     /// The variants are in the folder typed, which has no separator after it (`kidsAfterSeparator`).
     after_separator: Vec<PathBuf>,
@@ -149,7 +196,7 @@ fn suggest(typed: &str, previous: Option<&Path>, accepts: &dyn Fn(&Path) -> bool
         let upper = || variants.iter().position(|variant| !prefix.is_empty() && name(variant).to_uppercase().starts_with(prefix));
         previous.or_else(upper).or((!variants.is_empty()).then_some(0))
     };
-    Suggestions { variants, preselected, after_separator }
+    Suggestions { variants, preselected, after_separator, icons: Vec::new() }
 }
 
 /// `processChosenFromCompletion`: the text and its caret once `chosen` is taken for what is at `caret`, all of the text or, when
@@ -210,10 +257,12 @@ enum Shown {
 /// The completion of a text field, which its owner keeps while the field shows.
 pub struct PathCompletion {
     field: Entity<TextField>,
-    accepts: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
+    /// What to list, and whether hidden files too.
+    what: Browse,
+    hidden: bool,
     shown: Option<Shown>,
     suggestions: Suggestions,
-    /// Typing lists the folders too (`myAutopopup`).
+    /// Typing lists the files too (`myAutopopup`).
     automatic: bool,
     /// The latest request (`myUiUpdater`), the only one to be answered.
     request: usize,
@@ -223,14 +272,9 @@ pub struct PathCompletion {
 }
 
 impl PathCompletion {
-    /// Completes paths in `field`, which shows in `window` (`FileChooserFactory.installFileCompletion`), to folders that
-    /// `accepts` takes.
-    pub fn new(
-        field: Entity<TextField>,
-        accepts: Box<dyn Fn(&Path) -> bool + Send + Sync>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    /// Completes paths in `field`, which shows in `window` (`FileChooserFactory.installFileCompletion`), to those that a chooser
+    /// of `what` shows, with the `hidden` ones or without.
+    pub fn new(field: Entity<TextField>, what: Browse, hidden: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let changes = cx.subscribe_in(&field, window, |this, _, _: &TextFieldEvent, window, cx| {
             // `processTextChanged`: what shows goes at once.
             if this.automatic {
@@ -252,7 +296,8 @@ impl PathCompletion {
         cx.on_release(|this, cx| this.close_shown(cx)).detach();
         Self {
             field,
-            accepts: Arc::from(accepts),
+            what,
+            hidden,
             shown: None,
             suggestions: Suggestions::default(),
             automatic: false,
@@ -263,7 +308,7 @@ impl PathCompletion {
         }
     }
 
-    /// Whether the list of folders shows (`isPopupDisplayed`).
+    /// Whether the list of files shows (`isPopupDisplayed`).
     pub fn is_open(&self) -> bool {
         matches!(self.shown, Some(Shown::List { .. }))
     }
@@ -339,11 +384,11 @@ impl PathCompletion {
         field.text().chars().take(field.caret()).collect()
     }
 
-    /// `suggestCompletion`: lists the folders soon, unless the path is changed by then; `explicit` is a shortcut's.
+    /// `suggestCompletion`: lists the files soon, unless the path is changed by then; `explicit` is a shortcut's.
     fn request(&mut self, explicit: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.automatic |= explicit;
         self.request += 1;
-        let (request, accepts) = (self.request, self.accepts.clone());
+        let (request, what, hidden, types) = (self.request, self.what, self.hidden, FileTypes::get(cx));
         let selected = match &self.shown {
             Some(Shown::List { popup, .. }) => popup.read(cx).selected_id().and_then(|id| id.parse::<usize>().ok()),
             _ => None,
@@ -357,7 +402,13 @@ impl PathCompletion {
                 let path = find(&normalize(&base));
                 // A complete path already (IDEA-78996).
                 let is_complete = path.exists() && !path.is_dir();
-                (!is_complete).then(|| (suggest(&base, previous.as_deref(), &*accepts), base))
+                (!is_complete).then(|| {
+                    let mut found = suggest(&base, previous.as_deref(), &|path| is_visible(path, what, hidden, types));
+                    // `LookupFile.getIcon`.
+                    let icon = |path: &PathBuf| if path.is_dir() { crate::icons::nodes::FOLDER } else { (types.icon)(path) };
+                    found.icons = found.variants.iter().map(icon).collect();
+                    (found, base)
+                })
             });
             let Some((suggestions, base)) = found.await else { return };
             this.update_in(cx, |this, window, cx| {
@@ -401,7 +452,7 @@ impl PathCompletion {
                 entries.push(ListEntry::Header(path.parent().map(name).unwrap_or_default().into()));
             }
             let mut item = ListItem::new(index.to_string(), self.suggestions.text(path));
-            item.icon = Some(crate::icons::nodes::FOLDER.into());
+            item.icon = self.suggestions.icons.get(index).map(|icon| (*icon).into());
             entries.push(ListEntry::Item(item));
         }
         let style = ListStyle {
@@ -521,6 +572,32 @@ mod tests {
         assert_eq!(typed("source"), (names(&["source"]), Some(0)));
         assert_eq!(typed("source/"), (names(&["main", "test"]), Some(0)));
         assert_eq!(typed("nothing/there"), (Vec::new(), None));
+    }
+
+    #[test]
+    fn choosers_show_what_can_be_chosen() {
+        let root = folders(&["build", ".cache", "skipped"]);
+        for file in ["build.sh", ".profile"] {
+            std::fs::write(root.path().join(file), "").unwrap();
+        }
+        let types = FileTypes { icon: |_| "", is_ignored: |name| name == "skipped" };
+        let shown = |what, hidden| {
+            let names = ["build", ".cache", "skipped", "build.sh", ".profile", "missing"];
+            names.into_iter().filter(|name| is_visible(&root.path().join(name), what, hidden, types)).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(Browse::Folder, true), ["build", ".cache"]);
+        assert_eq!(shown(Browse::File, true), ["build", ".cache", "build.sh", ".profile"]);
+        assert_eq!(shown(Browse::Any, true), shown(Browse::File, true));
+        #[cfg(unix)]
+        assert_eq!(shown(Browse::File, false), ["build", "build.sh"]);
+    }
+
+    #[test]
+    fn a_tilde_is_the_users_home() {
+        let home = std::env::home_dir().unwrap().display().to_string();
+        assert_eq!(expand_user_home("~"), home);
+        assert_eq!(expand_user_home("~/bin/git"), format!("{home}/bin/git"));
+        assert_eq!(["~else/bin", "/~/bin", ""].map(expand_user_home), ["~else/bin", "/~/bin", ""]);
     }
 
     #[test]

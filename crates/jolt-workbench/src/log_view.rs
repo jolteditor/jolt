@@ -4268,7 +4268,7 @@ fn hovered_background(hovered: Option<Hsla>, background: Hsla) -> Hsla {
 pub(crate) fn commit_file_icon(path: &Path) -> &'static str {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let icon_path = crate::project_view::file_icon(&name);
-    if icon_path == jolt_ui::icons::file_types::ANY_TYPE { jolt_ui::icons::file_types::TEXT } else { icon_path }
+    if icon_path == jolt_ui::icons::file_types::UNKNOWN { jolt_ui::icons::file_types::TEXT } else { icon_path }
 }
 
 /// `CommitPresentationUtil.getAuthorPresentation`: the author's name, with an asterisk when

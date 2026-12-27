@@ -8,8 +8,6 @@
 //! A folder's path in a field with the ones used lately in its list and a button that opens the system's chooser
 //! (`TextFieldWithHistoryWithBrowseButton`), completed as it is typed.
 
-use std::path::Path;
-
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement,
     Render, SharedString, Styled, Subscription, Window, div, px,
@@ -30,13 +28,12 @@ pub const EXTRA: f32 = 2.;
 /// The path was changed.
 pub struct PathChanged;
 
-type Accepts = dyn Fn(&Path) -> bool + Send + Sync;
-
 pub struct PathField {
     combo: Entity<ComboBox>,
     field: Entity<TextField>,
-    /// Which folders to suggest, until the field shows in the window whose keys complete it.
-    accepts: Option<Box<Accepts>>,
+    /// Hidden folders are suggested too.
+    hidden: bool,
+    /// Made when the field shows in the window whose keys complete it.
     completion: Option<Entity<PathCompletion>>,
     /// `setTextFieldPreferredWidth`: how many characters it has room for.
     characters: usize,
@@ -56,13 +53,13 @@ impl Focusable for PathField {
 }
 
 impl PathField {
-    /// A field for `path`, with `history` to choose from, that suggests the folders that `accepts` takes.
+    /// A field for `path`, with `history` to choose from, that suggests folders, the `hidden` ones too or not.
     pub fn new(
         history: Vec<SharedString>,
         path: &str,
         characters: usize,
         prompt: impl Into<SharedString>,
-        accepts: impl Fn(&Path) -> bool + Send + Sync + 'static,
+        hidden: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let combo = cx.new(|cx| {
@@ -73,16 +70,7 @@ impl PathField {
         let field = combo.read(cx).editor().cloned().expect("an editable combo box has an editor");
         field.update(cx, |field, cx| field.move_to_end(cx));
         let changes = cx.subscribe(&field, |_, _, _: &TextFieldEvent, cx| cx.emit(PathChanged));
-        Self {
-            combo,
-            field,
-            accepts: Some(Box::new(accepts)),
-            completion: None,
-            characters,
-            width: None,
-            prompt: prompt.into(),
-            _changes: changes,
-        }
+        Self { combo, field, hidden, completion: None, characters, width: None, prompt: prompt.into(), _changes: changes }
     }
 
     /// The path typed.
@@ -137,8 +125,8 @@ impl PathField {
 
 impl Render for PathField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(accepts) = self.accepts.take() {
-            let completion = cx.new(|cx| PathCompletion::new(self.field.clone(), accepts, window, cx));
+        if self.completion.is_none() {
+            let completion = cx.new(|cx| PathCompletion::new(self.field.clone(), Browse::Folder, self.hidden, window, cx));
             // An open completion leaves the history closed (IDEA-68711).
             let opened = completion.downgrade();
             self.combo.update(cx, |combo, _| {

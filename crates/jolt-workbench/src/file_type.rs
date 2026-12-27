@@ -81,7 +81,7 @@ pub(crate) static DIRECTORY: FileType = text("Directory", nodes::FOLDER, &[]);
 /// `PlainTextFileType`, also the type of a file of no other whose content is text.
 pub(crate) static PLAIN_TEXT: FileType = text("PLAIN_TEXT", file_types::TEXT, &["txt", "lock"]).shown_as("Plain text");
 /// `UnknownFileType`.
-static UNKNOWN: FileType = text("UNKNOWN", file_types::ANY_TYPE, &[]).shown_as("Unknown").binary();
+static UNKNOWN: FileType = text("UNKNOWN", file_types::UNKNOWN, &[]).shown_as("Unknown").binary();
 
 static TYPES: [FileType; 28] = [
     text("AnalysisIgnore", file_types::IGNORED, &["analysisignore"]),

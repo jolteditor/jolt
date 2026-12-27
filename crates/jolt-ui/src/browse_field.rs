@@ -4,7 +4,8 @@
 // - platform/platform-api/src/com/intellij/openapi/ui/ComponentWithBrowseButton.java
 // - platform/platform-api/src/com/intellij/openapi/ui/BrowseFolderRunnable.java
 
-//! A text field for a path, with a button in it that opens the system's chooser (`TextFieldWithBrowseButton`).
+//! A text field for a path, with a button in it that opens the system's chooser (`TextFieldWithBrowseButton`), completed as it
+//! is typed.
 
 use std::path::PathBuf;
 
@@ -13,6 +14,7 @@ use gpui::{App, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, Pare
 use crate::field_extensions::Extension;
 use crate::form::BorderedField;
 use crate::help_tooltip::HelpTooltip;
+use crate::path_completion::{PathCompletion, expand_user_home};
 use crate::popup_menu::ActionTexts;
 use crate::text_field::TextField;
 
@@ -67,6 +69,11 @@ pub fn browse(
     choose_paths(what, false, prompt, window, cx, chosen);
 }
 
+/// The path in the field of a [`BrowseField`], where `~` is the user's home (`TextFieldWithBrowseButton.getText`).
+pub fn path(field: &Entity<TextField>, cx: &App) -> String {
+    expand_user_home(field.read(cx).text())
+}
+
 /// The browse button's shortcut (`ComponentWithBrowseButton`), as its tooltip shows it.
 pub(crate) fn shortcut_text() -> String {
     crate::keymap_text::shortcut_text(&[(false, false, true, false, "enter")])
@@ -99,7 +106,10 @@ impl BrowseField {
 }
 
 impl RenderOnce for BrowseField {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // `installPathCompletion`, which lasts as long as the field shows.
+        let (field, id) = (self.field.clone(), ("path-completion", self.field.entity_id()));
+        window.use_keyed_state(id, cx, |window, cx| PathCompletion::new(field, self.what, true, window, cx));
         let enabled = self.field.read(cx).is_enabled();
         let (field, what) = (self.field.clone(), self.what);
         let choose = move |window: &mut Window, cx: &mut App| browse(&field, what, None, window, cx, |_, _| {});
@@ -200,6 +210,27 @@ mod tests {
             window.focus_next(cx);
             assert!(second.focus_handle(cx).is_focused(window));
         });
+
+        // Code Completion's shortcut lists what goes on with the path, files too, and Enter takes the one selected.
+        let folder = tempfile::tempdir().expect("a folder");
+        std::fs::write(folder.path().join("git-tool"), "").expect("a file");
+        let folder = dunce::canonicalize(folder.path()).expect("its path");
+        cx.update(|_, cx| {
+            cx.set_global(crate::popup_menu::ActionKeystrokes(std::rc::Rc::new(|id| match id {
+                "CodeCompletion" => vec!["ctrl-space".into()],
+                _ => Vec::new(),
+            })));
+        });
+        first.update(cx, |field, cx| {
+            field.set_text(&folder.join("git").display().to_string(), cx);
+            field.move_to_end(cx);
+        });
+        cx.update(|window, cx| window.focus(&first.focus_handle(cx), cx));
+        cx.simulate_keystrokes("ctrl-space");
+        cx.advance_clock(std::time::Duration::from_millis(250));
+        cx.run_until_parked_with_frame();
+        cx.simulate_keystrokes("enter");
+        assert_eq!(texts(&fields, cx)[0], folder.join("git-tool").display().to_string());
 
         // A disabled field's button does nothing.
         first.update(cx, |field, cx| field.set_enabled(false, cx));

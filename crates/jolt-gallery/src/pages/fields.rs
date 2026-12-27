@@ -350,7 +350,7 @@ pub fn search_fields(_: &mut Window, cx: &mut App) -> Content {
 
 pub fn path_field(_: &mut Window, cx: &mut App) -> Content {
     let history = vec!["/usr/local".into(), "/tmp".into()];
-    let field = cx.new(|cx| PathField::new(history, "/usr/local", 40, "Open", |path| path.is_dir(), cx));
+    let field = cx.new(|cx| PathField::new(history, "/usr/local", 40, "Open", false, cx));
     Content::new(move |window, cx| {
         let (width, height) = (field.read(cx).preferred_width(window, cx), PathField::height(cx));
         field.update(cx, |field, _| field.lay_out(width));

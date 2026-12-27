@@ -94,12 +94,7 @@ fn completion_hint(cx: &App) -> SharedString {
 fn directory_field<V: 'static>(root: &Path, recent: &str, target: Option<&Path>, hidden: bool, cx: &mut Context<V>) -> Entity<PathField> {
     let history = jolt_settings::recents::entries(root, recent).into_iter().map(SharedString::from).collect();
     let target = target.map(|path| path.display().to_string()).unwrap_or_default();
-    // `FileChooserDescriptor.isFileVisible` of a chooser of folders.
-    let accepts = move |path: &Path| {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        path.is_dir() && !crate::project_view::is_ignored(&name) && (hidden || !name.starts_with('.'))
-    };
-    let field = cx.new(|cx| PathField::new(history, &target, MAX_PATH_LENGTH, "Open", accepts, cx));
+    let field = cx.new(|cx| PathField::new(history, &target, MAX_PATH_LENGTH, "Open", hidden, cx));
     cx.subscribe(&field, |_, _, _: &PathChanged, cx| cx.notify()).detach();
     field
 }

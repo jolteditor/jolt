@@ -252,7 +252,7 @@ impl GitPage {
     fn current(&self, cx: &App) -> GitOptions {
         let applied = cx.try_global::<GitOptions>().cloned().unwrap_or_default();
         GitOptions {
-            executable: self.executable.read(cx).text().trim().to_owned(),
+            executable: jolt_ui::browse_field::path(&self.executable, cx).trim().to_owned(),
             large_files_mb: Spinner::value(&self.large_files, 1., LARGEST_FILES as f64, cx).map_or(applied.large_files_mb, |mb| mb as u32),
             protected_branches: self.protected_branches.read(cx).text().to_owned(),
             ..self.options.clone()

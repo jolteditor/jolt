@@ -238,7 +238,7 @@ impl ProjectView {
         let preview = Self::preview_enabled(cx);
         if (preview || self.single_files)
             && path.metadata().is_ok_and(|m| m.is_file() && m.len() <= jolt_editor::document::INTELLISENSE_LIMIT)
-            && file_icon_for(&path) != file_types::ANY_TYPE
+            && file_icon_for(&path) != file_types::UNKNOWN
         {
             cx.emit(SelectFile { path, preview });
         }
@@ -634,7 +634,7 @@ pub(crate) fn file_cell(path: &Path, file: bool, exclusions: &Exclusions, height
     } else if height == 0. {
         // ColoredCell.preferred_width only needs icon presence. Sniff file
         // contents for painted rows, never while measuring the entire tree.
-        file_types::ANY_TYPE
+        file_types::UNKNOWN
     } else {
         file_icon_for(path)
     };

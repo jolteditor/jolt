@@ -590,10 +590,14 @@ chooses its viewer with one.
     the settings' search, the Keymap page's filter and the log's text filter.
   - Fields for a path have a browse button (`browse_field.rs`, `TextFieldWithBrowseButton`): a click, Tab and Space, or Shift+Enter
     in the field opens the system's chooser, and the path chosen goes into the field. On the Git page and System Settings.
+    The path is completed (`path_completion.rs`): ⌃Space, and typing after that, lists the folders, and the files where one can be
+    chosen, that go on with it. `~` is the user's home. Without path variables (`$HOME$`).
 - **Checked:** 47 keys and double clicks on 29 texts, text, caret and selection after each. How far a color field's digits
   scroll, for each place of the caret.
   A field with a history and its list against the reference in Islands Light and Dark: 12 pictures without differences; the order of
   ⌥↑, what is remembered, the list's place. Not checked: the list on screen.
+  The completion of a path to a file on the Git page, light: the same entries, order, size and selection as in the reference, for a
+  folder with hidden, ignored and linked files. Not checked: Windows' hidden files.
 - **Missing:** dropping text dragged from an editor or another program (gpui tells only of files); the middle click in editors on
   Linux (`EditorPasteFromX11`); field tooltips (but for the settings' search), camel-hump word
   moves, kill ring actions, the word iterator for ideographs and kana. The browse button's chooser starts in the folder used last,
@@ -3013,7 +3017,7 @@ What the language servers tell about a declaration, in a row of its own above it
 - **Works:**
   - The Copy (F5) and Move (F6) dialogs, for one or several files and folders: new name, target folder with its history, a folder
     chooser, "Open in editor". A target that isn't there is made.
-  - Path completion (⌃Space, and while typing): folders by the start of their names, Tab replaces the rest, the list beside the text.
+  - Path completion (⌃Space, and while typing after that): folders by the start of their names, Tab replaces the rest, the list beside the text.
   - Existing files: one list for a copy ("Checked files will be overwritten"); Skip or Overwrite, also for all, for a move.
   - Cut, Copy and Paste of files, with other apps too on macOS. Cut rows are grey until pasted; Escape forgets them.
   - Dragging rows onto a folder moves them, with ⌥ (Ctrl elsewhere) it copies them, both through the dialogs. The rows' image follows
