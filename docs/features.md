@@ -642,6 +642,21 @@ chooses its viewer with one.
 - **Checked:** tests, and the source of each rule; the pictures at rest against the reference.
 - **Differs:** a right or middle press on a list, a tree or a table takes the focus. IntelliJ's only selects there.
 
+#### Clicks on rows
+
+`list_selection.rs`, `tree.rs`, `checkbox_tree.rs`: what the mouse selects in lists, tables and trees.
+
+- **Works:**
+  - ⌘-click (Ctrl elsewhere) adds or removes a row, also the only one of a single selection; ⇧ selects from the anchor, ⌘⇧ adds to
+    the others. The arrow keys go on from a row just removed.
+  - A double click counts when the button is let go, within 4 pixels of the press.
+  - A middle press selects a tree's row.
+  - A click on a check box in a tree selects only its row, and a double click there opens nothing. Boxes can be disabled one by one,
+    and a tree can check by a click anywhere on a row.
+- **Checked** against the reference: 57 clicks and keys in trees, lists and tables, the selection, lead and anchor after each; 6 on
+  check boxes; the check box trees' pixels, dark and light.
+- **Missing:** `CheckBoxList`, which nothing in Jolt needs yet.
+
 #### Keyboard focus
 
 - **Works:**

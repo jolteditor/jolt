@@ -1101,6 +1101,7 @@ impl FindFiles {
             }
             jolt_ui::table::TableEvent::DoubleClicked(_) => this.open(cx),
             jolt_ui::table::TableEvent::Clicked { .. }
+            | jolt_ui::table::TableEvent::DoublePressed(_)
             | jolt_ui::table::TableEvent::CellPressed(..)
             | jolt_ui::table::TableEvent::ColumnsChanged
             | jolt_ui::table::TableEvent::Sorted(_)

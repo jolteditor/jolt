@@ -238,6 +238,15 @@ impl ListSelection {
         }
     }
 
+    /// The same with a single selection (`SINGLE_SELECTION`), where the one row can only be given up.
+    pub fn change_single(&mut self, row: usize, toggle: bool, extend: bool) {
+        match self.anchor.filter(|&anchor| extend && !self.contains(anchor)) {
+            Some(anchor) if toggle => self.remove_interval(anchor, row),
+            None if toggle && !extend && self.contains(row) => self.remove_interval(row, row),
+            _ => self.set_interval(row, row),
+        }
+    }
+
     /// The selection carried over to another list of rows: each row where `map` puts it, the rows
     /// it drops left out.
     pub fn remap(&mut self, map: impl Fn(usize) -> Option<usize>) {
@@ -819,5 +828,51 @@ mod tests {
         perform("selectAll", &mut selection, &mut view);
         assert_eq!(selection.len(), 66);
         assert_eq!((selection.anchor(), selection.lead()), (Some(3), Some(0)));
+    }
+
+    /// What the reference's lists and tables did with clicks on the rows, with the menu shortcut key and Shift.
+    #[test]
+    fn clicks_select_as_in_the_reference() {
+        const PLAIN: (bool, bool) = (false, false);
+        const TOGGLE: (bool, bool) = (true, false);
+        const EXTEND: (bool, bool) = (false, true);
+        const BOTH: (bool, bool) = (true, true);
+        type Clicks<'a> = &'a [(usize, (bool, bool), &'a [usize], usize, usize)];
+        let several: Clicks = &[
+            (2, PLAIN, &[2], 2, 2),
+            (5, EXTEND, &[2, 3, 4, 5], 5, 2),
+            (3, TOGGLE, &[2, 4, 5], 3, 3),
+            (0, BOTH, &[4, 5], 0, 3),
+            (6, EXTEND, &[3, 4, 5, 6], 6, 3),
+            (1, PLAIN, &[1], 1, 1),
+            (4, TOGGLE, &[1, 4], 4, 4),
+            (6, BOTH, &[1, 4, 5, 6], 6, 4),
+            (2, BOTH, &[1, 2, 3, 4, 5, 6], 2, 4),
+            (5, TOGGLE, &[1, 2, 3, 4, 6], 5, 5),
+            (3, BOTH, &[1, 2, 6], 3, 5),
+        ];
+        let single: Clicks = &[
+            (1, PLAIN, &[1], 1, 1),
+            (1, TOGGLE, &[], 1, 1),
+            (1, TOGGLE, &[1], 1, 1),
+            (3, TOGGLE, &[3], 3, 3),
+            (5, EXTEND, &[5], 5, 5),
+            (5, BOTH, &[5], 5, 5),
+            (5, TOGGLE, &[], 5, 5),
+            (2, BOTH, &[], 2, 5),
+            (2, EXTEND, &[2], 2, 2),
+        ];
+        for (is_single, clicks) in [(false, several), (true, single)] {
+            let mut selection = ListSelection::new();
+            for &(row, (toggle, extend), selected, lead, anchor) in clicks {
+                if is_single {
+                    selection.change_single(row, toggle, extend);
+                } else {
+                    selection.change(row, toggle, extend);
+                }
+                let state = (selection.rows().collect::<Vec<_>>(), selection.lead(), selection.anchor());
+                assert_eq!(state, (selected.to_vec(), Some(lead), Some(anchor)), "a click on {row}, toggle {toggle}, extend {extend}");
+            }
+        }
     }
 }

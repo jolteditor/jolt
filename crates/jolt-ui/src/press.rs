@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, Bounds, ClickEvent, DispatchPhase, Div, ElementId, Hitbox, HitboxBehavior, Hsla, InteractiveElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, SharedString, Stateful, Styled, WeakEntity, Window, canvas,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString, Stateful, Styled, WeakEntity, Window, canvas,
 };
 
 /// Keeps a press with another button than the left one from moving the focus: Swing's buttons and lists only take it with that one.
@@ -21,6 +21,24 @@ pub fn left_focuses<E: InteractiveElement>(element: E) -> E {
             window.prevent_default();
         }
     })
+}
+
+/// A press that is a click if the button is let go near it (`ClickListener`).
+#[derive(Default)]
+pub struct Click(Option<Point<Pixels>>);
+
+impl Click {
+    /// `ClickListener.EPS`.
+    const EPS: f32 = 4.;
+
+    pub fn press(&mut self, event: &MouseDownEvent) {
+        self.0 = Some(event.position);
+    }
+
+    pub fn release(&mut self, event: &MouseUpEvent) -> bool {
+        let near = |a: Pixels, b: Pixels| f32::from(a - b).abs() < Self::EPS;
+        self.0.take().is_some_and(|pressed| near(pressed.x, event.position.x) && near(pressed.y, event.position.y))
+    }
 }
 
 /// `UIUtil.isCloseClick` of the left button: with Shift it closes things, and does nothing on a button that has nothing to close.
@@ -137,7 +155,7 @@ pub(crate) fn ends_outside(link: Stateful<Div>, id: &ElementId, window: &mut Win
 
 #[cfg(test)]
 mod tests {
-    use gpui::{AnyElement, IntoElement, Modifiers, Point, TestAppContext, VisualTestContext, div, point, px};
+    use gpui::{AnyElement, IntoElement, Modifiers, TestAppContext, VisualTestContext, div, point, px};
 
     use super::*;
     use crate::button::tests::{Host, shown};

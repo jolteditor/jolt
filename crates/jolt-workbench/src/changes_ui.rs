@@ -31,7 +31,7 @@ pub(crate) fn inclusion_cell(
     folds: bool,
     on_toggle: impl Fn(&mut App) + 'static,
 ) -> AnyElement {
-    checkbox_cell(included, cell, row_height, |checkbox| {
+    checkbox_cell(included, true, cell, row_height, |checkbox| {
         checkbox
             .id("inclusion")
             .on_mouse_down(gpui::MouseButton::Left, move |event, _, cx| {

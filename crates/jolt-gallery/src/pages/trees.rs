@@ -107,10 +107,18 @@ pub fn checkbox_tree(_: &mut Window, cx: &mut App) -> Content {
             tree
         })
     };
-    let (regular, disabled) = (new(true), new(false));
+    let (regular, disabled, partly) = (new(true), new(false), new(true));
+    partly.update(cx, |tree, cx| ["Types", "Variables", "Code vision"].map(|node| tree.set_node_enabled(node.into(), false, cx)));
     Content::new(move |_, _| {
         let sized = |tree: &Entity<CheckboxTree<SharedString>>| div().w(px(240.)).h(px(180.)).child(tree.clone());
-        vec![section("Trees of check boxes", vec![focusable("Regular", sized(&regular)), focusable("Disabled", sized(&disabled))])]
+        vec![section(
+            "Trees of check boxes",
+            vec![
+                focusable("Regular", sized(&regular)),
+                focusable("Disabled", sized(&disabled)),
+                focusable("Boxes disabled", sized(&partly)),
+            ],
+        )]
     })
 }
 

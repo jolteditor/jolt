@@ -117,7 +117,10 @@ pub struct CellState {
 
 pub enum TableEvent {
     SelectionChanged(Option<usize>),
+    /// Two clicks on a row (`DoubleClickListener`).
     DoubleClicked(usize),
+    /// The second press of a double click.
+    DoublePressed(usize),
     /// A press on a cell, by its row and column, after the selection it made (`editCellAt`).
     CellPressed(usize, usize),
     /// A press and release on a row (`mouseClicked`), after the selection the press made.
@@ -180,6 +183,7 @@ pub struct Table {
     multiple: bool,
     /// The left button went down on a row and is still down.
     selecting: Option<Selecting>,
+    click: crate::press::Click,
     sorting: Option<Sorting>,
     row_dragging: RowDragging,
     hovered: Option<usize>,
@@ -330,6 +334,7 @@ impl Table {
             selection: ListSelection::new(),
             multiple: false,
             selecting: None,
+            click: Default::default(),
             sorting: None,
             row_dragging: RowDragging::default(),
             hovered: None,
@@ -1118,16 +1123,26 @@ impl Table {
         // Dragging a row selects no others.
         let drags = row_dragging::drags(self, window, cx);
         self.selecting = (!drags).then(|| Selecting { toggle, drag: MouseDrag::new(event.position) });
+        self.click.press(event);
         if self.multiple {
             self.change_selection(place, toggle, event.modifiers.shift, cx);
+        } else if toggle {
+            let mut selection = self.selection.clone();
+            selection.change_single(place, toggle, event.modifiers.shift);
+            self.set_selection(selection, cx);
         } else {
             self.select_place(Some(place), cx);
         }
         if let Some(column) = self.selected_column {
             cx.emit(TableEvent::CellPressed(self.row_at_place(place), column));
         }
-        // `DoubleClickListener`.
         if event.click_count == 2 {
+            cx.emit(TableEvent::DoublePressed(self.row_at_place(place)));
+        }
+    }
+
+    fn mouse_up(&mut self, place: usize, event: &gpui::MouseUpEvent, cx: &mut Context<Self>) {
+        if self.click.release(event) && event.click_count == 2 && self.enabled {
             cx.emit(TableEvent::DoubleClicked(self.row_at_place(place)));
         }
     }
@@ -1435,6 +1450,7 @@ impl Table {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| this.mouse_down(index, event, window, cx)),
             )
+            .on_mouse_up(MouseButton::Left, cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| this.mouse_up(index, event, cx)))
             .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
                 cx.emit(TableEvent::Clicked { row, modifiers: event.modifiers(), count: event.click_count() });
             }))

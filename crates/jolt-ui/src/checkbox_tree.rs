@@ -6,7 +6,7 @@
 //! A tree whose rows have check boxes (`CheckboxTree`), a parent's showing whether its children agree.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
@@ -24,8 +24,14 @@ pub const CHECKBOX_WIDTH: f32 = 24.;
 
 /// A row's cell with its check box before it: checked, clear, or the third state for none. `listen` adds what the
 /// box listens to, in all the room that it has in the row.
-pub fn checkbox_cell(checked: Option<bool>, cell: ColoredCell, row_height: f32, listen: impl FnOnce(Div) -> AnyElement) -> AnyElement {
-    let checkbox_icon = three_state_icon_path(checked, true, false);
+pub fn checkbox_cell(
+    checked: Option<bool>,
+    enabled: bool,
+    cell: ColoredCell,
+    row_height: f32,
+    listen: impl FnOnce(Div) -> AnyElement,
+) -> AnyElement {
+    let checkbox_icon = three_state_icon_path(checked, enabled, false);
     let checkbox = div()
         .absolute()
         .top_0()
@@ -60,6 +66,10 @@ struct Checks<T> {
     policy: CheckPolicy,
     roots: Vec<TreeNode<T>>,
     checked: HashMap<T, bool>,
+    /// The nodes whose boxes the user can't change (`CheckedTreeNode.setEnabled`).
+    disabled: HashSet<T>,
+    /// A click anywhere on a row checks it (`CheckPolicy.checkByRowClick`).
+    by_row: bool,
 }
 
 /// The boxes that a check changed, each with whether it is checked now (`CheckboxTreeListener.nodeStateChanged`).
@@ -213,7 +223,13 @@ impl<T: TreeId> CheckboxTree<T> {
         search_text: impl Fn(&T) -> String + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
-        let checks = Rc::new(RefCell::new(Checks { policy, roots: roots.clone(), checked: HashMap::new() }));
+        let checks = Rc::new(RefCell::new(Checks {
+            policy,
+            roots: roots.clone(),
+            checked: HashMap::new(),
+            disabled: HashSet::new(),
+            by_row: false,
+        }));
         let (shown, view) = (checks.clone(), cx.weak_entity());
         let fragments: Rc<Fragments<T>> = Rc::new(fragments);
         let shown_fragments = fragments.clone();
@@ -226,19 +242,29 @@ impl<T: TreeId> CheckboxTree<T> {
                 let cell = crate::speed_search::highlight(cell, usize::MAX, state.speed_search.as_deref());
                 let checks = shown.borrow();
                 let status = path_to(&checks.roots, &row.id).and_then(|path| checks.status(path[path.len() - 1]));
+                let (enabled, by_row) = (!checks.disabled.contains(&row.id), checks.by_row);
                 let (view, id, row_height) = (view.clone(), row.id.clone(), state.row_height);
-                let painter: crate::tree::CellPainter = Rc::new(move |_, _| {
+                let painter: crate::tree::CellPainter = Rc::new(move |window, cx| {
                     let (view, id) = (view.clone(), id.clone());
-                    // `setupMouseListener`: the press selects the row, the click toggles its box.
-                    checkbox_cell(status, cell.clone(), row_height, |checkbox| {
-                        let toggle = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                            view.update(cx, |this, cx| {
-                                if this.tree.read(cx).is_enabled() {
-                                    this.toggle(&id, cx);
-                                }
-                            })
-                            .ok();
-                        };
+                    // `setupMouseListener`: the press selects the row, the click toggles its box and selects only its row, and isn't
+                    // one that opens the row.
+                    let toggle = move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                        window.prevent_default();
+                        view.update(cx, |this, cx| {
+                            if this.tree.read(cx).is_enabled() && enabled {
+                                this.toggle(&id, cx);
+                                this.tree.update(cx, |tree, cx| tree.select_alone(id.clone(), cx));
+                            }
+                        })
+                        .ok();
+                    };
+                    if by_row {
+                        let width = CHECKBOX_WIDTH + cell.preferred_width(window, cx);
+                        let area = div().id("check-box").absolute().top_0().bottom_0().left_0().w(px(width)).on_click(toggle);
+                        let row = checkbox_cell(status, enabled, cell.clone(), row_height, IntoElement::into_any_element);
+                        return div().relative().size_full().child(row).child(area).into_any_element();
+                    }
+                    checkbox_cell(status, enabled, cell.clone(), row_height, |checkbox| {
                         checkbox.id("check-box").on_click(toggle).into_any_element()
                     })
                 });
@@ -275,6 +301,22 @@ impl<T: TreeId> CheckboxTree<T> {
 
     fn renderer_width(&self, row: &TreeRow<T>, window: &Window, cx: &App) -> f32 {
         renderer_width(row, self.tree.read(cx).layout().row_height, &*self.fragments, &self.icons, window, cx)
+    }
+
+    /// Has a click anywhere on a row check it (`CheckPolicy.checkByRowClick`).
+    pub fn check_by_row(self) -> Self {
+        self.checks.borrow_mut().by_row = true;
+        self
+    }
+
+    /// `CheckedTreeNode.setEnabled`: whether the user can change this node's box.
+    pub fn set_node_enabled(&mut self, id: T, enabled: bool, cx: &mut Context<Self>) {
+        let mut checks = self.checks.borrow_mut();
+        let changed = if enabled { checks.disabled.remove(&id) } else { checks.disabled.insert(id) };
+        drop(checks);
+        if changed {
+            self.changed(cx);
+        }
     }
 
     /// `getPathBounds`: where a row's box and text are in the window.
@@ -347,7 +389,7 @@ impl<T: TreeId> Render for CheckboxTree<T> {
                 return;
             }
             let tree = this.tree.read(cx);
-            let Some(lead) = tree.selected().cloned() else { return };
+            let Some(lead) = tree.selected().filter(|lead| !this.checks.borrow().disabled.contains(lead)).cloned() else { return };
             // The others get the state that the lead takes.
             let selection: Vec<T> = tree.selection().into_iter().filter(|id| **id != lead).cloned().collect();
             let checked = !this.is_checked(&lead);
@@ -444,7 +486,7 @@ mod tests {
     fn boxes_follow_the_policy() {
         let roots = vec![TreeNode::branch(0, vec![TreeNode::leaf(1), TreeNode::leaf(2)])];
         let policy = CheckPolicy { check_children: true, uncheck_children: true, check_parents: true, uncheck_parents: false };
-        let mut checks = Checks { policy, roots: roots.clone(), checked: HashMap::new() };
+        let mut checks = Checks { policy, roots: roots.clone(), checked: HashMap::new(), disabled: HashSet::new(), by_row: false };
         let status = |checks: &Checks<i32>| checks.status(&roots[0]);
         assert_eq!(status(&checks), Some(true));
         checks.set(&1, false);
@@ -466,5 +508,63 @@ mod tests {
         assert_eq!(status(&checks), None);
         checks.set(&2, true);
         assert_eq!((checks.is_checked(&0), status(&checks)), (false, Some(true)));
+    }
+
+    /// What the reference's tree did.
+    #[gpui::test]
+    fn a_click_on_a_box_selects_its_row_alone(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (tree, cx) = cx.add_window_view(|_, cx| {
+            let mut tree =
+                CheckboxTree::new((0..5).map(TreeNode::leaf).collect(), CheckPolicy::DEFAULT, |row| format!("row {row}").into(), cx);
+            tree.tree.update(cx, |tree, _| tree.set_multiple_selection(true));
+            tree.set_node_enabled(3, false, cx);
+            tree
+        });
+        cx.run_until_parked();
+        let doubles = Rc::new(std::cell::Cell::new(0));
+        let count = doubles.clone();
+        let inner = tree.read_with(cx, |tree, _| tree.tree.clone());
+        let _events = cx.update(|_, cx| {
+            cx.subscribe(&inner, move |_, event: &crate::tree::TreeEvent<i32>, _| {
+                if matches!(event, crate::tree::TreeEvent::Activated(_)) {
+                    count.set(count.get() + 1);
+                }
+            })
+        });
+        let (layout, depth) = inner.read_with(cx, |tree, _| (tree.layout(), tree.rows()[0].depth));
+        let place =
+            |row: i32, x: f32| gpui::point(px(layout.renderer_x(depth) + x), px(layout.inset_top + (row as f32 + 0.5) * layout.row_height));
+        let click = |at: gpui::Point<gpui::Pixels>, click_count: usize, modifiers: gpui::Modifiers, cx: &mut gpui::VisualTestContext| {
+            let button = gpui::MouseButton::Left;
+            cx.simulate_event(gpui::MouseDownEvent { position: at, click_count, button, modifiers, first_mouse: false });
+            cx.simulate_event(gpui::MouseUpEvent { position: at, click_count, button, modifiers });
+        };
+        let state = |cx: &gpui::VisualTestContext| {
+            let checked = tree.read_with(cx, |tree, _| [0, 1, 2, 3].map(|row| tree.is_checked(&row)));
+            (inner.read_with(cx, |tree, _| tree.selection().into_iter().copied().collect::<Vec<_>>()), checked, doubles.get())
+        };
+        let none = gpui::Modifiers::none();
+        let (on_box, on_text) = (10., 40.);
+        click(place(0, on_box), 1, none, cx);
+        assert_eq!(state(cx), (vec![0], [false, true, true, true], 0));
+        let toggle = cx.update(|_, cx| gpui::Modifiers::secondary_key(cx));
+        click(place(2, on_box), 1, toggle, cx);
+        assert_eq!(state(cx), (vec![2], [false, true, false, true], 0));
+        click(place(3, on_box), 1, none, cx);
+        assert_eq!(state(cx), (vec![3], [false, true, false, true], 0));
+        (1..=2).for_each(|count| click(place(1, on_box), count, none, cx));
+        assert_eq!(state(cx), (vec![1], [false, true, false, true], 0));
+        (1..=2).for_each(|count| click(place(1, on_text), count, none, cx));
+        assert_eq!(state(cx), (vec![1], [false, true, false, true], 1));
+        (1..=2).for_each(|count| click(place(3, on_box), count, none, cx));
+        assert_eq!(state(cx), (vec![3], [false, true, false, true], 1));
+        // Anywhere on a row.
+        tree.update(cx, |tree, cx| {
+            tree.checks.borrow_mut().by_row = true;
+            cx.notify();
+        });
+        click(place(0, on_text), 1, none, cx);
+        assert_eq!(state(cx), (vec![0], [true, true, false, true], 1));
     }
 }

@@ -445,6 +445,9 @@ pub struct Tree<T: TreeId> {
     /// See [`Tree::set_click_opens`], and the row pressed.
     click_opens: bool,
     pressed: Option<usize>,
+    click: crate::press::Click,
+    /// The row that a click took out of the selection, which still leads (`getLeadSelectionPath`): the keys go on from it.
+    deselected_lead: Option<T>,
     /// `TreeSpeedSearch`, whose matches the renderers mark.
     speed_search: SpeedSearch,
     /// The viewport's height at the last paint, to tell whether a row shows.
@@ -635,6 +638,8 @@ impl<T: TreeId> Tree<T> {
             search_origin: None,
             click_opens: false,
             pressed: None,
+            click: Default::default(),
+            deselected_lead: None,
             speed_search: SpeedSearch::new(Comparator::TREE),
             view_height: 0.,
             center_row: None,
@@ -966,9 +971,18 @@ impl<T: TreeId> Tree<T> {
         self.click_opens = on;
     }
 
-    fn mouse_up(&mut self, index: usize, event: &gpui::MouseUpEvent, cx: &mut Context<Self>) {
+    fn mouse_up(&mut self, index: usize, event: &gpui::MouseUpEvent, window: &Window, cx: &mut Context<Self>) {
         let pressed = self.pressed.take() == Some(index);
-        let Some(row) = self.rows.get(index).filter(|_| pressed && self.click_opens) else { return };
+        let clicked = self.click.release(event);
+        let Some(row) = self.rows.get(index).filter(|_| pressed) else { return };
+        if !self.click_opens {
+            // `DoubleClickListener`, unless the cell took the click (`InputEvent.consume`).
+            let opens = self.double_click_any_row || self.actionable(row);
+            if clicked && event.click_count == 2 && opens && !self.popup && !window.default_prevented() {
+                cx.emit(TreeEvent::Activated(row.id.clone()));
+            }
+            return;
+        }
         let scroll = f32::from(self.scroll_handle.0.borrow().base_handle.offset().x);
         let x = f32::from(event.position.x - self.origin.x) - scroll;
         if x >= self.layout().renderer_x(row.depth) {
@@ -1433,6 +1447,7 @@ impl<T: TreeId> Tree<T> {
     /// cut off at the view's edge stays where it is.
     fn set_selected(&mut self, id: Option<T>, reveal: bool, cx: &mut Context<Self>) {
         self.anchor = id.clone();
+        self.deselected_lead = None;
         if self.selected == id && self.also_selected.is_empty() {
             return;
         }
@@ -1443,6 +1458,11 @@ impl<T: TreeId> Tree<T> {
         }
         cx.emit(TreeEvent::SelectionChanged(id));
         cx.notify();
+    }
+
+    /// Selects one node, without scrolling to it (`JTree.setSelectionRow`).
+    pub(crate) fn select_alone(&mut self, id: T, cx: &mut Context<Self>) {
+        self.set_selected(Some(id), false, cx);
     }
 
     /// Selects nodes (`JTree.setSelectionPaths`, which expands their ancestors while
@@ -1461,6 +1481,7 @@ impl<T: TreeId> Tree<T> {
         self.selected = found.pop();
         self.also_selected = found;
         self.anchor = self.selected.clone();
+        self.deselected_lead = None;
         cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
         cx.notify();
     }
@@ -1526,12 +1547,27 @@ impl<T: TreeId> Tree<T> {
     /// Selects the rows from the anchor to this one, which leads (`setSelectionInterval`), or the row alone where the anchor
     /// doesn't show.
     fn extend_to(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.extend_with(index, false, cx);
+    }
+
+    /// With `adds` (the menu shortcut key too) the others stay selected, and an anchor that isn't selected takes its rows out.
+    fn extend_with(&mut self, index: usize, adds: bool, cx: &mut Context<Self>) {
         let lead = self.rows[index].id.clone();
         let anchor = self.anchor.as_ref().and_then(|anchor| self.rows.iter().position(|row| &row.id == anchor));
         let Some(anchor) = anchor else { return self.set_selected(Some(lead), false, cx) };
-        let range = anchor.min(index)..=anchor.max(index);
-        self.also_selected = self.rows[range].iter().map(|row| row.id.clone()).filter(|id| *id != lead).collect();
+        let is_anchor_selected = self.is_selected(&self.rows[anchor].id);
+        let range = &self.rows[anchor.min(index)..=anchor.max(index)];
+        let mut others: Vec<T> = Vec::new();
+        if adds {
+            others.extend(self.also_selected.drain(..).chain(self.selected.take()).filter(|id| !range.iter().any(|row| row.id == *id)));
+        }
+        if !adds || is_anchor_selected {
+            others.extend(range.iter().map(|row| row.id.clone()));
+        }
+        others.retain(|id| *id != lead);
+        self.also_selected = others;
         self.selected = Some(lead);
+        self.deselected_lead = None;
         cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
         cx.notify();
     }
@@ -1557,9 +1593,15 @@ impl<T: TreeId> Tree<T> {
         }
     }
 
+    /// `getLeadSelectionRow`.
+    fn lead_index(&self) -> Option<usize> {
+        let deselected = self.deselected_lead.as_ref().and_then(|lead| self.rows.iter().position(|row| row.id == *lead));
+        deselected.or_else(|| self.selected_index())
+    }
+
     /// `TreeAction.lineDown` and `lineUp`.
     fn step(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
-        if let Some(next) = self.step_from(self.selected_index(), down) {
+        if let Some(next) = self.step_from(self.lead_index(), down) {
             self.go_to(next, extend, cx);
         }
     }
@@ -1567,7 +1609,7 @@ impl<T: TreeId> Tree<T> {
     /// `TreeAction.pageDown` and `pageUp`: a view's rows further, less four.
     fn page(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
         let last = self.rows.len().saturating_sub(1);
-        let Some(lead) = self.selected_index() else { return self.go_to(if down { last } else { 0 }, extend, cx) };
+        let Some(lead) = self.lead_index() else { return self.go_to(if down { last } else { 0 }, extend, cx) };
         let (row_height, inset) = (self.layout.row_height, self.layout.inset_top);
         let top = inset + lead as f32 * row_height;
         let height = (self.view_height - row_height * 4.).max(1.);
@@ -1700,6 +1742,7 @@ impl<T: TreeId> Tree<T> {
         self.also_selected = self.rows.iter().map(|row| row.id.clone()).filter(|id| *id != lead).collect();
         self.selected = Some(lead);
         self.anchor = Some(anchor);
+        self.deselected_lead = None;
         cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
         cx.notify();
     }
@@ -1708,7 +1751,7 @@ impl<T: TreeId> Tree<T> {
     fn expand_selected(&mut self, _: &ExpandSelected, _: &mut Window, cx: &mut Context<Self>) {
         // `SearchField.processKeyEvent`: Left and Right close the popup and go on.
         self.hide_search(cx);
-        let Some(index) = self.selected_index() else { return self.select_index(0, cx) };
+        let Some(index) = self.lead_index() else { return self.select_index(0, cx) };
         let row = self.rows[index].clone();
         if row.leaf && self.popup {
             // A popup's leaf opens (its submenu).
@@ -1724,7 +1767,7 @@ impl<T: TreeId> Tree<T> {
     /// before it, else to the first.
     fn collapse_selected(&mut self, _: &CollapseSelected, _: &mut Window, cx: &mut Context<Self>) {
         self.hide_search(cx);
-        let Some(index) = self.selected_index() else { return self.select_index(0, cx) };
+        let Some(index) = self.lead_index() else { return self.select_index(0, cx) };
         let row = self.rows[index].clone();
         if row.expanded {
             self.set_expanded(row.id, false, cx);
@@ -1769,26 +1812,23 @@ impl<T: TreeId> Tree<T> {
         }
         // `BasicTreeUI.selectPathForEvent`: a toggle (the menu shortcut key) or an extension keeps
         // the other rows.
-        let toggle = event.modifiers.secondary(cx);
-        if self.multiple && !self.popup && (toggle || event.modifiers.shift) {
+        let (toggle, extend) = (event.modifiers.secondary(cx), event.modifiers.shift);
+        self.pressed = None;
+        if !self.popup && self.multiple && extend {
+            return self.extend_with(index, toggle, cx);
+        }
+        if !self.popup && toggle && !extend && (self.multiple || self.is_selected(&row.id)) {
             let lead = row.id.clone();
-            if event.modifiers.shift {
-                return self.extend_to(index, cx);
-            }
-            if self.is_selected(&lead) {
-                // A toggled lead hands over to another selected row.
-                if self.selected.as_ref() == Some(&lead) {
-                    self.selected = self.also_selected.pop();
-                } else {
-                    self.also_selected.retain(|id| *id != lead);
-                }
+            let deselects = self.is_selected(&lead);
+            if !deselects {
+                self.also_selected.extend(self.selected.replace(lead.clone()));
+            } else if self.selected.as_ref() == Some(&lead) {
+                self.selected = self.also_selected.pop();
             } else {
-                if let Some(previous) = self.selected.take() {
-                    self.also_selected.push(previous);
-                }
-                self.selected = Some(lead.clone());
-                self.anchor = Some(lead.clone());
+                self.also_selected.retain(|id| *id != lead);
             }
+            self.deselected_lead = deselects.then(|| lead.clone());
+            self.anchor = Some(lead);
             cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
             cx.notify();
             return;
@@ -1799,6 +1839,7 @@ impl<T: TreeId> Tree<T> {
         }
         self.set_selected(Some(row.id.clone()), false, cx);
         self.pressed = Some(index);
+        self.click.press(event);
         if self.click_opens {
             return;
         }
@@ -1811,13 +1852,20 @@ impl<T: TreeId> Tree<T> {
             }
         } else {
             let single = !self.actionable(&row) && self.single_click_dirs;
-            if self.double_click_any_row {
-                if event.click_count == 2 {
-                    cx.emit(TreeEvent::Activated(row.id));
-                }
-            } else if event.click_count == if single { 1 } else { 2 } {
+            // A node opens on press; what a double click runs waits for the release.
+            if !self.double_click_any_row && !self.actionable(&row) && event.click_count == if single { 1 } else { 2 } {
                 self.activate(index, cx);
             }
+        }
+    }
+
+    /// `MyMouseListener.mousePressed`: a middle press selects its row too, unless that is selected.
+    fn middle_mouse_down(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(id) = self.rows.get(index).map(|row| row.id.clone())
+            && self.enabled
+            && !self.is_selected(&id)
+        {
+            self.set_selected(Some(id), false, cx);
         }
     }
 
@@ -2144,7 +2192,11 @@ impl<T: TreeId> Tree<T> {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| this.mouse_down(index, event, window, cx)),
             )
-            .on_mouse_up(MouseButton::Left, cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| this.mouse_up(index, event, cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseUpEvent, window, cx| this.mouse_up(index, event, window, cx)),
+            )
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.middle_mouse_down(index, cx)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -2517,6 +2569,112 @@ mod tests {
                 assert!(!tree.is_expanded(&"editor"));
             });
         }
+    }
+
+    /// Nine rows in a window.
+    fn rows(several: bool, cx: &mut gpui::TestAppContext) -> (Entity<Tree<usize>>, &mut gpui::VisualTestContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            bind_keys(cx);
+        });
+        let (tree, cx) = cx.add_window_view(|window, cx| {
+            let mut tree = Tree::new(TreeLayout::from_theme(cx), |_, _, _, _| paint_nothing(), cx);
+            tree.set_roots((0..9).map(TreeNode::leaf).collect(), cx);
+            tree.set_multiple_selection(several);
+            window.focus(&tree.focus_handle(cx), cx);
+            tree
+        });
+        cx.run_until_parked();
+        (tree, cx)
+    }
+
+    fn row_at(tree: &Entity<Tree<usize>>, row: usize, cx: &gpui::VisualTestContext) -> Point<Pixels> {
+        let layout = tree.read_with(cx, |tree, _| tree.layout());
+        gpui::point(px(80.), px(layout.inset_top + (row as f32 + 0.5) * layout.row_height))
+    }
+
+    /// What the reference's trees did with clicks, with the menu shortcut key and Shift, and with the arrows after them.
+    #[gpui::test]
+    fn clicks_select_as_in_the_reference(cx: &mut gpui::TestAppContext) {
+        let none = gpui::Modifiers::none();
+        let toggle = cx.update(|cx| gpui::Modifiers::secondary_key(cx));
+        let shift = gpui::Modifiers::shift();
+        let both = gpui::Modifiers { shift: true, ..toggle };
+        type Steps<'a> = &'a [(Result<(usize, gpui::Modifiers), &'a str>, &'a [usize], usize)];
+        let several: Steps = &[
+            (Ok((1, none)), &[1], 1),
+            (Ok((4, toggle)), &[1, 4], 4),
+            (Ok((1, toggle)), &[4], 1),
+            (Err("down"), &[2], 2),
+            (Ok((5, none)), &[5], 5),
+            (Ok((5, toggle)), &[], 5),
+            (Err("up"), &[4], 4),
+            (Ok((2, none)), &[2], 2),
+            (Ok((5, shift)), &[2, 3, 4, 5], 2),
+            (Ok((3, toggle)), &[2, 4, 5], 3),
+            (Ok((0, both)), &[0, 4, 5], 3),
+            (Ok((6, shift)), &[3, 4, 5, 6], 3),
+            (Ok((1, none)), &[1], 1),
+            (Ok((4, toggle)), &[1, 4], 4),
+            (Ok((6, both)), &[1, 4, 5, 6], 4),
+            (Ok((2, both)), &[1, 2, 3, 4, 5, 6], 4),
+            (Ok((5, toggle)), &[1, 2, 3, 4, 6], 5),
+            (Ok((3, both)), &[1, 2, 3, 6], 5),
+        ];
+        let single: Steps = &[
+            (Ok((1, none)), &[1], 1),
+            (Ok((1, toggle)), &[], 1),
+            (Err("down"), &[2], 2),
+            (Ok((1, toggle)), &[1], 1),
+            (Ok((3, toggle)), &[3], 3),
+            (Ok((5, shift)), &[5], 5),
+            (Ok((5, both)), &[5], 5),
+            (Ok((5, toggle)), &[], 5),
+            (Ok((2, both)), &[2], 2),
+        ];
+        for (is_single, steps) in [(false, several), (true, single)] {
+            let (tree, cx) = rows(!is_single, cx);
+            for (step, selected, anchor) in steps {
+                match step {
+                    Ok((row, modifiers)) => cx.simulate_click(row_at(&tree, *row, cx), *modifiers),
+                    Err(key) => cx.simulate_keystrokes(key),
+                }
+                let state = tree.read_with(cx, |tree, _| (tree.selection().into_iter().copied().collect::<Vec<_>>(), tree.anchor));
+                assert_eq!(state, (selected.to_vec(), Some(*anchor)), "single {is_single}, after {step:?}");
+            }
+            cx.simulate_mouse_down(row_at(&tree, 4, cx), MouseButton::Middle, none);
+            assert!(tree.read_with(cx, |tree, _| tree.selection() == [&4]));
+        }
+    }
+
+    #[gpui::test]
+    fn a_double_click_opens_on_release(cx: &mut gpui::TestAppContext) {
+        let (tree, cx) = rows(false, cx);
+        let opened = Rc::new(std::cell::Cell::new(0));
+        let count = opened.clone();
+        let _events = cx.update(|_, cx| {
+            cx.subscribe(&tree, move |_, event: &TreeEvent<usize>, _| {
+                if matches!(event, TreeEvent::Activated(2)) {
+                    count.set(count.get() + 1);
+                }
+            })
+        });
+        let at = row_at(&tree, 2, cx);
+        cx.simulate_click(at, gpui::Modifiers::none());
+        let press = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_event(MouseDownEvent { position: at, click_count: 2, button: MouseButton::Left, ..Default::default() });
+        };
+        let release = |by: f32, cx: &mut gpui::VisualTestContext| {
+            let position = gpui::point(at.x + px(by), at.y);
+            cx.simulate_event(gpui::MouseUpEvent { position, click_count: 2, button: MouseButton::Left, ..Default::default() });
+        };
+        press(cx);
+        assert_eq!(opened.get(), 0);
+        release(3., cx);
+        assert_eq!(opened.get(), 1);
+        press(cx);
+        release(4., cx);
+        assert_eq!(opened.get(), 1, "the mouse went away between the press and the release");
     }
 
     #[gpui::test]

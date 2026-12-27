@@ -231,7 +231,7 @@ impl<T: TreeId> TreeTable<T> {
         match event {
             TableEvent::SelectionChanged(_) => cx.emit(TreeTableEvent::SelectionChanged),
             // `toggleClickCount` 2, for the tree's own cells.
-            TableEvent::DoubleClicked(index) => {
+            TableEvent::DoublePressed(index) => {
                 let node = row(*index);
                 if !std::mem::take(&mut self.on_arrow)
                     && self.table.read(cx).selected_column() == Some(TREE_COLUMN)

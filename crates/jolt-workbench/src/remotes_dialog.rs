@@ -122,6 +122,7 @@ impl RemotesDialog {
             TableEvent::SelectionChanged(_) => cx.notify(),
             TableEvent::Pressed
             | TableEvent::Clicked { .. }
+            | TableEvent::DoublePressed(_)
             | TableEvent::CellPressed(..)
             | TableEvent::ViewChanged
             | TableEvent::ColumnsChanged

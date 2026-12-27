@@ -118,6 +118,7 @@ pub struct JbList {
     multiple: bool,
     /// The press that goes on, which selects the row it is dragged to.
     drag: Option<MouseDrag>,
+    click: crate::press::Click,
     filter: Option<Filter>,
     search: Option<Search>,
     /// What an item says, to copy and to type (`itemToText`).
@@ -190,6 +191,7 @@ impl JbList {
             selection: ListSelection::new(),
             multiple: false,
             drag: None,
+            click: Default::default(),
             filter: None,
             search: None,
             text: None,
@@ -835,11 +837,16 @@ impl JbList {
         }
         window.focus(&self.focus_handle, cx);
         let Some(row) = self.row_at(event.position, cx) else { return };
-        let (toggle, extend) = if self.multiple { (event.modifiers.secondary(cx), event.modifiers.shift) } else { (false, false) };
+        let (toggle, extend) = (event.modifiers.secondary(cx), event.modifiers.shift);
+        self.click.press(event);
         self.drag = (!toggle && !extend).then(|| MouseDrag::new(event.position));
         // A press scrolls to nothing.
         let before = self.selection.clone();
-        self.selection.change(row, toggle, extend);
+        if self.multiple {
+            self.selection.change(row, toggle, extend);
+        } else {
+            self.selection.change_single(row, toggle, extend);
+        }
         if before != self.selection {
             cx.emit(ListSelectionChanged(self.selected()));
         }
@@ -848,7 +855,8 @@ impl JbList {
 
     fn release(&mut self, event: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.drag = None;
-        if self.enabled
+        if self.click.release(event)
+            && self.enabled
             && event.click_count > 1
             && event.click_count.is_multiple_of(2)
             && let Some(row) = self.row_at(event.position, cx)
