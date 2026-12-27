@@ -19,8 +19,9 @@ use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
 use jolt_ui::on_off_button::OnOffButton;
 use jolt_ui::pill_button::PillButton;
 use jolt_ui::segmented_button::{Segment, SegmentedButton};
+use jolt_ui::toolbar_combo::ToolbarCombo;
 use jolt_ui::toolbar_decorator::{DecoratorButton, ToolbarDecorator};
-use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme as _, current_theme};
+use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme as _, current_theme, icon};
 
 use super::{kept, open_list, say_choice, set};
 use crate::gallery::{Content, say};
@@ -247,6 +248,60 @@ pub fn other_buttons(_: &mut Window, _: &mut App) -> Content {
                     still("Off, disabled", OnOffButton::new(false).enabled(false)),
                 ],
             ),
+        ]
+    })
+}
+
+pub fn toolbar_combos(_: &mut Window, _: &mut App) -> Content {
+    Content::new(|_, cx| {
+        const LONG: &str = "workbench-with-a-long-name";
+        let highlight = cx.theme().color_or("Banner.infoBackground", 0x25324D);
+        let plain = |name: &'static str, text: &'static str| {
+            ToolbarCombo::button(name, text).takes_focus().on_click(|bounds, window, cx| {
+                choose_from(&["workbench", "gallery", "website"], bounds.bottom_left(), ListStyle::default(), window, cx)
+            })
+        };
+        let split = |name: &'static str, text: &'static str| {
+            ToolbarCombo::split(name, text).takes_focus().on_click(|_, _, cx| say("Pressed its text", cx)).on_expand(
+                |bounds, window, cx| {
+                    choose_from(&["Application", "Tests", "Server"], bounds.bottom_left(), ListStyle::default(), window, cx)
+                },
+            )
+        };
+        let folder = |combo: ToolbarCombo| combo.left_icon(icon("expui/nodes/folder.svg"), 16);
+        let both = |combo: ToolbarCombo| {
+            folder(combo).left_icon(icon("expui/nodes/class.svg"), 16).icon_gap(4).right_icon(icon("expui/nodes/method.svg"), 16)
+        };
+        vec![
+            section(
+                "Combo buttons",
+                vec![
+                    control("Regular", folder(plain("combo", "Workbench"))),
+                    control("Text only", plain("combo-text", "Workbench")),
+                    control("Icons at both ends", both(plain("combo-icons", "Workbench"))),
+                    control("Highlighted", folder(plain("combo-highlighted", "Workbench")).highlight(highlight)),
+                    control("Without a chevron", folder(plain("combo-no-chevron", "Workbench")).chevron(false)),
+                    control("Too narrow", folder(plain("combo-narrow", LONG)).width(120)),
+                    control("Far too narrow", folder(plain("combo-narrower", LONG)).width(70)),
+                    control("Disabled", folder(plain("combo-disabled", "Workbench")).enabled(false)),
+                    still("Its popup open", folder(plain("combo-open", "Workbench")).popup_shown(true)),
+                ],
+            )
+            .note("What the main toolbar shows for the project, the branch and the selected file."),
+            section(
+                "Split buttons",
+                vec![
+                    control("Regular", folder(split("split", "Workbench"))).mouse_at(12., 12.),
+                    control("Regular, over the arrow", folder(split("split-arrow", "Workbench"))).mouse_at(127., 12.),
+                    control("Text only", split("split-text", "Workbench")).mouse_at(12., 12.),
+                    control("Icon only", folder(split("split-icon", ""))).mouse_at(12., 12.),
+                    control("Icons at both ends", both(split("split-icons", "Workbench"))).mouse_at(12., 12.),
+                    control("Too narrow", folder(split("split-narrow", LONG)).width(120)).mouse_at(12., 12.),
+                    control("Disabled", folder(split("split-disabled", "Workbench")).enabled(false)).mouse_at(12., 12.),
+                    still("Its popup open", folder(split("split-open", "Workbench")).popup_shown(true)),
+                ],
+            )
+            .note("The text does something, the chevron opens a popup."),
         ]
     })
 }

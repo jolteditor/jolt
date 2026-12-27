@@ -2380,6 +2380,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`Workbench::render_tool_window`).
 - **Fork:** shorten the name first and keep the arrow.
 
+### A disabled main toolbar button only grays its text
+
+- **IntelliJ:** `ToolbarComboButtonUI` and `ToolbarSplitButtonUI` paint a disabled button's icons and chevron as ever, and only its text
+  gray. In one narrower than its shortest text, the chevron is painted over the text.
+- **Jolt:** `toolbar_combo.rs` does the same.
+- **Fork:** gray the icons and the chevron too, and leave the chevron its room.
+
 ### The main toolbar runs out of a narrow window
 
 - **IntelliJ:** below about 630 the toolbar's right part is wider than what is left, and the search and settings buttons are cut off

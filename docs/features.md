@@ -381,6 +381,19 @@ without a page (`TabbedPaneHeader`).
 - **Checked:** the gallery's Breadcrumbs page against the reference in Islands Light and Dark, 16 pictures: only glyph edges differ. Which
   crumb is under the mouse, at the arrows' tips and notches.
 
+#### Main toolbar buttons
+
+`jolt_ui::toolbar_combo` (`ToolbarCombo`): the main toolbar's wide buttons. The project, the branch and the selected file are ones.
+
+- **Works:** icons at both ends, with or without a chevron; a color of its own; the hover color, which stays while the popup is open;
+  a text that is cut to its room, down to four characters; disabled ones; the focus ring, Down, Space and Enter.
+  Split ones (`ToolbarSplitButton`): the text and the chevron light up and are clicked separately, and Down opens the popup.
+- **Missing:** HTML texts; the action that gives the main toolbar the focus, and its order of Tab (`MainToolbarFocusSupport`), so no
+  button in Jolt's toolbar takes the focus yet.
+- **Checked:** the gallery's Main toolbar buttons page against the reference in Islands Light and Dark, 90 pictures: only glyph edges
+  differ. The app's toolbar before and after: the same pixels in six states; the button's empty border is now part of it under the
+  mouse, as in IntelliJ.
+
 #### Lists of elements to mark
 
 `elements_chooser.rs` in `jolt-ui`; used by Search Everywhere's filter, whose popup never has the focus.

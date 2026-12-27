@@ -55,6 +55,7 @@ pub const PAGES: &[Page] = &[
     page!("buttons", "Buttons", BUTTONS, ["button"], buttons::buttons),
     page!("action-buttons", "Action buttons", BUTTONS, ["action_button"], buttons::action_buttons),
     page!("toolbars", "Toolbars", BUTTONS, ["action_toolbar", "toolbar_decorator"], buttons::toolbars),
+    page!("toolbar-combos", "Main toolbar buttons", BUTTONS, ["toolbar_combo"], buttons::toolbar_combos),
     page!("other-buttons", "Other buttons", BUTTONS, ["segmented_button", "pill_button", "on_off_button"], buttons::other_buttons),
     page!("links", "Links", BUTTONS, ["link_label", "hyperlink_label", "drop_down_link", "linked_label"], buttons::links),
     page!("checkboxes", "Check boxes and radio buttons", INPUTS, ["checkbox"], choices::checkboxes),

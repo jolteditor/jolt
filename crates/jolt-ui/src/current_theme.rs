@@ -213,6 +213,27 @@ pub mod main_toolbar {
             t.color_opt("MainToolbar.Dropdown.background").unwrap_or_else(|| foreground(t))
         }
     }
+
+    /// `JBUI.CurrentTheme.MainToolbar.SplitDropdown`.
+    pub mod split_dropdown {
+        use super::*;
+
+        pub fn separator_margin(t: &Theme) -> Edges<Pixels> {
+            t.insets("MainToolbar.SplitDropdown.separatorMargin", Insets::new(5, 3, 5, 3))
+        }
+
+        pub fn left_part_margin(t: &Theme) -> Edges<Pixels> {
+            t.insets("MainToolbar.SplitDropdown.leftPartMargin", Insets::new(3, 7, 3, 7))
+        }
+
+        pub fn right_part_margin(t: &Theme) -> Edges<Pixels> {
+            t.insets("MainToolbar.SplitDropdown.rightPartMargin", Insets::all(3))
+        }
+
+        pub fn separator_color(t: &Theme) -> Option<Hsla> {
+            t.color_opt("MainToolbar.separatorColor")
+        }
+    }
 }
 
 /// The items of a menu bar (`IdeaMenuUI`, `DarculaMenuItemBorder`, `JBUI.CurrentTheme.MainMenu`).

@@ -116,6 +116,7 @@ pub mod text_metrics;
 pub mod title_panel;
 pub mod titled_separator;
 pub mod tool_window_balloon;
+pub mod toolbar_combo;
 pub mod toolbar_decorator;
 pub mod tree;
 pub mod tree_state;

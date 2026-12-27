@@ -41,11 +41,15 @@ pub fn do_paint(x: f32, y: f32, width: f32, height: f32, arc: f32, bw: f32) -> V
     path
 }
 
-/// `DarculaNewUIUtil.paintComponentRectangle`: a ring `thick` wide, grown by what it is wider
-/// than `LW`, between `RoundRectangle2D`s of `arc` and of `arc - 2 * thick`.
+/// `DarculaNewUIUtil.paintComponentRectangle`: [`rounded_ring`], grown by what it is wider than `LW`.
 pub fn component_rectangle(x: f32, y: f32, width: f32, height: f32, arc: f32, thick: f32) -> Vec<Segment> {
     let grow = (thick - LW).max(0.);
-    let (x, y, width, height) = (x - grow, y - grow, width + 2. * grow, height + 2. * grow);
+    rounded_ring(x - grow, y - grow, width + 2. * grow, height + 2. * grow, arc, thick)
+}
+
+/// `DarculaNewUIUtil.drawRoundedRectangle`: a ring `thick` wide inside the rectangle, between `RoundRectangle2D`s of `arc` and of
+/// `arc - 2 * thick`.
+pub fn rounded_ring(x: f32, y: f32, width: f32, height: f32, arc: f32, thick: f32) -> Vec<Segment> {
     let inner_arc = (arc - thick * 2.).max(0.);
     let mut path = round_rectangle(x, y, width, height, arc, arc);
     path.extend(round_rectangle(x + thick, y + thick, width - thick * 2., height - thick * 2., inner_arc, inner_arc));
