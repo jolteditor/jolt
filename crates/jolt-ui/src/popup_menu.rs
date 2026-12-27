@@ -576,6 +576,8 @@ pub struct PopupMenu {
     bar_item: Option<gpui::Bounds<Pixels>>,
     /// Keeps the menu open for its toggles.
     pub(crate) toggles: Option<Toggles<MenuEntry>>,
+    /// See [`ContextMenu::follow_mouse`].
+    on_mouse_move: Option<std::rc::Rc<dyn Fn(Point<Pixels>, &mut App)>>,
 }
 
 /// Where a key that a menu of a menu bar has no use for goes: to the menu beside it (`BasicPopupMenuUI`'s `selectChild` and
@@ -611,6 +613,7 @@ impl PopupMenu {
             look: ItemLook::default(),
             bar_item: None,
             toggles: None,
+            on_mouse_move: None,
         }
     }
 
@@ -995,13 +998,15 @@ struct MenuLevel {
 impl Render for MenuLevel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let level = self.level;
-        let panel = self.menu.upgrade().and_then(|menu| {
+        let menu = self.menu.upgrade();
+        let on_mouse_move = menu.as_ref().and_then(|menu| menu.read(cx).on_mouse_move.clone());
+        let panel = menu.and_then(|menu| {
             menu.update(cx, |menu, cx| {
                 let entries = menu.level_entries(level)?.to_vec();
                 Some(menu.render_level(level, &entries, window, cx))
             })
         });
-        div().size_full().children(panel)
+        div().size_full().children(on_mouse_move.map(crate::popup_window::mouse_listener)).children(panel)
     }
 }
 
@@ -1380,6 +1385,13 @@ impl ContextMenu {
     pub fn set_toggles(&self, toggles: Toggles<MenuEntry>, cx: &mut App) {
         if let Some(OpenPopup { toggling: Toggling::Menu(popup), .. }) = &self.open {
             popup.update(cx, |popup, _| popup.toggles = Some(toggles)).ok();
+        }
+    }
+
+    /// `on_mouse_move` hears of each move of the mouse over the menu just shown, with its place on the screen.
+    pub(crate) fn follow_mouse(&self, on_mouse_move: impl Fn(Point<Pixels>, &mut App) + 'static, cx: &mut App) {
+        if let Some(OpenPopup { toggling: Toggling::Menu(popup), .. }) = &self.open {
+            popup.update(cx, |popup, _| popup.on_mouse_move = Some(std::rc::Rc::new(on_mouse_move))).ok();
         }
     }
 

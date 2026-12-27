@@ -29,7 +29,7 @@ use crate::button::Button;
 use crate::html::{self, HtmlStyle};
 use crate::link_label::LinkLabel;
 use crate::list_popup::{ListEntry, ListItem, ListPopup};
-use crate::popup_menu::ContextMenu;
+use crate::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuItem};
 use crate::shadow::{Shadow, gradient_rect};
 use crate::text_metrics::java_string_width;
 use crate::wrapped_text::{self, Run};
@@ -240,7 +240,6 @@ fn label_font(theme: &Theme) -> gpui::Font {
     crate::fonts::ui_font(&theme.ui_font_family)
 }
 
-/// `calculateContentHeight`: the height of `lines` lines of content.
 /// Text made safe for a notification's HTML content (`XmlStringUtil.escapeString`).
 pub fn escape_html(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
@@ -252,6 +251,7 @@ fn content_runs(content: &str, font: &gpui::Font, bold: &gpui::Font, color: Hsla
     html::runs(&content.replace('\n', "<br>"), &style).into_iter().map(|run| run.run).collect()
 }
 
+/// `calculateContentHeight`: the height of `lines` lines of content.
 fn content_height(lines: usize, theme: &Theme, cx: &App) -> f32 {
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
     (lines * metrics.height as usize) as f32
@@ -318,7 +318,7 @@ fn layout(notification: &Notification, expanded: bool, window: &Window, cx: &App
     let actions_width = center_width - ACTION_GAP - expand_width;
     let button_width = |index: usize| Button::width(&notification.actions[index].text, window, cx);
     let link_size = |text: &str, dropdown: bool| LinkLabel::size(text, dropdown, window, cx);
-    let more_text = "More";
+    let more_text = &more_text(cx);
     let mut items: Vec<ActionItem> = Vec::new();
     if has_actions {
         let count = notification.actions.len();
@@ -693,16 +693,21 @@ impl NotificationBalloons {
         cx: &mut Context<Self>,
     ) {
         self.menu_of = id;
+        let mouse_moved = Self::mouse_moved_in_menu(window, cx);
+        let popup = cx.new(|cx| ListPopup::new(None, entries, cx).with_on_mouse_move(mouse_moved));
+        ContextMenu::show_popup(self, |this| &mut this.menu, popup, position, None, on_choose, window, cx);
+    }
+
+    /// What a menu of a balloon's tells where on the screen the mouse is over it.
+    fn mouse_moved_in_menu(window: &Window, cx: &Context<Self>) -> impl Fn(gpui::Point<Pixels>, &mut App) + 'static {
         let (this, own) = (cx.weak_entity(), window.window_handle());
-        let mouse_moved = move |on_screen: gpui::Point<Pixels>, cx: &mut App| {
+        move |on_screen, cx| {
             own.update(cx, |_, window, cx| {
                 let position = on_screen - window.bounds().origin;
                 this.update(cx, |this, cx| this.mouse_moved(Some(position), false, cx)).ok();
             })
             .ok();
-        };
-        let popup = cx.new(|cx| ListPopup::new(None, entries, cx).with_on_mouse_move(mouse_moved));
-        ContextMenu::show_popup(self, |this| &mut this.menu, popup, position, None, on_choose, window, cx);
+        }
     }
 
     /// `NotificationBalloonActionProvider.showMorePopup`, under the "more" button.
@@ -907,12 +912,14 @@ impl NotificationBalloons {
                 }
                 ActionItem::More(hidden) => {
                     let actions: Vec<NotificationAction> = hidden.iter().map(|&index| notification.actions[index].clone()).collect();
-                    LinkLabel::new(("balloon-more-link", id), "More")
+                    let (card, (x, y, width, height)) = (balloon.bounds.clone(), (*x, *y, *width, *height));
+                    LinkLabel::new(("balloon-more-link", id), more_text(cx))
                         .color(link_color)
                         .reach(ACTION_HOVER)
-                        .icon_after("expui/general/chevronDown.svg")
-                        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                            this.show_more_actions(id, actions.clone(), event.position(), window, cx)
+                        .more_icon()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let place = card.get().origin + point(px(SHADOW + x), px(SHADOW + y));
+                            this.show_more_actions(id, actions.clone(), Bounds::new(place, gpui::size(px(width), px(height))), window, cx)
                         }))
                         .into_any_element()
                 }
@@ -1025,35 +1032,36 @@ impl NotificationBalloons {
         }
     }
 
-    /// The "More" link's popup of the actions it holds (`DropDownAction`).
+    /// The popup menu of the "More" link at `link`, with the actions that it holds (`NotificationsManagerImpl.showPopup`).
     fn show_more_actions(
         &mut self,
         id: u64,
         actions: Vec<NotificationAction>,
-        position: gpui::Point<Pixels>,
+        link: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let entries = actions
             .iter()
             .enumerate()
-            .map(|(index, action)| ListEntry::Item(ListItem::new(index.to_string(), action.text.clone())))
+            .map(|(index, action)| MenuEntry::Item(MenuItem::new(index.to_string(), action.text.clone())))
             .collect();
-        self.show_menu(
-            id,
-            entries,
-            position,
-            move |this, chosen, window, cx| {
-                let Some(action) = chosen.parse::<usize>().ok().and_then(|index| actions.get(index)) else { return };
-                (action.run)(window, cx);
-                if action.expire {
-                    this.remove(id, cx);
-                }
-            },
-            window,
-            cx,
-        );
+        let choose = move |this: &mut Self, chosen: SharedString, window: &mut Window, cx: &mut Context<Self>| {
+            let Some(action) = chosen.parse::<usize>().ok().and_then(|index| actions.get(index)) else { return };
+            (action.run)(window, cx);
+            if action.expire {
+                this.remove(id, cx);
+            }
+        };
+        self.menu_of = id;
+        ContextMenu::show(self, |this| &mut this.menu, entries, crate::inline_banner::more_menu_place(link), choose, window, cx);
+        self.menu.follow_mouse(Self::mouse_moved_in_menu(window, cx), cx);
     }
+}
+
+/// The text of the link to the actions that don't fit.
+pub(crate) fn more_text(cx: &App) -> SharedString {
+    ActionTexts::message("messages.IdeCoreBundle", "notifications.action.more", &[], cx).unwrap_or_else(|| "More".into())
 }
 
 /// The close button's area in the card (`NotificationBalloonActionProvider.layout`): its icon
@@ -1165,6 +1173,37 @@ mod tests {
             VisualTestContext::from_window(menu, cx).simulate_mouse_move(position + offset, None, Modifiers::default());
             assert_eq!(seen(cx), (hovered, None), "at {position:?}");
         }
+    }
+
+    /// "More" shows a popup menu under it (`NotificationsManagerImpl.showPopup`), whose actions let the notification expire.
+    #[gpui::test]
+    fn more_shows_the_other_actions(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (balloons, cx) = cx.add_window_view(NotificationBalloons::new);
+        let pressed = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let action = |name: &'static str| {
+            let pressed = pressed.clone();
+            NotificationAction::expiring(name, move |_, _| pressed.borrow_mut().push(name))
+        };
+        let actions = vec![action("One"), action("Two"), action("Three"), action("Four")];
+        balloons.update(cx, |balloons, cx| {
+            let notification = Notification::new("test", "Title", "Text", NotificationType::Information);
+            balloons.notify(Notification { actions, suggestion: true, ..notification }, cx);
+        });
+        cx.run_until_parked();
+        let card = balloons.read_with(cx, |balloons, _| balloons.balloons[0].bounds.get()).inset(px(SHADOW));
+        let geometry = |balloons: &NotificationBalloons, window: &Window, cx: &App| {
+            let geometry = layout(&balloons.balloons[0].notification, false, window, cx);
+            geometry.actions.into_iter().find(|(item, ..)| matches!(item, ActionItem::More(_))).expect("the link")
+        };
+        let (_, x, y, width, height) = cx.update(|window, cx| geometry(balloons.read(cx), window, cx));
+        cx.simulate_click(card.origin + point(px(x + width / 2.), px(y + height / 2.)), Modifiers::default());
+        cx.run_until_parked();
+        assert!(balloons.read_with(cx, |balloons, _| balloons.menu.is_open()));
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        assert_eq!(*pressed.borrow(), ["Three"]);
+        assert!(balloons.read_with(cx, |balloons, _| balloons.is_empty()), "it expired");
     }
 
     /// Without a menu, they go as the mouse leaves the window.

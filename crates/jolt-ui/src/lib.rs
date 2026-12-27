@@ -63,6 +63,7 @@ pub mod editor_hint;
 mod icon;
 pub mod ide_scale;
 pub mod ide_tooltip;
+pub mod inline_banner;
 pub mod input_dialog;
 pub mod input_popup;
 pub mod int_text_field;

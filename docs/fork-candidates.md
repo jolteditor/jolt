@@ -2454,6 +2454,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `Button::got_it` and `LinkLabel::icon` do the same.
 - **Fork:** draw the ring, and let the whole link answer.
 
+### An inline banner's buttons look pressed too late
+
+- **IntelliJ:** `InlineBanner.createInplaceButton` keeps the look of the mouse over a button while it is held down, and shows the pressed
+  one for 300 ms after the click. A button that takes the banner away never shows it.
+- **Jolt:** `inline_banner.rs` does the same (`CLICKED`).
+- **Fork:** look pressed while pressed, as other buttons do.
+
+### An inline banner hides links that have room
+
+- **IntelliJ:** with more than three links, `InlineBannerBase.DropDownActionLayout` shows two and puts the others into "More", however wide
+  the banner is. Buttons never go into it, and are cut off where they don't fit.
+- **Jolt:** `inline_banner.rs` does the same (`arrange`).
+- **Fork:** show as many as fit, and put buttons that don't into the menu too.
+
 ### A selected line break shows as one pixel
 
 - **IntelliJ:** Swing's text areas mark each row up to its text's end and the caret after it, so that an empty line in a selection is a

@@ -869,8 +869,7 @@ chooses its viewer with one.
   balloon, and go on the rest of it.
 - **Differs:** over a button the mouse is always an arrow (see fork-candidates).
 - **Missing:** balloons past the visible maximum are dropped; the Notifications tool window is
-  empty; the balloon's Settings opens an empty page. The "More" link opens a list popup at the mouse; IntelliJ's is a popup menu
-  under the link, and a click on the link while it shows only closes it (`NotificationsManagerImpl.showPopup`).
+  empty; the balloon's Settings opens an empty page.
 
 #### Crash reports
 
@@ -3547,6 +3546,14 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     and out, which IntelliJ has off for it as well.
   - Checked against the reference in Islands Light and Dark: 58 pictures without differences but for the edges of letters and of a
     picture's corners; the names of the keys in texts. Not checked: 1x and fractional scales.
+- **Inline banners** (`inline_banner.rs` in `jolt-ui`), so far only in the gallery:
+  - Works: information, with less weight too, success, warnings, errors and neutral ones; a text that wraps, with links that open in the
+    browser; another icon or none; links and buttons under the text; links that don't fit in a menu, "More", as are all but two of more
+    than three; buttons at the top right to close it, to configure it and with a list of options, with tooltips and their looks under the
+    mouse and once clicked.
+  - Missing: selecting and copying the text; the look that promotes a product.
+  - Checked against the reference in Islands Light and Dark: 44 pictures without differences; where the menu and the list open. Not
+    checked: the menu and the list on screen; 1x and fractional scales.
 - **Sliders** (`slider.rs` in `jolt-ui`), so far only on the Diff & Merge page:
   - Works: any range, horizontal and vertical; small and large ticks; numbers at the large ticks, or texts of its own; dragging, a press on
     the track, held too; arrows, Page Up/Down, Home and End; only the values at the ticks; the focus ring; disabled. The wheel does

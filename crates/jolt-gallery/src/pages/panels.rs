@@ -9,6 +9,8 @@ use jolt_ui::content_tab::ContentTab;
 use jolt_ui::content_tab_strip::ContentTabStrip;
 use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
 use jolt_ui::hover::Hover;
+use jolt_ui::inline_banner::InlineBanner;
+use jolt_ui::list_popup::{ListEntry, ListItem};
 use jolt_ui::scrollbar;
 use jolt_ui::splitter::Splitter;
 use jolt_ui::status_text::{StatusLine, status_lines};
@@ -18,7 +20,7 @@ use jolt_ui::{ActiveTheme as _, current_theme, islands_tab};
 
 use super::{kept, set};
 use crate::gallery::{Content, say};
-use crate::specimen::{control, opens, section, still};
+use crate::specimen::{clicked, control, hovered, opens, section, still};
 
 pub fn tabs(_: &mut Window, cx: &mut App) -> Content {
     let strip = ContentTabStrip::new(cx);
@@ -208,6 +210,68 @@ pub fn banners(_: &mut Window, _: &mut App) -> Content {
                     still("Inactive", title(TitlePanel::new("Choose Language", false).active(false), window, cx)),
                 ],
             ),
+        ]
+    })
+}
+
+pub fn inline_banners(_: &mut Window, _: &mut App) -> Content {
+    const CHANGED: &str = "The file changed on the disk.";
+    const KEPT: &str = "The changes are kept until they are committed. Untracked files are kept as well, unless they are ignored.";
+    Content::new(|_, _| {
+        let press = |what: &'static str| move |_: &mut Window, cx: &mut App| say(format!("Pressed {what}"), cx);
+        let banner = |id: &'static str, status: Status, text: &'static str, width: f32| {
+            InlineBanner::new(id, status, text, width).on_close(|_, cx| say("Closed the banner", cx))
+        };
+        let of_status = |name: &'static str, status: Status| {
+            still(name, banner(name, status, CHANGED, 360.).button("Reload", press("Reload")).link("Settings", press("Settings")))
+        };
+        let info = |id: &'static str, text: &'static str| banner(id, Status::Info, text, 360.);
+        let items = || (0..3).map(|item| ListEntry::Item(ListItem::new(item.to_string(), format!("Item {item}")))).collect();
+        let everything = info("everything", KEPT)
+            .gear("Configure", press("Configure"))
+            .menu("Options", items(), |id, _, cx| say(format!("Chose Item {id}"), cx))
+            .button("Reload", press("Reload"))
+            .link("Settings", press("Settings"))
+            .link("Learn more", press("Learn more"));
+        let more = info("more", CHANGED)
+            .link("Reload", press("Reload"))
+            .link("Compare with the disk", press("Compare with the disk"))
+            .link("Keep the changes", press("Keep the changes"));
+        let actions = ["Action 1", "Action 2", "Action 3", "Action 4", "Action 5", "Action 6", "Action 7"];
+        let many = actions.into_iter().fold(info("many", CHANGED), |banner, action| banner.link(action, press(action)));
+        let long = "Compare the changes with the file on the disk";
+        let too_long = banner("too long", Status::Info, CHANGED, 260.).link(long, press(long)).link("Settings", press("Settings"));
+        let narrow = banner("narrow", Status::Info, KEPT, 100.).button("Reload", press("Reload")).link("Settings", press("Settings"));
+        let linked = "The file is large. <a href=\"https://example.com\">Learn more</a> about the limits.";
+        vec![
+            section(
+                "Statuses",
+                vec![
+                    of_status("Information", Status::Info),
+                    of_status("Information with less weight", Status::InfoMuted),
+                    of_status("Success", Status::Success),
+                    of_status("Warning", Status::Warning),
+                    of_status("Error", Status::Error),
+                    of_status("Neutral", Status::NeutralMuted),
+                ],
+            ),
+            section(
+                "Contents",
+                vec![
+                    clicked("Text", info("text", CHANGED)).mouse_at(340., 20.),
+                    still("Long text", info("long", KEPT)),
+                    hovered("Link in the text", info("linked", linked)).mouse_at(170., 20.),
+                    still("Without a close button", info("open", CHANGED).without_close_button().link("Reload", press("Reload"))),
+                    still("Without an icon", info("plain", CHANGED).icon(None).link("Reload", press("Reload"))),
+                    still("Everything", everything),
+                    hovered("More actions than fit", more).mouse_at(258., 46.),
+                    still("Many actions", many),
+                    still("An action that does not fit", too_long),
+                    still("Narrow", narrow),
+                    still("Only actions", info("actions", "").button("Reload", press("Reload"))),
+                ],
+            )
+            .note("One is 256 wide at least."),
         ]
     })
 }

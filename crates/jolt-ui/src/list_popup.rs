@@ -1052,15 +1052,7 @@ impl ListPopup {
     }
 
     fn render_mouse_listener(&self) -> Option<impl IntoElement + use<>> {
-        let on_mouse_move = self.on_mouse_move.clone()?;
-        let listen = move |_: gpui::Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
-            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
-                if phase == gpui::DispatchPhase::Capture {
-                    on_mouse_move(window.bounds().origin + event.position, cx);
-                }
-            });
-        };
-        Some(gpui::canvas(|_, _, _| (), listen).absolute().size_0())
+        self.on_mouse_move.clone().map(crate::popup_window::mouse_listener)
     }
 
     /// A right click shows `row_menu` for the selected row.

@@ -180,6 +180,13 @@ pub fn notifications(window: &mut Window, cx: &mut App) -> Content {
     let shown = [
         ("Information", new(Notification { actions: vec![action("Update"), action("What's new")], ..information.clone() })),
         ("Suggestion", new(Notification { actions: vec![action("Update"), action("Later")], suggestion: true, ..information })),
+        (
+            "Many actions",
+            new(Notification {
+                actions: ["Reload", "Compare with the disk", "Keep the changes", "Ignore"].map(action).into(),
+                ..warning.clone()
+            }),
+        ),
         ("Warning", new(warning)),
         ("Error", new(Notification { actions: vec![action("Update project")], ..error })),
     ];

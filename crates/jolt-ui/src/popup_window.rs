@@ -141,6 +141,18 @@ pub fn beside(other: Bounds<Pixels>, size: Size<Pixels>, screen: Bounds<Pixels>)
     }
 }
 
+/// Tells `on_mouse_move` where on the screen the mouse moves over the window that this is in.
+pub(crate) fn mouse_listener(on_mouse_move: std::rc::Rc<dyn Fn(gpui::Point<Pixels>, &mut App)>) -> impl IntoElement {
+    let listen = move |_: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+        window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+            if phase == gpui::DispatchPhase::Capture {
+                on_mouse_move(window.bounds().origin + event.position, cx);
+            }
+        });
+    };
+    gpui::canvas(|_, _, _| (), listen).absolute().size_0()
+}
+
 /// The window of a popup the user moves and resizes by its content (`setMovable`, `setResizable`;
 /// see [`crate::window_mouse`]).
 pub fn resizable_options(bounds: Bounds<Pixels>, display_id: Option<gpui::DisplayId>, minimum: Size<f32>) -> gpui::WindowOptions {

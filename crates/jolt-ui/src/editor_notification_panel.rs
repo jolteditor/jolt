@@ -12,15 +12,15 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, canvas,
-    div, prelude::*, px,
+    App, ClickEvent, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
+    canvas, div, prelude::*, px,
 };
 
 use crate::current_theme::editor_tabs;
 use crate::help_tooltip::HelpTooltip;
 use crate::hyperlink_label::HyperlinkLabel;
 use crate::text_metrics::java_string_width;
-use crate::{ActiveTheme, FontMetrics, Insets, icon};
+use crate::{ActiveTheme, FontMetrics, Insets, Theme, icon};
 
 /// The icons' size.
 const ICON: f32 = 16.;
@@ -32,11 +32,54 @@ const LABEL_RIGHT: f32 = 20.;
 /// the left is as wide.
 const LINKS_GAP: f32 = 16.;
 
-/// `EditorNotificationPanel.Status`.
+/// `EditorNotificationPanel.Status`, but for the one that promotes a product.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Info,
+    /// Information that needs less emphasis.
+    InfoMuted,
+    Success,
     Warning,
+    Error,
+    /// Without an icon.
+    NeutralMuted,
+}
+
+/// A banner's icon and colors.
+pub(crate) struct Look {
+    pub icon: Option<&'static str>,
+    pub background: Hsla,
+    pub border: Hsla,
+}
+
+impl Status {
+    pub(crate) fn look(self, theme: &Theme) -> Look {
+        let or = |key: &str, light: u32, dark: u32| theme.color_or(&format!("Banner.{key}"), if theme.is_dark() { dark } else { light });
+        let info = || (or("infoBackground", 0xF5F8FE, 0x25324D), or("infoBorderColor", 0xC2D6FC, 0x35538F));
+        let muted = |key: &str, usual: Hsla| theme.color_opt(&format!("Banner.{key}")).unwrap_or(usual);
+        let (icon, (background, border)) = match self {
+            Self::Info => (Some("expui/status/info.svg"), info()),
+            Self::InfoMuted => {
+                let (background, border) = info();
+                (Some("expui/status/info.svg"), (muted("infoMutedBackground", background), muted("infoMutedBorderColor", border)))
+            }
+            Self::Success => (
+                Some("expui/status/success.svg"),
+                (or("successBackground", 0xF2FCF3, 0x253627), or("successBorderColor", 0xC5E5CC, 0x375239)),
+            ),
+            Self::Warning => (
+                Some("expui/status/warning.svg"),
+                (or("warningBackground", 0xFFFAEB, 0x3D3223), or("warningBorderColor", 0xFED277, 0x5E4D33)),
+            ),
+            Self::Error => {
+                (Some("expui/status/error.svg"), (or("errorBackground", 0xFFF7F7, 0x402929), or("errorBorderColor", 0xFAD4D8, 0x5E3838)))
+            }
+            Self::NeutralMuted => {
+                (None, (or("neutralMutedBackground", 0xF7F8F9, 0x26282C), or("neutralMutedBorderColor", 0xE9EAEE, 0x33353B)))
+            }
+        };
+        Look { icon, background, border }
+    }
 }
 
 type CloseHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -131,19 +174,8 @@ impl EditorNotificationPanel {
 impl RenderOnce for EditorNotificationPanel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let dark = theme.is_dark();
-        let or = |key: &str, light: u32, in_dark: u32| theme.color_or(key, if dark { in_dark } else { light });
-        let (image, background, border) = match self.status {
-            Status::Info => {
-                ("expui/status/info.svg", or("Banner.infoBackground", 0xF5F8FE, 0x25324D), or("Banner.infoBorderColor", 0xC2D6FC, 0x35538F))
-            }
-            Status::Warning => (
-                "expui/status/warning.svg",
-                or("Banner.warningBackground", 0xFFFAEB, 0x3D3223),
-                or("Banner.warningBorderColor", 0xFED277, 0x5E4D33),
-            ),
-        };
-        let foreground = or("Banner.foreground", 0x000000, 0xDFE1E5);
+        let Look { icon: image, background, border } = self.status.look(theme);
+        let foreground = theme.color_or("Banner.foreground", if theme.is_dark() { 0xDFE1E5 } else { 0x000000 });
         let compact = theme.is_compact();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         // The wrapper's border (`EditorNotificationPanelWrapper.configure`).
@@ -170,7 +202,7 @@ impl RenderOnce for EditorNotificationPanel {
         let arc = theme.int("Banner.arc", 12) as f32;
         let left = side + f32::from(insets.left);
         let right = side + f32::from(insets.right);
-        let text_x = left + ICON + ICON_TEXT_GAP;
+        let text_x = left + image.map_or(0., |_| ICON + ICON_TEXT_GAP);
         let close_width = if self.on_close.is_some() { 2. * LINKS_GAP + ICON } else { 0. };
         // The links (`ActionHyperlinkLabel`), against the close button's panel.
         let widths: Vec<f32> = self.links.iter().map(|link| HyperlinkLabel::width(&link.text, window, cx)).collect();
@@ -262,7 +294,7 @@ impl RenderOnce for EditorNotificationPanel {
                 // `RectanglePainter2D` with a centered stroke: the fill goes to the outline's edge.
                 false => panel.child(frame(1.).bg(background)).child(frame(0.5).border_1().border_color(border)),
             })
-            .child(div().absolute().left(px(left)).top(px(icon_y)).child(icon(image)))
+            .children(image.map(|image| div().absolute().left(px(left)).top(px(icon_y)).child(icon(image))))
             .child(label)
             .children(link_elements)
             .children(close)

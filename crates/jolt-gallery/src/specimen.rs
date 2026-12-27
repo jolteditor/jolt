@@ -18,6 +18,8 @@ pub enum State {
     Hovered,
     Pressed,
     Focused,
+    /// Right after the button was let go.
+    Clicked,
 }
 
 impl State {
@@ -26,6 +28,7 @@ impl State {
             Self::Hovered => "hovered",
             Self::Pressed => "pressed",
             Self::Focused => "focused",
+            Self::Clicked => "clicked",
         }
     }
 }
@@ -93,6 +96,16 @@ pub fn still(name: impl Into<SharedString>, element: impl IntoElement) -> Specim
 pub fn control(name: impl Into<SharedString>, element: impl IntoElement) -> Specimen {
     use State::{Focused, Hovered, Pressed};
     Specimen::new(name, element, Kind::Shown(&[Hovered, Focused, Pressed]))
+}
+
+/// Something that answers the mouse over it alone.
+pub fn hovered(name: impl Into<SharedString>, element: impl IntoElement) -> Specimen {
+    Specimen::new(name, element, Kind::Shown(&[State::Hovered]))
+}
+
+/// Something to hover and press that shows for a moment that it was clicked.
+pub fn clicked(name: impl Into<SharedString>, element: impl IntoElement) -> Specimen {
+    Specimen::new(name, element, Kind::Shown(&[State::Hovered, State::Pressed, State::Clicked]))
 }
 
 /// Something that takes the focus, and does something else than look pressed when pressed.

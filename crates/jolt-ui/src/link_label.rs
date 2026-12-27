@@ -47,8 +47,8 @@ pub struct LinkLabel {
     action: bool,
     opens_popup: bool,
     disabled: bool,
-    /// An icon after the text, a pixel lower (a drop-down link's chevron), and the gap before it.
-    icon_after: Option<(crate::Icon, f32)>,
+    /// An icon after the text, the gap before it and how much lower than usual it is.
+    icon_after: Option<(crate::Icon, f32, f32)>,
     /// How far below the baseline its line is, and the line's color without the mouse over the link and with it.
     underline: Option<(f32, Hsla, Hsla)>,
     /// The focus handle its owner focuses an action link with, and whether the link takes the focus.
@@ -126,13 +126,20 @@ impl LinkLabel {
 
     /// An icon after the text, as a drop-down link shows its chevron.
     pub fn icon_after(mut self, icon: impl Into<SharedString>) -> Self {
-        self.icon_after = Some((crate::icon(icon), ICON_GAP));
+        self.icon_after = Some((crate::icon(icon), ICON_GAP, 0.));
+        self
+    }
+
+    /// The chevron of the "More" of a notification or a banner, a pixel lower than [`Self::icon_after`]'s
+    /// (`NotificationsManagerImpl.DropDownAction`).
+    pub fn more_icon(mut self) -> Self {
+        self.icon_after = Some((crate::icon("expui/general/chevronDown.svg"), ICON_GAP, 1.));
         self
     }
 
     /// An icon after the text, with a `JLabel`'s gap before it ([`Self::size_with_icon`]).
     pub fn icon(mut self, icon: crate::Icon) -> Self {
-        self.icon_after = Some((icon, LABEL_ICON_GAP));
+        self.icon_after = Some((icon, LABEL_ICON_GAP, 0.));
         self
     }
 
@@ -211,7 +218,7 @@ impl RenderOnce for LinkLabel {
         let focus = if self.action { crate::button::take_focus(&self.id, self.focus.clone(), takes, window, cx) } else { None };
         let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active();
         let label_size = match &self.icon_after {
-            Some((_, gap)) if *gap == LABEL_ICON_GAP => Self::size_with_icon(&self.text, window, cx),
+            Some((_, gap, _)) if *gap == LABEL_ICON_GAP => Self::size_with_icon(&self.text, window, cx),
             icon => Self::size(&self.text, icon.is_some(), window, cx),
         };
         let theme = cx.theme();
@@ -257,9 +264,9 @@ impl RenderOnce for LinkLabel {
                     .child(self.text),
             )
             .children(underline.into_iter().filter(|_| !disabled))
-            .children(self.icon_after.map(|(icon, gap)| {
+            .children(self.icon_after.map(|(icon, gap, lower)| {
                 let top = icon_top(ICON_SIZE as i32, metrics.height, height as i32);
-                div().absolute().left(px(text_width + gap)).top(px(top as f32)).child(icon)
+                div().absolute().left(px(text_width + gap)).top(px(top as f32 + lower)).child(icon)
             }));
         let mut link = div()
             .id(self.id)
