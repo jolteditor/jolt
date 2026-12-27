@@ -8,10 +8,10 @@ use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::editable_table::{CellKind, EditableModel, EditableTable};
 use jolt_ui::elements_chooser::{Element, ElementsChooser};
 use jolt_ui::jb_list::{self, JbList};
-use jolt_ui::table::{CellState, Table, TableColumn, TableEvent, TableLook};
+use jolt_ui::table::{self, CellState, Table, TableColumn, TableEvent, TableLook};
 use jolt_ui::table_sorting::Sorting;
 use jolt_ui::tree;
-use jolt_ui::{ActiveTheme as _, current_theme};
+use jolt_ui::{ActiveTheme as _, current_theme, speed_search};
 
 use crate::gallery::Content;
 use crate::specimen::{draggable, focusable, section, still};
@@ -53,6 +53,11 @@ pub fn list(_: &mut Window, cx: &mut App) -> Content {
         marked: text != "Variables",
     });
     let chooser = cx.new(|cx| ElementsChooser::new(elements.to_vec(), cx));
+    let disabled_chooser = cx.new(|cx| {
+        let mut chooser = ElementsChooser::new(elements.to_vec(), cx);
+        chooser.set_enabled(false, cx);
+        chooser
+    });
     Content::new(move |_, _| {
         vec![
             section(
@@ -64,7 +69,13 @@ pub fn list(_: &mut Window, cx: &mut App) -> Content {
                     focusable("Empty", sized(240., 150., &empty)),
                 ],
             ),
-            section("Elements to mark", vec![focusable("Regular", sized(240., 150., &chooser))]),
+            section(
+                "Elements to mark",
+                vec![
+                    focusable("Regular", sized(240., 150., &chooser)).typed("a"),
+                    focusable("Disabled", sized(240., 150., &disabled_chooser)),
+                ],
+            ),
         ]
     })
 }
@@ -78,9 +89,9 @@ const COMMITS: [[&str; 3]; 5] = [
 ];
 
 fn commit_cell(row: usize, column: usize, state: CellState, _: &mut Window, cx: &mut App) -> tree::CellPainter {
-    tree::paint_element(
-        ColoredCell::new(Table::bordered_row_height(cx)).table_border().append(Fragment::new(COMMITS[row][column], state.foreground)),
-    )
+    let cell = ColoredCell::new(Table::bordered_row_height(cx)).table_border();
+    let cell = cell.append(Fragment::new(COMMITS[row][column], state.foreground));
+    table::framed_cell(tree::paint_element(speed_search::highlight(cell, 1, state.speed_search.as_deref())), state.has_focus)
 }
 
 fn commit_width(row: usize, column: usize, window: &mut Window, cx: &mut App) -> f32 {
@@ -101,8 +112,7 @@ fn commits(rows: usize, change: impl FnOnce(&mut Table, &mut Context<Table>), cx
         let mut table = Table::new(columns, commit_cell, cx);
         table.set_look(commits_look(cx));
         table.set_cell_width(commit_width);
-        table.set_search_text(|row, _| Some(COMMITS[row][0].to_owned()));
-        table.set_cell_text(|row, column, _| COMMITS[row][column].to_owned());
+        table.set_search_cells(|row, column, _| COMMITS[row][column].to_owned());
         table.set_row_count(rows, cx);
         change(&mut table, cx);
         table

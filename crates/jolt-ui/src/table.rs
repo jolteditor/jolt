@@ -37,7 +37,7 @@ use crate::row_dragging::{self, RowDragging, RowOwner};
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use crate::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
 use crate::table_header::{self, Change, ColumnSpec, HeaderDrag};
-use crate::table_sorting::{SortKey, Sorting};
+use crate::table_sorting::{RowFilter, SortKey, Sorting};
 use crate::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 use crate::{ActiveTheme, FontMetrics};
 
@@ -57,10 +57,25 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", SelectNextRow, Some(KEY_CONTEXT)),
         KeyBinding::new("enter", Enter, Some(KEY_CONTEXT)),
     ]);
-    let keys =
-        [("pageup", "scrollUpChangeSelection"), ("pagedown", "scrollDownChangeSelection")].into_iter().chain(list_selection::TABLE_KEYS);
+    let keys = [("pageup", "scrollUpChangeSelection"), ("pagedown", "scrollDownChangeSelection")];
+    let keys = keys.into_iter().chain(list_selection::TABLE_KEYS).chain(CELL_KEYS);
     cx.bind_keys(keys.map(|(key, action)| KeyBinding::new(key, TableKey { action: action.into() }, Some(KEY_CONTEXT))).collect::<Vec<_>>());
 }
+
+/// The keys that go from cell to cell (`BasicTableUI`).
+const CELL_KEYS: [(&str, &str); 11] = [
+    ("tab", "selectNextColumnCell"),
+    ("shift-tab", "selectPreviousColumnCell"),
+    ("shift-enter", "selectPreviousRowCell"),
+    ("left", "selectPreviousColumn"),
+    ("right", "selectNextColumn"),
+    ("home", "selectFirstColumn"),
+    ("end", "selectLastColumn"),
+    ("shift-left", "selectPreviousColumnExtendSelection"),
+    ("shift-right", "selectNextColumnExtendSelection"),
+    ("shift-home", "selectFirstColumnExtendSelection"),
+    ("shift-end", "selectLastColumnExtendSelection"),
+];
 
 /// The default renderer's `JLabel` border merged with `JBTableHeader`'s indent
 /// (`JBUI.Borders.empty(0, 8)`): the header text's left inset.
@@ -158,8 +173,25 @@ type CellWidth = dyn Fn(usize, usize, &mut Window, &mut App) -> f32;
 /// What a cell says, by its row and column.
 type CellText = dyn Fn(usize, usize, &App) -> String;
 
-/// A row's text for the speed search (`getElementText`).
-type SearchText = dyn Fn(usize, &App) -> Option<String>;
+/// A cell as `ColoredTableCellRenderer` and `DefaultTableCellRenderer` draw it: with a frame over it while it has the focus
+/// (`TableCellState.getBorder`).
+pub fn framed_cell(cell: crate::tree::CellPainter, has_focus: bool) -> crate::tree::CellPainter {
+    if !has_focus {
+        return cell;
+    }
+    Rc::new(move |window, cx| {
+        let color = table::focused_cell_border(cx.theme());
+        let frame = div().absolute().inset_0().border_1().border_color(color);
+        div().relative().size_full().child(cell(window, cx)).child(frame).into_any_element()
+    })
+}
+
+/// What the speed search looks through (`getElementText`): one text for each row, or that of each cell.
+#[derive(Clone)]
+enum SearchText {
+    Rows(Rc<dyn Fn(usize, &App) -> Option<String>>),
+    Cells(Rc<CellText>),
+}
 
 pub struct Table {
     columns: Vec<TableColumn>,
@@ -176,8 +208,15 @@ pub struct Table {
     enabled: bool,
     /// The columns' widths from left to right at the last layout.
     widths: Vec<f32>,
+    /// The rows that show (`JTable.getRowCount`), and all those of the model.
     row_count: usize,
+    model_rows: usize,
+    /// The model's rows that show, while the speed search leaves others out (`DefaultRowSorter.setRowFilter`).
+    filter: Option<Rc<RowFilter>>,
     selection: ListSelection,
+    /// While rows are left out, the model's rows that are selected with those among them, and the selection that shows
+    /// (`JTable.SortManager.modelSelection`), after which another selection forgets them.
+    model_selection: Option<(ListSelection, ListSelection)>,
     /// `ListSelectionModel.MULTIPLE_INTERVAL_SELECTION`: clicks with modifiers and drags select
     /// several rows.
     multiple: bool,
@@ -196,7 +235,7 @@ pub struct Table {
     empty_lines: Option<EmptyLines>,
     renderer: Rc<Renderer>,
     cell_width: Option<Rc<CellWidth>>,
-    search_text: Option<Rc<SearchText>>,
+    search_text: Option<SearchText>,
     /// See [`Self::set_cell_text`].
     cell_text: Option<Rc<CellText>>,
     /// Whether a row is one cell, the first column's, across all the columns.
@@ -261,6 +300,12 @@ pub struct TableLook {
     pub hover_selects: bool,
     /// Whether rows can be selected (`setRowSelectionAllowed`).
     pub selectable: bool,
+    /// Whether Tab goes from cell to cell, rather than on from the table (`JBTable.resetDefaultFocusTraversalKeys`), and whether Left
+    /// and Right do (not in a tree table).
+    pub tab_in_cells: bool,
+    pub arrows_in_cells: bool,
+    /// Whether Home and End go to the first and the last row, rather than along the row (`MultiStateElementsChooser.installActions`).
+    pub home_and_end_in_rows: bool,
     /// The lines after the rows and the columns (`setShowGrid`, a `JTable`'s default).
     pub grid: bool,
     /// Whether dragging in the header moves and resizes the columns (`JTableHeader`'s
@@ -284,6 +329,9 @@ impl Default for TableLook {
             list_inset: 0.,
             hover_selects: false,
             selectable: true,
+            tab_in_cells: true,
+            arrows_in_cells: true,
+            home_and_end_in_rows: false,
             grid: false,
             reorderable: true,
             resizable: true,
@@ -331,7 +379,10 @@ impl Table {
             enabled: true,
             widths: Vec::new(),
             row_count: 0,
+            model_rows: 0,
+            filter: None,
             selection: ListSelection::new(),
+            model_selection: None,
             multiple: false,
             selecting: None,
             click: Default::default(),
@@ -411,8 +462,22 @@ impl Table {
         self.cell_text = Some(Rc::new(text));
     }
 
+    /// Typing finds the rows by a text of each.
     pub fn set_search_text(&mut self, text: impl Fn(usize, &App) -> Option<String> + 'static) {
-        self.search_text = Some(Rc::new(text));
+        self.search_text = Some(SearchText::Rows(Rc::new(text)));
+    }
+
+    /// Typing finds the cells one after the other by the text of each (`TableSpeedSearch.installOn`), which is also what is copied.
+    pub fn set_search_cells(&mut self, text: impl Fn(usize, usize, &App) -> String + 'static) {
+        let text: Rc<CellText> = Rc::new(text);
+        self.cell_text.get_or_insert_with(|| text.clone());
+        self.search_text = Some(SearchText::Cells(text));
+    }
+
+    /// While something is typed only the rows it is found in show (`TableSpeedSearch.setFilteringMode`).
+    pub fn set_filtering(&mut self) {
+        self.sorting.get_or_insert_with(Sorting::none);
+        self.speed_search.set_sticky();
     }
 
     /// The background a row paints under its cells: the selection's, the hovered row's, or the
@@ -549,20 +614,21 @@ impl Table {
 
     /// The model's rows changed (`fireTableDataChanged`): the selection is cleared.
     pub fn set_row_count(&mut self, rows: usize, cx: &mut Context<Self>) {
-        self.row_count = rows;
+        self.model_rows = rows;
         self.hovered = None;
         self.selecting = None;
         if !self.selection.is_empty() {
             cx.emit(TableEvent::SelectionChanged(None));
         }
         self.selection.reset();
+        self.model_selection = None;
         self.sort(cx);
         cx.notify();
     }
 
     /// The rows became `rows` others, `map` telling where a row is among them: the selection stays with its rows.
     pub fn change_rows(&mut self, rows: usize, map: impl Fn(usize) -> Option<usize>, cx: &mut Context<Self>) {
-        self.row_count = rows;
+        self.model_rows = rows;
         self.selecting = None;
         self.hovered = self.hovered.filter(|row| *row < rows);
         self.sort_mapped(map, cx);
@@ -571,10 +637,11 @@ impl Table {
 
     /// A row was inserted at `row` (`fireTableRowsInserted`): the selection moves with its rows.
     pub fn insert_row(&mut self, row: usize, cx: &mut Context<Self>) {
-        self.row_count += 1;
+        self.model_rows += 1;
         if self.sorting.is_some() {
             self.sort_mapped(|at| Some(if at >= row { at + 1 } else { at }), cx);
         } else {
+            self.row_count = self.model_rows;
             let before = self.selection.clone();
             self.selection.insert_row(row);
             if self.selection != before {
@@ -586,7 +653,7 @@ impl Table {
 
     /// Rows were added after the last (`fireTableRowsInserted`): the selection stays.
     pub fn append_rows(&mut self, rows: usize, cx: &mut Context<Self>) {
-        self.row_count += rows;
+        self.model_rows += rows;
         self.sort_mapped(Some, cx);
         cx.notify();
     }
@@ -611,9 +678,8 @@ impl Table {
     }
 
     fn sort(&mut self, cx: &App) {
-        if let Some(sorting) = &mut self.sorting {
-            sorting.sort(self.row_count, cx);
-        }
+        let count = self.model_rows;
+        self.row_count = self.sorting.as_mut().map_or(count, |sorting| sorting.sort(count, self.filter.as_deref(), cx));
     }
 
     fn sort_mapped(&mut self, map: impl Fn(usize) -> Option<usize>, cx: &mut Context<Self>) {
@@ -624,15 +690,22 @@ impl Table {
     /// `JTable.sortedTableChanged`: sorts the rows, whose places were those of `before`, and leaves the selection with its rows, `map`
     /// telling where a row is now.
     fn keep_selection(&mut self, before: Option<Sorting>, map: impl Fn(usize) -> Option<usize>, cx: &mut Context<Self>) {
-        self.sort(cx);
         let selection = self.selection.clone();
-        let sorting = &self.sorting;
-        self.selection.remap(|place| {
-            let row = map(before.as_ref().map_or(Some(place), |before| before.row_at(place))?)?;
-            sorting.as_ref().map_or(Some(row), |sorting| sorting.place_of(row))
+        let kept = self.model_selection.take().filter(|(_, shown)| *shown == selection).map(|(rows, _)| rows);
+        let mut rows = kept.unwrap_or_else(|| {
+            let mut rows = selection.clone();
+            rows.remap(|place| before.as_ref().map_or(Some(place), |before| before.row_at(place)));
+            rows
         });
-        if self.sorting.is_some() {
+        rows.remap(map);
+        self.sort(cx);
+        self.selection = rows.clone();
+        if let Some(sorting) = &self.sorting {
+            self.selection.remap(|row| sorting.place_of(row));
             self.selection.anchor_at_lead();
+        }
+        if self.filter.is_some() {
+            self.model_selection = Some((rows, self.selection.clone()));
         }
         if self.selection != selection {
             cx.emit(TableEvent::SelectionChanged(self.selected()));
@@ -646,7 +719,12 @@ impl Table {
 
     /// The place from the top of a row of the model (`convertRowIndexToView`).
     pub fn place_of_row(&self, row: usize) -> usize {
-        self.sorting.as_ref().and_then(|sorting| sorting.place_of(row)).unwrap_or(row)
+        self.shown_place(row).unwrap_or(row)
+    }
+
+    /// The same, none for a row that the speed search leaves out.
+    fn shown_place(&self, row: usize) -> Option<usize> {
+        self.sorting.as_ref().map_or(Some(row), |sorting| sorting.place_of(row))
     }
 
     /// Lets a row be dragged onto another one that it `may_exchange` places with, which [`TableEvent::RowsExchanged`] then asks for.
@@ -780,6 +858,11 @@ impl Table {
         if self.look.header { Self::header_height(cx) } else { 0. }
     }
 
+    /// `setRowSelectionAllowed`.
+    pub fn set_selectable(&mut self, selectable: bool) {
+        self.look.selectable = selectable;
+    }
+
     /// `setSelectionMode(MULTIPLE_INTERVAL_SELECTION)`.
     pub fn set_multiple_selection(&mut self) {
         self.multiple = true;
@@ -788,6 +871,11 @@ impl Table {
     /// `JTable.getSelectedRow`: the first selected row.
     pub fn selected(&self) -> Option<usize> {
         self.selection.min().map(|place| self.row_at_place(place))
+    }
+
+    /// The model's rows that are selected (`getSelectedRows`, each through `convertRowIndexToModel`).
+    pub fn selected_rows(&self) -> Vec<usize> {
+        self.selection.rows().map(|place| self.row_at_place(place)).collect()
     }
 
     /// Whether the popup with the text to search for is open.
@@ -820,7 +908,7 @@ impl Table {
 
     /// Selects one row, or none, and shows it.
     pub fn select(&mut self, row: Option<usize>, cx: &mut Context<Self>) {
-        self.select_place(row.map(|row| self.place_of_row(row)), cx);
+        self.select_place(row.and_then(|row| self.shown_place(row)), cx);
     }
 
     fn select_place(&mut self, row: Option<usize>, cx: &mut Context<Self>) {
@@ -836,8 +924,7 @@ impl Table {
     /// `TableUtil.selectRows` and `scrollSelectionToVisible`: selects rows, and shows the first of them.
     pub fn select_rows(&mut self, rows: &[usize], cx: &mut Context<Self>) {
         let mut selection = ListSelection::new();
-        for &row in rows.iter().filter(|row| **row < self.row_count) {
-            let place = self.place_of_row(row);
+        for place in rows.iter().filter_map(|&row| self.shown_place(row)).filter(|place| *place < self.row_count) {
             selection.add_interval(place, place);
         }
         if let Some(first) = selection.min() {
@@ -1103,10 +1190,21 @@ impl Table {
         self.widths = widths;
     }
 
+    /// How many elements the speed search has in a row.
+    fn cells_searched(&self) -> usize {
+        if matches!(self.search_text, Some(SearchText::Cells(_))) { self.columns.len().max(1) } else { 1 }
+    }
+
+    /// `BasicTableUI.Actions`: the keys take the first cell of a row when no cell has the lead.
+    fn lead_column(&mut self) {
+        self.selected_column = self.selected_column.or_else(|| self.order.first().copied());
+    }
+
     fn select_previous_row(&mut self, _: &SelectPreviousRow, _: &mut Window, cx: &mut Context<Self>) {
         if self.search_navigate("up", cx) {
             return;
         }
+        self.lead_column();
         let row = self.selection.lead().map_or(0, |row| row.saturating_sub(1));
         self.select_place(Some(row), cx);
     }
@@ -1115,11 +1213,87 @@ impl Table {
         if self.search_navigate("down", cx) {
             return;
         }
+        self.lead_column();
         let row = self.selection.lead().map_or(0, |row| (row + 1).min(self.row_count.saturating_sub(1)));
         self.select_place(Some(row), cx);
     }
 
+    /// A key that goes to another cell: Tab and Shift Tab along the rows and Shift Enter up the columns, round and round, through the
+    /// selected rows alone if there are several; the others along the row, which Shift leaves its other selected rows. Whether it
+    /// is one, and there is a cell to go to.
+    fn cell_key(&mut self, action: &str, cx: &mut Context<Self>) -> bool {
+        let is_tab = action.ends_with("ColumnCell");
+        let is_arrow = action.contains("PreviousColumn") || action.contains("NextColumn");
+        let extends = action.ends_with("ExtendSelection");
+        let (rows, columns) = (self.row_count, self.columns.len());
+        if !self.enabled || !self.look.selectable || rows == 0 || columns == 0 {
+            return false;
+        }
+        if is_tab && !self.look.tab_in_cells || !is_tab && is_arrow && !self.look.arrows_in_cells {
+            return false;
+        }
+        if !extends && self.speed_search.is_active() {
+            match action {
+                "selectFirstColumn" => return self.search_navigate("home", cx),
+                "selectLastColumn" => return self.search_navigate("end", cx),
+                "selectPreviousColumn" | "selectNextColumn" => self.hide_search(cx),
+                _ => {}
+            }
+        }
+        if self.look.home_and_end_in_rows && !is_tab && !is_arrow && !action.ends_with("Cell") {
+            self.lead_column();
+            return self.perform_action(&action.replace("Column", "Row"), cx);
+        }
+        let lead = self.selection.lead().filter(|&row| row < rows);
+        let column = self.selected_column.map(|column| self.column_place(column));
+        if action.ends_with("Cell") {
+            let is_back = action.contains("Previous");
+            // The cells' places one after the other along the rows, or down the columns.
+            let (row_step, column_step) = if is_tab { (columns, 1) } else { (1, rows) };
+            // Before the first cell, or the last one, without a lead.
+            let start = match (lead, column) {
+                (Some(row), Some(column)) => (row * row_step + column * column_step) as isize,
+                (Some(row), None) if is_tab => (row * columns) as isize - isize::from(!is_back),
+                _ => -isize::from(!is_back),
+            };
+            let several = self.selection.len() > 1 || self.selection.single_row().is_some_and(|row| lead != Some(row));
+            let count = rows * columns;
+            let cells = (1..=count as isize).map(|step| {
+                let place = (start + if is_back { -step } else { step }).rem_euclid(count as isize) as usize;
+                if is_tab { (place / columns, place % columns) } else { (place % rows, place / rows) }
+            });
+            let Some((row, column)) = cells.into_iter().find(|(row, _)| !several || self.selection.contains(*row)) else { return false };
+            if several {
+                self.selection.add_interval(row, row);
+                self.scroll_handle.scroll_to_item(row, ScrollStrategy::Nearest);
+            } else {
+                self.select_place(Some(row), cx);
+            }
+            self.selected_column = Some(self.column_at_place(column));
+        } else {
+            let place = match action.trim_end_matches("ExtendSelection") {
+                "selectPreviousColumn" => column.map_or(0, |column| column.saturating_sub(1)),
+                "selectNextColumn" => column.map_or(0, |column| (column + 1).min(columns - 1)),
+                "selectFirstColumn" => 0,
+                "selectLastColumn" => columns - 1,
+                _ => return false,
+            };
+            self.selected_column = Some(self.column_at_place(place));
+            if !extends || self.selection.is_empty() {
+                self.select_place(Some(lead.unwrap_or(0)), cx);
+            }
+        }
+        cx.notify();
+        true
+    }
+
     fn table_key(&mut self, key: &TableKey, _: &mut Window, cx: &mut Context<Self>) {
+        if CELL_KEYS.iter().any(|(_, action)| key.action == *action) {
+            if !self.cell_key(&key.action, cx) {
+                cx.propagate();
+            }
+            return;
+        }
         // The page keys close the popup and go on (`SpeedSearchBase.processKeyEvent`).
         if key.action.starts_with("scroll") {
             self.hide_search(cx);
@@ -1130,6 +1304,7 @@ impl Table {
         if key.action == "selectAll" && self.multiple && self.select_all_found(cx) {
             return;
         }
+        self.lead_column();
         self.perform_action(&key.action, cx);
         if let Some(lead) = self.selection.lead().filter(|_| !self.multiple) {
             self.set_selection(ListSelection::single(lead), cx);
@@ -1570,7 +1745,10 @@ impl CopiesRows for Table {
                 let row = self.row_at_place(place);
                 Some(self.order.iter().map(|&column| text(row, column, cx)).collect::<Vec<_>>().join("\t"))
             }
-            None => self.element_text(place, cx),
+            None => match &self.search_text {
+                Some(SearchText::Rows(text)) => text(self.row_at_place(place), cx),
+                _ => None,
+            },
         };
         self.selection.rows().filter(|&place| place < self.row_count).filter_map(row_text).collect()
     }
@@ -1581,20 +1759,36 @@ impl SpeedSearchHost for Table {
         &mut self.speed_search
     }
 
+    /// `TableSpeedSearch.isSpeedSearchEnabled`: not without rows, unless what is typed left none.
     fn can_search(&self) -> bool {
-        self.search_text.is_some()
+        self.search_text.is_some() && (self.speed_search.is_active() || self.row_count > 0 && !self.columns.is_empty())
     }
 
     fn element_count(&self) -> usize {
-        self.row_count
+        self.row_count * self.cells_searched()
     }
 
     fn element_text(&self, index: usize, cx: &App) -> Option<String> {
-        self.search_text.as_ref().and_then(|text| text(self.row_at_place(index), cx))
+        match self.search_text.as_ref()? {
+            SearchText::Rows(text) => text(self.row_at_place(index), cx),
+            SearchText::Cells(text) => {
+                let columns = self.columns.len();
+                Some(text(self.row_at_place(index / columns), self.column_at_place(index % columns), cx))
+            }
+        }
     }
 
+    /// `TableSpeedSearch.getSelectedIndex`.
     fn selected_element(&self) -> Option<usize> {
-        self.selection.min()
+        let row = self.selection.min()?;
+        if !matches!(self.search_text, Some(SearchText::Cells(_))) {
+            return Some(row);
+        }
+        Some(row * self.columns.len() + self.column_place(self.selected_column?))
+    }
+
+    fn row_of_element(&self, index: usize) -> usize {
+        index / self.cells_searched()
     }
 
     fn selected_rows(&self) -> Option<&ListSelection> {
@@ -1607,7 +1801,23 @@ impl SpeedSearchHost for Table {
 
     /// `setSelectionInterval` and `TableUtil.scrollSelectionToVisible`.
     fn select_element(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.select_place(Some(index), cx);
+        if matches!(self.search_text, Some(SearchText::Cells(_))) {
+            self.selected_column = Some(self.column_at_place(index % self.columns.len()));
+        }
+        self.select_place(Some(self.row_of_element(index)), cx);
+    }
+
+    /// `TableSpeedSearchBase.onSearchFieldUpdated`.
+    fn pattern_changed(&mut self, matcher: Option<Rc<MinusculeMatcher>>, cx: &mut Context<Self>) {
+        self.filter = matcher.zip(self.search_text.clone()).map(|(matcher, text)| -> Rc<RowFilter> {
+            let columns = self.columns.len();
+            let is_found = move |text: String| matcher.matching_fragments(&text).is_some();
+            match text {
+                SearchText::Rows(text) => Rc::new(move |row, cx| text(row, cx).is_some_and(&is_found)),
+                SearchText::Cells(text) => Rc::new(move |row, cx| (0..columns).any(|column| is_found(text(row, column, cx)))),
+            }
+        });
+        self.rows_updated(cx);
     }
 }
 
@@ -2176,5 +2386,102 @@ mod tests {
         let widths = resize_columns(&[(80, 15..=100), (250, 15..=500)], 305);
         assert_eq!(widths.iter().sum::<i64>(), 305);
         assert_eq!(widths, vec![75, 230]);
+    }
+
+    /// The row and the column selected after each key, or `'` and a text typed.
+    #[gpui::test]
+    fn typing_goes_from_cell_to_cell(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Light", cx).expect("the theme");
+            bind_keys(cx);
+        });
+        const CELLS: [[&str; 2]; 4] = [["one", "red"], ["two", "green"], ["three", "orange"], ["four", "tomato"]];
+        for (keys, expected) in [
+            ("'t down down down up escape", "1.0 2.0 3.1 1.0 3.1 3.1"),
+            ("'o down down down down", "0.0 1.0 2.1 3.0 3.1"),
+            ("'z escape", "- 0.0"),
+            ("'r 'e 'd enter", "0.1 0.1 0.1 0.1"),
+            ("'t all escape", "1.0 1.0+2 1.0"),
+            ("down end 'z escape", "0.0 3.0 3.0 3.0"),
+        ] {
+            let (table, mut cx) = cx.add_window_view(|window, cx| {
+                let columns = ["a", "b"].map(|name| TableColumn::new(name, 75.));
+                let mut table = Table::new(columns.into(), |_, _, _, _, _| crate::tree::paint_nothing(), cx);
+                table.set_search_cells(|row, column, _| CELLS[row][column].to_owned());
+                table.set_multiple_selection();
+                table.set_row_count(4, cx);
+                window.focus(&table.focus_handle, cx);
+                table
+            });
+            let cx = &mut cx;
+            cx.update(|window, _| window.activate_window());
+            cx.run_until_parked_with_frame();
+            let states = keys.split(' ').map(|key| {
+                match key.strip_prefix('\'') {
+                    Some(text) => cx.simulate_input(text),
+                    None if key == "end" => _ = table.update(cx, |table, cx| table.perform_action("selectLastRow", cx)),
+                    None if key == "all" => _ = table.update(cx, |table, cx| table.select_all_found(cx)),
+                    None => cx.simulate_keystrokes(key),
+                }
+                cx.run_until_parked_with_frame();
+                table.read_with(cx, |table, _| match (table.selection.min(), table.selected_column) {
+                    (Some(row), column) => {
+                        let others = table.selection.rows().count() - 1;
+                        let others = if others > 0 { format!("+{others}") } else { String::new() };
+                        format!("{row}.{}{others}", column.map_or("-".into(), |column| column.to_string()))
+                    }
+                    _ => "-".to_owned(),
+                })
+            });
+            assert_eq!(states.collect::<Vec<_>>().join(" "), expected, "{keys}");
+        }
+    }
+
+    /// The selected rows, the lead's row and column, after each key.
+    #[gpui::test]
+    fn keys_go_from_cell_to_cell(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Light", cx).expect("the theme");
+            bind_keys(cx);
+        });
+        for (keys, expected) in [
+            ("tab tab tab tab shift-tab shift-tab shift-tab shift-tab", "0:0.0 0:0.1 1:1.0 1:1.1 1:1.0 0:0.1 0:0.0 3:3.1"),
+            ("shift-tab shift-tab", "3:3.1 3:3.0"),
+            ("right right right left left", "0:0.0 0:0.1 0:0.1 0:0.0 0:0.0"),
+            ("left", "0:0.0"),
+            ("two tab tab tab tab tab", "12:2.0 12:2.1 12:1.0 12:1.1 12:2.0 12:2.1"),
+            ("two shift-tab shift-tab shift-tab right", "12:2.0 12:1.1 12:1.0 12:2.1 2:2.1"),
+            ("two left", "12:2.0 2:2.0"),
+            ("two shift-right", "12:2.0 12:2.1"),
+            ("end tab tab tab home", "0:0.1 1:1.0 1:1.1 2:2.0 2:2.0"),
+            ("tab shift-enter shift-enter", "0:0.0 3:3.1 2:2.1"),
+        ] {
+            let (table, mut cx) = cx.add_window_view(|window, cx| {
+                let columns = ["a", "b"].map(|name| TableColumn::new(name, 75.));
+                let mut table = Table::new(columns.into(), |_, _, _, _, _| crate::tree::paint_nothing(), cx);
+                table.set_multiple_selection();
+                table.set_row_count(4, cx);
+                window.focus(&table.focus_handle, cx);
+                table
+            });
+            let cx = &mut cx;
+            cx.run_until_parked_with_frame();
+            let states = keys.split(' ').map(|key| {
+                if key == "two" {
+                    table.update(cx, |table, cx| {
+                        table.select_rows(&[1, 2], cx);
+                        table.set_selected_column(Some(0));
+                    });
+                } else {
+                    cx.simulate_keystrokes(key);
+                }
+                table.read_with(cx, |table, _| {
+                    let rows: String = table.selection.rows().map(|row| row.to_string()).collect();
+                    let cell = [table.selection.lead(), table.selected_column].map(|at| at.map_or("-".into(), |at| at.to_string()));
+                    format!("{rows}:{}", cell.join("."))
+                })
+            });
+            assert_eq!(states.collect::<Vec<_>>().join(" "), expected, "{keys}");
+        }
     }
 }

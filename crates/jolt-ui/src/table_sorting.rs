@@ -33,13 +33,21 @@ pub struct Sorting {
     most_keys: usize,
     /// The rows from the top, and the place of each row.
     rows: Vec<usize>,
-    places: Vec<usize>,
+    places: Vec<Option<usize>>,
 }
+
+/// Whether a row of the model shows (`RowFilter`).
+pub(crate) type RowFilter = dyn Fn(usize, &App) -> bool;
 
 impl Sorting {
     /// Sorts by the columns `sorts` tells, one at a time (`setMaxSortKeys(1)`), `compare` comparing by a column the two rows after it.
     pub fn new(sorts: impl Fn(usize) -> bool + 'static, compare: impl Fn(usize, usize, usize, &App) -> Ordering + 'static) -> Self {
         Self { compare: Rc::new(compare), sorts: Rc::new(sorts), keys: Vec::new(), most_keys: 1, rows: Vec::new(), places: Vec::new() }
+    }
+
+    /// The model's order, for a table that only leaves rows out.
+    pub(crate) fn none() -> Self {
+        Self::new(|_| false, |_, _, _, _| Ordering::Equal)
     }
 
     /// Sorted from the start (`SortableColumnModel.getDefaultSortKey`), if the column sorts.
@@ -74,9 +82,9 @@ impl Sorting {
         true
     }
 
-    /// Puts `count` rows in order.
-    pub(crate) fn sort(&mut self, count: usize, cx: &App) {
-        self.rows = (0..count).collect();
+    /// Puts those of `count` rows that `filter` lets through in order, and tells how many they are.
+    pub(crate) fn sort(&mut self, count: usize, filter: Option<&RowFilter>, cx: &App) -> usize {
+        self.rows = (0..count).filter(|&row| filter.is_none_or(|filter| filter(row, cx))).collect();
         self.rows.sort_by(|&row, &other| {
             let by_key = |key: &SortKey| {
                 let order = (self.compare)(key.column, row, other, cx);
@@ -84,10 +92,11 @@ impl Sorting {
             };
             self.keys.iter().map(by_key).find(|order| order.is_ne()).unwrap_or(Ordering::Equal)
         });
-        self.places = vec![0; count];
+        self.places = vec![None; count];
         for (place, &row) in self.rows.iter().enumerate() {
-            self.places[row] = place;
+            self.places[row] = Some(place);
         }
+        self.rows.len()
     }
 
     /// `convertRowIndexToModel`.
@@ -97,7 +106,7 @@ impl Sorting {
 
     /// `convertRowIndexToView`.
     pub(crate) fn place_of(&self, row: usize) -> Option<usize> {
-        self.places.get(row).copied()
+        self.places.get(row).copied().flatten()
     }
 }
 
@@ -148,7 +157,7 @@ mod tests {
             Sorting::new(|_| true, move |column, row, other, _| rows[row][column].cmp(rows[other][column])).by(0, false).most_keys(3);
         let mut order = |column: Option<usize>| {
             column.map(|column| sorting.toggle(column));
-            cx.update(|cx| sorting.sort(3, cx));
+            cx.update(|cx| sorting.sort(3, None, cx));
             (sorting.rows.iter().map(|&row| rows[row][0]).collect::<String>(), sorting.key())
         };
         let by = |column, descending| Some(SortKey { column, descending });
@@ -171,7 +180,7 @@ mod tests {
         let mut sorting = Sorting::new(|column| column < 2, compare);
         let mut order = |column: Option<usize>| {
             let toggled = column.is_none_or(|column| sorting.toggle(column));
-            cx.update(|cx| sorting.sort(5, cx));
+            cx.update(|cx| sorting.sort(5, None, cx));
             (toggled, sorting.rows.clone())
         };
         assert_eq!(order(None), (true, vec![0, 1, 2, 3, 4]));

@@ -40,17 +40,38 @@ pub struct SpeedSearch {
     matcher: Option<(String, Rc<MinusculeMatcher>)>,
     /// Where the popup was placed in the window, for an input method's candidate window.
     popup_origin: Point<Pixels>,
-    focus_lost: Option<Subscription>,
+    focus_changes: Vec<Subscription>,
+    /// The search goes on without the focus and after the keys that end others, until Escape (`isStickySearch`).
+    sticky: bool,
+    /// The text of a sticky search while the component doesn't have the focus (`SEARCH_TEXT_KEY`).
+    kept: Option<String>,
+    /// The pattern the host was last told (`myLastPattern`).
+    pattern: String,
 }
 
 impl SpeedSearch {
     pub fn new(comparator: Comparator) -> Self {
-        Self { comparator, popup: None, matcher: None, popup_origin: Point::default(), focus_lost: None }
+        Self {
+            comparator,
+            popup: None,
+            matcher: None,
+            popup_origin: Point::default(),
+            focus_changes: Vec::new(),
+            sticky: false,
+            kept: None,
+            pattern: String::new(),
+        }
     }
 
-    /// Whether the popup shows (`isPopupActive`).
+    /// For a component that shows only what matches (`TableSpeedSearchBase.setFilteringMode`): the search goes on without the focus and
+    /// after Enter, Left, Right and the page keys, until Escape.
+    pub fn set_sticky(&mut self) {
+        self.sticky = true;
+    }
+
+    /// Whether the popup shows, or will again with the focus (`isPopupActive`).
     pub fn is_active(&self) -> bool {
-        self.popup.is_some()
+        self.popup.is_some() || self.kept.is_some()
     }
 
     /// The pattern while the popup shows.
@@ -60,7 +81,7 @@ impl SpeedSearch {
 
     /// The matcher while the popup shows, for the renderers to mark the matches.
     pub fn shown_matcher(&self) -> Option<Rc<MinusculeMatcher>> {
-        self.popup.as_ref().and(self.matcher.as_ref()).map(|(_, matcher)| matcher.clone())
+        self.matcher.as_ref().filter(|_| self.is_active()).map(|(_, matcher)| matcher.clone())
     }
 
     pub(crate) fn popup_mut(&mut self) -> Option<&mut SearchPopup> {
@@ -105,19 +126,29 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
 
     fn set_selected_rows(&mut self, _: ListSelection, _: &mut Context<Self>) {}
 
+    /// The row an element is in.
+    fn row_of_element(&self, index: usize) -> usize {
+        index
+    }
+
+    /// The pattern of a sticky search changed (`onSearchFieldUpdated`); without one there is no matcher.
+    fn pattern_changed(&mut self, _: Option<Rc<MinusculeMatcher>>, _: &mut Context<Self>) {}
+
     /// `MySelectAllAction` of `ListSpeedSearch` and `TableSpeedSearch`, which has Select All's shortcut while the popup shows: selects
     /// the matches or, if they are what is selected, the anchor alone and then the first match from it. Returns whether the popup shows.
     fn select_all_found(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(selection) = self.selected_rows().cloned() else { return false };
         let Some(text) = self.speed_search().text().map(|text| text.trim().to_owned()) else { return false };
-        let matching: Vec<usize> = (0..self.element_count()).filter(|&index| self.element_matches(index, &text, cx)).collect();
+        let matching = (0..self.element_count()).filter(|&index| self.element_matches(index, &text, cx));
+        let mut matching: Vec<usize> = matching.collect::<Vec<_>>().into_iter().map(|index| self.row_of_element(index)).collect();
+        matching.dedup();
         let Some(&first) = matching.first() else { return true };
         if selection.rows().eq(matching.iter().copied()) {
             self.set_selected_rows(ListSelection::single(selection.anchor().unwrap_or(first)), cx);
             let found = self.find_element(&text, cx);
             self.update_search_selection(found, cx);
         } else {
-            let anchor = self.find_element(&text, cx).unwrap_or(first);
+            let anchor = self.find_element(&text, cx).map_or(first, |index| self.row_of_element(index));
             self.set_selected_rows(ListSelection::of(matching, anchor), cx);
         }
         true
@@ -197,22 +228,63 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
             window.focus(&focus, cx);
         }
         self.speed_search().popup = Some(SearchPopup::new(text));
-        let found = self.find_element(text, cx);
-        self.update_search_selection(found, cx);
-        if self.speed_search().focus_lost.is_none() {
+        self.speed_search().kept = None;
+        self.search_text_changed(!text.is_empty(), cx);
+        if self.speed_search().focus_changes.is_empty() {
             let focus = self.focus_handle(cx);
-            self.speed_search().focus_lost = Some(cx.on_blur(&focus, window, |this, _, cx| this.hide_search(cx)));
+            let lost = cx.on_blur(&focus, window, |this, _, cx| this.search_focus_lost(cx));
+            let gained = cx.on_focus(&focus, window, |this, window, cx| {
+                if let Some(text) = this.speed_search().kept.clone() {
+                    this.start_search(&text, window, cx);
+                }
+            });
+            self.speed_search().focus_changes = vec![lost, gained];
         }
-        self.start_search_blink(cx);
     }
 
-    /// `hidePopup`: the popup goes, and with it the renderers' highlights.
+    /// `manageSearchPopup(null)` by a key that goes on to the component: the popup goes, and with it the renderers' highlights,
+    /// unless the search is a sticky one.
     fn hide_search(&mut self, cx: &mut Context<Self>) {
         let search = self.speed_search();
-        if search.popup.take().is_some() {
+        if !search.sticky && search.popup.take().is_some() {
             search.matcher = None;
             cx.notify();
         }
+    }
+
+    /// `focusLost`: a sticky search keeps its text, and what matches.
+    fn search_focus_lost(&mut self, cx: &mut Context<Self>) {
+        let search = self.speed_search();
+        let Some(popup) = search.popup.take() else { return };
+        search.kept = Some(popup.text().to_owned()).filter(|text| search.sticky && !text.is_empty());
+        if search.kept.is_none() {
+            search.matcher = None;
+        }
+        cx.notify();
+    }
+
+    /// Escape (`hidePopup`, then `SearchPopup.processKeyEvent`, which looks for the empty text): ends the search, and selects the
+    /// first element when none is selected; of several selected rows of a list or a table the first stays selected.
+    fn cancel_search(&mut self, cx: &mut Context<Self>) {
+        let search = self.speed_search();
+        (search.popup, search.kept) = (None, None);
+        self.tell_pattern(cx);
+        let found = self.find_element("", cx);
+        self.update_search_selection(found, cx);
+        self.speed_search().matcher = None;
+        cx.notify();
+    }
+
+    /// `updateLastPattern`.
+    fn tell_pattern(&mut self, cx: &mut Context<Self>) {
+        let search = self.speed_search();
+        let pattern = search.text().unwrap_or_default().to_owned();
+        if !search.sticky || pattern == search.pattern {
+            return;
+        }
+        search.pattern.clone_from(&pattern);
+        let matcher = (!pattern.is_empty()).then(|| search.matcher(&pattern));
+        self.pattern_changed(matcher, cx);
     }
 
     /// The field's caret blinks (`TextField.caretBlinkRate`), starting over after each change.
@@ -237,9 +309,16 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
     }
 
     /// The pattern changed: find from the selection again (`processKeyEvent` with no navigation
-    /// key: `findElement`).
-    fn search_text_changed(&mut self, cx: &mut Context<Self>) {
+    /// key: `findElement`). What was `inserted` is looked for among the rows that showed before too (`PlainDocument.insertString`).
+    fn search_text_changed(&mut self, inserted: bool, cx: &mut Context<Self>) {
         let Some(text) = self.speed_search().text().map(str::to_owned) else { return };
+        if inserted
+            && self.speed_search().sticky
+            && let Some(index) = self.find_element(&text, cx)
+        {
+            self.select_element(index, cx);
+        }
+        self.tell_pattern(cx);
         let found = self.find_element(&text, cx);
         self.update_search_selection(found, cx);
         self.start_search_blink(cx);
@@ -299,7 +378,7 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
     /// Escape while the popup shows hides it (`hidePopup`), and goes no further.
     fn speed_search_escape(&mut self, _: &SpeedSearchEscape, _: &mut Window, cx: &mut Context<Self>) {
         if self.speed_search().is_active() {
-            self.hide_search(cx);
+            self.cancel_search(cx);
         } else {
             cx.propagate();
         }
@@ -308,9 +387,8 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
     /// A plain Backspace: the pattern's last character while the popup shows, else the keymap's action.
     fn speed_search_backspace(&mut self, _: &SpeedSearchBackspace, _: &mut Window, cx: &mut Context<Self>) {
         let Some(popup) = &mut self.speed_search().popup else { return cx.propagate() };
-        if popup.backspace() {
-            self.search_text_changed(cx);
-        }
+        popup.backspace();
+        self.search_text_changed(false, cx);
     }
 
     /// The delete-last-word action, enabled while the popup shows a pattern; the shortcut goes on
@@ -325,7 +403,7 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
     fn delete_search_word(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(popup) = self.speed_search().popup.as_mut().filter(|popup| !popup.text().is_empty()) else { return false };
         if popup.delete_last_word() {
-            self.search_text_changed(cx);
+            self.search_text_changed(false, cx);
         }
         true
     }
@@ -393,12 +471,13 @@ impl<H: SpeedSearchHost> InputHandler for SpeedSearchInput<H> {
     /// a composition (`processInputMethodEvent`: anything but a space).
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut App) {
         self.0.update(cx, |host, cx| {
-            if !host.can_search() || text.is_empty() {
+            // Enter goes on to the component, and isn't text.
+            if !host.can_search() || text.chars().all(char::is_control) {
                 return;
             }
             if let Some(popup) = &mut host.speed_search().popup {
                 popup.compose(text, false);
-                host.search_text_changed(cx);
+                host.search_text_changed(true, cx);
             } else if text.chars().next().is_some_and(starts_search) {
                 host.start_search(text, window, cx);
             }
@@ -427,7 +506,7 @@ impl<H: SpeedSearchHost> InputHandler for SpeedSearchInput<H> {
             }
             if let Some(popup) = &mut host.speed_search().popup {
                 popup.compose(text, true);
-                host.search_text_changed(cx);
+                host.search_text_changed(true, cx);
             }
         });
     }

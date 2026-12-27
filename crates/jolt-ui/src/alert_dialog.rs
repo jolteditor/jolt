@@ -67,6 +67,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("right", FocusNextButton, Some(KEY_CONTEXT)),
         KeyBinding::new("tab", crate::dialog::FocusNextComponent, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-tab", crate::dialog::FocusPreviousComponent, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-tab", crate::dialog::FocusNextComponent, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-tab", crate::dialog::FocusPreviousComponent, Some(KEY_CONTEXT)),
     ]);
 }
 

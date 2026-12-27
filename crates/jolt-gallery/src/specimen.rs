@@ -22,6 +22,8 @@ pub enum State {
     Clicked,
     /// The button still down, somewhere else ([`Specimen::then_mouse_at`]).
     Dragged,
+    /// With the focus, after something was typed ([`Specimen::typed`]).
+    Typed,
 }
 
 impl State {
@@ -32,6 +34,7 @@ impl State {
             Self::Focused => "focused",
             Self::Clicked => "clicked",
             Self::Dragged => "dragged",
+            Self::Typed => "typed",
         }
     }
 }
@@ -59,11 +62,12 @@ pub struct Specimen {
     focus: Option<FocusHandle>,
     /// Where the mouse goes in what the specimen opened, or while the button is down, from the specimen's corner.
     then_mouse: Option<Point<Pixels>>,
+    typed: Option<&'static str>,
 }
 
 impl Specimen {
     fn new(name: impl Into<SharedString>, element: impl IntoElement, kind: Kind) -> Self {
-        Self { name: name.into(), element: element.into_any_element(), kind, mouse: None, focus: None, then_mouse: None }
+        Self { name: name.into(), element: element.into_any_element(), kind, mouse: None, focus: None, then_mouse: None, typed: None }
     }
 }
 
@@ -162,6 +166,11 @@ impl Specimen {
         Self { then_mouse: Some(point(px(x), px(y))), ..self }
     }
 
+    /// Has a capture run type something into it, for one more picture.
+    pub fn typed(self, text: &'static str) -> Self {
+        Self { typed: Some(text), ..self }
+    }
+
     /// Has a capture run focus `focus`, for a component that Tab passes over.
     pub fn focused_by(self, focus: FocusHandle) -> Self {
         Self { focus: Some(focus), ..self }
@@ -209,6 +218,7 @@ pub struct Placed {
     /// What to focus instead.
     pub own_focus: Option<FocusHandle>,
     then_mouse: Option<Point<Pixels>>,
+    pub typed: Option<&'static str>,
 }
 
 impl Placed {
@@ -286,7 +296,7 @@ impl Section {
         let note = self.note.map(|note| div().w(px(width)).text_color(info).child(note));
         let one = specimens.shows_one();
         let shown = self.specimens.into_iter().map(|specimen| {
-            let Specimen { name, element, kind, mouse, focus: own_focus, then_mouse } = specimen;
+            let Specimen { name, element, kind, mouse, focus: own_focus, then_mouse, typed } = specimen;
             let key = key(&self.title, &name);
             let holder = div().relative().flex_none().when(specimens.hides(&key), |holder| holder.invisible());
             let holder = match &specimens.0 {
@@ -301,6 +311,7 @@ impl Section {
                         focus: focus.clone(),
                         own_focus,
                         then_mouse,
+                        typed,
                     };
                     let record = record.clone();
                     let place = move |bounds, _: &mut Window, _: &mut App| record.borrow_mut().placed.push(Placed { bounds, ..placed });

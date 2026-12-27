@@ -200,6 +200,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-shift-enter", ShowOptions, Some(KEY_CONTEXT)),
         KeyBinding::new("tab", FocusNextComponent, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-tab", FocusPreviousComponent, Some(KEY_CONTEXT)),
+        // Swing's other keys for them, for a component that takes Tab itself, such as a table.
+        KeyBinding::new("ctrl-tab", FocusNextComponent, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-tab", FocusPreviousComponent, Some(KEY_CONTEXT)),
     ]);
 }
 

@@ -1209,6 +1209,11 @@ impl SpeedSearchHost for Switcher {
         self.change(side, cx, |selection, viewport| list_selection::change_selection(selection, viewport, row, false, false));
     }
 
+    /// The shortcut registered on the popup (`hideSpeedSearchOrPopup`), ahead of the speed search's own keys.
+    fn cancel_search(&mut self, cx: &mut Context<Self>) {
+        self.hide_search(cx);
+    }
+
     /// `SwitcherSpeedSearch.findElement`: the best match of the list with the focus, else of the other.
     fn find_element(&mut self, pattern: &str, cx: &App) -> Option<usize> {
         let files = self.files.shown.len();

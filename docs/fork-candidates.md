@@ -2893,3 +2893,17 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   all, and Enter does nothing on an option in the find bar while it opens the results in Find in Files.
 - **Jolt:** the same (`search_bar.rs`, `traverse_focus`; `find_files.rs`, `focus_order`).
 - **Fork:** the order of the layout, with the previous, next, filter and more buttons in it.
+
+### Tab is caught in a table
+
+- **IntelliJ:** Tab goes from cell to cell and round again, also where no cell can be edited; only ⌃Tab leaves
+  (`BasicTableUI`, `JBTable`). Some tables give Tab back one by one (`JBTable.resetDefaultFocusTraversalKeys`).
+- **Jolt:** `table.rs` (`cell_key`, `TableLook::tab_in_cells`).
+- **Fork:** let Tab leave a table without cells to edit.
+
+### Escape in a speed search changes the selection
+
+- **IntelliJ:** Escape looks for the empty text once more (`SpeedSearchBase`), so that a list or a table with several selected rows
+  keeps one, and one without a selection gets its first row selected.
+- **Jolt:** `speed_search/host.rs` (`cancel_search`).
+- **Fork:** close the popup and leave the selection.

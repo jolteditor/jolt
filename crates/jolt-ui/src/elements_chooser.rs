@@ -6,9 +6,10 @@
 // - platform/util/ui/src/com/intellij/ui/TableUtil.java (setupCheckboxColumn)
 
 //! A list of elements to mark (`ElementsChooser`): a table with a check box and an element in each
-//! row, those not marked greyed. Space marks the selected ones. The speed search that filters them isn't ported.
+//! row, those not marked greyed. Space marks the selected ones. While something is typed only the elements it is
+//! found in show.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
@@ -20,6 +21,7 @@ use crate::ActiveTheme;
 use crate::checkbox;
 use crate::colored_text::{ColoredCell, Fragment};
 use crate::current_theme::table;
+use crate::name_matcher::MinusculeMatcher;
 use crate::table::{Table, TableColumn, TableLook};
 
 /// The scroll pane's preferred size (`JBUI.size(100, 155)`).
@@ -42,6 +44,7 @@ pub struct MarksChanged;
 pub struct ElementsChooser {
     elements: Rc<RefCell<Vec<Element>>>,
     table: Entity<Table>,
+    enabled: Rc<Cell<bool>>,
 }
 
 impl EventEmitter<MarksChanged> for ElementsChooser {}
@@ -50,19 +53,24 @@ impl ElementsChooser {
     pub fn new(elements: Vec<Element>, cx: &mut Context<Self>) -> Self {
         let count = elements.len();
         let elements = Rc::new(RefCell::new(elements));
-        let (shown, measured, copied) = (elements.clone(), elements.clone(), elements.clone());
+        let [shown, measured, copied, searched] = std::array::from_fn(|_| elements.clone());
+        let enabled = Rc::new(Cell::new(true));
+        let is_enabled = enabled.clone();
         let this = cx.weak_entity();
         let table = cx.new(|cx| {
             let mut table = Table::new(
                 vec![TableColumn::new("", CHECK_COLUMN_WIDTH), TableColumn::new("", 0.)],
                 move |row, column, state, _, cx| {
                     let Some(element) = shown.borrow().get(row).cloned() else { return crate::tree::paint_nothing() };
+                    let enabled = is_enabled.get();
                     if column > 0 {
-                        return crate::tree::paint_element(element_cell(&element, state.selected, state.foreground, cx));
+                        let matcher = state.speed_search.as_deref();
+                        let cell = element_cell(&element, enabled, state.selected, state.foreground, matcher, cx);
+                        return crate::table::framed_cell(crate::tree::paint_element(cell), state.has_focus);
                     }
                     let this = this.clone();
                     Rc::new(move |_, cx| {
-                        let icon = checkbox::icon_path(false, element.marked, true, false);
+                        let icon = checkbox::icon_path(false, element.marked, enabled, false);
                         // `BooleanTableCellRenderer`: centered both ways, without a border.
                         let left = ((CHECK_COLUMN_WIDTH - checkbox::ICON_SIZE) / 2.).floor();
                         let top = ((row_height(cx) - checkbox::ICON_SIZE) / 2.).floor();
@@ -82,17 +90,34 @@ impl ElementsChooser {
             table.set_first_column_width(CHECK_COLUMN_WIDTH);
             table.set_multiple_selection();
             table.set_cell_width(move |row, column, window, cx| match measured.borrow().get(row) {
-                Some(element) if column > 0 => element_cell(element, false, table::foreground(cx.theme()), cx).preferred_width(window, cx),
+                Some(element) if column > 0 => {
+                    element_cell(element, true, false, table::foreground(cx.theme()), None, cx).preferred_width(window, cx)
+                }
                 _ => 0.,
             });
             table.set_cell_text(move |row, column, _| {
                 let elements: &[Element] = &copied.borrow();
                 elements.get(row).map_or_else(String::new, |it| if column == 0 { it.marked.to_string() } else { it.text.to_string() })
             });
+            // `TableSpeedSearch.TO_STRING`: none for a mark.
+            table.set_search_cells(move |row, column, _| {
+                searched.borrow().get(row).filter(|_| column > 0).map(|element| element.text.to_string()).unwrap_or_default()
+            });
+            table.set_filtering();
             table.set_row_count(count, cx);
             table
         });
-        Self { elements, table }
+        Self { elements, table, enabled }
+    }
+
+    /// `setEnabled`: disabled, no element can be selected or marked.
+    pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.enabled.set(enabled);
+        let count = self.elements.borrow().len();
+        self.table.update(cx, |table, cx| {
+            table.set_selectable(enabled);
+            table.set_row_count(count, cx);
+        });
     }
 
     /// In a popup that never has the focus (`JBPopup.setFocusable(false)`).
@@ -107,17 +132,19 @@ impl ElementsChooser {
     }
 
     fn toggle(&mut self, row: usize, cx: &mut Context<Self>) {
-        self.change(|index, marked| (index == row) != marked, cx);
+        if self.enabled.get() {
+            self.change(|index, marked| (index == row) != marked, cx);
+        }
     }
 
     /// The table's Space: marks the selected elements, or unmarks them if they all are marked (`getNextState`).
     fn toggle_selected(&mut self, cx: &mut Context<Self>) {
-        let selection = self.table.read(cx).selection().clone();
-        let marked = self.elements.borrow().iter().enumerate().all(|(row, element)| element.marked || !selection.contains(row));
-        self.change(|row, was| if selection.contains(row) { !marked } else { was }, cx);
+        let selected = self.table.read(cx).selected_rows();
+        let marked = self.elements.borrow().iter().enumerate().all(|(row, element)| element.marked || !selected.contains(&row));
+        self.change(|row, was| if selected.contains(&row) { !marked } else { was }, cx);
     }
 
-    /// The table's keys apart from every table's (`registerKeyboardAction`, `installActions`, and `BasicTableUI`'s `selectAll`).
+    /// The table's keys apart from every table's (`registerKeyboardAction`, and `BasicTableUI`'s `selectAll`).
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let gpui::Keystroke { key, modifiers, .. } = &event.keystroke;
         let action = match key.as_str() {
@@ -125,10 +152,6 @@ impl ElementsChooser {
                 cx.stop_propagation();
                 return self.toggle_selected(cx);
             }
-            "home" if !modifiers.modified() => "selectFirstRow",
-            "end" if !modifiers.modified() => "selectLastRow",
-            "home" if *modifiers == gpui::Modifiers::shift() => "selectFirstRowExtendSelection",
-            "end" if *modifiers == gpui::Modifiers::shift() => "selectLastRowExtendSelection",
             "a" if *modifiers == gpui::Modifiers::secondary_key(cx) => "selectAll",
             _ => return,
         };
@@ -162,7 +185,15 @@ impl ElementsChooser {
 
 /// The cells' renderers take the table's own selection colors, the focused ones.
 fn look(focusable: bool, cx: &App) -> TableLook {
-    TableLook { header: false, row_height: Some(row_height(cx)), focusable, selection_focused: true, ..Default::default() }
+    TableLook {
+        header: false,
+        row_height: Some(row_height(cx)),
+        focusable,
+        selection_focused: true,
+        tab_in_cells: false,
+        home_and_end_in_rows: true,
+        ..Default::default()
+    }
 }
 
 /// `JBTable.calculateRowHeight`: the tallest renderer's, the check box's.
@@ -170,12 +201,21 @@ fn row_height(cx: &App) -> f32 {
     Table::row_height(cx).max(checkbox::HEIGHT)
 }
 
-/// `MyElementColumnCellRenderer`: an element that isn't marked is disabled, unless its row is
+/// `MyElementColumnCellRenderer`: an element that isn't marked, or is in a disabled list, is disabled, unless its row is
 /// selected.
-fn element_cell(element: &Element, selected: bool, foreground: gpui::Hsla, cx: &App) -> ColoredCell {
+fn element_cell(
+    element: &Element,
+    enabled: bool,
+    selected: bool,
+    foreground: gpui::Hsla,
+    matcher: Option<&MinusculeMatcher>,
+    cx: &App,
+) -> ColoredCell {
     // `NamedColorUtil.getInactiveTextColor`, a disabled `SimpleColoredComponent`'s.
-    let color = if selected || element.marked { foreground } else { cx.theme().color_or("Component.infoForeground", 0x868A91) };
+    let is_enabled = selected || enabled && element.marked;
+    let color = if is_enabled { foreground } else { cx.theme().color_or("Component.infoForeground", 0x868A91) };
     let cell = ColoredCell::new(row_height(cx)).table_border().append(Fragment::new(element.text.clone(), color));
+    let cell = crate::speed_search::highlight(cell, 1, matcher);
     match &element.icon {
         Some(icon) => cell.icon(icon.clone()),
         None => cell,
@@ -235,5 +275,69 @@ mod tests {
         assert_eq!(after("shift-end space"), state(&[0, 1, 2, 3, 4], "xxxxx"));
         assert_eq!(after("up"), state(&[3], "xxxxx"));
         assert_eq!(after("secondary-a space"), state(&[0, 1, 2, 3, 4], "-----"));
+    }
+
+    /// Keys, text typed (`'al`), and the focus lost and back; then the names that show, marked ones with `+` and selected ones in
+    /// brackets, and the text searched for.
+    #[gpui::test]
+    fn typing_leaves_the_matches(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            crate::table::bind_keys(cx);
+        });
+        for (keys, expected) in [
+            ("'al space down space", "alpha+ [alphabet+] 'al'"),
+            ("'al space down space backspace", "alpha+ beta gamma [alphabet+] delta 'a'"),
+            ("'al space down space backspace backspace backspace", "alpha+ beta gamma [alphabet+] delta ''"),
+            ("'al space down space escape", "alpha+ beta gamma [alphabet+] delta"),
+            ("down down 'g", "[gamma] 'g'"),
+            ("down down 'g space escape", "alpha beta [gamma+] alphabet delta"),
+            ("down down 'z", "'z'"),
+            ("down down 'z escape", "alpha [beta] gamma alphabet delta"),
+            ("down down 'a", "alpha [beta] gamma alphabet delta 'a'"),
+            ("down down 'a 'l", "alpha [alphabet] 'al'"),
+            ("down down 'a 'l 'q", "'alq'"),
+            ("down down 'a 'l 'q backspace", "alpha [alphabet] 'al'"),
+            ("'z", "'z'"),
+            ("'z escape", "[alpha] beta gamma alphabet delta"),
+            ("'a 'l pagedown enter", "alpha [alphabet] 'al'"),
+            ("'a 'l down blur", "alpha [alphabet]"),
+            ("'a 'l down blur focus", "alpha [alphabet] 'al'"),
+            ("'a 'l down blur focus escape", "alpha beta gamma [alphabet] delta"),
+        ] {
+            let (chooser, mut cx) = cx.add_window_view(|window, cx| {
+                let elements = ["alpha", "beta", "gamma", "alphabet", "delta"];
+                let chooser =
+                    ElementsChooser::new(elements.map(|text| Element { text: text.into(), icon: None, marked: false }).into(), cx);
+                window.focus(&chooser.focus_handle(cx), cx);
+                chooser
+            });
+            let cx = &mut cx;
+            cx.update(|window, _| window.activate_window());
+            cx.run_until_parked_with_frame();
+            for key in keys.split(' ') {
+                match key.strip_prefix('\'') {
+                    Some(text) => cx.simulate_input(text),
+                    None if key == "blur" => cx.update(|window, cx| window.blur(cx)),
+                    None if key == "focus" => cx.update(|window, cx| window.focus(&chooser.focus_handle(cx), cx)),
+                    None => cx.simulate_keystrokes(key),
+                }
+                cx.run_until_parked_with_frame();
+            }
+            let state = chooser.update(cx, |chooser, cx| {
+                chooser.table.update(cx, |table, _| {
+                    let elements = chooser.elements.borrow();
+                    let shown = (0..table.row_count()).map(|place| {
+                        let element = &elements[table.row_at_place(place)];
+                        let name = format!("{}{}", element.text, if element.marked { "+" } else { "" });
+                        if table.selection().contains(place) { format!("[{name}]") } else { name }
+                    });
+                    let shown: Vec<_> = shown.collect();
+                    let text = crate::speed_search::SpeedSearchHost::speed_search(table).text().map(|text| format!("'{text}'"));
+                    shown.into_iter().chain(text).collect::<Vec<_>>().join(" ")
+                })
+            });
+            assert_eq!(state, expected, "after {keys}");
+        }
     }
 }

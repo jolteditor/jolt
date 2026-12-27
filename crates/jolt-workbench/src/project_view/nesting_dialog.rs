@@ -101,6 +101,7 @@ impl NestingDialog {
             // `new JTextField().getPreferredSize().height + table.getRowMargin()`.
             let mut table = EditableTable::new(columns, model, jolt_ui::form::field_height(cx) + GRID, cx);
             table.table().update(cx, |table, _| table.fixed_first_column(PARENT_WIDTH));
+            table.set_multiple_selection(cx);
             table.set_enabled(enabled, cx);
             table
         });

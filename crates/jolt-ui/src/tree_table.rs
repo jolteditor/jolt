@@ -98,7 +98,7 @@ impl<T: TreeId> TreeTable<T> {
         };
         let table = cx.new(|cx| {
             let mut table = Table::new(columns, paint, cx);
-            table.set_look(TableLook { row_height: Some(layout(cx).row_height), ..Default::default() });
+            table.set_look(TableLook { row_height: Some(layout(cx).row_height), arrows_in_cells: false, ..Default::default() });
             // `JTable`'s own selection mode, which a tree table keeps.
             table.set_multiple_selection();
             table
@@ -114,7 +114,7 @@ impl<T: TreeId> TreeTable<T> {
 
     /// `change`s how the table looks; its rows keep the tree's height.
     pub fn change_look(&mut self, change: impl FnOnce(&mut TableLook), cx: &mut Context<Self>) {
-        let mut look = TableLook { row_height: Some(layout(cx).row_height), ..Default::default() };
+        let mut look = TableLook { row_height: Some(layout(cx).row_height), arrows_in_cells: false, ..Default::default() };
         change(&mut look);
         self.table.update(cx, |table, cx| {
             table.set_look(look);

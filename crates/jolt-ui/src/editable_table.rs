@@ -170,20 +170,19 @@ fn cell_above(row: usize, column: usize, (rows, columns): (usize, usize)) -> (us
 
 /// `DefaultTableCellRenderer`'s label.
 fn text_cell(text: String, height: f32, color: gpui::Hsla, has_focus: bool) -> CellPainter {
-    Rc::new(move |_, cx| {
+    let label: CellPainter = Rc::new(move |_, cx| {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let baseline = metrics.label_baseline(0, height as i32);
         let (text, size) = (text.clone(), theme.ui_font_size);
-        let border =
-            has_focus.then(|| div().absolute().inset_0().border_1().border_color(crate::current_theme::table::focused_cell_border(theme)));
         let label = crate::size_aware(move |area, window: &mut Window, cx: &mut App| {
             let shown = clip_string(&text, f32::from(area.width) - 2. * CELL_INSET, &font, size, window);
             crate::form::text_at(shown, CELL_INSET, baseline, size, color, cx).into_any_element()
         });
-        div().relative().size_full().children(border).child(label).into_any_element()
-    })
+        div().relative().size_full().child(label).into_any_element()
+    });
+    crate::table::framed_cell(label, has_focus)
 }
 
 impl EditableTable {
@@ -524,42 +523,26 @@ impl EditableTable {
         {
             return false;
         }
+        // A table's own keys go from cell to cell.
+        let is_step = matches!(keystroke.key.as_str(), "up" | "down" | "left" | "right" | "home" | "end" | "tab" | "enter");
+        if is_table && is_step && editing.is_none() {
+            return false;
+        }
         let table = self.table.read(cx);
         let lead = table.selection().lead().filter(|_| !table.selection().is_empty());
         let selected = (table.row_at_place(lead.unwrap_or(0)), table.selected_column());
         // The row of the model, and its place from the top, by which the keys go.
         let (model_row, column) = editing.unwrap_or((selected.0, selected.1.unwrap_or_else(|| table.column_at_place(0))));
         let row = table.place_of_row(model_row);
-        let last = self.columns - 1;
         // The keys go through the columns as they are shown.
         let place = table.column_place(column);
-        // From no lead, a step leads to the first cell.
-        let is_first = lead.is_none() && editing.is_none();
-        let extends = is_table && modifiers.shift && table.is_multiple();
-        let key = keystroke.key.as_str();
-        if is_table && table.is_searching() && !modifiers.shift {
-            match key {
-                // They go through the rows that match (`SpeedSearchBase`'s `isUpDownHomeEnd`).
-                "up" | "down" | "home" | "end" => return false,
-                // They end the search and go on.
-                "left" | "right" => self.table.update(cx, |table, cx| table.end_search(cx)),
-                _ => {}
-            }
-        }
-        let next = match key {
-            // The table extends its selection.
-            "up" | "down" if extends => return false,
-            "down" | "right" if is_first => (0, place),
-            // The editor's: it ends (`JTextField.notifyAction`). A table leaves the key to the dialog.
-            "enter" if editing.is_some() && !modifiers.shift => (row, place),
-            "enter" if modifiers.shift => cell_above(row, place, (rows, self.columns)),
+        let next = match keystroke.key.as_str() {
+            // The editor's: it ends (`JTextField.notifyAction`).
+            "enter" if !modifiers.shift => (row, place),
+            "enter" => cell_above(row, place, (rows, self.columns)),
             "tab" => cell_after(row, place, (rows, self.columns), if modifiers.shift { -1 } else { 1 }),
             "up" => (row.saturating_sub(1), place),
             "down" => ((row + 1).min(rows - 1), place),
-            "left" if is_table => (row, place.saturating_sub(1)),
-            "right" if is_table => (row, (place + 1).min(last)),
-            "home" if is_table => (row, 0),
-            "end" if is_table => (row, last),
             "escape" if editing.is_some() => {
                 self.stop(false, cx);
                 window.focus(&self.table.focus_handle(cx), cx);
@@ -569,7 +552,7 @@ impl EditableTable {
                 self.edit(model_row, column, None, window, cx);
                 return true;
             }
-            "backspace" | "delete" | "enter" => return false,
+            "backspace" | "delete" => return false,
             _ if self.is_searched => return false,
             _ => {
                 let Some(typed) = keystroke.key_char.clone().filter(|_| is_table && selected.1.is_some()) else { return false };
@@ -586,12 +569,7 @@ impl EditableTable {
             }
         };
         self.stop(true, cx);
-        let (place, next) = (next.0, (self.table.read(cx).row_at_place(next.0), self.table.read(cx).column_at_place(next.1)));
-        if extends && place == row && lead.is_some() {
-            // Along the row, all the selected ones stay so (`selectNextColumnExtendSelection`).
-            self.table.update(cx, |table, _| table.set_selected_column(Some(next.1)));
-            return true;
-        }
+        let next = (self.table.read(cx).row_at_place(next.0), self.table.read(cx).column_at_place(next.1));
         self.select(next, window, cx);
         true
     }
@@ -640,17 +618,26 @@ impl EditableTable {
         }
     }
 
-    /// The Up and Down buttons: the row goes `by` rows on, and its cell goes on being edited.
+    /// The Up and Down buttons (`TableToolbarDecorator.MoveRunnable`): the selected rows each go `by` rows on, and a cell that is
+    /// edited goes on being so.
     pub fn move_selected(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let edited = self.editing.borrow().as_ref().map(|editing| editing.column);
+        let edited = self.editing.borrow().as_ref().map(|editing| (editing.row, editing.column));
         self.stop(true, cx);
-        let Some(row) = self.table.read(cx).selected() else { return };
-        let Some(other) = row.checked_add_signed(by).filter(|other| *other < self.model.borrow().row_count()) else { return };
-        self.model.borrow_mut().exchange_rows(row, other);
-        self.table.update(cx, |table, cx| table.select(Some(other), cx));
+        let count = self.model.borrow().row_count();
+        let to = |row: usize| row.checked_add_signed(by).filter(|to| *to < count);
+        let mut rows = self.table.read(cx).selected_rows();
+        rows.sort_unstable();
+        if by > 0 {
+            rows.reverse();
+        }
+        let Some(moved) = rows.iter().map(|&row| to(row)).collect::<Option<Vec<_>>>().filter(|moved| !moved.is_empty()) else { return };
+        for (row, to) in rows.into_iter().zip(&moved) {
+            self.model.borrow_mut().exchange_rows(row, *to);
+        }
+        self.table.update(cx, |table, cx| table.select_rows(&moved, cx));
         window.focus(&self.table.focus_handle(cx), cx);
-        if let Some(column) = edited {
-            self.edit(other, column, None, window, cx);
+        if let Some((row, column)) = edited.and_then(|(row, column)| Some((to(row)?, column))) {
+            self.edit(row, column, None, window, cx);
         }
         cx.notify();
     }
@@ -875,6 +862,55 @@ mod tests {
         cx.simulate_keystrokes("shift-up");
         cx.update(|window, cx| editable.update(cx, |editable, cx| editable.remove_selected(window, cx)));
         assert_eq!((selected(cx), model.borrow().0.clone()), (vec!["dog"], vec!["dog", "ape", "ant"]));
+    }
+
+    /// The words after the selected ones, in brackets, were moved up (`-`) or down (`+`).
+    #[gpui::test]
+    fn selected_rows_move_together(cx: &mut TestAppContext) {
+        struct Words(Vec<&'static str>);
+        impl EditableModel for Words {
+            fn row_count(&self) -> usize {
+                self.0.len()
+            }
+            fn kind(&self, _: usize) -> CellKind {
+                CellKind::Text
+            }
+            fn text(&self, row: usize, _: usize) -> String {
+                self.0[row].to_owned()
+            }
+            fn set_text(&mut self, _: usize, _: usize, _: String) {}
+            fn exchange_rows(&mut self, row: usize, other: usize) {
+                self.0.swap(row, other);
+            }
+        }
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        for (selected, moves, expected) in [
+            (&[1, 2][..], "+", "a d [b] [c] e"),
+            (&[1, 2], "-", "[b] [c] a d e"),
+            (&[1, 3], "+", "a c [b] e [d]"),
+            (&[1, 3], "+-", "a [b] c [d] e"),
+            // At an end none moves.
+            (&[0, 2], "-", "[a] b [c] d e"),
+            (&[2, 4], "+", "a b [c] d [e]"),
+        ] {
+            let model = Rc::new(RefCell::new(Words(vec!["a", "b", "c", "d", "e"])));
+            let shown = model.clone();
+            let (editable, mut cx) = cx.add_window_view(|_, cx| {
+                let mut editable = EditableTable::new(vec![TableColumn::new("Word", 100.)], shown, 25., cx);
+                editable.set_multiple_selection(cx);
+                editable
+            });
+            cx.update(|window, cx| {
+                editable.update(cx, |editable, cx| {
+                    editable.table.update(cx, |table, cx| table.select_rows(selected, cx));
+                    moves.chars().for_each(|to| editable.move_selected(if to == '+' { 1 } else { -1 }, window, cx));
+                });
+            });
+            let selection = editable.read_with(&cx, |editable, cx| editable.table.read(cx).selected_rows());
+            let words = model.borrow().0.clone().into_iter().enumerate();
+            let words = words.map(|(row, word)| if selection.contains(&row) { format!("[{word}]") } else { word.to_owned() });
+            assert_eq!(words.collect::<Vec<_>>().join(" "), expected, "{selected:?} {moves}");
+        }
     }
 
     #[test]

@@ -373,6 +373,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - A press, F2 or typing edits a cell; Enter, Tab, the arrows and a press elsewhere keep the text, Escape gives the old one back.
   - Enter in the table itself presses the dialog's button. Where the table or tree has an Edit button (Git Remotes, Postfix
     Completion), it edits the selected row.
+  - The Up, Down and Remove buttons take all the selected rows. In File Nesting several can be selected.
   - Page Up, Page Down, ⌃Home and ⌃End in every table; with ⇧ they and the arrows select several rows where that is allowed.
   - Cells with a list of values and with check boxes; the grid, the border of the cell with the focus, the hint of a cut-off
     cell; a table that is turned off.
@@ -414,7 +415,11 @@ Remotes, Actions on Save. The Git log has no header and drags its columns over i
 - **Checked** beside the reference in Edit Template Variables and Actions on Save: widths and order after each step, the pictures
   while a column is dragged, the cursor, a drag during editing, F2 after it.
 - **Differs:** in IntelliJ a double click sometimes does nothing; in Jolt it always fits the column.
-- **Differs:** Tab leaves a table whose cells can't be edited; in IntelliJ it goes from cell to cell and ⌃Tab leaves the table.
+- **Works:** Tab, ⇧Tab and ⇧Enter go from cell to cell, round and round, or through the selected rows' cells if there are several;
+  Left, Right, Home and End go along the row; ⌃Tab leaves the table in a dialog. The cell with the focus has a frame.
+- **Checked** the keys against a plain table in the reference, in a unit test: Tab, ⇧Tab, Left, Right, End, from no cell, at the
+  ends and with two rows selected.
+- **Not checked:** ⇧Enter and Home, which follow the source; ⌃Tab in Jolt's dialogs.
 
 #### Tabbed panes
 
@@ -535,9 +540,13 @@ chooses its viewer with one.
   - A click on a check box marks its element.
   - Space marks the selected elements, or unmarks them if they all are marked.
   - The arrows, the page keys, Home and End; with ⇧ they select several, as ⌘A selects all (Ctrl+A on Windows and Linux).
-- **Missing:** typing filters the elements (`TableSpeedSearch.setFilteringMode`); the list disabled, with its boxes and texts grey
-  (`setEnabled`), which nothing in Jolt needs yet.
-- **Unchecked:** the keys, ported from the source, beside the reference.
+  - Typing leaves only the elements that match, with the matches highlighted, until Escape. The filter stays while the focus is
+    elsewhere.
+  - The list disabled, with its boxes and texts grey. Nothing in Jolt needs it yet.
+- **Missing:** an element's location and its colors (`ElementProperties`).
+- **Checked** against the reference in both Islands themes: usual, disabled and typed in; what is selected after typing, Backspace
+  and Escape.
+- **Not checked:** the other keys, ported from the source, beside the reference.
 
 #### Text fields
 
@@ -849,7 +858,9 @@ chooses its viewer with one.
     text (red when nothing matches), blinking caret, "Search" placeholder.
   - The tree keeps focus and its selection stays drawn as focused.
   - Input methods: composed text underlined as JBR underlines it, matched as typed.
-  - Tables share it (`speed_search/host.rs`); the Show Usages popup is the first to use it.
+  - Tables share it (`speed_search/host.rs`). A table can search cell by cell, as IntelliJ's do, or by rows.
+  - Escape, and Backspace on an empty text, look again from the selected row: with nothing selected the first row gets selected, and
+    of several selected rows of a list or a table one stays so.
   - Matching as `SpeedSearchComparator(false, true)`, from the selected row down, wrapping;
     centering the match when hidden.
   - Each tree's texts: Project view names; changes trees' `getTextPresentation`; push tree

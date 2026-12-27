@@ -117,7 +117,7 @@ async fn capture_specimen(
     match placed.kind {
         Kind::Shown(states) => {
             let usual = picture(gallery.into(), Some(placed.bounds), cx)?;
-            for state in states {
+            for state in states.iter().chain(placed.typed.map(|_| &State::Typed)) {
                 enter(gallery.into(), &placed, *state, cx)?;
                 // Focusing something may scroll to it, and a state may show more than fits.
                 let bounds = self::placed(gallery, cx)?.get(index).map_or(placed.bounds, |placed| placed.bounds);
@@ -259,24 +259,35 @@ pub fn enter(window: AnyWindowHandle, placed: &Placed, state: State, cx: &mut As
                 draw_now(window, cx);
             }
         }
-        State::Focused if let Some(focus) = &placed.own_focus => {
-            window.focus(focus, cx);
-            draw_now(window, cx);
-        }
-        State::Focused => {
-            window.focus(&placed.focus, cx);
-            draw_now(window, cx);
-            window.focus_next(cx);
-            draw_now(window, cx);
-            if placed.focus.is_focused(window) || !placed.focus.contains_focused(window, cx) {
-                window.blur(cx);
+        State::Focused => focus(window, placed, cx),
+        State::Typed => {
+            focus(window, placed, cx);
+            for c in placed.typed.unwrap_or_default().chars() {
+                window.dispatch_keystroke(gpui::Keystroke { key: c.to_string(), key_char: Some(c.to_string()), ..Default::default() }, cx);
+                draw_now(window, cx);
             }
         }
     })
 }
 
+fn focus(window: &mut Window, placed: &Placed, cx: &mut App) {
+    window.focus(placed.own_focus.as_ref().unwrap_or(&placed.focus), cx);
+    draw_now(window, cx);
+    if placed.own_focus.is_some() {
+        return;
+    }
+    window.focus_next(cx);
+    draw_now(window, cx);
+    if placed.focus.is_focused(window) || !placed.focus.contains_focused(window, cx) {
+        window.blur(cx);
+    }
+}
+
 pub fn leave(window: AnyWindowHandle, state: State, cx: &mut AsyncApp) -> Result<()> {
     window.update(cx, |_, window, cx| {
+        if state == State::Typed {
+            window.dispatch_keystroke(gpui::Keystroke::parse("escape").expect("a key"), cx);
+        }
         // Let go elsewhere, the press does nothing.
         mouse(window, AWAY, matches!(state, State::Pressed | State::Dragged).then_some(false), cx);
         window.blur(cx);

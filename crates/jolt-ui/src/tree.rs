@@ -2517,7 +2517,10 @@ impl<T: TreeId> SpeedSearchHost for Tree<T> {
             index
         };
         let shows = self.row_shows(index);
-        self.set_selected(Some(id), false, cx);
+        // One that is selected already leaves the others selected.
+        if !self.is_selected(&id) {
+            self.set_selected(Some(id), false, cx);
+        }
         if !shows {
             self.scroll_handle.scroll_to_item(index, ScrollStrategy::Center);
         }

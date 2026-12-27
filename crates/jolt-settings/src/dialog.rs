@@ -100,6 +100,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-enter", ConfirmDialog, Some("SettingsDialog")),
         KeyBinding::new("tab", FocusNextComponent, Some("SettingsDialog")),
         KeyBinding::new("shift-tab", FocusPreviousComponent, Some("SettingsDialog")),
+        // Swing's other keys for them, for a component that takes Tab itself, such as a table.
+        KeyBinding::new("ctrl-tab", FocusNextComponent, Some("SettingsDialog")),
+        KeyBinding::new("ctrl-shift-tab", FocusPreviousComponent, Some("SettingsDialog")),
     ]);
     crate::patterns_panel::bind_keys(cx);
     jolt_ui::tree::bind_keys(cx);
