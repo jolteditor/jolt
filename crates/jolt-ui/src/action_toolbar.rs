@@ -1,6 +1,7 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/ActionToolbarImpl.kt
+// - platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/ActionUpdater.kt (removeUnnecessarySeparators)
 // - platform/editor-ui-api/src/com/intellij/openapi/actionSystem/ActionToolbar.java (DEFAULT_MINIMUM_BUTTON_SIZE)
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (CurrentTheme.Toolbar.horizontalToolbarInsets)
 
@@ -317,7 +318,18 @@ impl ActionToolbar {
         let insets = insets(theme);
         let (left, right) = self.insets_x.unwrap_or((insets.left, insets.right));
         let toolbars = if self.items.iter().any(|item| matches!(item, Item::Spacer)) { 2. } else { 1. };
-        toolbars * (left + right) + self.items.iter().map(Item::length).sum::<f32>()
+        let length = |index: usize| if self.is_unnecessary(index) { 0. } else { self.items[index].length() };
+        toolbars * (left + right) + (0..self.items.len()).map(length).sum::<f32>()
+    }
+
+    /// Whether an item is a separator with nothing before it, or nothing but another one after it, in its toolbar
+    /// (`ActionUpdater.removeUnnecessarySeparators`).
+    fn is_unnecessary(&self, index: usize) -> bool {
+        let is_end = |item: Option<&Item>| item.is_none_or(|item| matches!(item, Item::Spacer));
+        let is_separator = |item: &&Item| matches!(item, Item::Separator);
+        let next = self.items.get(index + 1);
+        let before = self.items[..index].iter().rev().find(|item| !is_separator(item));
+        is_separator(&&self.items[index]) && (is_end(next) || next.is_some_and(|next| is_separator(&next)) || is_end(before))
     }
 
     /// A vertical toolbar (`SwingConstants.VERTICAL`), as tall as its panel.
@@ -374,7 +386,9 @@ impl ActionToolbar {
 }
 
 impl RenderOnce for ActionToolbar {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut kept = (0..self.items.len()).map(|index| !self.is_unnecessary(index)).collect::<Vec<_>>().into_iter();
+        self.items.retain(|_| kept.next().unwrap_or(true));
         let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
             cx.on_release(|state: &mut ToolbarState, cx| state.close(cx)).detach();
             ToolbarState::default()
@@ -497,5 +511,19 @@ impl RenderOnce for ActionToolbar {
                 },
             )
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separators_only_stand_between_items() {
+        let item = |toolbar: ActionToolbar| toolbar.custom(10., |_, _| div().into_any_element());
+        let toolbar = item(ActionToolbar::new("test").separator()).separator().separator();
+        let toolbar = item(item(toolbar).separator().spacer().separator()).separator();
+        let left: Vec<_> = (0..toolbar.items.len()).filter(|index| !toolbar.is_unnecessary(*index)).collect();
+        assert_eq!(left, [1, 3, 4, 6, 8]);
     }
 }
