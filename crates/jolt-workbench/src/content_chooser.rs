@@ -19,7 +19,7 @@ use jolt_settings::AppProperties;
 use jolt_ui::action_toolbar;
 use jolt_ui::clipboard;
 use jolt_ui::colored_text::{CellFont, ColoredCell, Fragment};
-use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
+use jolt_ui::dialog::{ButtonOrder, DialogButton, DialogOptions, DialogResult, DialogWrapper};
 use jolt_ui::jb_list::{JbList, ListRow, ListSelectionChanged, RowDoubleClicked, list_selection_foreground};
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionTexts};
 use jolt_ui::splitter::Splitter;
@@ -350,6 +350,7 @@ pub(crate) fn paste_from_history(root: &std::path::Path, window: &mut Window, cx
     let checked = chooser.clone();
     let options = DialogOptions {
         buttons,
+        button_order: ButtonOrder::Reversed,
         focus: Some(chooser.read(cx).focus_handle(cx)),
         help: true,
         content_min_size: Some(ContentChooser::minimum_size()),

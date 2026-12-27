@@ -25,11 +25,7 @@ const TITLE_BAR_HEIGHT: f32 = 29.;
 
 /// That of the system's is part of the window only on macOS, and doesn't change with the UI's size.
 fn title_bar_height(cx: &App) -> f32 {
-    if cfg!(target_os = "macos") && !crate::window_header::imitates(cx) {
-        TITLE_BAR_HEIGHT / crate::ide_scale::factor()
-    } else {
-        crate::window_header::expected_titled_height(cx).into()
-    }
+    if is_mac_like(cx) { TITLE_BAR_HEIGHT / crate::ide_scale::factor() } else { crate::window_header::expected_titled_height(cx).into() }
 }
 
 /// The content pane's border (`createContentPaneBorder`: `UIUtil.PANEL_REGULAR_INSETS`).
@@ -356,6 +352,8 @@ pub struct SouthAdditional {
 type CloseHandler = Box<dyn FnOnce(DialogResult, &mut App)>;
 
 pub struct DialogWrapper {
+    /// The buttons' indices from left to right.
+    button_order: Vec<usize>,
     title: SharedString,
     content: AnyView,
     buttons: Vec<DialogButton>,
@@ -432,6 +430,42 @@ impl Default for SouthInsets {
     }
 }
 
+/// Where Windows and Linux have a dialog's buttons, whose order is macOS's (`sortActionsOnMac`): the cancel button first and the
+/// default one last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ButtonOrder {
+    /// The default one first, as `createActions` has them.
+    #[default]
+    DefaultFirst,
+    /// The other way around, where `createActions` reverses them itself for macOS (`RefactoringDialog`).
+    Reversed,
+    /// The order is the system's already.
+    AsGiven,
+}
+
+impl ButtonOrder {
+    /// The indices of `buttons` from left to right.
+    fn from_left(self, buttons: &[DialogButton], cx: &App) -> Vec<usize> {
+        let defaults: Vec<_> = buttons.iter().map(|button| button.default).collect();
+        if is_mac_like(cx) { (0..buttons.len()).collect() } else { self.elsewhere(&defaults) }
+    }
+
+    fn elsewhere(self, defaults: &[bool]) -> Vec<usize> {
+        let mut order: Vec<_> = (0..defaults.len()).collect();
+        match self {
+            Self::DefaultFirst => order.sort_by_key(|&index| !defaults[index]),
+            Self::Reversed => order.reverse(),
+            Self::AsGiven => {}
+        }
+        order
+    }
+}
+
+/// Whether dialogs have their buttons as macOS does.
+pub fn is_mac_like(cx: &App) -> bool {
+    cfg!(target_os = "macos") && !crate::window_header::imitates(cx)
+}
+
 /// What a dialog shows.
 pub struct DialogOptions {
     pub title: SharedString,
@@ -447,7 +481,9 @@ pub struct DialogOptions {
     /// The window's own least size (`Window.setMinimumSize`), of a dialog that isn't auto-adjustable; it goes before its
     /// content's.
     pub window_min_size: Option<Size<f32>>,
+    /// In macOS's order, but for the dialogs whose `button_order` says otherwise.
     pub buttons: Vec<DialogButton>,
+    pub button_order: ButtonOrder,
     pub help: bool,
     /// Whether the content sits inside the content pane's insets (`createContentPaneBorder`), or
     /// fills the dialog's sides and top as it does when that border is null.
@@ -482,6 +518,7 @@ impl DialogOptions {
             content_min_size: None,
             window_min_size: None,
             buttons: Vec::new(),
+            button_order: ButtonOrder::default(),
             help: false,
             content_border: true,
             south_insets: SouthInsets::default(),
@@ -605,6 +642,7 @@ impl DialogWrapper {
             title,
             content,
             buttons,
+            button_order,
             help,
             content_border,
             south_insets,
@@ -632,6 +670,7 @@ impl DialogWrapper {
             let dialog = cx.new(|cx| Self {
                 title,
                 content,
+                button_order: button_order.from_left(&buttons, cx),
                 buttons,
                 help,
                 content_border,
@@ -962,11 +1001,12 @@ impl Render for DialogWrapper {
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let size = theme.ui_font_size;
         let buttons: Vec<_> = self
-            .buttons
+            .button_order
             .iter()
             .enumerate()
-            .flat_map(|(index, button)| {
-                let gap = (index > 0).then(|| div().w(px(BUTTON_GAP)).flex_none().into_any_element());
+            .flat_map(|(position, &index)| {
+                let button = &self.buttons[index];
+                let gap = (position > 0).then(|| div().w(px(BUTTON_GAP)).flex_none().into_any_element());
                 let element = if button.options.is_empty() {
                     let element = Button::new(("dialog-button", index), button.text(cx))
                         .focus_handle(self.button_focus[self.left_buttons.len() + index].clone());
@@ -1063,5 +1103,20 @@ fn button_width(button: &DialogButton, window: &impl crate::text_metrics::TextSo
         Button::width(&button.text(cx), window, cx)
     } else {
         crate::button::OptionButton::width(&button.text(cx), window, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_and_linux_have_the_default_button_first() {
+        // Cancel, Apply and OK.
+        assert_eq!(ButtonOrder::DefaultFirst.elsewhere(&[false, false, true]), [2, 0, 1]);
+        // Cancel, Preview and Refactor.
+        assert_eq!(ButtonOrder::Reversed.elsewhere(&[false, false, true]), [2, 1, 0]);
+        assert_eq!(ButtonOrder::AsGiven.elsewhere(&[false, false, true]), [0, 1, 2]);
+        assert_eq!(ButtonOrder::DefaultFirst.elsewhere(&[false, false]), [0, 1]);
     }
 }

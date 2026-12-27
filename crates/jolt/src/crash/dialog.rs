@@ -14,7 +14,7 @@ use gpui::{
 use gpui::{div, px, size};
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::balloon::Position;
-use jolt_ui::dialog::{ButtonBounds, DialogButton, DialogOptions, DialogResult, DialogWrapper};
+use jolt_ui::dialog::{ButtonBounds, ButtonOrder, DialogButton, DialogOptions, DialogResult, DialogWrapper};
 use jolt_ui::label_balloon::LabelBalloons;
 use jolt_ui::text_area::TextArea;
 use jolt_ui::text_field::TextField;
@@ -234,6 +234,7 @@ fn open(crash: Rc<Crash>, cx: &mut App) {
     let options = DialogOptions {
         content_min_size: Some(size(LEAST.0, north + LEAST.1)),
         buttons: texts.map(button).into(),
+        button_order: ButtonOrder::AsGiven,
         left_buttons: vec![copy],
         focus: Some(focus),
         before_close: Some(Rc::new(before_close)),

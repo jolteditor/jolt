@@ -310,10 +310,12 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     Edit Template Variables.
   - Merge, Pull and Rebase fit their height again when an option is added or taken away.
   - Popups that would leave the screen are moved or made smaller (`popup_window::fitted`).
+  - The buttons are in each system's order (`ButtonOrder`): Cancel, Apply, OK on macOS; OK, Cancel, Apply on Windows and Linux.
 - **Checked** against the reference: least sizes of ten Git dialogs; each option of Merge, Pull and Rebase added and removed; the
-  remembered places of five; enlarged and least sizes.
+  remembered places of five; enlarged and least sizes; on Windows, the order of the settings dialog's buttons.
 - **Not checked:** the least sizes of Checkout, New and Rename Branch, Delete, Rename and the date filter; the remembered places
-  of Unstash, Edit Template Variables and settings pages opened alone; a second display.
+  of Unstash, Edit Template Variables and settings pages opened alone; a second display; on Windows, the other
+  dialogs' buttons, whose order follows the source.
 
 #### Editable tables
 
@@ -3330,7 +3332,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   Light and the light theme with a dark header, and in windows 340 to 1400 wide; the popup and its submenu, which opens and
   closes with the pointer; the window with short and long notes, scrolled, and at its least size; the settings page and the
   window without a new version.
-- **Not checked:** the shadows and edges of the popup and the window on screen; the buttons' order on Windows and Linux.
+- **Not checked:** the shadows and edges of the popup and the window on screen.
 
 #### Settings dialog
 

@@ -3150,6 +3150,7 @@ impl Workbench {
                 jolt_ui::dialog::DialogButton::default("Refactor")
                     .enabled_when(move |cx| valid.upgrade().is_some_and(|dialog| dialog.read(cx).error(cx).is_none())),
             ],
+            button_order: jolt_ui::dialog::ButtonOrder::Reversed,
             help: true,
             focus: Some(focus),
             error: Some(std::rc::Rc::new(move |cx| check.upgrade().and_then(|dialog| dialog.read(cx).error(cx)))),

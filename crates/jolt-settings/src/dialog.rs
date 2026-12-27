@@ -1197,8 +1197,14 @@ impl SettingsDialog {
         page.child(links_panel(description, &children, width - 2. * PAGE_SIDE, open, cx))
     }
 
-    /// The help button at the left; Cancel, Apply and OK at the right, 6 pixels apart.
+    /// The help button at the left; Cancel, Apply and OK at the right, 6 pixels apart, or OK, Cancel and Apply on Windows and Linux.
     fn render_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let cancel = Button::new("cancel", "Cancel").on_click(cx.listener(|this, _, window, cx| this.close(window, cx)));
+        let apply = Button::new("apply", "Apply").enabled(self.is_modified(cx));
+        let apply = apply.on_click(cx.listener(|this, _, _, cx| _ = this.apply(cx)));
+        let ok = Button::new("ok", "OK").default_button(true);
+        let ok = ok.on_click(cx.listener(|this, _, window, cx| this.confirm(&Confirm, window, cx)));
+        let buttons = if jolt_ui::dialog::is_mac_like(cx) { [cancel, apply, ok] } else { [ok, cancel, apply] };
         div()
             .h(px(jolt_ui::button::height(cx) + 2. * BUTTON_PANEL_Y))
             .w_full()
@@ -1208,14 +1214,6 @@ impl SettingsDialog {
             .px(px(12.))
             .child(div().pt(px(3.)).child(jolt_ui::unported::wrap(HelpButton::new("help"), true)))
             .child(div().flex_1())
-            .child(Button::new("cancel", "Cancel").on_click(cx.listener(|this, _, window, cx| this.close(window, cx))))
-            .child(div().w(px(6.)))
-            .child(Button::new("apply", "Apply").enabled(self.is_modified(cx)).on_click(cx.listener(|this, _, _, cx| _ = this.apply(cx))))
-            .child(div().w(px(6.)))
-            .child(
-                Button::new("ok", "OK")
-                    .default_button(true)
-                    .on_click(cx.listener(|this, _, window, cx| this.confirm(&Confirm, window, cx))),
-            )
+            .child(div().flex().gap(px(6.)).children(buttons))
     }
 }

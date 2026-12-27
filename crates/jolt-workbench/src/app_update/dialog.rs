@@ -10,7 +10,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px, size,
 };
-use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper, SouthInsets};
+use jolt_ui::dialog::{ButtonOrder, DialogButton, DialogOptions, DialogResult, DialogWrapper, SouthInsets};
 use jolt_ui::documentation_pane::MarkdownText;
 use jolt_ui::form_layout::{COMPONENT_GAP, Cell, SMALL_ROW_GAP};
 use jolt_ui::link_label::{ACTION_FOCUS_INSET, LinkLabel};
@@ -97,13 +97,14 @@ pub(crate) fn show(
     });
     // The cancel button is the left one on macOS (`DialogWrapper.sortActionsOnMac`).
     let mut choices = [Choice::Skip, Choice::Later, Choice::Download];
-    if cfg!(target_os = "macos") {
+    if jolt_ui::dialog::is_mac_like(cx) {
         choices.swap(0, 1);
     }
     // Jolt has no updates of plugins, which `updates.dialog.title` names too.
     let title = format!("{product} {}", ide("updates.settings.title", &[], cx));
     let options = DialogOptions {
         buttons: choices.iter().map(|choice| choice.button(cx)).collect(),
+        button_order: ButtonOrder::AsGiven,
         content_border: false,
         south_insets: SOUTH,
         content_min_size: Some(least_size(cx)),
