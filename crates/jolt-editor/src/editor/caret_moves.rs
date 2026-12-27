@@ -167,7 +167,7 @@ impl Editor {
 
     /// Whether the caret is as wide as a character (`EditorUtil.isBlockLikeCaret`).
     pub(super) fn has_block_caret(&self, cx: &App) -> bool {
-        EditorSettings::get(cx).block_caret && self.embedded.is_none()
+        self.overwriting != (EditorSettings::get(cx).block_caret && self.embedded.is_none())
     }
 
     /// The place under `x`, from the text's left, in a row shown.
@@ -516,6 +516,9 @@ mod tests {
         assert_eq!(shown("abcdef|\nab\nabcdefgh", &[CLONE, CLONE, "EditorBackSpace"]), "0:5 1:5 2:5");
         assert_eq!(shown("abcd|\n\tx\ty", &[RIGHT, RIGHT, RIGHT, "EditorDeleteLine"]), "0:7");
         assert_eq!(shown("abcd|\nx", &[RIGHT, "EditorDuplicate"]), "1:4");
+        // From where a paragraph ends, not in the column from before.
+        assert_eq!(shown("a\n\nab|cd\nabcd\n\nabcd", &[DOWN, "EditorForwardParagraph", "EditorUp"]), "3:0");
+        assert_eq!(shown("a\n\nab|cd\nabcd\n\nabcd", &[DOWN, "EditorBackwardParagraph", DOWN]), "2:0");
         assert_eq!(shown("abcd|\nx", &[RIGHT, "EditorToggleCase"]), "0:5");
     }
 

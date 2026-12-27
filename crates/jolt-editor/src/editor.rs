@@ -80,6 +80,7 @@ pub(crate) mod navigation;
 pub(crate) mod occurrences;
 pub(crate) mod offered_commands;
 mod on_save;
+mod overwriting;
 pub(crate) mod parameter_info;
 mod paste_text;
 pub(crate) mod postfix;
@@ -92,6 +93,7 @@ mod separators;
 mod smart_typing;
 pub(crate) mod snippet;
 mod sticky_lines;
+mod sticky_selection;
 mod stripe_hover;
 mod surrounding;
 mod tag_names;
@@ -299,6 +301,8 @@ pub const ACTIONS: &[&str] = &[
     "CollapseAllRegions",
     "ExpandCollapseToggleAction",
     "EditorToggleColumnMode",
+    "EditorToggleInsertState",
+    "EditorToggleStickySelection",
     "ShowIntentionActions",
     "GotoDeclaration",
     "GotoDeclarationOnly",
@@ -606,6 +610,10 @@ pub struct Editor {
     other_humps: bool,
     /// Comment with Line Comment is what was done last.
     commented_lines: bool,
+    /// What is typed takes the place of what is there (`EditorEx.isInsertMode` is off).
+    overwriting: bool,
+    /// Where sticky selection was switched on, while it is.
+    sticky_start: Option<Position>,
     /// What the kill ring's actions put in the clipboard, until the caret moves.
     kill: Option<text_actions::Kill>,
     other_texts: Option<expand_word::OtherTexts>,
@@ -1079,6 +1087,8 @@ struct Frame {
     /// The colors' scheme.
     scheme: Arc<jolt_theme::EditorColorsScheme>,
     embedded: Option<SharedString>,
+    /// The caret is as wide as a character.
+    block_caret: bool,
     document: Arc<Document>,
     scroll: Point<Pixels>,
     caret: Position,
@@ -1607,6 +1617,8 @@ impl Editor {
             tag_names: None,
             other_humps: false,
             commented_lines: false,
+            overwriting: false,
+            sticky_start: None,
             kill: None,
             other_texts: None,
             writing: Default::default(),
@@ -2043,12 +2055,20 @@ impl Editor {
 
     fn move_caret(&mut self, position: Position, cx: &mut Context<Self>) {
         self.hint = None;
-        self.kill = None;
+        if self.sticky_start.is_none() {
+            self.kill = None;
+        }
         self.completion_disturbed(cx);
         let line = position.line.min(self.document.line_count().saturating_sub(1));
         let end = self.document.line_len(line);
         let column = if self.has_virtual_space(cx) { position.column } else { position.column.min(end) };
-        self.caret = Position { line, column };
+        let from = std::mem::replace(&mut self.caret, Position { line, column });
+        // `caretPositionChanged`: whatever else is selected.
+        if let Some(start) = self.sticky_start
+            && self.caret != from
+        {
+            self.anchor = Some(start).filter(|start| *start != self.caret);
+        }
         self.forget_apart();
         if column > end || self.anchor.is_some_and(|anchor| self.in_text(anchor) != anchor) {
             self.put_own_caret(self.own_caret());
@@ -2962,7 +2982,14 @@ impl Editor {
             let own = self.own_caret();
             self.put_own_caret(own.pair().into());
             self.anchor = Some(own.lead);
-        } else {
+            self.move_caret(target, cx);
+            if self.sticky_start.is_some() {
+                self.put_own_caret((own.lead, self.caret).into());
+            }
+            return;
+        }
+        // `CaretImpl.removeSelection` does nothing while it sticks.
+        if self.sticky_start.is_none() {
             self.anchor = None;
         }
         self.move_caret(target, cx);
@@ -3387,12 +3414,13 @@ impl Editor {
             Some(last)
                 if goes_on
                     && last.extra_after.is_empty()
-                    && edit.removed.is_empty()
+                    && (edit.removed.is_empty() || self.overwriting && start == last.start + last.inserted.chars().count())
                     && !edit.inserted.contains('\n')
                     && (last.start..=last.start + last.inserted.chars().count()).contains(&start) =>
             {
                 let at = last.inserted.char_indices().nth(start - last.start).map_or(last.inserted.len(), |(at, _)| at);
                 last.inserted.insert_str(at, &edit.inserted);
+                last.removed += &edit.removed;
             }
             _ => self.undo.push(edit),
         }
@@ -3408,6 +3436,9 @@ impl Editor {
     fn replace_typed(&mut self, range: Option<std::ops::Range<usize>>, text: &str, cx: &mut Context<Self>) {
         if range.is_none() && self.marked.is_none() {
             self.fill_virtual_space(true, cx);
+        }
+        if range.is_none() && self.overwriting {
+            return self.overwrite(text, cx);
         }
         let mut characters = text.chars();
         if range.is_none()
@@ -3442,6 +3473,7 @@ impl Editor {
         self.secondary.clear();
         self.apart.clear();
         self.in_tab = None;
+        self.sticky_start = None;
         let (edit_start, edit_end) = (self.position_of(start), self.position_of(end));
         let (first_line, last_line) = (edit_start.line, edit_end.line);
         self.whole_occurrence = false;
@@ -3650,6 +3682,12 @@ impl Editor {
         if self.embedded.is_none() && self.move_each_caret(base, action, window, cx) {
             return;
         }
+        if !extend && self.move_sticking(base, action, window, cx) {
+            return;
+        }
+        if self.overwriting && self.go_to_next_line(base, cx) {
+            return;
+        }
         if id == base && !self.for_each_caret && self.delete_past_end(base, cx) {
             return;
         }
@@ -3689,17 +3727,15 @@ impl Editor {
             self.perform_action(action, window, cx);
             return self.select_from(from, edge);
         }
-        // `MoveCaretUpOrDownHandler`: from the selection's end down, and from its start up.
+        // `MoveCaretUpOrDownHandler`: from the selection's end down, and from its start up, in that place's column.
         if !extend
             && !self.column_mode
             && matches!(base, "EditorUp" | "EditorDown")
             && let Some((start, end)) = self.selection()
         {
-            let from = if base == "EditorUp" { start } else { end };
-            if from != self.caret {
-                self.caret = from;
-                self.desired_x = None;
-            }
+            self.caret = if base == "EditorUp" { start } else { end };
+            self.desired_x = None;
+            self.beside_wrap = None;
         }
         let Position { line, column } = self.caret;
         let last_line = self.document.line_count() - 1;
@@ -3765,6 +3801,11 @@ impl Editor {
             }
             return;
         }
+        match base {
+            "EditorToggleInsertState" => return self.toggle_overwriting(cx),
+            "EditorToggleStickySelection" => return self.toggle_sticky_selection(cx),
+            _ => {}
+        }
         // Tab with something but blanks selected indents its lines (`IndentSelectionAction.hasSuitableSelection`).
         let has_text = |&(a, b): &Span| !self.document.text(self.char_index(a), self.char_index(b)).trim().is_empty();
         let indents = match base {
@@ -3774,7 +3815,12 @@ impl Editor {
         };
         if indents {
             if !self.one_line && !self.viewer {
-                let (range, text, after) = crate::line_actions::indent(&self.document, &self.carets(), base == "EditorUnindentSelection");
+                let (range, text, mut after) =
+                    crate::line_actions::indent(&self.document, &self.carets(), base == "EditorUnindentSelection");
+                // The change ends sticky selection.
+                if self.sticky_start.is_some() {
+                    after.iter_mut().for_each(|own| *own = CaretState::at(own.caret));
+                }
                 self.replace_and_place(range, text, after, false, cx);
             }
             return;
@@ -4079,6 +4125,7 @@ impl Editor {
             }
             // `EscapeAction.Handler.isEnabledForCaret`: a field leaves it to its dialog.
             "EditorEscape" if selection.is_some() && !(self.one_line && jolt_ui::dialog::is_modal(window, cx)) => {
+                self.sticky_start = None;
                 self.anchor = None;
                 cx.notify();
                 return;
@@ -4251,6 +4298,7 @@ impl Editor {
             caret_in_tab: if self.drop_caret.is_some() { 0 } else { self.in_tab() },
             far_caret: self.far_caret.get(),
             embedded: self.embedded.clone(),
+            block_caret: self.has_block_caret(cx),
             scheme,
             document: projection.as_ref().map_or_else(|| self.document.clone(), |p| p.doc.clone()),
             scroll: self.scroll,
@@ -5379,7 +5427,7 @@ impl Frame {
                     for (p, in_tab) in self.secondary.iter().filter(|(place, _)| place.line == line) {
                         let in_tab = px(*in_tab as f32 * self.metrics.space_width);
                         let left = x + display.x_for_column(p.column, &shaped, &self.metrics) + in_tab;
-                        carets.push(self.drawn_caret(*p, left, (&display, &shaped, &styles), cx));
+                        carets.push(self.drawn_caret(*p, left, (&display, &shaped, &styles)));
                     }
                 }
                 if self.caret_visible && (line == self.caret.line || self.block.is_some_and(|b| (b.first..=b.last).contains(&line))) {
@@ -5388,7 +5436,7 @@ impl Frame {
                     let hints = px(gaps.map(|gap| gap.width).sum());
                     let in_tab = px(self.caret_in_tab as f32 * self.metrics.space_width);
                     let left = x + display.x_for_column(col, &shaped, &self.metrics) + hints + in_tab;
-                    carets.push(self.drawn_caret(Position { line, column: col }, left, (&display, &shaped, &styles), cx));
+                    carets.push(self.drawn_caret(Position { line, column: col }, left, (&display, &shaped, &styles)));
                 }
             }
             // An embedded editor's placeholder while it is empty (`EditorImpl.setPlaceholder`),

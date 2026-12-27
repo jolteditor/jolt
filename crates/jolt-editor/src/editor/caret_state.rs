@@ -161,6 +161,24 @@ impl Editor {
         carets
     }
 
+    /// Where the carets go, given in the text's order, in the order they came in: the primary one last, the oldest first. Those
+    /// that overlap are merged.
+    pub(super) fn in_own_order(&self, placed: Vec<CaretState>) -> Vec<CaretState> {
+        let before = self.carets();
+        if placed.len() != before.len() {
+            return placed;
+        }
+        let mut order: Vec<_> = (0..before.len()).collect();
+        order.sort_by_key(|index| before[*index].selection());
+        let mut ordered: Vec<_> = order.into_iter().zip(placed).collect();
+        ordered.sort_by_key(|(index, _)| *index);
+        let primary = ordered.len() - 1;
+        let (mut carets, primary) = merge(ordered.into_iter().map(|(_, caret)| caret).collect(), primary);
+        let own = carets.remove(primary);
+        carets.push(own);
+        carets
+    }
+
     /// Sets the carets as they are, without scrolling.
     pub(super) fn put_carets<C: Into<CaretState>>(&mut self, carets: Vec<C>, primary: usize) {
         let mut carets: Vec<CaretState> = carets.into_iter().map(Into::into).collect();
@@ -325,6 +343,18 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_primary_caret_stays_so_through_edits(cx: &mut gpui::TestAppContext) {
+        let mut caret = |actions: &[&str]| after("a.txt", "one two\nth|ree\nfour", actions, cx).1[1];
+        let above = "EditorCloneCaretAbove";
+        assert_eq!(caret(&[above, "EditorTab"]), 4);
+        assert_eq!(caret(&[above, "EditorToggleCase"]), 2);
+        assert_eq!(caret(&[above, "EditorJoinLines"]), 7);
+        assert_eq!(caret(&[above, "EditorSplitLine"]), 2);
+        // Only the oldest stays.
+        assert_eq!(caret(&[above, "EditorBackSpace", "EditorEscape"]), 8);
+    }
+
+    #[gpui::test]
     fn moves_go_on_from_a_caret_in_its_selection(cx: &mut gpui::TestAppContext) {
         let mut caret = |actions: &[&str]| after("a.txt", "one two\nth|ree two four\n  five two\nsix\n", actions, cx).1;
         assert_eq!(caret(&["$SelectAll"]), [38, 10, 0, 38]);
@@ -333,6 +363,9 @@ mod tests {
         assert_eq!(caret(&["EditorSelectWord", "EditorRightWithSelection"]), [13, 11, 11, 13]);
         assert_eq!(caret(&["EditorSelectWord", "EditorDownWithSelection"]), [8, 25, 8, 25]);
         assert_eq!(caret(&["EditorSelectWord", "EditorLineEndWithSelection"]), [13, 22, 13, 22]);
+        // The column is forgotten once something is selected.
+        assert_eq!(caret(&["EditorLineEnd", "EditorDownWithSelection", "EditorDown"]), [37, 37, 37, 37]);
+        assert_eq!(caret(&["EditorLineEnd", "EditorUpWithSelection", "EditorUp"])[1], 0);
         // Past the last row all stays selected.
         assert_eq!(caret(&["$SelectAll", "EditorPageDownWithSelection"]), [0, 38, 0, 38]);
         // It is as it was after shrinking back, and after an undo, which has the start stay.

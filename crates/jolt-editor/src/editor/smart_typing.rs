@@ -211,7 +211,10 @@ impl Editor {
             return true;
         }
         let Some(edits) = self.smart_edits(|code, selection, forward| code.typed(selection, forward, character), cx) else { return false };
+        let sticks = self.sticky_start.is_some();
         self.make_smart_edits(edits, &character.to_string(), true, cx);
+        // `restoreStickySelection`, between the quotes or brackets.
+        self.sticky_start = self.anchor.filter(|_| sticks);
         true
     }
 
@@ -411,7 +414,7 @@ impl Editor {
                     selected(range, on_line(own.caret.line + lines, own.caret.column + columns))
                 }
             });
-            let carets: Vec<_> = carets.collect();
+            let carets = self.in_own_order(carets.collect());
             self.replace_and_place(whole, value, carets, false, cx);
         }
         if let Some((warning, place)) = warning {

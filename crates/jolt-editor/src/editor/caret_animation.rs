@@ -466,10 +466,8 @@ impl Frame {
         shown: Position,
         x: Pixels,
         (display, shaped, styles): (&DisplayLine, &LaidOut, &[highlighting::Styled]),
-        cx: &App,
     ) -> DrawnCaret {
-        let is_block = EditorSettings::get(cx).block_caret && self.embedded.is_none();
-        let block = is_block.then(|| {
+        let block = self.block_caret.then(|| {
             let Position { line, column } = shown;
             let character = |column| self.document.char_at(line, column).filter(|character| !['\t', '\n', '\r'].contains(character));
             // `EditorCaretMutator.caretWidth`: to the next column, and no more than a space beside a hint.

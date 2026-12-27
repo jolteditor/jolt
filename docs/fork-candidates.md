@@ -792,6 +792,28 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `drag_from_gutter` in `crates/jolt-editor/src/editor/gutter_mouse.rs`.
 - **Fork:** always from the pressed line.
 
+### Typing over a selection in overwrite mode takes one more character
+
+- **IntelliJ:** with something selected in overwrite mode, a typed character replaces the selection and also the character after it
+  (`EditorModificationUtilEx.insertStringAtCaretNoScrolling` deletes the selection, then overwrites as usual).
+- **Jolt:** `overwrite` in `crates/jolt-editor/src/editor/overwriting.rs`.
+- **Fork:** replace only the selection, as other editors do.
+
+### Enter in overwrite mode deletes the selection but breaks no line
+
+- **IntelliJ:** Enter in overwrite mode only goes to the next line, but what is selected is deleted first
+  (`EnterHandler.executeWriteActionInner`, then `EnterAction.insertNewLineAtCaret`). In an empty file it does nothing.
+- **Jolt:** `go_to_next_line` in `crates/jolt-editor/src/editor/overwriting.rs`.
+- **Fork:** leave the selection's text alone, or break the line as in insert mode.
+
+### Sticky selection loses text and copies instead of cutting
+
+- **IntelliJ:** nothing removes the selection while it is sticky (`CaretImpl.removeSelection`), and actions that count on that go
+  wrong. Start New Line and Start New Line Before move the caret, which selects, and Enter then deletes it. Cut copies, which ends
+  the selection, and then has nothing to delete. A double click extends the selection there is instead of selecting the word.
+- **Jolt:** not reproduced: these do what they are called (`crates/jolt-editor/src/editor/sticky_selection.rs`).
+- **Fork:** nothing to do.
+
 ### The caret glides also when another editor's text is dragged over it
 
 - **IntelliJ:** a caret moved by dragging is where the mouse is at once (`EditorCaretMutator.setMouseIsInDrag`), but only in the

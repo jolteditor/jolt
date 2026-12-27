@@ -40,7 +40,7 @@ impl Editor {
 
     /// The text before something is typed, if that may break lines.
     pub(super) fn before_hard_wrap(&self) -> Option<Arc<Document>> {
-        self.field_margin.is_some_and(|margin| margin.wraps_typing).then(|| self.document.clone())
+        (!self.overwriting && self.field_margin.is_some_and(|margin| margin.wraps_typing)).then(|| self.document.clone())
     }
 
     /// `wrapLineIfNecessary`: breaks the caret's line if what was typed made it longer than the margin. `before` is the text

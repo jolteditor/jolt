@@ -1376,6 +1376,11 @@ chooses its viewer with one.
   - Delete to Line Start and End, Transpose, Start New Line Before, Hungry Backspace, paragraph moves, Select
     Line, Swap Selection Boundaries, Convert Indents, Fill Paragraph, Unique Lines, Duplicate Entire Lines.
   - Scroll to Center, Top, Bottom, and by a line or column; moving the caret with the view; the page's first and last line.
+  - Overwrite mode (Insert, or Toggle Insert/Overwrite in Find Action), for each editor: what is typed goes over what is there,
+    up to the line's end, and brings no brackets, quotes or indents. The caret is a block, or a bar if it is a block otherwise.
+    Enter goes to the next line, and adds one only after the last.
+  - Sticky Selection (Toggle Sticky Selection in Find Action; a shortcut in the Emacs keymap only): every move of the caret selects
+    from where it was switched on, until the text changes, it is copied, or Escape.
 - **Checked:** against the reference: the caret's place and the view after each of these keys, in a file with
   long lines. Dragging only in Jolt.
 - **Checked:** pasting against the reference: 90 pastes in plain text (15 differ, as below) and 200 in Java (31 differ:
@@ -1399,8 +1404,13 @@ chooses its viewer with one.
 - **Checked:** undo step by step against the reference: 31 sequences in plain text and in Java, with moves, selections,
   several carets and pairs, 6 with clicks and drags, 4 in a running live template. None differ. Splits, servers' changes and
   the find bar only in Jolt. The names in the Edit menu after 59 changes and 33 completed statements: the same.
+- **Checked:** overwrite mode and sticky selection against the reference: 950 random runs of actions and keys in plain text and Java; the caret's looks in 7 places, light and dark
+  and with the block caret on; 16 clicks and drags with sticky selection; a letter typed with the suggestions open.
 - **Not checked:** these with several carets; dragging over wrapped or folded lines; the outline against the reference.
 - **Differs:**
+  - In overwrite mode Enter never changes a line; IntelliJ still closes an open `{` there.
+  - With sticky selection Cut cuts, Start New Line leaves the text alone, and a double click selects up to the word's end. In
+    IntelliJ Cut only copies, Start New Line deletes from the selection's start on, and a double click takes far more.
   - Pasted code keeps its own shape below the first line; IntelliJ's formatter indents each line anew.
   - Lines copied with several carets and nothing selected go above the caret's line as they are; IntelliJ indents all
     but the first by the caret's column.
@@ -1414,7 +1424,8 @@ chooses its viewer with one.
   - Dragging text to and from other apps and other windows; the outline sliding back after a drop that did nothing.
   - Colors with copied text on Linux and Windows (the clipboard gets plain text); colors in text dragged or pasted.
   - Java's text blocks and JSON, Markdown and Python's own paste rules.
-  - Overwrite mode (Insert), Sticky Selection, focusing the gutter.
+  - Duplicate Line taking the caret to the name of what it duplicates, in code.
+  - Focusing the gutter.
   - Scrolling to the bottom doesn't scroll sideways.
 
 #### Line operations

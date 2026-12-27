@@ -171,7 +171,7 @@ impl Editor {
         self.caret = own[1];
     }
 
-    fn delete_at_carets(&mut self, ranges: Vec<Range<usize>>, cx: &mut Context<Self>) {
+    pub(super) fn delete_at_carets(&mut self, ranges: Vec<Range<usize>>, cx: &mut Context<Self>) {
         let changes = ranges.into_iter().map(|range| Change { range, text: String::new(), caret: Some(0), selects: None }).collect();
         self.replace_at_carets(changes, false, cx);
     }
@@ -192,6 +192,7 @@ impl Editor {
         };
         let joined = old.filter(|old| kill.text.len() > old.len() && (kill.text.starts_with(old) || kill.text.ends_with(old)));
         jolt_ui::clipboard::write_joined(joined.as_deref(), kill.text.clone(), cx);
+        self.end_sticky_selection(cx);
         if remove {
             self.secondary.clear();
             // What is selected stays so, but for what is cut.
@@ -276,7 +277,7 @@ impl Editor {
             let (line, column) = after.position_of(offset);
             Position { line, column }
         };
-        let carets: Vec<_> = carets.into_iter().map(|[a, b]| (position(a), position(b))).collect();
+        let carets = self.in_own_order(carets.into_iter().map(|[a, b]| (position(a), position(b)).into()).collect());
         let (range, text) = crate::line_actions::merged(&self.document, &edits).unwrap_or_default();
         if !self.replace_and_place(range, text, carets.clone(), false, cx) {
             let primary = carets.len() - 1;
@@ -294,6 +295,12 @@ impl Editor {
         let change = |own: CaretState| {
             let at = own.caret;
             let own = own.moved(|at| self.char_index(at));
+            let is_blank = self.document.line_slice(at.line, 0, at.column).chars().all(char::is_whitespace);
+            // Enter goes to the next line, and the caret comes back.
+            if self.overwriting && !is_blank {
+                let range = own.selection().0..own.selection().1;
+                return Change { range, text: String::new(), caret: Some(0), selects: None };
+            }
             let selection = own.selection().0..own.selection().1;
             let before = self.document.line_slice(at.line, 0, at.column);
             if before.chars().all(char::is_whitespace) {
@@ -312,8 +319,18 @@ impl Editor {
             let caret = if own.is_inside() { own.caret - enter.range.start.min(own.caret) } else { caret.min(kept) };
             Change { range: enter.range, text: enter.text, caret: Some(caret), selects: None }
         };
-        let changes: Vec<_> = carets.into_iter().map(change).collect();
-        self.replace_at_carets(changes, false, cx);
+        let mut changes: Vec<_> = carets.iter().map(|own| change(*own)).collect();
+        let last_line = self.document.line_count() - 1;
+        if self.overwriting && changes.iter().any(|change| change.text.is_empty() && self.position_of(change.range.end).line == last_line) {
+            let end = self.document.len_chars();
+            changes.push(Change { range: end..end, text: "\n".to_owned(), caret: None, selects: None });
+        }
+        if !self.replace_at_carets(changes, false, cx) && self.overwriting {
+            let primary = self.own_caret();
+            let primary = carets.iter().position(|own| *own == primary).unwrap_or(0);
+            self.put_carets(carets.into_iter().map(|own| CaretState::at(own.caret)).collect(), primary);
+            cx.notify();
+        }
     }
 
     /// Enter at the line's start, then End on the blank line it leaves.
@@ -411,7 +428,7 @@ impl Editor {
             let (line, column) = after.position_of(offset);
             Position { line, column }
         };
-        let carets: Vec<_> = carets.into_iter().map(|caret| caret.moved(position)).collect();
+        let carets = self.in_own_order(carets.into_iter().map(|caret| caret.moved(position)).collect());
         if !self.replace_and_place(range, text, carets.clone(), false, cx) {
             // Nothing to change is selected all the same.
             let primary = carets.len() - 1;
@@ -493,6 +510,8 @@ impl Editor {
             "EditorSwapSelectionBoundaries" => {
                 let own = self.own_caret();
                 if let Some((start, end)) = own.span() {
+                    // From where the caret was.
+                    self.sticky_start = self.sticky_start.map(|_| own.caret);
                     self.move_to(own.with_caret(if own.caret == start { end } else { start }), cx);
                 }
             }
@@ -511,6 +530,8 @@ impl Editor {
             }
             _ => return false,
         }
+        // Up and Down go on in the new place's column.
+        self.desired_x = None;
         true
     }
 

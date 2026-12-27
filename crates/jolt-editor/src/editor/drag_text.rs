@@ -110,7 +110,14 @@ impl Editor {
         let modifiers = event.modifiers;
         let extends = modifiers.shift && !modifiers.control && !modifiers.alt && !modifiers.platform;
         let single = event.button == MouseButton::Left && event.click_count == 1;
-        if !single || extends || self.embedded.is_some() || self.block().is_some() || !GeneralSettings::get(cx).drag_text {
+        // A press moves the caret, and with sticky selection that selects.
+        if !single
+            || self.sticky_start.is_some()
+            || extends
+            || self.embedded.is_some()
+            || self.block().is_some()
+            || !GeneralSettings::get(cx).drag_text
+        {
             return false;
         }
         let in_gutter = event.position.x < self.text_left(self.painted.get(), &self.gutter(cx), cx);

@@ -1398,6 +1398,16 @@ impl Editor {
             self.close_completion(cx);
             return self.replace_typed(None, text, cx);
         };
+        // `TypedHandler`: nothing goes with a character but what pops up, with a list open not even that.
+        if self.overwriting {
+            let is_in_list = self.completion.session.as_ref().is_some_and(|session| session.lookup.is_some());
+            self.close_completion(cx);
+            self.replace_typed(None, text, cx);
+            if !is_in_list {
+                self.pop_up_for_typed(character, window, cx);
+            }
+            return;
+        }
         let formats = self.can_format_typed();
         // `SpaceHandler`.
         if character == ' ' && self.completion.session.as_ref().is_none_or(|session| session.lookup.is_none()) {
@@ -1458,6 +1468,11 @@ impl Editor {
         if formats {
             self.format_typed(character, window, cx);
         }
+        self.pop_up_for_typed(character, window, cx);
+    }
+
+    /// What a typed character brings up: the parameters, and suggestions.
+    fn pop_up_for_typed(&mut self, character: char, window: &mut Window, cx: &mut Context<Self>) {
         self.show_parameters_automatically(window, cx);
         // `CompletionAutoPopupHandler.checkAutoPopup` and `LspAutoPopupTypedHandler`.
         if self.viewer || self.one_line || self.renaming.is_some() {

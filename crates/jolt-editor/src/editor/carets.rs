@@ -225,6 +225,7 @@ impl Editor {
                 })
             })
             .collect::<Vec<_>>();
+        let carets = self.in_own_order(carets);
         self.parts_changed = Some(parts);
         let changed = self.replace_and_place(first..cursor, value, carets, typing, cx);
         self.parts_changed = None;
@@ -260,8 +261,11 @@ impl Editor {
             && !last.extra_after.is_empty()
             && !edit.caret_before.selects()
             && edit.start >= last.start
-            && edit.start + edit.removed.chars().count() == last.start + last.inserted.chars().count()
+            && let Some(more) = (edit.start + edit.removed.chars().count()).checked_sub(last.start + last.inserted.chars().count())
+            && (more == 0 || self.overwriting)
         {
+            // What is typed over goes on after what was typed before.
+            last.removed.extend(edit.removed.chars().skip(edit.removed.chars().count() - more));
             last.inserted = self.document.text(last.start, edit.start + edit.inserted.chars().count());
         } else {
             self.undo.push(edit);
@@ -277,6 +281,7 @@ impl Editor {
             _ if self.secondary.is_empty() => return false,
             // `retainOldestCaret`, with nothing selected.
             "EditorEscape" => {
+                self.sticky_start = None;
                 let oldest = self.secondary[0].1;
                 self.secondary.clear();
                 self.desired_x = None;

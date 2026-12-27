@@ -118,6 +118,7 @@ impl Editor {
         let rich = self.rich(&ranges, id, cx);
         clipboard::write_copied(text, clipboard::Copied { lines, carets, raw }, rich, cx);
         if !cuts {
+            self.end_sticky_selection(cx);
             return;
         }
         if self.secondary.is_empty() {
@@ -200,15 +201,16 @@ impl Editor {
             line = Some(at.line);
         }
         // The carets stay where they are in their lines.
-        let placed = carets
+        let placed: Vec<CaretState> = carets
             .iter()
             .map(|(at, _)| {
                 let start = self.document.char_index(at.line, 0);
                 let above = changes.iter().filter(|change| change.range.start <= start);
                 let line = at.line + above.map(|change| change.text.matches('\n').count()).sum::<usize>();
-                (Position { line, ..*at }, Position { line, ..*at })
+                CaretState::at(Position { line, ..*at })
             })
             .collect();
+        let placed = self.in_own_order(placed);
         let (first, last) = (changes[0].range.start, changes[changes.len() - 1].range.start);
         let mut value = String::new();
         let mut from = first;

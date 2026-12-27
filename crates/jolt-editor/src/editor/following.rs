@@ -77,6 +77,8 @@ impl Editor {
     pub(super) fn before_edits(&self, edits: &[(Range<usize>, String)], cx: &App) -> Followed {
         let place = |offset: usize| self.follow_edit_points(offset, edits);
         let follow = |own: CaretState| {
+            // `beforeChangedUpdate` ends sticky selection.
+            let own = if self.sticky_start.is_some() { CaretState::at(own.caret) } else { own };
             let own = own.moved(|at| self.char_index(at));
             // From the last, so that the others' places stay as they are.
             let selected = own.span().and_then(|(start, end)| {
@@ -121,6 +123,7 @@ impl Editor {
 
     /// The carets and the view go to where [`Self::before_edits`] said.
     pub(super) fn after_edits(&mut self, followed: Followed, cx: &App) {
+        self.sticky_start = None;
         let carets: Vec<_> = followed.carets.iter().map(|own| own.moved(|at| self.position_of(at))).collect();
         let primary = carets.len() - 1;
         self.put_carets(carets, primary);
