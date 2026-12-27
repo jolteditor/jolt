@@ -66,9 +66,10 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, TextAlign, TextRun, Window,
     canvas, div, point, prelude::FluentBuilder as _, px,
 };
-use jolt_editor::{Editor, EditorEvent, Opened};
+use jolt_editor::{ContextAction, Editor, EditorEvent, Opened};
 use jolt_settings::{NextTab, TabOptions};
 use jolt_ui::current_theme::{editor, editor_tabs};
+use jolt_ui::editor_notification_panel::EditorNotificationPanel;
 use jolt_ui::hover::Hover;
 use jolt_ui::icons::general;
 use jolt_ui::popup_menu::{ActionGroups, ContextMenu, MenuIcon, present};
@@ -1974,18 +1975,34 @@ impl EditorArea {
     }
 
     /// The banners over the tab's file in the group `side`.
-    fn banners(
-        &self,
-        tab: &EditorTab,
-        side: usize,
-        cx: &Context<Self>,
-    ) -> Vec<jolt_ui::editor_notification_panel::EditorNotificationPanel> {
+    fn banners(&self, tab: &EditorTab, side: usize, cx: &Context<Self>) -> Vec<EditorNotificationPanel> {
+        let encodings = if tab.is_file() { self.encoding_banners(tab, side, cx) } else { Vec::new() };
+        self.notices(tab, side, cx).chain(encodings).collect()
+    }
+
+    /// The banners that don't tell of the text's problems (`EditorNotificationProvider`).
+    fn notices(&self, tab: &EditorTab, side: usize, cx: &App) -> impl Iterator<Item = EditorNotificationPanel> + use<> {
         let [untrusted, ignores, no_config] = self.noticed(tab, cx);
         let untrusted = untrusted.then(|| crate::trusted_projects::banner(self.root.clone(), side));
         let ignores = ignores.then(|| analysis_ignore_banner::banner(side));
         let no_config = no_config.then(|| editor_config_banner::banner(self.root.clone(), side));
-        let encodings = if tab.is_file() { self.encoding_banners(tab, side, cx) } else { Vec::new() };
-        untrusted.into_iter().chain(ignores).chain(no_config).chain(encodings).collect()
+        untrusted.into_iter().chain(ignores).chain(no_config)
+    }
+
+    /// Has the editors that are shown offer the first links of their banners among what can be done at the caret. (The problems'
+    /// banners have their fixes there already, `FileLevelIntentionComponent.getIntentionAction`.)
+    fn offer_banner_links(&self, cx: &mut Context<Self>) {
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let is_shown = std::iter::once(tab.side).chain(tab.mirrors.keys().copied()).any(|side| self.selected(side) == Some(index));
+            if !matches!(tab.content, TabContent::Editor(_)) || !is_shown {
+                continue;
+            }
+            for editor in self.editors_of(&tab.path) {
+                let links = self.notices(tab, 0, cx).filter_map(EditorNotificationPanel::first_action);
+                let links = links.map(|(text, run)| ContextAction { is_notice: true, ..ContextAction::new(text, run) }).collect();
+                editor.update(cx, |editor, cx| editor.set_notices(links, cx));
+            }
+        }
     }
 
     fn render_notice(&self, text: SharedString, cx: &App) -> impl IntoElement + use<> {
@@ -2032,6 +2049,7 @@ impl Render for EditorArea {
         }
         self.update_breadcrumbs(cx);
         self.check_encodings(cx);
+        self.offer_banner_links(cx);
         for tab in &self.tabs {
             let has_banner = self.has_banner(tab, cx);
             for content in std::iter::once(&tab.content).chain(tab.mirrors.values()) {

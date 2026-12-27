@@ -761,6 +761,8 @@ pub struct Editor {
     own_diagnostics: Vec<diagnostics::Diagnostic>,
     /// How bad the problems of the file as a whole are, which banners tell of.
     file_problems: Vec<diagnostics::FileProblem>,
+    /// See [`Self::set_notices`].
+    notices: Vec<context_actions::ContextAction>,
     /// What fixes `own_diagnostics`.
     own_fix: Option<crate::ContextAction>,
     /// The problems that the stripe's marks were made for.
@@ -1700,6 +1702,7 @@ impl Editor {
             diagnostics: Rc::default(),
             own_diagnostics: Vec::new(),
             file_problems: Vec::new(),
+            notices: Vec::new(),
             own_fix: None,
             marked_diagnostics: Rc::default(),
             highlighters: Rc::default(),

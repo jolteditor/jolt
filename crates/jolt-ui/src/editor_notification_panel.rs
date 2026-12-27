@@ -175,6 +175,13 @@ impl EditorNotificationPanel {
         self
     }
 
+    /// The first link and what it does, for the list of what can be done at the caret (`MyIntentionAction`).
+    pub fn first_action(self) -> Option<(SharedString, impl Fn(&mut Window, &mut App) + 'static)> {
+        let Link { text, handler, .. } = self.links.into_iter().next()?;
+        let handler = handler?;
+        Some((text, move |window: &mut Window, cx: &mut App| handler(&ClickEvent::default(), window, cx)))
+    }
+
     /// `setCloseAction`.
     pub fn on_close(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Box::new(handler));

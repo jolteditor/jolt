@@ -25,11 +25,13 @@ pub struct ContextAction {
     pub shortcut: Option<SharedString>,
     /// `EmptyIntentionAction`: there is nothing to do, but the light bulb shows for it.
     pub is_empty: bool,
+    /// A link of a banner over the editor (`IntentionGroup.NOTIFICATION`).
+    pub is_notice: bool,
 }
 
 impl ContextAction {
     pub fn new(text: impl Into<SharedString>, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { text: text.into(), fixes: None, run: Rc::new(run), changed: None, shortcut: None, is_empty: false }
+        Self { text: text.into(), fixes: None, run: Rc::new(run), changed: None, shortcut: None, is_empty: false, is_notice: false }
     }
 }
 
@@ -81,13 +83,23 @@ impl Editor {
         self.action_provider = provider;
     }
 
+    /// Offers the links of the banners over the editor (`EditorNotifications.getStoredFileLevelIntentions`).
+    pub fn set_notices(&mut self, notices: Vec<ContextAction>, cx: &mut Context<Self>) {
+        if !self.notices.iter().map(|notice| &notice.text).eq(notices.iter().map(|notice| &notice.text)) {
+            self.notices = notices;
+            self.look_for_actions_again();
+            cx.notify();
+        }
+    }
+
     /// Whether anything may be found to do in the text.
     pub(super) fn may_have_actions(&self) -> bool {
-        self.action_provider.is_some() || !self.own_diagnostics.is_empty() || !self.file_problems.is_empty()
+        self.action_provider.is_some() || !self.own_diagnostics.is_empty() || !self.file_problems.is_empty() || !self.notices.is_empty()
     }
 
     /// Asks the provider, whose actions come after the fixes of the problems that it doesn't know of
-    /// (`ShowIntentionsPass.addAvailableFixesForGroups`).
+    /// (`ShowIntentionsPass.addAvailableFixesForGroups`). The banners' links are between all fixes and the rest
+    /// (`DefaultIntentionsOrderProvider`).
     fn ask(&self, request: ActionRequest, cx: &mut App) -> Option<gpui::Task<Vec<ContextAction>>> {
         let is_asked = |problem: &crate::Diagnostic| match &request {
             ActionRequest::Problem(range, message) => (&problem.range, &problem.message) == (range, message),
@@ -98,14 +110,17 @@ impl Editor {
             _ => Vec::new(),
         };
         found.extend(self.own_fix.clone().filter(|_| self.own_diagnostics.iter().any(is_asked)));
+        let notices = if matches!(request, ActionRequest::All(..)) { self.notices.clone() } else { Vec::new() };
         let others = self.action_provider.clone().and_then(|provider| provider(request, cx));
-        if found.is_empty() {
+        if found.is_empty() && notices.is_empty() {
             return others;
         }
         Some(cx.spawn(async move |_| {
             if let Some(others) = others {
                 found.extend(others.await);
             }
+            let fixes = found.iter().rposition(|action| action.fixes.is_some()).map_or(0, |last| last + 1);
+            found.splice(fixes..fixes, notices);
             found
         }))
     }
@@ -212,6 +227,31 @@ pub(super) fn offset_after(offset: usize, edits: &[(Range<usize>, String)]) -> u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `IntentionGroup`'s priorities: errors, warnings, banners, the rest.
+    #[gpui::test]
+    async fn banner_links_come_after_fixes(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let document = std::sync::Arc::new(crate::Document::from_text("one"));
+        let window = cx.add_window(|window, cx| Editor::new(document, window, cx));
+        let texts = |found: Vec<ContextAction>| found.iter().map(|action| action.text.to_string()).collect::<Vec<_>>().join(" ");
+        let ask = |editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>| editor.context_actions(cx);
+        assert!(window.update(cx, ask).unwrap().is_none());
+        let action = |text: &'static str| ContextAction::new(text, |_, _| {});
+        let notice = ContextAction { is_notice: true, ..action("Trust") };
+        window.update(cx, |editor, _, cx| editor.set_notices(vec![notice], cx)).unwrap();
+        let found = window.update(cx, ask).unwrap().expect("something to do").await;
+        assert_eq!(texts(found), "Trust");
+        let provider: ActionProvider = Rc::new(move |_, _| {
+            let fix = |severity| ContextAction { fixes: Some(severity), ..action("Fix") };
+            Some(gpui::Task::ready(vec![fix(Severity::Error), fix(Severity::Warning), action("Extract")]))
+        });
+        window.update(cx, |editor, _, _| editor.set_action_provider(Some(provider))).unwrap();
+        let found = window.update(cx, ask).unwrap().expect("something to do").await;
+        assert_eq!(texts(found), "Fix Fix Trust Extract");
+        let fixes = window.update(cx, |editor, _, cx| editor.ask(ActionRequest::Fixes(0), cx)).unwrap().expect("fixes").await;
+        assert_eq!(texts(fixes), "Fix Fix Extract");
+    }
 
     #[test]
     fn differences_are_as_small_as_they_can_be() {

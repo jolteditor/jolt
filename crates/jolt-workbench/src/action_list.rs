@@ -150,7 +150,8 @@ fn entries(actions: &[ContextAction]) -> Vec<ListEntry> {
     let error = actions.iter().any(|action| action.fixes == Some(Severity::Error));
     let mut entries = Vec::new();
     for (index, action) in actions.iter().enumerate() {
-        if index > 0 && action.fixes.is_some() != actions[index - 1].fixes.is_some() {
+        let group = |action: &ContextAction| (action.fixes.is_some(), action.is_notice);
+        if index > 0 && group(action) != group(&actions[index - 1]) {
             entries.push(ListEntry::Separator);
         }
         let mut item = ListItem::new(index.to_string(), action.text.clone());
@@ -159,6 +160,7 @@ fn entries(actions: &[ContextAction]) -> Vec<ListEntry> {
         entries.push(ListEntry::Item(match action.fixes {
             Some(_) if error => item.icon("expui/codeInsight/quickfixBulb.svg"),
             Some(_) => item.icon("expui/codeInsight/intentionBulb.svg"),
+            None if action.is_notice => item.icon("expui/codeInsight/intentionBulb.svg"),
             None => item,
         }));
     }
@@ -184,5 +186,9 @@ mod tests {
         let (quick, plain, line) = (bulb("quickfixBulb"), bulb("intentionBulb"), Some("-".to_owned()));
         assert_eq!(shown(&[Some(Severity::Error), Some(Severity::Warning), None]), [quick.clone(), quick, line.clone(), None]);
         assert_eq!(shown(&[Some(Severity::Warning), None]), [plain, line, None]);
+        // A banner's.
+        let notice = ContextAction { is_notice: true, ..action(None) };
+        let entries = entries(&[action(Some(Severity::Error)), notice, action(None)]);
+        assert_eq!(entries.iter().filter(|entry| matches!(entry, ListEntry::Separator)).count(), 2);
     }
 }

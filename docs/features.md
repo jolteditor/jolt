@@ -3216,7 +3216,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     "Loading actions..." while the server takes long. Its ⋮ menu hides and shows them, which is kept.
   - Show Context Actions (⌥⏎): the fixes at the caret, or else those of the line's first errors, then
     the server's other actions, with bulbs, a line between the groups and speed search. ⌥⏎ again
-    chooses the selected one.
+    chooses the selected one. The first link of a banner over the editor is there too, between them: "Trust project…" in safe
+    mode, and "Enable" over an `.editorconfig` that isn't used.
   - The light bulb, 0.8 s after the caret stops where something can be done: red for an error's fixes. In
     the caret's line if there is room, else over it. Hovering shows its border, arrow and tooltip, a click
     the list; keys hide it. "Show intention bulb" in Settings turns it off.
@@ -3240,10 +3241,10 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Rust's new compiler problems before a save (see [Languages](#languages)).
   - A compiler's suggestion whose old place is past the end of the shortened text.
   - The preview says nothing of other files that an action changes, as in IntelliJ.
-  - An action's submenu (settings of an intention, assigning a shortcut), actions for the whole file.
+  - An action's submenu (settings of an intention, assigning a shortcut, a banner's other links), actions for the whole file.
 - **Checked:** the popup's row, with and without documentation, the hovered link, the ⋮ menu and the list
   against the reference with the same made-up fixes: the same places, sizes and pixels but for text
-  smoothing, dark, and the row in light. With rust-analyzer: importing, generating a function, making
+  smoothing, dark, and the row in light; the list with a banner's link, in light. With rust-analyzer: importing, generating a function, making
   a module's file, moving a module to `mod.rs`, implementing members (a snippet), extracting a variable,
   undo.
   The bulb: its places, hovered, with its list, by a click and by ⌥⏎. The preview, dark and light: words
