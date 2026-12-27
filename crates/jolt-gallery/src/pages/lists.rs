@@ -81,13 +81,18 @@ fn commits(rows: usize, change: impl FnOnce(&mut Table, &mut Context<Table>), cx
         let mut table = Table::new(
             columns,
             |row, column, state, _, cx| {
-                tree::paint_element(ColoredCell::new(Table::row_height(cx)).append(Fragment::new(COMMITS[row][column], state.foreground)))
+                tree::paint_element(
+                    ColoredCell::new(Table::row_height(cx)).table_border().append(Fragment::new(COMMITS[row][column], state.foreground)),
+                )
             },
             cx,
         );
         table.set_cell_width(|row, column, window, cx| {
             let color = current_theme::table::foreground(cx.theme());
-            ColoredCell::new(Table::row_height(cx)).append(Fragment::new(COMMITS[row][column], color)).preferred_width(window, cx)
+            ColoredCell::new(Table::row_height(cx))
+                .table_border()
+                .append(Fragment::new(COMMITS[row][column], color))
+                .preferred_width(window, cx)
         });
         table.set_search_text(|row, _| Some(COMMITS[row][0].to_owned()));
         table.set_row_count(rows, cx);

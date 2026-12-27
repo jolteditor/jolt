@@ -244,6 +244,52 @@ impl TreeLayout {
     }
 }
 
+/// A node's arrow in its row, `height` high, for the row to give a press to (`Control.Painter`). Presses on it are those a
+/// pixel above and below it too (`DefaultTreeUI.isLocationInExpandControl`).
+pub(crate) fn expand_control<T>(index: usize, layout: &TreeLayout, row: &TreeRow<T>, height: f32) -> gpui::Stateful<gpui::Div> {
+    let path = if row.expanded { general::CHEVRON_DOWN } else { general::CHEVRON_RIGHT };
+    div()
+        .id(("tree-control", index))
+        .absolute()
+        .left(px(layout.control_x(row.depth)))
+        .top(px(((height as i32 - CONTROL_WIDTH) / 2 - 1) as f32))
+        .w(px(CONTROL_WIDTH as f32))
+        .h(px((CONTROL_WIDTH + 2) as f32))
+        .pt(px(1.))
+        .child(icon(path))
+}
+
+/// The rows a tree shows: its nodes in order, those under a collapsed one left out.
+pub(crate) fn visible_rows<T: TreeId>(roots: &[TreeNode<T>], depth: usize, expanded: &HashSet<T>) -> Vec<TreeRow<T>> {
+    fn walk<T: TreeId>(nodes: &[TreeNode<T>], depth: usize, expanded: &HashSet<T>, rows: &mut Vec<TreeRow<T>>) {
+        for node in nodes {
+            let open = !node.leaf && expanded.contains(&node.id);
+            rows.push(TreeRow { id: node.id.clone(), depth, leaf: node.leaf, expanded: open });
+            if open {
+                walk(&node.children, depth + 1, expanded, rows);
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    walk(roots, depth, expanded, &mut rows);
+    rows
+}
+
+/// The expanded nodes that show under a node, the last ones first: they collapse with it (`Tree.collapsePath`, with
+/// `ide.tree.collapse.recursively` as it is by default).
+pub(crate) fn expanded_under<T: TreeId>(node: &TreeNode<T>, expanded: &HashSet<T>) -> Vec<T> {
+    let rows = visible_rows(&node.children, 1, expanded);
+    rows.into_iter().rev().filter(|row| row.expanded).map(|row| row.id).collect()
+}
+
+/// Where Left goes from a row that isn't expanded (`TreeAction.selectParent` under a hidden root): its parent, or from a top
+/// row the expanded one before it, else the first.
+pub(crate) fn row_above<T>(rows: &[TreeRow<T>], index: usize) -> Option<usize> {
+    let above = &rows[..index];
+    let parent = above.iter().rposition(|row| row.depth + 1 == rows[index].depth);
+    parent.or_else(|| (index > 0).then(|| above.iter().rposition(|row| row.expanded).unwrap_or(0)))
+}
+
 /// How the tree paints its rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeStyle {
@@ -1084,29 +1130,45 @@ impl<T: TreeId> Tree<T> {
         &self.expanded
     }
 
+    /// Expands or collapses a node. The nodes under one that collapses collapse too, and a selection there goes to it
+    /// (`JTree.removeDescendantSelectedPaths`).
     pub fn set_expanded(&mut self, id: T, expanded: bool, cx: &mut Context<Self>) {
         let changed = if expanded { self.expanded.insert(id.clone()) } else { self.expanded.remove(&id) };
         if !changed {
             return;
         }
-        if self.smart_expander {
-            let children: Vec<TreeNode<T>> = find(&self.roots, &id).map(|node| node.children.clone()).unwrap_or_default();
+        let mut under = Vec::new();
+        let mut takes_selection = false;
+        if let Some(node) = find(&self.roots, &id) {
             if expanded {
-                if let [only] = children.as_slice()
+                if let [only] = node.children.as_slice()
+                    && self.smart_expander
                     && !only.leaf
                 {
-                    self.set_expanded(only.id.clone(), true, cx);
+                    let only = only.id.clone();
+                    self.set_expanded(only, true, cx);
                 }
             } else {
-                let open: Vec<T> =
-                    children.iter().filter(|child| self.expanded.contains(&child.id)).map(|child| child.id.clone()).collect();
-                for child in open {
-                    self.set_expanded(child, false, cx);
-                }
+                under = expanded_under(node, &self.expanded);
+                let selected = self.also_selected.len() + usize::from(self.selected.is_some());
+                self.also_selected.retain(|selected| !contains(&node.children, selected));
+                self.selected.take_if(|selected| contains(&node.children, selected));
+                takes_selection = self.also_selected.len() + usize::from(self.selected.is_some()) < selected;
             }
         }
+        for id in under {
+            self.expanded.remove(&id);
+            cx.emit(TreeEvent::ExpansionChanged(id));
+        }
         self.rebuild_rows();
-        cx.emit(TreeEvent::ExpansionChanged(id));
+        cx.emit(TreeEvent::ExpansionChanged(id.clone()));
+        if takes_selection {
+            self.also_selected.extend(self.selected.take());
+            self.also_selected.retain(|selected| *selected != id);
+            self.anchor = Some(id.clone());
+            self.selected = Some(id);
+            cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
+        }
         cx.notify();
     }
 
@@ -1424,17 +1486,7 @@ impl<T: TreeId> Tree<T> {
     }
 
     fn rebuild_rows(&mut self) {
-        fn walk<T: TreeId>(nodes: &[TreeNode<T>], depth: usize, expanded: &HashSet<T>, rows: &mut Vec<TreeRow<T>>) {
-            for node in nodes {
-                let open = !node.leaf && expanded.contains(&node.id);
-                rows.push(TreeRow { id: node.id.clone(), depth, leaf: node.leaf, expanded: open });
-                if open {
-                    walk(&node.children, depth + 1, expanded, rows);
-                }
-            }
-        }
-        let mut rows = Vec::new();
-        walk(&self.roots, usize::from(self.root_handles), &self.expanded, &mut rows);
+        let rows = visible_rows(&self.roots, usize::from(self.root_handles), &self.expanded);
         if self.search_expands {
             self.all_nodes.clear();
             all_ids(&self.roots, &mut self.all_nodes);
@@ -1675,10 +1727,8 @@ impl<T: TreeId> Tree<T> {
         let row = self.rows[index].clone();
         if row.expanded {
             self.set_expanded(row.id, false, cx);
-        } else if let Some(parent) = self.rows[..index].iter().rposition(|r| r.depth + 1 == row.depth) {
-            self.select_index(parent, cx);
-        } else if !self.popup && index > 0 {
-            self.select_index(self.rows[..index].iter().rposition(|row| row.expanded).unwrap_or(0), cx);
+        } else if let Some(above) = row_above(&self.rows, index).filter(|&above| !self.popup || self.rows[above].depth < row.depth) {
+            self.select_index(above, cx);
         }
     }
 
@@ -2021,27 +2071,17 @@ impl<T: TreeId> Tree<T> {
                 )
             })
             .when(self.style == TreeStyle::Default && !row.leaf && row.depth > 0 && custom_control.is_none(), |row_element| {
-                let path = if row.expanded { general::CHEVRON_DOWN } else { general::CHEVRON_RIGHT };
-                row_element.child(
-                    div()
-                        .id(("tree-control", index))
-                        .absolute()
-                        .left(px(layout.control_x(row.depth)))
-                        .top(px(((height as i32 - CONTROL_WIDTH) / 2) as f32))
-                        .size(px(CONTROL_WIDTH as f32))
-                        .child(icon(path))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                                if !this.enabled {
-                                    return;
-                                }
-                                cx.stop_propagation();
-                                window.focus(&this.focus_handle, cx);
-                                this.toggle(&chevron_id, cx);
-                            }),
-                        ),
-                )
+                row_element.child(expand_control(index, &layout, &row, height).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        if !this.enabled {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        window.focus(&this.focus_handle, cx);
+                        this.toggle(&chevron_id, cx);
+                    }),
+                ))
             })
             .child(
                 cell_element
@@ -2176,7 +2216,7 @@ fn contains<T: PartialEq>(nodes: &[TreeNode<T>], id: &T) -> bool {
     find(nodes, id).is_some()
 }
 
-fn find<'a, T: PartialEq>(nodes: &'a [TreeNode<T>], id: &T) -> Option<&'a TreeNode<T>> {
+pub(crate) fn find<'a, T: PartialEq>(nodes: &'a [TreeNode<T>], id: &T) -> Option<&'a TreeNode<T>> {
     nodes.iter().find_map(|node| if &node.id == id { Some(node) } else { find(&node.children, id) })
 }
 
@@ -2433,6 +2473,41 @@ fn all_ids<T: Clone>(nodes: &[TreeNode<T>], ids: &mut Vec<T>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the reference's tree did when `src` collapsed and expanded again, by the rows selected before.
+    #[gpui::test]
+    fn collapsing_takes_what_is_under_it(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        for (selected, collapsed, lead) in [
+            (vec!["folding.rs"], "[src] docs Cargo.toml", "src"),
+            (vec!["caret.rs", "folding.rs"], "[src] docs Cargo.toml", "src"),
+            (vec!["folding.rs", "Cargo.toml"], "[src] docs [Cargo.toml]", "src"),
+            (vec!["Cargo.toml", "folding.rs"], "[src] docs [Cargo.toml]", "src"),
+            (vec!["src", "folding.rs"], "[src] docs Cargo.toml", "src"),
+            (vec!["Cargo.toml"], "src docs [Cargo.toml]", "Cargo.toml"),
+        ] {
+            let tree = cx.new(|cx| {
+                let (leaf, branch) = (TreeNode::leaf, TreeNode::branch);
+                let source = branch("src", vec![branch("editor", vec![leaf("caret.rs"), leaf("folding.rs")]), leaf("main.rs")]);
+                let mut tree = Tree::new(TreeLayout::from_theme(cx), |_, _, _, _| paint_nothing(), cx);
+                tree.set_roots(vec![source, branch("docs", vec![leaf("features.md")]), leaf("Cargo.toml")], cx);
+                tree.set_expanded("src", true, cx);
+                tree.set_expanded("editor", true, cx);
+                tree.select_many(selected, cx);
+                tree
+            });
+            let state = |tree: &Tree<&'static str>| {
+                let row = |row: &TreeRow<&'static str>| if tree.is_selected(&row.id) { format!("[{}]", row.id) } else { row.id.to_owned() };
+                tree.rows().iter().map(row).collect::<Vec<_>>().join(" ")
+            };
+            tree.update(cx, |tree, cx| {
+                tree.set_expanded("src", false, cx);
+                assert_eq!((state(tree).as_str(), tree.selected()), (collapsed, Some(&lead)));
+                tree.set_expanded("src", true, cx);
+                assert!(!tree.is_expanded(&"editor"));
+            });
+        }
+    }
 
     fn layout(inset_left: f32) -> TreeLayout {
         TreeLayout {

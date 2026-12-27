@@ -3,7 +3,10 @@
 use gpui::{App, AppContext as _, Context, Entity, ParentElement as _, SharedString, Styled as _, Window, div, px};
 use jolt_ui::checkbox_tree::{CheckPolicy, CheckboxTree};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
+use jolt_ui::scrollbar::pane_border;
+use jolt_ui::table::TableColumn;
 use jolt_ui::tree::{self, CellState, Tree, TreeLayout, TreeNode, TreeRow};
+use jolt_ui::tree_table::{TREE_COLUMN, TreeTable};
 use jolt_ui::{ActiveTheme as _, current_theme, speed_search};
 
 use crate::gallery::Content;
@@ -108,5 +111,63 @@ pub fn checkbox_tree(_: &mut Window, cx: &mut App) -> Content {
     Content::new(move |_, _| {
         let sized = |tree: &Entity<CheckboxTree<SharedString>>| div().w(px(240.)).h(px(180.)).child(tree.clone());
         vec![section("Trees of check boxes", vec![focusable("Regular", sized(&regular)), focusable("Disabled", sized(&disabled))])]
+    })
+}
+
+/// The files of the tree table: a name, a size and a kind.
+const DETAILS: [[&str; 3]; 5] = [
+    ["caret.rs", "12 KB", "Rust"],
+    ["folding.rs", "8 KB", "Rust"],
+    ["main.rs", "2 KB", "Rust"],
+    ["features.md", "96 KB", "Markdown"],
+    ["Cargo.toml", "1 KB", "TOML"],
+];
+
+pub fn tree_table(_: &mut Window, cx: &mut App) -> Content {
+    fn text(name: Path, column: usize) -> &'static str {
+        let details = DETAILS.iter().find(|details| details[0] == name);
+        if column == TREE_COLUMN { name } else { details.map_or("", |details| details[column]) }
+    }
+    let new = |enabled: bool, cx: &mut App| {
+        cx.new(|cx| {
+            let columns = vec![TableColumn::new("Name", 180.), TableColumn::new("Size", 70.), TableColumn::new("Kind", 90.)];
+            let cell = |row: &TreeRow<Path>, column: usize, color, cx: &App| {
+                let cell = ColoredCell::new(TreeLayout::from_theme(cx).row_height).append(Fragment::new(text(row.id, column), color));
+                if column == TREE_COLUMN { cell } else { cell.table_border() }
+            };
+            let mut table = TreeTable::new(
+                columns,
+                move |row, column, state, _, cx| {
+                    let cell = cell(row, column, state.foreground, cx);
+                    let cell = if column == TREE_COLUMN { speed_search::highlight(cell, 0, state.speed_search.as_deref()) } else { cell };
+                    tree::paint_element(cell)
+                },
+                cx,
+            );
+            table.set_cell_width(
+                move |row, column, window, cx| {
+                    cell(row, column, current_theme::table::foreground(cx.theme()), cx).preferred_width(window, cx)
+                },
+                cx,
+            );
+            table.set_search_text(|name| name.to_string(), cx);
+            let (leaf, branch) = (TreeNode::leaf, TreeNode::branch);
+            let source = branch("src", vec![branch("editor", vec![leaf("caret.rs"), leaf("folding.rs")]), leaf("main.rs")]);
+            table.set_roots(vec![source, branch("docs", vec![leaf("features.md")]), leaf("Cargo.toml")], cx);
+            table.set_expanded(&"src", true, cx);
+            table.set_expanded(&"editor", true, cx);
+            table.select(Some(&"folding.rs"), cx);
+            table.table().update(cx, |table, cx| table.set_enabled(enabled, cx));
+            table
+        })
+    };
+    let (regular, disabled) = (new(true, cx), new(false, cx));
+    Content::new(move |window, cx| {
+        let sized = |table: &Entity<TreeTable<Path>>| div().w(px(340.)).h(px(220.)).child(pane_border(table.clone(), window, cx));
+        let specimens = vec![focusable("With a header", sized(&regular)).mouse_at(100., 126.), focusable("Disabled", sized(&disabled))];
+        vec![section("Columns beside a tree", specimens).note(
+            "An arrow, a double click on a name, and Left and Right expand and collapse. A click with the menu key or Shift selects \
+             several rows, whose names Left and Right then leave as they are.",
+        )]
     })
 }

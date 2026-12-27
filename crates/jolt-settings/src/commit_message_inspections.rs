@@ -18,7 +18,7 @@ const PROPERTY: &str = "CommitMessageInspectionProfile";
 const DEFAULT_MARGIN: usize = 72;
 
 /// The checks there are, by their names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MessageInspection {
     SubjectBodySeparation,
     BodyLimit,

@@ -508,6 +508,19 @@ impl Table {
         cx.notify();
     }
 
+    /// The rows became `rows` others, `map` telling where a row is among them: the selection stays with its rows.
+    pub fn change_rows(&mut self, rows: usize, map: impl Fn(usize) -> Option<usize>, cx: &mut Context<Self>) {
+        self.row_count = rows;
+        self.selecting = None;
+        self.hovered = self.hovered.filter(|row| *row < rows);
+        let before = self.selection.clone();
+        self.selection.remap(map);
+        if self.selection != before {
+            cx.emit(TableEvent::SelectionChanged(self.selection.min()));
+        }
+        cx.notify();
+    }
+
     /// A row was inserted at `row` (`fireTableRowsInserted`): the selection moves with its rows.
     pub fn insert_row(&mut self, row: usize, cx: &mut Context<Self>) {
         self.row_count += 1;
@@ -605,6 +618,10 @@ impl Table {
     pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.enabled = enabled;
         cx.notify();
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
     }
 
     /// A column's width at the last layout.

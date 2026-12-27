@@ -28,10 +28,11 @@ use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::scrollbar::{Scrollbar, for_handle, for_handle_horizontal, pane_border, scroll_pane};
 use jolt_ui::spinner::Spinner;
 use jolt_ui::splitter::{PLAIN_DIVIDER_WIDTH, Splitter, layout_with_divider};
-use jolt_ui::table::{CellState, Table, TableColumn, TableEvent, TableLook};
+use jolt_ui::table::{CellState, TableColumn};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::text_metrics::centered;
-use jolt_ui::tree::{CellPainter, TreeLayout};
+use jolt_ui::tree::{CellPainter, TreeLayout, TreeNode, TreeRow};
+use jolt_ui::tree_table::{TREE_COLUMN, TreeTable, TreeTableEvent};
 
 use super::editor_general::field;
 use crate::AppProperties;
@@ -123,12 +124,15 @@ impl Values {
     }
 }
 
+/// `InspectionsConfigTreeTable`.
+type InspectionTable = TreeTable<MessageInspection>;
+
 /// `CommitDialogConfigurable`.
 pub struct CommitPage {
     root: Option<PathBuf>,
     shown: Values,
     saved: Values,
-    table: Entity<Table>,
+    table: Entity<InspectionTable>,
     /// The spinners' fields of the inspections that have a margin.
     margins: [Entity<TextField>; 3],
     /// The details' scroll pane.
@@ -152,30 +156,30 @@ impl CommitPage {
         let saved = Values::read(root.as_deref());
         let page = cx.weak_entity();
         let table = cx.new(|cx| {
-            let renderer = move |row: usize, column: usize, state: CellState, _: &mut Window, cx: &mut App| {
-                Self::cell(&page, MessageInspection::ALL[row], column, &state, cx)
+            let renderer = move |row: &TreeRow<MessageInspection>, column: usize, state: CellState, _: &mut Window, cx: &mut App| {
+                Self::cell(&page, row.id, column, &state, cx)
             };
             // `TableColumn`'s least width and its width unless set, which `setMaxWidth` cuts.
             const LEAST: f32 = 15.;
             const DEFAULT: f32 = 75.;
             let narrow = |width: f32| TableColumn::new("", width).limits(LEAST, width);
             let columns = vec![TableColumn::new("", DEFAULT), narrow(SEVERITY_WIDTH), narrow(ENABLED_WIDTH)];
-            let mut table = Table::new(columns, renderer, cx);
-            table.set_look(TableLook { header: false, row_height: Some(TreeLayout::from_theme(cx).row_height), ..Default::default() });
-            table.set_cell_width(|row, column, window, cx| {
-                let foreground = jolt_ui::current_theme::table::foreground(cx.theme());
-                match column {
-                    0 => {
-                        let (cell, left) = Self::name_cell(MessageInspection::ALL[row], foreground, cx);
-                        left + cell.preferred_width(window, cx)
+            let mut table = TreeTable::new(columns, renderer, cx);
+            table.change_look(|look| look.header = false, cx);
+            table.set_cell_width(
+                |row, column, window, cx| {
+                    let foreground = jolt_ui::current_theme::table::foreground(cx.theme());
+                    match column {
+                        TREE_COLUMN => Self::name_cell(row.id, foreground, cx).preferred_width(window, cx),
+                        1 => ICON + 2. * SEVERITY_BORDER,
+                        _ => jolt_ui::checkbox::ICON_SIZE,
                     }
-                    1 => ICON + 2. * SEVERITY_BORDER,
-                    _ => jolt_ui::checkbox::ICON_SIZE,
-                }
-            });
-            table.set_row_count(MessageInspection::ALL.len(), cx);
+                },
+                cx,
+            );
+            table.set_roots(MessageInspection::ALL.map(TreeNode::leaf).into(), cx);
             // `TreeUtil.ensureSelection`.
-            table.select(Some(0), cx);
+            table.select(MessageInspection::ALL.first(), cx);
             table
         });
         let margins = MessageInspection::ALL.map(|inspection| field(&saved.profile.of(inspection).right_margin.to_string(), cx));
@@ -247,56 +251,47 @@ impl CommitPage {
         cx.notify();
     }
 
-    fn table_event(&mut self, _: Entity<Table>, event: &TableEvent, cx: &mut Context<Self>) {
+    fn table_event(&mut self, _: Entity<InspectionTable>, event: &TreeTableEvent<MessageInspection>, cx: &mut Context<Self>) {
         match event {
-            TableEvent::SelectionChanged(_) => cx.notify(),
+            TreeTableEvent::SelectionChanged => cx.notify(),
             // The check box takes each click (`ThreeStateCheckBoxRenderer` as the cell's editor), and a double click anywhere on
             // the row switches it once more (`DoubleClickListener`).
-            TableEvent::Clicked { row, count, .. } => {
-                let on_box = self.table.read(cx).selected_column() == Some(2);
-                let times = usize::from(on_box) + usize::from(count % 2 == 0);
+            TreeTableEvent::Clicked { id, column, count } => {
+                let times = usize::from(*column == 2) + usize::from(count % 2 == 0);
                 if times == 1 {
-                    self.switch(*row, cx);
+                    self.switch(&[*id], cx);
                 }
             }
-            _ => {}
+            TreeTableEvent::ExpansionChanged(_) => {}
         }
     }
 
-    /// `swapInspectionEnableState`.
-    fn switch(&mut self, row: usize, cx: &mut Context<Self>) {
-        let Some(inspection) = MessageInspection::ALL.get(row) else { return };
+    /// `swapInspectionEnableState`: turns them off when all are on, else on.
+    fn switch(&mut self, inspections: &[MessageInspection], cx: &mut Context<Self>) {
+        let on = inspections.iter().all(|&inspection| self.shown.profile.of(inspection).enabled);
         self.change(
             |values| {
-                let state = values.profile.of_mut(*inspection);
-                state.enabled = !state.enabled;
+                for &inspection in inspections {
+                    values.profile.of_mut(inspection).enabled = !on;
+                }
             },
             cx,
         );
     }
 
-    /// `registerKeyboardAction` for Space, and `TreeTable`'s keys that are the tree's: a leaf's `selectChild` goes to the next
-    /// row, and under a hidden root its `selectParent` to the last branch before it, here to the first row.
+    /// `registerKeyboardAction` for Space.
     fn table_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.table.read(cx).selected().filter(|_| !event.keystroke.modifiers.modified()) else { return };
-        let to = match event.keystroke.key.as_str() {
-            "space" => {
-                self.switch(row, cx);
-                return cx.stop_propagation();
-            }
-            "right" => (row + 1).min(MessageInspection::ALL.len() - 1),
-            "left" => 0,
-            _ => return,
-        };
-        self.table.update(cx, |table, cx| table.select(Some(to), cx));
+        if event.keystroke.modifiers.modified() || event.keystroke.key != "space" {
+            return;
+        }
+        let selected = self.table.read(cx).selected(cx);
+        self.switch(&selected, cx);
         cx.stop_propagation();
     }
 
-    /// The tree's cell and how far in it starts.
-    fn name_cell(inspection: MessageInspection, foreground: gpui::Hsla, cx: &mut App) -> (ColoredCell, f32) {
-        let layout = TreeLayout { inset_left: 0., ..TreeLayout::from_theme(cx) };
+    fn name_cell(inspection: MessageInspection, foreground: gpui::Hsla, cx: &mut App) -> ColoredCell {
         let text = Fragment::new(inspection_text(inspection, cx), foreground);
-        (ColoredCell::new(layout.row_height).append(text), layout.renderer_x(1))
+        ColoredCell::new(TreeLayout::from_theme(cx).row_height).append(text)
     }
 
     fn cell(page: &WeakEntity<Self>, inspection: MessageInspection, column: usize, state: &CellState, cx: &mut App) -> CellPainter {
@@ -308,10 +303,7 @@ impl CommitPage {
         };
         let width = state.width;
         match column {
-            0 => {
-                let (cell, left) = Self::name_cell(inspection, state.foreground, cx);
-                Rc::new(move |_, _| div().pl(px(left)).size_full().child(cell.clone()).into_any_element())
-            }
+            TREE_COLUMN => jolt_ui::tree::paint_element(Self::name_cell(inspection, state.foreground, cx)),
             1 => {
                 let icon = shown.severity.icon(true).filter(|_| shown.enabled);
                 Rc::new(move |_, cx| {
@@ -391,7 +383,7 @@ impl CommitPage {
     fn inspections(&self, window: &mut Window, cx: &mut Context<Self>) -> Cell {
         let proportion = AppProperties::get(PROPORTION_KEY).and_then(|value| value.as_f64()).map_or(PROPORTION, |value| value as f32);
         let (first, divider) = layout_with_divider(self.width, proportion, 0., 0., PLAIN_DIVIDER_WIDTH);
-        let selected = self.table.read(cx).selected().and_then(|row| MessageInspection::ALL.get(row)).copied();
+        let selected = self.table.read(cx).selected(cx).first().copied();
         let details = selected.map(|inspection| {
             let (form, width, height) = layout_dialog(self.details_rows(inspection, window, cx), window, cx);
             div().relative().w(px(width.max(self.width - first - divider))).h(px(height)).child(form)

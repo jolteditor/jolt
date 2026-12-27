@@ -580,8 +580,23 @@ without a page (`TabbedPaneHeader`).
   - The changes trees with check boxes: a click anywhere left of the icon ticks a row and selects it.
   - The hint with a cut-off row's text goes with its tree.
   - Hover follows the mouse only (a key press leaves it).
-- **Checked:** the Select Paths to Filter by dialog; the keys in the Project, Bookmarks and Keymap trees.
+  - A node that collapses closes those under it (IntelliJ's "When collapsing a node, also collapse all expanded nodes under it",
+    which is on by default), and is selected if something under it was.
+- **Missing:** that setting itself, on the Advanced Settings page.
+- **Checked:** the Select Paths to Filter by dialog; collapsing over seven selections, against the reference's tree; the keys in the Project, Bookmarks and Keymap trees.
 - **Not checked:** the keys in the Structure, Find and Hierarchy trees.
+
+#### Tree tables
+
+`jolt_ui::tree_table` (`TreeTable`): a table whose first column is a tree. The commit message inspections in Settings are one.
+
+- **Works:** everything a table has (header, moving and resizing columns, hints for cut-off cells, speed search, several rows
+  selected); arrows and indents; expanding with a click on the arrow, a double click on the name, and Left and Right with one row
+  selected; a disabled look, which leaves the arrows as they are.
+- **Missing:** a tree in another column than the first; Left and Right with several rows selected, which move IntelliJ's column lead;
+  searching nodes that are collapsed (`TreeTableSpeedSearch` with `canExpand`).
+- **Checked:** the gallery's Tree table page against the reference in Islands Light and Dark (usual, hovered, focused, disabled): only
+  glyph edges differ. What each press and key does, against the reference's (`tree_table.rs`'s tests).
 
 #### Speed search
 

@@ -118,6 +118,7 @@ pub mod tool_window_balloon;
 pub mod toolbar_decorator;
 pub mod tree;
 pub mod tree_state;
+pub mod tree_table;
 // Kept close to gpui's source, whose own lints allow these.
 mod theme;
 mod ui_settings;

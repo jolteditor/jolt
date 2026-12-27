@@ -78,6 +78,7 @@ pub const PAGES: &[Page] = &[
     page!("dates", "Dates", INPUTS, ["date_picker", "calendar_pane"], fields::dates),
     page!("color-fields", "Color fields", INPUTS, ["color_panel", "color_picker/mod"], fields::colors),
     page!("tree", "Tree", LISTS, ["tree", "speed_search"], trees::tree),
+    page!("tree-table", "Tree table", LISTS, ["tree_table"], trees::tree_table),
     page!("checkbox-tree", "Check box tree", LISTS, ["checkbox_tree"], trees::checkbox_tree),
     page!("list", "List", LISTS, ["jb_list", "list_filter", "elements_chooser"], lists::list),
     page!("table", "Table", LISTS, ["table", "table_header"], lists::table),
