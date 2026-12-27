@@ -183,10 +183,7 @@ impl Platform for JoltPlatform {
     }
 
     fn active_window(&self) -> Option<AnyWindowHandle> {
-        let active = self.inner.active_window();
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        let active = active.map(window_cell::focused);
-        active
+        self.inner.active_window()
     }
 
     fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
@@ -202,12 +199,7 @@ impl Platform for JoltPlatform {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         let (owner, focusable) = {
             let owner = if let gpui::WindowKind::AnchoredPopup(popup) = &options.kind { Some(popup.parent) } else { None };
-            if self.inner.compositor_name() == "Wayland" {
-                window_cell::anchor(&mut options);
-            } else if owner.is_some() {
-                // X11 has it where its bounds are.
-                options.kind = gpui::WindowKind::PopUp;
-            }
+            window_cell::anchor(&mut options, self.inner.compositor_name() == "Wayland");
             (owner, options.focus)
         };
         #[allow(unused_mut)]
@@ -216,7 +208,13 @@ impl Platform for JoltPlatform {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         window.set_app_id(self.options.app_id);
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        let window = window_cell::WindowCell::new(window, handle, owner, focusable, self.foreground_executor());
+        if owner.is_some() && focusable {
+            // The system never gives a popup the keyboard: gpui hands it that of its frame or dialog. AWT has it like that on every
+            // system: a popup's window isn't the active one, and what is typed goes to the component with the focus in it all the same.
+            window.activate();
+        }
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let window = window_cell::WindowCell::new(window, handle, owner, self.inner.clone());
         #[cfg(target_os = "windows")]
         if is_windowed {
             windows_frame::make_room(window.as_ref());

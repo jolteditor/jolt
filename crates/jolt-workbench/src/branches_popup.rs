@@ -1166,7 +1166,8 @@ impl BranchesPopup {
                     // Back in the branch's actions: the step past them closes.
                     this.close_tracked(cx);
                 } else if !settings_active && !tracked_active {
-                    this.close(cx);
+                    // `AbstractPopup.cancel` only hides the window: the focus goes back if the popup had it.
+                    this.close_and(false, cx);
                 }
             })
             .ok();
@@ -1175,6 +1176,10 @@ impl BranchesPopup {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.close_and(true, cx);
+    }
+
+    fn close_and(&mut self, activate_owner: bool, cx: &mut Context<Self>) {
         if self.closed {
             return;
         }
@@ -1190,10 +1195,12 @@ impl BranchesPopup {
                 window.update(cx, |_, window, _| window.remove_window()).ok();
             });
         }
-        let owner = self.owner;
-        cx.defer(move |cx| {
-            owner.update(cx, |_, window, _| window.activate_window()).ok();
-        });
+        if activate_owner {
+            let owner = self.owner;
+            cx.defer(move |cx| {
+                owner.update(cx, |_, window, _| window.activate_window()).ok();
+            });
+        }
         cx.emit(BranchesPopupEvent::Closed);
     }
 

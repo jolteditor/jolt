@@ -196,13 +196,6 @@ impl ScaledWindow {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-impl Drop for ScaledWindow {
-    fn drop(&mut self) {
-        self.inner.close();
-    }
-}
-
 #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
 impl HasWindowHandle for ScaledWindow {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
@@ -338,17 +331,17 @@ impl PlatformWindow for ScaledWindow {
     }
 
     fn on_close(&self, callback: Box<dyn FnOnce()>) {
-        self.inner.on_close(callback)
+        self.inner().on_close(callback)
     }
 
     fn is_active(&self) -> bool {
-        self.options.always_active || self.inner.is_active()
+        self.options.always_active || self.inner().is_active()
     }
 
     fn on_active_status_change(&self, mut callback: Box<dyn FnMut(bool)>) {
         let always = self.options.always_active;
         let set = self.activation.setter();
-        self.inner.on_active_status_change(Box::new(move |active| {
+        self.inner().on_active_status_change(Box::new(move |active| {
             let active = always || active;
             set(active);
             jolt_ui::menu_bar::activation_changed();
@@ -357,16 +350,16 @@ impl PlatformWindow for ScaledWindow {
     }
 
     fn set_input_handler(&mut self, handler: PlatformInputHandler) {
-        self.inner.set_input_handler(handler)
+        self.inner_mut().set_input_handler(handler)
     }
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
-        self.inner.take_input_handler()
+        self.inner_mut().take_input_handler()
     }
 
     // In the system's units already (`ide_scale::handle_input`).
     fn update_ime_position(&self, bounds: Bounds<Pixels>) {
-        self.inner.update_ime_position(bounds)
+        self.inner().update_ime_position(bounds)
     }
 
     fn show_window_menu(&self, position: Point<Pixels>) {
@@ -386,7 +379,9 @@ impl PlatformWindow for ScaledWindow {
 
     fn activate(&self) {
         jolt_ui::menu_bar::window_comes_to_front();
-        self.inner.activate();
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        self.inner.activate_frame();
+        self.inner().activate();
     }
 
     fn set_title(&mut self, title: &str) {

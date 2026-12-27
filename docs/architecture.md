@@ -119,8 +119,8 @@ key is Jolt's choice, and may be better than IntelliJ's.
 Jolt builds with [jolteditor/gpui](https://github.com/jolteditor/gpui), a fork of gpui, so that what gpui lacks or gets wrong is
 changed there and not worked around here. What only serves to match IntelliJ, such as its text metrics, stays in Jolt.
 
-- Each change has a branch of its own on top of gpui's `main`, with as many commits as it needs, a test and a release note, as gpui
-  asks for. Such a branch can be offered to gpui as it is, and is deleted once gpui has the change.
+- Each change has a branch of its own on top of gpui's `main`, or of the change that it needs, with as many commits as it needs, a test
+  and a release note, as gpui asks for. Such a branch can be offered to gpui as it is, and is deleted once gpui has the change.
 - `jolt` is gpui's `main` with all of these branches merged, and those of open pull requests that Jolt needs. Take only what is needed:
   open ones aren't reviewed yet, so read them first. It is the repository's default branch.
 - The top of its README says what `jolt` has that gpui doesn't. Change it, in the branch `readme`, with every change merged or dropped.
@@ -138,6 +138,8 @@ If Cargo can't fetch it by itself, use git's program: `CARGO_NET_GIT_FETCH_WITH_
 | `linux-corner-clip` | `Window::set_corner_clip`: rounds a window's corners on Linux, whatever is drawn in them |
 | gpui's pull request [871](https://github.com/zed-industries/gpui/pull/871) | On Wayland, closing a popup closes the popups opened from it first. In the other order the desktop ends the app |
 | gpui's pull request [1019](https://github.com/zed-industries/gpui/pull/1019) | `WindowKind::AnchoredPopup` on macOS and Windows. Jolt doesn't open such popups there yet |
+| `x11-anchored-popups` | `WindowKind::AnchoredPopup` on X11, on top of 1019: popups that belong to a window, move along with it and get its keyboard with `Window::activate_window` |
+| `wayland-popup-keyboard` | The same for the keyboard on Wayland, on top of `x11-anchored-popups` |
 | `readme` | The top of the fork's README, which lists all of these |
 
 ## Milestones

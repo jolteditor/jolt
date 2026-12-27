@@ -1,9 +1,4 @@
-//! gpui's window on Linux, and the keyboard of popups.
-//!
-//! The system never gives a popup the keyboard, which stays with the frame or dialog that it belongs to: on X11 window managers
-//! leave popups alone, and on Wayland only one that grabs all input has it. AWT has it like that on every system: a popup's window
-//! isn't the active one, and what is typed goes to the component with the focus in it all the same. So each frame knows which of
-//! its popups has the focus, and hands it the keys and the text typed.
+//! gpui's window on Linux: its corners and shadow, and where popups go.
 
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::rc::{Rc, Weak};
@@ -11,12 +6,9 @@ use std::rc::{Rc, Weak};
 use crate::bordered_scene::bordered;
 use gpui::popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity};
 use gpui::{
-    AnyWindowHandle, Bounds, ClientShadow, Corners, DispatchEventResult, DrawOutcome, ForegroundExecutor, Hsla, Pixels, PlatformInput,
-    PlatformInputHandler, PlatformWindow, Point, RequestFrameOptions, Scene, Size, WindowBounds, WindowKind, WindowParams, point, px, size,
+    AnyWindowHandle, Bounds, ClientShadow, Corners, DispatchEventResult, DrawOutcome, Hsla, Pixels, Platform, PlatformInput,
+    PlatformWindow, Point, RequestFrameOptions, Scene, Size, WindowBounds, WindowKind, WindowParams, point, px, size,
 };
-
-type OnInput = Box<dyn FnMut(PlatformInput) -> DispatchEventResult>;
-type OnActive = Box<dyn FnMut(bool)>;
 
 thread_local! {
     static WINDOWS: RefCell<Vec<Weak<WindowCell>>> = const { RefCell::new(Vec::new()) };
@@ -42,12 +34,7 @@ fn frame_shadow(is_active: bool, corners: Option<RoundedCorners>) -> ClientShado
 const POPUP_SHADOW: ClientShadow = ClientShadow { reach: px(5.), corner_radius: px(5.5), opacity: 0.25 };
 
 fn find(handle: AnyWindowHandle) -> Option<Rc<WindowCell>> {
-    WINDOWS.with_borrow(|windows| windows.iter().filter_map(Weak::upgrade).find(|window| window.handle == handle && !window.closed.get()))
-}
-
-/// The window with the focus, where `active` is the one that the system says has it.
-pub fn focused(active: AnyWindowHandle) -> AnyWindowHandle {
-    find(active).map_or(active, |frame| frame.focused_window().handle)
+    WINDOWS.with_borrow(|windows| windows.iter().filter_map(Weak::upgrade).find(|window| window.handle == handle))
 }
 
 /// Whether a window is a popup, and the bounds of the frame or dialog that it belongs to in the end or is itself
@@ -65,14 +52,18 @@ pub fn round_corners(window: AnyWindowHandle, radius: Pixels, border: Option<Hsl
 }
 
 /// Places a new popup, which knows only where it is to be on the screen, in the window that it belongs to.
-pub fn anchor(params: &mut WindowParams) {
+pub fn anchor(params: &mut WindowParams, is_wayland: bool) {
     let WindowKind::AnchoredPopup(popup) = &mut params.kind else { return };
     let Some(owner) = find(popup.parent) else { return };
-    // `AbstractPopup.fitIntoParentBounds`: "The Wayland server may refuse to show a popup whose top-left corner is located
-    // outside the parent toplevel's bounds."
     let mut bounds = params.window_bounds.get_bounds();
-    bounds.origin = nearest(bounds.origin, owner.frame().content_bounds());
-    params.window_bounds = WindowBounds::Windowed(bounds);
+    if is_wayland {
+        // `AbstractPopup.fitIntoParentBounds`: "The Wayland server may refuse to show a popup whose top-left corner is located
+        // outside the parent toplevel's bounds."
+        bounds.origin = nearest(bounds.origin, owner.frame().content_bounds());
+        params.window_bounds = WindowBounds::Windowed(bounds);
+        // Only the system knows where the screen ends.
+        popup.constraint_adjustment = PopupConstraintAdjustment::SLIDE_X | PopupConstraintAdjustment::SLIDE_Y;
+    }
     let origin = owner.window().bounds().origin;
     let (anchor, offset) = anchored(bounds.origin, owner.content_bounds());
     let anchor = anchor - origin;
@@ -80,8 +71,6 @@ pub fn anchor(params: &mut WindowParams) {
     popup.offset = offset;
     popup.anchor = PopupAnchor::TopLeft;
     popup.gravity = PopupGravity::BottomRight;
-    // Only the system knows where the screen ends.
-    popup.constraint_adjustment = PopupConstraintAdjustment::SLIDE_X | PopupConstraintAdjustment::SLIDE_Y;
     popup.grab = false;
 }
 
@@ -99,67 +88,37 @@ fn anchored(at: Point<Pixels>, area: Bounds<Pixels>) -> (Point<Pixels>, Point<Pi
 pub struct WindowCell {
     handle: AnyWindowHandle,
     window: RefCell<Box<dyn PlatformWindow>>,
-    /// `Window.getOwner` of a popup, which may be a popup too. Its window stays until this one is gone: to close it before is an
-    /// error on Wayland, which ends the app.
-    owner: Option<Rc<WindowCell>>,
-    /// `Window.isFocusableWindow`: whether a click on it moves the focus there.
-    focusable: Cell<bool>,
-    closed: Cell<bool>,
+    /// `Window.getOwner` of a popup, which may be a popup too.
+    owner: Option<Weak<WindowCell>>,
     corners: Cell<Option<RoundedCorners>>,
     /// Where in the window the mouse holds it, while it moves a popup.
     held_at: Cell<Option<Point<Pixels>>>,
     /// The size asked for before the first frame, which gpui drops for a popup on Wayland; none once that was drawn.
     early_size: Cell<Option<Option<Size<Pixels>>>>,
-    /// Whether the system says that it has the keyboard, for a frame.
-    has_keyboard: Cell<bool>,
-    /// The popup of this frame that has the focus.
-    popup: RefCell<Weak<WindowCell>>,
-    /// What the window has been told last.
-    is_active: Cell<bool>,
-    on_input: RefCell<Option<OnInput>>,
-    on_active: RefCell<Option<OnActive>>,
-    on_close: RefCell<Option<Box<dyn FnOnce()>>>,
-    /// Where text goes, while another of the frame's windows has the focus.
-    text: RefCell<Option<PlatformInputHandler>>,
-    executor: ForegroundExecutor,
+    platform: Rc<dyn Platform>,
 }
 
 impl WindowCell {
-    /// `owner` is the one of a popup. A `focusable` popup has the focus as it opens.
+    /// `owner` is the one of a popup.
     pub fn new(
         window: Box<dyn PlatformWindow>,
         handle: AnyWindowHandle,
         owner: Option<AnyWindowHandle>,
-        focusable: bool,
-        executor: ForegroundExecutor,
+        platform: Rc<dyn Platform>,
     ) -> Rc<Self> {
-        let is_active = window.is_active();
-        let owner = owner.and_then(find);
         let this = Rc::new(Self {
             handle,
             window: RefCell::new(window),
-            focusable: Cell::new(focusable || owner.is_none()),
-            owner,
-            closed: Cell::new(false),
+            owner: owner.map(|owner| find(owner).as_ref().map(Rc::downgrade).unwrap_or_default()),
             corners: Cell::new(None),
             held_at: Cell::new(None),
             early_size: Cell::new(Some(None)),
-            has_keyboard: Cell::new(is_active),
-            popup: RefCell::default(),
-            is_active: Cell::new(is_active),
-            on_input: RefCell::default(),
-            on_active: RefCell::default(),
-            on_close: RefCell::default(),
-            text: RefCell::default(),
-            executor,
+            platform,
         });
         WINDOWS.with_borrow_mut(|windows| {
             windows.retain(|window| window.strong_count() > 0);
             windows.push(Rc::downgrade(&this));
         });
-        if this.owner.is_some() && focusable {
-            this.focus();
-        }
         this
     }
 
@@ -173,12 +132,18 @@ impl WindowCell {
         })
     }
 
-    pub fn draw(&self, scene: &Scene) -> DrawOutcome {
+    /// Whether the frame or one of its popups has the keyboard.
+    fn has_keyboard(self: &Rc<Self>) -> bool {
+        let active = self.platform.active_window().and_then(find);
+        active.is_some_and(|window| Rc::ptr_eq(&window.frame(), self))
+    }
+
+    pub fn draw(self: &Rc<Self>, scene: &Scene) -> DrawOutcome {
         let window = self.window();
         let corners = self.shown_corners();
         window.set_client_shadow(Some(match self.owner {
             Some(_) => POPUP_SHADOW,
-            None => frame_shadow(self.has_keyboard.get(), corners),
+            None => frame_shadow(self.has_keyboard(), corners),
         }));
         window.set_corner_clip(Corners::all(corners.map_or(px(0.), |corners| corners.radius)));
         match corners {
@@ -243,7 +208,15 @@ impl WindowCell {
     }
 
     fn frame(self: &Rc<Self>) -> Rc<Self> {
-        self.owner.as_ref().map_or_else(|| self.clone(), Self::frame)
+        self.owner.as_ref().and_then(Weak::upgrade).map_or_else(|| self.clone(), |owner| owner.frame())
+    }
+
+    /// Brings the frame of a popup to the front, unless it is there: gpui only hands the popup the keyboard.
+    pub fn activate_frame(self: &Rc<Self>) {
+        let frame = self.frame();
+        if self.owner.is_some() && !frame.has_keyboard() {
+            frame.window().activate();
+        }
     }
 
     /// Where it is on the screen, without the shadow that it may draw itself.
@@ -256,166 +229,12 @@ impl WindowCell {
         }
     }
 
-    /// The one of this frame's windows that has the focus.
-    fn focused_window(self: &Rc<Self>) -> Rc<Self> {
-        self.popup.borrow().upgrade().filter(|popup| !popup.closed.get()).unwrap_or_else(|| self.clone())
-    }
-
-    fn has_focus(self: &Rc<Self>) -> bool {
-        Rc::ptr_eq(&self.frame().focused_window(), self)
-    }
-
-    /// Whether it is the active window, as far as it has been told.
-    pub fn is_active(&self) -> bool {
-        self.is_active.get()
-    }
-
-    /// Moves the focus here from another of the frame's windows, which both hear of once the app is done with what it does.
-    fn focus(self: &Rc<Self>) {
-        if let Some(before) = self.take_focus() {
-            let this = self.clone();
-            self.executor
-                .spawn(async move {
-                    before.tell();
-                    this.tell();
-                })
-                .detach();
-        }
-    }
-
-    /// The window that had the focus until now.
-    fn take_focus(self: &Rc<Self>) -> Option<Rc<Self>> {
-        let frame = self.frame();
-        let before = frame.focused_window();
-        if Rc::ptr_eq(&before, self) {
-            return None;
-        }
-        // The system sends text to the frame.
-        let text = frame.window_mut().take_input_handler();
-        *before.text.borrow_mut() = text;
-        *frame.popup.borrow_mut() = if Rc::ptr_eq(&frame, self) { Weak::new() } else { Rc::downgrade(self) };
-        if let Some(text) = self.text.take() {
-            frame.window_mut().set_input_handler(text);
-        }
-        Some(before)
-    }
-
-    /// Tells the window whether it is active, if that has changed.
-    fn tell(self: &Rc<Self>) {
-        if self.closed.get() {
-            return;
-        }
-        let is_active = self.has_focus() && self.frame().has_keyboard.get();
-        if self.is_active.replace(is_active) != is_active {
-            // It may come here again.
-            let callback = self.on_active.take();
-            if let Some(mut callback) = callback {
-                callback(is_active);
-                self.on_active.borrow_mut().get_or_insert(callback);
-            }
-        }
-    }
-
-    pub fn activate(self: &Rc<Self>) {
-        self.focusable.set(true);
-        self.focus();
-        let frame = self.frame();
-        if self.owner.is_none() || !frame.has_keyboard.get() {
-            frame.window().activate();
-        }
-    }
-
-    pub fn on_active_status_change(self: &Rc<Self>, callback: OnActive) {
-        *self.on_active.borrow_mut() = Some(callback);
-        let this = Rc::downgrade(self);
-        self.window().on_active_status_change(Box::new(move |active| {
-            if let Some(this) = this.upgrade() {
-                this.has_keyboard.set(active);
-                this.focused_window().tell();
-                this.tell();
-            }
-        }));
-    }
-
-    pub fn on_input(self: &Rc<Self>, callback: OnInput) {
-        *self.on_input.borrow_mut() = Some(callback);
+    pub fn on_input(self: &Rc<Self>, mut callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
         let this = Rc::downgrade(self);
         self.window().on_input(Box::new(move |input| match this.upgrade() {
-            Some(this) => this.input(input),
-            None => DispatchEventResult::default(),
+            Some(this) if this.is_moved(&input) => DispatchEventResult::default(),
+            _ => callback(input),
         }));
-    }
-
-    fn input(self: &Rc<Self>, input: PlatformInput) -> DispatchEventResult {
-        if self.is_moved(&input) {
-            return DispatchEventResult::default();
-        }
-        let window = match &input {
-            PlatformInput::KeyDown(_) | PlatformInput::KeyUp(_) | PlatformInput::ModifiersChanged(_) => self.focused_window(),
-            PlatformInput::MouseDown(_) if self.focusable.get() => {
-                if let Some(before) = self.take_focus() {
-                    before.tell();
-                    self.tell();
-                }
-                self.clone()
-            }
-            _ => self.clone(),
-        };
-        let callback = window.on_input.take();
-        let Some(mut callback) = callback else { return DispatchEventResult::default() };
-        let result = callback(input);
-        window.on_input.borrow_mut().get_or_insert(callback);
-        result
-    }
-
-    pub fn set_input_handler(self: &Rc<Self>, handler: PlatformInputHandler) {
-        if self.has_focus() {
-            self.frame().window_mut().set_input_handler(handler);
-        } else {
-            *self.text.borrow_mut() = Some(handler);
-        }
-    }
-
-    pub fn take_input_handler(self: &Rc<Self>) -> Option<PlatformInputHandler> {
-        if self.has_focus() { self.frame().window_mut().take_input_handler() } else { self.text.take() }
-    }
-
-    /// Where the text cursor is, for what an input method shows.
-    pub fn update_ime_position(self: &Rc<Self>, mut bounds: Bounds<Pixels>) {
-        if self.has_focus() {
-            let frame = self.frame();
-            bounds.origin += self.window().bounds().origin - frame.window().bounds().origin;
-            frame.window().update_ime_position(bounds);
-        }
-    }
-
-    pub fn on_close(self: &Rc<Self>, callback: Box<dyn FnOnce()>) {
-        *self.on_close.borrow_mut() = Some(callback);
-        let this = Rc::downgrade(self);
-        self.window().on_close(Box::new(move || {
-            if let Some(callback) = this.upgrade().and_then(|this| this.on_close.take()) {
-                callback();
-            }
-        }));
-    }
-
-    /// The app is done with the window: its popups close too (`Window.dispose`), and the focus goes back to its owner.
-    pub fn close(self: &Rc<Self>) {
-        let had_focus = self.has_focus();
-        let mut owner = self.owner.as_ref();
-        while let Some(next) = owner.filter(|owner| owner.closed.get() || !owner.focusable.get()) {
-            owner = next.owner.as_ref();
-        }
-        if let Some(owner) = owner.filter(|_| had_focus) {
-            owner.focus();
-        }
-        self.closed.set(true);
-        self.on_close.take();
-        let is_own = |window: &Rc<Self>| window.owner.as_ref().is_some_and(|owner| Rc::ptr_eq(owner, self));
-        let popups = WINDOWS.with_borrow(|windows| windows.iter().filter_map(Weak::upgrade).filter(is_own).collect::<Vec<_>>());
-        for close in popups.iter().filter_map(|popup| popup.on_close.take()) {
-            self.executor.spawn(async move { close() }).detach();
-        }
     }
 }
 

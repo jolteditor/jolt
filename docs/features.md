@@ -268,8 +268,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 - **Works:**
   - Jolt runs on the desktop's own display server, on X11 with `WAYLAND_DISPLAY` empty.
-  - A popup belongs to the window that it opens from, which has the keyboard for it (`window_cell.rs`): typing in it, input methods, the
-    focus going back as it closes, and closing as another program becomes active.
+  - A popup belongs to the window that it opens from, which has the keyboard for it ([our gpui](architecture.md#our-gpui)): typing in it,
+    input methods, the focus going back as it closes, and closing as another program becomes active.
   - On Wayland popups stay in their frame (`WaylandUtil.getValidBoundsForPopup`) and the desktop moves one that would leave the screen.
     They have round corners with a border (`bordered_scene.rs`), which the Java runtime draws there.
   - Popups move with the mouse on X11 (`WindowCell::start_window_move`), and are resized with it on both.
@@ -291,15 +291,19 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The faint shadow that GNOME gives IntelliJ's popups on X11. It has none for windows that can be transparent, as gpui's are. The corners
     are square there, as in IntelliJ.
   - A place that Search Everywhere was moved to on X11 isn't right on Wayland, where places count from the frame, and the other way round.
+  - Reading the clipboard without waiting. On X11 Jolt stands still for up to eight seconds, each time a window of it becomes active,
+    while the program that owns the clipboard doesn't answer: `clipboard_changed` reads it on the main thread, and gpui waits.
 - **Checked** in Ubuntu 26.04 (GNOME, ARM) with a real mouse and keyboard, on Wayland and X11: the main menu with a submenu, a context
   menu, a tooltip, the branches popup with its step, Search Everywhere, Recent Files, Find in Files, completion, the settings with a
-  combo box. On X11 moving those popups, and resizing the branches popup and Search Everywhere. On Wayland also a cut-off tree row's hint, dragging a tab, a maximized window and a status bar popup in the corner.
+  combo box. Typing in them, composing a letter with Ctrl+Shift+U, Escape, and typing in the editor after each. On X11 moving those
+  popups, and resizing the branches popup and Search Everywhere. On Wayland also a cut-off tree row's hint, dragging a tab, a maximized
+  window and a status bar popup in the corner.
 - **Checked against IntelliJ** (Islands Dark): the line around the window on both, and on Wayland the shadows of the active and the inactive
   window, a dialog, a popup, and a window beside another half of the screen, pixel by pixel over a white window. That was before the
   corners were round.
 - **Checked enlarged:** the round corners of the project's window on Wayland and X11, of the settings and of a menu, over dark and white.
-- **Not checked:** the rest against IntelliJ, scaled screens, input methods, other desktops than GNOME, and a graphics card: the virtual
-  machine's own 3D driver crashes when Jolt draws its first frame, and with OpenGL there icons are in the wrong places.
+- **Not checked:** the rest against IntelliJ, scaled screens, input methods of other languages, other desktops than GNOME, and a graphics
+  card: the virtual machine's own 3D driver crashes when Jolt draws its first frame, and with OpenGL there icons are in the wrong places.
 
 #### Popup windows
 
