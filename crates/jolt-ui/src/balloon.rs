@@ -267,11 +267,41 @@ fn ok_to_have_pointer(style: &BalloonStyle, position: Position, target: (f32, f3
     from <= at - half && at + half <= to
 }
 
+/// Where a window's balloons can be (`JRootPane.getLayeredPane`).
+#[derive(Clone, Copy, Debug)]
+pub struct Pane {
+    /// Where it starts in the window.
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Pane {
+    /// The window's: a dialog's is below its title bar.
+    pub fn of(window: &Window, cx: &App) -> Self {
+        let size = window.viewport_size().map(f32::from);
+        let top = crate::dialog::content_top(window, cx);
+        Self { top, width: size.width, height: size.height - top }
+    }
+}
+
+impl From<(f32, f32)> for Pane {
+    fn from((width, height): (f32, f32)) -> Self {
+        Self { top: 0., width, height }
+    }
+}
+
 /// `BalloonImpl.show`'s placement for a balloon of content `content` size pointing at `point`
 /// from `preferred`: the target shifted by the callout; a balloon whose pointer can't reach it
 /// and that doesn't fit the pane moves to the other position that shows most of it, and one
 /// whose pointer still can't reach it shows without a pointer.
-pub fn place(style: &BalloonStyle, content: (f32, f32), point: (f32, f32), preferred: Position, pane: (f32, f32)) -> Placement {
+pub fn place(style: &BalloonStyle, content: (f32, f32), point: (f32, f32), preferred: Position, pane: impl Into<Pane>) -> Placement {
+    let Pane { top, width, height } = pane.into();
+    let placement = place_in(style, content, (point.0, point.1 - top), preferred, (width, height));
+    Placement { y: placement.y + top, target: (placement.target.0, placement.target.1 + top), ..placement }
+}
+
+fn place_in(style: &BalloonStyle, content: (f32, f32), point: (f32, f32), preferred: Position, pane: (f32, f32)) -> Placement {
     let mut position = preferred;
     let mut size = style.size(content, position);
     let mut target = shifted(position, point, style.callout_shift);
@@ -677,10 +707,8 @@ pub fn render(
 mod tests {
     use super::*;
 
-    /// The preview of the lines at a place in a scroll bar, as IntelliJ shows it.
-    #[test]
-    fn a_balloon_left_of_its_target_starts_over_it() {
-        let style = BalloonStyle {
+    fn style() -> BalloonStyle {
+        BalloonStyle {
             fill: gpui::black(),
             border: gpui::black(),
             arc: 8.,
@@ -694,7 +722,23 @@ mod tests {
             position_change_shift: 0.,
             pointer_fill: None,
             blocks_clicks: false,
-        };
+        }
+    }
+
+    #[test]
+    fn a_dialogs_balloon_stays_below_the_title_bar() {
+        let style = style();
+        let placed = |top: f32| place(&style, (100., 20.), (60., 100.), Position::AtRight, Pane { top, width: 400., height: 400. - top });
+        let (whole, dialog) = (placed(0.), placed(80.));
+        assert_eq!(dialog.y, 80. + style.container_insets);
+        assert!(dialog.y > whole.y);
+        assert_eq!(dialog.target, whole.target);
+    }
+
+    /// The preview of the lines at a place in a scroll bar, as IntelliJ shows it.
+    #[test]
+    fn a_balloon_left_of_its_target_starts_over_it() {
+        let style = style();
         let placed = place(&style, (869., 220.), (1342., 701.), Position::AtLeft, (1400., 1000.));
         assert!(placed.position == Position::AtLeft && placed.pointer);
         assert_eq!((placed.x, placed.y, placed.width, placed.height), (441., 681., 901., 246.));

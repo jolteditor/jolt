@@ -789,7 +789,7 @@ impl Render for ColorPicker {
         let places = self.places(window, cx);
         let mut style = Self::style(cx.theme());
         let content = (places.width as f32, places.height as f32);
-        let pane = (f32::from(self.viewport.width), f32::from(self.viewport.height));
+        let pane = balloon::Pane::of(window, cx);
         let placement = balloon::place(&style, content, (f32::from(self.point.x), f32::from(self.point.y)), Position::Below, pane);
         let (left, top) = placement.content_origin(&style);
         // `getPointerColor`: the square's color where the pointer is.

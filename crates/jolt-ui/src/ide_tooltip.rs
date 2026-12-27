@@ -157,8 +157,7 @@ impl IdeTooltips {
         this: fn(&mut V) -> &mut IdeTooltips,
         cx: &mut Context<V>,
     ) {
-        let viewport = window.viewport_size();
-        let pane = (f32::from(viewport.width), f32::from(viewport.height));
+        let pane = balloon::Pane::of(window, cx);
         let placement = balloon::place(&look.style, content, point, look.position, pane);
         // `doShow` for the component already showing a tooltip moves its balloon
         // (`balloon.show(point)`), which keeps the content it was made with.

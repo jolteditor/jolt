@@ -1016,9 +1016,8 @@ impl Render for GotItTooltips {
         let colors = Colors::new(cx.theme());
         let style = tooltip.style(&colors, cx.theme());
         let (content, size) = tooltip.content(&colors, &handles, Self::closing(cx), window, cx);
-        let viewport = window.viewport_size().map(f32::from);
         let target = target.map(f32::from);
-        let placement = balloon::place(&style, size, (target.x, target.y), tooltip.position, (viewport.width, viewport.height));
+        let placement = balloon::place(&style, size, (target.x, target.y), tooltip.position, balloon::Pane::of(window, cx));
         let this = cx.weak_entity();
         // `Balloon.hide(false)`: the user hasn't seen it.
         let close = move |window: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.take_alone(window, cx));

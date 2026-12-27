@@ -115,10 +115,9 @@ impl ParameterInfo {
         // `showHint` in the new UI: the editor's colors and insets of its own.
         let border = blend_colors_in_rgb(background, gpui::rgb(0x808080).into(), 0.1);
         let style = editor_hint::style(background, border, (6., 12., 6., 12.), line_height, cx);
-        let viewport = window.viewport_size();
-        let pane = (f32::from(viewport.width), f32::from(viewport.height));
+        let pane = balloon::Pane::of(window, cx);
         // `getWidthLimit`.
-        let limit = ((pane.0 as i32 * 4) / 5 - 40).max(100) as f32;
+        let limit = ((pane.width as i32 * 4) / 5 - 40).max(100) as f32;
         let laid_out: Vec<Vec<Vec<Line>>> = self.signatures.iter().map(|signature| lines(signature, limit, &theme, window, cx)).collect();
         let row_width = laid_out.iter().map(|lines| width(lines)).fold(0., f32::max) + 2. * PADDING;
         let gap = if theme.is_compact() { LINE_GAP.1 } else { LINE_GAP.0 };

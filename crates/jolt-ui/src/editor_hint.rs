@@ -21,7 +21,7 @@ use gpui::{
 };
 
 use crate::FontMetrics;
-use crate::balloon::{self, BalloonStyle, Placement, PointerPlace, Position};
+use crate::balloon::{self, BalloonStyle, Pane, Placement, PointerPlace, Position};
 use crate::ide_tooltip::{AUTO_DISMISS_DEAD_ZONE, TooltipLook, contains, is_movement_towards};
 use crate::popup_window::{PopupCornerType, corner_radius};
 use crate::theme::ActiveTheme;
@@ -201,13 +201,14 @@ pub(crate) fn place(
     line: (f32, f32),
     line_height: f32,
     position: Position,
-    pane: (f32, f32),
+    pane: Pane,
 ) -> Placement {
     let (above, under) = (line.1, line.1 + line_height);
+    let bottom = pane.top + pane.height;
     let (y, position) = match position {
-        Position::Above if above < 0. && under + content.1 <= pane.1 => (under, position),
+        Position::Above if above < pane.top && under + content.1 <= bottom => (under, position),
         Position::Above => (above, position),
-        Position::Below if under + content.1 > pane.1 && above >= 0. => (above, position),
+        Position::Below if under + content.1 > bottom && above >= pane.top => (above, position),
         Position::Below | Position::AtLeft | Position::AtRight => (under, position),
     };
     balloon::place(style, content, (line.0, y), position, pane)
@@ -359,8 +360,7 @@ impl EditorHint {
         let style = style(fill, border, insets, line_height, cx);
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let size = theme.ui_font_size;
-        let viewport = window.viewport_size();
-        let pane = (f32::from(viewport.width), f32::from(viewport.height));
+        let pane = Pane::of(window, cx);
         let on_hide: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(on_hide);
         let mut text = Lines::new(window, cx);
         text.add(vec![Run::new(soft_breaks(&self.text), font.clone(), foreground)], None, window, cx);

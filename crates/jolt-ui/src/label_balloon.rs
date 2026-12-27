@@ -126,15 +126,24 @@ impl<V: 'static> LabelBalloons<V> {
         } else {
             content
         };
-        let viewport = window.viewport_size();
-        let pane = (f32::from(viewport.width), f32::from(viewport.height));
+        let pane = balloon::Pane::of(window, cx);
         let placement = balloon::place(&style, content, (f32::from(point.x), f32::from(point.y)), position, pane);
         // A balloon wider than the window is cropped to it (`ScreenUtil.moveToFit`). IntelliJ's text would wrap and show its first
         // line only.
         let cut = content.0 - (placement.width - style.insets.1 - style.insets.3);
         let id = self.next;
         self.next += 1;
-        self.shown.push(Shown { id, text, cut: cut.max(0.), message, style, placement, pane: viewport, opacity: 0., hiding: false });
+        self.shown.push(Shown {
+            id,
+            text,
+            cut: cut.max(0.),
+            message,
+            style,
+            placement,
+            pane: window.viewport_size(),
+            opacity: 0.,
+            hiding: false,
+        });
         let (this, owner, handle) = (self.this, cx.weak_entity(), window.window_handle());
         self.keys = Some(cx.intercept_keystrokes(move |_, window, cx| {
             if window.window_handle() == handle {
