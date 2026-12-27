@@ -110,6 +110,38 @@ pub struct TextDiffSettings {
     pub expand_by_default: bool,
     /// `getContextRange`: how many of them stay around changes; none for not folding any.
     pub context_range: Option<usize>,
+    pub breadcrumbs: BreadcrumbsPlacement,
+}
+
+/// `BreadcrumbsPlacement`: where the sides have their breadcrumbs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BreadcrumbsPlacement {
+    Top,
+    Bottom,
+    #[default]
+    Hidden,
+}
+
+impl BreadcrumbsPlacement {
+    pub const ALL: [Self; 3] = [Self::Top, Self::Bottom, Self::Hidden];
+
+    /// The name it is kept by.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Top => "TOP",
+            Self::Bottom => "BOTTOM",
+            Self::Hidden => "HIDDEN",
+        }
+    }
+
+    /// `getActionId`.
+    pub fn action(self) -> &'static str {
+        match self {
+            Self::Top => "EditorBreadcrumbsShowAbove",
+            Self::Bottom => "EditorBreadcrumbsShowBelow",
+            Self::Hidden => "EditorBreadcrumbsHideBoth",
+        }
+    }
 }
 
 /// `CONTEXT_RANGE_MODES`.
@@ -129,6 +161,7 @@ impl Default for TextDiffSettings {
             highlight: Default::default(),
             expand_by_default: true,
             context_range: Some(4),
+            breadcrumbs: Default::default(),
         }
     }
 }
@@ -136,6 +169,7 @@ impl Default for TextDiffSettings {
 /// The names the policies are kept by.
 const IGNORE: &str = "ignorePolicy";
 const HIGHLIGHT: &str = "highlightPolicy";
+const BREADCRUMBS: &str = "breadcrumbs";
 /// As many lines as in IntelliJ, -1 for none.
 const CONTEXT_RANGE: &str = "contextRange";
 
@@ -175,6 +209,9 @@ impl TextDiffSettings {
         let highlight = named(HIGHLIGHT).and_then(|name| HighlightPolicy::ALL.into_iter().find(|policy| policy.name() == name));
         settings.ignore = ignore.unwrap_or_default();
         settings.highlight = highlight.unwrap_or_default();
+        let placement =
+            named(BREADCRUMBS).and_then(|name| BreadcrumbsPlacement::ALL.into_iter().find(|placement| placement.name() == name));
+        settings.breadcrumbs = placement.unwrap_or_default();
         if let Some(lines) = saved.get(CONTEXT_RANGE).and_then(Value::as_i64) {
             let range = usize::try_from(lines).ok();
             settings.context_range = if CONTEXT_RANGES.contains(&range) { range } else { settings.context_range };
@@ -193,6 +230,9 @@ impl TextDiffSettings {
         }
         if self.highlight != defaults.highlight {
             saved.insert(HIGHLIGHT.to_owned(), json!(self.highlight.name()));
+        }
+        if self.breadcrumbs != defaults.breadcrumbs {
+            saved.insert(BREADCRUMBS.to_owned(), json!(self.breadcrumbs.name()));
         }
         if self.context_range != defaults.context_range {
             saved.insert(CONTEXT_RANGE.to_owned(), self.context_range.map_or(json!(-1), |lines| json!(lines)));
@@ -231,6 +271,9 @@ mod tests {
         // Scrolling together is on again in the next run.
         settings.sync_scroll = false;
         assert!(TextDiffSettings::from_json(&settings.to_json()).sync_scroll);
-        assert_eq!(settings.option("EditorToggleShowBreadcrumbs"), None);
+        for placement in BreadcrumbsPlacement::ALL {
+            settings.breadcrumbs = placement;
+            assert_eq!(TextDiffSettings::from_json(&settings.to_json()).breadcrumbs, placement);
+        }
     }
 }

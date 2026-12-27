@@ -16,6 +16,8 @@ pub mod feature_usage;
 pub use error_stripe::AnimationTrace;
 mod background_styles;
 mod braces;
+mod breadcrumbs_panel;
+pub use breadcrumbs_panel::BreadcrumbsPanel;
 pub mod code_style;
 mod comments;
 pub mod gutter;

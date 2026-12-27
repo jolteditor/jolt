@@ -41,6 +41,7 @@ use jolt_ui::mnemonic::Mnemonic;
 use jolt_ui::popup_menu::{ActionTexts, MenuEntry, MenuIcon, MenuItem};
 
 use crate::context_menus::FileContext;
+use crate::editor_area::breadcrumbs;
 use crate::tab_navigation::TabStep;
 pub(crate) use files::{FileState, NEEDS_EDITOR, TabsState, separator_of};
 
@@ -519,6 +520,13 @@ pub fn present_in_search(id: &str, text: &str, cx: &App) -> Option<MenuPresentat
         ("EditorStickyLinesDisable" | "EditorStickyLinesDisableForLang", _) => return Some(MenuPresentation::hidden()),
         _ => {}
     }
+    // `ToggleBreadcrumbsSettingsAction`: what isn't a file's editor shows them by the settings alone.
+    let editor = state.search.editor.map(|editor| editor.breadcrumbs);
+    let shown = editor.unwrap_or_else(|| Some(jolt_editor::EditorSettings::get(cx).breadcrumbs));
+    if let Some(checked) = breadcrumbs::is_chosen(id, shown.unwrap_or_default(), cx) {
+        let item = MenuPresentation { checked, ..MenuPresentation::new(text, true) };
+        return Some(if shown.is_some() { item } else { MenuPresentation::hidden() });
+    }
     // `ShowTrustProjectDialogAction.update`.
     if id == "ShowTrustProjectDialog" {
         let untrusted = state.root.as_deref().is_some_and(|root| !jolt_settings::trusted_projects::is_trusted(root));
@@ -716,6 +724,11 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         "EditorToggleShowLineNumbers" => item.checked = editor.decorations.line_numbers,
         "EditorToggleShowGutterIcons" => item.checked = editor.decorations.gutter_icons,
         "EditorToggleShowIndentLines" => item.checked = editor.decorations.indent_guides,
+        breadcrumbs::TOGGLE => {
+            item.checked = editor.breadcrumbs == Some(true);
+            item.visible = editor.breadcrumbs.is_some();
+            item.enabled = item.visible;
+        }
         "EditorAddCaretPerSelectedLine" => {}
         "EditorCloneCaretAbove"
         | "EditorCloneCaretBelow"
@@ -963,6 +976,7 @@ mod tests {
             changes: Some((false, true)),
             change_selected: false,
             decorations: jolt_editor::Decorations { whitespaces: false, line_numbers: true, gutter_icons: true, indent_guides: true },
+            breadcrumbs: Some(true),
             soft_wraps: false,
             can_fold: false,
             column_mode: false,

@@ -32,6 +32,7 @@ pub(crate) mod annotations;
 mod asking;
 mod backdrops;
 mod braces;
+mod breadcrumbs;
 mod calls;
 mod caret_animation;
 mod caret_moves;
@@ -94,6 +95,7 @@ mod stripe_hover;
 mod surrounding;
 mod tag_names;
 mod tag_tree;
+pub(crate) use tag_tree::tag_crumb_colors;
 mod text_actions;
 pub(crate) mod unchanged_folds;
 mod undoing;
@@ -395,6 +397,8 @@ pub struct EditMenuState {
     /// Whether the caret or the selection is at a change (`LineStatusActionBase.isSomeChangeSelected`).
     pub change_selected: bool,
     pub decorations: decorations::Decorations,
+    /// Whether it has breadcrumbs, if it can have them. The editor's owner knows.
+    pub breadcrumbs: Option<bool>,
     pub soft_wraps: bool,
     pub can_fold: bool,
     pub column_mode: bool,
@@ -712,8 +716,9 @@ pub struct Editor {
     replacement_preview: Option<ReplacementPreview>,
     /// The find bar above the text, while open (the editor's header component).
     search_bar: Option<Entity<SearchBar>>,
-    /// A banner shows over the editor, see [`Self::set_header_above`].
-    header_above: bool,
+    forced_breadcrumbs: Option<bool>,
+    /// See [`Self::set_room_above_find_bar`].
+    room_above_find_bar: Pixels,
     _search_bar_events: Option<gpui::Subscription>,
     /// Embedded in a component (`EditorTextField`), with this placeholder while empty: no
     /// gutter, caret row, right margin, error stripe or inspection widget.
@@ -1666,7 +1671,8 @@ impl Editor {
             replace_text: None,
             replacement_preview: None,
             search_bar: None,
-            header_above: false,
+            forced_breadcrumbs: None,
+            room_above_find_bar: px(0.),
             _search_bar_events: None,
             embedded: None,
             annotation: None,
@@ -2263,17 +2269,17 @@ impl Editor {
         self.search_bar.is_some()
     }
 
-    /// Whether a banner shows right above `editor`, from which its find bar keeps away.
-    pub fn set_header_above(editor: &Entity<Self>, above: bool, cx: &mut App) {
-        if editor.read(cx).header_above == above {
+    /// How far the find bar of `editor` keeps away from what is above.
+    pub fn set_room_above_find_bar(editor: &Entity<Self>, room: Pixels, cx: &mut App) {
+        if editor.read(cx).room_above_find_bar == room {
             return;
         }
         let bar = editor.update(cx, |editor, _| {
-            editor.header_above = above;
+            editor.room_above_find_bar = room;
             editor.search_bar.clone()
         });
         if let Some(bar) = bar {
-            bar.update(cx, |bar, cx| bar.set_header_above(above, cx));
+            bar.update(cx, |bar, cx| bar.set_room_above(room, cx));
         }
     }
 
@@ -2331,8 +2337,8 @@ impl Editor {
             SearchBarEvent::Close => this.close_search(window, cx),
             SearchBarEvent::FindAll(text, options) => cx.emit(EditorEvent::FindAll(text.clone(), *options)),
         }));
-        let above = self.header_above;
-        bar.update(cx, |bar, cx| bar.set_header_above(above, cx));
+        let room = self.room_above_find_bar;
+        bar.update(cx, |bar, cx| bar.set_room_above(room, cx));
         let height = bar.read(cx).shown_height();
         // The first search leaves the selection alone (`initLivePreview`).
         let error = self.set_search(&text, options, false, cx).err();
@@ -2738,6 +2744,7 @@ impl Editor {
             }),
             change_selected: self.is_some_change_selected(),
             decorations: self.decorations(cx),
+            breadcrumbs: None,
             soft_wraps: self.soft_wraps(),
             can_fold: self.can_fold_selection(),
             column_mode: self.column_mode,

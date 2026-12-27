@@ -5,6 +5,7 @@
 mod addresses;
 mod backdrops;
 mod commands;
+mod crumbs;
 mod elements;
 mod folding;
 mod indents;
@@ -35,6 +36,7 @@ use tree_sitter::{InputEdit, Node, ParseOptions, Parser, Point, QueryCursor, Str
 pub use addresses::Addresses;
 pub use backdrops::Backdrop;
 pub use commands::Subject;
+pub use crumbs::{Crumb, CrumbPart, json_name, json_pointer, yaml_name};
 pub use elements::{Element, ElementKind};
 pub use folding::{Fold, FoldKind};
 pub use indents::{Depth, LineIndent};

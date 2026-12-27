@@ -37,11 +37,18 @@ pub struct Crumb {
     text: SharedString,
     icon: Option<SharedString>,
     tooltip: Option<SharedString>,
+    look: Option<Look>,
 }
 
 impl Crumb {
     pub fn new(text: impl Into<SharedString>) -> Self {
-        Self { text: text.into(), icon: None, tooltip: None }
+        Self { text: text.into(), icon: None, tooltip: None, look: None }
+    }
+
+    /// Its colors by its state, where they aren't those of the others (`CrumbPresentation`).
+    pub fn look(mut self, look: impl Fn(CrumbState) -> CrumbLook + 'static) -> Self {
+        self.look = Some(Rc::new(look));
+        self
     }
 
     pub fn icon(mut self, icon: impl Into<SharedString>) -> Self {
@@ -73,7 +80,24 @@ pub struct CrumbLook {
 
 type Look = Rc<dyn Fn(CrumbState) -> CrumbLook>;
 type OnPress = Rc<dyn Fn(usize, &mut Window, &mut App)>;
-type OnMenu = Rc<dyn Fn(usize, Point<Pixels>, &mut Window, &mut App)>;
+type OnMenu = Rc<dyn Fn(usize, Point<Pixels>, &mut Window, &mut App) -> bool>;
+
+/// The looks of crumbs above or below an editor, from its color scheme (`PsiBreadcrumbs`).
+pub fn editor_look(theme: &Theme) -> impl Fn(CrumbState) -> CrumbLook + Clone + use<> {
+    let look = |key: &str| {
+        let attributes = theme.scheme_attributes(key);
+        let color = |of: fn(&jolt_theme::TextAttributes) -> Option<jolt_theme::Color>| attributes.and_then(of).map(crate::theme::hsla);
+        CrumbLook { foreground: color(|attributes| attributes.foreground), background: color(|attributes| attributes.background) }
+    };
+    let [hovered, current, inactive, default] =
+        ["BREADCRUMBS_HOVERED", "BREADCRUMBS_CURRENT", "BREADCRUMBS_INACTIVE", "BREADCRUMBS_DEFAULT"].map(look);
+    move |state| match state {
+        CrumbState { hovered: true, .. } => hovered,
+        CrumbState { selected: true, .. } => current,
+        CrumbState { after_selected: true, .. } => inactive,
+        _ => default,
+    }
+}
 
 #[derive(IntoElement)]
 pub struct Breadcrumbs {
@@ -96,6 +120,12 @@ struct Place {
     width: i32,
     icon: i32,
     icon_gap: i32,
+}
+
+/// How high a row of crumbs is.
+pub fn height(cx: &App) -> Pixels {
+    let (size, _, metrics) = Breadcrumbs::new("", Vec::new()).metrics(cx);
+    px(Row::new([], metrics.height, scale_of(size)).height as f32)
 }
 
 /// The row as laid out: its places, its height and the factor of its gaps.
@@ -236,30 +266,19 @@ impl Breadcrumbs {
 
     /// The colors those above or below an editor have, from its scheme (`PsiBreadcrumbs`).
     pub fn editor_colors(mut self, theme: &Theme) -> Self {
-        let look = |key: &str| {
-            let attributes = theme.scheme_attributes(key);
-            let color = |of: fn(&jolt_theme::TextAttributes) -> Option<jolt_theme::Color>| attributes.and_then(of).map(crate::theme::hsla);
-            CrumbLook { foreground: color(|attributes| attributes.foreground), background: color(|attributes| attributes.background) }
-        };
-        let [hovered, current, inactive, default] =
-            ["BREADCRUMBS_HOVERED", "BREADCRUMBS_CURRENT", "BREADCRUMBS_INACTIVE", "BREADCRUMBS_DEFAULT"].map(look);
         self.foreground = theme.scheme_color("LINE_NUMBERS_COLOR").or(self.foreground);
-        self.look(move |state| match state {
-            CrumbState { hovered: true, .. } => hovered,
-            CrumbState { selected: true, .. } => current,
-            CrumbState { after_selected: true, .. } => inactive,
-            _ => default,
-        })
+        self.look(editor_look(theme))
     }
 
-    /// `onSelect`: a crumb was pressed.
+    /// `onSelect`: the left button was pressed or released over a crumb.
     pub fn on_select(mut self, on_select: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(on_select));
         self
     }
 
-    /// A crumb's context menu was asked for (`Crumb.getContextActions`), to show at a place below the pointer.
-    pub fn on_context_menu(mut self, on_menu: impl Fn(usize, Point<Pixels>, &mut Window, &mut App) + 'static) -> Self {
+    /// A crumb's context menu was asked for (`Crumb.getContextActions`), to show at a place below the pointer. The answer is
+    /// whether it has one.
+    pub fn on_context_menu(mut self, on_menu: impl Fn(usize, Point<Pixels>, &mut Window, &mut App) -> bool + 'static) -> Self {
         self.on_menu = Some(Rc::new(on_menu));
         self
     }
@@ -300,7 +319,7 @@ impl RenderOnce for Breadcrumbs {
             .map(|index| {
                 let after_selected = self.selected.is_some_and(|selected| index > selected);
                 let state = CrumbState { hovered: hovered == Some(index), selected: self.selected == Some(index), after_selected };
-                self.look.as_ref().map(|look| look(state)).unwrap_or_default()
+                self.crumbs[index].look.as_ref().or(self.look.as_ref()).map(|look| look(state)).unwrap_or_default()
             })
             .collect();
         let height = row.height as f32;
@@ -390,13 +409,18 @@ impl RenderOnce for Breadcrumbs {
                 }
             })
             .when_some(self.on_select, |row, on_select| {
-                let state = state.clone();
-                row.on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, cx| {
-                    if let Some(crumb) = state.read(cx).crumb_at(event.position) {
-                        cx.stop_propagation();
-                        on_select(crumb, window, cx);
+                let select = {
+                    let state = state.clone();
+                    move |at: Point<Pixels>, window: &mut Window, cx: &mut App| {
+                        if let Some(crumb) = state.read(cx).crumb_at(at) {
+                            cx.stop_propagation();
+                            on_select(crumb, window, cx);
+                        }
                     }
-                })
+                };
+                let released = select.clone();
+                row.on_mouse_down(MouseButton::Left, move |event, window, cx| select(event.position, window, cx))
+                    .on_mouse_up(MouseButton::Left, move |event, window, cx| released(event.position, window, cx))
             })
             .when_some(self.on_menu, |row, on_menu| {
                 let state = state.clone();
@@ -406,19 +430,20 @@ impl RenderOnce for Breadcrumbs {
                         let top = state.shown.borrow().as_ref().map(|(_, origin)| origin.y);
                         state.crumb_at(event.position).zip(top)
                     };
-                    if let Some((crumb, top)) = found {
+                    if let Some((crumb, top)) = found
+                        && on_menu(crumb, point(event.position.x, top + px(height)), window, cx)
+                    {
                         cx.stop_propagation();
-                        on_menu(crumb, point(event.position.x, top + px(height)), window, cx);
                     }
                 })
             });
-        // The tooltip listens for the mouse itself, so it is another element's.
+        // The tooltip listens for the mouse itself, so it is another element's. IntelliJ's knows its text from what is hovered,
+        // which it hasn't heard of when the mouse enters.
         let id = ElementId::NamedChild(std::sync::Arc::new(self.id), "tooltip".into());
         let element = div().id(id.clone()).flex_none().child(element);
-        match hovered.and_then(|hovered| self.crumbs[hovered].tooltip.clone()) {
-            Some(tooltip) => HelpTooltip::new(tooltip).install_on(element, id, window, cx),
-            None => element,
-        }
+        let tooltips: Vec<_> = self.crumbs.into_iter().map(|crumb| crumb.tooltip).collect();
+        let tooltip = HelpTooltip::by_place(move |at| tooltips[row.crumb_at(at.x.into(), at.y.into())?].clone());
+        tooltip.known_after_entering().not_html().install_on(element, id, window, cx)
     }
 }
 
@@ -459,7 +484,7 @@ mod tests {
             Breadcrumbs::new("crumbs", crumbs)
                 .on_select(move |crumb, _, cx| _ = pressed.update(cx, |shown, _| shown.0.push(format!("chose {crumb}"))))
                 .on_context_menu(move |crumb, at, _, cx| {
-                    _ = asked.update(cx, |shown, _| shown.0.push(format!("menu of {crumb} at {}", f32::from(at.y))));
+                    asked.update(cx, |shown, _| shown.0.push(format!("menu of {crumb} at {}", f32::from(at.y)))).is_ok()
                 })
         }
     }
@@ -479,7 +504,10 @@ mod tests {
         cx.simulate_mouse_down(point(px(900.), px(10.)), MouseButton::Left, none);
         cx.run_until_parked();
         let bottom = cx.update(|_, cx| Breadcrumbs::new("", Vec::new()).metrics(cx).2.height + 2 * TOP_BOTTOM);
-        assert_eq!(shown.read_with(cx, |shown, _| shown.0.clone()), ["chose 0", "chose 1", &format!("menu of 0 at {bottom}")]);
+        assert_eq!(
+            shown.read_with(cx, |shown, _| shown.0.clone()),
+            ["chose 0", "chose 0", "chose 1", "chose 1", &format!("menu of 0 at {bottom}")]
+        );
     }
 
     #[test]

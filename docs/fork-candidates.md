@@ -951,6 +951,27 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `crates/jolt-settings/src/pages/sticky_lines.rs`.
 - **Fork:** outline it, as the other pages do.
 
+### Breadcrumbs miss the first move after a press
+
+- **IntelliJ:** pressing a crumb keeps the crumbs as they are while the caret goes to its name (`myUserCaretChange` in
+  `BreadcrumbsPanel`). Releasing the button asks for the same place again, which moves nothing, so the flag stays and swallows the
+  caret's next move: the crumbs are wrong until the one after.
+- **Jolt:** the same (`BreadcrumbsPanel::select` in `jolt-editor/src/breadcrumbs_panel.rs`).
+- **Fork:** follow the caret from its first move on.
+
+### Applying the Breadcrumbs page fixes every language's default
+
+- **IntelliJ:** `BreadcrumbsConfigurable` stores all languages' check boxes. Those that follow the navigation bar until then (Java's,
+  `isShownByDefault`) no longer do, also if only the place of the bar was changed.
+- **Jolt:** the same (`pages/breadcrumbs.rs` in `jolt-settings`).
+- **Fork:** store only what was changed.
+
+### The name of a YAML key in a list of lists
+
+- **IntelliJ:** `YAMLUtil.getConfigFullName` gives only the innermost index, `a[1].b` for a value of `a[0][1]`.
+- **Jolt:** the same (`yaml_name` in `jolt-syntax/src/crumbs.rs`).
+- **Fork:** give all of them.
+
 ### Scrollbar fades can miss their final frame
 
 - **Community** computes the frame from elapsed milliseconds in

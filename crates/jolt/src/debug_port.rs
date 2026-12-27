@@ -618,6 +618,8 @@ impl State {
                 }
                 // eoffset: the selected editor's scroll offsets, caret and sticky lines.
                 "eoffset" => return jolt_workbench::debug_view(window, cx),
+                // crumbbar: the selected editor's breadcrumbs, or those of a comparison's sides.
+                "crumbbar" => return jolt_workbench::debug_breadcrumbs(window, cx),
                 // eoffsetat X Y: the scroll offsets and caret of the comparison's side at a point.
                 "eoffsetat" => return jolt_workbench::debug_comparison_view(window, at()?, cx),
                 // visual: the rows and columns of its carets, and how many rows there are.

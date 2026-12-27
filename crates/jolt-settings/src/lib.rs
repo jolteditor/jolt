@@ -49,13 +49,13 @@ pub use dialog::SettingsDialog;
 pub use pages::{
     AppearanceOptions, DiffSettings, GeneralOptions, GitOptions, LIVE_TEMPLATES, MainMenuMode, NavBarLocation, STICKY_LINES, UPDATES,
     UpdateOptions, UpdateService, edit_live_template, edit_postfix_template, save_as_live_template, set_shows_intention_preview,
-    shows_intention_preview,
+    shows_breadcrumbs_for, shows_intention_preview,
 };
 pub use storage::{
     AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, SearchEverywherePreview, TreePresentation, caches_dir, config_dir, save,
     saved_theme, search_history, set_editor_settings, use_canary_folders,
 };
-pub use text_diff::{CONTEXT_RANGES, HighlightPolicy, IgnorePolicy, TextDiffSettings};
+pub use text_diff::{BreadcrumbsPlacement, CONTEXT_RANGES, HighlightPolicy, IgnorePolicy, TextDiffSettings};
 pub use theme_sync::ThemeSync;
 
 /// How often to look for the dialog's window, 20 ms apart, once asked to open.

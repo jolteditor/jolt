@@ -9,7 +9,7 @@
 //! what its sides show. And the one of a shortcut, with most of the same.
 
 use gpui::{App, Bounds, Context, Pixels, SharedString, WeakEntity, Window, point, px};
-use jolt_settings::{HighlightPolicy, IgnorePolicy, TextDiffSettings};
+use jolt_settings::{BreadcrumbsPlacement, HighlightPolicy, IgnorePolicy, TextDiffSettings};
 use jolt_ui::list_popup::{ListEntry, PopupChain, from_menu, shown_icons};
 use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, MenuEntry, MenuIcon, MenuItem, present};
 
@@ -127,6 +127,8 @@ impl ClipboardDiff {
             let expand_by_default = !settings.expand_by_default;
             self.viewer.update(cx, |viewer, cx| viewer.expand_unchanged(expand_by_default, cx));
             TextDiffSettings { expand_by_default, ..settings }
+        } else if let Some(breadcrumbs) = BreadcrumbsPlacement::ALL.into_iter().find(|placement| placement.action() == id) {
+            TextDiffSettings { breadcrumbs, ..settings }
         } else if let Some(name) = id.strip_prefix(IGNORE) {
             let ignore = IgnorePolicy::ALL.into_iter().find(|policy| policy.name() == name);
             TextDiffSettings { ignore: ignore.unwrap_or(settings.ignore), ..settings }

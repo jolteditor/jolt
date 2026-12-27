@@ -50,6 +50,7 @@ use jolt_ui::{ActiveTheme as _, Theme};
 use crate::annotate::menu::LineContext;
 
 mod aligning;
+mod breadcrumbs;
 mod folding;
 
 pub use folding::FoldStates;
@@ -511,6 +512,7 @@ pub struct SimpleDiffViewer {
     editors: [Entity<Editor>; 2],
     /// The side that shows alone, as one change, when there is no other (`SimpleOnesideDiffViewer`).
     only: Option<usize>,
+    breadcrumbs: [Option<Entity<jolt_editor::BreadcrumbsPanel>>; 2],
     /// The editors each side follows, whose document it shows and changes.
     sources: [Option<WeakEntity<Editor>>; 2],
     /// The parts of their documents that the sides show, rather than all.
@@ -689,6 +691,7 @@ impl SimpleDiffViewer {
         let mut this = Self {
             editors,
             only,
+            breadcrumbs: Default::default(),
             sources,
             parts,
             titles,
@@ -1678,7 +1681,8 @@ impl SimpleDiffViewer {
 
     /// The divider between the editors (`MyDividerPainter`): the left gutter's background, and a
     /// polygon joining each change's lines on the two sides (`DiffDividerDrawUtil.paintPolygons`).
-    fn divider(&self, title_height: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The room between the sides, `above` and `below` of which are beside their breadcrumbs.
+    fn divider(&self, title_height: f32, [above, below]: [f32; 2], cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let background = jolt_ui::current_theme::editor::background(theme);
         let separator = title_separator_color(theme);
@@ -1704,7 +1708,6 @@ impl SimpleDiffViewer {
             polygons.push(if aligned && change.diff_type() != DiffType::Modified { polygon.with_aligned_height() } else { polygon });
         }
         let connectors = self.connectors(cx);
-        let editor_top = title_height;
         let titled = title_height > 0.;
         canvas(
             |_, _, _| {},
@@ -1720,8 +1723,9 @@ impl SimpleDiffViewer {
                         separator,
                     ));
                 }
-                // `getDividerGraphics`: from the editors' top.
-                let area = gpui::Bounds::from_corners(point(bounds.origin.x, bounds.origin.y + px(editor_top)), bounds.bottom_right());
+                // `getDividerGraphics`: beside the left editor.
+                let top = point(bounds.origin.x, bounds.origin.y + px(title_height + above));
+                let area = gpui::Bounds::from_corners(top, bounds.bottom_right() - point(px(0.), px(below)));
                 window.paint_quad(gpui::fill(area, background));
                 let width = f32::from(area.size.width);
                 window.with_content_mask(Some(gpui::ContentMask { bounds: area }), |window| {
@@ -2041,6 +2045,7 @@ fn text(key: &str, cx: &App) -> SharedString {
 impl Render for SimpleDiffViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.realign(cx);
+        self.update_breadcrumbs(cx);
         if self.initial_scroll && self.ready {
             // Once this frame has laid out the editors.
             cx.defer_in(window, |this, _, cx| {
@@ -2054,14 +2059,21 @@ impl Render for SimpleDiffViewer {
         let insets = title_insets(theme);
         let islands = theme.is_islands();
         let title_height = insets.top + TITLE_LABEL_HEIGHT + insets.bottom + if islands { 1. } else { 0. };
-        let panel = |title: gpui::AnyElement, editor: Entity<Editor>| {
-            div().size_full().flex().flex_col().bg(background).child(title).child(div().flex_1().min_h_0().flex().child(editor))
+        // `DiffContentLayout`.
+        let [left_breadcrumbs, right_breadcrumbs] = [self.breadcrumbs(0, cx), self.breadcrumbs(1, cx)];
+        let panel = |title: gpui::AnyElement, [above, below]: [Option<gpui::Div>; 2], editor: Entity<Editor>| {
+            let editor = div().flex_1().min_h_0().flex().child(editor);
+            div().size_full().flex().flex_col().bg(background).child(title).children(above).child(editor).children(below)
         };
         if let Some(side) = self.only {
-            return div().size_full().child(panel(self.title(side, window, cx), self.editors[side].clone()));
+            return div().size_full().child(panel(
+                self.title(side, window, cx),
+                if side == 0 { left_breadcrumbs } else { right_breadcrumbs },
+                self.editors[side].clone(),
+            ));
         }
         let [left_title, right_title] = [self.title(0, window, cx), self.title(1, window, cx)];
-        let divider = self.divider(title_height, cx).into_any_element();
+        let divider = self.divider(title_height, self.breadcrumbs_beside_divider(cx), cx).into_any_element();
         let right = self.editors[1].clone();
         let banner = self.notification.map(|notification| {
             use jolt_ui::popup_menu::ActionTexts;
@@ -2082,8 +2094,8 @@ impl Render for SimpleDiffViewer {
             "diff-splitter",
             false,
             0.5,
-            panel(left_title, self.editors[0].clone()),
-            panel(right_title, self.editors[1].clone()),
+            panel(left_title, left_breadcrumbs, self.editors[0].clone()),
+            panel(right_title, right_breadcrumbs, self.editors[1].clone()),
         )
         .divider(
             jolt_editor::diff_line_separator::DIVIDER_WIDTH,

@@ -127,6 +127,7 @@ pub use app_update::AppUpdate;
 pub use bookmarks::BookmarkType;
 pub use commit_view::VcsSettings;
 pub use dialogs::use_test_trash;
+pub use editor_area::breadcrumbs::place_breadcrumbs;
 pub use workbench::app_updates::{check_for_updates, check_for_updates_over, tell_update_failed, updates_itself};
 pub use workbench::{Workbench, choose_frame_option, frame_option, save_all};
 
@@ -540,6 +541,13 @@ pub fn debug_fixes(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<St
 }
 
 /// For the debug port: how far the selected editor is scrolled, and its caret.
+/// For the debug port: the breadcrumbs of the selected editor, or of the sides of the selected comparison.
+pub fn debug_breadcrumbs(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    Ok(workbench.read(cx).editors.read(cx).describe_breadcrumbs(cx))
+}
+
+/// For the debug port: the scroll offsets, caret and sticky lines of the selected editor.
 pub fn debug_view(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
     let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();

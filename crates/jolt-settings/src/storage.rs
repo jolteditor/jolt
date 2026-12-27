@@ -278,6 +278,16 @@ pub fn load(cx: &mut App) {
         if let Some(languages) = editor.get("languagesWithoutStickyLines").and_then(Value::as_array) {
             settings.languages_without_sticky_lines = languages.iter().filter_map(Value::as_str).map(str::to_owned).collect();
         }
+        if let Some(value) = editor.get("breadcrumbs").and_then(Value::as_bool) {
+            settings.breadcrumbs = value;
+        }
+        if let Some(value) = editor.get("breadcrumbsAbove").and_then(Value::as_bool) {
+            settings.breadcrumbs_above = value;
+        }
+        if let Some(languages) = editor.get("languagesWithBreadcrumbs").and_then(Value::as_object) {
+            let chosen = languages.iter().filter_map(|(language, shown)| Some((language.clone(), shown.as_bool()?)));
+            settings.languages_with_breadcrumbs = chosen.collect();
+        }
         cx.set_global(settings);
         cx.set_global(options);
     }
@@ -899,6 +909,11 @@ pub fn save(cx: &App) {
     editor.insert("stickyLinesLimit".into(), json!(settings.sticky_lines_limit));
     if !settings.languages_without_sticky_lines.is_empty() {
         editor.insert("languagesWithoutStickyLines".into(), json!(settings.languages_without_sticky_lines));
+    }
+    editor.insert("breadcrumbs".into(), json!(settings.breadcrumbs));
+    editor.insert("breadcrumbsAbove".into(), json!(settings.breadcrumbs_above));
+    if !settings.languages_with_breadcrumbs.is_empty() {
+        editor.insert("languagesWithBreadcrumbs".into(), json!(settings.languages_with_breadcrumbs));
     }
     editor.insert("blinkCaret".into(), json!(settings.blink_caret));
     editor.insert("blinkPeriod".into(), json!(settings.blink_period_ms));

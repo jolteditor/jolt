@@ -253,6 +253,16 @@ impl Language {
         }
     }
 
+    /// The languages whose files have [`crate::Crumb`]s.
+    pub fn with_crumbs() -> impl Iterator<Item = &'static Self> {
+        LANGUAGES.iter().filter(|language| language.of_crumbs().is_some_and(|other| other.name == language.name))
+    }
+
+    /// The language that its crumbs are set up by (`BreadcrumbsUtilEx.findLanguageWithBreadcrumbSettings`), if it has any.
+    pub fn of_crumbs(&self) -> Option<&'static Self> {
+        if self.name == "markdown" { Self::named(self.name) } else { self.of_scopes() }
+    }
+
     const fn aliases(mut self, aliases: &'static [&'static str]) -> Self {
         self.aliases = aliases;
         self

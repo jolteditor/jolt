@@ -218,7 +218,8 @@ impl FindHistory {
 
 pub struct SearchBar {
     /// A banner is right above the bar (`EditorTopPanel` has a component).
-    header_above: bool,
+    /// Between what is above the editor and the bar.
+    room_above: Pixels,
     /// The widths of the fields' widest lines and the widest a field's viewport gets, as last laid out.
     text_widths: [f32; 2],
     text_cap: f32,
@@ -288,7 +289,7 @@ impl SearchBar {
             }),
         ];
         let mut bar = Self {
-            header_above: false,
+            room_above: px(0.),
             history: Default::default(),
             shown_height: px(0.),
             text_widths: [0.; 2],
@@ -320,23 +321,18 @@ impl SearchBar {
 
     /// The bar's height: the wrapper's border around the search field, and the replace field in the replace mode.
     pub fn height(&self, cx: &App) -> Pixels {
-        px(self.header_gap() + self.box_height(cx))
+        self.room_above + px(self.box_height(cx))
     }
 
-    /// The height without the room under a banner.
+    /// The height without the room above.
     fn box_height(&self, cx: &App) -> f32 {
         let replace = if self.replace_mode { self.row_height(1, cx) } else { 0. };
         TOP * 2. + self.row_height(0, cx) + replace
     }
 
-    /// `IslandsUICustomization.getTopBorderTakingIntoHeader`: room above the bar under a banner.
-    fn header_gap(&self) -> f32 {
-        if self.header_above { 6. } else { 0. }
-    }
-
-    pub(crate) fn set_header_above(&mut self, above: bool, cx: &mut Context<Self>) {
-        if self.header_above != above {
-            self.header_above = above;
+    pub(crate) fn set_room_above(&mut self, room: Pixels, cx: &mut Context<Self>) {
+        if self.room_above != room {
+            self.room_above = room;
             self.resized(cx);
             cx.notify();
         }
@@ -995,7 +991,7 @@ impl Render for SearchBar {
         (self.text_widths, self.text_cap) = (text_widths, cap);
         self.resized(cx);
         let height = self.box_height(cx);
-        let header_gap = self.header_gap();
+        let room_above = self.room_above;
         let rows = [self.rows(0, cx), self.rows(1, cx)];
         let row_heights = [self.row_height(0, cx), self.row_height(1, cx)];
         let text_box = |index: usize| columns.max(text_widths[index]).min(cap) + rows[index].bar_width();
@@ -1319,7 +1315,7 @@ impl Render for SearchBar {
             }
         }
         bar = bar.child(right).children(self.history.render(window));
-        div().flex_none().w_full().pt(px(header_gap)).bg(colors.background).child(bar)
+        div().flex_none().w_full().pt(room_above).bg(colors.background).child(bar)
     }
 }
 

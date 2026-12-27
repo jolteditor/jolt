@@ -31,6 +31,7 @@ mod bookmarks;
 mod closed_tabs;
 mod commands;
 pub(crate) use commands::FileStep;
+pub(crate) mod breadcrumbs;
 mod context_actions;
 mod documents;
 mod dropped_files;
@@ -305,6 +306,7 @@ pub struct EditorArea {
     /// Whether the Project tool window shows, which drops its line from the empty text.
     project_view_visible: bool,
     exclusions: std::sync::Arc<crate::analysis_ignore::Exclusions>,
+    breadcrumbs: breadcrumbs::Panels,
 }
 
 /// Why all files are saved.
@@ -423,6 +425,7 @@ impl EditorArea {
             change_after_scroll: None,
             project_view_visible: true,
             exclusions: Default::default(),
+            breadcrumbs: Default::default(),
         }
     }
 
@@ -1243,7 +1246,11 @@ impl EditorArea {
 
     pub(crate) fn edit_menu_state(&self, window: &Window, cx: &App) -> Option<jolt_editor::EditMenuState> {
         match &self.tabs.get(self.active?)?.content {
-            TabContent::Editor(editor) => editor.read(cx).edit_menu_state(window, cx),
+            TabContent::Editor(editor) => {
+                let editor = editor.read(cx);
+                let state = editor.edit_menu_state(window, cx)?;
+                Some(jolt_editor::EditMenuState { breadcrumbs: breadcrumbs::has_breadcrumbs(editor, cx), ..state })
+            }
             TabContent::Diff(diff) => diff.view.read(cx).viewer().read(cx).edit_menu_state(window, cx),
             TabContent::Notice(_) => None,
         }
@@ -1302,6 +1309,7 @@ impl EditorArea {
         let has_history = is_revision || vcs().is_some_and(|vcs| vcs.has_history());
         let annotated = editor.read(cx).has_annotation();
         let line_numbers = jolt_editor::EditorSettings::get(cx).line_numbers;
+        let has_breadcrumbs = breadcrumbs::has_breadcrumbs(editor.read(cx), cx);
         present(ActionGroups::entries_at("EditorGutterPopupMenu", "ICON_NAVIGATION_SECONDARY_BUTTON", cx), &|item| {
             match item.id.as_ref() {
                 "Annotate" => return crate::context_menus::present_annotate(item, has_history, annotated),
@@ -1328,14 +1336,14 @@ impl EditorArea {
                     item.set_enabled(true);
                     item.icon = if checked { MenuIcon::Checked } else { MenuIcon::Unchecked };
                 }
-                // Breadcrumbs is disabled (`ToggleBreadcrumbsSettingsAction`), its choices with it.
-                "ConfigureSoftWraps"
-                | "EditorBreadcrumbsSettings"
-                | "ShowGutterIconsSettings"
-                | "EditorBreadcrumbsShowAbove"
-                | "EditorBreadcrumbsShowBelow"
-                | "EditorBreadcrumbsHideBoth" => {}
-                _ => return false,
+                "EditorBreadcrumbsSettings" => item.set_enabled(true),
+                "ConfigureSoftWraps" | "ShowGutterIconsSettings" => {}
+                id => {
+                    let Some(shown) = has_breadcrumbs else { return false };
+                    let Some(checked) = breadcrumbs::is_chosen(id, shown, cx) else { return false };
+                    item.set_enabled(true);
+                    item.icon = if checked { MenuIcon::Checked } else { MenuIcon::Unchecked };
+                }
             }
             true
         })
@@ -1429,6 +1437,11 @@ impl EditorArea {
             id if sticky_lines::ACTIONS.contains(&id) => {
                 let TabContent::Editor(editor) = &tab.content else { return cx.propagate() };
                 self.perform_sticky_lines(id, &editor.clone(), window, cx);
+            }
+            id if breadcrumbs::ACTIONS.contains(&id) => {
+                let content = self.floating_side(window).and_then(|side| tab.mirrors.get(&side)).unwrap_or(&tab.content);
+                let TabContent::Editor(editor) = content else { return cx.propagate() };
+                self.perform_breadcrumbs(id, &editor.clone(), cx);
             }
             id if crate::bookmarks::is_action(id) => {
                 let content = self.floating_side(window).and_then(|side| tab.mirrors.get(&side)).unwrap_or(&tab.content);
@@ -1973,11 +1986,14 @@ impl Render for EditorArea {
                 self.groups.bars.insert(side, jolt_ui::scrollbar::TabsScrollBar::new(handle, vertical, cx));
             }
         }
+        self.update_breadcrumbs(cx);
         for tab in &self.tabs {
-            let above = self.has_banner(tab, cx);
+            let has_banner = self.has_banner(tab, cx);
             for content in std::iter::once(&tab.content).chain(tab.mirrors.values()) {
                 if let TabContent::Editor(editor) = content {
-                    Editor::set_header_above(editor, above, cx);
+                    let has_bar = self.breadcrumbs_of(editor, cx).is_some_and(|(_, above)| above);
+                    let room = breadcrumbs::room_above_find_bar(has_banner || has_bar, cx);
+                    Editor::set_room_above_find_bar(editor, room, cx);
                 }
             }
         }

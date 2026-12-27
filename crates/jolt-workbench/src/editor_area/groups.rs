@@ -820,10 +820,15 @@ impl EditorArea {
     }
     pub(super) fn pane(&self, side: usize, window: &Window, cx: &Context<Self>) -> Div {
         let selected = self.selected(side);
-        let content = match selected.map(|i| {
+        let shown = selected.map(|i| {
             let t = &self.tabs[i];
             if side == t.side { &t.content } else { &t.mirrors[&side] }
-        }) {
+        });
+        let breadcrumbs = match shown {
+            Some(TabContent::Editor(editor)) => self.breadcrumbs_of(editor, cx),
+            _ => None,
+        };
+        let content = match shown {
             // `EditorColorsScheme.getDefaultBackground`.
             Some(TabContent::Editor(editor)) => {
                 let background = editor::background(cx.theme());
@@ -845,12 +850,32 @@ impl EditorArea {
         let above = !options.vertical() && !options.after() && has_tabs;
         let banners = selected.map_or_else(Vec::new, |index| self.banners(&self.tabs[index], side, cx));
         let count = banners.len();
-        let banners: Vec<_> =
-            banners.into_iter().enumerate().map(|(index, banner)| banner.tabs_above(above).place(index == 0, index + 1 == count)).collect();
-        let content = if banners.is_empty() {
+        let is_under_breadcrumbs = breadcrumbs.is_some_and(|(_, is_above)| is_above);
+        let banners: Vec<_> = banners
+            .into_iter()
+            .enumerate()
+            .map(|(index, banner)| banner.tabs_above(above).place(index == 0 && !is_under_breadcrumbs, index + 1 == count))
+            .collect();
+        let breadcrumbs = breadcrumbs.map(|(panel, is_above)| {
+            // `Breadcrumbs.getBackground`.
+            let background = editor::background(cx.theme());
+            let bar = div().relative().flex_none().w_full();
+            let bar = match self.groups.floating.contains_key(&side) {
+                true => bar.bg(background),
+                false => bar.child(self.groups.fills.area(background)),
+            };
+            (bar.child(jolt_editor::BreadcrumbsPanel::bar(panel, is_above, cx)), is_above)
+        });
+        let content = if banners.is_empty() && breadcrumbs.is_none() {
             content
         } else {
-            div().size_full().flex().flex_col().children(banners).child(div().flex_1().min_h_0().child(content)).into_any_element()
+            let (above, below) = match breadcrumbs {
+                Some((bar, true)) => (Some(bar), None),
+                Some((bar, false)) => (None, Some(bar)),
+                None => (None, None),
+            };
+            let content = div().flex_1().min_h_0().child(content);
+            div().size_full().flex().flex_col().children(above).children(banners).child(content).children(below).into_any_element()
         };
         let divider = selected.and_then(|_| self.tabs_divider(side, window, cx));
         div().size_full().min_h_0().min_w_0().child(

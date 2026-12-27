@@ -308,6 +308,18 @@ impl Document {
         syntax.scopes(&self.code(), bytes).into_iter().map(|scope| char(scope.start)..char(scope.end)).collect()
     }
 
+    /// What the character `offset` is in, the outermost first, with their places in characters.
+    pub(crate) fn crumbs(&self, offset: usize) -> Vec<jolt_syntax::Crumb> {
+        let Some(syntax) = &self.syntax else { return Vec::new() };
+        let char = |byte: usize| self.rope.byte_to_char(byte.min(self.rope.len_bytes()));
+        let mut crumbs = syntax.crumbs(&self.code(), self.rope.char_to_byte(offset.min(self.rope.len_chars())));
+        for crumb in &mut crumbs {
+            crumb.start = char(crumb.start);
+            crumb.range = char(crumb.range.start)..char(crumb.range.end);
+        }
+        crumbs
+    }
+
     /// The strings, characters and comments that touch the characters `range`.
     pub fn literals(&self, range: std::ops::Range<usize>) -> Vec<(std::ops::Range<usize>, jolt_syntax::Literal)> {
         let Some(syntax) = &self.syntax else { return Vec::new() };

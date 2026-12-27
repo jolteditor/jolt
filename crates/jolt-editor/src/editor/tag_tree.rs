@@ -9,6 +9,7 @@
 use std::ops::Range;
 
 use jolt_theme::Color;
+use jolt_ui::breadcrumbs::{CrumbLook, CrumbState};
 
 use super::*;
 use crate::settings::TagTree;
@@ -44,6 +45,53 @@ fn base_colors(settings: TagTree, cx: &App) -> Vec<Color> {
     (0..settings.levels as usize).map(color).collect()
 }
 
+/// `UIUtil.makeTransparent`.
+fn blended(color: Color, background: Color, opacity: f64) -> Color {
+    each_channel(color, background, |color, background| background * (1. - opacity) + color * opacity)
+}
+
+/// `toLineMarkerColor`.
+fn line_marker_color(gray: u8, color: Color) -> Color {
+    each_channel(color, Color::rgb(gray, gray, gray), |color, gray| (gray * 0.6 + 0.32 * color).min(255.))
+}
+
+/// The color of an element's breadcrumb.
+#[derive(Clone, Copy)]
+pub(crate) struct TagColor(Color);
+
+impl TagColor {
+    /// `MyCrumbPresentation`, over the looks that crumbs have: the text's color, or in part that behind it if there is one.
+    pub fn look(self, look: impl Fn(CrumbState) -> CrumbLook) -> impl Fn(CrumbState) -> CrumbLook {
+        move |state| {
+            let look = look(state);
+            match look.background {
+                Some(background) => {
+                    let gpui::Rgba { r, g, b, .. } = background.into();
+                    let [r, g, b] = [r, g, b].map(|channel| (channel * 255.).round() as u8);
+                    CrumbLook { background: Some(hsla(blended(self.0, Color::rgb(r, g, b), 0.1))), ..look }
+                }
+                None => CrumbLook { foreground: Some(hsla(line_marker_color(0x92, self.0))), ..look },
+            }
+        }
+    }
+}
+
+/// `getCrumbPresentations`: the colors of breadcrumbs that are elements with these tags, the innermost with the first, if some
+/// have the same tag.
+pub(crate) fn tag_crumb_colors(tags: &[Option<&str>], cx: &App) -> Vec<Option<TagColor>> {
+    let settings = EditorSettings::get(cx).tag_tree;
+    let mut known = std::collections::HashSet::new();
+    let is_repeated = tags.iter().flatten().any(|tag| !known.insert(*tag));
+    let colors = base_colors(settings, cx);
+    if !settings.enabled || !is_repeated || colors.is_empty() {
+        return vec![None; tags.len()];
+    }
+    let mut colors = colors.into_iter().cycle();
+    let mut found: Vec<_> = tags.iter().rev().map(|tag| tag.and_then(|_| colors.next()).map(TagColor)).collect();
+    found.reverse();
+    found
+}
+
 fn each_channel(color: Color, other: Color, change: impl Fn(f64, f64) -> f64) -> Color {
     let channel = |a: u8, b: u8| change(a.into(), b.into()) as u8;
     Color::rgb(channel(color.r, other.r), channel(color.g, other.g), channel(color.b, other.b))
@@ -77,9 +125,7 @@ impl Editor {
         let (settings, theme) = (EditorSettings::get(cx).tag_tree, cx.theme());
         let colors = if tags.len() > 1 {
             let (background, opacity) = (theme.editor_scheme().default_background(), f64::from(settings.opacity) * 0.01);
-            // `UIUtil.makeTransparent`.
-            let blend = |color, background| background * (1. - opacity) + color * opacity;
-            base_colors(settings, cx).into_iter().map(|color| each_channel(color, background, blend)).collect()
+            base_colors(settings, cx).into_iter().map(|color| blended(color, background, opacity)).collect()
         } else {
             theme.scheme_attributes("MATCHED_TAG_NAME").and_then(|attributes| attributes.background).into_iter().collect::<Vec<_>>()
         };
@@ -99,12 +145,10 @@ impl Editor {
         if tags.len() < 2 {
             return Vec::new();
         }
-        // `toLineMarkerColor`.
-        let mix = |color: f64, gray: f64| (gray * 0.6 + 0.32 * color).min(255.);
         let line = |(tag, color): (&Tagged, Color)| {
             let first = tag.start.as_ref().or(tag.end.as_ref())?.start;
             let last = tag.end.as_ref().or(tag.start.as_ref())?.end;
-            let color = jolt_ui::hsla(each_channel(color, Color::rgb(239, 239, 239), mix));
+            let color = hsla(line_marker_color(239, color));
             Some((shown(self.position_of(first)).line, shown(self.position_of(last)).line, color))
         };
         let mut lines: Vec<_> = tags.iter().zip(base_colors(EditorSettings::get(cx).tag_tree, cx)).filter_map(line).collect();

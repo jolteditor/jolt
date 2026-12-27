@@ -5,7 +5,7 @@
 
 //! The editor options of Editor | General | Appearance and Code Completion that the editor follows.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{App, Global};
 use jolt_ui::ActiveTheme as _;
@@ -39,6 +39,11 @@ pub struct EditorSettings {
     pub sticky_lines: bool,
     pub sticky_lines_limit: usize,
     pub languages_without_sticky_lines: BTreeSet<String>,
+    /// `SHOW_BREADCRUMBS`, `SHOW_BREADCRUMBS_ABOVE`, and the languages whose files were chosen to have them or not
+    /// (`mapLanguageBreadcrumbs`).
+    pub breadcrumbs: bool,
+    pub breadcrumbs_above: bool,
+    pub languages_with_breadcrumbs: BTreeMap<String, bool>,
     pub whitespaces: bool,
     pub space_regions: [bool; 4],
     pub block_caret: bool,
@@ -102,6 +107,9 @@ impl Default for EditorSettings {
             sticky_lines: true,
             sticky_lines_limit: 5,
             languages_without_sticky_lines: BTreeSet::new(),
+            breadcrumbs: true,
+            breadcrumbs_above: false,
+            languages_with_breadcrumbs: BTreeMap::new(),
             whitespaces: false,
             space_regions: [true; 4],
             block_caret: false,

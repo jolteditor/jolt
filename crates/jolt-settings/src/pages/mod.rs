@@ -2,6 +2,7 @@
 
 mod actions_on_save;
 mod appearance;
+mod breadcrumbs;
 mod code_editing;
 pub mod color_scheme;
 pub mod commit;
@@ -18,6 +19,7 @@ mod general;
 mod git;
 mod inlay_hints;
 pub mod keymap;
+mod language_boxes;
 mod live_templates;
 mod postfix_templates;
 mod smart_keys;
@@ -32,6 +34,7 @@ use crate::SettingsDialog;
 
 pub use actions_on_save::ActionsOnSavePage;
 pub use appearance::{AppearanceOptions, AppearancePage, MainMenuMode, NavBarLocation};
+pub use breadcrumbs::{BreadcrumbsPage, shows_breadcrumbs_for};
 pub use code_editing::CodeEditingPage;
 pub use commit::CommitPage;
 pub use completion::{CompletionPage, CompletionPopupPage, GoToPage};
@@ -239,6 +242,7 @@ settings_page!(CompletionPopupPage, Dsl { set_width preferred_width });
 settings_page!(SmartKeysPage, Dsl { set_width preferred_width });
 settings_page!(WebSmartKeysPage, Dsl { set_width preferred_width });
 settings_page!(StickyLinesPage, Dsl {} with_option_links);
+settings_page!(BreadcrumbsPage, Dsl {} with_option_links);
 settings_page!(CodeFoldingPage, Dsl { set_width preferred_width });
 settings_page!(EditorGeneralPage, Dsl { set_width preferred_width });
 settings_page!(CodeEditingPage, Dsl { set_width preferred_width });
@@ -348,7 +352,7 @@ fn create<P: SettingsPage>(new: impl FnOnce(&mut Context<P>) -> P, cx: &mut App)
 }
 
 /// The pages Jolt has ported, but for those of the color scheme ([`color_scheme::PAGES`]).
-const PORTED: [PortedPage; 24] = {
+const PORTED: [PortedPage; 25] = {
     macro_rules! page {
         ($id:expr, $new:expr $(, $hits:expr)?) => {
             PortedPage { id: $id, create: |cx| create($new, cx), search_hits: page!(@ $($hits)?) }
@@ -375,6 +379,7 @@ const PORTED: [PortedPage; 24] = {
         page!(diff::ID, DiffPage::new, diff::search_hits),
         page!(updates::ID, UpdatesPage::new, updates::search_hits),
         page!(sticky_lines::ID, StickyLinesPage::new, sticky_lines::search_hits),
+        page!(breadcrumbs::ID, BreadcrumbsPage::new, breadcrumbs::search_hits),
         page!(smart_keys::ID, SmartKeysPage::new, smart_keys::search_hits),
         page!(web_smart_keys::ID, WebSmartKeysPage::new, web_smart_keys::search_hits),
         page!(folding::ID, CodeFoldingPage::new, folding::search_hits),

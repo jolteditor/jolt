@@ -70,6 +70,10 @@ pub struct HelpTooltip {
     title: SharedString,
     /// A title that depends on where in its owner the pointer is.
     title_at: Option<TitleAt>,
+    /// See [`Self::known_after_entering`].
+    known_after_entering: bool,
+    /// See [`Self::not_html`].
+    not_html: bool,
     shortcut: Option<SharedString>,
     /// The shortcut is a gray remark instead.
     remark: bool,
@@ -109,10 +113,25 @@ impl HelpTooltip {
         }
     }
 
+    /// For a component that only knows its text once it has heard of the mouse itself: each move then starts the wait again, as
+    /// it does over a part with a text after one without.
+    pub fn known_after_entering(mut self) -> Self {
+        self.known_after_entering = true;
+        self
+    }
+
+    /// The title is shown as it is, also if it looks like HTML.
+    pub fn not_html(mut self) -> Self {
+        self.not_html = true;
+        self
+    }
+
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
             title: title.into(),
             title_at: None,
+            known_after_entering: false,
+            not_html: false,
             shortcut: None,
             remark: false,
             description: None,
@@ -210,8 +229,9 @@ impl HelpTooltip {
                 move |hovered, window, cx| {
                     let mouse = window.mouse_position();
                     state.update(cx, |state, cx| match *hovered {
-                        true if tooltip.at(mouse - state.owner.origin).is_some() => state.mouse_entered(&tooltip, mouse, cx),
-                        true => {}
+                        true if tooltip.at(mouse - state.owner.origin).is_none() => {}
+                        true if tooltip.known_after_entering => state.mouse_moved_in(mouse, cx),
+                        true => state.mouse_entered(&tooltip, mouse, cx),
                         false => state.mouse_exited(&tooltip, cx),
                     })
                 }
@@ -225,6 +245,7 @@ impl HelpTooltip {
                     }
                     state.update(cx, |state, cx| match (tooltip.at(event.position - state.owner.origin).is_some(), state.hovered) {
                         (true, true) => state.mouse_moved(event.position, cx),
+                        (true, false) if tooltip.title_at.is_some() => state.mouse_moved_in(event.position, cx),
                         (true, false) => state.mouse_entered(&tooltip, event.position, cx),
                         // `IdeTooltipManager.hideCurrentNow`: over a part of its own.
                         (false, true) => {
@@ -423,6 +444,12 @@ impl State {
         }
     }
 
+    /// `HelpTooltipManager.showTooltip` for a move that is the first to have a text.
+    fn mouse_moved_in(&mut self, mouse: Point<Pixels>, cx: &mut Context<Self>) {
+        self.hovered = true;
+        self.mouse_moved(mouse, cx);
+    }
+
     fn schedule_show(&mut self, mouse: Point<Pixels>, delay: Duration, cx: &mut Context<Self>) {
         self.alarm += 1;
         let alarm = self.alarm;
@@ -499,6 +526,7 @@ impl State {
                 };
                 let layout = TipLayout::new(
                     &tooltip.title,
+                    tooltip.not_html,
                     tooltip.shortcut.as_ref(),
                     tooltip.description.as_ref(),
                     tooltip.link.as_ref().map(|link| &link.text),
@@ -719,6 +747,7 @@ fn html_lines(html: &str) -> Vec<String> {
 impl TipLayout {
     fn new(
         title: &SharedString,
+        not_html: bool,
         shortcut: Option<&SharedString>,
         description: Option<&SharedString>,
         link: Option<&SharedString>,
@@ -739,8 +768,9 @@ impl TipLayout {
         // `HelpTooltip.maxWidth`: a label wider than this wraps in a `<div>` this wide.
         let max_width = px(t.int("HelpTooltip.maxWidth", 250) as f32);
         // `XmlStringUtil.stripHtml`.
-        let title = title.trim_start_matches("<html>").trim_end_matches("</html>");
-        let slanted = title.strip_prefix("<i>").and_then(|title| title.split_once("</i>")).map(|(slanted, _)| slanted);
+        let title = if not_html { title.as_ref() } else { title.trim_start_matches("<html>").trim_end_matches("</html>") };
+        let slanted =
+            title.strip_prefix("<i>").filter(|_| !not_html).and_then(|title| title.split_once("</i>")).map(|(slanted, _)| slanted);
         let mut rows = Vec::new();
         let mut width = px(0.);
         let mut multiline = false;
@@ -867,7 +897,7 @@ impl TipLayout {
 
     fn of(tooltip: &HelpTooltip, window: &Window, cx: &App) -> Self {
         let link = tooltip.link.as_ref().map(|link| &link.text);
-        let layout = Self::new(&tooltip.title, tooltip.shortcut.as_ref(), tooltip.description.as_ref(), link, window, cx);
+        let layout = Self::new(&tooltip.title, tooltip.not_html, tooltip.shortcut.as_ref(), tooltip.description.as_ref(), link, window, cx);
         Self { shortcut_color: tooltip.remark.then(crate::color_util::gray), ..layout }
     }
 
@@ -955,13 +985,13 @@ pub struct TipPanel(pub SharedString);
 
 impl TipPanel {
     pub fn size(&self, window: &Window, cx: &App) -> gpui::Size<Pixels> {
-        TipLayout::new(&self.0, None, None, None, window, cx).size()
+        TipLayout::new(&self.0, false, None, None, None, window, cx).size()
     }
 }
 
 impl gpui::Render for TipPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        TipLayout::new(&self.0, None, None, None, window, cx).render_with_link(None, false, cx)
+        TipLayout::new(&self.0, false, None, None, None, window, cx).render_with_link(None, false, cx)
     }
 }
 
@@ -988,7 +1018,7 @@ mod tests {
         let cx = cx.add_empty_window();
         let lines = |text: String, cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
-                let layout = TipLayout::new(&"".into(), None, Some(&text.into()), None, window, cx);
+                let layout = TipLayout::new(&"".into(), false, None, Some(&text.into()), None, window, cx);
                 layout.rows.into_iter().map(|row| row.text.to_string()).collect::<Vec<_>>()
             })
         };

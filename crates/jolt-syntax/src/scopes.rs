@@ -87,7 +87,7 @@ fn is_accepted(node: Node, language: &str) -> bool {
 }
 
 /// `JavaBreadcrumbsInfoProvider.acceptElement`: a member of a type or a file. What a function has is none, but for functions and types.
-fn is_member(node: Node, language: &str) -> bool {
+pub(crate) fn is_member(node: Node, language: &str) -> bool {
     let is_outside = |node: Node| {
         let parent = std::iter::successors(node.parent(), |node| node.parent()).find(|node| node.kind() != "export_statement");
         parent.is_some_and(|parent| is_root(parent) || has_declarations(parent, language) || parent.kind() == "field_declaration_list")
@@ -99,7 +99,7 @@ fn is_member(node: Node, language: &str) -> bool {
 }
 
 /// `PsiLambdaExpression`, `PsiAnonymousClass`, and the like elsewhere.
-fn is_lambda(node: Node) -> bool {
+pub(crate) fn is_lambda(node: Node) -> bool {
     let mut cursor = node.walk();
     matches!(
         node.kind(),
@@ -118,7 +118,7 @@ fn is_lambda(node: Node) -> bool {
 }
 
 /// Its name (`PsiNameIdentifierOwner.getTextOffset`), or itself.
-fn name(node: Node) -> Node {
+pub(crate) fn name(node: Node) -> Node {
     if node.kind() == "object_creation_expression" {
         return node.child_by_field_name("type").unwrap_or(node);
     }
@@ -127,6 +127,9 @@ fn name(node: Node) -> Node {
     }
     if let Some(declarator) = node.child_by_field_name("declarator") {
         return name_in(declarator);
+    }
+    if matches!(node.kind(), "const_element" | "property_element") {
+        return node.named_child(0).unwrap_or(node);
     }
     let mut cursor = node.walk();
     // Not those in brackets of a group, such as Go's `const ( … )`.

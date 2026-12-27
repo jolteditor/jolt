@@ -473,6 +473,8 @@ fn perform(id: &str, cx: &mut App) {
             jolt_settings::set_editor_settings(settings, cx);
         }
         _ if jolt_workbench::choose_frame_option(id, cx) => {}
+        // Without an editor, which has these itself.
+        _ if jolt_workbench::place_breadcrumbs(id, None, cx) => {}
         // Nothing handles it: the keystroke's next binding gets its turn, as a dialog's Enter after
         // an editor's in a text field.
         _ => {

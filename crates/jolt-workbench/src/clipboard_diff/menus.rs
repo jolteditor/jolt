@@ -13,7 +13,7 @@
 
 use gpui::{App, Context, Entity, Pixels, Point, SharedString, Subscription, WeakEntity, Window};
 use jolt_editor::{Editor, EditorEvent};
-use jolt_settings::TextDiffSettings;
+use jolt_settings::{BreadcrumbsPlacement, TextDiffSettings};
 use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, ActionTexts, ContextMenu, MenuEntry, MenuIcon, MenuItem, present};
 
 use super::{ClipboardDiff, CompareWithClipboard, SideText};
@@ -300,7 +300,6 @@ fn appearance_items(cx: &App) -> Vec<MenuEntry> {
     entries.extend(appearance_toggles(cx));
     entries.push(MenuEntry::Item(MenuItem {
         submenu: Some(breadcrumbs_items(cx)),
-        unported: true,
         ..MenuItem::new("EditorBreadcrumbsSettings", message(ACTIONS_BUNDLE, "group.EditorBreadcrumbsSettings.text", &[], cx))
     }));
     entries
@@ -323,10 +322,10 @@ pub(super) fn appearance_toggles(cx: &App) -> Vec<MenuEntry> {
     entries
 }
 
-/// `BreadcrumbsPlacement`: comparisons show none.
+/// `EditorBreadcrumbsPlacementGroup`.
 pub(super) fn breadcrumbs_items(cx: &App) -> Vec<MenuEntry> {
     let text = |id: &str| ActionTexts::text(id, None, cx).unwrap_or_default();
-    [("EditorBreadcrumbsShowAbove", false), ("EditorBreadcrumbsShowBelow", false), ("EditorBreadcrumbsHideBoth", true)]
-        .map(|(id, checked)| MenuEntry::Item(MenuItem { unported: true, ..toggle(id, text(id), checked) }))
-        .to_vec()
+    let chosen = TextDiffSettings::get(cx).breadcrumbs;
+    let items = BreadcrumbsPlacement::ALL.map(|placement| toggle(placement.action(), text(placement.action()), placement == chosen));
+    items.map(MenuEntry::Item).to_vec()
 }

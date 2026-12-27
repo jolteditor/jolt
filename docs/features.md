@@ -371,13 +371,13 @@ without a page (`TabbedPaneHeader`).
 
 #### Breadcrumbs
 
-`jolt_ui::breadcrumbs` (`Breadcrumbs`): the path of a settings page is one.
+`jolt_ui::breadcrumbs` (`Breadcrumbs`): the path of a settings page is one, and [the bar beside an editor](#breadcrumbs-of-the-editor).
 
 - **Works:** icons, tooltips and bold texts; a font of any size, with which the gaps and icons grow; each crumb's own colors by whether it
   is hovered, chosen or inside the chosen one, with the arrows between different backgrounds; the editor scheme's colors for them
   (`PsiBreadcrumbs`); presses and context menus.
 - **Missing:** effects of the scheme's attributes (underlines and boxes; none of the bundled schemes has one); the
-  `editor.breadcrumbs.marker` line; the editor's own breadcrumbs, which will use it.
+  `editor.breadcrumbs.marker` line.
 - **Checked:** the gallery's Breadcrumbs page against the reference in Islands Light and Dark, 16 pictures: only glyph edges differ. Which
   crumb is under the mouse, at the arrows' tips and notches.
 
@@ -1073,6 +1073,7 @@ chooses its viewer with one.
 | [Folding](#folding) | Collapsing regions | Partial |
 | [Soft wraps](#soft-wraps) | Wrapping long lines | Partial |
 | [Indent guides, whitespace and sticky lines](#indent-guides-whitespace-and-sticky-lines) | Editor decorations | Partial |
+| [Breadcrumbs](#breadcrumbs-of-the-editor) | The bar with what the caret is in | Partial |
 | [Line operations](#line-operations) | Move, duplicate, join, split, sort and change case | Partial |
 | [Clipboard history](#clipboard-history) | Paste from earlier copies | Ported (file editors only) |
 | [Extend Selection](#extend-selection) | Grow and shrink the selection | Works |
@@ -1799,6 +1800,37 @@ What the language servers tell about a declaration, in a row of its own above it
 - **Missing:** the picture of a dragged tab has no sticky lines.
 - **Not checked:** the order in which Find Action lists their actions; the menu's window edges on screen.
 
+#### Breadcrumbs of the editor
+
+`breadcrumbs_panel.rs` in `jolt-editor`, `jolt-syntax/src/crumbs.rs`.
+
+- **Works:**
+  - A bar below the editor, or above it, with the declarations, keys, elements or headings that the caret is in. It follows 0.2 s
+    after the caret and the text rest, also in unsaved text.
+  - Hovering, with the element's start and end tag as the tooltip in HTML and XML and a longer text in Python. A click goes to the
+    name, with Shift or ⌘ selecting all of it. A swipe sideways scrolls a bar that is too long.
+  - Nested elements with the same tag have their crumbs in the colors of the tags around the caret.
+  - A crumb's menu in JSON (Copy qualified name, Copy JSON pointer) and YAML (Copy key); elsewhere it is the gutter's menu.
+  - View > Active Editor > Show Breadcrumbs for the one editor; Appearance > Breadcrumbs > Top, Bottom and Don't Show in the gutter's
+    menu; all four in Find Action. Distraction-free mode hides them.
+  - Editor > General > Breadcrumbs: on or off, where, in which languages, and a link to their colors.
+  - In comparisons, for each side, by their own option in the gutter's menu and the settings popup.
+  - In C, C#, C++, CSS, Go, HTML, Java, JavaScript, JSON, Markdown, PHP, Python, Ruby, Rust, TypeScript, XML and YAML.
+  - On in no language at first, as in IntelliJ: JSON, XML, HTML, YAML, Python and Markdown are off, and the others while the navigation
+    bar shows members.
+- **Checked** against the reference:
+  - The crumbs of JSON, XML, HTML, YAML, Markdown and Java at every place in 17 files (130,000 places): no differences.
+  - By pixels: the bar at the bottom and at the top, hovered, pressed, after moves of the caret, with colors, too long for the window,
+    over the find bar, in the dark theme; the tooltips and menus; the page; both sides of a comparison.
+- **Differs:**
+  - They come from the syntax tree in every language, also in those where IntelliJ asks a language server.
+  - Top and Bottom show them at once in a language that is off. IntelliJ then shows nothing until some setting changes again.
+  - A bar that is moved to the top over a banner looks as it does after opening the file again.
+  - Copying the name of a value in an array inside an array: IntelliJ repeats the inner index for the outer one.
+- **Missing:** Java's tooltips (what kind of member it is, with its types).
+- **Not checked:** the menus' places with the bar at the bottom, as the screen was asleep; swiping sideways; the bar over a banner;
+  other sizes of the interface's font.
+
 #### Clipboard history
 
 `content_chooser.rs` in `jolt-workbench`, a port of `ContentChooser`.
@@ -2019,9 +2051,8 @@ What the language servers tell about a declaration, in a row of its own above it
 
 #### Gutter menu
 
-- **Works:** Annotate, the bookmark entries, Soft-Wrap, the Appearance toggles.
-- **Missing:** Configure Soft Wraps, Gutter Icons settings and breadcrumbs
-  choices are disabled; no breakpoint items (no debugger).
+- **Works:** Annotate, the bookmark entries, Soft-Wrap, the Appearance toggles, the place of the breadcrumbs.
+- **Missing:** Configure Soft Wraps and Gutter Icons settings are disabled; no breakpoint items (no debugger).
 
 #### Editor settings
 
@@ -2050,8 +2081,8 @@ What the language servers tell about a declaration, in a row of its own above it
   - Undo puts a caret that was inside a tab before the tab.
   - Editor > Code Editing: the refactoring options, which renaming doesn't follow, and the autoreparse delay (language
     servers hear of each change at once); marked on the page.
-  - View > Active Editor: Show Whitespaces, Line Numbers, Gutter Icons and Indent Guides work, for the one editor;
-    Breadcrumbs and Bidi Text Direction are disabled.
+  - View > Active Editor: Show Whitespaces, Line Numbers, Gutter Icons, Indent Guides and Breadcrumbs work, for the one editor;
+    Bidi Text Direction is disabled.
   - Smooth scrolling (`glide.rs`): comparisons jump instead of gliding; the wheel moves as the system sends it.
   - Font size: not in comparisons or terminals; no balloon for a comparison's editor.
 - **Differs:** IntelliJ has method separators for Java, Kotlin and Python; Jolt has them for Java, Python, Rust, Go, TypeScript,
@@ -3339,12 +3370,12 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Undoing an arrow doesn't put the caret of the side in use back.
   - With two sides that can be edited, Undo takes back what was typed last in the focused side; IntelliJ what was typed last in both.
   - The Commit view's inclusion check boxes (shown, marked), and the one for a single line under the mouse.
-  - In those menus (marked): Move to Another Changelist, Include and Exclude lines, and Breadcrumbs. Show Gutter Icons is kept, but comparisons have no icons yet.
-  - In the settings popups (marked): Show Diff in Separate Window, Breadcrumbs, Help and
+  - In those menus (marked): Move to Another Changelist, Include and Exclude lines. Show Gutter Icons is kept, but comparisons have no icons yet.
+  - In the settings popups (marked): Show Diff in Separate Window, Help and
     the unified viewer. Ignore formatting leaves nothing out, as in IntelliJ for a file whose language has no rule for it.
   - Go to Declaration, usages, intentions, refactorings, live templates, Copy Path and the line separators for the
     focused side; Git > Rollback and Add, and Stretch Editor.
-  - The names of the class and method on a collapsed part's wavy line, which come with breadcrumbs.
+  - The names of the class and method on a collapsed part's wavy line, for which there are breadcrumbs now.
   - With Synchronize Scrolling off, sides scrolled far apart draw slowly if there are hundreds of changes between them.
   - Banners for texts that differ only in charset or line separators.
   - Binary files and images.

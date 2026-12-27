@@ -64,12 +64,13 @@ impl Options {
         cx.set_global(self.folding);
     }
 
-    /// Those that are on or off, without the breadcrumbs, which Jolt doesn't have.
-    fn toggles(&mut self) -> [(&'static str, &mut bool); 12] {
+    /// Those that are on or off.
+    fn toggles(&mut self) -> [(&'static str, &mut bool); 13] {
         let Self { appearance, editor, editor_appearance, folding, .. } = self;
         [
             ("SHOW_STATUS_BAR", &mut appearance.status_bar),
             ("SHOW_NAVIGATION_BAR", &mut appearance.navigation_bar),
+            ("SHOW_BREADCRUMBS", &mut editor.breadcrumbs),
             ("SHOW_NEW_MAIN_TOOLBAR", &mut appearance.main_toolbar),
             ("SHOW_TOOL_STRIPES", &mut appearance.tool_window_bars),
             ("IS_FOLDING_OUTLINE_SHOWN", &mut folding.arrows),

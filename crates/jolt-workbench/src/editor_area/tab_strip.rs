@@ -483,11 +483,12 @@ impl EditorArea {
             let top = if below { px(0.) } else { border };
             // `JBEditorTabsBorder.paintBorder`: a line under the last row of labels, at the row height plus the first label's
             // y less the thickness, or on top of a row below the editor. It is left out over a banner, whose
-            // editor has a border of its own, and over a find bar
+            // editor has a border of its own, and over a find bar, unless breadcrumbs are above the editors
             // (`EditorTabbedContainer.shouldPaintBottomBorder`, `shouldPaintEditorTabsBottomBorder`).
             let is_covered = self.selected(side).and_then(|index| self.tabs.get(index)).is_some_and(|tab| {
                 let content = tab.mirrors.get(&side).filter(|_| tab.side != side).unwrap_or(&tab.content);
-                self.has_banner(tab, cx) || matches!(content, TabContent::Editor(editor) if editor.read(cx).has_search_bar())
+                let has_find_bar = matches!(content, TabContent::Editor(editor) if editor.read(cx).has_search_bar());
+                self.has_banner(tab, cx) || has_find_bar && !super::breadcrumbs::are_above(cx)
             });
             let line = (below || !is_covered).then(|| line.top(if below { px(0.) } else { row_height }).left_0().right_0().h(border));
             (tabs.h(top + row_height), line, place.top(top))
