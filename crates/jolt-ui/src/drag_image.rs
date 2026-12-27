@@ -229,7 +229,6 @@ impl DragWindow {
         let task = cx.open_window(options, move |window, _| {
             // WindowRoundedCornersManager rounds the entire dialog, including
             // any image that paints all the way into its corners.
-            #[cfg(target_os = "macos")]
             if let Some(radius) = look.radius {
                 round_corners(window, radius);
             }
@@ -292,8 +291,37 @@ pub(crate) fn native_window(window: &Window) -> Option<isize> {
     Some(handle.hwnd.get())
 }
 
+/// Whether Windows rounds windows and gives them a border (`WindowRoundedCornersManager.isAvailable`): Windows 11 does.
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_rounds_corners() -> bool {
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+    static ROUNDS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ROUNDS.get_or_init(|| {
+        let mut version = OSVERSIONINFOW { dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32, ..Default::default() };
+        // SAFETY: the structure is writable and has its size.
+        let status = unsafe { windows_sys::Wdk::System::SystemServices::RtlGetVersion(&mut version) };
+        status == 0 && version.dwBuildNumber >= 22000
+    })
+}
+
+/// Sets an attribute of a window that the desktop's compositor draws. An older Windows doesn't know it and leaves the window as it is.
+#[cfg(target_os = "windows")]
+fn set_frame_attribute(window: &Window, attribute: i32, value: u32) {
+    let Some(hwnd) = native_window(window).filter(|_| windows_rounds_corners()) else { return };
+    // SAFETY: the window is alive, and these attributes take four bytes.
+    unsafe {
+        windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+            hwnd as _,
+            attribute as _,
+            (&raw const value).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
 /// Rounds a window's corners to `radius` as JBR's `RoundedCornersManager` does for a popup
-/// (`WindowRoundedCornersManager.setRoundedCorners`): the window's view clipped to it.
+/// (`WindowRoundedCornersManager.setRoundedCorners`): the window's view clipped to it. Windows 11 has two
+/// radiuses, 4 and 8 pixels (`windowsCornerPreset`).
 pub(crate) fn round_corners(window: &Window, radius: f32) {
     #[cfg(target_os = "macos")]
     if let Some(layer) = Platform::view(window).and_then(|v| v.layer()) {
@@ -302,13 +330,19 @@ pub(crate) fn round_corners(window: &Window, radius: f32) {
         // The layer and the window are see-through outside the rounded corners.
         layer.setOpaque(false);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWCP_ROUNDSMALL};
+        let preset = if radius >= 8. { DWMWCP_ROUND } else { DWMWCP_ROUNDSMALL };
+        set_frame_attribute(window, DWMWA_WINDOW_CORNER_PREFERENCE as i32, preset as u32);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = (window, radius);
 }
 
 /// Gives a window's view a border `width` pixels wide in `color`, inside its bounds and over its
 /// content (`CALayer.borderWidth`), as JBR's `RoundedCornersManager` does for a popup's window
-/// with a border color.
+/// with a border color. On Windows 11 the border is the system's, whose width is its own.
 pub(crate) fn border_layer(window: &Window, width: f32, color: gpui::Hsla) {
     #[cfg(target_os = "macos")]
     if let Some(layer) = Platform::view(window).and_then(|v| v.layer()) {
@@ -321,7 +355,16 @@ pub(crate) fn border_layer(window: &Window, width: f32, color: gpui::Hsla) {
         layer.setBorderWidth(f64::from(width));
         layer.setBorderColor(color.as_deref());
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let _ = width;
+        // A `COLORREF`: the red in the lowest byte.
+        let rgba = color.to_rgb();
+        let [red, green, blue] = [rgba.r, rgba.g, rgba.b].map(|part| (part * 255.).round() as u32);
+        let color = red | green << 8 | blue << 16;
+        set_frame_attribute(window, windows_sys::Win32::Graphics::Dwm::DWMWA_BORDER_COLOR as i32, color);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = (window, width, color);
 }
 

@@ -53,8 +53,12 @@ fn tooltip_radius(cx: &App) -> f32 {
 }
 
 /// Whether the window draws a popup's border itself (`AbstractPopup.show`: on macOS in a dark
-/// theme, `UIUtil.isUnderDarcula`, and on Wayland), rather than the content (`PopupBorder`).
+/// theme, `UIUtil.isUnderDarcula`, on Windows 11 and on Wayland), rather than the content (`PopupBorder`).
 pub fn window_draws_border(cx: &App) -> bool {
+    #[cfg(target_os = "windows")]
+    if crate::drag_image::windows_rounds_corners() {
+        return true;
+    }
     cfg!(target_os = "macos") && cx.theme().is_dark() || wayland_popups(cx).is_some()
 }
 
@@ -598,8 +602,7 @@ pub fn make_unfocusable(window: &Window) {
 
 /// Makes a newly opened window a heavyweight popup's: borderless with the system's shadow,
 /// rounded as `corner` says, and given `border` (the popup's border color when it shows one) as
-/// the runtime gives it. Only macOS is styled; Windows 11's rounded corners and border color
-/// (DWM) aren't ported.
+/// the runtime gives it. Windows 10 and X11 have neither round corners nor such a border.
 pub fn configure(window: &Window, corner: PopupCornerType, border: Option<Hsla>, cx: &App) {
     configure_mouse(window, corner, border, false, cx)
 }
@@ -611,6 +614,8 @@ pub(crate) fn configure_mouse(window: &Window, corner: PopupCornerType, border: 
     if let Some((popups, radius)) = wayland_popups(cx).zip(radius) {
         (popups.round_corners)(window.window_handle(), px(radius * crate::ide_scale::factor()), border);
     }
+    // On Windows one without a border color of its own has the popups' (`AbstractPopup.show`).
+    let border = border.or_else(|| (cfg!(target_os = "windows") && corner != PopupCornerType::None).then(|| default_border(cx)));
     if let Some(color) = border.filter(|_| window_draws_border(cx)) {
         crate::drag_image::border_layer(window, 1., color);
     }
