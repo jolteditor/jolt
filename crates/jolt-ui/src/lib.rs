@@ -158,7 +158,9 @@ pub mod window_mouse;
 pub mod words;
 pub mod wrapped_text;
 
-pub use action_button::{ActionButton, ActionButtonWithText, TextToggle, live_indicator, on_press_with_bounds, warning_badge, with_bounds};
+pub use action_button::{
+    ActionButton, ActionButtonWithText, TextToggle, live_indicator, on_press_with_bounds, warning_badge, with_bounds, with_bounds_and_press,
+};
 
 /// Runs the IntelliJ action with this id (from a menu or the keymap). The focused component gets
 /// it first and handles the ids it implements.

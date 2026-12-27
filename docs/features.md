@@ -495,8 +495,7 @@ without a page (`TabbedPaneHeader`).
 - **Works:** icons at both ends, with or without a chevron; a color of its own; the hover color, which stays while the popup is open;
   a text that is cut to its room, down to four characters; disabled ones; the focus ring, Down, Space and Enter.
   Split ones (`ToolbarSplitButton`): the text and the chevron light up and are clicked separately, and Down opens the popup.
-- **Missing:** HTML texts; the action that gives the main toolbar the focus, and its order of Tab (`MainToolbarFocusSupport`), so no
-  button in Jolt's toolbar takes the focus yet.
+- **Missing:** HTML texts; nothing in Jolt has one.
 - **Checked:** the gallery's Main toolbar buttons page against the reference in Islands Light and Dark, 90 pictures: only glyph edges
   differ. The app's toolbar before and after: the same pixels in six states; the button's empty border is now part of it under the
   mouse, as in IntelliJ.
@@ -1011,6 +1010,9 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
   - The selected file, with "Always show full path in window header" or without editor tabs: its status color, its path as a
     tooltip, a click for the recent files, a middle or Shift click to close it. The window's title has the full paths then.
   - The button for [updates](#updates).
+  - Focus Main Toolbar goes to the first widget. Tab and the arrows go round, with the main menu's button on Windows and Linux; Space and
+    Enter do what a click does, Down too where there is an arrow; Escape goes back to where the focus was. Disabled buttons and the one
+    for updates are left out, as in IntelliJ. A widget that goes away passes the focus to the one in its place.
 - **Missing:**
   - Right-click menu entries listed but not working: Customize Toolbar…, Add Action to Main Toolbar, Change Project Color, Set
     Custom Project Icon….
@@ -1020,10 +1022,11 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
   - The settings menu enables only Settings and Theme.
   - Run widget: Current File does nothing; running isn't ported.
 - **Checked:** against the reference, the same pixels: Islands Dark and Light and the light theme with a dark header; the gradient
-  on and off; every widget hovered, those with popups open; eight window widths from 340 to 1200; a file outside the project; no tabs; the tooltip.
+  on and off; every widget hovered, those with popups open; eight window widths from 340 to 1200; a file outside the project; no tabs; the tooltip;
+  each widget focused, and with the mouse over it.
   On Windows, the places of all widgets, and the branch widget without a branch; its text is bolder in Jolt, which follows the
   system's contrast setting.
-- **Not checked:** a comparison in the tab; two open projects of the same name; the popups' edges on screen.
+- **Not checked:** the main menu's button with the focus on Windows and Linux; a comparison in the tab; two open projects of the same name; the popups' edges on screen.
 
 #### Tool windows
 

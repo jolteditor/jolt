@@ -192,9 +192,10 @@ impl ToolbarCombo {
         self
     }
 
+    ///
+    /// The window's own Tab passes it over: whoever has the handle has the order as well.
     pub fn focus_handle(mut self, focus: FocusHandle) -> Self {
         self.focus = Some(focus);
-        self.takes_focus = true;
         self
     }
 
@@ -323,7 +324,10 @@ pub fn cut_text(text: &str, room: i32, measure: &impl Fn(&str) -> i32) -> String
 
 impl RenderOnce for ToolbarCombo {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus = self.takes_focus.then(|| crate::button::take_focus(&self.id, self.focus.clone(), self.enabled, window, cx)).flatten();
+        let focus = match self.focus.clone() {
+            Some(focus) => self.enabled.then_some(focus),
+            None => self.takes_focus.then(|| crate::button::take_focus(&self.id, None, self.enabled, window, cx)).flatten(),
+        };
         let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active();
         let theme = cx.theme();
         let margins = Margins::new(self.kind, theme);
@@ -373,16 +377,7 @@ impl RenderOnce for ToolbarCombo {
             }
         }
         if focused {
-            let (color, arc) = (theme.color_or("Component.focusColor", 0x3871E1), f32::from(radius) * 2.);
-            let ring = canvas(
-                |_, _, _| {},
-                move |bounds, _, window, cx| {
-                    let (origin, size) = (bounds.origin.map(f32::from), bounds.size.map(f32::from));
-                    let ring = crate::darcula::rounded_ring(origin.x, origin.y, size.width, size.height, arc, crate::darcula::BW);
-                    crate::java2d::fill_even_odd(&ring, color, bounds, window, cx);
-                },
-            );
-            inner = inner.child(ring.absolute().top_0().left_0().size_full());
+            inner = inner.child(crate::darcula::focus_ring(f32::from(radius) * 2., theme).top_0().left_0().size_full());
         }
 
         // What it shows, clipped to its margins: a split one's only at the left.

@@ -16,12 +16,24 @@ use crate::{ActiveTheme, icon};
 /// A component opening a popup underneath itself needs its laid-out bounds, even
 /// when opened from a keyboard. Record these without changing its preferred size.
 pub fn with_bounds(element: gpui::Div, click: impl Fn(&gpui::Bounds<Pixels>, &mut Window, &mut App) + 'static) -> gpui::Div {
+    with_bounds_and_press(element, click).0
+}
+
+/// [`with_bounds`], and what a key does to click it.
+pub fn with_bounds_and_press(
+    element: gpui::Div,
+    click: impl Fn(&gpui::Bounds<Pixels>, &mut Window, &mut App) + 'static,
+) -> (gpui::Div, std::rc::Rc<dyn Fn(&mut Window, &mut App)>) {
     let (element, bounds) = capture_bounds(element);
-    crate::popup_window::opens_popup(element).on_mouse_up(MouseButton::Left, move |_, window, cx| {
-        if crate::popup_window::takes_press(bounds.get(), window) {
-            click(&bounds.get(), window, cx);
+    let area = bounds.clone();
+    let press: std::rc::Rc<dyn Fn(&mut Window, &mut App)> = std::rc::Rc::new(move |window, cx| click(&bounds.get(), window, cx));
+    let pressed = press.clone();
+    let element = crate::popup_window::opens_popup(element).on_mouse_up(MouseButton::Left, move |_, window, cx| {
+        if crate::popup_window::takes_press(area.get(), window) {
+            pressed(window, cx);
         }
-    })
+    });
+    (element, press)
 }
 
 /// A combo opens on press (ContentComboLabel.handleMouseClick).
@@ -71,6 +83,7 @@ pub struct ActionButton {
     /// The icon while the mouse is over the button (`Presentation.setHoveredIcon`).
     hovered_icon: Option<SharedString>,
     focus: Option<FocusHandle>,
+    focus_ring: bool,
     icon_size: Pixels,
     size: Option<Pixels>,
     area: Option<gpui::Size<Pixels>>,
@@ -136,6 +149,7 @@ impl ActionButton {
             icon: icon.into(),
             hovered_icon: None,
             focus: None,
+            focus_ring: false,
             icon_size: px(16.),
             size: None,
             area: None,
@@ -184,6 +198,12 @@ impl ActionButton {
     /// `FieldInplaceActionButtonLook.paintBorder`). Space presses it.
     pub fn focusable(mut self, focus: &FocusHandle) -> Self {
         self.focus = Some(focus.clone());
+        self
+    }
+
+    /// Shows the focus as a ring at its edges, as the main toolbar's buttons do (`HeaderToolbarButtonLook.paintLookBorder`).
+    pub fn focus_ring(mut self) -> Self {
+        self.focus_ring = true;
         self
     }
 
@@ -426,7 +446,12 @@ impl ActionButton {
         if let Some(focus) = &self.focus {
             button = crate::button::with_keys(button, focus, None).on_any_mouse_down(|_, window, _| window.prevent_default());
             if focus.is_focused(window) && window.is_window_active() {
-                look = look.border_1().border_color(action_button::focused_border(cx.theme()));
+                look = if self.focus_ring {
+                    let ring = crate::darcula::focus_ring(f32::from(radius) * 2., cx.theme());
+                    look.child(ring.top_0().left_0().size_full())
+                } else {
+                    look.border_1().border_color(action_button::focused_border(cx.theme()))
+                };
             }
         }
         // `getIcon`: the hovered one also while the button is pressed.

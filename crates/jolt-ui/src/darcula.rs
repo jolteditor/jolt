@@ -10,6 +10,9 @@
 //! (`DarculaTextBorder.paintDarculaSearchArea`). Each path is in logical pixels from the given
 //! origin; fill it with `java2d::fill_even_odd`.
 
+use gpui::{App, Bounds, Canvas, Pixels, Styled as _, Window, canvas};
+
+use crate::Theme;
 use crate::java2d::{Segment, quad, round_rectangle};
 
 /// `DarculaUIUtil.BW`: the focus ring's width.
@@ -45,6 +48,17 @@ pub fn do_paint(x: f32, y: f32, width: f32, height: f32, arc: f32, bw: f32) -> V
 pub fn component_rectangle(x: f32, y: f32, width: f32, height: f32, arc: f32, thick: f32) -> Vec<Segment> {
     let grow = (thick - LW).max(0.);
     rounded_ring(x - grow, y - grow, width + 2. * grow, height + 2. * grow, arc, thick)
+}
+
+/// The ring of the focus in the area it fills, which is the edges' of what has it: [`rounded_ring`] of `arc`, `BW` wide, in the focus color.
+pub fn focus_ring(arc: f32, theme: &Theme) -> Canvas<()> {
+    let color = theme.color_or("Component.focusColor", 0x3871E1);
+    let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
+        let area = bounds.map(f32::from);
+        let ring = rounded_ring(area.origin.x, area.origin.y, area.size.width, area.size.height, arc, BW);
+        crate::java2d::fill_even_odd(&ring, color, bounds, window, cx);
+    };
+    canvas(|_, _, _| {}, paint).absolute()
 }
 
 /// `DarculaNewUIUtil.drawRoundedRectangle`: a ring `thick` wide inside the rectangle, between `RoundRectangle2D`s of `arc` and of

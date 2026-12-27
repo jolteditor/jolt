@@ -24,8 +24,9 @@ use jolt_ui::text_metrics::{clip_string, java_string_width};
 use jolt_ui::{ActiveTheme, FontMetrics, Insets, icon};
 
 use crate::background_processes::{BackgroundProcesses, Process, ProcessId};
+use crate::bar_focus::Stop;
 use crate::process_popup::ProcessPopup;
-use crate::status_bar::{Stop, focus_ring};
+use crate::status_bar::focus_ring;
 
 /// `InfoAndProgressPanelImpl`'s border around the panel.
 const LEFT: f32 = 40.;
@@ -154,13 +155,13 @@ impl ProgressPanel {
         let press = Rc::new(move |window: &mut Window, cx: &mut App| {
             _ = toggles.update(cx, |this, cx| this.toggle_popup(window, cx));
         });
-        let mut stops = vec![Stop { focus: this.focus.clone(), is_enabled: true, press }];
+        let mut stops = vec![Stop { focus: this.focus.clone(), is_enabled: true, press: Some(press), has_arrow: false }];
         if process.has_cancel() && this.cancel_shows.get() {
             let (cancels, id) = (panel.downgrade(), process.id);
             let press = Rc::new(move |_: &mut Window, cx: &mut App| {
                 _ = cancels.update(cx, |this, cx| this.cancel(id, cx));
             });
-            stops.push(Stop { focus: this.cancel_focus.clone(), is_enabled: true, press });
+            stops.push(Stop { focus: this.cancel_focus.clone(), is_enabled: true, press: Some(press), has_arrow: false });
         }
         stops
     }

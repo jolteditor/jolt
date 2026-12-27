@@ -8,6 +8,7 @@ mod annotate;
 mod app_update;
 mod autosave;
 mod background_processes;
+mod bar_focus;
 mod bookmarks;
 mod branch_actions;
 mod branch_widget;

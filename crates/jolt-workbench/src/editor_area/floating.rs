@@ -319,10 +319,9 @@ impl EditorArea {
                 });
                 let status_bar = cx.new(crate::status_bar::StatusBar::new);
                 cx.observe(&status_bar, |_, _, cx| cx.notify()).detach();
-                cx.subscribe_in(&status_bar, window, |this: &mut Satellite, _, event, window, cx| match event {
-                    crate::status_bar::StatusBarEvent::FocusEditor => {
-                        _ = this.owner.update(cx, |area, cx| area.focus_active(window, cx));
-                    }
+                let bar_focus = status_bar.read(cx).focus.clone();
+                cx.subscribe_in(&bar_focus, window, |this: &mut Satellite, _, _: &crate::bar_focus::FocusEditor, window, cx| {
+                    _ = this.owner.update(cx, |area, cx| area.focus_active(window, cx));
                 })
                 .detach();
                 Satellite { owner, side, source, title, status_bar }

@@ -12,22 +12,21 @@
 //! The status bar: the navigation bar on the left, text widgets on the right.
 
 mod widget_drag;
-mod widget_focus;
 mod widget_order;
 
 use std::collections::HashMap;
 
 use gpui::{
-    App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Bounds, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use jolt_ui::current_theme::status_bar;
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::{ActiveTheme, FontMetrics, Insets, Theme, icon};
 
-pub(crate) use widget_focus::{Stop, focus_ring};
 pub(crate) use widget_order::WidgetOrder;
 
+use crate::bar_focus::{BarFocus, PassesTo, Stop};
 use crate::editor_area::EditorArea;
 
 const ICON: i32 = 16;
@@ -116,11 +115,6 @@ struct Click {
     opens_popup: bool,
 }
 
-pub(crate) enum StatusBarEvent {
-    /// The focus leaves the status bar, with nothing to go back to (`activateEditorComponent`).
-    FocusEditor,
-}
-
 /// What a frame's status bar keeps between its drawings (`IdeStatusBarImpl`).
 pub(crate) struct StatusBar {
     /// Where its widgets are, by their factories.
@@ -128,31 +122,17 @@ pub(crate) struct StatusBar {
     /// The widgets it shows, in their order.
     widgets: Vec<Widget>,
     order: WidgetOrder,
-    /// Whether the focus is in it, the navigation bar included.
-    scope: FocusHandle,
-    focus: HashMap<&'static str, FocusHandle>,
-    stops: Vec<Stop>,
-    /// What had the focus before (`restoreFocusTargetRef`).
-    came_from: Option<FocusHandle>,
+    /// The focus in it, the navigation bar included.
+    pub focus: Entity<BarFocus>,
     press: Option<widget_drag::Press>,
     drag: Option<widget_drag::Drag>,
 }
 
-impl gpui::EventEmitter<StatusBarEvent> for StatusBar {}
-
 impl StatusBar {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        Self {
-            bounds: Default::default(),
-            widgets: Vec::new(),
-            order: crate::workbench::widget_order(cx),
-            scope: cx.focus_handle(),
-            focus: HashMap::new(),
-            stops: Vec::new(),
-            came_from: None,
-            press: None,
-            drag: None,
-        }
+        let focus = cx.new(|cx| BarFocus::new(PassesTo::Next, cx));
+        cx.observe(&focus, |_, _, cx| cx.notify()).detach();
+        Self { bounds: Default::default(), widgets: Vec::new(), order: crate::workbench::widget_order(cx), focus, press: None, drag: None }
     }
 
     /// The widget at a point of the window, by its factory.
@@ -191,8 +171,9 @@ pub(crate) fn render(
         items.push((shown.factory(), item));
         stops.push(stop);
     }
+    let focus = bar.read(cx).focus.clone();
+    focus.update(cx, |focus, cx| focus.set_stops(stops, window, cx));
     bar.update(cx, |bar, cx| {
-        bar.set_stops(stops, window, cx);
         // The place where the widget that is dragged would land, in place of it.
         if let Some(from) = items.iter().position(|(id, _)| bar.is_dragged(id)) {
             let dragged = items.remove(from).0;
@@ -201,7 +182,7 @@ pub(crate) fn render(
         }
     });
     let image = bar.read(cx).drag_image(cx);
-    let (scope, keys) = (bar.read(cx).scope.clone(), bar.clone());
+    let scope = focus.read(cx).scope().clone();
     let theme = cx.theme();
     let content = div()
         .h(px((top_border + content_height) as f32))
@@ -213,7 +194,7 @@ pub(crate) fn render(
         .pl(px(HORIZONTAL_PADDING))
         .pr(px(HORIZONTAL_PADDING))
         .text_size(font_size)
-        .on_key_down(move |event, window, cx| keys.update(cx, |bar, cx| bar.key_down(event, window, cx)))
+        .on_key_down(move |event, window, cx| focus.update(cx, |focus, cx| focus.key_down(event, window, cx)))
         .child(div().flex_1().min_w_0().h(px(content_height as f32)).child(jolt_ui::size_aware::size_aware(move |size, window, cx| {
             // `InlineLayout`: the background task on the right, the navigation bar in what is left.
             let available = f32::from(size.width);
@@ -228,6 +209,18 @@ pub(crate) fn render(
         .children(image)
         .child(jolt_ui::mouse_drag::track_drag(bar.clone(), StatusBar::mouse_moved, StatusBar::mouse_released));
     jolt_ui::focus_scope::focus_scope(&scope, content)
+}
+
+/// The ring of what has the focus (`WidgetEffectRenderer.paintFocusBorder`), in an element whose hover background is `insets` from its
+/// edges.
+pub(crate) fn focus_ring(focus: &FocusHandle, insets: Insets, window: &Window, cx: &App) -> Option<gpui::AnyElement> {
+    const ARC: f32 = 10.;
+    /// How far the ring reaches past the hover background (`getFocusBorderBounds`).
+    const GAP: f32 = 1.;
+    let edge = |inset: i32| px(inset as f32 - GAP);
+    let ring = jolt_ui::darcula::focus_ring(ARC, cx.theme());
+    let ring = ring.top(edge(insets.top)).left(edge(insets.left)).bottom(edge(insets.bottom)).right(edge(insets.right));
+    jolt_ui::popup_window::has_focus(focus, window).then(|| ring.into_any_element())
 }
 
 /// A text widget (`TextPanel`): the widget insets left and right, the text centered on its logical
@@ -245,9 +238,9 @@ fn widget(
     let id = gpui::ElementId::from(SharedString::from(format!("status-widget:{factory}")));
     let is_enabled = widget.is_enabled();
     let is_dragging = bar.read(cx).is_dragging();
-    let focus = bar.update(cx, |bar, cx| bar.focus.entry(factory).or_insert_with(|| cx.focus_handle()).clone());
+    let focus = bar.read(cx).focus.read(cx).handle(factory, cx);
     let click = widget.click(editors);
-    let press: std::rc::Rc<dyn Fn(&mut Window, &mut App)> = {
+    let press: crate::bar_focus::Press = {
         let (click, bar) = (click.clone(), bar.downgrade());
         std::rc::Rc::new(move |window, cx| {
             let bounds = bar.read_with(cx, |bar, _| bar.bounds.borrow().get(factory).copied());
@@ -289,7 +282,7 @@ fn widget(
         .on_mouse_down(MouseButton::Left, move |event, _, cx| {
             presses.update(cx, |bar, _| bar.press = Some(widget_drag::Press::new(factory, event.position)));
         })
-        .children(widget_focus::focus_ring(&focus, insets, window, cx))
+        .children(focus_ring(&focus, insets, window, cx))
         .child(
             gpui::canvas(move |bounds, _, _| _ = record.borrow_mut().insert(factory, bounds), |_, _, _, _| {})
                 .absolute()
@@ -297,7 +290,7 @@ fn widget(
                 .left_0()
                 .size_full(),
         );
-    (item.into_any_element(), Stop { focus, is_enabled, press })
+    (item.into_any_element(), Stop { focus, is_enabled, press: Some(press), has_arrow: false })
 }
 
 impl Widget {
@@ -466,7 +459,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{AppContext as _, Modifiers, MouseMoveEvent, Render, TestAppContext, VisualTestContext, WindowHandle, point};
+    use gpui::{Modifiers, MouseMoveEvent, Render, TestAppContext, VisualTestContext, WindowHandle, point};
 
     use super::*;
 
@@ -525,7 +518,7 @@ mod tests {
                 let bar = frame.bar.read(cx);
                 let mut places: Vec<_> = bar.bounds.borrow().iter().map(|(id, bounds)| (f32::from(bounds.left()) as i32, *id)).collect();
                 places.sort();
-                let focused = bar.focus.iter().find(|(_, focus)| focus.is_focused(window)).map(|(id, _)| *id);
+                let focused = all().iter().map(Widget::factory).find(|id| bar.focus.read(cx).handle(id, cx).is_focused(window));
                 (places.into_iter().map(|(_, id)| id).collect(), focused)
             })
             .unwrap()
@@ -535,7 +528,9 @@ mod tests {
     fn the_keyboard_goes_through_the_widgets(cx: &mut TestAppContext) {
         let (window, widgets) = open(cx);
         let focus_first = |cx: &mut TestAppContext| {
-            window.update(cx, |frame, window, cx| frame.bar.update(cx, |bar, cx| bar.focus_first(window, cx))).unwrap()
+            window
+                .update(cx, |frame, window, cx| frame.bar.read(cx).focus.clone().update(cx, |focus, cx| focus.focus_first(window, cx)))
+                .unwrap()
         };
         let press = |keys: &str, cx: &mut TestAppContext| {
             cx.simulate_keystrokes(window.into(), keys);

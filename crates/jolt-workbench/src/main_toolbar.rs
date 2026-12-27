@@ -18,8 +18,9 @@
 //! the traffic lights. Left: project and branch widgets; right: run widget, search, settings.
 
 use gpui::{
-    AnyElement, App, Div, Edges, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
+    AnyElement, App, Div, Edges, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder as _, px,
 };
 use jolt_settings::{AppearanceOptions, MainMenuMode};
 use jolt_ui::current_theme::{main_toolbar, popup, run_widget, window as window_theme};
@@ -30,6 +31,7 @@ use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 use jolt_ui::toolbar_combo::{ToolbarCombo, least_text_width};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, window_header};
 
+use crate::bar_focus::{BarFocus, Press, Stop};
 use crate::branch_widget::BranchWidget;
 use crate::main_menu::MenuNames;
 use crate::workbench::TopRow;
@@ -46,7 +48,7 @@ pub fn render_compact(
     let active = jolt_ui::popup_window::is_active(window, cx);
     let height = main_toolbar::COMPACT_HEADER_HEIGHT;
     let background = main_toolbar::background(theme, active);
-    let button = menu.and_then(|menu| menu_button(menu, false, &on_click, window, cx));
+    let button = menu.and_then(|menu| menu_button(menu, false, &on_click, None, window, cx)).map(|(button, _)| button);
     // A header of the app's own has the title between the menu's button and the window's, or after the menus' names.
     let mut room = window_header::frame_room(window, cx).unwrap_or_default();
     room.left += px(menu.map_or(0., |menu| menu.width()));
@@ -202,7 +204,15 @@ fn fitting(widths: &[f32], button: f32, room: f32) -> usize {
 }
 
 /// `MainMenuButton`: as high as the header, its look inset by an eighth of that. None where all names have room.
-fn menu_button(menu: &MenuPlace, gradient: bool, on_click: &WidgetClick, window: &Window, cx: &App) -> Option<Div> {
+/// `focus` is its focus beside a toolbar.
+fn menu_button(
+    menu: &MenuPlace,
+    gradient: bool,
+    on_click: &WidgetClick,
+    focus: Option<FocusHandle>,
+    window: &Window,
+    cx: &App,
+) -> Option<(Div, Press)> {
     /// `JBUI.CurrentTheme.Toolbar.burgerMenuButtonIconSize`.
     const ICON_SIZE: f32 = 20.;
     if menu.button_width == 0. {
@@ -223,9 +233,11 @@ fn menu_button(menu: &MenuPlace, gradient: bool, on_click: &WidgetClick, window:
         .icon_size(px(ICON_SIZE))
         .radius(main_toolbar::button_radius(theme))
         .hover_background(main_toolbar::icon_hover_background(theme, gradient))
-        .pressed_background(main_toolbar::icon_pressed_background(theme, gradient));
-    let button = clickable(div().child(button), ToolbarWidget::MainMenu, on_click);
-    Some(div().absolute().left(menu.bounds.left() - border + px(menu.names_width)).top(inset).child(button))
+        .pressed_background(main_toolbar::icon_pressed_background(theme, gradient))
+        .focus_ring();
+    let button = focus.iter().fold(button, ActionButton::focusable);
+    let (button, press) = clickable(div().child(button), ToolbarWidget::MainMenu, on_click);
+    Some((div().absolute().left(menu.bounds.left() - border + px(menu.names_width)).top(inset).child(button), press))
 }
 
 /// What the menu bar needs to be in its place, with the project's gradient unless the header is the narrow one
@@ -360,22 +372,40 @@ pub enum ToolbarWidget {
     MoreToolWindows,
 }
 
+impl ToolbarWidget {
+    fn id(self) -> &'static str {
+        match self {
+            Self::MainMenu => "main menu",
+            Self::Project => "project",
+            Self::Vcs => "vcs",
+            Self::File | Self::CloseFile => "file",
+            Self::RunConfiguration => "run configuration",
+            Self::RunMore => "run more",
+            Self::SearchEverywhere => "search everywhere",
+            Self::Settings => "settings",
+            Self::Update => "update",
+            Self::MoreToolWindows => "more tool windows",
+        }
+    }
+}
+
 /// What a click on a widget does, given the widget's bounds in the window (its popup shows under
 /// it, `showUnderneathOf`).
 pub type WidgetClick = std::rc::Rc<dyn Fn(ToolbarWidget, gpui::Bounds<Pixels>, &mut Window, &mut App)>;
 
-/// `element` with its bounds kept as it paints, clicked through `on_click`.
-fn clickable(element: Div, widget: ToolbarWidget, on_click: &WidgetClick) -> Div {
+/// `element` with its bounds kept as it paints, clicked through `on_click`, and what a key does there.
+fn clickable(element: Div, widget: ToolbarWidget, on_click: &WidgetClick) -> (Div, Press) {
     let click = on_click.clone();
-    jolt_ui::with_bounds(element, move |bounds, window, cx| click(widget, *bounds, window, cx))
+    jolt_ui::with_bounds_and_press(element, move |bounds, window, cx| click(widget, *bounds, window, cx))
 }
 
-/// The main toolbar in `row`, with the menu if it is there.
+/// The main toolbar in `row`, with the menu if it is there. `focus` is that of its widgets (`MainToolbarFocusSupport`).
 pub fn render(
     model: &MainToolbarModel,
     row: TopRow,
     menu: Option<&MenuPlace>,
     on_click: WidgetClick,
+    focus: &Entity<BarFocus>,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
@@ -384,25 +414,79 @@ pub fn render(
     let left = toolbar_left(row, menu, window, cx);
     let border = window_header::border_width(window, cx);
     let texts = compressed_texts(model, window.viewport_size().width - room.right - border * 2. - px(left), window, cx);
-    let file = file_widget(model, &texts, &on_click, cx);
-    let branch = branch_widget(model, &texts, &on_click, cx);
+    let handle = |widget: ToolbarWidget, cx: &App| focus.read(cx).handle(widget.id(), cx);
+    let file = file_widget(model, &texts, &on_click, handle(ToolbarWidget::File, cx), cx);
+    let branch = branch_widget(model, &texts, &on_click, handle(ToolbarWidget::Vcs, cx), cx);
     let height = main_toolbar::height(cx.theme());
     // `LinuxFrameButton.updateUI`: the icons are for the active window's background.
     let background = main_toolbar::background(cx.theme(), true);
     let controls = in_header.then(|| window_header::frame_controls(height, background, window, cx)).flatten();
     let header = div().id("main-toolbar");
     let header = if in_header { window_header::moves_window(header, window, cx) } else { header };
-    let menu = menu.and_then(|menu| menu_button(menu, model.gradient, &on_click, window, cx));
+    let menu_focus = handle(ToolbarWidget::MainMenu, cx);
+    let menu = menu.and_then(|menu| menu_button(menu, model.gradient, &on_click, Some(menu_focus), window, cx));
     let on_dark = is_dark_on_light(cx.theme());
     let click = on_click.clone();
     let update =
         crate::app_update::popup::button(on_dark, move |bounds, window, cx| click(ToolbarWidget::Update, bounds, window, cx), window, cx);
-    let cx: &App = cx;
+    let app = cx;
+    let cx: &App = app;
     let theme = cx.theme();
     // Out of the header it has the background of an active window's (`ToolbarCreator`).
     let active = !in_header || jolt_ui::popup_window::is_active(window, cx);
     let run_color = run_widget::run_icon_color(theme);
     let icon_color = run_widget::icon_color(theme);
+    let (run_configuration, open_configurations) = clickable(
+        run_configuration_selector(
+            model.gradient,
+            theme,
+            texts.run_configuration.clone(),
+            texts.run_configuration_width,
+            &handle(ToolbarWidget::RunConfiguration, cx),
+            window,
+            cx,
+        ),
+        ToolbarWidget::RunConfiguration,
+        &on_click,
+    );
+    let more_focus = handle(ToolbarWidget::RunMore, cx);
+    let (run_more, open_run_more) = clickable(
+        // `MoreRunToolbarActions`.
+        run_widget_button("run-more", general::MORE_VERTICAL, model.gradient, theme, |b| {
+            let help = HelpTooltip::new(bundle("IdeBundle", "inline.actions.more.actions.text", &[], cx));
+            b.stroke(icon_color).help(help).focusable(&more_focus)
+        }),
+        ToolbarWidget::RunMore,
+        &on_click,
+    );
+    let search = main_toolbar_action("search-everywhere", general::SEARCH_20, model.gradient, theme, search_everywhere_tooltip(cx));
+    let search = search.focusable(&handle(ToolbarWidget::SearchEverywhere, cx));
+    let (search, open_search) = clickable(cell(main_toolbar::icon_insets(theme), search), ToolbarWidget::SearchEverywhere, &on_click);
+    let help = HelpTooltip::new(bundle("ActionsBundle", "group.SettingsEntryPoint.text", &[], cx));
+    let settings = main_toolbar_action("settings", general::SETTINGS_20, model.gradient, theme, help)
+        // `SettingsEntryPointAction.createPopup`: selected while its popup shows (`PopupUtil.addToggledStateListener`).
+        .selected(model.popup == Some(ToolbarWidget::Settings), main_toolbar::icon_pressed_background(theme, model.gradient), None)
+        .focusable(&handle(ToolbarWidget::Settings, cx));
+    let (settings, open_settings) = clickable(cell(main_toolbar::icon_insets(theme), settings), ToolbarWidget::Settings, &on_click);
+    // Run and Debug are disabled. The button for updates is none that takes the focus (`isToolbarFocusableType`).
+    let stop = |widget: ToolbarWidget, press: Option<Press>| Stop {
+        focus: handle(widget, cx),
+        is_enabled: true,
+        press,
+        has_arrow: widget == ToolbarWidget::RunConfiguration,
+    };
+    let mut stops = vec![stop(ToolbarWidget::Project, None)];
+    stops.extend(branch.is_some().then(|| stop(ToolbarWidget::Vcs, None)));
+    stops.extend(file.is_some().then(|| stop(ToolbarWidget::File, None)));
+    stops.extend([
+        stop(ToolbarWidget::RunConfiguration, Some(open_configurations)),
+        stop(ToolbarWidget::RunMore, Some(open_run_more)),
+        stop(ToolbarWidget::SearchEverywhere, Some(open_search)),
+        stop(ToolbarWidget::Settings, Some(open_settings)),
+    ]);
+    // `ToolbarFrameHeaderFocusTraversalPolicy`: the menu's button is between the last widget and the first.
+    let (menu, open_menu) = menu.unzip();
+    stops.extend(open_menu.map(|press| stop(ToolbarWidget::MainMenu, Some(press))));
 
     let toolbar = div()
         .relative()
@@ -422,6 +506,7 @@ pub fn render(
             texts.project,
             model,
             &on_click,
+            handle(ToolbarWidget::Project, cx),
             theme,
         ))
         .children(branch)
@@ -439,17 +524,7 @@ pub fn render(
                 .child(jolt_ui::help_tooltip::tipped(
                     "run-configuration-tooltip",
                     texts.run_configuration_tooltip.clone(),
-                    clickable(
-                        run_configuration_selector(
-                            model.gradient,
-                            theme,
-                            texts.run_configuration.clone(),
-                            texts.run_configuration_width,
-                            cx,
-                        ),
-                        ToolbarWidget::RunConfiguration,
-                        &on_click,
-                    ),
+                    run_configuration,
                 ))
                 // Nothing is runnable yet, so Run and Debug show disabled, as they do for a file that
                 // cannot run. The run widget draws its icons as strokes.
@@ -459,14 +534,7 @@ pub fn render(
                 .child(run_widget_button("debug", run::DEBUG, model.gradient, theme, |b| {
                     b.stroke(run_color).disabled(true).unported().help(not_runnable_tooltip("Debug", cx))
                 }))
-                .child(clickable(
-                    // `MoreRunToolbarActions`.
-                    run_widget_button("run-more", general::MORE_VERTICAL, model.gradient, theme, |b| {
-                        b.stroke(icon_color).help(HelpTooltip::new(bundle("IdeBundle", "inline.actions.more.actions.text", &[], cx)))
-                    }),
-                    ToolbarWidget::RunMore,
-                    &on_click,
-                ))
+                .child(run_more)
                 // `InactiveStopActionPlaceholder`: an empty button as large as Stop, so the widget does
                 // not change width when something starts.
                 .child(cell(
@@ -474,33 +542,10 @@ pub fn render(
                     div().w(run_widget::button_size(theme).width).h(run_widget::button_size(theme).height),
                 )),
         )
-        .child(clickable(
-            main_toolbar_button("search-everywhere", general::SEARCH_20, model.gradient, theme, search_everywhere_tooltip(cx)),
-            ToolbarWidget::SearchEverywhere,
-            &on_click,
-        ))
-        .child(clickable(
-            cell(
-                main_toolbar::icon_insets(theme),
-                main_toolbar_action(
-                    "settings",
-                    general::SETTINGS_20,
-                    model.gradient,
-                    theme,
-                    HelpTooltip::new(bundle("ActionsBundle", "group.SettingsEntryPoint.text", &[], cx)),
-                )
-                // `SettingsEntryPointAction.createPopup`: selected while its popup shows (`PopupUtil.addToggledStateListener`).
-                .selected(
-                    model.popup == Some(ToolbarWidget::Settings),
-                    main_toolbar::icon_pressed_background(theme, model.gradient),
-                    None,
-                ),
-            ),
-            ToolbarWidget::Settings,
-            &on_click,
-        ))
+        .child(search)
+        .child(settings)
         .children(update);
-    header
+    let content = header
         .relative()
         .h(height)
         .flex_none()
@@ -518,6 +563,13 @@ pub fn render(
         .children(menu)
         .child(div().w(room.right).flex_none())
         .children(controls)
+        .on_key_down({
+            let focus = focus.clone();
+            move |event, window, cx| focus.update(cx, |focus, cx| focus.key_down(event, window, cx))
+        });
+    focus.update(app, |focus, cx| focus.set_stops(stops, window, cx));
+    let scope = focus.read(app).scope().clone();
+    jolt_ui::focus_scope::focus_scope(&scope, content)
 }
 
 /// The toolbar's part without widgets, which moves the window: at both sides of the selected file's.
@@ -530,11 +582,17 @@ fn empty_middle(texts: &CompressedTexts) -> Div {
 }
 
 /// The repository's widget (`GitBranchToolbarComboButton`), with its description as the tooltip.
-fn branch_widget(model: &MainToolbarModel, texts: &CompressedTexts, on_click: &WidgetClick, cx: &App) -> Option<ToolbarCombo> {
+fn branch_widget(
+    model: &MainToolbarModel,
+    texts: &CompressedTexts,
+    on_click: &WidgetClick,
+    focus: FocusHandle,
+    cx: &App,
+) -> Option<ToolbarCombo> {
     let (branch, width) = (model.branch.as_ref()?, texts.branch?);
     let theme = cx.theme();
     let widget = ToolbarCombo::button("vcs-widget", branch.text.clone()).left_icon(header_icon(branch.icon, theme), ICON);
-    let widget = combo(widget, ToolbarWidget::Vcs, width, model, on_click, theme);
+    let widget = combo(widget, ToolbarWidget::Vcs, width, model, on_click, focus, theme);
     Some(match branch.tooltip.clone() {
         Some(tooltip) => widget.tooltip(HelpTooltip::new(tooltip)),
         None => widget,
@@ -543,14 +601,14 @@ fn branch_widget(model: &MainToolbarModel, texts: &CompressedTexts, on_click: &W
 
 /// The selected file's widget, where the toolbar's layout puts it. A middle click or a click with Shift
 /// (`UIUtil.isCloseClick`) closes the file.
-fn file_widget(model: &MainToolbarModel, texts: &CompressedTexts, on_click: &WidgetClick, cx: &App) -> Option<Div> {
+fn file_widget(model: &MainToolbarModel, texts: &CompressedTexts, on_click: &WidgetClick, focus: FocusHandle, cx: &App) -> Option<Div> {
     let (file, (width, x)) = (model.file.as_ref()?, texts.file?);
     let theme = cx.theme();
     let widget = ToolbarCombo::button("file-widget", file.text.clone())
         .left_icon(header_icon(file.icon.clone(), theme), ICON)
         .foreground(file.color.unwrap_or_else(|| main_toolbar::foreground(theme)))
         .tooltip(HelpTooltip::new(file.tooltip.clone()));
-    let widget = combo(widget, ToolbarWidget::File, width, model, on_click, theme);
+    let widget = combo(widget, ToolbarWidget::File, width, model, on_click, focus, theme);
     let close = on_click.clone();
     let place = div().absolute().top_0().bottom_0().left(px(x as f32)).flex().items_center().child(widget);
     Some(place.on_mouse_up(MouseButton::Middle, move |_, window, cx| close(ToolbarWidget::CloseFile, Default::default(), window, cx)))
@@ -983,6 +1041,7 @@ fn combo(
     width: i32,
     model: &MainToolbarModel,
     on_click: &WidgetClick,
+    focus: FocusHandle,
     theme: &Theme,
 ) -> ToolbarCombo {
     let hover = match widget {
@@ -997,6 +1056,7 @@ fn combo(
         .width(width)
         .hover_background(hover)
         .popup_shown(model.popup == Some(widget))
+        .focus_handle(focus)
         .on_click(move |bounds, window, cx| click(widget, *bounds, window, cx))
 }
 
@@ -1012,7 +1072,15 @@ pub fn popup_x_offset(theme: &Theme) -> Pixels {
 /// the run widget button border, its own margins, the text and the chevron. The text takes the width
 /// the layout measured and sits on the label baseline of the button's inner height; the button
 /// paints it after `UISettings.setupAntialiasing`, so with the painter font.
-fn run_configuration_selector(gradient: bool, theme: &Theme, text: SharedString, (text_width, room): (i32, i32), cx: &App) -> Div {
+fn run_configuration_selector(
+    gradient: bool,
+    theme: &Theme,
+    text: SharedString,
+    (text_width, room): (i32, i32),
+    focus: &FocusHandle,
+    window: &Window,
+    cx: &App,
+) -> Div {
     const BEFORE_CHEVRON_GAP: f32 = TEXT_ARROW_SPACE as f32;
     let height = run_widget::button_size(theme).height;
     let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, run_widget::selector_font_size(theme), FontWeight::NORMAL, cx);
@@ -1031,8 +1099,16 @@ fn run_configuration_selector(gradient: bool, theme: &Theme, text: SharedString,
         .rounded(main_toolbar::dropdown::radius(theme))
         .hover(move |s| s.bg(colors.0))
         .active(move |s| s.bg(colors.1))
-        // A click doesn't drag the window.
+        // A click doesn't drag the window, nor take the focus.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_any_mouse_down(|_, window, _| window.prevent_default())
+        .track_focus(focus)
+        .relative()
+        .when(jolt_ui::popup_window::has_focus(focus, window), |combo| {
+            // `HeaderToolbarButtonLook.paintLookBorder`.
+            let ring = jolt_ui::darcula::focus_ring(f32::from(main_toolbar::button_radius(theme)) * 2., theme);
+            combo.child(ring.top_0().left_0().size_full())
+        })
         // The empty fallback icon's gap.
         .child(div().flex_none().w(px(SELECTOR_ICON_TEXT_GAP as f32)))
         .child(
@@ -1072,6 +1148,7 @@ fn run_widget_button(
     configure: impl FnOnce(ActionButton) -> ActionButton,
 ) -> Div {
     let button = ActionButton::new(id, path)
+        .focus_ring()
         .size(run_widget::button_size(theme).height)
         .radius(main_toolbar::button_radius(theme))
         .hover_background(main_toolbar::icon_hover_background(theme, gradient))
@@ -1079,15 +1156,12 @@ fn run_widget_button(
     cell(run_widget::button_insets(theme), configure(button))
 }
 
-/// A main toolbar button (`MyActionToolbarImpl`): the toolbar's minimum button size inside
-/// `MainToolbar.Icon.insets`, with the toolbar's icon size (`HeaderToolbarButtonLook`).
-fn main_toolbar_button(id: &'static str, path: &'static str, gradient: bool, theme: &Theme, help: HelpTooltip) -> Div {
-    cell(main_toolbar::icon_insets(theme), main_toolbar_action(id, path, gradient, theme, help))
-}
-
+/// A main toolbar button (`MyActionToolbarImpl`): as large as the toolbar's minimum button size, with the toolbar's icon size
+/// (`HeaderToolbarButtonLook`). It goes inside `MainToolbar.Icon.insets`.
 fn main_toolbar_action(id: &'static str, path: &'static str, gradient: bool, theme: &Theme, help: HelpTooltip) -> ActionButton {
     let icon_size = main_toolbar::icon_size(theme);
     ActionButton::new(id, jolt_ui::icon_of_size(path, icon_size))
+        .focus_ring()
         .dark_icon(is_dark_on_light(theme))
         .help(help)
         .size(main_toolbar::button_size(theme))
@@ -1281,5 +1355,71 @@ mod compression_tests {
         assert_eq!(stored_color_index(&dir), None);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(stored_color_index(&dir), None);
+    }
+
+    /// A window with the toolbar, and the widgets that were clicked in it.
+    struct Bar {
+        model: MainToolbarModel,
+        focus: Entity<BarFocus>,
+        clicked: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
+    }
+
+    impl gpui::Render for Bar {
+        fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let clicked = self.clicked.clone();
+            let on_click: WidgetClick = std::rc::Rc::new(move |widget, _, _, _| clicked.borrow_mut().push(widget.id()));
+            div().size_full().child(render(&self.model, TopRow::Toolbar { in_header: false }, None, on_click, &self.focus, window, cx))
+        }
+    }
+
+    #[gpui::test]
+    fn the_keyboard_goes_through_the_widgets(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let clicked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let file = FileWidget { icon: "expui/fileTypes/text.svg".into(), color: None, text: "a.txt".into(), tooltip: "a.txt".into() };
+        let window = cx.add_window(|_, cx| Bar {
+            model: MainToolbarModel {
+                project_name: "Jolt".into(),
+                branch: None,
+                stored_color: None,
+                file: Some(file),
+                gradient: false,
+                popup: None,
+            },
+            focus: cx.new(|cx| BarFocus::new(crate::bar_focus::PassesTo::SamePlace, cx)),
+            clicked: clicked.clone(),
+        });
+        let draw = |cx: &mut gpui::TestAppContext| {
+            for _ in 0..2 {
+                cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+                cx.run_until_parked();
+            }
+        };
+        let press = |keys: &str, cx: &mut gpui::TestAppContext| {
+            draw(cx);
+            cx.simulate_keystrokes(window.into(), keys);
+            clicked.borrow_mut().pop()
+        };
+        // The window's own Tab doesn't get into it.
+        draw(cx);
+        window.update(cx, |_, window, cx| window.focus_next(cx)).unwrap();
+        assert_eq!(press("enter", cx), None);
+        window.update(cx, |bar, window, cx| bar.focus.update(cx, |focus, cx| focus.focus_first(window, cx))).unwrap();
+        let all = ["project", "file", "run configuration", "run more", "search everywhere", "settings", "project"];
+        for expected in all {
+            assert_eq!(press("enter", cx), Some(expected));
+            assert_eq!(press("space", cx), Some(expected));
+            // Those with an arrow open by it, too.
+            let has_arrow = matches!(expected, "project" | "file" | "run configuration");
+            assert_eq!(press("down", cx), has_arrow.then_some(expected));
+            press("tab", cx);
+        }
+        // From the file's, which goes away.
+        assert_eq!(press("enter", cx), Some("file"));
+        window.update(cx, |bar, _, cx| (bar.model.file, _) = (None, cx.notify())).unwrap();
+        assert_eq!(press("enter", cx), Some("run configuration"));
+        assert_eq!(press("left", cx), None);
+        assert_eq!(press("enter", cx), Some("project"));
     }
 }

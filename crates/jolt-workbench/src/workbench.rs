@@ -47,6 +47,7 @@ use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 use jolt_ui::press::Releases;
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, toolbar_separator};
 
+use crate::bar_focus::{BarFocus, FocusEditor, PassesTo};
 use crate::commit_view::CommitView;
 use crate::commit_view::{ShowChangesMenu, ShowStageMenu};
 use crate::context_menus::{self, FileContext, StageContext};
@@ -156,6 +157,8 @@ pub struct Workbench {
     header_height: Pixels,
     /// Where the status bar's widgets are.
     status_bar: Entity<status_bar::StatusBar>,
+    /// The focus in the main toolbar.
+    toolbar_focus: Entity<BarFocus>,
     /// The tab whose title the frame's shows, and the title as last set
     /// (`ProjectFrameHelper.updateTitle`).
     frame_title: Option<(Option<PathBuf>, String)>,
@@ -659,10 +662,11 @@ impl Workbench {
         cx.observe(&progress_panel, |_, _, cx| cx.notify()).detach();
         let status_bar = cx.new(status_bar::StatusBar::new);
         cx.observe(&status_bar, |_, _, cx| cx.notify()).detach();
-        cx.subscribe_in(&status_bar, window, |this, _, event, window, cx| match event {
-            status_bar::StatusBarEvent::FocusEditor => this.activate_editor(window, cx),
-        })
-        .detach();
+        let toolbar_focus = cx.new(|cx| BarFocus::new(PassesTo::SamePlace, cx));
+        cx.observe(&toolbar_focus, |_, _, cx| cx.notify()).detach();
+        for focus in [&toolbar_focus, &status_bar.read(cx).focus.clone()] {
+            cx.subscribe_in(focus, window, |this, _, _: &FocusEditor, window, cx| this.activate_editor(window, cx)).detach();
+        }
         let island_bounds = StripeBounds::default();
         let process_balloons = cx.new(|cx| {
             let (processes, panel, islands) = (processes.clone(), progress_panel.clone(), island_bounds.clone());
@@ -750,6 +754,7 @@ impl Workbench {
             maximized: None,
             header_height: view_modes::header_height(cx) * jolt_ui::ide_scale::factor(),
             status_bar,
+            toolbar_focus,
             frame_title: None,
             project_title,
             shows_full_paths: false,
@@ -2828,7 +2833,8 @@ impl Workbench {
             "ShowBookmarks" => self.show_line_bookmarks(window, cx),
             "ShowTypeBookmarks" => self.show_sign_bookmarks(window, cx),
             "ShowNavBar" => self.show_nav_bar(window, cx),
-            "FocusStatusBar" => self.status_bar.update(cx, |bar, cx| bar.focus_first(window, cx)),
+            "FocusStatusBar" => self.status_bar.read(cx).focus.clone().update(cx, |focus, cx| focus.focus_first(window, cx)),
+            "FocusMainToolbar" => self.toolbar_focus.update(cx, |focus, cx| focus.focus_first(window, cx)),
             crate::file_structure_popup::ACTION => self.show_file_structure(window, cx),
             crate::documentation_popup::ACTION => self.show_documentation(window, cx),
             crate::quick_definition::ACTION | crate::quick_definition::TYPE_ACTION => self.show_definition(id, window, cx),
@@ -4614,7 +4620,9 @@ impl Render for Workbench {
             .map(|(index, &row)| {
                 let (menu, on_widget) = (menu.as_ref().filter(|_| index == 0), on_widget.clone());
                 let shown = match row {
-                    TopRow::Toolbar { .. } => main_toolbar::render(&self.toolbar, row, menu, on_widget, window, cx).into_any_element(),
+                    TopRow::Toolbar { .. } => {
+                        main_toolbar::render(&self.toolbar, row, menu, on_widget, &self.toolbar_focus, window, cx).into_any_element()
+                    }
                     TopRow::Title => main_toolbar::render_compact(title, menu, on_widget, window, cx).into_any_element(),
                     TopRow::Menu { .. } | TopRow::MenuBar => main_toolbar::render_menu_row(row, menu, title, window, cx).into_any_element(),
                 };
@@ -4624,6 +4632,9 @@ impl Render for Workbench {
         // `isIslandsGradientEnabled`.
         let opacity = self.frame_opacity(window, cx);
         let toolbar_at = rows.iter().position(|row| matches!(row, TopRow::Toolbar { .. }));
+        if toolbar_at.is_none() {
+            self.toolbar_focus.update(cx, |focus, cx| focus.set_stops(Vec::new(), window, cx));
+        }
         let gradient = toolbar_at.filter(|_| cx.theme().is_islands() && self.toolbar.gradient).and_then(|index| {
             let left = main_toolbar::toolbar_left(rows[index], menu.as_ref().filter(|_| index == 0), window, cx);
             main_toolbar::FrameGradient::new(&self.toolbar, left, opacity, cx.theme())
