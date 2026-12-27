@@ -488,7 +488,9 @@ mod tests {
             area.select_range(5, 5, cx);
         });
         let mut inner = VisualTestContext::from_window(popup.into(), cx);
-        inner.simulate_keystrokes("escape");
+        inner.simulate_keystrokes("enter");
+        area.read_with(&inner, |area, _| assert_eq!((area.text(), area.caret()), ("-a\n\n-\nb\n-c", 6)));
+        inner.simulate_keystrokes("backspace escape");
         cx.run_until_parked();
         assert_eq!(cx.windows(), [owner]);
         field.read_with(cx, |field, _| assert_eq!((field.text(), field.caret()), ("-a -b -c", 5)));

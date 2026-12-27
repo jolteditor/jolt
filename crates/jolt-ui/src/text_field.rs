@@ -54,9 +54,10 @@ pub struct TextFieldKey {
 
 /// The field's key context, under the editor keymap's "Editor": its bindings come first.
 const KEY_CONTEXT: &str = "TextField";
-/// The same in a text area, and in one that takes tabs.
-const AREA_KEY_CONTEXT: &str = "TextField TextArea";
-const TABS_KEY_CONTEXT: &str = "TextField TextArea TextAreaTabs";
+/// What a text area has besides, one that takes tabs, and one that takes Enter.
+const AREA_KEY_CONTEXT: &str = "TextArea";
+const TABS_KEY_CONTEXT: &str = "TextAreaTabs";
+const BREAKS_KEY_CONTEXT: &str = "TextAreaBreaks";
 /// `JTextArea.getTabSize` and `PlainDocument`'s: from one tab stop to the next, in widths of an "m".
 const TAB_SIZE: f32 = 8.;
 /// What a password field shows for each character: `DarculaPasswordFieldUI.installDefaults` on macOS, `JPasswordField`'s own elsewhere.
@@ -182,7 +183,10 @@ const AREA_KEYS: &[(&str, &str)] = &[
 pub fn bind_keys(cx: &mut App) {
     // Control Tab alone goes on from an area that takes tabs (`BasicTextUI`'s focus traversal keys).
     const TABS_KEYS: &[(&str, &str)] = &[("tab", "insert-tab"), ("ctrl-tab", "focus-next")];
-    for (keys, context) in [(KEYS, KEY_CONTEXT), (AREA_KEYS, "TextArea"), (TABS_KEYS, "TextAreaTabs")] {
+    // `TextArea.focusInputMap`.
+    const BREAK_KEYS: &[(&str, &str)] = &[("enter", "insert-break")];
+    let maps = [(KEYS, KEY_CONTEXT), (AREA_KEYS, AREA_KEY_CONTEXT), (TABS_KEYS, TABS_KEY_CONTEXT), (BREAK_KEYS, BREAKS_KEY_CONTEXT)];
+    for (keys, context) in maps {
         cx.bind_keys(
             keys.iter().map(|&(key, action)| KeyBinding::new(key, TextFieldKey { key: key.into(), action: action.into() }, Some(context))),
         );
@@ -332,6 +336,8 @@ pub struct TextField {
     wrap: LineWrap,
     /// See [`Self::set_takes_tabs`].
     takes_tabs: bool,
+    /// See [`Self::set_takes_breaks`].
+    takes_breaks: bool,
     /// A text area's scroll bars, vertical and horizontal (its owner places them).
     bars: Option<[Entity<Scrollbar>; 2]>,
     /// Whether the text needs its bars, as it was painted last.
@@ -411,6 +417,7 @@ impl TextField {
             insets: Edges::default(),
             wrap: LineWrap::None,
             takes_tabs: false,
+            takes_breaks: false,
             bars: None,
             scrolls: [false, false],
             reveal: false,
@@ -509,6 +516,11 @@ impl TextField {
     /// doesn't take it.
     pub fn set_takes_tabs(&mut self, takes: bool) {
         self.takes_tabs = takes;
+    }
+
+    /// Lets Enter start a new line, as in a `JTextArea`. Without it Enter goes on to the owner, as from a search field.
+    pub fn set_takes_breaks(&mut self, takes: bool) {
+        self.takes_breaks = takes;
     }
 
     /// How many lines the text has (`JTextArea.getLineCount`).
@@ -931,6 +943,7 @@ impl TextField {
                 return;
             }
             "insert-tab" => self.replace(start, end, "\t", cx),
+            "insert-break" => self.insert_break(cx),
             "focus-next" => {
                 window.focus_next(cx);
                 return;
@@ -1278,11 +1291,14 @@ impl Render for TextField {
         let marked = self.marked.map(|(start, end)| (self.shown_byte(start), self.shown_byte(end)));
         // The keymap's editor actions ("Editor") come before the field's input map ("TextField"),
         // as `IdeKeyEventDispatcher` takes a key for an enabled action first.
-        let context = match self.multiline {
-            true if self.takes_tabs && !self.read_only => TABS_KEY_CONTEXT,
-            true => AREA_KEY_CONTEXT,
-            false => KEY_CONTEXT,
-        };
+        let mut context = gpui::KeyContext::default();
+        let contexts = [
+            (KEY_CONTEXT, true),
+            (AREA_KEY_CONTEXT, self.multiline),
+            (TABS_KEY_CONTEXT, self.multiline && self.takes_tabs && !self.read_only),
+            (BREAKS_KEY_CONTEXT, self.multiline && self.takes_breaks),
+        ];
+        contexts.into_iter().filter(|(_, applies)| *applies).for_each(|(name, _)| context.add(name));
         div().size_full().when(enabled, |outer| outer.key_context(context)).child(
             div()
                 .id("text-field")
@@ -1676,6 +1692,18 @@ mod tests {
         // Right of the row's text.
         cx.simulate_click(point(px(199.), px(2.)), Modifiers::default());
         assert_eq!(state(&field, cx).1, rows[1] - 1);
+    }
+
+    #[gpui::test]
+    fn enter_starts_a_new_line_in_an_area(cx: &mut TestAppContext) {
+        let (field, cx) = area("one two", LineWrap::None, cx);
+        field.update(cx, |field, cx| field.select_range(3, 4, cx));
+        cx.simulate_keystrokes("enter");
+        field.read_with(cx, |field, _| assert_eq!((field.text(), field.caret()), ("one\ntwo", 4)));
+        field.update(cx, |field, _| field.set_read_only(true));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        field.read_with(cx, |field, _| assert_eq!(field.text(), "one\ntwo"));
     }
 
     #[gpui::test]

@@ -113,6 +113,7 @@ impl TextArea {
             let mut field = TextField::new(cx);
             field.set_multiline(cx);
             field.set_takes_tabs(true);
+            field.set_takes_breaks(true);
             field.set_style(style);
             field.set_disabled_color(Some(disabled));
             field
