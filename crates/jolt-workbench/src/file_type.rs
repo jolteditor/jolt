@@ -144,6 +144,13 @@ fn of_name(name: &str) -> Option<&'static FileType> {
     }
 }
 
+/// Whether the name alone says that a file has a text.
+pub(crate) fn is_known_text(path: &Path) -> bool {
+    let name = path.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let has_type = TYPES.iter().any(|file_type| file_type.file_names.contains(&name.as_str())) || name.contains('.');
+    has_type && of_name(&name).is_some_and(|file_type| !file_type.binary)
+}
+
 /// A file's type: by its name, or for a name without a known type by its content (`FileTypeManagerImpl`
 /// detects plain text in files of unknown type).
 pub(crate) fn of_file(path: &Path) -> &'static FileType {
@@ -154,12 +161,7 @@ pub(crate) fn of_file(path: &Path) -> &'static FileType {
 fn holds_text(path: &Path) -> bool {
     let mut head = [0u8; 1024];
     let read = std::fs::File::open(path).and_then(|mut file| std::io::Read::read(&mut file, &mut head)).unwrap_or(0);
-    // A character cut off at the end of the sample still counts as text.
-    let utf8 = match std::str::from_utf8(&head[..read]) {
-        Ok(_) => true,
-        Err(error) => error.error_len().is_none(),
-    };
-    read > 0 && !head[..read].contains(&0) && utf8
+    read > 0 && jolt_editor::charset::is_text(&head[..read])
 }
 
 /// The icon of a file: its type's, with a mark for a scratch file.

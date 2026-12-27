@@ -345,6 +345,41 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 ## Layout
 
+### Encodings lose their underscore in the popup
+
+- **IntelliJ:** the names are the actions' texts (`ChooseFileEncodingAction.fillCharsetActions`), whose first underscore marks a
+  mnemonic. So Shift_JIS reads "ShiftJIS", and nothing is found by typing its name.
+- **Jolt:** `Target::item` in `encoding_choice.rs`.
+- **Fork:** show the names as they are.
+
+### Removing a row on the File Encodings page selects none
+
+- **IntelliJ:** `PerFileConfigurableBase.doRemoveAction` selects the next row only after its question about what is in a folder was
+  answered with Yes, and this page has no such question.
+- **Jolt:** `FileEncodingsPage::remove`.
+- **Fork:** select the next row, as other tables do.
+
+### Cancelling a question on the File Encodings page loses the old encoding
+
+- **IntelliJ:** applying the page asks how to change each file with another encoding (`EncodingProjectManagerImpl.setMapping`).
+  Cancel leaves the file out of the new mapping, so it loses the encoding that it had too and is read in its folder's.
+- **Jolt:** `EditorArea::ask_for_encodings` in `editor_area/encodings.rs`.
+- **Fork:** keep the old encoding, and show it on the page again.
+
+### Saving a file that was read in a wrong encoding loses characters
+
+- **IntelliJ:** bytes that the encoding has no characters for become U+FFFD, or "?" when saved. A banner says that the encoding is
+  wrong, but the text can be changed and saved all the same.
+- **Jolt:** the same (`document::decode`, `FileFormat::encode`).
+- **Fork:** keep such a file read-only until an encoding is chosen, or keep the bytes that weren't read.
+
+### Tooltips of inspections end with a space
+
+- **IntelliJ:** `DaemonTooltipWithActionRenderer.getHtmlForProblemWithLink` takes the link to the description out of an inspection's
+  text, but not the space before it, so that the tooltip is about 4 points wider than its text needs.
+- **Jolt:** `check_encodings` in `editor_area/encodings.rs`.
+- **Fork:** trim it.
+
 ### Find Previous skips a match beside the caret
 
 - **IntelliJ:** with the find bar closed, Find Previous takes one from the caret's offset, and the

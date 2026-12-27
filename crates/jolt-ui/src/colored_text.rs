@@ -275,6 +275,8 @@ pub struct ColoredCell {
     icon_slot: Option<f32>,
     /// Drawn over the icon (`IconLayerProvider`).
     icon_layer: Option<SharedString>,
+    /// Behind the icon, over the selection's background.
+    icon_background: Option<Hsla>,
     fragments: Vec<Fragment>,
     height: f32,
     /// `myIpad`'s left and right insets.
@@ -297,6 +299,7 @@ impl ColoredCell {
             icon_stroke: None,
             icon_slot: None,
             icon_layer: None,
+            icon_background: None,
             fragments: Vec::new(),
             height,
             ipad: (IPAD_LEFT, IPAD_LEFT),
@@ -350,6 +353,13 @@ impl ColoredCell {
     /// A mark over the icon (`IconLayerProvider.getLayerIcon`), as large as it.
     pub fn icon_layer(mut self, path: impl Into<SharedString>) -> Self {
         self.icon_layer = Some(path.into());
+        self
+    }
+
+    /// `setTransparentIconBackground(false)`, a table cell's default: the selection leaves out the icon, which lies on the table's own
+    /// background (`doPaintIcon`).
+    pub fn icon_background(mut self, color: Hsla) -> Self {
+        self.icon_background = Some(color);
         self
     }
 
@@ -523,6 +533,10 @@ impl RenderOnce for ColoredCell {
         div()
             .relative()
             .size_full()
+            .children(self.icon_background.filter(|_| self.icon.is_some()).map(|color| {
+                let width = ICON_SIZE + self.ipad.0 + self.icon_gap;
+                div().absolute().left_0().top_0().w(px(width)).h_full().bg(color)
+            }))
             .children(self.bookmark.map(|icon| div().absolute().left(px(icon_x)).top(px(icon_y)).child(icon)))
             .children(
                 self.icon

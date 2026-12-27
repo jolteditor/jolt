@@ -36,6 +36,7 @@ mod context_actions;
 mod documents;
 mod dropped_files;
 mod editor_config_banner;
+pub(crate) mod encodings;
 mod file_dialogs;
 mod files;
 mod floating;
@@ -264,6 +265,8 @@ pub struct EditorArea {
     /// dialog (`MemoryDiskConflictResolver`'s conflict queue), in the order they came; a save of
     /// one of them, or of the one whose dialog shows, is vetoed.
     conflicts: Vec<files::Stored>,
+    /// The files to be read again in another encoding.
+    reloading: std::collections::HashMap<PathBuf, encodings::Reloading>,
     recovery_dir: Option<PathBuf>,
     root: PathBuf,
     tabs: Vec<EditorTab>,
@@ -398,6 +401,7 @@ impl EditorArea {
             history: Default::default(),
             prompting: false,
             conflicts: Vec::new(),
+            reloading: Default::default(),
             recovery_dir: files::recovery_dir(&root),
             chunk_commit: ChunkCommitState::new(root.clone()),
             root,
@@ -1226,6 +1230,7 @@ impl EditorArea {
             }
         }
         self.bookmarks.update(cx, |bookmarks, cx| bookmarks.renamed(old, new, cx));
+        jolt_settings::encodings::moved(&self.root, old, new);
         let access = self.read_only_handler(cx.weak_entity());
         for tab in self.tabs.iter_mut().chain(&mut self.documents) {
             let Ok(rest) = tab.path.strip_prefix(old) else { continue };
@@ -1932,16 +1937,22 @@ impl EditorArea {
 
     /// Whether a banner shows over the tab's file.
     fn has_banner(&self, tab: &EditorTab, cx: &App) -> bool {
-        self.noticed(tab, cx).contains(&true)
+        self.noticed(tab, cx).contains(&true) || tab.is_file() && self.has_encoding_banner(tab, cx)
     }
 
     /// The banners over the tab's file in the group `side`.
-    fn banners(&self, tab: &EditorTab, side: usize, cx: &App) -> Vec<jolt_ui::editor_notification_panel::EditorNotificationPanel> {
+    fn banners(
+        &self,
+        tab: &EditorTab,
+        side: usize,
+        cx: &Context<Self>,
+    ) -> Vec<jolt_ui::editor_notification_panel::EditorNotificationPanel> {
         let [untrusted, ignores, no_config] = self.noticed(tab, cx);
         let untrusted = untrusted.then(|| crate::trusted_projects::banner(self.root.clone(), side));
         let ignores = ignores.then(|| analysis_ignore_banner::banner(side));
         let no_config = no_config.then(|| editor_config_banner::banner(self.root.clone(), side));
-        untrusted.into_iter().chain(ignores).chain(no_config).collect()
+        let encodings = if tab.is_file() { self.encoding_banners(tab, side, cx) } else { Vec::new() };
+        untrusted.into_iter().chain(ignores).chain(no_config).chain(encodings).collect()
     }
 
     fn render_notice(&self, text: SharedString, cx: &App) -> impl IntoElement + use<> {
@@ -1987,6 +1998,7 @@ impl Render for EditorArea {
             }
         }
         self.update_breadcrumbs(cx);
+        self.check_encodings(cx);
         for tab in &self.tabs {
             let has_banner = self.has_banner(tab, cx);
             for content in std::iter::once(&tab.content).chain(tab.mirrors.values()) {

@@ -18,7 +18,7 @@
 use std::path::PathBuf;
 
 use gpui::App;
-use jolt_editor::document::{Encoding, Endings, FileFormat};
+use jolt_editor::document::{Endings, FileFormat};
 use jolt_ui::popup_menu::{MenuEntry, MenuIcon, MenuItem};
 
 use super::{MainMenuContext, MenuPresentation, message};
@@ -225,9 +225,9 @@ impl FileState {
                 item.text = message("messages.ActionsBundle", key, &[&read_only, &writable, &files, &folders], cx);
             }
             "AddBom" => {
-                item.enabled = count == 1 && self.folders == 0 && self.format.is_none_or(|format| format.encoding == Encoding::Utf8);
+                item.enabled = count == 1 && self.folders == 0 && self.format.is_none_or(FileFormat::can_have_bom);
             }
-            "RemoveBom" => item.enabled = self.folders > 0 || self.format.is_some_and(|format| format.encoding != Encoding::Utf8),
+            "RemoveBom" => item.enabled = self.folders > 0 || self.format.is_some_and(|format| format.bom),
             crate::scratches::NEW_BUFFER | crate::scratches::SHOW_FILES => {}
             crate::scratches::CHANGE_LANGUAGE => match crate::scratches::change_language_text(&self.paths, cx) {
                 Some(text) => item.text = text,

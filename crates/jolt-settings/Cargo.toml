@@ -17,6 +17,7 @@ jolt-syntax.workspace = true
 jolt-theme.workspace = true
 jolt-ui.workspace = true
 log.workspace = true
+roxmltree.workspace = true
 rust-embed.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true

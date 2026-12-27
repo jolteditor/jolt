@@ -77,6 +77,7 @@ pub(crate) enum FileStep {
         to: PathBuf,
         made: std::cell::Cell<Option<Stamp>>,
     },
+    Encoding(super::encodings::EncodingChange),
 }
 
 /// A file's size and when it was changed.
@@ -222,7 +223,7 @@ impl FileStep {
             Self::Create(new, text) => new == path && fs::metadata(new).is_ok_and(|metadata| metadata.len() == text.len() as u64),
             Self::Copy { to, made, .. } => to == path && stamp(to) == made.get(),
             Self::Rename { new, .. } => path.starts_with(new),
-            Self::CreateFolder(_) | Self::Delete(..) => false,
+            Self::CreateFolder(_) | Self::Delete(..) | Self::Encoding(_) => false,
         }
     }
 
@@ -435,6 +436,7 @@ impl EditorArea {
                     (FileStep::Create(new, _) | FileStep::Rename { new, .. } | FileStep::Copy { to: new, .. }, Stored::Disk(path)) => {
                         path.starts_with(new)
                     }
+                    (FileStep::Encoding(change), Stored::Disk(path)) => *path == change.path,
                     _ => false,
                 };
                 if !files.iter().any(is_of_step) && used.as_ref() != Some(&file) || texts.iter().any(|text| text.file == file) {
@@ -670,11 +672,15 @@ impl EditorArea {
     fn do_step(&mut self, step: &FileStep, cx: &mut Context<Self>) -> Result<(), String> {
         match step {
             FileStep::Create(path, text) => {
-                let made = fs::File::create_new(path).and_then(|mut file| io::Write::write_all(&mut file, text.as_bytes()));
+                crate::encodings::creating(&self.root, path);
+                let bytes = crate::encodings::of_new_file(path, text);
+                let made = fs::File::create_new(path).and_then(|mut file| io::Write::write_all(&mut file, &bytes));
                 made.map_err(at(path))
             }
             FileStep::CreateFolder(path) => fs::create_dir(path).map_err(at(path)),
             FileStep::Copy { .. } => step.make_copy(),
+            // `execute_writable` changes it once everything else is done.
+            FileStep::Encoding(_) => Ok(()),
             FileStep::Rename { old, new } => self.rename_file(old, new, cx).map_err(at(old)),
             FileStep::Delete(path, _) => {
                 crate::dialogs::delete_files(std::slice::from_ref(path));
@@ -701,6 +707,7 @@ impl EditorArea {
             }
             FileStep::Rename { old, new } => self.rename_file(new, old, cx).map_err(at(new)),
             FileStep::Delete(_, kept) => put_back(kept.as_deref().unwrap_or_default()),
+            FileStep::Encoding(_) => Ok(()),
         }
     }
 
@@ -823,7 +830,12 @@ impl EditorArea {
             self.files_changed(had_focus, window, cx);
         }
         self.commands.stack(redo).pop();
-        self.commands.stack(!redo).push(command);
+        self.commands.stack(!redo).push(command.clone());
+        for step in &command.files {
+            if let FileStep::Encoding(change) = step {
+                self.repeat_encoding_change(change, redo, window, cx);
+            }
+        }
         if let Err(error) = result {
             // `reportException`.
             let (title, text) =
@@ -910,6 +922,7 @@ impl EditorArea {
         let steps: Vec<_> = if redo { command.files.iter().collect() } else { command.files.iter().rev().collect() };
         for step in steps {
             let (needed, free) = match step {
+                FileStep::Encoding(_) => (None, None),
                 FileStep::CreateFolder(path) => {
                     if redo {
                         (None, Some(path))
@@ -918,7 +931,7 @@ impl EditorArea {
                     }
                 }
                 FileStep::Create(path, text) => {
-                    let length = text.len() as u64;
+                    let length = crate::encodings::of_new_file(path, text).len() as u64;
                     let has_text = command.texts.iter().any(|text| text.file == Stored::Disk(path.clone()));
                     if !redo && !has_text && fs::metadata(path).is_ok_and(|metadata| metadata.len() != length) {
                         found.changed.push(Stored::Disk(path.clone()));

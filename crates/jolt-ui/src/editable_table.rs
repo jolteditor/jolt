@@ -6,18 +6,22 @@
 // - platform/platform-api/src/com/intellij/util/ui/ComboBoxCellEditor.java
 // - platform/util/ui/src/com/intellij/ui/TableUtil.java
 
-//! A table whose cells are edited in place, in a text field or a combo box, or are check boxes.
+//! A table whose cells are edited in place: in a text field, one with a button to browse for a file, a combo box or a button that opens
+//! a list; or they are check boxes.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeystrokeEvent,
-    MouseButton, ParentElement as _, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, div, px, size,
+    AnyElement, App, AppContext as _, Bounds, Context, Edges, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    KeystrokeEvent, MouseButton, ParentElement as _, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, px, size,
 };
 
+use crate::browse_field::{Browse, browse};
 use crate::combo_box::ComboBox;
+use crate::combo_box_button::{ComboBoxButton, PANEL_INSET};
+use crate::field_extensions;
 use crate::form::{field_style, outline_ring};
 use crate::table::{CELL_INSET, CellState, Table, TableColumn, TableEvent, TableLook};
 use crate::text_field::TextField;
@@ -26,7 +30,11 @@ use crate::tree::CellPainter;
 use crate::{ActiveTheme as _, FontMetrics, checkbox};
 
 /// A text field's margin and border at its sides in a cell (`DarculaTextFieldUI.getDefaultMargins`, `DarculaTextBorder`).
-const EDITOR_INSET: f32 = 3. + 3.;
+const EDITOR_INSET: f32 = 3. + EDITOR_BORDER_ROOM;
+/// `DarculaTextFieldUI.getDefaultMargins` in a cell.
+const EDITOR_MARGINS: Edges<Pixels> = Edges { top: px(0.), right: px(3.), bottom: px(0.), left: px(3.) };
+/// `DarculaTextBorder.getBorderInsets`' sides in a cell.
+const EDITOR_BORDER_ROOM: f32 = 3.;
 /// `CellEditor.border.width`.
 const EDITOR_BORDER: f32 = 2.;
 /// The grid's line after each cell.
@@ -37,6 +45,10 @@ pub enum CellKind {
     Text,
     /// A text chosen or typed in a combo box.
     Combo(Vec<SharedString>),
+    /// A path, with a button to browse for it (`TextFieldWithBrowseButton`).
+    Path(Browse),
+    /// A text chosen from the list that a button opens (`ComboBoxAction`), which [`EditableTable::on_choose`] shows.
+    Choice,
     CheckBox,
 }
 
@@ -47,6 +59,10 @@ pub trait EditableModel {
     /// `getValueAt` and `setValueAt` of a text.
     fn text(&self, row: usize, column: usize) -> String;
     fn set_text(&mut self, row: usize, column: usize, text: String);
+    /// What the button of a [`CellKind::Choice`] shows for the text.
+    fn button_text(&self, row: usize, column: usize) -> String {
+        self.text(row, column)
+    }
     /// The same of a check box.
     fn is_checked(&self, _row: usize, _column: usize) -> bool {
         false
@@ -55,19 +71,58 @@ pub trait EditableModel {
     fn add_row(&mut self) {}
     fn remove_row(&mut self, _row: usize) {}
     fn exchange_rows(&mut self, _row: usize, _other: usize) {}
+    /// `isCellEditable`, and whether the cell's editor has a component for it.
+    fn is_editable(&self, _row: usize, _column: usize) -> bool {
+        true
+    }
+    /// The painter of a cell `height` high whose column has a renderer of its own, and its preferred width.
+    fn painter(&self, _row: usize, _column: usize, _state: &CellState, _height: f32, _cx: &App) -> Option<CellPainter> {
+        None
+    }
+    fn width(&self, _row: usize, _column: usize, _window: &Window, _cx: &App) -> Option<f32> {
+        None
+    }
 }
 
 /// What edits a cell.
 enum CellEditor {
     Text(Entity<TextField>),
+    Path(Entity<TextField>, Browse),
     Combo(Entity<ComboBox>),
+    Choice(Choice),
+}
+
+/// A button with what is chosen now.
+struct Choice {
+    text: SharedString,
+    button_text: SharedString,
+    focus: FocusHandle,
+    /// The press that started the editing goes on to the button.
+    opens: Rc<Cell<bool>>,
+    open: Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>,
 }
 
 impl CellEditor {
     fn field(&self, cx: &App) -> Option<Entity<TextField>> {
         match self {
-            Self::Text(field) => Some(field.clone()),
+            Self::Text(field) | Self::Path(field, _) => Some(field.clone()),
             Self::Combo(combo) => combo.read(cx).editor().cloned(),
+            Self::Choice(_) => None,
+        }
+    }
+
+    fn focus_handle(&self, cx: &App) -> Option<FocusHandle> {
+        match self {
+            Self::Choice(choice) => Some(choice.focus.clone()),
+            _ => self.field(cx).map(|field| field.focus_handle(cx)),
+        }
+    }
+
+    /// `getCellEditorValue`.
+    fn text(&self, cx: &App) -> Option<String> {
+        match self {
+            Self::Choice(choice) => Some(choice.text.to_string()),
+            _ => self.field(cx).map(|field| field.read(cx).text().to_owned()),
         }
     }
 }
@@ -83,6 +138,9 @@ struct Editing {
 /// Told of a cell's new text, given its row, its column and the text it had.
 type Edited = Rc<dyn Fn(usize, usize, &str, &mut App)>;
 
+/// Shows the list of a cell's button, given its row, its column and the button's bounds in the window.
+type Choose = Rc<dyn Fn(usize, usize, Bounds<Pixels>, &mut Window, &mut App)>;
+
 pub struct EditableTable {
     model: Rc<RefCell<dyn EditableModel>>,
     table: Entity<Table>,
@@ -90,6 +148,10 @@ pub struct EditableTable {
     columns: usize,
     editing: Rc<RefCell<Option<Editing>>>,
     edited: Option<Edited>,
+    choose: Option<Choose>,
+    /// Typing searches rather than edits (`TableSpeedSearch`).
+    is_searched: bool,
+    grid: f32,
     enabled: bool,
     _keys: Subscription,
 }
@@ -127,13 +189,24 @@ fn text_cell(text: String, height: f32, color: gpui::Hsla, has_focus: bool) -> C
 impl EditableTable {
     /// A table of `columns` over the rows of `model`, each `row_height` high with the grid's line.
     pub fn new(columns: Vec<TableColumn>, model: Rc<RefCell<dyn EditableModel>>, row_height: f32, cx: &mut Context<Self>) -> Self {
+        // `DefaultTableCellRenderer` paints the selection the same without the focus.
+        let look = TableLook { row_height: Some(row_height), grid: true, selection_focused: true, ..Default::default() };
+        Self::with_look(columns, model, look, cx)
+    }
+
+    /// The same with another look.
+    pub fn with_look(columns: Vec<TableColumn>, model: Rc<RefCell<dyn EditableModel>>, look: TableLook, cx: &mut Context<Self>) -> Self {
+        let row_height = look.row_height.unwrap_or_else(|| Table::row_height(cx));
+        let grid = if look.grid { GRID } else { 0. };
         let (count, rows, this) = (columns.len(), model.borrow().row_count(), cx.weak_entity());
         let editing: Rc<RefCell<Option<Editing>>> = Default::default();
         let (shown, edited) = (model.clone(), editing.clone());
         let (measured, measured_editing) = (model.clone(), editing.clone());
         let copied = model.clone();
-        let cell_height = row_height - GRID;
-        let table = cx.new(|cx| {
+        let cell_height = row_height - grid;
+        let table = cx.new(|cx: &mut Context<Table>| {
+            let focus: Rc<std::cell::OnceCell<FocusHandle>> = Default::default();
+            let of_table = focus.clone();
             let renderer = move |row: usize, column: usize, state: CellState, window: &mut Window, cx: &mut App| {
                 let model = shown.borrow();
                 if row >= model.row_count() {
@@ -141,7 +214,10 @@ impl EditableTable {
                 }
                 if let Some(editing) = edited.borrow().as_ref().filter(|editing| (editing.row, editing.column) == (row, column)) {
                     let area = size(state.width, cell_height);
-                    return crate::tree::paint_once(render_editor(&editing.editor, area, window, cx));
+                    return crate::tree::paint_once(render_editor(&editing.editor, area, of_table.get(), window, cx));
+                }
+                if let Some(painter) = model.painter(row, column, &state, cell_height, cx) {
+                    return painter;
                 }
                 if !matches!(model.kind(column), CellKind::CheckBox) {
                     return text_cell(model.text(row, column), cell_height, state.foreground, state.has_focus);
@@ -165,8 +241,8 @@ impl EditableTable {
                 })
             };
             let mut table = Table::new(columns, renderer, cx);
-            // `DefaultTableCellRenderer` paints the selection the same without the focus.
-            table.set_look(TableLook { row_height: Some(row_height), grid: true, selection_focused: true, ..Default::default() });
+            focus.get_or_init(|| table.focus_handle(cx));
+            table.set_look(look);
             // `TableExpandableItemsHandler`: neither the edited cell nor a check box expands.
             table.set_cell_width(move |row, column, window, cx| {
                 let model = measured.borrow();
@@ -176,6 +252,9 @@ impl EditableTable {
                     || measured_editing.borrow().as_ref().is_some_and(is_edited)
                 {
                     return 0.;
+                }
+                if let Some(width) = model.width(row, column, window, cx) {
+                    return width;
                 }
                 let theme = cx.theme();
                 let font = crate::fonts::ui_font(&theme.ui_font_family);
@@ -211,6 +290,10 @@ impl EditableTable {
                 this.stop(true, cx);
                 this.model.borrow_mut().exchange_rows(row, other);
             }
+            if matches!(event, TableEvent::Sorted(_)) {
+                // `sorterChanged`.
+                this.stop(true, cx);
+            }
             if let TableEvent::CellPressed(row, column) = *event {
                 let this = cx.entity();
                 cx.defer(move |cx| {
@@ -228,7 +311,45 @@ impl EditableTable {
                 cx.stop_propagation();
             }
         });
-        Self { model, table, row_height, columns: count, editing, edited: None, enabled: true, _keys: keys }
+        Self {
+            model,
+            table,
+            row_height,
+            columns: count,
+            editing,
+            edited: None,
+            choose: None,
+            is_searched: false,
+            grid,
+            enabled: true,
+            _keys: keys,
+        }
+    }
+
+    /// Shows the list of a cell that has one, whose choice comes back by [`Self::choose`].
+    pub fn on_choose(&mut self, choose: impl Fn(usize, usize, Bounds<Pixels>, &mut Window, &mut App) + 'static) {
+        self.choose = Some(Rc::new(choose));
+    }
+
+    /// Typing searches the rows' texts (`TableSpeedSearch`).
+    pub fn set_search_text(&mut self, text: impl Fn(usize, &App) -> Option<String> + 'static, cx: &mut Context<Self>) {
+        self.is_searched = true;
+        self.table.update(cx, |table, _| table.set_search_text(text));
+    }
+
+    /// Several rows can be selected.
+    pub fn set_multiple_selection(&mut self, cx: &mut Context<Self>) {
+        self.table.update(cx, |table, _| table.set_multiple_selection());
+    }
+
+    /// What was chosen from the list of the cell being edited, which ends the editing.
+    pub fn choose(&mut self, text: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(CellEditor::Choice(choice)) = self.editing.borrow_mut().as_mut().map(|editing| &mut editing.editor) {
+            choice.text = text.into();
+        }
+        self.stop(true, cx);
+        // `removeEditor`.
+        window.focus(&self.table.focus_handle(cx), cx);
     }
 
     /// Tells `edited` of each text a cell's editor has set.
@@ -247,11 +368,16 @@ impl EditableTable {
 
     /// Another set of rows (`setItems`), none of them selected.
     pub fn rows_changed(&mut self, cx: &mut Context<Self>) {
+        self.rows_changed_to(&[], cx);
+    }
+
+    /// Another set of rows, some of them selected.
+    pub fn rows_changed_to(&mut self, selected: &[usize], cx: &mut Context<Self>) {
         self.stop(false, cx);
         let rows = self.model.borrow().row_count();
         self.table.update(cx, |table, cx| {
             table.set_row_count(rows, cx);
-            table.select(None, cx);
+            table.select_rows(selected, cx);
         });
         cx.notify();
     }
@@ -276,7 +402,7 @@ impl EditableTable {
         // `BasicTableUI.mouseDragged` selects nothing while a cell is edited.
         self.table.update(cx, |table, _| table.stop_selecting());
         self.stop(true, cx);
-        if self.is_edited(column) {
+        if self.is_edited(column) && self.model.borrow().is_editable(row, column) {
             self.edit(row, column, Some(window.mouse_position()), window, cx);
         } else {
             window.focus(&self.table.focus_handle(cx), cx);
@@ -297,16 +423,36 @@ impl EditableTable {
     fn edit(&mut self, row: usize, column: usize, pressed: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         let (text, kind) = {
             let model = self.model.borrow();
-            if row >= model.row_count() {
+            if row >= model.row_count() || !model.is_editable(row, column) {
                 return;
             }
             (model.text(row, column), model.kind(column))
         };
+        let text_field = |text: &str, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                let mut field = TextField::new(cx);
+                field.set_text(text, cx);
+                field.claim_keys(&["up", "down"]);
+                field
+            })
+        };
         let editor = match kind {
             CellKind::CheckBox => return,
+            CellKind::Path(what) => CellEditor::Path(text_field(&text, cx), what),
+            CellKind::Choice => {
+                let choose = self.choose.clone();
+                let open = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+                    if let Some(choose) = &choose {
+                        choose(row, column, bounds, window, cx);
+                    }
+                };
+                let opens = Rc::new(Cell::new(pressed.is_some()));
+                let button_text = self.model.borrow().button_text(row, column).into();
+                CellEditor::Choice(Choice { text: text.into(), button_text, focus: cx.focus_handle(), opens, open: Rc::new(open) })
+            }
             CellKind::Combo(items) => {
-                let width = self.table.read(cx).column_width(column) - GRID;
-                let area = size(width, self.row_height - GRID);
+                let width = self.table.read(cx).column_width(column) - self.grid;
+                let area = size(width, self.row_height - self.grid);
                 CellEditor::Combo(cx.new(|cx| {
                     let mut combo = ComboBox::editable(items, &text, cx);
                     combo.set_cell_editor(area);
@@ -314,14 +460,8 @@ impl EditableTable {
                     combo
                 }))
             }
-            CellKind::Text => CellEditor::Text(cx.new(|cx| {
-                let mut field = TextField::new(cx);
-                field.set_text(&text, cx);
-                field.claim_keys(&["up", "down"]);
-                field
-            })),
+            CellKind::Text => CellEditor::Text(text_field(&text, cx)),
         };
-        let mut focus_lost = None;
         if let Some(field) = editor.field(cx) {
             field.update(cx, |field, cx| {
                 field.move_to_end(cx);
@@ -330,13 +470,17 @@ impl EditableTable {
                 }
             });
             TextField::focus(&field, window, cx);
-            focus_lost = Some(cx.on_blur(&field.focus_handle(cx), window, |this, window, cx| {
-                // Another window's focus is a temporary loss.
+        } else if let CellEditor::Choice(choice) = &editor {
+            window.focus(&choice.focus, cx);
+        }
+        let focus_lost = editor.focus_handle(cx).map(|focus| {
+            cx.on_blur(&focus, window, |this, window, cx| {
+                // `MyCellEditorRemover`: another window's focus is a temporary loss.
                 if window.is_window_active() {
                     this.stop(true, cx);
                 }
-            }));
-        }
+            })
+        });
         self.editing.replace(Some(Editing { row, column, editor, _focus_lost: focus_lost }));
         self.table.update(cx, |_, cx| cx.notify());
         cx.notify();
@@ -347,13 +491,13 @@ impl EditableTable {
         let Some(editing) = self.editing.take() else { return };
         self.table.update(cx, |_, cx| cx.notify());
         cx.notify();
-        let Some(field) = editing.editor.field(cx).filter(|_| commits) else { return };
-        let text = field.read(cx).text().to_owned();
+        let Some(text) = editing.editor.text(cx).filter(|_| commits) else { return };
         let old = self.model.borrow().text(editing.row, editing.column);
         self.model.borrow_mut().set_text(editing.row, editing.column, text);
         if let Some(edited) = self.edited.clone() {
             edited(editing.row, editing.column, &old, cx);
         }
+        self.table.update(cx, |table, cx| table.rows_updated(cx));
     }
 
     fn select(&mut self, (row, column): (usize, usize), window: &mut Window, cx: &mut Context<Self>) {
@@ -368,8 +512,8 @@ impl EditableTable {
     fn key(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let is_table = self.table.focus_handle(cx).is_focused(window);
         let editing = self.editing.borrow().as_ref().map(|editing| (editing.row, editing.column));
-        let field = self.editing.borrow().as_ref().and_then(|editing| editing.editor.field(cx));
-        let is_editor = field.is_some_and(|field| field.read(cx).is_focused(window));
+        let editor = self.editing.borrow().as_ref().and_then(|editing| editing.editor.focus_handle(cx));
+        let is_editor = editor.is_some_and(|focus| focus.is_focused(window));
         let (keystroke, rows) = (&event.keystroke, self.model.borrow().row_count());
         let modifiers = keystroke.modifiers;
         if !(is_table || is_editor) || !self.enabled || rows == 0 || modifiers.platform || modifiers.control || modifiers.alt {
@@ -380,12 +524,32 @@ impl EditableTable {
         {
             return false;
         }
-        let selected = (self.table.read(cx).selected().unwrap_or(0), self.table.read(cx).selected_column());
-        let (row, column) = editing.unwrap_or((selected.0, selected.1.unwrap_or_else(|| self.table.read(cx).column_at_place(0))));
+        let table = self.table.read(cx);
+        let lead = table.selection().lead().filter(|_| !table.selection().is_empty());
+        let selected = (table.row_at_place(lead.unwrap_or(0)), table.selected_column());
+        // The row of the model, and its place from the top, by which the keys go.
+        let (model_row, column) = editing.unwrap_or((selected.0, selected.1.unwrap_or_else(|| table.column_at_place(0))));
+        let row = table.place_of_row(model_row);
         let last = self.columns - 1;
         // The keys go through the columns as they are shown.
-        let place = self.table.read(cx).column_place(column);
-        let next = match keystroke.key.as_str() {
+        let place = table.column_place(column);
+        // From no lead, a step leads to the first cell.
+        let is_first = lead.is_none() && editing.is_none();
+        let extends = is_table && modifiers.shift && table.is_multiple();
+        let key = keystroke.key.as_str();
+        if is_table && table.is_searching() && !modifiers.shift {
+            match key {
+                // They go through the rows that match (`SpeedSearchBase`'s `isUpDownHomeEnd`).
+                "up" | "down" | "home" | "end" => return false,
+                // They end the search and go on.
+                "left" | "right" => self.table.update(cx, |table, cx| table.end_search(cx)),
+                _ => {}
+            }
+        }
+        let next = match key {
+            // The table extends its selection.
+            "up" | "down" if extends => return false,
+            "down" | "right" if is_first => (0, place),
             // The editor's: it ends (`JTextField.notifyAction`). A table leaves the key to the dialog.
             "enter" if editing.is_some() && !modifiers.shift => (row, place),
             "enter" if modifiers.shift => cell_above(row, place, (rows, self.columns)),
@@ -402,26 +566,32 @@ impl EditableTable {
                 return true;
             }
             "f2" if is_table && self.is_edited(column) => {
-                self.edit(row, column, None, window, cx);
+                self.edit(model_row, column, None, window, cx);
                 return true;
             }
             "backspace" | "delete" | "enter" => return false,
+            _ if self.is_searched => return false,
             _ => {
                 let Some(typed) = keystroke.key_char.clone().filter(|_| is_table && selected.1.is_some()) else { return false };
                 if self.is_edited(column) {
-                    self.edit(row, column, None, window, cx);
+                    self.edit(model_row, column, None, window, cx);
                     let field = self.editing.borrow().as_ref().and_then(|editing| editing.editor.field(cx));
                     if let Some(field) = field {
                         field.update(cx, |field, cx| field.type_text(&typed, cx));
                     }
                 } else if typed == " " {
-                    self.toggle(row, column, cx);
+                    self.toggle(model_row, column, cx);
                 }
                 return true;
             }
         };
         self.stop(true, cx);
-        let next = (next.0, self.table.read(cx).column_at_place(next.1));
+        let (place, next) = (next.0, (self.table.read(cx).row_at_place(next.0), self.table.read(cx).column_at_place(next.1)));
+        if extends && place == row && lead.is_some() {
+            // Along the row, all the selected ones stay so (`selectNextColumnExtendSelection`).
+            self.table.update(cx, |table, _| table.set_selected_column(Some(next.1)));
+            return true;
+        }
         self.select(next, window, cx);
         true
     }
@@ -440,17 +610,34 @@ impl EditableTable {
     /// The Remove button (`doRemoveSelectedItems`): the row after the removed one is selected, or the last.
     pub fn remove_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop(true, cx);
-        let (selected, column) = (self.table.read(cx).selected(), self.table.read(cx).selected_column());
-        let Some(row) = selected else { return };
-        self.model.borrow_mut().remove_row(row);
+        let table = self.table.read(cx);
+        let (column, Some(place)) = (table.selected_column(), table.selection().min()) else { return };
+        let mut selected: Vec<usize> = table.selection().rows().map(|place| table.row_at_place(place)).collect();
+        selected.sort_unstable();
+        for row in selected.into_iter().rev() {
+            self.model.borrow_mut().remove_row(row);
+        }
         let rows = self.model.borrow().row_count();
         self.table.update(cx, |table, cx| {
             table.set_row_count(rows, cx);
-            table.select(rows.checked_sub(1).map(|last| row.min(last)), cx);
+            let row = rows.checked_sub(1).map(|last| table.row_at_place(place.min(last)));
+            table.select(row, cx);
             table.set_selected_column(column);
         });
         window.focus(&self.table.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    /// The Edit button of a table whose first column has paths: edits the selected row's, and presses its button
+    /// (`TextFieldWithBrowseButton`).
+    pub fn browse_selected(&mut self, column: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.table.read(cx).selected() else { return };
+        self.stop(true, cx);
+        self.edit(row, column, None, window, cx);
+        let editing = self.editing.borrow();
+        if let Some(CellEditor::Path(field, what)) = editing.as_ref().map(|editing| &editing.editor) {
+            browse(field, *what, None, window, cx, |_, _| {});
+        }
     }
 
     /// The Up and Down buttons: the row goes `by` rows on, and its cell goes on being edited.
@@ -469,16 +656,54 @@ impl EditableTable {
     }
 }
 
-/// A cell's editor, which keeps the presses on it from the table.
-fn render_editor(editor: &CellEditor, area: gpui::Size<f32>, window: &mut Window, cx: &mut App) -> AnyElement {
+/// A cell's editor, which keeps the presses on it from the table, whose focus handle is `table`.
+fn render_editor(editor: &CellEditor, area: gpui::Size<f32>, table: Option<&FocusHandle>, window: &mut Window, cx: &mut App) -> AnyElement {
     let content = match editor {
         CellEditor::Combo(combo) => combo.clone().into_any_element(),
-        CellEditor::Text(field) => render_field(field, area, window, cx),
+        CellEditor::Text(field) => render_field(field, None, area, window, cx),
+        CellEditor::Path(field, what) => {
+            let (chosen, what) = (field.clone(), *what);
+            let choose = move |window: &mut Window, cx: &mut App| browse(&chosen, what, None, window, cx, |_, _| {});
+            let button = crate::browse_field::button(Some(choose.clone()), cx);
+            let field = render_field(field, Some(button), area, window, cx);
+            div()
+                .capture_key_down(move |event, window, cx| {
+                    if crate::browse_field::is_shortcut(event) {
+                        choose(window, cx);
+                        cx.stop_propagation();
+                    }
+                })
+                .child(field)
+                .into_any_element()
+        }
+        CellEditor::Choice(choice) => {
+            let has_focus = |focus: &FocusHandle| crate::popup_window::has_focus(focus, window);
+            let is_focused = has_focus(&choice.focus) || table.is_some_and(has_focus);
+            let open = choice.open.clone();
+            let button = ComboBoxButton::new("editable-table-choice", None, choice.button_text.clone(), move |bounds, window, cx| {
+                open(bounds, window, cx)
+            });
+            let area = size(area.width - 2. * PANEL_INSET, area.height);
+            div()
+                .size_full()
+                .px(px(PANEL_INSET))
+                // The button's room lies on the row's selection (`createActionPanel`).
+                .bg(crate::current_theme::table::selection_background(cx.theme(), is_focused))
+                .child(button.in_cell(area, choice.focus.clone(), choice.opens.clone()))
+                .into_any_element()
+        }
     };
     div().size_full().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(content).into_any_element()
 }
 
-fn render_field(field: &Entity<TextField>, area: gpui::Size<f32>, window: &mut Window, cx: &mut App) -> AnyElement {
+/// A text field in a cell `area` large, with a button after the text or without.
+fn render_field(
+    field: &Entity<TextField>,
+    button: Option<field_extensions::Extension>,
+    area: gpui::Size<f32>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let ring = outline_ring(None, field.read(cx).has_focus(window), cx);
     let style = field_style(cx);
     let theme = cx.theme();
@@ -490,7 +715,11 @@ fn render_field(field: &Entity<TextField>, area: gpui::Size<f32>, window: &mut W
         field.set_baseline(Some(line + metrics.ascent));
     });
     let border = ring.map(|color| div().absolute().inset_0().border(px(EDITOR_BORDER)).border_color(color));
-    let text = div().absolute().left(px(EDITOR_INSET)).top_0().w(px(area.width - 2. * EDITOR_INSET)).h(px(area.height));
+    let layout = field_extensions::layout(area.width, area.height, EDITOR_BORDER_ROOM, EDITOR_MARGINS, button.as_slice());
+    let right = if button.is_some() { layout.text_right } else { EDITOR_INSET };
+    let id = gpui::ElementId::from(("editable-table-browse", field.entity_id()));
+    let button = button.zip(layout.holders.first()).and_then(|(button, holder)| field_extensions::render_holder(id, &button, *holder));
+    let text = div().absolute().left(px(EDITOR_INSET)).top_0().w(px((area.width - EDITOR_INSET - right).max(0.))).h(px(area.height));
     div()
         .relative()
         .w(px(area.width))
@@ -498,6 +727,7 @@ fn render_field(field: &Entity<TextField>, area: gpui::Size<f32>, window: &mut W
         .bg(cx.theme().color_or("TextField.background", 0x191A1C))
         .children(border)
         .child(text.child(field.clone()))
+        .children(button)
         .into_any_element()
 }
 
@@ -582,6 +812,69 @@ mod tests {
         cx.simulate_mouse_move(header(90.), MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(header(90.), MouseButton::Left, Modifiers::none());
         assert_eq!(state(cx), (false, Some(0), Some(0)));
+    }
+
+    #[gpui::test]
+    fn keys_in_a_sorted_table(cx: &mut TestAppContext) {
+        struct Words(Vec<&'static str>);
+        impl EditableModel for Words {
+            fn row_count(&self) -> usize {
+                self.0.len()
+            }
+            fn kind(&self, _: usize) -> CellKind {
+                CellKind::Text
+            }
+            fn text(&self, row: usize, _: usize) -> String {
+                self.0[row].to_owned()
+            }
+            fn set_text(&mut self, _: usize, _: usize, _: String) {}
+            fn remove_row(&mut self, row: usize) {
+                self.0.remove(row);
+            }
+        }
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            crate::table::bind_keys(cx);
+        });
+        let model = Rc::new(RefCell::new(Words(vec!["dog", "ape", "doe", "cat", "ant"])));
+        let (shown, sorted, searched) = (model.clone(), model.clone(), model.clone());
+        let (editable, mut cx) = cx.add_window_view(|_, cx| {
+            let mut editable = EditableTable::new(vec![TableColumn::new("Word", 100.)], shown, 25., cx);
+            editable.set_multiple_selection(cx);
+            editable.set_search_text(move |row, _| searched.borrow().0.get(row).map(|&word| word.to_owned()), cx);
+            let compare = move |_: usize, row: usize, other: usize, _: &App| sorted.borrow().0[row].cmp(sorted.borrow().0[other]);
+            let sorting = crate::table_sorting::Sorting::new(|_| true, compare).by(0, false);
+            editable.table().clone().update(cx, |table, cx| table.set_sorting(Some(sorting), cx));
+            editable
+        });
+        let cx = &mut cx;
+        cx.simulate_resize(size(px(200.), px(300.)));
+        cx.update(|window, cx| window.focus(&editable.focus_handle(cx), cx));
+        // The selected words from the top: they are shown as ant, ape, cat, doe, dog.
+        let selected = |cx: &mut gpui::VisualTestContext| -> Vec<&'static str> {
+            editable.read_with(cx, |editable, cx| {
+                let table = editable.table.read(cx);
+                table.selection().rows().map(|place| model.borrow().0[table.row_at_place(place)]).collect()
+            })
+        };
+        cx.simulate_keystrokes("down");
+        assert_eq!(selected(cx), ["ant"]);
+        cx.simulate_keystrokes("down shift-down");
+        assert_eq!(selected(cx), ["ape", "cat"]);
+        cx.simulate_keystrokes("down");
+        assert_eq!(selected(cx), ["doe"]);
+        // While searching, the arrows go through the words that match, round and round.
+        cx.simulate_keystrokes("home");
+        cx.simulate_input("a");
+        cx.simulate_keystrokes("down");
+        assert_eq!(selected(cx), ["ape"]);
+        cx.simulate_keystrokes("down");
+        assert_eq!(selected(cx), ["cat"]);
+        cx.simulate_keystrokes("right down");
+        assert_eq!(selected(cx), ["doe"]);
+        cx.simulate_keystrokes("shift-up");
+        cx.update(|window, cx| editable.update(cx, |editable, cx| editable.remove_selected(window, cx)));
+        assert_eq!((selected(cx), model.borrow().0.clone()), (vec!["dog"], vec!["dog", "ape", "ant"]));
     }
 
     #[test]

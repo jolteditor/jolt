@@ -37,6 +37,7 @@ indexmap = "2"
 log = "0.4"
 roxmltree = "0.21"
 regex = "1"
+encoding_rs = "0.8.44"
 ropey = { version = "1.6", default-features = false, features = ["simd", "cr_lines"] }
 rust-embed = "8"
 serde_json = { version = "1", features = ["preserve_order"] }

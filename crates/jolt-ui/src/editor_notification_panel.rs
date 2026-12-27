@@ -95,6 +95,8 @@ pub struct EditorNotificationPanel {
     /// The links at the right (`createActionLabel`).
     links: Vec<Link>,
     on_close: Option<CloseHandler>,
+    /// Whether it has a gear at the right (`myGearLabel`), with a menu that isn't ported.
+    gear: bool,
     /// From edge to edge between two lines (`SEPARATOR_BORDER`), rather than in the Islands themes' frame.
     flat: bool,
 }
@@ -119,6 +121,7 @@ impl EditorNotificationPanel {
             place: (true, true),
             links: Vec::new(),
             on_close: None,
+            gear: false,
             flat: false,
         }
     }
@@ -164,6 +167,12 @@ impl EditorNotificationPanel {
         self
     }
 
+    /// The gear at the right with a menu that isn't ported (`FileLevelIntentionComponent`).
+    pub fn unported_gear(mut self) -> Self {
+        self.gear = true;
+        self
+    }
+
     /// `setCloseAction`.
     pub fn on_close(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Box::new(handler));
@@ -203,7 +212,13 @@ impl RenderOnce for EditorNotificationPanel {
         let left = side + f32::from(insets.left);
         let right = side + f32::from(insets.right);
         let text_x = left + image.map_or(0., |_| ICON + ICON_TEXT_GAP);
-        let close_width = if self.on_close.is_some() { 2. * LINKS_GAP + ICON } else { 0. };
+        // `myLastPanel`: the gear's label, which is empty without one, and the button.
+        let gear_width = if self.gear { ICON } else { 0. };
+        let close_width = match (self.on_close.is_some(), self.gear) {
+            (true, _) => 2. * LINKS_GAP + ICON + gear_width,
+            (false, true) => LINKS_GAP + ICON,
+            (false, false) => 0.,
+        };
         // The links (`ActionHyperlinkLabel`), against the close button's panel.
         let widths: Vec<f32> = self.links.iter().map(|link| HyperlinkLabel::width(&link.text, window, cx)).collect();
         let mut link_right = right + close_width;
@@ -282,6 +297,11 @@ impl RenderOnce for EditorNotificationPanel {
                 });
             HelpTooltip::new("Close").install_on(button, id, window, cx)
         });
+        let gear = self.gear.then(|| {
+            let gear_right = right + close_width - LINKS_GAP - ICON;
+            let gear = crate::unported::wrap(icon("expui/general/settings.svg"), true);
+            div().absolute().right(px(gear_right)).top(px(icon_y)).child(gear)
+        });
         div()
             .relative()
             .flex_none()
@@ -301,6 +321,7 @@ impl RenderOnce for EditorNotificationPanel {
             .children(image.map(|image| div().absolute().left(px(left)).top(px(icon_y)).child(icon(image))))
             .child(label)
             .children(link_elements)
+            .children(gear)
             .children(close)
     }
 }

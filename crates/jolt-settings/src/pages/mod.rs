@@ -13,6 +13,7 @@ mod editor_general;
 mod tabs;
 pub use tabs::{TabOptions, TabsPage};
 mod diff;
+mod file_encodings;
 mod folding;
 mod font;
 mod general;
@@ -42,6 +43,7 @@ pub use default_exclusions::{DefaultExclusionsPage, ID as DEFAULT_EXCLUSIONS};
 pub use diff::{DiffPage, DiffSettings};
 pub use editor_appearance::{EditorAppearanceOptions, EditorAppearancePage, set_shows_intention_preview, shows_intention_preview};
 pub use editor_general::EditorGeneralPage;
+pub use file_encodings::{FileEncodingsPage, FileIcons};
 pub use folding::CodeFoldingPage;
 pub use font::FontPage;
 pub use general::{GeneralOptions, GeneralPage};
@@ -252,6 +254,7 @@ settings_page!(UpdatesPage, Dsl { set_width preferred_width });
 settings_page!(GitPage, Dsl { set_width preferred_width });
 settings_page!(CommitPage, Dsl { set_width preferred_width });
 settings_page!(DefaultExclusionsPage, Dsl, scrolls_itself: true {});
+settings_page!(FileEncodingsPage, Dsl, scrolls_itself: true { minimum_width });
 settings_page!(InlayHintsPage, Panel, scrolls_itself: true { set_width });
 settings_page!(PostfixTemplatesPage, Panel, scrolls_itself: true { set_width });
 // `Configurable.NoMargin` and `NoScroll`.
@@ -352,7 +355,7 @@ fn create<P: SettingsPage>(new: impl FnOnce(&mut Context<P>) -> P, cx: &mut App)
 }
 
 /// The pages Jolt has ported, but for those of the color scheme ([`color_scheme::PAGES`]).
-const PORTED: [PortedPage; 25] = {
+const PORTED: [PortedPage; 26] = {
     macro_rules! page {
         ($id:expr, $new:expr $(, $hits:expr)?) => {
             PortedPage { id: $id, create: |cx| create($new, cx), search_hits: page!(@ $($hits)?) }
@@ -386,6 +389,7 @@ const PORTED: [PortedPage; 25] = {
         page!(editor_general::ID, EditorGeneralPage::new, editor_general::search_hits),
         page!(code_editing::ID, CodeEditingPage::new, code_editing::search_hits),
         page!(default_exclusions::ID, DefaultExclusionsPage::new, default_exclusions::search_hits),
+        page!(file_encodings::ID, FileEncodingsPage::new, file_encodings::search_hits),
         page!(inlay_hints::ID, InlayHintsPage::new, inlay_hints::search_hits),
         page!(live_templates::ID, LiveTemplatesPage::new, live_templates::search_hits),
         page!(postfix_templates::ID, PostfixTemplatesPage::new, postfix_templates::search_hits),

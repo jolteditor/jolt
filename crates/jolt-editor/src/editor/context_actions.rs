@@ -81,23 +81,52 @@ impl Editor {
         self.action_provider = provider;
     }
 
+    /// Whether anything may be found to do in the text.
+    pub(super) fn may_have_actions(&self) -> bool {
+        self.action_provider.is_some() || !self.own_diagnostics.is_empty() || !self.file_problems.is_empty()
+    }
+
+    /// Asks the provider, whose actions come after the fixes of the problems that it doesn't know of
+    /// (`ShowIntentionsPass.addAvailableFixesForGroups`).
+    fn ask(&self, request: ActionRequest, cx: &mut App) -> Option<gpui::Task<Vec<ContextAction>>> {
+        let is_asked = |problem: &crate::Diagnostic| match &request {
+            ActionRequest::Problem(range, message) => (&problem.range, &problem.message) == (range, message),
+            ActionRequest::Fixes(offset) | ActionRequest::All(offset, _) => (problem.range.start..=problem.range.end).contains(offset),
+        };
+        let mut found: Vec<_> = match &request {
+            ActionRequest::All(..) => self.file_problems.iter().flat_map(|problem| problem.fixes.clone()).collect(),
+            _ => Vec::new(),
+        };
+        found.extend(self.own_fix.clone().filter(|_| self.own_diagnostics.iter().any(is_asked)));
+        let others = self.action_provider.clone().and_then(|provider| provider(request, cx));
+        if found.is_empty() {
+            return others;
+        }
+        Some(cx.spawn(async move |_| {
+            if let Some(others) = others {
+                found.extend(others.await);
+            }
+            found
+        }))
+    }
+
     /// Asks for all that can be done at the caret.
     pub fn context_actions(&self, cx: &mut App) -> Option<gpui::Task<Vec<ContextAction>>> {
         let caret = self.caret_offset();
         let selected = self.selection().map(|(start, end)| self.char_index(start)..self.char_index(end));
-        self.action_provider.clone()?(ActionRequest::All(caret, selected.unwrap_or(caret..caret)), cx)
+        self.ask(ActionRequest::All(caret, selected.unwrap_or(caret..caret)), cx)
     }
 
     /// Asks for the fixes of a problem.
     pub fn problem_fixes(&self, problem: &crate::Diagnostic, cx: &mut App) -> Option<gpui::Task<Vec<ContextAction>>> {
-        self.action_provider.clone()?(ActionRequest::Problem(problem.range.clone(), problem.message.clone()), cx)
+        self.ask(ActionRequest::Problem(problem.range.clone(), problem.message.clone()), cx)
     }
 
     /// Asks for the first fix of the problem at `offset`: of its worst problems, which are the ones a
     /// popup shows.
     pub(super) fn first_fix(&self, offset: usize, cx: &mut App) -> Option<gpui::Task<Option<ContextAction>>> {
         let worst = self.severity_at(offset)?;
-        let found = self.action_provider.clone()?(ActionRequest::Fixes(offset), cx)?;
+        let found = self.ask(ActionRequest::Fixes(offset), cx)?;
         Some(cx.spawn(async move |_| found.await.into_iter().find(|action| action.fixes == Some(worst))))
     }
 

@@ -6,6 +6,8 @@
 
 //! A text field for a path, with a button in it that opens the system's chooser (`TextFieldWithBrowseButton`).
 
+use std::path::PathBuf;
+
 use gpui::{App, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, RenderOnce, SharedString, Window, div};
 
 use crate::field_extensions::Extension;
@@ -19,6 +21,28 @@ use crate::text_field::TextField;
 pub enum Browse {
     File,
     Folder,
+    /// A file or a folder; where the system's chooser can't have both, a file.
+    Any,
+}
+
+/// Opens the system's chooser for one path, or for `several`; `chosen` gets them, unless it is cancelled.
+pub fn choose_paths(
+    what: Browse,
+    several: bool,
+    prompt: Option<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+    chosen: impl FnOnce(Vec<PathBuf>, &mut Window, &mut App) + 'static,
+) {
+    let folder = what == Browse::Folder || what == Browse::Any && cx.can_select_mixed_files_and_dirs();
+    let options = gpui::PathPromptOptions { files: what != Browse::Folder, directories: folder, multiple: several, prompt };
+    let paths = cx.prompt_for_paths(options);
+    window
+        .spawn(cx, async move |cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            cx.update(|window, cx| chosen(paths, window, cx)).ok();
+        })
+        .detach();
 }
 
 /// `BrowseFolderRunnable`: opens the system's chooser, with `prompt` on its button, and puts the path chosen into `field`; `then`
@@ -31,23 +55,16 @@ pub fn browse(
     cx: &mut App,
     then: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
-    let folder = what == Browse::Folder;
-    let chosen = cx.prompt_for_paths(gpui::PathPromptOptions { files: !folder, directories: folder, multiple: false, prompt });
     let field = field.clone();
-    window
-        .spawn(cx, async move |cx| {
-            let Ok(Ok(Some(paths))) = chosen.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            cx.update(|window, cx| {
-                field.update(cx, |field, cx| {
-                    field.set_text(&path.display().to_string(), cx);
-                    field.move_to_end(cx);
-                });
-                then(window, cx);
-            })
-            .ok();
-        })
-        .detach();
+    let chosen = move |paths: Vec<PathBuf>, window: &mut Window, cx: &mut App| {
+        let Some(path) = paths.into_iter().next() else { return };
+        field.update(cx, |field, cx| {
+            field.set_text(&path.display().to_string(), cx);
+            field.move_to_end(cx);
+        });
+        then(window, cx);
+    };
+    choose_paths(what, false, prompt, window, cx, chosen);
 }
 
 /// The browse button's shortcut (`ComponentWithBrowseButton`), as its tooltip shows it.
@@ -58,6 +75,14 @@ pub(crate) fn shortcut_text() -> String {
 /// Whether a key is the browse button's shortcut.
 pub(crate) fn is_shortcut(event: &KeyDownEvent) -> bool {
     event.keystroke.key == "enter" && event.keystroke.modifiers == gpui::Modifiers::shift()
+}
+
+/// The button after a field's text, which runs `choose`; a disabled one has nothing to run.
+pub(crate) fn button(choose: Option<impl Fn(&mut Window, &mut App) + 'static>, cx: &App) -> Extension {
+    // `ComponentWithBrowseButton.getTooltip`.
+    let text = ActionTexts::message("messages.UIBundle", "component.with.browse.button.browse.button.tooltip.text", &[], cx);
+    let tooltip = HelpTooltip::new(format!("{} ({})", text.unwrap_or_else(|| "Browse\u{2026}".into()), shortcut_text()));
+    Extension::browse(tooltip, choose)
 }
 
 #[derive(IntoElement)]
@@ -78,10 +103,7 @@ impl RenderOnce for BrowseField {
         let enabled = self.field.read(cx).is_enabled();
         let (field, what) = (self.field.clone(), self.what);
         let choose = move |window: &mut Window, cx: &mut App| browse(&field, what, None, window, cx, |_, _| {});
-        // `ComponentWithBrowseButton.getTooltip`.
-        let text = ActionTexts::message("messages.UIBundle", "component.with.browse.button.browse.button.tooltip.text", &[], cx);
-        let tooltip = HelpTooltip::new(format!("{} ({})", text.unwrap_or_else(|| "Browse\u{2026}".into()), shortcut_text()));
-        let button = Extension::browse(tooltip, enabled.then(|| choose.clone()));
+        let button = button(enabled.then(|| choose.clone()), cx);
         let field = BorderedField::new(self.field, self.width).with_extension(button);
         div()
             .capture_key_down(move |event, window, cx| {

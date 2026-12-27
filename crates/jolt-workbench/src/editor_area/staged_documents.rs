@@ -36,9 +36,7 @@ impl Staged {
 
     /// None for a file that isn't text.
     pub fn document(&self) -> Option<Arc<Document>> {
-        let mut document = decode(&self.bytes)?;
-        document.set_language(&self.path);
-        Some(Arc::new(document))
+        decode(&self.bytes, &self.path).map(Arc::new)
     }
 }
 
@@ -255,14 +253,16 @@ impl EditorArea {
                     return failed(error);
                 }
             }
-            match document.repository.write_staged(path, &document.file, &document.state.format.encode(&text)) {
+            document.state.format = document.state.format.for_writing(&text);
+            let bytes = document.state.bytes_for(&text);
+            match document.repository.write_staged(path, &document.file, &bytes) {
                 Ok(file) => document.file = file,
                 Err(error) => {
                     document.state.failed = true;
                     return failed(error);
                 }
             }
-            document.state = FileState::new(text);
+            document.state.written(text, &bytes);
             cx.emit(EditorAreaEvent::VcsChanged);
         }
         editor.update(cx, |editor, cx| editor.saved(is_active, cx));

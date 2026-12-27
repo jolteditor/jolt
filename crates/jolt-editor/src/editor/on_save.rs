@@ -179,7 +179,8 @@ impl Editor {
     /// `reloadFromDisk`: takes the text that the file has now, as a change that can be undone. The carets stay on their
     /// lines, wherever these went (`CaretImpl`'s `translateLineViaDiff`), and the view where it is.
     pub fn reload(&mut self, new: &Document, cx: &mut Context<Self>) {
-        std::sync::Arc::make_mut(&mut self.document).format = new.format;
+        let document = std::sync::Arc::make_mut(&mut self.document);
+        (document.format, document.detected, document.misread) = (new.format, new.detected, new.misread.clone());
         let (old, new) = (self.document.contents(), new.contents());
         if old != new {
             let hunks = crate::line_status::compute(&old, &new);

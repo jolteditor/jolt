@@ -9,6 +9,8 @@ mod change_theme;
 pub mod commit_message_inspections;
 pub mod default_exclusions;
 mod dialog;
+pub mod encoding_choice;
+pub mod encodings;
 mod font_families;
 mod form;
 mod keyboard_shortcut_dialog;
@@ -47,8 +49,8 @@ pub use annotations::{AnnotationColors, AnnotationSettings, ShortNameType};
 pub use change_theme::change_theme_if_necessary;
 pub use dialog::SettingsDialog;
 pub use pages::{
-    AppearanceOptions, DiffSettings, GeneralOptions, GitOptions, LIVE_TEMPLATES, MainMenuMode, NavBarLocation, STICKY_LINES, UPDATES,
-    UpdateOptions, UpdateService, edit_live_template, edit_postfix_template, save_as_live_template, set_shows_intention_preview,
+    AppearanceOptions, DiffSettings, FileIcons, GeneralOptions, GitOptions, LIVE_TEMPLATES, MainMenuMode, NavBarLocation, STICKY_LINES,
+    UPDATES, UpdateOptions, UpdateService, edit_live_template, edit_postfix_template, save_as_live_template, set_shows_intention_preview,
     shows_breadcrumbs_for, shows_intention_preview,
 };
 pub use storage::{
@@ -66,6 +68,12 @@ const OPEN_TRIES: usize = 250;
 struct OpenDialog(Option<WindowHandle<SettingsDialog>>);
 
 impl Global for OpenDialog {}
+
+/// The window of the Settings dialog, if it is open.
+pub fn dialog_window(cx: &mut App) -> Option<gpui::AnyWindowHandle> {
+    let handle = gpui::AnyWindowHandle::from(cx.default_global::<OpenDialog>().0?);
+    cx.windows().contains(&handle).then_some(handle)
+}
 
 /// The project the dialog edits the settings of: its folder, for project-level pages such as Git's.
 #[derive(Clone, Default)]

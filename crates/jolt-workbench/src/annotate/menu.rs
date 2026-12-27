@@ -308,7 +308,7 @@ impl FileAnnotation {
             let start = index.and_then(|_| {
                 let text = repository.file_content(&revision, &repository.root().join(&path)).ok();
                 let text = text.or_else(|| std::fs::read(&file).ok())?;
-                let text = String::from_utf8_lossy(&text);
+                let text = crate::encodings::text_of_revision(&text, &file);
                 let is_of_commit =
                     |line: usize| lines.get(line).and_then(Option::as_ref).is_some_and(|line| line.commit.hash == commit.hash);
                 LineContext::of(&text.lines().collect::<Vec<_>>(), line, is_of_commit)

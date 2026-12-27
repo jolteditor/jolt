@@ -3,8 +3,7 @@
 // - platform/platform-impl/src/com/intellij/ide/actions/ToggleReadOnlyAttributeAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/CloseProjectsActionBase.kt
 // - platform/platform-impl/src/com/intellij/ide/actions/CloseProjectAction.kt
-// - platform/platform-impl/src/com/intellij/openapi/editor/actions/AddBomAction.java
-// - platform/platform-impl/src/com/intellij/openapi/editor/actions/RemoveBomAction.java
+// - platform/platform-impl/src/com/intellij/openapi/vfs/encoding/AddBomAction.java
 // - platform/editor-ui-ex/src/com/intellij/codeStyle/AbstractConvertLineSeparatorsAction.java
 // - platform/lang-impl/src/com/intellij/openapi/wm/impl/ProjectWindowActionGroup.kt
 
@@ -14,7 +13,7 @@ use super::*;
 use crate::bookmarks::{Bookmark, BookmarkContext, BookmarkState};
 use crate::layout_code::Step;
 use crate::main_menu::{FileState, PROJECT_ACTION, separator_of};
-use jolt_editor::document::{Encoding, FileFormat};
+use jolt_editor::document::FileFormat;
 use jolt_ui::notification_balloon::NotificationType;
 
 /// The actions that run on the current file as they do from its popup menu.
@@ -151,13 +150,11 @@ impl Workbench {
                     notify(window, Notification::new("System Messages", "Error", error, NotificationType::Error), cx);
                 }
             }
-            "AddBom" => self.change_formats(
-                paths,
-                |format| if format.encoding == Encoding::Utf8 { FileFormat { encoding: Encoding::Utf8Bom, ..format } } else { format },
-                window,
-                cx,
-            ),
-            "RemoveBom" => self.remove_boms(paths, window, cx),
+            "AddBom" => self.change_formats(paths, |format| FileFormat { bom: format.bom || format.can_have_bom(), ..format }, window, cx),
+            "RemoveBom" => {
+                let files = self.files_under(paths);
+                self.editors.update(cx, |editors, cx| editors.remove_boms(files, window, cx));
+            }
             select_in::ACTION | crate::file_path_popup::ACTION => {
                 let Some(path) = paths.first() else { return false };
                 let (context, place) = (self.file_context(path.clone(), cx), self.file_popup_place(window, cx));
@@ -227,32 +224,6 @@ impl Workbench {
     ) {
         for path in self.files_under(paths) {
             self.editors.update(cx, |editors, cx| editors.change_format(&path, &change, window, cx));
-        }
-    }
-
-    /// `RemoveBomAction`. Files in UTF-16 need theirs (`CharsetToolkit.getMandatoryBom`).
-    fn remove_boms(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let mut mandatory = Vec::new();
-        for path in self.files_under(paths) {
-            let format = self.editors.update(cx, |editors, cx| {
-                let plain = |format: FileFormat| match format.encoding {
-                    Encoding::Utf8Bom => FileFormat { encoding: Encoding::Utf8, ..format },
-                    _ => format,
-                };
-                editors.change_format(&path, plain, window, cx)
-            });
-            if format.is_some_and(|format| matches!(format.encoding, Encoding::Utf16Le | Encoding::Utf16Be)) {
-                mandatory.push(path.file_name().unwrap_or_default().to_string_lossy().into_owned());
-            }
-        }
-        if !mandatory.is_empty() {
-            let count = mandatory.len().to_string();
-            let text = |key: &str, args: &[&str]| {
-                jolt_ui::popup_menu::ActionTexts::message("messages.IdeBundle", key, args, cx).unwrap_or_default()
-            };
-            let title = text("notification.title.was.unable.to.remove.bom.in", &[&count]);
-            let content = text("notification.content.mandatory.bom.br", &[&count, &mandatory.join("<br/>    ")]);
-            notify(window, Notification::new("Failed to remove BOM", title, content, NotificationType::Error), cx);
         }
     }
 

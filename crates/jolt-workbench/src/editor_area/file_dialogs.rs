@@ -80,8 +80,8 @@ impl Render for ConflictMessage {
 /// builder's actions in the order they were added, and macOS sorts them by `MAC_ACTION_ORDER`
 /// (Cancel's -10, a plain action's 0, OK's `DEFAULT_ACTION_ORDER`), keeping the order of equals.
 /// Each is the button's text and its index among the actions as added.
-fn south_order(actions: &[(&'static str, i32)]) -> Vec<(&'static str, usize)> {
-    let mut order: Vec<(&'static str, usize)> = actions.iter().enumerate().map(|(index, (text, _))| (*text, index)).collect();
+pub(super) fn south_order<'a>(actions: &[(&'a str, i32)]) -> Vec<(&'a str, usize)> {
+    let mut order: Vec<(&'a str, usize)> = actions.iter().enumerate().map(|(index, (text, _))| (*text, index)).collect();
     if cfg!(target_os = "macos") {
         order.sort_by_key(|&(_, index)| actions[index].1);
     }
@@ -90,7 +90,7 @@ fn south_order(actions: &[(&'static str, i32)]) -> Vec<(&'static str, usize)> {
 
 /// `DialogWrapper.DEFAULT_ACTION_ORDER` and the Cancel action's `MAC_ACTION_ORDER`.
 const OK_ORDER: i32 = 100;
-const CANCEL_ORDER: i32 = -10;
+pub(super) const CANCEL_ORDER: i32 = -10;
 
 /// `ConflictResolverDialog.askReloadFromDisk`: the file cache conflict for `path` (its
 /// presentable URL), whose document `editor` shows and whose disk text is `disk`. Load File

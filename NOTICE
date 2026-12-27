@@ -44,6 +44,12 @@ They are licensed under the MIT License (see each package). The rules for the la
 nvim-treesitter (https://github.com/nvim-treesitter/nvim-treesitter), licensed under the Apache
 License, Version 2.0.
 
+Texts in the encodings of the WHATWG Encoding Standard are read and written with encoding_rs
+(https://github.com/hsivonen/encoding_rs), a Cargo dependency of crates/jolt-editor.
+Copyright Mozilla Foundation
+It is licensed under the Apache License, Version 2.0, or the MIT License, and its data derived from the standard
+(Copyright WHATWG) under the BSD 3-Clause License.
+
 Markdown in documentation is read with pulldown-cmark (https://github.com/pulldown-cmark/pulldown-cmark),
 a Cargo dependency of crates/jolt-ui.
 Copyright 2015 Google Inc. All rights reserved.

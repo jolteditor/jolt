@@ -65,7 +65,7 @@ pub fn bind_keys(cx: &mut App) {
 /// The default renderer's `JLabel` border merged with `JBTableHeader`'s indent
 /// (`JBUI.Borders.empty(0, 8)`): the header text's left inset.
 const HEADER_TEXT_INSET: f32 = 8.;
-/// Table.cellNoFocusBorder (Darcula and IntelliJ themes).
+/// `Table.cellNoFocusBorder` (Darcula and IntelliJ themes), at the sides.
 pub const CELL_INSET: f32 = 3.;
 /// Its top and bottom.
 const CELL_INSET_TOP: f32 = 2.;
@@ -730,6 +730,17 @@ impl Table {
         }
     }
 
+    /// `TableColumn.setMinWidth` for each column, which its preferred width isn't below either.
+    pub fn set_least_widths(&mut self, least: &[f32], cx: &mut Context<Self>) {
+        for (column, least) in self.columns.iter_mut().zip(least) {
+            if column.min_width != *least {
+                column.min_width = *least;
+                column.preferred_width = column.preferred_width.max(*least);
+                cx.notify();
+            }
+        }
+    }
+
     /// `setEnabled`: a disabled table takes no input, its text and its header's grey.
     pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.enabled = enabled;
@@ -779,6 +790,20 @@ impl Table {
         self.selection.min().map(|place| self.row_at_place(place))
     }
 
+    /// Whether the popup with the text to search for is open.
+    pub fn is_searching(&self) -> bool {
+        self.speed_search.is_active()
+    }
+
+    pub fn end_search(&mut self, cx: &mut Context<Self>) {
+        self.hide_search(cx);
+    }
+
+    /// Whether several rows can be selected.
+    pub fn is_multiple(&self) -> bool {
+        self.multiple
+    }
+
     /// The places of the selected rows, with their anchor and lead.
     pub fn selection(&self) -> &ListSelection {
         &self.selection
@@ -806,6 +831,19 @@ impl Table {
             self.scroll_handle.scroll_to_item(row, ScrollStrategy::Nearest);
         }
         self.set_selection(row.map_or_else(ListSelection::new, ListSelection::single), cx);
+    }
+
+    /// `TableUtil.selectRows` and `scrollSelectionToVisible`: selects rows, and shows the first of them.
+    pub fn select_rows(&mut self, rows: &[usize], cx: &mut Context<Self>) {
+        let mut selection = ListSelection::new();
+        for &row in rows.iter().filter(|row| **row < self.row_count) {
+            let place = self.place_of_row(row);
+            selection.add_interval(place, place);
+        }
+        if let Some(first) = selection.min() {
+            self.scroll_handle.scroll_to_item(first, ScrollStrategy::Nearest);
+        }
+        self.set_selection(selection, cx);
     }
 
     fn set_selection(&mut self, selection: ListSelection, cx: &mut Context<Self>) {
@@ -1622,7 +1660,8 @@ impl Table {
         // active.
         let focused = self.look.selection_focused
             || (self.look.always_focused && crate::popup_window::is_active(window, cx))
-            || crate::popup_window::contains_focus(&self.focus_handle, window, cx);
+            // Not when a cell's editor has it.
+            || crate::popup_window::has_focus(&self.focus_handle, window);
         let widths = self.column_widths(size.width);
         self.widths.clone_from(&widths);
         let header = self.look.header.then(|| self.render_header(&widths, window, cx));

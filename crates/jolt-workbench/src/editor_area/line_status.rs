@@ -102,6 +102,13 @@ impl EditorArea {
         self.show_bookmarks(path, cx);
     }
 
+    /// Reads a file's bases again, whose encoding is the file's (`LineStatusTrackerManager`: `VirtualFile.PROP_ENCODING`).
+    pub(super) fn reload_line_status_base(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.line_status.bases.remove(path);
+        self.line_status.staged.remove(path);
+        self.refresh_line_status(path, cx);
+    }
+
     /// Recomputes a file's markers against its base, reading the base first if it has none yet. Then the document is saved if it has
     /// no changes any more.
     pub(super) fn refresh_line_status(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -365,14 +372,14 @@ fn base_of(path: &Path) -> Option<Option<Arc<String>>> {
     let repository = jolt_git::Repository::discover(path)?;
     repository.is_tracked(path).then(|| {
         let bytes = repository.file_content("HEAD", &repository.last_commit_path(path)).ok()?;
-        Some(Arc::new(String::from_utf8_lossy(&bytes).into_owned()))
+        Some(Arc::new(crate::encodings::text_of_revision(&bytes, path)))
     })
 }
 
 /// The file's content in the index, or none for a file that isn't there.
 fn load_staged(path: &Path) -> Option<Arc<String>> {
     let staged = super::staged_documents::Staged::read(&jolt_git::Repository::discover(path)?, path).ok()??;
-    Some(Arc::new(String::from_utf8_lossy(&staged.bytes).into_owned()))
+    Some(Arc::new(crate::encodings::text_of_revision(&staged.bytes, path)))
 }
 
 /// Whether a file's text is the same in `HEAD` (`VcsFacadeImpl.hasChanges`).

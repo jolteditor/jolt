@@ -19,8 +19,9 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::SystemTime;
 
 use gpui::App;
+use jolt_editor::charset::Charset;
 use jolt_editor::code_style::{CodeStyle, CodeStylesChanged};
-use jolt_editor::document::{Encoding, Endings};
+use jolt_editor::document::Endings;
 use jolt_settings::ProjectProperties;
 
 use file::ConfigFile;
@@ -184,11 +185,13 @@ fn apply(properties: &HashMap<String, String>, language: Option<&str>, style: &m
         "crlf" => Some(Endings::Crlf),
         _ => None,
     });
-    style.encoding = value("charset").and_then(|charset| match charset.as_str() {
-        "utf-8" => Some(Encoding::Utf8),
-        "utf-8-bom" => Some(Encoding::Utf8Bom),
-        "utf-16be" => Some(Encoding::Utf16Be),
-        "utf-16le" => Some(Encoding::Utf16Le),
+    // `ConfigEncodingCharsetUtil`.
+    style.charset = value("charset").and_then(|charset| match charset.as_str() {
+        "latin1" => Some((Charset::ISO_8859_1, false)),
+        "utf-8" => Some((Charset::UTF_8, false)),
+        "utf-8-bom" => Some((Charset::UTF_8, true)),
+        "utf-16be" => Some((Charset::UTF_16BE, true)),
+        "utf-16le" => Some((Charset::UTF_16LE, true)),
         _ => None,
     });
     style.strips_spaces = flag("trim_trailing_whitespace");
@@ -295,6 +298,11 @@ pub(crate) fn indent_source(path: &Path) -> IndentSource {
     if rejected || state.detects_indents(path) { IndentSource::Text { rejected } } else { IndentSource::Language }
 }
 
+/// Whether the file at `path` is in a project that uses the files, or in none (`Utils.isEnabledFor`).
+pub(crate) fn is_active_for(path: &Path) -> bool {
+    state().project_of(path).is_none_or(|project| project.enabled)
+}
+
 /// Whether there are files for one at `path` that don't count because the project doesn't use them.
 pub(crate) fn is_disabled_for(path: &Path) -> bool {
     let mut state = state();
@@ -342,7 +350,10 @@ mod tests {
             "a.md",
         );
         assert_eq!((found.right_margin, found.endings), (Some(80), Some(Endings::Crlf)));
-        assert_eq!((found.encoding, found.strips_spaces, found.ensures_line_break), (Some(Encoding::Utf16Le), Some(false), Some(false)));
+        assert_eq!(
+            (found.charset, found.strips_spaces, found.ensures_line_break),
+            (Some((Charset::UTF_16LE, true)), Some(false), Some(false))
+        );
         assert_eq!(style("[*]\nmax_line_length = off\n", "a").right_margin, Some(MAX_RIGHT_MARGIN));
         assert_eq!(style("[*.c]\nmax_line_length = 80\n", "a"), CodeStyle::default());
     }

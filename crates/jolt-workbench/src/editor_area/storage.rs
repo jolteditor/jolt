@@ -7,9 +7,13 @@
 
 use jolt_editor::{
     Document,
-    document::{CONTENT_LOAD_LIMIT, FileFormat, decode},
+    charset::{Charset, Detected, detected},
+    document::{CONTENT_LOAD_LIMIT, FileFormat, decode, decode_in},
 };
+use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
+    cell::RefCell,
     collections::BTreeSet,
     fs,
     io::{self, Write},
@@ -139,6 +143,16 @@ pub(super) struct FileState {
     pub saved: Arc<Document>,
     pub original: FileFormat,
     pub format: FileFormat,
+    /// What in the file told its encoding (`LoadTextUtil.AutoDetectionReason`).
+    pub detected: Option<Detected>,
+    /// The file's bytes, if the text doesn't give them again: it was read in a wrong encoding.
+    pub misread: Option<Arc<[u8]>>,
+    /// Whether a file that was read in a wrong encoding is in the system's.
+    pub fits_system: bool,
+    /// The encoding that a text says it is in, for the last text asked about.
+    declared: RefCell<Option<(Arc<Document>, Option<Charset>)>>,
+    /// The text and the encoding whose characters were compared last, and the comparison if it goes on.
+    pub checked: Option<(Arc<Document>, Charset, gpui::Task<()>)>,
     pub dirty: bool,
     pub recovered: bool,
     pub recovery: Arc<Recovery>,
@@ -151,9 +165,15 @@ pub(super) struct FileState {
 
 impl FileState {
     pub fn new(saved: Arc<Document>) -> Self {
+        let fits = |bytes: &Arc<[u8]>| decode_in(bytes, jolt_settings::encodings::system()).misread.is_none();
         Self {
+            fits_system: saved.misread.as_ref().is_some_and(fits),
+            declared: Default::default(),
+            checked: None,
             original: saved.format,
-            format: saved.wanted_format(saved.format),
+            format: crate::encodings::wanted_format(&saved, saved.format),
+            detected: saved.detected,
+            misread: saved.misread.clone(),
             saved,
             dirty: false,
             recovered: false,
@@ -164,7 +184,7 @@ impl FileState {
     }
     pub fn changed(&mut self, doc: &Document) {
         // What a new file is to be isn't a change.
-        let is_usual = [self.original, self.saved.wanted_format(self.original)].contains(&self.format);
+        let is_usual = [self.original, crate::encodings::wanted_format(&self.saved, self.original)].contains(&self.format);
         self.dirty = self.recovered || !is_usual || !self.saved.same_text(doc);
         if !self.dirty {
             self.clear();
@@ -172,6 +192,47 @@ impl FileState {
     }
     pub fn clear(&mut self) {
         self.recovery.clear();
+    }
+
+    /// The encoding that `text`, the file's, says it is in.
+    pub fn declared(&self, text: &Arc<Document>) -> Option<Charset> {
+        let mut last = self.declared.borrow_mut();
+        if let Some((_, declared)) = last.as_ref().filter(|(of, _)| Arc::ptr_eq(of, text)) {
+            return *declared;
+        }
+        let declared = text.declared_charset();
+        *last = Some((text.clone(), declared));
+        declared
+    }
+
+    /// The bytes that the text was read from, or last saved as.
+    pub fn bytes(&self) -> Cow<'_, [u8]> {
+        self.misread.as_deref().map_or_else(|| self.original.encode(&self.saved).into(), Cow::Borrowed)
+    }
+
+    /// What to write for `doc`. The bytes of a text in a wrong encoding stay while only their byte order mark changes, as adding or
+    /// removing that doesn't come with the text in IntelliJ either.
+    pub fn bytes_for(&self, doc: &Document) -> Vec<u8> {
+        let (from, to) = (self.original, self.format);
+        match &self.misread {
+            Some(bytes) if (from.charset, from.endings) == (to.charset, to.endings) && self.saved.same_text(doc) => {
+                let bom = |format: FileFormat| format.charset.possible_bom().filter(|_| format.bom).unwrap_or_default();
+                [bom(to), bytes.strip_prefix(bom(from)).unwrap_or(bytes)].concat()
+            }
+            _ => to.encode(doc),
+        }
+    }
+
+    /// `doc` was written as `bytes`.
+    pub fn written(&mut self, doc: Arc<Document>, bytes: &[u8]) {
+        (self.detected, self.misread) = (detected(bytes), None);
+        self.saved = doc;
+        self.failed = false;
+        self.original = self.format;
+        self.recovered = false;
+        self.kept_over = None;
+        self.dirty = false;
+        self.clear();
     }
 }
 
@@ -194,10 +255,11 @@ impl Recovery {
         if self.revision.load(Ordering::SeqCst) != revision {
             return Ok(());
         }
-        let bytes = format.encode(doc);
+        // In UTF-8, as the file's own encoding may lack characters of the text.
+        let text = FileFormat { charset: Charset::UTF_8, bom: false, ..format }.encode(doc);
         let mut slot = self.journal.lock().unwrap();
         if self.revision.load(Ordering::SeqCst) == revision {
-            *slot = Some(Journal::store(dir, slot.as_ref(), path, &bytes)?);
+            *slot = Some(Journal::store(dir, slot.as_ref(), path, format, &text)?);
         }
         Ok(())
     }
@@ -217,13 +279,13 @@ pub(super) struct Journal {
 }
 
 impl Journal {
-    pub fn store(dir: &Path, previous: Option<&Self>, path: &Path, bytes: &[u8]) -> io::Result<Self> {
+    pub fn store(dir: &Path, previous: Option<&Self>, path: &Path, format: FileFormat, text: &[u8]) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
         let mut temp = NamedTempFile::new_in(dir)?;
         temp.as_file().try_lock()?;
-        serde_json::to_writer(&mut temp, path)?;
+        serde_json::to_writer(&mut temp, &json!({ "path": path, "charset": format.charset.name(), "bom": format.bom }))?;
         temp.write_all(b"\n")?;
-        temp.write_all(bytes)?;
+        temp.write_all(text)?;
         let target = previous.map(|j| j.path.clone()).unwrap_or_else(|| temp.path().with_extension("recovery"));
         // Not `persist`: on Windows it can't replace the previous snapshot, which is still open for its lock.
         let (file, temp) = temp.keep()?;
@@ -249,12 +311,25 @@ impl Journal {
                 let mut bytes = vec![];
                 file.read_to_end(&mut bytes).ok()?;
                 let n = bytes.iter().position(|b| *b == b'\n')?;
-                let target: PathBuf = serde_json::from_slice(&bytes[..n]).ok()?;
-                if !target.is_absolute() {
-                    return None;
-                }
-                let mut doc = decode(&bytes[n + 1..])?;
-                doc.set_language(&target);
+                let header: Value = serde_json::from_slice(&bytes[..n]).ok()?;
+                let bytes = &bytes[n + 1..];
+                let path_in = |value: &Value| Some(PathBuf::from(value.as_str()?)).filter(|path| path.is_absolute());
+                let (target, doc) = match &header {
+                    // As it was before there were other encodings than Unicode's.
+                    Value::String(_) => {
+                        let target = path_in(&header)?;
+                        let doc = decode(bytes, &target)?;
+                        (target, doc)
+                    }
+                    _ => {
+                        let target = path_in(&header["path"])?;
+                        let mut doc = decode_in(bytes, Charset::UTF_8);
+                        doc.format.charset = Charset::named(header["charset"].as_str()?)?;
+                        doc.format.bom = header["bom"].as_bool()?;
+                        doc.set_language(&target);
+                        (target, doc)
+                    }
+                };
                 let doc = Arc::new(doc);
                 Some((target, doc, Self { path, _lock: file }))
             })
@@ -305,6 +380,23 @@ mod tests {
     }
 
     #[test]
+    fn a_text_in_a_wrong_encoding() {
+        let bytes = b"caf\xe9\n";
+        let read = Arc::new(decode_in(bytes, Charset::UTF_8));
+        let mut file = FileState::new(read.clone());
+        assert_eq!(&*file.bytes(), bytes);
+        file.format.bom = true;
+        assert_eq!(file.bytes_for(&read), b"\xef\xbb\xbfcaf\xe9\n");
+        // What couldn't be read is lost once the text is saved, as in IntelliJ.
+        let edit = Arc::new(Document::from_text("a caf\u{fffd}\n"));
+        let written = file.bytes_for(&edit);
+        assert_eq!(written, "\u{feff}a caf\u{fffd}\n".as_bytes());
+        file.written(edit, &written);
+        assert!(file.misread.is_none() && file.detected == Some(Detected::Bom));
+        assert_eq!(&*file.bytes(), written);
+    }
+
+    #[test]
     fn detects_same_size_and_deleted_conflicts() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("text");
@@ -352,8 +444,9 @@ mod tests {
     fn recovery_skips_live_editors_and_retains_latest_snapshot() {
         let d = tempfile::tempdir().unwrap();
         let path = d.path().join("doc");
-        let a = Journal::store(d.path(), None, &path, b"one").unwrap();
-        let b = Journal::store(d.path(), Some(&a), &path, b"two").unwrap();
+        let format = FileFormat { charset: Charset::ISO_8859_1, ..Default::default() };
+        let a = Journal::store(d.path(), None, &path, format, b"one").unwrap();
+        let b = Journal::store(d.path(), Some(&a), &path, format, "tw\u{f6} \u{2603}\r\n".as_bytes()).unwrap();
         assert!(Journal::load(d.path()).is_empty());
         drop(b);
         // A process another test is starting shares the lock for a moment, from its fork to its exec.
@@ -365,7 +458,8 @@ mod tests {
         });
         let (file, doc, journal) = recovered.unwrap();
         assert_eq!(file, path);
-        assert_eq!(doc.contents(), "two");
+        assert_eq!(doc.contents(), "tw\u{f6} \u{2603}\n");
+        assert_eq!(doc.format, FileFormat { endings: jolt_editor::document::Endings::Crlf, ..format });
         assert!(!path.exists());
         journal.delete();
         assert!(Journal::load(d.path()).is_empty());

@@ -109,7 +109,7 @@ pub(crate) async fn texts(targets: &[Target], editors: &WeakEntity<EditorArea>, 
     }
     let read = cx.background_spawn(async move {
         let read = |path: PathBuf| {
-            let document = jolt_editor::document::decode(&std::fs::read(&path).ok()?)?;
+            let document = jolt_editor::document::decode(&std::fs::read(&path).ok()?, &path)?;
             Some((path, document.rope().clone()))
         };
         unread.into_iter().filter_map(read).collect::<Vec<_>>()

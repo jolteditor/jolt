@@ -9,8 +9,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ElementId, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, Bounds, ElementId, FocusHandle, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point, RenderOnce,
+    SharedString, Size, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use crate::button::{SMALL_INSETS, small_body, take_focus, with_focus};
@@ -27,6 +27,9 @@ const ICON: f32 = 16.;
 /// `AbstractButton.iconTextGap`.
 const ICON_TEXT_GAP: f32 = 4.;
 
+/// `createCustomComponent`: the room at the button's sides in its panel.
+pub(crate) const PANEL_INSET: f32 = 3.;
+
 type OpenHandler = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
@@ -37,6 +40,11 @@ pub struct ComboBoxButton {
     icon_gap: bool,
     text: SharedString,
     enabled: bool,
+    /// The size of the table's cell that it fills.
+    cell: Option<Size<f32>>,
+    focus: Option<FocusHandle>,
+    /// Whether it opens as soon as it shows, by the press that put it into a cell.
+    opens: Option<Rc<Cell<bool>>>,
     on_open: OpenHandler,
 }
 
@@ -49,12 +57,20 @@ impl ComboBoxButton {
         on_open: impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static,
     ) -> Self {
         let icon_gap = icon.is_some();
-        Self { id: id.into(), icon, icon_gap, text: text.into(), enabled: true, on_open: Rc::new(on_open) }
+        let (id, text, on_open) = (id.into(), text.into(), Rc::new(on_open));
+        Self { id, icon, icon_gap, text, enabled: true, cell: None, focus: None, opens: None, on_open }
     }
 
     /// Without an icon it has `EmptyIcon.ICON_0`, which has no room of its own, but the gap to the text.
     pub fn with_icon_gap(mut self) -> Self {
         self.icon_gap = true;
+        self
+    }
+
+    /// As the editor of a table's cell of this size, with the focus handle `focus`. It opens at once while `opens` is set, which it
+    /// takes back.
+    pub fn in_cell(mut self, size: Size<f32>, focus: FocusHandle, opens: Rc<Cell<bool>>) -> Self {
+        (self.cell, self.focus, self.opens) = (Some(size), Some(focus), Some(opens));
         self
     }
 
@@ -70,6 +86,9 @@ impl ComboBoxButton {
 
     /// The preferred size (`getDarculaButtonSize`).
     fn size(&self, window: &Window, cx: &App) -> (f32, f32) {
+        if let Some(cell) = self.cell {
+            return (cell.width, cell.height);
+        }
         let text = java_string_width(&self.text, &crate::fonts::ui_font(&cx.theme().ui_font_family), Self::font_size(cx), window);
         let width = self.text_left() - MARGIN.0 + f32::from(text) + SMALL_INSETS.0;
         (width + ICON_TEXT_GAP + ICON + MARGIN.0 + MARGIN.1, BODY_HEIGHT + 2. * SMALL_INSETS.1)
@@ -91,16 +110,25 @@ impl ComboBoxButton {
         let (width, height) = self.size(window, cx);
         let padding =
             crate::form_layout::Padding { top: SMALL_INSETS.1, left: SMALL_INSETS.0, bottom: SMALL_INSETS.1, right: SMALL_INSETS.0 };
-        let baseline = Self::baseline(cx);
+        let baseline = Self::baseline(height, cx);
         crate::form_layout::Cell::new(self, width, height, padding, Some(baseline))
+    }
+
+    /// The same with the panel around it that the action's component is (`createCustomComponent`), which has no gaps above and below.
+    pub fn action_cell(self, window: &Window, cx: &App) -> crate::form_layout::Cell {
+        let (width, height) = self.size(window, cx);
+        let element = div().px(px(PANEL_INSET)).child(self);
+        let mut cell = crate::form_layout::Cell::new(element, width + 2. * PANEL_INSET, height, Default::default(), None);
+        cell.is_panel = true;
+        cell
     }
 
     fn metrics(cx: &App) -> FontMetrics {
         FontMetrics::new(&cx.theme().ui_font_family, Self::font_size(cx), gpui::FontWeight::NORMAL, cx)
     }
 
-    fn baseline(cx: &App) -> i32 {
-        Self::metrics(cx).label_baseline(SMALL_INSETS.1 as i32, BODY_HEIGHT as i32)
+    fn baseline(height: f32, cx: &App) -> i32 {
+        Self::metrics(cx).label_baseline(SMALL_INSETS.1 as i32, (height - 2. * SMALL_INSETS.1) as i32)
     }
 }
 
@@ -122,7 +150,7 @@ fn arrow(enabled: bool, cx: &App) -> impl IntoElement {
 impl RenderOnce for ComboBoxButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let ((width, height), text_left) = (self.size(window, cx), self.text_left());
-        let focus = take_focus(&self.id, None, self.enabled, window, cx);
+        let focus = take_focus(&self.id, self.focus.clone(), self.enabled, window, cx);
         let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active();
         let theme = cx.theme();
         let text_color = match self.enabled {
@@ -137,10 +165,11 @@ impl RenderOnce for ComboBoxButton {
         };
         let metrics = Self::metrics(cx);
         let font = crate::fonts::ui_font(&theme.ui_font_family);
-        let icon_top = SMALL_INSETS.1 + ((BODY_HEIGHT - ICON) / 2.).floor();
+        let icon_top = SMALL_INSETS.1 + ((height - 2. * SMALL_INSETS.1 - ICON) / 2.).floor();
         let icon_left = SMALL_INSETS.0 + MARGIN.0;
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let measured = bounds.clone();
+        let opens = self.opens.clone().filter(|opens| opens.get()).map(|opens| (opens, self.on_open.clone()));
         let part = |x: f32, y: f32| div().absolute().left(px(x)).top(px(y));
         let button = div()
             .id(self.id)
@@ -148,14 +177,26 @@ impl RenderOnce for ComboBoxButton {
             .flex_none()
             .w(px(width))
             .h(px(height))
-            .child(gpui::canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {}).absolute().size_full())
+            .child(
+                gpui::canvas(
+                    move |bounds, window, cx| {
+                        measured.set(bounds);
+                        if let Some((_, open)) = opens.filter(|(opens, _)| opens.take()) {
+                            window.defer(cx, move |window, cx| open(bounds, window, cx));
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(small_body(Some(fill), border, focused, cx))
             .children(self.icon.map(|icon| part(icon_left, icon_top).child(icon.disabled(!self.enabled))))
             .child(
                 div()
                     .absolute()
                     .left(px(text_left))
-                    .top(metrics.top_for_baseline(Self::baseline(cx)))
+                    .top(metrics.top_for_baseline(Self::baseline(height, cx)))
                     .line_height(metrics.line_height())
                     .font(font)
                     .text_size(Self::font_size(cx))

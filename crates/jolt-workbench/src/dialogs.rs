@@ -16,6 +16,7 @@ use gpui::{
 };
 use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::text_metrics::java_string_width;
+use jolt_ui::wrapped_text;
 use jolt_ui::{ActiveTheme, FontMetrics};
 
 /// `DeleteUtil.generateSafeDeleteWarningMessage`: "Delete file "name"?", or how many of each kind.
@@ -241,6 +242,47 @@ fn trash_context() -> trash::TrashContext {
 /// The icon `RefactoringMessageDialog` shows for an error (`OptionPane.errorIcon`), and its gap.
 pub(crate) const MESSAGE_ICON: f32 = 28.;
 const MESSAGE_GAP: f32 = 10.;
+
+/// A `JLabel` with an icon and HTML beside it, for a dialog, and its size.
+pub(crate) fn icon_message(
+    image: jolt_ui::alert_dialog::AlertIcon,
+    html: &str,
+    window: &Window,
+    cx: &mut App,
+) -> (gpui::AnyView, Size<f32>) {
+    let theme = cx.theme();
+    let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+    let color = theme.color_or("Label.foreground", 0xD1D3D9);
+    let bold = gpui::Font { weight: FontWeight::BOLD, ..font.clone() };
+    let style = jolt_ui::html::HtmlStyle { font, bold, color, link: color };
+    let runs: Vec<_> = jolt_ui::html::runs(html, &style).into_iter().map(|run| run.run).collect();
+    let text_size = theme.ui_font_size;
+    let width = wrapped_text::natural_width(&runs, text_size, window, cx);
+    let height = wrapped_text::height(&wrapped_text::layout(&runs, width, text_size, false, window, cx));
+    let content_size = size(MESSAGE_ICON + MESSAGE_GAP + width, height.max(MESSAGE_ICON));
+    let content = IconMessage { image: image.path(), runs, text: size(width, height), height: content_size.height };
+    (cx.new(|_| content).into(), content_size)
+}
+
+struct IconMessage {
+    image: &'static str,
+    runs: Vec<wrapped_text::Run>,
+    text: Size<f32>,
+    height: f32,
+}
+
+impl Render for IconMessage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // `layoutCompoundLabel`: each centered, the heights halved as integers.
+        let top = |own: f32| px((self.height as i32 / 2 - own as i32 / 2) as f32);
+        let text = wrapped_text::WrappedText::new(self.runs.clone(), self.text.width, cx.theme().ui_font_size);
+        div()
+            .relative()
+            .size_full()
+            .child(div().absolute().left_0().top(top(MESSAGE_ICON)).child(jolt_ui::icon(self.image).size(px(MESSAGE_ICON))))
+            .child(div().absolute().left(px(MESSAGE_ICON + MESSAGE_GAP)).top(top(self.text.height)).child(text))
+    }
+}
 
 /// `RefactoringMessageDialog`'s north panel: the icon, then the message's lines (`MultiLineLabelUI`)
 /// centered beside it.

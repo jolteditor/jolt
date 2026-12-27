@@ -38,6 +38,7 @@ mod documentation_popup;
 mod editor_actions;
 mod editor_area;
 mod editor_config;
+mod encodings;
 mod file_path_popup;
 mod file_structure_popup;
 mod file_type;
@@ -195,6 +196,7 @@ pub fn init(cx: &mut App) {
         },
     });
     editor_config::install();
+    encodings::install(cx);
     actions_on_save::init(cx);
     jolt_ui::tree::bind_keys(cx);
     jolt_ui::list_selection::bind_keys(cx);

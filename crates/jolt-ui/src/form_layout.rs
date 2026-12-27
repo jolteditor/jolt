@@ -364,7 +364,7 @@ impl Cell {
 
 /// A comment (`DslLabel`): 12 pixel text in the info color, its lines 15 pixels apart, each on
 /// a baseline the font's ascent below its top; `<br>` or a newline breaks a line and `<a>…</a>`
-/// is a link.
+/// is a link; one to a web page, `<a href="https://…">`, opens it and has an arrow after it.
 pub fn comment(text: &str, cx: &App) -> (AnyElement, f32) {
     linked_comment(text, None, cx)
 }
@@ -381,23 +381,45 @@ pub fn linked_comment(text: &str, on_link: Option<LinkHandler>, cx: &App) -> (An
     let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
     let text = text.replace("<br>", "\n");
     let lines: Vec<&str> = text.split('\n').collect();
-    let height = 15. * lines.len() as f32;
-    let mut element = div().relative().w(px(600.)).h(px(height));
-    for (index, line) in lines.into_iter().enumerate() {
-        let baseline = index as i32 * 15 + metrics.ascent;
+    let mut height = 0.;
+    let mut element = div().relative().w(px(600.));
+    for line in lines {
+        // `JBIconView.getAlignment`: the font's size of a link's arrow is above the baseline.
+        let has_arrow = line.contains(WEB_LINK);
+        let above = if has_arrow { f32::from(size).max(metrics.ascent as f32) } else { metrics.ascent as f32 };
+        let below = 15. - metrics.ascent as f32;
+        let baseline = (height + above) as i32;
+        height += above + if has_arrow { below.max(LINK_ARROW_SIZE - f32::from(size)) } else { below };
         // The parts of the line: plain text, and links between `<a>` and `</a>`.
         let mut parts = div().absolute().left_0().top_0().flex();
         let mut rest = line;
         while !rest.is_empty() {
-            let (plain, after) = rest.split_once("<a>").unwrap_or((rest, ""));
+            let (plain, after) = rest.split_once("<a").unwrap_or((rest, ""));
+            let (attributes, after) = after.split_once('>').unwrap_or_default();
+            let address =
+                attributes.split_once("href=\"").and_then(|(_, after)| after.split_once('"')).map(|(address, _)| address.to_owned());
             if !plain.is_empty() {
                 parts = parts.child(crate::form::text_at(plain.to_owned(), 0., baseline, size, color, cx).relative());
             }
             let (linked, after) = after.split_once("</a>").unwrap_or((after, ""));
-            if let Some(on_link) = on_link.clone().filter(|_| !linked.is_empty()) {
+            let on_link = match address {
+                Some(address) => {
+                    Some(std::rc::Rc::new(move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| cx.open_url(&address)) as LinkHandler)
+                }
+                None => on_link.clone(),
+            };
+            if let Some(on_link) = on_link.filter(|_| !linked.is_empty()) {
                 let label = crate::link_label::LinkLabel::new(SharedString::from(linked.to_owned()), linked.to_owned());
-                let label = label.html().font_size(size).color(link).on_click(move |event, window, cx| on_link(event, window, cx));
+                let clicked = on_link.clone();
+                let label = label.html().font_size(size).color(link).on_click(move |event, window, cx| clicked(event, window, cx));
                 parts = parts.child(div().relative().top(px((baseline - metrics.ascent) as f32)).child(label));
+                if has_arrow {
+                    use gpui::{InteractiveElement as _, StatefulInteractiveElement as _};
+                    let arrow =
+                        div().id(SharedString::from(format!("{linked}-arrow"))).relative().top(px(baseline as f32 - f32::from(size)));
+                    let arrow = arrow.cursor_pointer().on_click(move |event, window, cx| on_link(event, window, cx));
+                    parts = parts.child(arrow.child(crate::icon("expui/ide/externalLink.svg")));
+                }
             } else if !linked.is_empty() {
                 parts = parts.child(crate::form::text_at(linked.to_owned(), 0., baseline, size, link, cx).relative());
             }
@@ -405,8 +427,12 @@ pub fn linked_comment(text: &str, on_link: Option<LinkHandler>, cx: &App) -> (An
         }
         element = element.child(parts);
     }
-    (element.into_any_element(), height)
+    (element.h(px(height)).into_any_element(), height)
 }
+
+/// The start of a link to a web page, which gets an arrow after it (`DslLabel.appendExternalLinkIcons`), and that one's size.
+const WEB_LINK: &str = "<a href=\"http";
+const LINK_ARROW_SIZE: f32 = 16.;
 
 /// The room a `<ul>` has above and below its lines: its margin (`LafCssProvider`) and what the Java runtime adds to it.
 const LIST_MARGIN: f32 = 10. + 3.;

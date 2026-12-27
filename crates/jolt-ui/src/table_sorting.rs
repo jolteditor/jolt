@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use gpui::App;
 
-/// The column the rows are sorted by (`RowSorter.SortKey`), one at a time (`setMaxSortKeys(1)`).
+/// A column the rows are sorted by (`RowSorter.SortKey`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SortKey {
     pub column: usize,
@@ -28,26 +28,34 @@ pub struct Sorting {
     compare: Rc<Compare>,
     /// Whether a column sorts (`ColumnInfo.isSortable`).
     sorts: Rc<dyn Fn(usize) -> bool>,
-    key: Option<SortKey>,
+    /// The clicked column, and those clicked before it, which sort the rows that are equal in it.
+    keys: Vec<SortKey>,
+    most_keys: usize,
     /// The rows from the top, and the place of each row.
     rows: Vec<usize>,
     places: Vec<usize>,
 }
 
 impl Sorting {
-    /// Sorts by the columns `sorts` tells, `compare` comparing by a column the two rows after it.
+    /// Sorts by the columns `sorts` tells, one at a time (`setMaxSortKeys(1)`), `compare` comparing by a column the two rows after it.
     pub fn new(sorts: impl Fn(usize) -> bool + 'static, compare: impl Fn(usize, usize, usize, &App) -> Ordering + 'static) -> Self {
-        Self { compare: Rc::new(compare), sorts: Rc::new(sorts), key: None, rows: Vec::new(), places: Vec::new() }
+        Self { compare: Rc::new(compare), sorts: Rc::new(sorts), keys: Vec::new(), most_keys: 1, rows: Vec::new(), places: Vec::new() }
     }
 
     /// Sorted from the start (`SortableColumnModel.getDefaultSortKey`), if the column sorts.
     pub fn by(mut self, column: usize, descending: bool) -> Self {
-        self.key = Some(SortKey { column, descending }).filter(|_| (self.sorts)(column));
+        self.keys = Some(SortKey { column, descending }).filter(|_| (self.sorts)(column)).into_iter().collect();
+        self
+    }
+
+    /// By up to `count` columns at a time (`DefaultRowSorter.setMaxSortKeys`; a plain `TableRowSorter` has three).
+    pub fn most_keys(mut self, count: usize) -> Self {
+        self.most_keys = count;
         self
     }
 
     pub fn key(&self) -> Option<SortKey> {
-        self.key
+        self.keys.first().copied()
     }
 
     /// `DefaultRowSorter.toggleSortOrder`: up by another column, the other way by the same one. Whether the column sorts.
@@ -55,20 +63,27 @@ impl Sorting {
         if !(self.sorts)(column) {
             return false;
         }
-        let descending = self.key.is_some_and(|key| key.column == column && !key.descending);
-        self.key = Some(SortKey { column, descending });
+        match self.keys.first_mut().filter(|key| key.column == column) {
+            Some(key) => key.descending = !key.descending,
+            None => {
+                self.keys.retain(|key| key.column != column);
+                self.keys.insert(0, SortKey { column, descending: false });
+                self.keys.truncate(self.most_keys);
+            }
+        }
         true
     }
 
     /// Puts `count` rows in order.
     pub(crate) fn sort(&mut self, count: usize, cx: &App) {
         self.rows = (0..count).collect();
-        if let Some(SortKey { column, descending }) = self.key {
-            self.rows.sort_by(|&row, &other| {
-                let order = (self.compare)(column, row, other, cx);
-                if descending { order.reverse() } else { order }
-            });
-        }
+        self.rows.sort_by(|&row, &other| {
+            let by_key = |key: &SortKey| {
+                let order = (self.compare)(key.column, row, other, cx);
+                if key.descending { order.reverse() } else { order }
+            };
+            self.keys.iter().map(by_key).find(|order| order.is_ne()).unwrap_or(Ordering::Equal)
+        });
         self.places = vec![0; count];
         for (place, &row) in self.rows.iter().enumerate() {
             self.places[row] = place;
@@ -86,9 +101,64 @@ impl Sorting {
     }
 }
 
+/// The marks before the digits, in the order that Java's `Collator` has them.
+const MARKS: &str = "_,;:!?/.`^~'\"()[]{}@$*\\&#%+<=>|";
+
+/// Compares lower-cased texts as Java's `Collator` does in English: marks, digits, letters; accents, spaces and hyphens only count
+/// where the rest is the same.
+pub fn collate(a: &str, b: &str) -> Ordering {
+    let is_minor = |c: &char| matches!(c, ' ' | '-' | '\u{300}'..='\u{36f}');
+    let decomposed = |text: &str| icu_normalizer::DecomposingNormalizerBorrowed::new_nfd().normalize(text).into_owned();
+    let major = |text: &str| -> Vec<(u8, u32)> {
+        let rank = |c: char| match MARKS.find(c) {
+            Some(place) => (0, place as u32),
+            None if c.is_numeric() => (1, c as u32),
+            None => (2, c as u32),
+        };
+        text.chars().filter(|c| !is_minor(c)).map(rank).collect()
+    };
+    let minor = |text: &str| -> Vec<u32> { text.chars().map(|c| if is_minor(&c) { c as u32 } else { 0 }).collect() };
+    let (a, b) = (decomposed(a), decomposed(b));
+    major(&a).cmp(&major(&b)).then_with(|| minor(&a).cmp(&minor(&b)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texts_in_javas_order() {
+        // What `Collator.getInstance(Locale.US)` says.
+        let greater = [("a b", "ab"), ("a b", "aa"), ("a-b", "ab"), ("résumé", "resume"), ("iso-8859-1", "iso88590"), ("a b c", "ab c")];
+        let less =
+            [("a b", "ac"), ("a-b", "ac"), ("a_b", "aa"), ("a/b", "a.b"), ("a10", "a2"), ("résumé", "resumf"), ("a b", "a-b"), ("-a", "b")];
+        for (a, b) in greater {
+            assert_eq!((collate(a, b), collate(b, a)), (Ordering::Greater, Ordering::Less), "{a} {b}");
+        }
+        for (a, b) in less {
+            assert_eq!(collate(a, b), Ordering::Less, "{a} {b}");
+        }
+        assert_eq!(collate("a", "a"), Ordering::Equal);
+    }
+
+    #[gpui::test]
+    fn columns_clicked_before(cx: &mut gpui::TestAppContext) {
+        let rows = [["b", "1"], ["a", "2"], ["c", "1"]];
+        let mut sorting =
+            Sorting::new(|_| true, move |column, row, other, _| rows[row][column].cmp(rows[other][column])).by(0, false).most_keys(3);
+        let mut order = |column: Option<usize>| {
+            column.map(|column| sorting.toggle(column));
+            cx.update(|cx| sorting.sort(3, cx));
+            (sorting.rows.iter().map(|&row| rows[row][0]).collect::<String>(), sorting.key())
+        };
+        let by = |column, descending| Some(SortKey { column, descending });
+        assert_eq!(order(None), ("abc".to_owned(), by(0, false)));
+        // The first column still sorts the rows that are the same in the second.
+        assert_eq!(order(Some(1)), ("bca".to_owned(), by(1, false)));
+        assert_eq!(order(Some(1)), ("abc".to_owned(), by(1, true)));
+        // It starts in ascending order again.
+        assert_eq!(order(Some(0)), ("abc".to_owned(), by(0, false)));
+    }
 
     #[gpui::test]
     fn sorts_as_the_reference(cx: &mut gpui::TestAppContext) {

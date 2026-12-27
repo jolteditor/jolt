@@ -11,6 +11,7 @@ use std::sync::Arc;
 use jolt_syntax::{Language, Span, Syntax};
 use ropey::Rope;
 
+use crate::charset::{Charset, Detected};
 use crate::code_style::CodeStyle;
 use crate::line_columns::LineColumns;
 use crate::live_templates::Piece;
@@ -27,6 +28,10 @@ pub const CONTENT_LOAD_LIMIT: u64 = 20 * 1024 * 1024;
 pub struct Document {
     rope: Rope,
     pub format: FileFormat,
+    /// What in the file told its encoding.
+    pub detected: Option<Detected>,
+    /// The file's bytes, if the text doesn't give them again: it was read in a wrong encoding.
+    pub misread: Option<Arc<[u8]>>,
     /// Whether the file is small enough for language features.
     pub language_features: bool,
     /// The syntax tree, for a text in a known language (`set_language`).
@@ -46,6 +51,8 @@ impl Document {
         let size = text.len() as u64;
         Self {
             format: FileFormat::default(),
+            detected: None,
+            misread: None,
             rope: Rope::from_str(text),
             language_features: size <= INTELLISENSE_LIMIT,
             syntax: None,
@@ -380,8 +387,20 @@ impl Document {
     /// (`FileDocumentManagerImpl.getLineSeparator`, `EditorConfigEncodingCache.computeAndCacheEncoding`).
     pub fn wanted_format(&self, own: FileFormat) -> FileFormat {
         let endings = self.style.endings.filter(|_| self.line_count() == 1).unwrap_or(own.endings);
-        let encoding = self.style.encoding.filter(|_| self.rope.len_chars() == 0).unwrap_or(own.encoding);
-        FileFormat { encoding, endings }
+        let (charset, bom) = self.style.charset.filter(|_| self.rope.len_chars() == 0).unwrap_or((own.charset, own.bom));
+        FileFormat { charset, bom, endings }
+    }
+
+    /// The encoding that is asked for its file, and whether with a byte order mark.
+    pub fn wanted_encoding(&self) -> Option<(Charset, bool)> {
+        self.style.charset
+    }
+
+    /// The encoding that its text says it is in.
+    pub fn declared_charset(&self) -> Option<Charset> {
+        let language = self.path.as_deref().and_then(Language::for_path).map(|language| language.name);
+        let has_declarations = crate::charset::has_declarations(language);
+        has_declarations.then(|| crate::charset::from_content(&self.contents(), language)).flatten()
     }
 
     /// What the Tab key inserts at a column.
@@ -482,10 +501,7 @@ pub fn opened(bytes: &[u8], path: &Path) -> Opened {
     if bytes.len() as u64 > CONTENT_LOAD_LIMIT {
         return Opened::TooLarge { size: bytes.len() as u64 };
     }
-    decode(bytes).map_or(Opened::Binary, |mut doc| {
-        doc.set_language(path);
-        Opened::Text(Arc::new(doc))
-    })
+    decode(bytes, path).map_or(Opened::Binary, |document| Opened::Text(Arc::new(document)))
 }
 
 #[cfg(test)]
@@ -540,25 +556,6 @@ mod tests {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Encoding {
-    #[default]
-    Utf8,
-    Utf8Bom,
-    Utf16Le,
-    Utf16Be,
-}
-impl Encoding {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Utf8 => "UTF-8",
-            Self::Utf8Bom => "UTF-8 BOM",
-            Self::Utf16Le => "UTF-16LE",
-            Self::Utf16Be => "UTF-16BE",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Endings {
     #[default]
     Lf,
@@ -579,11 +576,42 @@ impl Endings {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FileFormat {
-    pub encoding: Encoding,
+    pub charset: Charset,
+    /// Whether it starts with a byte order mark.
+    pub bom: bool,
     pub endings: Endings,
 }
 
 impl FileFormat {
+    /// `AddBomAction`: whether there is a byte order mark for the encoding, and none yet.
+    pub fn can_have_bom(self) -> bool {
+        !self.bom && self.charset.possible_bom().is_some()
+    }
+
+    /// `VirtualFile.setCharset`: a byte order mark stays only if it can be one of the new encoding.
+    pub fn with_charset(self, charset: Charset) -> Self {
+        let is_kept = self.bom && self.charset == charset;
+        Self { charset, bom: is_kept || charset.mandatory_bom().is_some(), ..self }
+    }
+
+    /// `LoadTextUtil.charsetForWriting`: the format to write a text in, which may name another encoding itself. That one is taken
+    /// if it has all characters of the text, or if the old one lacks some too.
+    pub fn for_writing(self, document: &Document) -> Self {
+        let language = document.path.as_deref().and_then(Language::for_path).map(|language| language.name);
+        // The first bytes count more than what the text says.
+        if self.bom || !crate::charset::has_declarations(language) {
+            return self;
+        }
+        let text = document.contents();
+        match crate::charset::from_content(&text, language) {
+            Some(own) if own != self.charset => {
+                let is_better = own.unmappable(&text).is_empty() || !self.charset.unmappable(&text).is_empty();
+                if is_better { self.with_charset(own) } else { self }
+            }
+            _ => self,
+        }
+    }
+
     pub fn encode(self, document: &Document) -> Vec<u8> {
         let mut text = document.contents();
         if self.endings != Endings::Mixed {
@@ -596,39 +624,27 @@ impl FileFormat {
                 _ => {}
             }
         }
-        match self.encoding {
-            Encoding::Utf8 => text.into_bytes(),
-            Encoding::Utf8Bom => {
-                text.insert(0, '\u{feff}');
-                text.into_bytes()
-            }
-            encoding => std::iter::once(0xfeff)
-                .chain(text.encode_utf16())
-                .flat_map(|unit| if encoding == Encoding::Utf16Le { unit.to_le_bytes() } else { unit.to_be_bytes() })
-                .collect(),
-        }
+        let bom = self.charset.possible_bom().filter(|_| self.bom).unwrap_or_default();
+        [bom, &self.charset.encode(&text).0].concat()
     }
 }
 
-/// LoadTextUtil detects the BOM before decoding. Never accept lossy replacement
-/// characters on a failed decode. Preserve heterogeneous endings until converted.
-pub fn decode(bytes: &[u8]) -> Option<Document> {
-    let (encoding, mut text) = match bytes {
-        [0xff, 0xfe, rest @ ..] | [0xfe, 0xff, rest @ ..] => {
-            if rest.len() % 2 != 0 {
-                return None;
-            }
-            let little = bytes[0] == 0xff;
-            let units =
-                rest.chunks_exact(2).map(|s| if little { u16::from_le_bytes([s[0], s[1]]) } else { u16::from_be_bytes([s[0], s[1]]) });
-            (if little { Encoding::Utf16Le } else { Encoding::Utf16Be }, char::decode_utf16(units).collect::<Result<String, _>>().ok()?)
-        }
-        [0xef, 0xbb, 0xbf, rest @ ..] => (Encoding::Utf8Bom, std::str::from_utf8(rest).ok()?.to_owned()),
-        _ => (Encoding::Utf8, std::str::from_utf8(bytes).ok()?.to_owned()),
-    };
-    if text.contains('\0') {
-        return None;
-    }
+/// `LoadTextUtil.getTextByBinaryPresentation`: the text of the file at `path`, or none if it isn't one. Heterogeneous endings
+/// stay until they are converted.
+pub fn decode(bytes: &[u8], path: &Path) -> Option<Document> {
+    let language = Language::for_path(path).map(|language| language.name);
+    let reading = crate::charset::detect(bytes, language, crate::charset::expected(path))?;
+    let mut document = decode_in(bytes, reading.charset);
+    document.detected = reading.detected;
+    document.set_language(path);
+    Some(document)
+}
+
+/// The text of `bytes` in that encoding, without the byte order mark.
+pub fn decode_in(bytes: &[u8], charset: Charset) -> Document {
+    let bom = charset.possible_bom().filter(|bom| bytes.starts_with(bom)).unwrap_or_default();
+    let (text, is_lossy) = charset.decode(&bytes[bom.len()..]);
+    let mut text = text.into_owned();
     let endings = if !text.contains('\r') {
         Endings::Lf
     } else if !text.contains('\n') {
@@ -643,9 +659,13 @@ pub fn decode(bytes: &[u8]) -> Option<Document> {
             Endings::Crlf
         }
     };
-    let mut doc = Document::from_text(&text);
-    doc.format = FileFormat { encoding, endings };
-    Some(doc)
+    let mut document = Document::from_text(&text);
+    document.format = FileFormat { charset, bom: !bom.is_empty(), endings };
+    // `LossyEncodingInspection.isGoodCharset`.
+    if is_lossy || charset != Charset::UTF_8 && document.format.encode(&document) != bytes {
+        document.misread = Some(bytes.into());
+    }
+    document
 }
 
 #[cfg(test)]
@@ -654,23 +674,55 @@ mod format_tests {
     #[test]
     fn lossless_round_trips() {
         let doc = Document::from_text("one\n😀\nno final newline");
-        for encoding in [Encoding::Utf8, Encoding::Utf8Bom, Encoding::Utf16Le, Encoding::Utf16Be] {
+        for (charset, bom) in [(Charset::UTF_8, false), (Charset::UTF_8, true), (Charset::UTF_16LE, true), (Charset::UTF_16BE, true)] {
             for endings in [Endings::Lf, Endings::Crlf, Endings::Cr] {
-                let format = FileFormat { encoding, endings };
+                let format = FileFormat { charset, bom, endings };
                 let bytes = format.encode(&doc);
-                let reread = decode(&bytes).unwrap();
+                let reread = decode(&bytes, Path::new("")).unwrap();
                 assert_eq!(reread.format, format);
-                assert!(reread.same_text(&doc));
+                assert!(reread.same_text(&doc) && reread.misread.is_none());
             }
         }
     }
     #[test]
     fn mixed_and_invalid() {
         let bytes = b"first\r\nsecond\nthird\r";
-        let doc = decode(bytes).unwrap();
+        let doc = decode(bytes, Path::new("")).unwrap();
         assert_eq!(doc.format.encode(&doc), bytes);
-        for invalid in [&b"a\0b"[..], &[0xff], &[0xfe, 0xff, 0], &[0xff, 0xfe, 0, 0xd8]] {
-            assert!(decode(invalid).is_none());
+        assert!(decode(b"a\0b", Path::new("")).is_none());
+        // Half a character after a byte order mark.
+        for cut in [&[0xfe, 0xff, 0][..], &[0xff, 0xfe, 0, 0xd8], &[0xff]] {
+            let document = decode(cut, Path::new("")).unwrap();
+            assert_eq!((document.contents().as_str(), document.misread.as_deref()), ("\u{fffd}", Some(cut)));
         }
+    }
+
+    #[test]
+    fn wrong_encodings() {
+        let bytes = b"caf\xe9\r\n";
+        let wrong = decode_in(bytes, Charset::UTF_8);
+        assert_eq!((wrong.contents().as_str(), wrong.misread.as_deref()), ("caf\u{fffd}\n", Some(&bytes[..])));
+        let right = decode_in(bytes, Charset::ISO_8859_1);
+        assert_eq!((right.contents().as_str(), right.misread.is_none(), right.format.endings), ("café\n", true, Endings::Crlf));
+        assert_eq!(right.format.encode(&right), bytes);
+    }
+
+    #[test]
+    fn written_as_the_text_says() {
+        let written = |text: &str, name: &str, charset| {
+            let mut document = Document::from_text(text);
+            document.set_language(Path::new(name));
+            FileFormat { charset, ..Default::default() }.for_writing(&document).charset.name()
+        };
+        let xml = |charset: &str, text: &str| format!("<?xml version=\"1.0\" encoding=\"{charset}\"?><a>{text}</a>");
+        assert_eq!(written(&xml("ISO-8859-1", "é"), "a.xml", Charset::UTF_8), "ISO-8859-1");
+        // Not if characters would be lost.
+        assert_eq!(written(&xml("ISO-8859-1", "☃"), "a.xml", Charset::UTF_8), "UTF-8");
+        assert_eq!(written("<a>é</a>", "a.xml", Charset::ISO_8859_1), "UTF-8");
+        assert_eq!(written("é", "a.txt", Charset::ISO_8859_1), "ISO-8859-1");
+        assert_eq!(written("# coding: latin-1\n'é'", "a.py", Charset::UTF_8), "ISO-8859-1");
+        let marked = FileFormat { charset: Charset::UTF_8, bom: true, ..Default::default() };
+        assert_eq!((marked.with_charset(Charset::UTF_8).bom, marked.with_charset(Charset::ISO_8859_1).bom), (true, false));
+        assert!(marked.with_charset(Charset::UTF_16LE).bom);
     }
 }

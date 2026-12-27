@@ -138,6 +138,12 @@ pub struct Diagnostic {
     pub message: SharedString,
 }
 
+/// A problem of a file as a whole, which a banner tells of.
+pub struct FileProblem {
+    pub severity: Severity,
+    pub fixes: Vec<crate::ContextAction>,
+}
+
 impl Diagnostic {
     /// `Annotation.getTextAttributes`.
     fn attributes<'a>(&self, theme: &'a Theme) -> Option<&'a TextAttributes> {
@@ -263,10 +269,35 @@ const STATUS_OFF: &str = "OFF";
 impl Editor {
     /// Replaces the problems the text shows.
     pub fn set_diagnostics(&mut self, mut diagnostics: Vec<Diagnostic>, cx: &mut Context<Self>) {
+        diagnostics.extend(self.own_diagnostics.iter().cloned());
         // `LayerComparator.HIGHER_FIRST`: the higher layer first, then the shorter.
         diagnostics.sort_by_key(|diagnostic| (std::cmp::Reverse(diagnostic.severity), diagnostic.range.len()));
         if *self.diagnostics != diagnostics {
             self.diagnostics = Rc::new(diagnostics);
+            cx.notify();
+        }
+    }
+
+    /// Replaces the problems that no language server found, which show with those of [`Self::set_diagnostics`].
+    /// `fix` is for each of them.
+    pub fn set_own_diagnostics(&mut self, own: Vec<Diagnostic>, fix: crate::ContextAction, cx: &mut Context<Self>) {
+        self.own_fix = Some(fix);
+        if own != self.own_diagnostics {
+            let before = std::mem::replace(&mut self.own_diagnostics, own);
+            let others = self.diagnostics.iter().filter(|diagnostic| !before.contains(diagnostic)).cloned().collect();
+            self.set_diagnostics(others, cx);
+        }
+    }
+
+    /// Sets the problems of the file as a whole (`HighlightInfo.isFileLevelAnnotation`): the widget counts them too, and their
+    /// fixes can be chosen everywhere in the text.
+    pub fn set_file_problems(&mut self, problems: Vec<FileProblem>, cx: &mut Context<Self>) {
+        let is_same = |(a, b): (&FileProblem, &FileProblem)| {
+            a.severity == b.severity && a.fixes.iter().map(|fix| &fix.text).eq(b.fixes.iter().map(|fix| &fix.text))
+        };
+        if self.file_problems.len() != problems.len() || !self.file_problems.iter().zip(&problems).all(is_same) {
+            self.file_problems = problems;
+            self.look_for_actions_again();
             cx.notify();
         }
     }
@@ -283,14 +314,16 @@ impl Editor {
 
     /// The problems follow the text (their highlighters are range markers).
     pub(super) fn move_diagnostics(&mut self, change: &crate::DocumentChange) {
+        let follow = |diagnostic: &mut Diagnostic| {
+            let moved = crate::apply_change(diagnostic.range.clone(), change);
+            if let Some(range) = &moved {
+                diagnostic.range = range.clone();
+            }
+            moved.is_some_and(|range| !range.is_empty() || diagnostic.range.is_empty())
+        };
         if !self.diagnostics.is_empty() {
-            Rc::make_mut(&mut self.diagnostics).retain_mut(|diagnostic| {
-                let moved = crate::apply_change(diagnostic.range.clone(), change);
-                if let Some(range) = &moved {
-                    diagnostic.range = range.clone();
-                }
-                moved.is_some_and(|range| !range.is_empty() || diagnostic.range.is_empty())
-            });
+            Rc::make_mut(&mut self.diagnostics).retain_mut(follow);
+            self.own_diagnostics.retain_mut(follow);
         }
     }
 
@@ -346,7 +379,10 @@ impl Editor {
 
     /// `TrafficLightRenderer.getErrorCounts`: the severities that problems have, the worst first.
     pub(super) fn severity_counts(&self) -> Vec<(Severity, usize)> {
-        let count = |severity| self.diagnostics.iter().filter(|diagnostic| diagnostic.severity == severity).count();
+        let all = || {
+            self.diagnostics.iter().map(|diagnostic| diagnostic.severity).chain(self.file_problems.iter().map(|problem| problem.severity))
+        };
+        let count = |severity| all().filter(|other| *other == severity).count();
         Severity::DESCENDING.into_iter().map(|severity| (severity, count(severity))).filter(|(_, count)| *count > 0).collect()
     }
 

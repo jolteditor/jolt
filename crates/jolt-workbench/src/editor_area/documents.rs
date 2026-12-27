@@ -216,7 +216,7 @@ impl EditorArea {
                 };
                 let texts = request.load(&repository, |revision| match revision {
                     Revision::Local => text.clone(),
-                    Revision::Staged => staged.as_ref().map(|staged| String::from_utf8_lossy(&staged.bytes).into_owned()),
+                    Revision::Staged => staged.as_ref().map(|staged| crate::encodings::text_of_revision(&staged.bytes, &staged.path)),
                     Revision::Commit(_) => None,
                 })?;
                 Ok::<_, String>((texts, read, staged))

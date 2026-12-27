@@ -755,6 +755,12 @@ pub struct Editor {
     caret_width: f32,
     /// The problems in the text, the topmost first.
     diagnostics: Rc<Vec<diagnostics::Diagnostic>>,
+    /// Those of them that `set_own_diagnostics` gave.
+    own_diagnostics: Vec<diagnostics::Diagnostic>,
+    /// How bad the problems of the file as a whole are, which banners tell of.
+    file_problems: Vec<diagnostics::FileProblem>,
+    /// What fixes `own_diagnostics`.
+    own_fix: Option<crate::ContextAction>,
     /// The problems that the stripe's marks were made for.
     marked_diagnostics: Rc<Vec<diagnostics::Diagnostic>>,
     /// The range highlighters (`MarkupModel`), by layer, lowest first.
@@ -1690,6 +1696,9 @@ impl Editor {
             one_line: false,
             caret_width: CARET_WIDTH,
             diagnostics: Rc::default(),
+            own_diagnostics: Vec::new(),
+            file_problems: Vec::new(),
+            own_fix: None,
             marked_diagnostics: Rc::default(),
             highlighters: Rc::default(),
             bookmarks: Rc::default(),

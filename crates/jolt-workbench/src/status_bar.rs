@@ -34,7 +34,7 @@ pub(crate) enum Widget {
     Position(SharedString),
     /// The line separators, and whether they can change.
     Endings(&'static str, bool),
-    Encoding(&'static str),
+    Encoding(crate::editor_area::encodings::EncodingState),
     Indent(crate::editor_area::indents::IndentState),
     ReadOnly(bool),
     LanguageServices(crate::language_service_widget::StatusIcon),
@@ -202,15 +202,22 @@ fn widget(
             (help.install_on(item.id(id), id, window, cx), content.into_any_element())
         }
         Widget::Endings(..) | Widget::Encoding(_) => {
-            let (Widget::Endings(text, _) | Widget::Encoding(text)) = widget else { unreachable!() };
-            let lines = matches!(widget, Widget::Endings(..));
+            let is_encoding = matches!(widget, Widget::Encoding(_));
+            let (text, is_enabled) = match &widget {
+                Widget::Encoding(state) => (state.text.clone(), state.is_enabled),
+                Widget::Endings(text, is_enabled) => (SharedString::from(*text), *is_enabled),
+                _ => unreachable!(),
+            };
             let item = jolt_ui::with_bounds(div(), move |bounds, window, cx| {
-                editors.update(cx, |ed, cx| ed.format_menu(lines, bounds.origin, window, cx));
+                editors.update(cx, |area, cx| match is_encoding {
+                    true => area.show_encodings_of_window(Some(bounds.origin), window, cx),
+                    false => area.show_line_separators(bounds.origin, window, cx),
+                });
             });
             // `TextPanel.paintComponent`: `NamedColorUtil.getInactiveTextColor` for a disabled one.
             let inactive = cx.theme().color_or("Component.infoForeground", 0x787878);
-            let label = text_at_baseline(text.into(), metrics.string_y(height), metrics);
-            let label = div().when(matches!(widget, Widget::Endings(_, false)), |label| label.text_color(inactive)).child(label);
+            let label = text_at_baseline(text, metrics.string_y(height), metrics);
+            let label = div().when(!is_enabled, |label| label.text_color(inactive)).child(label);
             let help = match widget {
                 // `LineSeparatorPanel`: the separator escaped (`StringUtil.escapeLineBreak`).
                 Widget::Endings(text, _) => {
@@ -222,7 +229,8 @@ fn widget(
                     ide_message("tooltip.line.separator", &[separator], cx)
                 }
                 // `EncodingPanel.getWidgetState`.
-                _ => ide_message("status.bar.text.file.encoding", &[text], cx),
+                Widget::Encoding(state) => state.tooltip.into(),
+                _ => unreachable!(),
             };
             (jolt_ui::help_tooltip::HelpTooltip::new(help).install_on(item.id(id), id, window, cx), label.into_any_element())
         }

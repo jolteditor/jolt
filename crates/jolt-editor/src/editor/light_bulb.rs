@@ -57,7 +57,15 @@ pub(super) struct LightBulb {
 impl Editor {
     /// Looks for actions when the caret, the text or its problems have changed (`DaemonListeners`).
     pub(super) fn update_light_bulb(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.action_provider.is_none() || self.viewer || self.kind != EditorKind::MainEditor {
+        if self.viewer || self.kind != EditorKind::MainEditor {
+            return;
+        }
+        if !self.may_have_actions() {
+            // The last problem with a fix is gone.
+            let bulb = &self.light_bulb;
+            if (bulb.actions.is_some() || bulb.task.is_some()) && bulb.list.is_none() {
+                self.light_bulb = LightBulb::default();
+            }
             return;
         }
         let now = Place {
@@ -93,6 +101,11 @@ impl Editor {
             };
             this.update(cx, |this, cx| this.found_actions(actions, owner, cx)).ok();
         }));
+    }
+
+    /// Other actions can be done now, though nothing in the text has changed.
+    pub(super) fn look_for_actions_again(&mut self) {
+        self.light_bulb.place = None;
     }
 
     /// `IntentionsUIImpl.update`: shows the bulb for `actions`, or leaves it if they are the same.

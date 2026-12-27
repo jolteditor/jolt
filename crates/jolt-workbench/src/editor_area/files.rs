@@ -3,7 +3,6 @@
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/FileDocumentManagerImpl.java
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/MemoryDiskConflictResolver.java
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/LineSeparatorPanel.java
-// - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/EncodingPanel.java
 // - platform/configuration-store-impl/src/SaveAndSyncHandlerImpl.kt
 // - platform/platform-impl/src/com/intellij/ide/actions/SaveAllAction.kt
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/ToggleReadOnlyAttributePanel.kt
@@ -124,10 +123,12 @@ impl EditorArea {
             TabContent::Editor(editor) => (editor.read(cx).position_text(), IndentState::of(&tab.path, editor.read(cx).document(), cx)),
             TabContent::Notice(_) | TabContent::Diff(_) => Default::default(),
         };
-        let fmt = tab.file.as_ref().map(|s| s.format).unwrap_or_default();
-        let encoding = tab.revision.as_ref().and_then(|revision| revision.encoding()).unwrap_or(fmt.encoding.label());
-        let mut widgets =
-            vec![Widget::Position(position.into()), Widget::Endings(fmt.endings.label(), !tab.is_read_only()), Widget::Encoding(encoding)];
+        let endings = tab.file.as_ref().map(|state| state.format.endings).unwrap_or_default();
+        let mut widgets = vec![
+            Widget::Position(position.into()),
+            Widget::Endings(endings.label(), !tab.is_read_only()),
+            Widget::Encoding(super::encodings::EncodingState::of(tab, content, cx)),
+        ];
         if matches!(content, TabContent::Editor(editor) if editor.read(cx).column_mode()) {
             widgets.push(Widget::ColumnMode);
         }
@@ -330,8 +331,9 @@ impl EditorArea {
             active.as_ref().unwrap_or(&ed).update(cx, |editor, cx| editor.saved(active.is_some(), cx));
             return SaveOutcome::Saved;
         }
-        let bytes = state.format.encode(&doc);
-        let expected = state.kept_over.clone().unwrap_or_else(|| Some(state.original.encode(&state.saved)));
+        state.format = state.format.for_writing(&doc);
+        let bytes = state.bytes_for(&doc);
+        let expected = state.kept_over.clone().unwrap_or_else(|| Some(state.bytes().into_owned()));
         match storage::replace(&tab.path, expected.as_deref(), &bytes) {
             Ok(()) => {}
             Err(Failure::Conflict) => {
@@ -344,13 +346,7 @@ impl EditorArea {
                 return SaveOutcome::Failed(Stored::Disk(path), error);
             }
         }
-        state.saved = doc;
-        state.failed = false;
-        state.original = state.format;
-        state.recovered = false;
-        state.kept_over = None;
-        state.dirty = false;
-        state.clear();
+        state.written(doc, &bytes);
         active.as_ref().unwrap_or(&ed).update(cx, |editor, cx| editor.saved(active.is_some(), cx));
         tab.stamp = stamp(&tab.path);
         cx.emit(EditorAreaEvent::Saved(path));
@@ -426,7 +422,8 @@ impl EditorArea {
                     (Some(staged.bytes.clone()), Some(staged), Some(editor))
                 }
             };
-            let disk_text = disk.as_deref().and_then(jolt_editor::document::decode).map(|doc| doc.contents()).unwrap_or_default();
+            let read = disk.as_deref().and_then(|bytes| jolt_editor::document::decode(bytes, stored.path()));
+            let disk_text = read.map(|document| document.contents()).unwrap_or_default();
             self.prompting = true;
             let weak = cx.weak_entity();
             let handle = window.window_handle();
@@ -448,6 +445,7 @@ impl EditorArea {
                                 // The document stays unsaved; its next save replaces what is
                                 // on disk now.
                                 (None, false) => {
+                                    this.reloading.remove(stored.path());
                                     if let Some(tab) = this.entry_mut(stored.path()) {
                                         tab.stamp = stamp(&tab.path);
                                         if let Some(state) = &mut tab.file {
@@ -467,7 +465,8 @@ impl EditorArea {
     }
 
     /// Reads the file's document again (`reloadFromDisk`).
-    fn replace(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn replace(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let reloading = self.before_reload(path, cx);
         self.reload_find(path, cx);
         let access = self.read_only_handler(cx.weak_entity());
         let bookmarks = self.bookmarks.clone();
@@ -484,6 +483,7 @@ impl EditorArea {
             bookmarks.update(cx, |bookmarks, cx| bookmarks.reloading(path, &document, cx));
             editor.update(cx, |editor, cx| editor.reload(&document, cx));
             cx.emit(EditorAreaEvent::Refreshed(path.to_path_buf()));
+            self.after_reload(reloading, cx);
             return cx.notify();
         }
         // Without a tab, it is read again when next asked for.
@@ -514,6 +514,7 @@ impl EditorArea {
             }
         }
         cx.emit(EditorAreaEvent::Reloaded(path.to_path_buf()));
+        self.after_reload(reloading, cx);
         cx.notify();
     }
 
@@ -565,9 +566,10 @@ impl EditorArea {
                 tab.stamp = current;
                 // Synchronize: a change the stamp missed shows in the content.
                 let changed = force
-                    && tab.file.as_ref().is_some_and(|state| {
-                        storage::read(&tab.path).ok().flatten().is_some_and(|bytes| bytes != state.original.encode(&state.saved))
-                    });
+                    && tab
+                        .file
+                        .as_ref()
+                        .is_some_and(|state| storage::read(&tab.path).ok().flatten().is_some_and(|bytes| bytes != *state.bytes()));
                 if !changed {
                     continue;
                 }
@@ -643,10 +645,11 @@ impl EditorArea {
             return None;
         }
         let bytes = storage::read(path).ok().flatten()?;
-        let document = jolt_editor::document::decode(&bytes)?;
-        let format = change(document.format);
-        if format != document.format
-            && let Err(error) = storage::write(path, Some(&bytes), &format.encode(&document))
+        let mut state = FileState::new(Arc::new(jolt_editor::document::decode(&bytes, path)?));
+        let format = change(state.original);
+        state.format = format;
+        if format != state.original
+            && let Err(error) = storage::write(path, Some(&bytes), &state.bytes_for(&state.saved))
         {
             log::error!("cannot write {}: {error:?}", path.display());
             return None;
@@ -673,55 +676,52 @@ impl EditorArea {
         None
     }
 
-    pub(crate) fn format_menu(&mut self, lines: bool, origin: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        use jolt_editor::document::{Encoding, Endings, FileFormat};
+    /// The popup of the status bar's line separators.
+    pub(crate) fn show_line_separators(&mut self, origin: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use jolt_editor::document::{Endings, FileFormat};
         use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
         let Some(index) = self.window_index(window) else { return };
         let tab = &self.tabs[index];
-        let Some(file) = &tab.file else { return };
-        // `EditorBasedStatusBarPopup.isEnabledForFile`. Jolt changes the encoding of files on the disk only.
-        if tab.is_read_only() && lines || tab.revision.is_some() {
-            return;
-        }
+        // `EditorBasedStatusBarPopup.isEnabledForFile`.
+        let Some(file) = tab.file.as_ref().filter(|_| !tab.is_read_only()) else { return };
         let path = tab.path.clone();
-        let fmt = file.format;
         // ChangeLineSeparators in PlatformActions.xml, with ApplicationBundle's combobox.crlf labels.
-        let (title, options): (_, Vec<_>) = if lines {
-            (
-                "Line Separator",
-                [
-                    (Endings::Crlf, r"CRLF - Windows (\r\n)"),
-                    (Endings::Lf, r"LF - Unix and macOS (\n)"),
-                    (Endings::Cr, r"CR - Classic Mac OS (\r)"),
-                ]
-                .into_iter()
-                .map(|(endings, label)| (label, FileFormat { endings, ..fmt }))
-                .collect(),
-            )
-        } else {
-            (
-                "File Encoding",
-                [Encoding::Utf8, Encoding::Utf8Bom, Encoding::Utf16Le, Encoding::Utf16Be]
-                    .into_iter()
-                    .map(|encoding| (encoding.label(), FileFormat { encoding, ..fmt }))
-                    .collect(),
-            )
-        };
-        let entries = options.iter().filter(|(_, f)| *f != fmt).map(|(label, _)| ListEntry::Item(ListItem::new(*label, *label))).collect();
+        let options = [
+            (Endings::Crlf, r"CRLF - Windows (\r\n)"),
+            (Endings::Lf, r"LF - Unix and macOS (\n)"),
+            (Endings::Cr, r"CR - Classic Mac OS (\r)"),
+        ];
+        let entries = options.iter().filter(|(endings, _)| *endings != file.format.endings);
+        let entries = entries.map(|(_, label)| ListEntry::Item(ListItem::new(*label, *label))).collect();
         let style = ListStyle { rises: true, ..Default::default() };
         ContextMenu::show_list_with(
             self,
             |this| &mut this.context_menu,
-            Some(title.into()),
+            Some("Line Separator".into()),
             entries,
             origin,
             style,
             move |this, id, window, cx| {
-                let Some((_, new)) = options.iter().find(|(label, _)| *label == id.as_ref()) else { return };
-                this.change_format(&path, |_| *new, window, cx);
+                let Some((endings, _)) = options.iter().find(|(_, label)| *label == id.as_ref()) else { return };
+                this.change_format(&path, |format| FileFormat { endings: *endings, ..format }, window, cx);
             },
             window,
             cx,
         );
+    }
+
+    /// The encodings for the file shown in the window, above the status bar's widget or at the caret.
+    pub(crate) fn show_encodings_of_window(&mut self, widget: Option<gpui::Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+        use super::encodings::EncodingsPlace;
+        let Some(tab) = self.window_index(window).map(|index| &self.tabs[index]) else { return };
+        // Jolt changes the encoding of files on the disk only.
+        let TabContent::Editor(editor) = &tab.content else { return };
+        if tab.revision.is_some() {
+            return;
+        }
+        let at_caret = || EncodingsPlace::At(crate::file_path_popup::PopupPlace::at_caret(editor.read(cx), cx));
+        let place = widget.map_or_else(at_caret, EncodingsPlace::Widget);
+        let path = tab.path.clone();
+        self.show_encodings(&path, place, window, cx);
     }
 }

@@ -2069,11 +2069,41 @@ What the language servers tell about a declaration, in a row of its own above it
 
 #### Encodings and line separators
 
-- **Works:** UTF-8 and UTF-16.
+- **Works:**
+  - Files in 75 encodings, all common ones among them. Which one is found as in IntelliJ: by a byte order mark, by what the text
+    says (XML, HTML, Python), by its bytes, then by what is chosen for the file, its folder, the project or all projects.
+  - The status bar's widget and File | File Encoding: a popup with the usual encodings and all of them, warnings on those that would
+    lose something, and the question whether to reload the file or convert it.
+  - Undo and Redo of these, after a question; adding and removing byte order marks.
+  - A banner over files read in a wrong encoding, and over those in another than `.editorconfig` asks for, with their fixes.
+  - Warnings on characters that the file's encoding lacks, with the fix to change it.
+  - Settings | Editor | File Encodings: the encodings for all projects, the project, files, folders and properties files, and
+    whether new files get a byte order mark. A project's choices in `.idea/encodings.xml` are taken the first time.
+  - New files, and Git's versions of files in comparisons, annotations and the gutter, are in the encoding chosen for them.
+- **Checked** against the reference, in light: detection (21 files); the popup's entries and warnings from the widget, the menu,
+  the banner, a fix and the settings page; reloading, converting, the five questions, undo and redo with theirs; byte order
+  marks; the banners; the warnings with their tooltip, bulb and list. The settings page: its buttons, their popups, the table
+  sorted by both columns both ways, one and several rows selected by click and key, removing, searching, editing paths, a
+  file's, a folder's and a refused file's encoding, the list for byte order marks. Where the questions open.
+- **Not checked:**
+  - In dark, and the popups' and dialogs' edges on screen. Linux and Windows.
+  - Read-only and renamed files; Ignore in `.editorconfig`'s banner; staged and annotated files in other encodings, but by tests.
+- **Differs:**
+  - Applying `.editorconfig`'s encoding asks before it loses characters; IntelliJ writes "?" for them without a word.
+  - After a conversion that lost characters, a second Undo brings them back.
+  - Reload asks what to do with unsaved changes; IntelliJ does nothing then, and doesn't say so.
+  - A file of unknown type that isn't in UTF-8 opens as text, with the banner; IntelliJ asks for its type.
+  - A file with mixed line ends keeps them.
+  - OK on the settings page closes the dialog before the questions about single files; IntelliJ asks them over it.
+  - Escape while searching or editing in the page's table ends only that; IntelliJ closes the settings and forgets the changes.
 - **Missing:**
-  - Latin-1 and Windows-1252 files open as binary.
-  - Changing either always converts and saves; no Reload in another encoding.
-  - No File Encodings page; the File menu's separator and BOM actions are disabled.
+  - The other 98 of Java's 173 encodings: most of IBM's code pages, variants of Big5, EUC and Shift JIS, ISO-2022 for Chinese and
+    Korean, a few of the old Mac's, CESU-8.
+  - Transparent native-to-ascii conversion of properties files.
+  - The banner's gear menu, and the options beside the fixes in the context actions.
+  - The problem of a wrong encoding in the Problems tool window.
+  - Copied files don't take `.editorconfig`'s encoding.
+  - The settings page looks at files as they are on the disk, not at unsaved texts.
 
 #### EditorConfig and indents
 

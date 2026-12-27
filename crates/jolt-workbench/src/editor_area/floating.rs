@@ -41,7 +41,7 @@ impl Satellite {
                 "SaveDocument" => {
                     area.save_one(i, window, cx);
                 }
-                "ChangeFileEncodingAction" => area.format_menu(false, window.mouse_position(), window, cx),
+                "ChangeFileEncodingAction" => area.show_encodings_of_window(None, window, cx),
                 "PinActiveEditorTab" | "ConfigureEditorTabs" => {
                     area.tab_action(&event.id, i, window, cx);
                 }

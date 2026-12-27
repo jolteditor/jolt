@@ -227,6 +227,7 @@ impl Workbench {
         let name: SharedString = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into();
         cx.default_global::<crate::OpenProjects>().0.push(crate::OpenProject { window: window_id, name, root: root.clone() });
         crate::editor_config::project_opened(&root);
+        jolt_settings::encodings::project_opened(&root);
         // `RecentProjectsManagerBase.projectOpened`.
         jolt_settings::recent_projects::project_opened(&root);
         crate::find_files::project_opened(&root, window_id, cx);
@@ -4769,9 +4770,7 @@ impl Render for Workbench {
                         this.editors.update(cx, |ed, cx| ed.synchronize(window, cx));
                         this.refresh_vcs(cx);
                     }
-                    "ChangeFileEncodingAction" => {
-                        this.editors.update(cx, |ed, cx| ed.format_menu(false, window.mouse_position(), window, cx))
-                    }
+                    "ChangeFileEncodingAction" => this.editors.update(cx, |ed, cx| ed.show_encodings_of_window(None, window, cx)),
                     id if this.project_view.read(cx).toggles(cx).iter().any(|(option, _)| *option == id) => {
                         this.project_view.update(cx, |view, cx| view.option(id, window, cx))
                     }

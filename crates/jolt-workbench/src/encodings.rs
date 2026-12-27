@@ -1,0 +1,148 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/vfs-impl/src/com/intellij/openapi/vfs/newvfs/persistent/PersistentFSImpl.java
+// - platform/diff-impl/src/com/intellij/diff/DiffContentFactoryImpl.java
+// - platform/vcs-api/src/com/intellij/openapi/vcs/impl/ContentRevisionCache.java
+// - plugins/editorconfig/backend/src/configmanagement/ConfigEncodingManager.kt
+// - plugins/editorconfig/backend/src/configmanagement/EditorConfigEncodingCache.kt
+// - plugins/editorconfig/backend/src/configmanagement/EditorConfigUtf8BomOptionProvider.kt
+
+//! Which encodings files are in, new ones and their revisions too.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use gpui::{App, Window};
+use jolt_editor::Document;
+use jolt_editor::charset::{self, Charset, Expected};
+use jolt_editor::code_style;
+use jolt_editor::document::{FileFormat, decode_in};
+use jolt_settings::encoding_choice::is_properties;
+use jolt_settings::encodings::{self, Encodings};
+
+use crate::file_type;
+use crate::workbench::Workbench;
+
+/// Has the documents ask here what encoding their files are in, and the settings what comes of a choice.
+pub(crate) fn install(cx: &mut App) {
+    charset::set_source(expected);
+    cx.set_global(jolt_settings::FileIcons(file_type::file_icon_for));
+    cx.set_global(encodings::ApplyEncodings(apply));
+}
+
+/// Gives the project in `root` what is chosen on the settings page, once that one is done.
+fn apply(root: &Path, chosen: Encodings, cx: &mut App) {
+    let root = root.to_owned();
+    cx.defer(move |cx| {
+        for workbench in cx.windows().into_iter().filter_map(|window| window.downcast::<Workbench>()) {
+            let area = workbench.read_with(cx, |workbench, _| (workbench.root() == root).then(|| workbench.editors.clone()));
+            let Ok(Some(area)) = area else { continue };
+            let apply = |window: &mut Window, cx: &mut App| area.update(cx, |area, cx| area.apply_encodings(chosen, window, cx));
+            workbench.update(cx, |_, window, cx| apply(window, cx)).ok();
+            return;
+        }
+        encodings::change(&root, |encodings| encodings.choose(chosen));
+        cx.set_global(encodings::EncodingsApplied);
+    });
+}
+
+fn expected(path: &Path) -> Expected {
+    let asked = encodings::asked(path).filter(|_| crate::editor_config::is_active_for(path));
+    Expected {
+        charset: asked.unwrap_or_else(|| encodings::of(path)),
+        of_type: is_properties(path).then(|| encodings::of_properties_files(path)),
+        is_text: file_type::is_known_text(path),
+    }
+}
+
+/// Files made here that had no text yet: their format is still that of a new file.
+static CREATED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// The format of a new file at `path` (`PersistentFSImpl.createChildFile`): its encoding is the one `.editorconfig` asks for, else
+/// that of its folder. One in UTF-8 gets a byte order mark if `.editorconfig` or else the project says so.
+fn format_of_new(path: &Path, own: FileFormat) -> FileFormat {
+    let asked = code_style::of(path).charset;
+    let expected = expected(path);
+    let charset = expected.of_type.or(asked.map(|(charset, _)| charset)).unwrap_or(expected.charset);
+    let adds_bom = || match asked {
+        Some((Charset::UTF_8, bom)) => bom,
+        _ => encodings::adds_bom_to_new_files(path),
+    };
+    let format = own.with_charset(charset);
+    if charset == Charset::UTF_8 && expected.is_text { FileFormat { bom: adds_bom(), ..format } } else { format }
+}
+
+/// What a new file with `text` consists of; without a text it stays empty.
+pub(crate) fn of_new_file(path: &Path, text: &str) -> Vec<u8> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    // Its line ends stay as they are.
+    let mut document = decode_in(text.as_bytes(), Charset::UTF_8);
+    document.set_language(path);
+    format_of_new(path, document.format).for_writing(&document).encode(&document)
+}
+
+/// A file is about to be made at `path` in the project in `root`: it keeps the encoding that `.editorconfig` asks for now
+/// (`EditorConfigEncodingCache.VfsListener.fileCreated`).
+pub(crate) fn creating(root: &Path, path: &Path) {
+    if let Some((charset, _)) = code_style::of(path).charset.filter(|_| path.starts_with(root)) {
+        encodings::set_asked(root, path, Some(charset));
+    }
+    CREATED.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_owned());
+}
+
+/// The format to save a file in: `own` but for what it doesn't tell yet.
+pub(crate) fn wanted_format(saved: &Document, own: FileFormat) -> FileFormat {
+    let wanted = saved.wanted_format(own);
+    let is_created = |path: &&Path| CREATED.lock().unwrap_or_else(PoisonError::into_inner).contains(*path);
+    match saved.path().filter(|path| saved.len_chars() == 0 && !own.bom && is_created(path)) {
+        Some(path) => format_of_new(path, wanted),
+        None => wanted,
+    }
+}
+
+/// The text of a revision of the file at `path` (`DiffContentFactoryImpl.guessCharset`, `ContentRevisionCache.getAsString`).
+pub(crate) fn text_of_revision(bytes: &[u8], path: &Path) -> String {
+    let language = jolt_syntax::Language::for_path(path).map(|language| language.name);
+    let expected = expected(path);
+    // The file itself may tell that it is in UTF-8 after all.
+    let of_file = || jolt_editor::document::decode(&std::fs::read(path).ok()?, path).map(|document| document.format.charset);
+    let own = Some(expected.charset).filter(|charset| *charset == Charset::UTF_8).or_else(of_file).unwrap_or(expected.charset);
+    let charset = charset::of_revision(bytes, language, own, expected.of_type);
+    let bom = charset.possible_bom().filter(|bom| bytes.starts_with(bom)).unwrap_or_default();
+    charset.decode(&bytes[bom.len()..]).0.into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_files() {
+        use jolt_settings::encodings::{BomForNewFiles, change};
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        jolt_settings::ProjectProperties::keep_in_memory(root);
+        encodings::project_opened(root);
+        let (text, other) = (root.join("a.txt"), root.join("a.unknown-type"));
+        assert_eq!(of_new_file(&text, "é\r\n"), "é\r\n".as_bytes());
+        change(root, |encodings| encodings.bom_for_new_files = BomForNewFiles::Always);
+        assert_eq!(of_new_file(&text, "é"), "\u{feff}é".as_bytes());
+        assert_eq!(of_new_file(&other, "é"), "é".as_bytes());
+        // It gets its mark with its first text.
+        assert_eq!(of_new_file(&text, ""), b"");
+        let empty = |path: &Path| {
+            let mut document = Document::from_text("");
+            document.set_language(path);
+            wanted_format(&document, document.format).bom
+        };
+        assert!(!empty(&text));
+        creating(root, &text);
+        assert!(empty(&text));
+        change(root, |encodings| encodings.project = Some(Charset::ISO_8859_1));
+        assert_eq!(of_new_file(&text, "é"), b"\xe9");
+        assert_eq!(of_new_file(&root.join("a.xml"), "<?xml version=\"1.0\" encoding=\"UTF-8\"?><é/>")[39..41], *"é".as_bytes());
+    }
+}

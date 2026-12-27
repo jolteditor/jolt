@@ -282,7 +282,7 @@ impl ChangeRequest {
                 Revision::Staged => repository.file_content("", path).map_err(|e| e.0)?,
                 Revision::Local => std::fs::read(path).map_err(|e| e.to_string())?,
             };
-            Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+            Ok(Some(crate::encodings::text_of_revision(&bytes, path)))
         };
         Ok([read(&self.before)?, read(&self.after)?])
     }

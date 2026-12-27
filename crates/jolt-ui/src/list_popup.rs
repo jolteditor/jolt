@@ -130,6 +130,8 @@ pub enum Numbering {
 /// Stands for the check mark of a toggle that is on ([`ListItem::checked`]), whose icon depends on
 /// the theme and the row's state.
 const CHECKMARK: &str = "checkmark";
+/// Stands for the icon of an item that has none but keeps the room for it, as the others may have one (`EmptyIcon.ICON_16`).
+pub const EMPTY_ICON: &str = "empty";
 
 #[derive(Clone, Debug)]
 pub struct ListItem {
@@ -2422,49 +2424,51 @@ impl Render for ListPopup {
                             // A row the hint continues draws as its start, past the list's edge.
                             row.child(if expanded { selection.right_0().rounded_r_none() } else { selection })
                         })
-                        .children(if selected { item.selected_icon.clone().or_else(|| item.icon.clone()) } else { item.icon.clone() }.map(
-                            |path| {
-                                let path = match path.as_ref() {
-                                    CHECKMARK => crate::popup_menu::checkmark(cx.theme(), item.enabled, selected).into(),
-                                    _ => path,
-                                };
-                                let id = item.id.clone();
-                                div()
-                                    .id("list-popup-icon")
-                                    .absolute()
-                                    // A sized icon centers its icon in its slot, the slot
-                                    // centered in the row.
-                                    // (`SizedIcon.paintIcon`'s integer halves, toward zero.)
-                                    .left(px(content_x + sized_icons.map_or(0., |(slot, size)| ((slot - size) / 2.).trunc())))
-                                    .top(px(match sized_icons {
-                                        Some((slot, size)) => ((row_height - slot) / 2.).floor() + ((slot - size) / 2.).trunc(),
-                                        None => ((row_height - icon_size) / 2.).floor(),
-                                    }))
-                                    .child({
-                                        // An icon with a badge is as large as the others with it.
-                                        let own = if item.badge.is_some() { ICON_SIZE } else { icon_size };
-                                        let shown = icon(path).size(px(sized_icons.map_or(own, |(_, size)| size)));
-                                        let shown = shown.disabled(!item.enabled).marked(item.mark);
-                                        let shown = match item.icon_color {
-                                            Some(color) => shown.stroke(color),
-                                            None => shown,
-                                        };
-                                        if let Some(color) = item.badge { shown.badge(color) } else { shown }
-                                    })
-                                    .when_some(self.on_icon_click.clone(), |icon, on_icon_click| {
-                                        icon.on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            if let Some((icon, selected)) = on_icon_click(&id, cx)
-                                                && let Some(ListEntry::Item(item)) = this.entries.get_mut(index)
-                                            {
-                                                item.icon = icon;
-                                                item.selected_icon = selected;
-                                                cx.notify();
-                                            }
+                        .children(
+                            if selected { item.selected_icon.clone().or_else(|| item.icon.clone()) } else { item.icon.clone() }
+                                .filter(|path| path != EMPTY_ICON)
+                                .map(|path| {
+                                    let path = match path.as_ref() {
+                                        CHECKMARK => crate::popup_menu::checkmark(cx.theme(), item.enabled, selected).into(),
+                                        _ => path,
+                                    };
+                                    let id = item.id.clone();
+                                    div()
+                                        .id("list-popup-icon")
+                                        .absolute()
+                                        // A sized icon centers its icon in its slot, the slot
+                                        // centered in the row.
+                                        // (`SizedIcon.paintIcon`'s integer halves, toward zero.)
+                                        .left(px(content_x + sized_icons.map_or(0., |(slot, size)| ((slot - size) / 2.).trunc())))
+                                        .top(px(match sized_icons {
+                                            Some((slot, size)) => ((row_height - slot) / 2.).floor() + ((slot - size) / 2.).trunc(),
+                                            None => ((row_height - icon_size) / 2.).floor(),
                                         }))
-                                    })
-                            },
-                        ))
+                                        .child({
+                                            // An icon with a badge is as large as the others with it.
+                                            let own = if item.badge.is_some() { ICON_SIZE } else { icon_size };
+                                            let shown = icon(path).size(px(sized_icons.map_or(own, |(_, size)| size)));
+                                            let shown = shown.disabled(!item.enabled).marked(item.mark);
+                                            let shown = match item.icon_color {
+                                                Some(color) => shown.stroke(color),
+                                                None => shown,
+                                            };
+                                            if let Some(color) = item.badge { shown.badge(color) } else { shown }
+                                        })
+                                        .when_some(self.on_icon_click.clone(), |icon, on_icon_click| {
+                                            icon.on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if let Some((icon, selected)) = on_icon_click(&id, cx)
+                                                    && let Some(ListEntry::Item(item)) = this.entries.get_mut(index)
+                                                {
+                                                    item.icon = icon;
+                                                    item.selected_icon = selected;
+                                                    cx.notify();
+                                                }
+                                            }))
+                                        })
+                                }),
+                        )
                         .children(mnemonic)
                         .child(match self.style.width {
                             // The renderer's component is as wide as the list: the text is cut off.
@@ -3186,7 +3190,8 @@ impl PopupChain {
         Self::open_groups_at(Some(title), entries, origin, parent, perform, cx)
     }
 
-    fn open_groups_at(
+    /// The same with or without a title, wherever `origin` puts a popup of its size.
+    pub fn open_groups_at(
         title: Option<SharedString>,
         entries: impl Fn(Option<&str>, &App) -> Vec<ListEntry> + 'static,
         origin: impl FnOnce(gpui::Size<f32>, &App) -> Point<Pixels>,
@@ -3201,7 +3206,8 @@ impl PopupChain {
             let (shown, perform, now) = (entries(group.as_deref(), cx), performed.clone(), entries.clone());
             let title = title.clone().filter(|_| group.is_none());
             cx.new(|cx| {
-                let mut popup = ListPopup::new(title, shown, cx);
+                // `ActionPopupStep.isSpeedSearchEnabled`.
+                let mut popup = ListPopup::new(title, shown, cx).with_speed_search();
                 popup.set_toggles(Toggles::new(move |id, cx| perform(id, cx), move |cx| Some(now(group.as_deref(), cx))));
                 popup.submenus_on_hover = Some(SubmenusOnHover::default());
                 popup

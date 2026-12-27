@@ -289,7 +289,7 @@ impl LanguageServers {
                     running.client.open(&path, language_id(&path).as_str(), editor.read(cx).document().rope());
                     // Such as one restored after a crash.
                     if unsaved.contains(&path)
-                        && let Some(saved) = std::fs::read(&path).ok().and_then(|bytes| jolt_editor::document::decode(&bytes))
+                        && let Some(saved) = std::fs::read(&path).ok().and_then(|bytes| jolt_editor::document::decode(&bytes, &path))
                     {
                         running.client.set_saved_text(&path, saved.rope().clone());
                     }
