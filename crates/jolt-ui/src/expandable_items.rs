@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render,
-    Styled, Window, WindowHandle, canvas, div, point, px, size,
+    StatefulInteractiveElement as _, Styled, Window, WindowHandle, canvas, div, point, px, size,
 };
 
 use crate::ActiveTheme;
@@ -66,6 +66,10 @@ struct Hint {
     owner: gpui::AnyWindowHandle,
     /// The hint's origin in the owner window, to translate positions.
     origin_in_owner: Point<Pixels>,
+    /// Where the owner's view ends, in its window.
+    edge: Pixels,
+    /// Told where in the owner window the mouse is once it has left the hint.
+    left: Rc<dyn Fn(Point<Pixels>, &mut App)>,
 }
 
 impl Render for Hint {
@@ -74,7 +78,11 @@ impl Render for Hint {
         let viewport = window.viewport_size();
         let content = (self.painter)(window, cx);
         let (owner, origin) = (self.owner, self.origin_in_owner);
-        // `MouseEventAdapter.redispatch`: the event at the same place in the owner.
+        // `MouseEventAdapter.redispatch`: the event at the same place in the owner, which there is still over the item, as Swing
+        // gives it to the component itself. Here it goes to what is under it, so it counts as being at the end of the view.
+        let edge = self.edge;
+        let in_owner = move |at: Point<Pixels>| point((origin.x + at.x).min(edge - px(1.)), origin.y + at.y);
+        let left = self.left.clone();
         let redispatch = move |input: gpui::PlatformInput, cx: &mut App| {
             cx.defer(move |cx| {
                 owner.update(cx, |_, window, cx| window.dispatch_event(input, cx)).ok();
@@ -88,6 +96,12 @@ impl Render for Hint {
         let (arc, background, line) = (self.arc, self.background, self.line);
         div()
             .id("expanded-item")
+            .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
+            .on_hover(move |hovered, window, cx| {
+                if !hovered {
+                    left(origin + window.mouse_position(), cx);
+                }
+            })
             // The window's text in the UI font, as the owner's.
             .font(font)
             .text_size(font_size)
@@ -150,16 +164,16 @@ impl Render for Hint {
                     ),
             )
             .on_any_mouse_down(move |event, _, cx| {
-                down(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { position: origin + event.position, ..event.clone() }), cx)
+                down(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { position: in_owner(event.position), ..event.clone() }), cx)
             })
             .capture_any_mouse_up(move |event, _, cx| {
-                up(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent { position: origin + event.position, ..event.clone() }), cx)
+                up(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent { position: in_owner(event.position), ..event.clone() }), cx)
             })
             .on_mouse_move(move |event, _, cx| {
-                moved(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: origin + event.position, ..event.clone() }), cx)
+                moved(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: in_owner(event.position), ..event.clone() }), cx)
             })
             .on_scroll(move |event, _, cx| {
-                wheel(gpui::PlatformInput::Scroll(gpui::ScrollEvent { position: origin + event.position, ..event.clone() }), cx)
+                wheel(gpui::PlatformInput::Scroll(gpui::ScrollEvent { position: in_owner(event.position), ..event.clone() }), cx)
             })
     }
 }
@@ -218,10 +232,24 @@ impl ExpandableItems {
         self.shown.as_ref().is_some_and(|shown| &shown.item == item)
     }
 
+    /// Whether a place in the owner's window is on the hint.
+    fn is_at(&self, place: Point<Pixels>, owner: &Window) -> bool {
+        self.shown.as_ref().is_some_and(|shown| shown.window.borrow().bounds.contains(&(owner.bounds().origin + place)))
+    }
+
     /// `doHandleSelectionChange` and `calcToolTipDetails`: the hint for `item` in `owner`, drawn by
     /// `painter` over `background`, or none when the item isn't cut off. The painter shouldn't
     /// read the owner's entities: GPUI would then run their window updates in the hint's window.
-    pub fn show(&mut self, item: ExpandedItem, background: Hsla, painter: ItemPainter, owner: &Window, cx: &mut App) {
+    /// `left` is told where the mouse is in the owner's window once it has left the hint.
+    pub fn show(
+        &mut self,
+        item: ExpandedItem,
+        background: Hsla,
+        painter: ItemPainter,
+        left: Rc<dyn Fn(Point<Pixels>, &mut App)>,
+        owner: &Window,
+        cx: &mut App,
+    ) {
         // The hint showing for the same item is drawn afresh (`createPopupContent` makes a new
         // image), with the background the item has now, such as once its row is selected.
         if let Some(shown) = self.shown.as_ref().filter(|shown| shown.item == item) {
@@ -254,6 +282,8 @@ impl ExpandableItems {
             line: item.border,
             owner: owner.window_handle(),
             origin_in_owner,
+            edge: item.visible_right,
+            left,
         };
         // `MovablePopup.setBounds`: an open window moves with its item.
         if let Some(shown) = self.shown.as_mut().filter(|shown| can_move() && (shown.item.arc > 0.) == (item.arc > 0.)) {
@@ -485,7 +515,7 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
     }
 
     /// `handleMouseEvent`, on each move over the owner: the item under the mouse, if another,
-    /// becomes the key.
+    /// becomes the key. The hint stays while the mouse is on it.
     pub fn mouse_key<V: 'static>(
         &mut self,
         key: Option<K>,
@@ -495,8 +525,9 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
-        self.mouse = Some(window.mouse_position());
-        if key != self.key {
+        let mouse = window.mouse_position();
+        self.mouse = Some(mouse);
+        if key != self.key && !(key.is_none() && self.hint.is_at(mouse, window)) {
             self.selection_change(key, true, focused, handler, details, window, cx);
         }
     }
@@ -641,7 +672,25 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
         let this = handler(view);
         match shown {
             Some(details) => {
-                this.hint.show(details.item, details.background, details.painter, window, cx);
+                let (weak, owner) = (cx.weak_entity(), window.window_handle());
+                // The hint's `mouseExited`: it hides unless the mouse went back to its item.
+                let left = move |at: Point<Pixels>, cx: &mut App| {
+                    let weak = weak.clone();
+                    cx.defer(move |cx| {
+                        let hide = |view: &mut V, cx: &mut Context<V>| {
+                            let this = handler(view);
+                            let item = this.placed.map(|(_, place)| place.item.intersect(&place.view));
+                            if !item.is_some_and(|item| item.contains(&at)) {
+                                this.hide_hint(cx);
+                            }
+                        };
+                        weak.update(cx, hide).ok();
+                        // What the owner shows as under the mouse goes too.
+                        let moved = gpui::MouseMoveEvent { position: at, ..Default::default() };
+                        owner.update(cx, |_, window, cx| window.dispatch_event(gpui::PlatformInput::MouseMove(moved), cx)).ok();
+                    });
+                };
+                this.hint.show(details.item, details.background, details.painter, Rc::new(left), window, cx);
                 if this.expanded.replace(key.clone()).as_ref() != Some(&key) {
                     cx.notify();
                 }
@@ -658,7 +707,7 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{ScrollDelta, ScrollEvent, ScrollHandle, StatefulInteractiveElement as _, TestAppContext, VisualTestContext};
+    use gpui::{ScrollDelta, ScrollEvent, ScrollHandle, TestAppContext, VisualTestContext};
 
     use super::*;
 
@@ -669,9 +718,19 @@ mod tests {
         scroll: ScrollHandle,
         width: f32,
         expandable: ExpandableItemsHandler<usize>,
+        pressed: Option<usize>,
     }
 
     impl Rows {
+        fn hovered(row: usize) -> impl Fn(&mut Self, &bool, &mut Window, &mut Context<Self>) {
+            move |this, hovered, window, cx| {
+                let key = hovered.then_some(row);
+                if hovered.to_owned() || this.expandable.key == Some(row) {
+                    this.expandable.hover_key(key, false, |this| &mut this.expandable, Self::details, window, cx);
+                }
+            }
+        }
+
         fn details(&mut self, _: &usize, bounds: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<ExpandableDetails> {
             let item = ExpandedItem { cell: bounds, visible_right: px(self.width), arc: 0., inset_right: 0., border: BORDER };
             Some(ExpandableDetails { item, background: gpui::black(), painter: Rc::new(|_, _| div().into_any_element()) })
@@ -686,17 +745,60 @@ mod tests {
                     this.expandable.mouse_key(Some(row), false, |this| &mut this.expandable, Self::details, window, cx);
                 };
                 let recorder = self.expandable.bounds_recorder(&row);
-                div().relative().w(px(300.)).h(px(ROW)).children(recorder).on_mouse_move(cx.listener(hovered))
+                let pressed = cx.listener(move |this: &mut Self, _: &gpui::MouseDownEvent, _, _| this.pressed = Some(row));
+                let row_element = div().id(row).relative().w(px(300.)).h(px(ROW)).children(recorder).on_mouse_move(cx.listener(hovered));
+                row_element
+                    .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
+                    .on_hover(cx.listener(Self::hovered(row)))
+                    .on_mouse_down(gpui::MouseButton::Left, pressed)
             });
             div().id("rows").w(px(self.width)).h(px(100.)).overflow_y_scroll().track_scroll(&self.scroll).children(rows)
         }
     }
 
     #[gpui::test]
+    fn the_mouse_goes_onto_the_hint_and_presses_its_item(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (rows, mut cx) =
+            cx.add_window_view(|_, _| Rows { scroll: ScrollHandle::new(), width: 100., expandable: Default::default(), pressed: None });
+        let cx = &mut cx;
+        cx.update(|window, _| window.activate_window());
+        let go = |x: f32, y: f32, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_move(point(px(x), px(y)), None, gpui::Modifiers::default());
+            cx.advance_clock(SHOW_DELAY);
+            cx.run_until_parked_with_frame();
+            cx.update(|window, cx| window.run_next_frame_callbacks(cx));
+            cx.run_until_parked_with_frame();
+        };
+        let key = |cx: &mut VisualTestContext| rows.read_with(cx, |rows, _| rows.expandable.expanded().copied());
+        go(50., 50., cx);
+        assert_eq!(key(cx), Some(2));
+        // Out of the view and onto the hint.
+        go(150., 50., cx);
+        assert_eq!(key(cx), Some(2));
+        let hint = rows.read_with(cx, |rows, _| rows.expandable.hint.shown.as_ref().and_then(|shown| shown.window.borrow().window));
+        let mut hint = VisualTestContext::from_window(hint.expect("a hint").into(), cx);
+        hint.run_until_parked_with_frame();
+        // Its window starts at the view's edge, a border above its item.
+        hint.simulate_mouse_move(point(px(60.), px(10.)), None, gpui::Modifiers::default());
+        hint.simulate_click(point(px(60.), px(10.)), gpui::Modifiers::default());
+        cx.run_until_parked_with_frame();
+        assert_eq!((key(cx), rows.read_with(cx, |rows, _| rows.pressed)), (Some(2), Some(2)));
+        // Away from it, over nothing of the view.
+        hint.simulate_mouse_move(point(px(60.), px(90.)), None, gpui::Modifiers::default());
+        cx.run_until_parked_with_frame();
+        assert_eq!(key(cx), None);
+    }
+
+    #[gpui::test]
     fn the_hint_goes_along_with_its_item(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
-        let rows =
-            |_: &mut Window, _: &mut Context<Rows>| Rows { scroll: ScrollHandle::new(), width: 100., expandable: Default::default() };
+        let rows = |_: &mut Window, _: &mut Context<Rows>| Rows {
+            scroll: ScrollHandle::new(),
+            width: 100.,
+            expandable: Default::default(),
+            pressed: None,
+        };
         let (rows, mut cx) = cx.add_window_view(rows);
         let cx = &mut cx;
         cx.update(|window, _| window.activate_window());

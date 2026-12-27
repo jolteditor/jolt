@@ -817,7 +817,8 @@ chooses its viewer with one.
     border, rounded with the selection's arc, filled without antialiasing.
   - No shadow (`MovablePopup`), so no macOS rim line through the text.
   - Can't become the key window: a click on it leaves the frame active.
-  - Mouse input over it goes to the view.
+  - The mouse can go onto it. What it does there goes to its item: a click selects the row, and doesn't reach what the hint covers.
+    It closes when the mouse leaves it, unless back to its item.
   - Goes along with its item as the view scrolls, resizes or moves with its window, and closes once the item sticks out of the
     view above or below. The next move of the mouse gives it to the item under the mouse.
   - Follows the selection: arrow keys bring it to a cut-off row of a focused view; a click redraws
@@ -849,10 +850,9 @@ chooses its viewer with one.
   - One corner pixel (Java2D flattens the rounded clip a pixel narrower at its top).
   - IntelliJ draws an HTML label's text in the hint a device pixel lower than in its row; Jolt
     keeps the row's place.
+- **None, as in IntelliJ:** Find in Files, the usages popup and Actions on Save, whose tables are as wide as their view.
 - **Missing:**
-  - The mouse going onto it from a tree closes it; in IntelliJ it stays.
-  - Lists other than `JbList` (the Unstash dialog's list has it).
-  - Search Everywhere, Find in Files results.
+  - Search Everywhere.
   - Trees without row widths.
   - Column selection toggling (a menu-shortcut click in another column selects two).
 
