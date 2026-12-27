@@ -54,7 +54,7 @@ pub use storage::{
     AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, SearchEverywherePreview, TreePresentation, caches_dir, config_dir, save,
     saved_theme, use_canary_folders,
 };
-pub use text_diff::TextDiffSettings;
+pub use text_diff::{HighlightPolicy, IgnorePolicy, TextDiffSettings};
 pub use theme_sync::ThemeSync;
 
 /// How often to look for the dialog's window, 20 ms apart, once asked to open.

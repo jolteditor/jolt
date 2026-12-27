@@ -51,9 +51,12 @@ impl KeepPopup {
         ];
         /// Those that call it with `Never` (`ToolWindowViewModeAction`, `AnnotateToggleAction`).
         const NEVER: &[&str] = &["Annotate", "DockPinnedMode", "DockUnpinnedMode", "UndockMode", "FloatMode", "WindowMode"];
+        /// How the ids start of items with a check mark that aren't toggles (`TextDiffViewerUtil.ComboBoxSettingAction`).
+        const CHOICES: &[&str] = &["Diff.IgnorePolicy.", "Diff.HighlightPolicy."];
         // `ChangeMainMenuModeAction`.
         let changes_menu = id.starts_with(crate::menu_bar::CHANGE_MODE);
         match id {
+            _ if CHOICES.iter().any(|start| id.starts_with(start)) => Self::Never,
             _ if !is_toggle || NEVER.contains(&id) => Self::Never,
             _ if changes_menu || IF_REQUESTED.contains(&id) => Self::IfRequested,
             _ => Self::IfPreferred,

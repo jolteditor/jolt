@@ -1380,7 +1380,7 @@ impl Workbench {
                 item.unported = item.id != "ShowSettings" && quick_switch::is_enabled(&item.id, cx).is_none();
             }
         }
-        let entries = jolt_ui::list_popup::trim_separators(jolt_ui::list_popup::from_menu(entries));
+        let entries = jolt_ui::list_popup::from_menu(entries);
         let project = (self.toolbar.project_name.clone(), self.root.clone());
         let workbench = cx.weak_entity();
         let handle = window.window_handle();

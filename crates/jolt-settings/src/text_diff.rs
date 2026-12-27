@@ -1,11 +1,96 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-// Modified by the Jolt authors: ported to Rust from platform/diff-impl/src/com/intellij/diff/tools/util/base/TextDiffSettingsHolder.kt.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/diff-impl/src/com/intellij/diff/tools/util/base/TextDiffSettingsHolder.kt
+// - platform/diff-impl/src/com/intellij/diff/tools/util/base/IgnorePolicy.java
+// - platform/diff-impl/src/com/intellij/diff/tools/util/base/HighlightPolicy.java
 
-//! What comparisons show, which their own menus choose.
+//! What comparisons show, and what counts as a difference, which their own menus choose.
 
 use gpui::{App, Global};
 use jolt_editor::Decorations;
 use serde_json::{Map, Value, json};
+
+/// `IgnorePolicy`: the differences that comparisons leave out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IgnorePolicy {
+    #[default]
+    Default,
+    /// White space at the lines' ends.
+    TrimWhitespaces,
+    IgnoreWhitespaces,
+    /// And empty lines.
+    IgnoreWhitespacesChunks,
+    /// What a language's own comparison leaves out. No language has one, so this leaves out nothing.
+    Formatting,
+}
+
+impl IgnorePolicy {
+    /// `SmartTextDiffProvider.IGNORE_POLICIES`.
+    pub const ALL: [Self; 5] =
+        [Self::Default, Self::TrimWhitespaces, Self::IgnoreWhitespaces, Self::IgnoreWhitespacesChunks, Self::Formatting];
+
+    /// The name it is kept by.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Default => "DEFAULT",
+            Self::TrimWhitespaces => "TRIM_WHITESPACES",
+            Self::IgnoreWhitespaces => "IGNORE_WHITESPACES",
+            Self::IgnoreWhitespacesChunks => "IGNORE_WHITESPACES_CHUNKS",
+            Self::Formatting => "FORMATTING",
+        }
+    }
+
+    /// Its text's key in DiffBundle.
+    pub fn text_key(self) -> &'static str {
+        match self {
+            Self::Default => "option.ignore.policy.none",
+            Self::TrimWhitespaces => "option.ignore.policy.trim",
+            Self::IgnoreWhitespaces => "option.ignore.policy.whitespaces",
+            Self::IgnoreWhitespacesChunks => "option.ignore.policy.whitespaces.empty.lines",
+            Self::Formatting => "option.ignore.policy.formatting",
+        }
+    }
+}
+
+/// `HighlightPolicy`: what is marked within the lines that differ.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HighlightPolicy {
+    ByLine,
+    #[default]
+    ByWord,
+    /// And lines that differ next to each other are changes of their own.
+    ByWordSplit,
+    ByChar,
+    /// Nothing is compared.
+    DoNotHighlight,
+}
+
+impl HighlightPolicy {
+    /// `SmartTextDiffProvider.HIGHLIGHT_POLICIES`.
+    pub const ALL: [Self; 5] = [Self::ByLine, Self::ByWord, Self::ByWordSplit, Self::ByChar, Self::DoNotHighlight];
+
+    /// The name it is kept by.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ByLine => "BY_LINE",
+            Self::ByWord => "BY_WORD",
+            Self::ByWordSplit => "BY_WORD_SPLIT",
+            Self::ByChar => "BY_CHAR",
+            Self::DoNotHighlight => "DO_NOT_HIGHLIGHT",
+        }
+    }
+
+    /// Its text's key in DiffBundle.
+    pub fn text_key(self) -> &'static str {
+        match self {
+            Self::ByLine => "option.highlighting.policy.lines",
+            Self::ByWord => "option.highlighting.policy.words",
+            Self::ByWordSplit => "option.highlighting.policy.split",
+            Self::ByChar => "option.highlighting.policy.symbols",
+            Self::DoNotHighlight => "option.highlighting.policy.none",
+        }
+    }
+}
 
 /// `TextDiffSettingsHolder.TextDiffSettings`, for all comparisons together: every place Jolt has them in is `DiffPlaces.DEFAULT`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +101,9 @@ pub struct TextDiffSettings {
     pub soft_wraps: bool,
     /// `isEnableSyncScroll`: a side scrolls with the other. Not kept for the next run.
     pub sync_scroll: bool,
+    pub ignore: IgnorePolicy,
+    /// What new comparisons start with: each has its own.
+    pub highlight: HighlightPolicy,
 }
 
 impl Global for TextDiffSettings {}
@@ -23,9 +111,13 @@ impl Global for TextDiffSettings {}
 impl Default for TextDiffSettings {
     fn default() -> Self {
         let decorations = Decorations { whitespaces: false, line_numbers: true, gutter_icons: false, indent_guides: false };
-        Self { decorations, soft_wraps: false, sync_scroll: true }
+        Self { decorations, soft_wraps: false, sync_scroll: true, ignore: Default::default(), highlight: Default::default() }
     }
 }
+
+/// The names the policies are kept by.
+const IGNORE: &str = "ignorePolicy";
+const HIGHLIGHT: &str = "highlightPolicy";
 
 impl TextDiffSettings {
     pub fn get(cx: &App) -> Self {
@@ -56,6 +148,11 @@ impl TextDiffSettings {
                 *option = value;
             }
         }
+        let named = |name: &str| saved.get(name).and_then(Value::as_str);
+        let ignore = named(IGNORE).and_then(|name| IgnorePolicy::ALL.into_iter().find(|policy| policy.name() == name));
+        let highlight = named(HIGHLIGHT).and_then(|name| HighlightPolicy::ALL.into_iter().find(|policy| policy.name() == name));
+        settings.ignore = ignore.unwrap_or_default();
+        settings.highlight = highlight.unwrap_or_default();
         settings
     }
 
@@ -63,7 +160,15 @@ impl TextDiffSettings {
     pub(crate) fn to_json(mut self) -> Map<String, Value> {
         let mut defaults = Self::default();
         let options = self.kept().into_iter().zip(defaults.kept());
-        options.filter(|((_, own), (_, default))| own != default).map(|((name, own), _)| (name.to_owned(), json!(*own))).collect()
+        let changed = options.filter(|((_, own), (_, default))| own != default);
+        let mut saved: Map<_, _> = changed.map(|((name, own), _)| (name.to_owned(), json!(*own))).collect();
+        if self.ignore != defaults.ignore {
+            saved.insert(IGNORE.to_owned(), json!(self.ignore.name()));
+        }
+        if self.highlight != defaults.highlight {
+            saved.insert(HIGHLIGHT.to_owned(), json!(self.highlight.name()));
+        }
+        saved
     }
 }
 
@@ -81,6 +186,11 @@ mod tests {
         }
         let saved = settings.to_json();
         assert_eq!(Value::Object(saved.clone()), json!({ "lineNumbers": false, "softWraps": true }));
+        assert_eq!(TextDiffSettings::from_json(&saved), settings);
+        settings.ignore = IgnorePolicy::IgnoreWhitespacesChunks;
+        settings.highlight = HighlightPolicy::ByChar;
+        let saved = settings.to_json();
+        assert_eq!((&saved[IGNORE], &saved[HIGHLIGHT]), (&json!("IGNORE_WHITESPACES_CHUNKS"), &json!("BY_CHAR")));
         assert_eq!(TextDiffSettings::from_json(&saved), settings);
         // Scrolling together is on again in the next run.
         settings.sync_scroll = false;

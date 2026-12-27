@@ -41,7 +41,7 @@ use gpui::{
 use jolt_diff::{ComparisonPolicy, InnerFragmentsPolicy, Utf16Text};
 use jolt_editor::markup::{DiffGutterMarker, GutterIcon, LineSeparator, PaintMode, RangeHighlighter, SeparatorPlacement, TargetArea};
 use jolt_editor::{Document, EditMenuState, Editor, EditorEvent, EditorKind, Inspected, LineNumbers, Position, RangeMarker};
-use jolt_settings::TextDiffSettings;
+use jolt_settings::{HighlightPolicy, IgnorePolicy, TextDiffSettings};
 use jolt_ui::editor_hint::{EditorHint, GutterTooltip};
 use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, MenuEntry, MenuIcon, MenuItem};
@@ -279,20 +279,64 @@ impl Change {
     }
 }
 
-/// `SimpleDiffViewer.computeDifferences` with the default settings: the changed lines, split by
-/// words (`HighlightPolicy.BY_WORD`), whitespace compared (`IgnorePolicy.DEFAULT`), adjoining
-/// blocks squashed. None when the texts are too big to compare (`DiffTooBigException`).
-pub fn compare(left: &str, right: &str) -> Option<Vec<Change>> {
-    let texts = [Utf16Text::new(left), Utf16Text::new(right)];
-    let [text1, text2] = [&texts[0].units, &texts[1].units];
-    let fragments = jolt_diff::compare_lines_inner(text1, text2, ComparisonPolicy::Default, InnerFragmentsPolicy::Words).ok()?;
-    Some(changes_of(&fragments, &texts))
+/// What counts as a difference and what is marked in it (`TwosideTextDiffProvider`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Policies {
+    ignore: IgnorePolicy,
+    highlight: HighlightPolicy,
 }
 
-/// `TwosideTextDiffProviderBase.compare`: adjoining blocks squashed (`isShouldSquash` for `BY_WORD` and
-/// `IgnorePolicy.DEFAULT`), none trimmed (`isShouldTrimChunks`).
-fn changes_of(fragments: &[jolt_diff::LineFragment], texts: &[Utf16Text; 2]) -> Vec<Change> {
-    let fragments = jolt_diff::process_blocks(fragments, &texts[0].units, &texts[1].units, ComparisonPolicy::Default, true, false);
+impl Policies {
+    /// `IgnorePolicy.getComparisonPolicy`.
+    fn comparison(self) -> ComparisonPolicy {
+        match self.ignore {
+            IgnorePolicy::Default | IgnorePolicy::Formatting => ComparisonPolicy::Default,
+            IgnorePolicy::TrimWhitespaces => ComparisonPolicy::TrimWhitespaces,
+            IgnorePolicy::IgnoreWhitespaces | IgnorePolicy::IgnoreWhitespacesChunks => ComparisonPolicy::IgnoreWhitespaces,
+        }
+    }
+
+    /// `HighlightPolicy.getFragmentsPolicy`.
+    fn fragments(self) -> InnerFragmentsPolicy {
+        match self.highlight {
+            HighlightPolicy::ByWord | HighlightPolicy::ByWordSplit => InnerFragmentsPolicy::Words,
+            HighlightPolicy::ByChar => InnerFragmentsPolicy::Chars,
+            HighlightPolicy::ByLine | HighlightPolicy::DoNotHighlight => InnerFragmentsPolicy::None,
+        }
+    }
+
+    /// `HighlightPolicy.isShouldSquash`: whether adjoining blocks are one.
+    fn squashes(self) -> bool {
+        self.highlight != HighlightPolicy::ByWordSplit
+    }
+
+    /// `IgnorePolicy.isShouldTrimChunks`.
+    fn trims(self) -> bool {
+        self.ignore == IgnorePolicy::IgnoreWhitespacesChunks
+    }
+
+    /// `HighlightPolicy.isShouldCompare`.
+    fn compares(self) -> bool {
+        self.highlight != HighlightPolicy::DoNotHighlight
+    }
+}
+
+/// `SimpleDiffViewer.computeDifferences`: the changed lines. None when the texts are too big to compare
+/// (`DiffTooBigException`).
+fn compare(left: &str, right: &str, policies: Policies) -> Option<Vec<Change>> {
+    if !policies.compares() {
+        return Some(Vec::new());
+    }
+    let texts = [Utf16Text::new(left), Utf16Text::new(right)];
+    let [text1, text2] = [&texts[0].units, &texts[1].units];
+    let fragments = jolt_diff::compare_lines_inner(text1, text2, policies.comparison(), policies.fragments()).ok()?;
+    Some(changes_of(&fragments, &texts, policies))
+}
+
+/// `TwosideTextDiffProviderBase.compare`: the blocks squashed and trimmed as the policies say.
+fn changes_of(fragments: &[jolt_diff::LineFragment], texts: &[Utf16Text; 2], policies: Policies) -> Vec<Change> {
+    let [text1, text2] = [&texts[0].units, &texts[1].units];
+    let fragments = jolt_diff::process_blocks(fragments, text1, text2, policies.comparison(), policies.squashes(), policies.trims());
     let chars = |side: usize, start: usize, end: usize| texts[side].char_offset(start)..texts[side].char_offset(end);
     fragments
         .into_iter()
@@ -345,20 +389,34 @@ impl ToggleableRange {
     }
 }
 
-/// `LocalTrackerDiffUtil.handleValidData`: the changes within each of the line status tracker's ranges, and those.
-fn compare_tracked(left: &str, right: &str) -> Option<(Vec<Change>, Vec<ToggleableRange>)> {
+/// What comparing found.
+#[derive(Default)]
+struct Compared {
+    changes: Vec<Change>,
+    /// The line status tracker's ranges with them, for a file of a change list.
+    toggleable: Vec<ToggleableRange>,
+    /// `isContentsEqual`: whether the texts are the same, whatever is left out of the changes.
+    equal: bool,
+}
+
+/// `LocalTrackerDiffUtil.handleValidData`: the changes within each of the line status tracker's ranges.
+fn compare_tracked(left: &str, right: &str, policies: Policies) -> Option<Compared> {
     let texts = [Utf16Text::new(left), Utf16Text::new(right)];
     let [text1, text2] = [&texts[0].units, &texts[1].units];
     let ranges = jolt_diff::line_status_ranges(text2, text1);
-    let fragments = jolt_diff::compare_ranges_inner(&ranges, text1, text2, ComparisonPolicy::Default, InnerFragmentsPolicy::Words).ok()?;
+    let equal = ranges.is_empty();
+    if !policies.compares() {
+        return Some(Compared { equal, ..Default::default() });
+    }
+    let fragments = jolt_diff::compare_ranges_inner(&ranges, text1, text2, policies.comparison(), policies.fragments()).ok()?;
     let mut changes = Vec::new();
     let mut toggleable = Vec::with_capacity(ranges.len());
     for (range, fragments) in ranges.iter().zip(&fragments) {
-        let within = changes_of(fragments, &texts);
+        let within = changes_of(fragments, &texts, policies);
         toggleable.push(ToggleableRange::new(*range, &within));
         changes.extend(within);
     }
-    Some((changes, toggleable))
+    Some(Compared { changes, toggleable, equal })
 }
 
 /// A side's title (`DiffUtil.createTitle`, with `FilePathDiffTitleCustomizer` for a revision of a
@@ -461,9 +519,12 @@ pub struct SimpleDiffViewer {
     /// What taking the text of each side is called, where not Accept or Revert (`VCS_DIFF_ACCEPT_LEFT_ACTION_TEXT`).
     accept_texts: [Option<SharedString>; 2],
     change_list: ChangeList,
+    policies: Policies,
     changes: Rc<Vec<Change>>,
     /// Whether the texts were too big to compare.
     too_big: bool,
+    /// Whether the texts compared are the same (`SimpleDiffModel.isContentsEqual`).
+    equal: bool,
     /// Whether the changes are those of the sides' texts.
     ready: bool,
     rediff: Option<Task<()>>,
@@ -593,6 +654,14 @@ impl SimpleDiffViewer {
             }
         }));
         subscriptions.push(cx.observe_window_activation(window, |_, _, cx| ControlKey::set(false, cx)));
+        // `TextDiffProviderBase.MyListener`: what is ignored is so in all comparisons.
+        subscriptions.push(cx.observe_global::<TextDiffSettings>(|this: &mut Self, cx| {
+            let ignore = TextDiffSettings::get(cx).ignore;
+            if this.policies.ignore != ignore {
+                this.policies.ignore = ignore;
+                this.schedule_rediff(cx);
+            }
+        }));
         let mut this = Self {
             editors,
             only,
@@ -603,8 +672,10 @@ impl SimpleDiffViewer {
             editable,
             accept_texts: [None, None],
             change_list,
+            policies: Policies { ignore: settings.ignore, highlight: settings.highlight },
             changes: Rc::default(),
             too_big: false,
+            equal: false,
             ready: false,
             rediff: None,
             initial_scroll: true,
@@ -712,7 +783,8 @@ impl SimpleDiffViewer {
             let document = self.editors[side].read(cx).document();
             let (count, length) = (document.line_count().max(1), document.len_chars());
             let on_side = |end: usize| [0, 1].map(|other| if other == side { 0..end } else { 0..0 });
-            self.changes = Rc::new(vec![Change { lines: on_side(count), offsets: on_side(length), inner: None }]);
+            let change = Change { lines: on_side(count), offsets: on_side(length), inner: None };
+            self.changes = Rc::new(self.policies.compares().then_some(change).into_iter().collect());
             self.ready = true;
             self.install_highlighters(cx);
             cx.emit(());
@@ -720,23 +792,26 @@ impl SimpleDiffViewer {
         }
         let texts = self.editors.each_ref().map(|editor| editor.read(cx).text());
         let tracked = self.change_list != ChangeList::None;
+        let policies = self.policies;
         let task = cx.background_spawn(async move {
-            let found = match tracked {
-                true => compare_tracked(&texts[0], &texts[1]),
-                false => compare(&texts[0], &texts[1]).map(|changes| (changes, Vec::new())),
-            };
-            (found.unzip(), texts[0] == texts[1])
+            if tracked {
+                return compare_tracked(&texts[0], &texts[1], policies);
+            }
+            let changes = compare(&texts[0], &texts[1], policies)?;
+            Some(Compared { changes, toggleable: Vec::new(), equal: texts[0] == texts[1] })
         });
         self.rediff = Some(cx.spawn(async move |this, cx| {
-            let ((changes, toggleable), equal) = task.await;
+            let found = task.await;
             this.update(cx, |this, cx| {
-                this.too_big = changes.is_none();
-                this.notification = match &changes {
+                this.too_big = found.is_none();
+                this.notification = match &found {
                     None => Some(DiffNotification::TooBig),
-                    Some(changes) => (changes.is_empty() && equal).then_some(DiffNotification::EqualContents),
+                    Some(found) => (found.changes.is_empty() && found.equal).then_some(DiffNotification::EqualContents),
                 };
-                this.changes = Rc::new(changes.unwrap_or_default());
-                this.toggleable = toggleable.unwrap_or_default();
+                let Compared { changes, toggleable, equal } = found.unwrap_or_default();
+                this.equal = equal;
+                this.changes = Rc::new(changes);
+                this.toggleable = toggleable;
                 this.ready = true;
                 this.install_highlighters(cx);
                 this.try_initial_scroll(cx);
@@ -836,7 +911,7 @@ impl SimpleDiffViewer {
                 let (line, placement) =
                     if lines.start == 0 { (0, SeparatorPlacement::Top) } else { (lines.start - 1, SeparatorPlacement::Bottom) };
                 let mut separator = RangeHighlighter::new(TargetArea::Lines { start_line: line, end_line: line + 1 }, LINE_MARKER_LAYER);
-                separator.separator = Some(LineSeparator { line, placement, color: colors.color, double: true });
+                separator.separator = Some(LineSeparator { line, placement, color: colors.color, double: true, in_gutter: false });
                 highlighters.push(separator);
             }
             if let Some(marker) = colors.marker {
@@ -859,9 +934,18 @@ impl SimpleDiffViewer {
                 let modified = DiffType::Modified.colors(theme);
                 let mut separator =
                     RangeHighlighter::new(TargetArea::Lines { start_line: lines.start, end_line: lines.start + 1 }, LINE_MARKER_LAYER);
-                separator.separator =
-                    Some(LineSeparator { line: lines.start, placement: SeparatorPlacement::Top, color: modified.color, double: false });
+                separator.separator = Some(LineSeparator {
+                    line: lines.start,
+                    placement: SeparatorPlacement::Top,
+                    color: modified.color,
+                    double: false,
+                    in_gutter: true,
+                });
                 highlighters.push(separator);
+                let mut stripe =
+                    RangeHighlighter::new(TargetArea::Lines { start_line: lines.start, end_line: lines.start + 1 }, STRIPE_LAYER);
+                stripe.stripe_color = modified.marker;
+                highlighters.push(stripe);
             }
             let _ = &document;
             previous = Some(change);
@@ -1404,6 +1488,26 @@ impl SimpleDiffViewer {
         true
     }
 
+    /// What is marked within the lines that differ (`TextDiffSettings.highlightPolicy`).
+    pub fn highlight_policy(&self) -> HighlightPolicy {
+        self.policies.highlight
+    }
+
+    /// Chooses it, for this comparison alone. False if it is already chosen.
+    pub fn set_highlight_policy(&mut self, policy: HighlightPolicy, cx: &mut Context<Self>) -> bool {
+        let is_new = self.policies.highlight != policy;
+        if is_new {
+            self.policies.highlight = policy;
+            self.schedule_rediff(cx);
+        }
+        is_new
+    }
+
+    /// Whether differences were left out, so that there are none (`DiffUtil.getStatusText`).
+    pub fn ignores_all(&self) -> bool {
+        self.ready && self.changes.is_empty() && !self.equal && !self.too_big
+    }
+
     /// The caret's line on the current side (`getCurrentEditor().getCaretModel()`).
     fn caret_line(&self, cx: &App) -> usize {
         self.editors[self.current].read(cx).caret().line
@@ -1586,7 +1690,7 @@ impl SimpleDiffViewer {
         let revision_width = f32::from(jolt_ui::text_metrics::java_string_width(&title.revision, &font, size, window));
         let mut row = div().flex().items_center().h(px(TITLE_LABEL_HEIGHT)).whitespace_nowrap().overflow_hidden();
         // `ExcludeAllCheckboxPanel` for a local change: the check box over the gutter's.
-        let has_no_ranges = self.ready && !self.too_big && self.toggleable.is_empty();
+        let has_no_ranges = self.ready && !self.too_big && self.equal;
         if side == 1
             && !has_no_ranges
             && let Some(included) = self.change_list.included()
@@ -1942,16 +2046,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn leaves_out_what_the_policies_say() {
+        let (left, right) = ("a\nb  \nc d\nsame\n", "a\nb\nc  d\n\nsame\nnew\n");
+        let changed = |ignore, highlight| {
+            let changes = compare(left, right, Policies { ignore, highlight }).unwrap();
+            changes.iter().map(|change| change.lines.clone()).collect::<Vec<_>>()
+        };
+        let by_word = HighlightPolicy::ByWord;
+        assert_eq!(changed(IgnorePolicy::Default, by_word), [[1..3, 1..4], [4..4, 5..6]]);
+        assert_eq!(changed(IgnorePolicy::TrimWhitespaces, by_word), [[2..3, 2..4], [4..4, 5..6]]);
+        assert_eq!(changed(IgnorePolicy::IgnoreWhitespaces, by_word), [[3..3, 3..4], [4..4, 5..6]]);
+        assert_eq!(changed(IgnorePolicy::IgnoreWhitespacesChunks, by_word), [[4..4, 5..6]]);
+        assert!(changed(IgnorePolicy::Default, HighlightPolicy::DoNotHighlight).is_empty());
+        // Within a line: words, characters, or nothing.
+        let inner = |highlight| compare("one two\n", "one twx\n", Policies { highlight, ..Default::default() }).unwrap()[0].inner.clone();
+        assert_eq!(inner(HighlightPolicy::ByWord), Some(vec![[4..7, 4..7]]));
+        assert_eq!(inner(HighlightPolicy::ByChar), Some(vec![[6..7, 6..7]]));
+        assert_eq!(inner(HighlightPolicy::ByLine), None);
+    }
+
+    #[test]
     fn compares_within_the_trackers_ranges() {
         let before = "fn main() {\n    helper();\n}\n\nfn helper() -> u32 {\n    42\n}\n";
         let after = "alpha one {\n  beta two {\n  }\n  epsilon {\n    zeta\n  }\n}\nplain line\nend\n";
-        let (changes, ranges) = compare_tracked(before, after).unwrap();
+        let Compared { changes, toggleable: ranges, .. } = compare_tracked(before, after, Policies::default()).unwrap();
         // The closing brace is in both, so that it splits the one range in two changes.
         assert_eq!(changes.iter().map(|change| change.lines.clone()).collect::<Vec<_>>(), [[0..6, 0..6], [7..7, 7..9]]);
         assert_eq!(ranges, [ToggleableRange { lines: [0..7, 0..9], check_box: 0, bar: true }]);
 
-        let (changes, ranges) = compare_tracked("a\nb\nc\nd\ne\n", "a\nB\nc\nd\ne\nf\n").unwrap();
+        let (before, after) = ("a\nb\nc\nd\ne\n", "a\nB\nc\nd\ne\nf\n");
+        let Compared { changes, toggleable: ranges, .. } = compare_tracked(before, after, Policies::default()).unwrap();
         assert_eq!(changes.len(), 2);
         assert_eq!(ranges.iter().map(|range| (range.check_box, range.bar)).collect::<Vec<_>>(), [(1, false), (5, false)]);
+        // Without highlighting, the texts still differ.
+        let off = Policies { highlight: HighlightPolicy::DoNotHighlight, ..Default::default() };
+        let is_equal = |after| compare_tracked(before, after, off).map(|found| (found.changes.len(), found.equal));
+        assert_eq!((is_equal(after), is_equal(before)), (Some((0, false)), Some((0, true))));
     }
 }

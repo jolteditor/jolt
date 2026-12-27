@@ -160,11 +160,11 @@ pub fn resizable_options(bounds: Bounds<Pixels>, display_id: Option<gpui::Displa
     }
 }
 
-/// Where `showInCenterOf` puts a popup `size` large, over `owner`, in whole pixels. It centers the
-/// content's preferred size before the window takes over the border, whose room still counts.
+/// Where `showInCenterOf` puts a popup `size` large, over `owner`, in whole pixels, rounded toward zero for one larger than
+/// that. It centers the content's preferred size before the window takes over the border, whose room still counts.
 pub fn centered(owner: Bounds<Pixels>, size: Size<f32>, cx: &App) -> Point<Pixels> {
     let taken_over = taken_over_border(cx);
-    let half = |owner: Pixels, size: f32| px(((f32::from(owner) - size - taken_over) / 2.).floor());
+    let half = |owner: Pixels, size: f32| px(((f32::from(owner) - size - taken_over) / 2.).trunc());
     owner.origin + point(half(owner.size.width, size.width), half(owner.size.height, size.height))
 }
 

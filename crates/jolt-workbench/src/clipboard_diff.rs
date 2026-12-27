@@ -18,8 +18,11 @@
 //! A comparison's panel (`DiffRequestProcessor`): the header with its toolbars and status, and
 //! the side-by-side viewer under it.
 mod menus;
+mod settings_popup;
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
 use jolt_editor::Position;
@@ -131,6 +134,9 @@ pub(super) struct ClipboardDiff {
     /// Whether it is part of a dialog.
     in_dialog: bool,
     menu: ContextMenu,
+    settings_popup: Option<jolt_ui::list_popup::PopupChain>,
+    /// Where it is in its window.
+    bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -156,6 +162,8 @@ impl ClipboardDiff {
             revisions: [None, None],
             in_dialog: false,
             menu: ContextMenu::default(),
+            settings_popup: None,
+            bounds: Rc::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -367,7 +375,7 @@ impl ClipboardDiff {
 /// The key context of a comparison (`DiffRequestProcessor`'s main panel).
 pub(crate) const KEY_CONTEXT: &str = "DiffPanel";
 /// The actions whose shortcuts work there: the toolbar's, and the viewer's own.
-pub(crate) const ACTIONS: [&str; 11] = [
+pub(crate) const ACTIONS: [&str; 12] = [
     "PreviousDiff",
     "NextDiff",
     "Diff.PrevChange",
@@ -379,6 +387,7 @@ pub(crate) const ACTIONS: [&str; 11] = [
     "Diff.AppendLeftSide",
     "Diff.ApplyRightSide",
     "Diff.AppendRightSide",
+    "Diff.ShowSettingsPopup",
 ];
 
 impl ClipboardDiff {
@@ -401,6 +410,10 @@ impl ClipboardDiff {
                 }
             }
             "EditSource" => self.jump_to_source(cx),
+            "Diff.ShowSettingsPopup" => {
+                let diff = cx.weak_entity();
+                window.defer(cx, move |window, cx| Self::show_actions(&diff, window, cx));
+            }
             _ if self.viewer.read(cx).is_one_sided() => return false,
             "Diff.FocusOppositePane" | "Diff.FocusOppositePaneAndScroll" => {
                 let takes_caret = id == "Diff.FocusOppositePaneAndScroll";
@@ -459,7 +472,16 @@ impl ClipboardDiff {
         if self.viewer.read(cx).is_one_sided() {
             return None;
         }
-        let total = self.viewer.read(cx).changes()?.len();
+        let viewer = self.viewer.read(cx);
+        let text = |key: &str| ActionTexts::message("messages.DiffBundle", key, &[], cx).map(|text| text.to_string());
+        // The change list's says "Differences ignored" for that too.
+        if viewer.highlight_policy() == jolt_settings::HighlightPolicy::DoNotHighlight && self.change_list.included().is_none() {
+            return text("diff.highlighting.disabled.text");
+        }
+        let total = viewer.changes()?.len();
+        if viewer.ignores_all() {
+            return text("diff.all.differences.ignored.text");
+        }
         let count = total.to_string();
         let message = |key: &str, arg: &str| {
             jolt_ui::popup_menu::ActionTexts::message("messages.DiffBundle", key, &[arg], cx)
@@ -582,8 +604,13 @@ impl ClipboardDiff {
         // The right toolbar: the editor settings group (`SetEditorSettingsActionGroup`), a popup
         // group, so its button carries the drop-down mark.
         let gear = jolt_icons::action_icon("AllIcons.General.GearPlain").unwrap_or("expui/general/settings.svg");
-        let right_toolbar = ActionToolbar::new("diff-settings")
-            .button(ActionButton::new("diff-settings", gear).dropdown(true).help(HelpTooltip::new(text("editor.settings"))).unported());
+        let diff = cx.weak_entity();
+        let right_toolbar = ActionToolbar::new("diff-settings").button(
+            ActionButton::new("diff-settings", gear)
+                .dropdown(true)
+                .help(HelpTooltip::new(text("editor.settings")))
+                .on_click_bounds(move |bounds, window, cx| Self::show_settings(&diff, bounds, window, cx)),
+        );
         let right_width = right_toolbar.preferred_width(cx.theme());
 
         // The tool chooser (`DiffToolChooser.createComponent`): the side-by-side viewer, and the
@@ -703,6 +730,7 @@ impl Render for ClipboardDiff {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let header = self.header(window, cx);
         let background = jolt_ui::current_theme::editor::background(cx.theme());
+        let bounds = self.bounds.clone();
         div()
             .key_context(KEY_CONTEXT)
             .size_full()
@@ -724,5 +752,6 @@ impl Render for ClipboardDiff {
             .child(header)
             .child(div().flex_1().min_h_0().child(self.viewer.clone()))
             .children(self.menu.render(window))
+            .child(gpui::canvas(move |shown, _, _| bounds.set(shown), |_, _, _, _| ()).absolute().size_full())
     }
 }

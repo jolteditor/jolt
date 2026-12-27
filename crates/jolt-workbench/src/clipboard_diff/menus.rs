@@ -21,10 +21,10 @@ use crate::change_diff::Revision;
 use crate::context_menus::FileContext;
 use crate::diff_viewer::{ChangeList, Copying, DiffSide, DiffTitle, SimpleDiffViewer};
 
-const DIFF_BUNDLE: &str = "messages.DiffBundle";
-const ACTIONS_BUNDLE: &str = "messages.ActionsBundle";
+pub(super) const DIFF_BUNDLE: &str = "messages.DiffBundle";
+pub(super) const ACTIONS_BUNDLE: &str = "messages.ActionsBundle";
 /// `TextDiffViewerUtil.ToggleAutoScrollAction` and `ToggleExpandByDefaultAction`, which have no ids there.
-const SYNCHRONIZE_SCROLLING: &str = "Diff.SynchronizeScrolling";
+pub(super) const SYNCHRONIZE_SCROLLING: &str = "Diff.SynchronizeScrolling";
 const COLLAPSE_UNCHANGED: &str = "Diff.CollapseUnchangedFragments";
 const ALIGN_CHANGES: &str = "Vcs.Diff.ToggleDiffAligningMode";
 
@@ -35,11 +35,11 @@ enum Place {
     Gutter,
 }
 
-fn message(bundle: &str, key: &str, args: &[&str], cx: &App) -> SharedString {
+pub(super) fn message(bundle: &str, key: &str, args: &[&str], cx: &App) -> SharedString {
     ActionTexts::message(bundle, key, args, cx).unwrap_or_default()
 }
 
-fn toggle(id: &'static str, text: SharedString, checked: bool) -> MenuItem {
+pub(super) fn toggle(id: impl Into<SharedString>, text: SharedString, checked: bool) -> MenuItem {
     MenuItem { icon: if checked { MenuIcon::Checked } else { MenuIcon::Unchecked }, ..MenuItem::new(id, text) }
 }
 
@@ -144,14 +144,10 @@ impl ClipboardDiff {
                 cx.emit(CompareWithClipboard(compared));
             }
             "Annotate" => self.toggle_annotation(side, cx),
-            SYNCHRONIZE_SCROLLING => {
-                let settings = TextDiffSettings::get(cx);
-                cx.set_global(TextDiffSettings { sync_scroll: !settings.sync_scroll, ..settings });
-            }
-            _ => self.viewer.update(cx, |viewer, cx| match Copying::of_action(id) {
-                Some(copying) => viewer.copy_selected_by_menu(side, copying, window, cx),
-                None => _ = viewer.toggle_option(id, window, cx),
-            }),
+            _ => match Copying::of_action(id) {
+                Some(copying) => self.viewer.update(cx, |viewer, cx| viewer.copy_selected_by_menu(side, copying, window, cx)),
+                None => self.choose_setting(id, window, cx),
+            },
         }
     }
 
@@ -281,23 +277,39 @@ fn changelist_items(viewer: &SimpleDiffViewer, side: usize, cx: &App) -> Vec<Men
 }
 
 /// `MyToggleExpandByDefaultAction` and, with both sides, `addTwoSideSettingsActions`.
-fn settings_items(two_sides: bool, cx: &App) -> Vec<MenuEntry> {
-    let text = |key: &str| message(DIFF_BUNDLE, key, &[], cx);
-    let unported = |item: MenuItem| MenuItem { unported: true, ..item };
-    let mut items = vec![unported(toggle(COLLAPSE_UNCHANGED, text("collapse.unchanged.fragments"), false))];
+pub(super) fn settings_items(two_sides: bool, cx: &App) -> Vec<MenuEntry> {
+    let collapse = toggle(COLLAPSE_UNCHANGED, message(DIFF_BUNDLE, "collapse.unchanged.fragments", &[], cx), false);
+    let mut items = vec![MenuEntry::Item(MenuItem { unported: true, ..collapse })];
     if two_sides {
-        items.push(unported(toggle(ALIGN_CHANGES, ActionTexts::text(ALIGN_CHANGES, None, cx).unwrap_or_default(), false)));
-        items.push(toggle(SYNCHRONIZE_SCROLLING, text("synchronize.scrolling"), TextDiffSettings::get(cx).sync_scroll));
+        items.extend(two_side_items(cx));
     }
-    items.into_iter().map(MenuEntry::Item).collect()
+    items
 }
 
-/// `SetEditorSettingsActionGroup.AppearanceGroup`, but for the highlighting level, which the registry hides
-/// (`diff.highlighting.level.visible`).
+/// `SimpleDiffViewer.addTwoSideSettingsActions`.
+pub(super) fn two_side_items(cx: &App) -> Vec<MenuEntry> {
+    let align = toggle(ALIGN_CHANGES, ActionTexts::text(ALIGN_CHANGES, None, cx).unwrap_or_default(), false);
+    let synchronize = message(DIFF_BUNDLE, "synchronize.scrolling", &[], cx);
+    let synchronize = toggle(SYNCHRONIZE_SCROLLING, synchronize, TextDiffSettings::get(cx).sync_scroll);
+    [MenuItem { unported: true, ..align }, synchronize].map(MenuEntry::Item).to_vec()
+}
+
+/// `SetEditorSettingsActionGroup.AppearanceGroup`, as the context menus have it.
 fn appearance_items(cx: &App) -> Vec<MenuEntry> {
-    let mut settings = TextDiffSettings::get(cx);
-    let text = |id: &str| ActionTexts::text(id, None, cx).unwrap_or_default();
     let mut entries = vec![MenuEntry::Header(message(DIFF_BUNDLE, "settings.appearance", &[], cx))];
+    entries.extend(appearance_toggles(cx));
+    entries.push(MenuEntry::Item(MenuItem {
+        submenu: Some(breadcrumbs_items(cx)),
+        unported: true,
+        ..MenuItem::new("EditorBreadcrumbsSettings", message(ACTIONS_BUNDLE, "group.EditorBreadcrumbsSettings.text", &[], cx))
+    }));
+    entries
+}
+
+/// Its toggles, but for the highlighting level, which the registry hides (`diff.highlighting.level.visible`).
+pub(super) fn appearance_toggles(cx: &App) -> Vec<MenuEntry> {
+    let mut settings = TextDiffSettings::get(cx);
+    let mut entries = Vec::new();
     for id in [
         "EditorToggleShowWhitespaces",
         "EditorToggleShowLineNumbers",
@@ -306,15 +318,15 @@ fn appearance_items(cx: &App) -> Vec<MenuEntry> {
         "EditorToggleUseSoftWraps",
     ] {
         let checked = settings.option(id).is_some_and(|option| *option);
-        entries.push(MenuEntry::Item(toggle(id, text(id), checked)));
+        entries.push(MenuEntry::Item(toggle(id, ActionTexts::text(id, None, cx).unwrap_or_default(), checked)));
     }
-    // `BreadcrumbsPlacement`: comparisons show none.
-    let places = [("EditorBreadcrumbsShowAbove", false), ("EditorBreadcrumbsShowBelow", false), ("EditorBreadcrumbsHideBoth", true)]
-        .map(|(id, checked)| MenuEntry::Item(MenuItem { unported: true, ..toggle(id, text(id), checked) }));
-    entries.push(MenuEntry::Item(MenuItem {
-        submenu: Some(places.to_vec()),
-        unported: true,
-        ..MenuItem::new("EditorBreadcrumbsSettings", message(ACTIONS_BUNDLE, "group.EditorBreadcrumbsSettings.text", &[], cx))
-    }));
     entries
+}
+
+/// `BreadcrumbsPlacement`: comparisons show none.
+pub(super) fn breadcrumbs_items(cx: &App) -> Vec<MenuEntry> {
+    let text = |id: &str| ActionTexts::text(id, None, cx).unwrap_or_default();
+    [("EditorBreadcrumbsShowAbove", false), ("EditorBreadcrumbsShowBelow", false), ("EditorBreadcrumbsHideBoth", true)]
+        .map(|(id, checked)| MenuEntry::Item(MenuItem { unported: true, ..toggle(id, text(id), checked) }))
+        .to_vec()
 }

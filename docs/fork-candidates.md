@@ -484,6 +484,21 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `Workbench::render`, which keeps `frame_title` until another tab is selected.
 - **Fork:** update the title as the tab's title changes.
 
+### Some of a comparison's settings are its own, others everyone's
+
+- **IntelliJ:** in one popup, "Ignore Differences" changes all open comparisons, and "Highlighting Differences" only this one and those
+  opened later (`TextDiffSettingsHolder.TextDiffSettings.highlightPolicy`). Choosing what is chosen already isn't taken as the new default,
+  though another comparison may have changed that meanwhile. "None" is never the default.
+- **Jolt:** the same (`ClipboardDiff::choose_setting`, `SimpleDiffViewer::set_highlight_policy`).
+- **Fork:** one rule for both, or show which are for this comparison only.
+
+### Highlighting that is off reads "Differences ignored" in the Commit window
+
+- **IntelliJ:** a comparison with nothing highlighted says "Differences highlighting is off". One with check boxes for the commit says
+  "Differences ignored" instead (`LocalTrackerDiffUtil.getStatusText` doesn't ask for the setting).
+- **Jolt:** the same (`ClipboardDiff::status_text`).
+- **Fork:** the first text for both.
+
 ### Shortened diff titles keep a trailing space
 
 - **IntelliJ:** `DiffEditorTabTitleProvider.shorten` cuts a title of 30 characters or more before

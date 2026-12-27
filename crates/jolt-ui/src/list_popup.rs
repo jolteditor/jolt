@@ -229,10 +229,10 @@ pub fn shown_icons(mut entries: Vec<ListEntry>, cx: &App) -> Vec<ListEntry> {
 }
 
 /// A popup's entries from a group's menu entries (`ActionGroupPopup`'s list): each item with its
-/// icon, shortcut and state, a group that opens a popup as an item with an arrow.
+/// icon, shortcut and state, a group that opens a popup as an item with an arrow, and the separators that show.
 pub fn from_menu(entries: Vec<crate::popup_menu::MenuEntry>) -> Vec<ListEntry> {
     use crate::popup_menu::{MenuEntry, MenuIcon};
-    entries
+    let entries = entries
         .into_iter()
         // A group that would compute its children, left without any (`hideIfNoVisibleChildren`).
         .filter(|entry| !matches!(entry, MenuEntry::Item(item) if item.submenu.as_ref().is_some_and(Vec::is_empty)))
@@ -253,20 +253,22 @@ pub fn from_menu(entries: Vec<crate::popup_menu::MenuEntry>) -> Vec<ListEntry> {
                 ..ListItem::new(item.id, item.text)
             }),
         })
-        .collect()
+        .collect();
+    trim_separators(entries)
 }
 
-/// `ActionStepBuilder`'s separators: none first or last, and none right after another.
+/// `ActionPopupStep`'s separators (`appendAction`): the last one before an item shows, with its text if it has one; none at
+/// the end, and at the start only one with a text.
 pub fn trim_separators(entries: Vec<ListEntry>) -> Vec<ListEntry> {
     let mut trimmed: Vec<ListEntry> = Vec::with_capacity(entries.len());
+    let mut separator = None;
     for entry in entries {
-        if matches!(entry, ListEntry::Separator) && trimmed.last().is_none_or(|last| matches!(last, ListEntry::Separator)) {
+        if !matches!(entry, ListEntry::Item(_)) {
+            separator = Some(entry);
             continue;
         }
+        trimmed.extend(separator.take().filter(|shown| !trimmed.is_empty() || matches!(shown, ListEntry::Header(_))));
         trimmed.push(entry);
-    }
-    if matches!(trimmed.last(), Some(ListEntry::Separator)) {
-        trimmed.pop();
     }
     trimmed
 }
@@ -3162,13 +3164,38 @@ impl PopupChain {
         perform: impl Fn(SharedString, &mut App) + 'static,
         cx: &mut App,
     ) -> Self {
+        Self::open_groups_at(None, entries, move |_, _| origin, parent, perform, cx)
+    }
+
+    /// The same with a title, in the middle of `owner` on the screen (`showInCenterOf`).
+    pub fn open_groups_over(
+        title: SharedString,
+        entries: impl Fn(Option<&str>, &App) -> Vec<ListEntry> + 'static,
+        owner: gpui::Bounds<Pixels>,
+        parent: &Window,
+        perform: impl Fn(SharedString, &mut App) + 'static,
+        cx: &mut App,
+    ) -> Self {
+        let origin = move |size, cx: &App| crate::popup_window::centered(owner, size, cx);
+        Self::open_groups_at(Some(title), entries, origin, parent, perform, cx)
+    }
+
+    fn open_groups_at(
+        title: Option<SharedString>,
+        entries: impl Fn(Option<&str>, &App) -> Vec<ListEntry> + 'static,
+        origin: impl FnOnce(gpui::Size<f32>, &App) -> Point<Pixels>,
+        parent: &Window,
+        perform: impl Fn(SharedString, &mut App) + 'static,
+        cx: &mut App,
+    ) -> Self {
         use gpui::AppContext as _;
         let (entries, perform) = (std::rc::Rc::new(entries), std::rc::Rc::new(perform));
         let performed = perform.clone();
         let step = move |group: Option<SharedString>, cx: &mut App| {
             let (shown, perform, now) = (entries(group.as_deref(), cx), performed.clone(), entries.clone());
+            let title = title.clone().filter(|_| group.is_none());
             cx.new(|cx| {
-                let mut popup = ListPopup::new(None, shown, cx);
+                let mut popup = ListPopup::new(title, shown, cx);
                 popup.set_toggles(Toggles::new(move |id, cx| perform(id, cx), move |cx| Some(now(group.as_deref(), cx))));
                 popup.submenus_on_hover = Some(SubmenusOnHover::default());
                 popup
@@ -3176,7 +3203,7 @@ impl PopupChain {
         };
         let first = step(None, cx);
         let size = first.read(cx).size_for_window(parent, cx);
-        let origin = crate::popup_window::fitted(origin, size, parent, cx);
+        let origin = crate::popup_window::fitted(origin(size, cx), size, parent, cx);
         let on_event = move |chain: &Self, level: usize, event: &ListPopupEvent, cx: &mut App| {
             let id = match event {
                 ListPopupEvent::Chosen(id) => id,
@@ -3364,6 +3391,24 @@ impl PopupChain {
 #[cfg(test)]
 mod step_tests {
     use super::*;
+
+    #[test]
+    fn the_last_separator_before_an_item_shows() {
+        let item = |id: &'static str| ListEntry::Item(ListItem::new(id, id));
+        let header = |text: &'static str| ListEntry::Header(text.into());
+        let shown = |entries: Vec<ListEntry>| {
+            let name = |entry| match entry {
+                ListEntry::Item(item) => item.id.to_string(),
+                ListEntry::Separator => "-".into(),
+                ListEntry::Header(text) => format!("[{text}]"),
+            };
+            trim_separators(entries).into_iter().map(name).collect::<Vec<_>>().join(" ")
+        };
+        let line = || ListEntry::Separator;
+        assert_eq!(shown(vec![line(), item("a"), line(), line(), item("b"), line()]), "a - b");
+        assert_eq!(shown(vec![header("A"), item("a"), line(), header("B"), item("b"), header("C")]), "[A] a [B] b");
+        assert_eq!(shown(vec![item("a"), header("A"), line(), item("b")]), "a - b");
+    }
 
     /// As large as IntelliJ's `ListPopupImpl` of a step without values.
     #[gpui::test]

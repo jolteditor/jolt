@@ -3159,7 +3159,14 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     staging them, Compare with Clipboard, Annotate, and the view options.
   - Comparisons have view options of their own, kept between runs: white space, line numbers, indent guides, gutter icons, soft
     wraps. Synchronize Scrolling can be switched off for the comparison shown.
+  - The settings button's popup (`clipboard_diff/settings_popup.rs`), and ⇧⌘D's in the middle of the comparison: what is ignored (white
+    space at the ends, all of it, empty lines too), and what is marked (lines, words, split changes, characters, nothing). What is
+    ignored counts for all comparisons; what is marked for one, and for those opened after it.
   - The comparison stays as it is, with its selection, when the file is included in the commit or its diff is asked for again.
+- **Checked:** both popups: entries, places and pixels, one side and two, with the mouse and the keys, and the Appearance step; the one in
+  the middle and split changes in dark too. Each
+  choice on changed white space, empty lines, words and lines next to each other, in the log's and the Commit window's comparison; the
+  next file, a new comparison, and one with one side.
 - **Checked:** the four menus' entries, places and pixels: staging on and off; changed, new and deleted files; with and without
   selected changes; included or not; over a dialog; dark. Each option switched there and back, and scrolled. Append and Revert with
   undo. In Jolt only: Compare with Clipboard, with and without a selection.
@@ -3186,13 +3193,15 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - The Commit view's inclusion check boxes (shown, marked), and the one for a single line under the mouse.
   - In those menus (marked): Move to Another Changelist, Include and Exclude lines, Collapse Unchanged Fragments, Align Changes and
     Breadcrumbs. Show Gutter Icons is kept, but comparisons have no icons yet.
-  - The settings button's popup; a click with ⌘ on a line number, which jumps to the source.
+  - In the settings popups (marked): Show Diff in Separate Window, Align Changes, Collapse Unchanged Fragments, Breadcrumbs, Help and
+    the unified viewer. Ignore formatting leaves nothing out, as in IntelliJ for a file whose language has no rule for it.
+  - A click with ⌘ on a line number, which jumps to the source.
   - Go to Line, Go to Declaration, usages, intentions, refactorings, live templates, Copy Path and the line separators for the
     focused side; Git > Rollback and Add, and Stretch Editor.
   - Collapsing unchanged fragments.
   - Banners for texts that differ only in charset or line separators.
   - Binary files and images.
-  - Go to Changed File popup, unified viewer, whitespace and highlighting options, settings.
+  - Go to Changed File popup, unified viewer.
   - Splitting a comparison tab into another group; emptying a preview with no changes left.
   - Files of the Ignored node aren't in the staging area's chain.
   - The folder comparison is a list, not a diff panel.

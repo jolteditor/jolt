@@ -41,6 +41,8 @@ pub struct LineSeparator {
     pub placement: SeparatorPlacement,
     pub color: Hsla,
     pub double: bool,
+    /// Whether it goes on in the gutter's part after the whitespace separator (`DiffFoldingGutterLineRenderer`).
+    pub in_gutter: bool,
 }
 
 /// What a diff marker fills (`DiffDrawUtil.BackgroundType`).

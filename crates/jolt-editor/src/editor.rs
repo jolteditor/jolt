@@ -5542,6 +5542,9 @@ impl Frame {
                 if visible(y, y + height) {
                     let line = Bounds::from_corners(point(self.line_left(text_area), y), point(text_area.right(), y + height));
                     window.paint_quad(fill(line, separator.color));
+                    if separator.in_gutter && gutter.width > 0. {
+                        window.paint_quad(fill(gutter_rect(gutter.separator_x, gutter.width, y, height), separator.color));
+                    }
                 }
             }
             if let (Some(color), TargetArea::Lines { start_line, end_line }) = (highlighter.area_bar, highlighter.target)

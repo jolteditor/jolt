@@ -8,6 +8,7 @@
 //! opens at again, and the side that had the focus.
 
 use gpui::{App, Entity};
+use jolt_settings::HighlightPolicy;
 
 use crate::change_diff::ChangeRequest;
 use crate::clipboard_diff::ClipboardDiff;
@@ -29,6 +30,8 @@ pub(crate) struct DiffPlaces {
     shown: Option<ChangeRequest>,
     /// The files left, the last one at the end.
     left: Vec<(ChangeRequest, Left)>,
+    /// What is marked within lines that differ, once chosen (`TextDiffSettings.highlightPolicy`, one for the comparison's files).
+    highlight: Option<HighlightPolicy>,
     /// The side focused last (`DiffUserDataKeys.PREFERRED_FOCUS_SIDE`); a file with one side doesn't change it.
     side: Option<usize>,
 }
@@ -37,6 +40,7 @@ impl DiffPlaces {
     /// Another file takes the shown one's place (`updateContextHints`).
     pub fn leave(&mut self, diff: &Entity<ClipboardDiff>, cx: &App) {
         let viewer = diff.read(cx).viewer().read(cx);
+        self.highlight = Some(viewer.highlight_policy());
         if !viewer.is_one_sided() {
             self.side = Some(viewer.current_side());
         }
@@ -62,12 +66,15 @@ impl DiffPlaces {
     pub fn enter(&mut self, request: ChangeRequest, start: Option<Start>, diff: &Entity<ClipboardDiff>, cx: &mut App) {
         let left = self.left.iter().find(|(left, _)| left.is_same_change(&request)).map(|(_, left)| *left);
         let start = start.or_else(|| left.map(|left| Start::Positions(left.positions)));
-        let side = self.side;
+        let (side, highlight) = (self.side, self.highlight);
         self.shown = Some(request);
         if let Some(left) = left {
             diff.update(cx, |diff, cx| diff.annotate_sides(left.annotated, cx));
         }
-        diff.read(cx).viewer().clone().update(cx, |viewer, _| {
+        diff.read(cx).viewer().clone().update(cx, |viewer, cx| {
+            if let Some(highlight) = highlight {
+                viewer.set_highlight_policy(highlight, cx);
+            }
             if let Some(side) = side {
                 viewer.set_current_side(side);
             }
