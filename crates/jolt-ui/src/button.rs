@@ -247,7 +247,7 @@ impl Button {
         let body = if self.small {
             vec![small_body(colors.fill, colors.border, ring.is_some(), cx)]
         } else {
-            body_layers(body_width, colors.fill, border, ring, cx)
+            body_layers(body_width, height - 2. * INSETS, colors.fill, border, ring, cx)
         };
         let mut button = div()
             .id(self.id)
@@ -258,8 +258,9 @@ impl Button {
             .children(body)
             .children(self.icon.clone().map(|icon| {
                 // `BasicButtonUI` centers the icon in the body.
-                let offset = INSETS + ((body_height - 16) / 2) as f32;
-                div().absolute().left(px(offset)).top(px(offset)).child(crate::icon(icon).disabled(!self.enabled))
+                let left = INSETS + ((body_width as i32 - 16) / 2) as f32;
+                let top = INSETS + ((body_height - 16) / 2) as f32;
+                div().absolute().left(px(left)).top(px(top)).child(crate::icon(icon).disabled(!self.enabled))
             }))
             .children(self.image.clone().map(|image| {
                 // `BasicButtonUI` centers the icon in the body, halving each size as an int.
@@ -342,6 +343,7 @@ fn focus_ring(focus: Option<&FocusHandle>, default: bool, window: &Window, cx: &
 /// a pixel in from the bounds). A regular button's focus ring replaces its outline.
 fn body_layers(
     width: f32,
+    height: f32,
     fill: Option<gpui::Hsla>,
     border: gpui::Hsla,
     ring: Option<(bool, f32, gpui::Hsla)>,
@@ -350,7 +352,7 @@ fn body_layers(
     let mut layers = Vec::new();
     let arc = cx.theme().int("Button.arc", 6) as f32;
     if let Some(fill) = fill {
-        let body = div().absolute().left(px(INSETS)).top(px(INSETS)).w(px(width)).h(px(height(cx) - 2. * INSETS)).rounded(px(arc / 2.));
+        let body = div().absolute().left(px(INSETS)).top(px(INSETS)).w(px(width)).h(px(height)).rounded(px(arc / 2.));
         layers.push(body.bg(fill).into_any_element());
     }
     if let Some((default, arc, color)) = ring {
@@ -619,7 +621,7 @@ impl RenderOnce for OptionButton {
             Some((true, ..)) => cx.theme().color_or("Button.default.focusedBorderColor", 0x537699),
             _ => colors.border,
         };
-        let body = body_layers(width - 2. * INSETS, colors.fill, border, ring, cx);
+        let body = body_layers(width - 2. * INSETS, height(cx) - 2. * INSETS, colors.fill, border, ring, cx);
         let id = self.id;
         let mut main =
             div().id(gpui::ElementId::Name(format!("{id:?}-main").into())).absolute().left_0().top_0().w(px(main_width)).h(px(height(cx)));
