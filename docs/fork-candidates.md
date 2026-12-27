@@ -3061,3 +3061,10 @@ Where Jolt is meant to differ from IntelliJ today.
   runtime does so for popups on Wayland and for the title bar it draws for dialogs there, not for a project's window.
 - **Jolt:** windows that draw their own title bar are as round as those of GNOME's own programs: libadwaita's `--window-radius`, 15 pixels, and square while
   maximized, in full screen or tiled (`corner_radius` in `crates/jolt-ui/src/window_header.rs`).
+
+### The line around windows on Linux
+
+- **IntelliJ:** a window that draws its own title bar has a line around it in nearly the same grey in every theme: `Window.undecorated.border`,
+  `#5A5D63` in the dark ones and `#5A5D6B` in the light ones. In a dark theme that is a light line around a dark window.
+- **Jolt:** the line has the color of a popup's border in the theme (`Popup.borderColor`), so windows and popups have the same edge
+  (`border` in `crates/jolt-ui/src/window_header.rs`).

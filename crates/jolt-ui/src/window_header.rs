@@ -37,7 +37,7 @@ use gpui::{
     MouseMoveEvent, ParentElement, Pixels, Render, RenderImage, SharedString, Stateful, StatefulInteractiveElement, Styled, Tiling, Window,
     WindowButton, WindowControlArea, WindowDecorations, WindowId, div, prelude::FluentBuilder as _, px,
 };
-use jolt_theme::{Border, Size, Value};
+use jolt_theme::Size;
 
 use crate::current_theme::main_toolbar;
 use crate::help_tooltip::HelpTooltip;
@@ -342,17 +342,14 @@ fn button_width(look: Look, theme: &Theme) -> Pixels {
     }
 }
 
-/// `Window.undecorated.border`: the line around a window that has no frame of the system's, but in full screen and
-/// maximized. Only Linux has it.
+/// The line around a window that has no frame of the system's, but in full screen and maximized. Only Linux has it. It has the
+/// color of a popup's border, where IntelliJ's `Window.undecorated.border` stands out more (docs/fork-candidates.md).
 pub fn border(window: &Window, cx: &App) -> Option<Hsla> {
     let look = look(window, cx).filter(|look| *look != Look::Windows);
     if look.is_none() || window.is_maximized() {
         return None;
     }
-    match cx.theme().defaults().get("Window.undecorated.border") {
-        Some(Value::Border(Border::Line { color, .. })) => Some(crate::theme::hsla(*color)),
-        _ => None,
-    }
+    Some(crate::popup_window::default_border(cx))
 }
 
 /// How round a window is that draws its own title bar, in the system's units: libadwaita's `--window-radius`, which GNOME's windows
