@@ -63,7 +63,7 @@ impl DiffPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let disable = message(BUNDLE, "configurable.diff.collapse.unchanged.ranges.disable", cx);
         let labels = CONTEXT_LINES.map(SharedString::from).into_iter().chain([disable]).collect();
-        let context_lines = cx.new(|cx| Slider::new(labels, DEFAULT_CONTEXT, cx));
+        let context_lines = cx.new(|cx| Slider::of_choices(labels, DEFAULT_CONTEXT, cx));
         let items = HISTORY.map(|key| message(BUNDLE, key, cx)).to_vec();
         let history = cx.new(|cx| ComboBox::new(items, 1, cx));
         let subscriptions = vec![cx.subscribe(&context_lines, |_, _, _: &SliderEvent, cx| cx.notify())];
@@ -104,8 +104,9 @@ impl Render for DiffPage {
             let (check, width, text) = check(key, checked, window, cx);
             Row::new(vec![Cell::checkbox(check.unported(), width).searchable(text)]).indent(1)
         };
-        let context = Cell::new(self.context_lines.clone(), slider::WIDTH, Slider::height(cx), Padding::default(), Some(slider::BASELINE))
-            .searchable_items(self.context_lines.read(cx).labels().to_vec())
+        let (width, height) = self.context_lines.read(cx).size(window, cx);
+        let context = Cell::new(self.context_lines.clone(), width, height, Padding::default(), Some(slider::BASELINE))
+            .searchable_items(self.context_lines.read(cx).texts())
             .unported();
         let (next_file, next_file_width, text) =
             check("settings.go.to.the.next.file.after.reaching.last.change", self.settings.go_to_next_file, window, cx);

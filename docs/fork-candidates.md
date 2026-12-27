@@ -2400,6 +2400,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `on_off_button.rs` does the same.
 - **Fork:** give them a hovered and a pressed look, and slide the notch.
 
+### A slider's numbers are in macOS's old font
+
+- **IntelliJ:** the interface's fonts replace the look and feel's for a list of components that leaves out sliders, so `Slider.font` is
+  still Lucida Grande at 11 on macOS, and the numbers beside the ticks are drawn in it. Texts of its own are in the interface's font.
+- **Jolt:** `Slider::label_font` does the same on macOS, and takes the interface's small font elsewhere.
+- **Fork:** take the interface's small font everywhere.
+
 ### The spinner turns into another one while it fades out
 
 - **IntelliJ:** once the loading is over, `LoadingDecorator` stops the spinner, which then shows an older drawing

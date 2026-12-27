@@ -1,6 +1,6 @@
 //! What chooses from a few values.
 
-use gpui::{App, AppContext as _, Bounds, Entity, ParentElement as _, Pixels, SharedString, Styled as _, Window, div, px};
+use gpui::{App, AppContext as _, Bounds, Entity, Pixels, SharedString, Window};
 use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::combo_box::{ComboBox, ItemEnd};
 use jolt_ui::combo_box_button::ComboBoxButton;
@@ -166,15 +166,40 @@ pub fn combo_boxes(_: &mut Window, cx: &mut App) -> Content {
 }
 
 pub fn slider(_: &mut Window, cx: &mut App) -> Content {
-    let labels = || ["Off", "Low", "Medium", "High"].map(SharedString::from).to_vec();
-    let regular = cx.new(|cx| Slider::new(labels(), 1, cx));
-    let disabled = cx.new(|cx| {
-        let mut slider = Slider::new(labels(), 2, cx);
-        slider.set_enabled(false, cx);
-        slider
+    let mut make = |vertical: bool, value: i32, change: &dyn Fn(Slider) -> Slider| {
+        cx.new(|cx| {
+            let slider = change(Slider::new(0, 100, value, cx));
+            if vertical { slider.vertical() } else { slider }
+        })
+    };
+    let ticks = |slider: Slider| slider.with_ticks(5, 25);
+    let both = |slider: Slider| slider.with_ticks(5, 25).with_numbers();
+    let mut kinds = |vertical: bool| {
+        [
+            ("Plain", make(vertical, 60, &|slider| slider), true),
+            ("Ticks and labels", make(vertical, 60, &both), true),
+            ("Ticks", make(vertical, 60, &ticks), true),
+            ("At the start", make(vertical, 0, &|slider| slider), true),
+            ("At the end", make(vertical, 100, &both), true),
+            ("Disabled", make(vertical, 60, &|slider| slider), false),
+            ("Disabled with ticks", make(vertical, 60, &both), false),
+        ]
+    };
+    let (horizontal, vertical) = (kinds(false), kinds(true));
+    let choices = [false, true].map(|vertical| {
+        cx.new(|cx| {
+            let slider = Slider::of_choices(["1", "2", "4", "8", "Disable"].map(SharedString::from).to_vec(), 1, cx);
+            if vertical { slider.vertical() } else { slider }
+        })
     });
-    Content::new(move |_, cx| {
-        let room = |slider: &Entity<Slider>| div().w(px(jolt_ui::slider::WIDTH)).h(px(Slider::height(cx))).child(slider.clone());
-        vec![section("Sliders", vec![focusable("Regular", room(&regular)), focusable("Disabled", room(&disabled))])]
+    for (_, slider, enabled) in horizontal.iter().chain(&vertical) {
+        slider.update(cx, |slider, cx| slider.set_enabled(*enabled, cx));
+    }
+    Content::new(move |_, _| {
+        let shown = |kinds: &[(&'static str, Entity<Slider>, bool)], choices: &Entity<Slider>| {
+            let kinds = kinds.iter().map(|(name, slider, _)| focusable(*name, slider.clone()));
+            kinds.chain([focusable("A few choices", choices.clone())]).collect()
+        };
+        vec![section("Horizontal", shown(&horizontal, &choices[0])), section("Vertical", shown(&vertical, &choices[1]))]
     })
 }

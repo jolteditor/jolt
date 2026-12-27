@@ -3486,9 +3486,13 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     background for tool windows.
   - Checked against the reference: a menu, Search Everywhere's actions and the Keymap page without icons; the backgrounds, dark
     and light. The toggles and drags only in Jolt.
-- **Sliders** (`slider.rs`), so far only on the Diff & Merge page:
-  - Works: dragging, a click on the track, the wheel, arrows, Page Up/Down, Home and End, the focus ring.
-  - Checked against the reference, light: 15 states. Not checked: dark, disabled.
+- **Sliders** (`slider.rs` in `jolt-ui`), so far only on the Diff & Merge page:
+  - Works: any range, horizontal and vertical; small and large ticks; numbers at the large ticks, or texts of its own; dragging, a press on
+    the track, held too; arrows, Page Up/Down, Home and End; only the values at the ticks; the focus ring; disabled. The wheel does
+    nothing, as in IntelliJ.
+  - Missing: turned around (`setInverted`), which nothing in the platform asks for.
+  - Checked against the reference in Islands Light and Dark: 56 pictures, of which only glyph edges differ; the Diff & Merge page before
+    and after. Not checked: the numbers' font on Linux and Windows.
 - **Font page** (`pages/font.rs`, `font_sample.rs` in jolt-editor):
   - Works: the numbers step with ↑ and ↓; an invalid letter spacing has an outline and a tooltip; Restore defaults; each family
     keeps the variants chosen for it; the two links go to their pages.
