@@ -278,6 +278,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     on Wayland dialogs too. On X11 those have the desktop's frame. IntelliJ's are square ([why](fork-candidates.md#square-windows-on-linux)).
     The line around them is that of popups, fainter than IntelliJ's in the dark themes
     ([why](fork-candidates.md#the-line-around-windows-on-linux)).
+  - A program that owns the clipboard and doesn't answer holds up nothing as a window becomes active, a menu for up to 0.3 seconds, and
+    pasting for up to two (`ClipboardSynchronizer`).
   - A project's first window is no larger than the screen (`IdeProjectFrameAllocator.setDefaultSize`), nor is a saved one
     (`FrameBoundsConverter`). GNOME maximizes large ones, and once restored they are partly behind the dock, as IntelliJ's are.
 - **Missing:**
@@ -291,8 +293,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The faint shadow that GNOME gives IntelliJ's popups on X11. It has none for windows that can be transparent, as gpui's are. The corners
     are square there, as in IntelliJ.
   - A place that Search Everywhere was moved to on X11 isn't right on Wayland, where places count from the frame, and the other way round.
-  - Reading the clipboard without waiting. On X11 Jolt stands still for up to eight seconds, each time a window of it becomes active,
-    while the program that owns the clipboard doesn't answer: `clipboard_changed` reads it on the main thread, and gpui waits.
 - **Checked** in Ubuntu 26.04 (GNOME, ARM) with a real mouse and keyboard, on Wayland and X11: the main menu with a submenu, a context
   menu, a tooltip, the branches popup with its step, Search Everywhere, Recent Files, Find in Files, completion, the settings with a
   combo box. Typing in them, composing a letter with Ctrl+Shift+U, Escape, and typing in the editor after each. On X11 moving those

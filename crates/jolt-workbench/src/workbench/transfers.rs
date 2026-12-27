@@ -17,6 +17,7 @@
 use super::*;
 use crate::editor_area::FileStep;
 use crate::transfer_dialogs::{COPY_RECENT, CopyDialog, ExistingFiles, MOVE_RECENT, MoveDialog};
+use gpui::ClipboardItem;
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper, DoNotAsk};
 use jolt_ui::list_popup::{ListEntry, ListItem};
@@ -618,12 +619,23 @@ impl Workbench {
         (jolt_ui::clipboard::files(cx) == cut.paths).then_some(&cut.paths)
     }
 
-    /// Something else was copied: what was cut stays where it is.
+    /// Something may have been copied, here or in another program. Looking at it can take a while, so nothing waits for that: on
+    /// macOS IntelliJ does it in the background too as a frame is activated (`ClipboardSynchronizer`).
     pub(super) fn clipboard_changed(&mut self, cx: &mut Context<Self>) {
-        if self.file_clipboard.as_ref().is_some_and(|files| files.cut) && self.cut_files(cx).is_none() {
+        let item = jolt_ui::clipboard::item_later(cx);
+        self.clipboard_check = cx.spawn(async move |this, cx| {
+            let item = item.await;
+            this.update(cx, |this, cx| this.clipboard_has(item.as_ref(), cx)).ok();
+        });
+    }
+
+    fn clipboard_has(&mut self, item: Option<&ClipboardItem>, cx: &mut Context<Self>) {
+        let files = item.map(|item| jolt_ui::clipboard::files_in(item, cx)).unwrap_or_default();
+        // Something else was copied: what was cut stays where it is.
+        if self.file_clipboard.as_ref().is_some_and(|cut| cut.cut && cut.paths != files) {
             self.clear_cut(cx);
         }
-        let can_paste = !jolt_ui::clipboard::files(cx).is_empty();
+        let can_paste = !files.is_empty();
         if std::mem::replace(&mut self.can_paste_files, can_paste) != can_paste {
             cx.notify();
         }

@@ -136,6 +136,7 @@ If Cargo can't fetch it by itself, use git's program: `CARGO_NET_GIT_FETCH_WITH_
 | `windows-popup-focus` | On Windows, a click on a popup that was opened without the focus leaves it where it is |
 | `wayland-window-shadow` | `Window::set_client_shadow`: a shadow around a window or popup on Wayland |
 | `linux-corner-clip` | `Window::set_corner_clip`: rounds a window's corners on Linux, whatever is drawn in them |
+| `linux-clipboard-async` | On Linux, `read_clipboard_async` doesn't wait on the main thread for the program that owns the clipboard |
 | `open-dialog-folder` | `PathPromptOptions::directory`: the folder that the system's open dialog starts in |
 | gpui's pull request [871](https://github.com/zed-industries/gpui/pull/871) | On Wayland, closing a popup closes the popups opened from it first. In the other order the desktop ends the app |
 | gpui's pull request [1019](https://github.com/zed-industries/gpui/pull/1019) | `WindowKind::AnchoredPopup` on macOS and Windows. Jolt doesn't open such popups there yet |

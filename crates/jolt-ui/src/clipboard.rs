@@ -2,15 +2,23 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ide/CopyPasteManagerWithHistory.java
 // - platform/platform-impl/src/com/intellij/ide/CopyPasteManagerEx.java
+// - platform/platform-impl/src/com/intellij/ide/ClipboardSynchronizer.java
 
 //! Text copied in this application, shared across project windows and never persisted.
 use std::path::PathBuf;
+use std::time::Duration;
 
-use gpui::{App, ClipboardEntry, ClipboardItem, Context, ExternalPaths, Global, SharedString, Subscription};
+use futures::FutureExt as _;
+use gpui::{App, ClipboardEntry, ClipboardItem, ClipboardKind, Context, ExternalPaths, Global, SharedString, Subscription, Task};
 
 /// `clipboard.history.max.items` and `clipboard.history.max.memory` (registry.properties).
 const MAX_ITEMS: usize = 100;
 const MAX_MEMORY: usize = 10_000_000;
+
+/// `XWinClipboardHandler`: how long to wait for the program that filled the clipboard, to learn what kind of thing it has, and to get
+/// the thing itself. Only Linux has to ask that program, and one that is busy or stopped would hold up everything else.
+const SHORT_TIMEOUT: Duration = Duration::from_millis(300);
+const LONG_TIMEOUT: Duration = Duration::from_millis(2000);
 
 /// Something copied (a `Transferable` with a text).
 #[derive(Clone)]
@@ -195,7 +203,16 @@ fn add_files(_: &[PathBuf]) {}
 
 /// The files and folders on the clipboard, of this application or another one.
 pub fn files(cx: &App) -> Vec<PathBuf> {
-    let Some(item) = item(cx) else { return Vec::new() };
+    item(cx).map(|item| files_in(&item, cx)).unwrap_or_default()
+}
+
+/// Whether the clipboard has files or folders, for an action that is only shown yet (`areDataFlavorsAvailable`).
+pub fn has_files(cx: &App) -> bool {
+    item_within(SHORT_TIMEOUT, ClipboardKind::Standard, cx).is_some_and(|item| !files_in(&item, cx).is_empty())
+}
+
+/// The files and folders in what the clipboard holds.
+pub fn files_in(item: &ClipboardItem, cx: &App) -> Vec<PathBuf> {
     let files = item.entries().iter().find_map(|entry| match entry {
         ClipboardEntry::ExternalPaths(files) => Some(files.paths().to_vec()),
         _ => None,
@@ -235,7 +252,7 @@ fn put(item: ClipboardItem, rich: Option<Rich>, cx: &mut App) {
         cx.set_global(PrivateRich(rich));
         return;
     }
-    cx.write_clipboard(gpui::ClipboardKind::Standard, item);
+    cx.write_clipboard(ClipboardKind::Standard, item);
     if let Some(rich) = rich {
         add_rich(&rich);
     }
@@ -243,7 +260,26 @@ fn put(item: ClipboardItem, rich: Option<Rich>, cx: &mut App) {
 
 /// What the clipboard holds.
 pub fn item(cx: &App) -> Option<ClipboardItem> {
-    cx.try_global::<Private>().map_or_else(|| cx.read_clipboard(gpui::ClipboardKind::Standard), |private| private.0.clone())
+    item_within(LONG_TIMEOUT, ClipboardKind::Standard, cx)
+}
+
+/// What the clipboard holds, without waiting for it.
+pub fn item_later(cx: &App) -> Task<Option<ClipboardItem>> {
+    if let Some(private) = cx.try_global::<Private>() {
+        return Task::ready(private.0.clone());
+    }
+    let read = cx.read_clipboard_async(ClipboardKind::Standard);
+    cx.background_executor().spawn(async move { read.await.ok().flatten() })
+}
+
+/// What a clipboard holds, if that is known in time.
+fn item_within(limit: Duration, kind: ClipboardKind, cx: &App) -> Option<ClipboardItem> {
+    if let Some(private) = cx.try_global::<Private>() {
+        return private.0.clone().filter(|_| kind == ClipboardKind::Standard);
+    }
+    let mut read = cx.read_clipboard_async(kind);
+    let known = (&mut read).now_or_never();
+    known.or_else(|| cx.foreground_executor().block_with_timeout(limit, read).ok())?.ok()?
 }
 
 pub fn read(cx: &App) -> Option<String> {
@@ -259,13 +295,13 @@ pub mod system_selection {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     pub fn write(text: String, cx: &mut App) {
         if !cx.has_global::<Private>() {
-            cx.write_clipboard(gpui::ClipboardKind::Primary, ClipboardItem::new_string(text));
+            cx.write_clipboard(ClipboardKind::Primary, ClipboardItem::new_string(text));
         }
     }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     pub fn read(cx: &App) -> Option<String> {
-        cx.read_clipboard(gpui::ClipboardKind::Primary).filter(|_| !cx.has_global::<Private>())?.text()
+        item_within(LONG_TIMEOUT, ClipboardKind::Primary, cx)?.text()
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]

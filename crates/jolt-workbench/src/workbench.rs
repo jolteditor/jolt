@@ -34,8 +34,8 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use jolt_ui::application_activation::ApplicationActivation;
 use jolt_ui::content_tab::ContentTab;
@@ -108,6 +108,8 @@ pub struct Workbench {
     file_clipboard: Option<transfers::FileClipboard>,
     /// Whether there were files on the clipboard when it was last looked at.
     can_paste_files: bool,
+    /// Looks at it again.
+    clipboard_check: Task<()>,
     root: PathBuf,
     pub(crate) processes: Entity<crate::background_processes::BackgroundProcesses>,
     pub(crate) progress_panel: Entity<crate::progress_panel::ProgressPanel>,
@@ -700,6 +702,7 @@ impl Workbench {
             is_full_screen: window.is_fullscreen(),
             file_clipboard: None,
             can_paste_files: false,
+            clipboard_check: Task::ready(()),
             toolbar: MainToolbarModel {
                 project_name,
                 branch: jolt_git::Repository::discover(&root).filter(|_| trusted).map(|repository| BranchWidget::of(&repository, cx)),
@@ -2627,7 +2630,7 @@ impl Workbench {
             cancel: exclusions.cancel(&path, context.is_directory),
         };
         context.active_editor = self.editors.read(cx).active_path().map(|path| self.root.join(path));
-        context.can_paste = !jolt_ui::clipboard::files(cx).is_empty();
+        context.can_paste = jolt_ui::clipboard::has_files(cx);
         context.bookmark = self.bookmark_state(std::slice::from_ref(&context.path), cx);
         context.layout_actions = self.layout_actions(std::slice::from_ref(&context.path), context.is_directory.into(), cx);
         context
@@ -2649,12 +2652,12 @@ impl Workbench {
     fn show_file_menu(&mut self, path: PathBuf, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let in_view = |this: &Self, path: PathBuf, cx: &App| this.selection_context(path, this.project_view.read(cx).selection(cx), cx);
         let context = in_view(self, path.clone(), cx);
-        let entries = move |this: &Self, cx: &App| {
-            let mut entries = context_menus::project_view_menu(&in_view(this, path.clone(), cx), cx);
+        let entries_for = |this: &Self, context: &FileContext, cx: &App| {
+            let mut entries = context_menus::project_view_menu(context, cx);
             this.present_fetch(&mut entries, cx);
             entries
         };
-        let shown = entries(self, cx);
+        let shown = entries_for(self, &context, cx);
         jolt_ui::popup_menu::ContextMenu::show(
             self,
             |this| &mut this.context_menu,
@@ -2664,7 +2667,10 @@ impl Workbench {
             window,
             cx,
         );
-        let entries = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| entries(this, cx);
+        let entries = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            let context = in_view(this, path.clone(), cx);
+            entries_for(this, &context, cx)
+        };
         jolt_ui::popup_menu::ContextMenu::keep_for_toggles(self, |this| &mut this.context_menu, entries, window, cx);
     }
 

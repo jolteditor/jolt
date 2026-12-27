@@ -380,7 +380,7 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
             return;
         }
         // Files are for the component (`PasteAction.update`).
-        if action.id == "$Paste" && crate::clipboard::files(cx).is_empty() && self.paste_in_search(cx) {
+        if action.id == "$Paste" && !crate::clipboard::has_files(cx) && self.paste_in_search(cx) {
             return;
         }
         let key = match action.id.as_ref() {
