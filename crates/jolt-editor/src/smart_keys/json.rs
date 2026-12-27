@@ -12,7 +12,7 @@ use std::ops::Range;
 
 use jolt_syntax::Literal;
 
-use super::{Code, Edit, SmartKeysSettings};
+use super::{Changed, Code, Edit, SmartKeysSettings};
 use crate::Document;
 use crate::statement_moving::PARSE_BUDGET;
 
@@ -128,33 +128,6 @@ impl Tokens {
             return Some((start, self.value_end(end + 2)?));
         }
         self.is_in(start, '[').then_some((start, end))
-    }
-}
-
-/// A text with changes, and how much of it is still the same.
-struct Changed {
-    document: Document,
-    /// The characters before the first change, and after the last.
-    before: usize,
-    after: usize,
-}
-
-impl Changed {
-    fn new(document: &Document) -> Self {
-        Self { document: document.clone(), before: usize::MAX, after: usize::MAX }
-    }
-
-    fn replace(&mut self, range: Range<usize>, text: &str) {
-        self.before = self.before.min(range.start);
-        self.after = self.after.min(self.document.len_chars() - range.end);
-        self.document.replace(range.start, range.end, text);
-    }
-
-    /// The changes as one, with the caret at a place in the new text.
-    fn edit(self, original: &Document, caret: usize) -> Edit {
-        let (before, after) = (self.before.min(caret), self.after);
-        let text = self.document.text(before, self.document.len_chars() - after);
-        Edit::new(before..original.len_chars() - after, text, caret - before)
     }
 }
 

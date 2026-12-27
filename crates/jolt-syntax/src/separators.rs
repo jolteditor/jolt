@@ -13,10 +13,10 @@ use std::ops::Range;
 use ropey::Rope;
 use tree_sitter::Node;
 
-use crate::Syntax;
 use crate::elements::{is_attached, near};
 use crate::place::{has_declarations, is_class, is_function};
 use crate::typing::{Literal, literal};
+use crate::{Syntax, children_in};
 
 /// How much room a declaration takes (`JavaLineMarkerProvider.getCategory`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,13 +96,13 @@ impl Text<'_> {
     }
 
     fn collect(&self, node: Node, found: &mut Vec<usize>) {
-        let nodes = self.nearby(node);
+        let is_python = self.language == "python";
+        let may_have = if is_python { matches!(node.kind(), "module" | "block") } else { self.is_container(node) };
+        let nodes = if may_have { self.nearby(node) } else { children_in(node, &self.range) };
         let touches = |node: &Node| node.start_byte() <= self.range.end && self.range.start <= node.end_byte();
-        if self.language == "python" {
-            if matches!(node.kind(), "module" | "block") {
-                self.in_python(node, &nodes, found);
-            }
-        } else if self.is_container(node) {
+        if may_have && is_python {
+            self.in_python(node, &nodes, found);
+        } else if may_have {
             // What is above the view counts too.
             let first = nodes.iter().position(touches).unwrap_or(nodes.len());
             let mut before = (0..first).rev().find_map(|i| self.category(&nodes, i));
@@ -300,7 +300,8 @@ fn is_function_value(node: Node) -> bool {
     let mut cursor = node.walk();
     let is_function = |value: Node| matches!(value.kind(), "arrow_function" | "function_expression" | "generator_function");
     let value = |node: Node| node.child_by_field_name("value").is_some_and(is_function);
-    value(node) || node.named_children(&mut cursor).any(|child| child.kind() == "variable_declarator" && value(child))
+    let has_parts = matches!(node.kind(), "lexical_declaration" | "variable_declaration");
+    value(node) || has_parts && node.named_children(&mut cursor).any(|child| child.kind() == "variable_declarator" && value(child))
 }
 
 /// A comment, or an attribute or a decorator beside its declaration.

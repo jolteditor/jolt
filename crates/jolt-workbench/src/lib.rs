@@ -674,13 +674,19 @@ pub fn debug_put_caret(window: &gpui::Window, text: &str, cx: &mut App) -> Resul
 
 /// For the debug port: puts `text` in the selected editor, types `keys` at its bar (Enter, Backspace and Tab as `\n`, `\u{8}` and
 /// `\t`) and gives the text with the bar where the caret is.
-pub fn debug_typing(window: &mut gpui::Window, text: &str, keys: &str, actions: &[String], cx: &mut App) -> Result<String, String> {
+pub fn debug_typing(
+    window: &mut gpui::Window,
+    (text, mark): (&str, char),
+    keys: &str,
+    actions: &[String],
+    cx: &mut App,
+) -> Result<String, String> {
     let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
     // Two bars are a selection, with the caret at the second.
-    let bars: Vec<_> = text.chars().enumerate().filter(|(_, c)| *c == '|').map(|(at, _)| at).collect();
+    let bars: Vec<_> = text.chars().enumerate().filter(|(_, c)| *c == mark).map(|(at, _)| at).collect();
     let (caret, anchor) = match bars[..] {
         [] => (0, None),
         [caret] => (caret, None),
@@ -690,7 +696,7 @@ pub fn debug_typing(window: &mut gpui::Window, text: &str, keys: &str, actions: 
     Ok(editor.update(cx, |editor, cx| {
         if !bars.is_empty() {
             let length = editor.document().len_chars();
-            editor.replace_text(0, length, &text.replace('|', ""), cx);
+            editor.replace_text(0, length, &text.replace(mark, ""), cx);
             editor.type_at(caret, anchor, keys, window, cx);
         } else {
             editor.type_keys(keys, window, cx);

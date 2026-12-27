@@ -777,6 +777,22 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`enter_in_json` in `crates/jolt-editor/src/smart_keys/json.rs`).
 - **Fork:** break the line before the value; go past it only from inside or after it.
 
+### Enter after two blanks in a Markdown list leaves the list
+
+- **IntelliJ:** two blanks at a line's end make a line break, so Enter there starts no new item. The next line starts at the margin,
+  though, not below the item's text (`isAtMarkdownHardLineBreak` in
+  `plugins/markdown/core/src/org/intellij/plugins/markdown/editor/lists/MarkdownListEnterHandlerDelegate.kt`).
+- **Jolt:** the same (`enter_in_item` in `crates/jolt-editor/src/smart_keys/markdown.rs`).
+- **Fork:** go to where the item's text starts, as ⇧Enter does.
+
+### Markdown lists get new numbers from a greyed option
+
+- **IntelliJ:** "List numerating: With previous number" greys "Renumber list when typing", but if that was on, Tab, Backspace and a blank
+  after a marker still give new numbers. "With '1.'" only holds for Enter; the others count up (the callers of `renumberInBulk` in
+  `plugins/markdown/core/src/org/intellij/plugins/markdown/editor/lists/`).
+- **Jolt:** the same (`renumber_lists` in `crates/jolt-editor/src/editor/smart_typing.rs`).
+- **Fork:** one rule for all keys, by the chosen numbers.
+
 ### The words that end a block in a shell script stay where they are typed
 
 - **IntelliJ:** Enter goes in after `do` and `then`, but typing `done`, `fi`, `else` or `esac` leaves them there; only `}` moves back

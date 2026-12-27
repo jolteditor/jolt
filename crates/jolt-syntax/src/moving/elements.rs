@@ -34,8 +34,20 @@ fn is_binary(node: Node) -> bool {
     kinds.contains(&node.kind())
 }
 
+/// Where nodes with elements have the first sign between them.
+const MANY: usize = 50;
+
 /// `getMovableSubElements`.
 fn movable(node: Node) -> Vec<Node> {
+    let separator = if node.kind() == "trait_bounds" { "+" } else { "," };
+    let is_tag = matches!(node.kind(), "start_tag" | "self_closing_tag" | "STag" | "EmptyElemTag");
+    // A file or a list can have any number of children, and this is asked for on every frame.
+    if node.children(&mut node.walk()).len() > MANY
+        && !is_tag
+        && !node.children(&mut node.walk()).take(MANY).any(|child| child.kind() == separator)
+    {
+        return Vec::new();
+    }
     let nodes = children(node);
     if is_binary(node) {
         // The outermost with the operator has them all.
@@ -50,14 +62,13 @@ fn movable(node: Node) -> Vec<Node> {
     }
     match node.kind() {
         "modifiers" => return nodes,
-        "start_tag" | "self_closing_tag" | "STag" | "EmptyElemTag" => {
+        _ if is_tag => {
             return nodes.into_iter().filter(|child| markup::is_attribute(*child)).collect();
         }
         // Its arms end with commas, but have lines of their own.
         "match_block" | "ERROR" => return Vec::new(),
         _ => {}
     }
-    let separator = if node.kind() == "trait_bounds" { "+" } else { "," };
     let nodes: Vec<_> = nodes.into_iter().filter(|child| !is_comment(*child)).collect();
     let beside = |index: usize| nodes.get(index).is_some_and(|other| other.kind() == separator);
     let indices =

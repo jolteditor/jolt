@@ -428,6 +428,20 @@ fn embedded_trees(
     trees
 }
 
+/// The children of a node that touch some bytes. It can have any number of others, such as a long list's items.
+fn children_in<'a>(node: Node<'a>, range: &Range<usize>) -> Vec<Node<'a>> {
+    let mut cursor = node.walk();
+    let mut has_more = cursor.goto_first_child_for_byte(range.start).is_some();
+    let mut found = Vec::new();
+    while has_more && cursor.node().start_byte() < range.end {
+        if range.start < cursor.node().end_byte() {
+            found.push(cursor.node());
+        }
+        has_more = cursor.goto_next_sibling();
+    }
+    found
+}
+
 /// Calls `show` with the text's tree, once it is parsed, and those of the texts in it.
 fn for_each_tree(syntax: &Syntax, rope: &Rope, show: impl FnMut(&'static str, &Tree)) {
     for_each_tree_in(syntax, rope, &(0..rope.len_bytes()), show);

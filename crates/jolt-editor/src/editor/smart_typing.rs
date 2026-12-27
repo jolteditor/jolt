@@ -6,14 +6,15 @@
 
 //! Makes the edits of `smart_keys` at the carets.
 
+use std::cmp::Ordering;
 use std::ops::Range;
 
 use super::carets::Change;
 use super::*;
 use crate::auto_indent;
 use crate::comments;
-use crate::settings::SmartKeysSettings;
-use crate::smart_keys::{Code, Edit as SmartEdit};
+use crate::settings::{ListNumbers, SmartKeysSettings};
+use crate::smart_keys::{self, Code, Edit as SmartEdit};
 
 /// A bracket or quote that closed by itself, for Tab to go past: what it ends, and its length.
 pub(super) struct TabOut {
@@ -255,14 +256,20 @@ impl Editor {
 
     /// Enter, Backspace, Tab, End and Start New Line, where there is more to them; whether there was.
     pub(super) fn smart_action(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let is_markdown = self.is_markdown();
         let edits = match id {
+            "EditorEnter" if is_markdown => return self.enter_in_markdown(cx),
+            "EditorTab" | "EditorIndentSelection" | "EditorUnindentSelection" if is_markdown => {
+                let back = id == "EditorUnindentSelection";
+                return id == "EditorTab" && self.tab_out(cx) || self.to_next_cell(back, cx) || self.indent_items(back, cx);
+            }
             "EditorEnter" => self.smart_edits(|code, selection, _| Some(code.enter(selection)), cx),
             "EditorStartNewLine" => {
                 // At the end of each caret's line, whatever is selected.
                 let mut ends: Vec<_> =
                     self.carets().iter().map(|own| crate::line_actions::line_end(&self.document, own.caret.line)).collect();
                 ends.sort_unstable();
-                self.smart_edits_at(ends.into_iter().map(|end| end..end).collect(), |code, end, _| Some(code.enter(end)), cx)
+                self.smart_edits_at(ends.into_iter().map(|end| end..end).collect(), |code, end, _| Some(code.start_new_line(end.end)), cx)
             }
             "EditorBackSpace" => self.smart_edits(|code, selection, _| code.backspace(Some(selection).filter(Range::is_empty)?.start), cx),
             "EditorTab" => return self.tab_out(cx),
@@ -274,8 +281,108 @@ impl Editor {
             _ => None,
         };
         let Some(edits) = edits else { return false };
+        let is_backspace = is_markdown && id == "EditorBackSpace";
+        let removed = if is_backspace { self.lines_after_removed(false, cx) } else { Vec::new() };
         self.make_smart_edits(edits, "", false, cx);
+        self.renumber_lists(removed, None, false, cx);
         true
+    }
+
+    fn is_markdown(&self) -> bool {
+        self.document.syntax().is_some_and(|syntax| syntax.language().name == "markdown")
+    }
+
+    /// Enter, which breaks the line in a table's cell first, and the table itself when pressed again (`MarkdownTableEnterHandler`).
+    fn enter_in_markdown(&mut self, cx: &mut Context<Self>) -> bool {
+        let broken = std::mem::take(&mut self.broken_at);
+        let is_again = !broken.is_empty() && self.caret_offsets() == broken;
+        let rule = |code: &Code, selection: Range<usize>, _: bool| {
+            Some(if is_again { code.enter_again(selection.start) } else { code.enter(selection) })
+        };
+        let Some(edits) = self.smart_edits(rule, cx) else { return false };
+        let removed = self.lines_after_removed(true, cx);
+        let count = self.document.line_count();
+        self.make_smart_edits(edits, "", false, cx);
+        let numbers = SmartKeysSettings::get(cx).markdown.numbers;
+        match self.document.line_count().cmp(&count) {
+            // Only the cell's text is another.
+            Ordering::Equal if !self.broken_at.is_empty() => {}
+            Ordering::Equal if removed.is_empty() => self.renumber_lists(self.caret_lines(), Some(true), false, cx),
+            Ordering::Equal => self.renumber_lists(removed, None, false, cx),
+            Ordering::Greater if numbers != ListNumbers::Previous => {
+                // Not for an item that only went down a line.
+                let is_new = |own: &CaretState| {
+                    let start = self.document.char_index(own.caret.line, 0);
+                    !self.document.text(start, self.char_index(own.caret)).trim().is_empty()
+                };
+                let lines = self.carets().iter().filter(|own| is_new(own)).map(|own| own.caret.line).collect();
+                self.renumber_lists(lines, None, numbers == ListNumbers::Ones, cx);
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Tab and ⇧Tab from one cell of a table to the next (`MarkdownTableTabHandler`).
+    fn to_next_cell(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
+        if self.one_line
+            || !self.secondary.is_empty()
+            || self.selection().is_some()
+            || !SmartKeysSettings::get(cx).markdown.goes_through_cells
+        {
+            return false;
+        }
+        let Some(next) = smart_keys::next_cell(&self.document, self.caret_offset(), back) else { return false };
+        self.move_caret(self.position_of(next), cx);
+        true
+    }
+
+    /// Tab and ⇧Tab move the items at the carets in and out (`ListItemIndentUnindentHandlerBase`).
+    fn indent_items(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
+        if self.one_line || self.viewer || self.block().is_some() || !SmartKeysSettings::get(cx).markdown.indents_items {
+            return false;
+        }
+        let selections: Vec<_> = self.ranges().into_iter().map(|(a, b)| self.char_index(a)..self.char_index(b)).collect();
+        let Some(changes) = smart_keys::indented_items(&self.document, &selections, back) else { return false };
+        self.change_indents(&changes, cx);
+        self.renumber_lists(self.caret_lines(), Some(back), false, cx);
+        true
+    }
+
+    /// After the blank that makes an item of its line.
+    pub(super) fn renumber_started_list(&mut self, cx: &mut Context<Self>) {
+        let is_asked = SmartKeysSettings::get(cx).markdown.renumbers && self.secondary.is_empty() && self.is_markdown();
+        if is_asked && smart_keys::starts_item(&self.document, self.caret_offset()) {
+            self.renumber_lists(self.caret_lines(), None, false, cx);
+        }
+    }
+
+    fn caret_lines(&self) -> Vec<usize> {
+        self.carets().iter().map(|own| own.caret.line).collect()
+    }
+
+    /// The items whose lists get new numbers once Backspace or Enter has taken the markers at the carets away.
+    fn lines_after_removed(&self, by_enter: bool, cx: &App) -> Vec<usize> {
+        if !SmartKeysSettings::get(cx).markdown.renumbers {
+            return Vec::new();
+        }
+        let after = |caret: usize| smart_keys::line_after_removed(&self.document, caret, by_enter);
+        self.caret_offsets().into_iter().filter_map(after).collect()
+    }
+
+    /// Gives the lists at some lines new numbers, if that is asked for, in the step before.
+    fn renumber_lists(&mut self, mut lines: Vec<usize>, moved: Option<bool>, ones: bool, cx: &mut Context<Self>) {
+        if !SmartKeysSettings::get(cx).markdown.renumbers {
+            return;
+        }
+        lines.dedup();
+        for line in lines {
+            let changes = smart_keys::renumbered(&self.document, line, moved, ones);
+            if !changes.is_empty() {
+                self.join_next_step();
+                self.change_indents(&changes, cx);
+            }
+        }
     }
 
     /// `typed` goes in where the rules have nothing, or with no `typed` the character before goes.
@@ -297,6 +404,7 @@ impl Editor {
                         after: 0,
                         quotes: false,
                         spaced: false,
+                        breaks: false,
                     }
                 })
             })
@@ -311,6 +419,7 @@ impl Editor {
         }
         let brings_quotes = edits.iter().all(|edit| edit.quotes);
         let brings_blanks = edits.iter().all(|edit| edit.spaced);
+        let breaks = edits.iter().all(|edit| edit.breaks);
         let mut shift = 0_isize;
         let mut closed = Vec::new();
         for edit in &edits {
@@ -348,6 +457,9 @@ impl Editor {
         }
         if brings_blanks {
             self.spaced_at = self.caret_offsets();
+        }
+        if breaks {
+            self.broken_at = self.caret_offsets();
         }
     }
 
@@ -408,7 +520,8 @@ impl Editor {
                 let (line, column) = after.position_of(offset.saturating_add_signed(shift));
                 Position { line, column }
             };
-            self.replace_and_place(whole, text, vec![self.own_caret().moved(moved)], false, cx);
+            let carets = self.carets().into_iter().map(|own| own.moved(moved)).collect();
+            self.replace_and_place(whole, text, carets, false, cx);
         }
     }
 

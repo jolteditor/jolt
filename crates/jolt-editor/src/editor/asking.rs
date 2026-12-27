@@ -8,7 +8,7 @@ use ropey::Rope;
 use super::*;
 
 /// `DaemonCodeAnalyzerSettings.AUTO_REPARSE_DELAY`.
-const DELAY: Duration = Duration::from_millis(300);
+pub(super) const DELAY: Duration = Duration::from_millis(300);
 /// When to ask again after no answer, and how often.
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 const RETRIES: usize = 5;

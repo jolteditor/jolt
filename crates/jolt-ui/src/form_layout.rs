@@ -609,6 +609,12 @@ impl Row {
         self.indent = indent;
         self
     }
+
+    /// One level further in, as a group's rows are.
+    pub fn deeper(self) -> Self {
+        let indent = self.indent + 1;
+        self.indent(indent)
+    }
 }
 
 /// Lays the rows out from the panel's origin and returns them as one element with the width its

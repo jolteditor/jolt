@@ -6,7 +6,7 @@ use std::ops::Range;
 use ropey::Rope;
 use tree_sitter::Node;
 
-use crate::{Language, Syntax};
+use crate::{Language, Syntax, children_in};
 
 /// How a language is typed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,8 +137,7 @@ impl Syntax {
             if node.kind().contains("escape") {
                 found.push(node.byte_range());
             } else {
-                let mut cursor = node.walk();
-                open.extend(node.children(&mut cursor).filter(|child| child.start_byte() < range.end && child.end_byte() > range.start));
+                open.extend(children_in(node, &range));
             }
         }
         found
@@ -161,14 +160,9 @@ impl Syntax {
 
 pub(crate) fn collect(node: Node, range: &Range<usize>, found: &mut Vec<(Range<usize>, Literal)>) {
     let Some(kind) = literal(node) else {
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            if child.start_byte() > range.end {
-                break;
-            }
-            if child.end_byte() >= range.start {
-                collect(child, range, found);
-            }
+        // Also those that only end or start there.
+        for child in children_in(node, &(range.start.saturating_sub(1)..range.end + 1)) {
+            collect(child, range, found);
         }
         return;
     };

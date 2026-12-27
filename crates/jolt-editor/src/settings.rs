@@ -550,6 +550,47 @@ impl Default for JsonSettings {
     }
 }
 
+/// `ListNumberingType`: the numbers that Markdown's items get.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ListNumbers {
+    #[default]
+    Sequential,
+    Ones,
+    Previous,
+}
+
+/// The options of Editor | General | Smart Keys | Markdown (`MarkdownCodeInsightSettings`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MarkdownSettings {
+    /// `insertHtmlLineBreakInsideTables`: Enter in a cell adds `<br/>`.
+    pub breaks_in_cells: bool,
+    /// `insertNewTableRowOnShiftEnter`.
+    pub rows_below: bool,
+    /// `useTableCellNavigation`.
+    pub goes_through_cells: bool,
+    /// `adjustListIndentation`.
+    pub indents_items: bool,
+    /// `smartEnterAndBackspace`.
+    pub smart_enter: bool,
+    /// `renumberListsOnType`.
+    pub renumbers: bool,
+    pub numbers: ListNumbers,
+}
+
+impl Default for MarkdownSettings {
+    fn default() -> Self {
+        Self {
+            breaks_in_cells: true,
+            rows_below: true,
+            goes_through_cells: true,
+            indents_items: true,
+            smart_enter: true,
+            renumbers: false,
+            numbers: ListNumbers::Sequential,
+        }
+    }
+}
+
 /// The options of Editor | General | Smart Keys that work (`CodeInsightSettings`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SmartKeysSettings {
@@ -577,6 +618,7 @@ pub struct SmartKeysSettings {
     pub backspace: SmartBackspace,
     pub tags: TagSettings,
     pub json: JsonSettings,
+    pub markdown: MarkdownSettings,
     /// `YAMLEditorOptions.isUseSmartPaste`: `one.two:` becomes keys below each other.
     pub yaml_keys_on_paste: bool,
 }
@@ -598,6 +640,7 @@ impl Default for SmartKeysSettings {
             backspace: SmartBackspace::AutoIndent,
             tags: TagSettings::default(),
             json: JsonSettings::default(),
+            markdown: MarkdownSettings::default(),
             yaml_keys_on_paste: true,
         }
     }

@@ -1439,7 +1439,8 @@ chooses its viewer with one.
   - The advanced setting that undoes the text at once, wherever the caret is.
   - Dragging text to and from other apps and other windows; the outline sliding back after a drop that did nothing.
   - Colors with copied text on Linux and Windows (the clipboard gets plain text); colors in text dragged or pasted.
-  - Java's text blocks and Markdown and Python's own paste rules.
+  - Java's text blocks when pasting. Python's own rules: splitting strings and expressions on Enter, `self` for a method, a
+    docstring's parameters, pasting and joining lines, and their settings page.
   - Focusing the gutter.
   - Scrolling to the bottom doesn't scroll sideways.
 
@@ -1451,6 +1452,7 @@ chooses its viewer with one.
   - Move Line, Duplicate, Delete, Sort, Reverse, Unique, Toggle Case.
   - Join Lines: line comments become one, or a block comment before code; a joined comment stays in the right margin;
     ` * ` goes; blank lines go; at several carets.
+  - In Markdown, lines of one quote lose the second one's `>`, and lines of different quotes stay apart.
   - Split Line indents as Enter does and keeps the caret.
 - **Checked:** against the reference in Java, 38 to 41 places each. Duplicate Line's caret in 120 lines of Java, shell, JSON, YAML,
   TOML, XML, HTML, CSS and Markdown, and with several carets, folds and undo; the other languages go by the same rule unchecked.
@@ -1647,7 +1649,8 @@ chooses its viewer with one.
 #### Auto-Indent Lines
 
 - **Works:** ⌃⌥I gives the selected lines, or the caret's, the indentation of what they are in, by the syntax tree (`jolt-syntax`)
-  and in the file's own style. The caret goes on to the next line. All languages with colors but YAML and Markdown.
+  and in the file's own style. The caret goes on to the next line. All languages with colors but YAML. In Markdown text goes to
+  its item's or the margin; code, quotes and HTML stay.
 - **Checked:** against the reference in Java: 41 cases, the same text and caret. Files with all their indentation taken away
   and given back: 11 of 6,927 lines differ in Rust, 4 of 15,443 in Go, 28 of 2,744 in Java, 55 of 4,481 in TypeScript, 47 of 2,769 in
   TSX, 6 of 6,022 in CSS, 73 of 1,962 in shell. C and C++ differ more (408 of 5,339 and 716 of 3,041), as the samples mix styles.
@@ -1656,6 +1659,7 @@ chooses its viewer with one.
     when nothing is selected.
   - Text in `<pre>` and lines of strings stay as they are.
   - rustfmt's and gofmt's ways in Rust and Go.
+  - Markdown's items stay where they are; IntelliJ moves nested ones to four blanks.
 - **Missing:** code style options other than `.editorconfig`'s, languages within others (scripts in HTML), several carets (one is left).
 
 #### Indentation and saving
@@ -1762,6 +1766,40 @@ chooses its viewer with one.
   - Text pasted into a `|` or `>` text is indented to it.
   - Smart Keys | YAML turns off that `one.two` becomes keys.
 - **Missing:** Auto-Indent Lines, languages inside YAML's texts, quotes added around what is pasted.
+
+#### Markdown's lists, quotes and tables
+
+- **Works:** by a reader of our own for the text's blocks (`markdown_blocks.rs`), so also right after each key:
+  - Enter starts the list's next item, with its number and an empty check box; in an empty item it ends the list, or goes to the
+    list around it. It goes on with a quote's `>` and with the indentation in code. Between ```` ``` ```` signs it opens a line.
+  - ⇧Enter goes on with the item's text on a line of its own.
+  - Tab and ⇧Tab move the items at the carets or in the selection in and out, with all that is in them. Lines below an item go to
+    its text.
+  - Backspace after a marker takes it away as one; in the indentation it goes to that of the item around.
+  - Tables: Enter in a cell writes `<br/>`, and a second one breaks the line; ⇧Enter adds a row; Tab and ⇧Tab go through the cells.
+  - `(`, `[`, quotes and backticks come in pairs where Markdown lets them; three backticks too. Nothing pairs in code.
+  - Pasting an address over a selection makes a link of it. Pasted lines get the signs of the quote or the indentation of the code
+    or item they go to.
+  - Smart Keys | Markdown: the options, also new numbers for the list after every change, and how items are numbered.
+- **Checked:** against the reference: 332 cases of Enter, ⇧Enter, Tab, ⇧Tab, Backspace and typing, 45 with the new numbers on, and
+  20 selections with Auto-Indent Lines. But for what is below they are the same. IntelliJ's own tests for pasting and joining.
+- **Checked:** the settings page in light and dark, its open list and the box that numbering disables: only text smoothing differs.
+- **Checked:** speed in one list of 150,000 lines: a key's own work takes at most 26 ms in an optimized build, new numbers for the
+  whole list 61 ms more.
+- **Differs:**
+  - Items move by the file's own indentation, at least the marker's width; IntelliJ always by four.
+  - Enter in code keeps the line's indentation, and in an item's indented code it doesn't start an item.
+  - Enter before an indented item keeps the item's place; IntelliJ moves it to the margin.
+  - Tab goes through a table's cells in a list too. Backspace between two quotes takes both.
+  - In an item with only a rule (`- ***`) Enter keeps the marker. In an empty numbered item right below its parent's text it goes to
+    the list around, as elsewhere; IntelliJ takes that line for text.
+  - Only `scheme://` and `mailto:` count as an address when pasted, not all that has a colon, such as `std::vec`.
+- **Missing:**
+  - Tables lined up while typing, links for dropped files and the style of emphasis (marked on the page).
+  - Pasting HTML, files and pictures as Markdown.
+  - The languages suggested after ```` ``` ````, Enter between HTML tags, Extend Selection by sections.
+  - With new numbers on, a line below an item split from `9.` to `10.` isn't counted in the list until the item has text.
+- **Not checked:** pasting in the reference itself.
 
 #### Tags
 
@@ -3931,8 +3969,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 #### Settings dialog
 
-- **Works:** 35 of 66 pages (the Color Scheme pages, Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code
-  Completion and its Popup, Smart Keys and its YAML, JSON and HTML/CSS, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
+- **Works:** 36 of 66 pages (the Color Scheme pages, Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code
+  Completion and its Popup, Smart Keys and its YAML, JSON, Markdown and HTML/CSS, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
   [Commit](#commit), Default Exclusions, Actions on Save, Diff & Merge); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap.
@@ -4585,7 +4623,8 @@ All in `intellij-community/plugins`, Apache 2.0 unless noted.
 |---|---|---|---|
 | `markdown` | Highlighting, folding, structure, and navigation and checks for links | Replaced | A Markdown language server (such as Marksman) and the TextMate grammar |
 | `markdown` | Preview beside the editor, kept in sync while typing | Todo | Upstream renders it in JCEF (Chromium); Jolt needs a native renderer or a web view |
-| `markdown` | Formatting actions, list and header typing help | Todo | |
+| `markdown` | Typing in lists, quotes and tables | Ported | See [above](#markdowns-lists-quotes-and-tables) |
+| `markdown` | Formatting actions, header typing help | Todo | |
 | `markdown` | Table editing: formatting, row and column actions | Todo | |
 | `markdown` | Table of contents generation | Todo | |
 | `markdown` | Code fences highlighted in their own language | Ported | By `jolt-syntax`, for the bundled languages |

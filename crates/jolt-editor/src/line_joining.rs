@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lang-impl/src/com/intellij/codeInsight/editorActions/JoinLinesHandler.java
 // - platform/lang-impl/src/com/intellij/codeInsight/editorActions/CommentJoinLinesHandler.java
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/editor/MarkdownJoinQuoteLinesHandler.kt
 
 //! Joins lines: comments with comments, and code with a space where one belongs.
 
@@ -53,7 +54,9 @@ pub(crate) fn join(doc: &Document, first: usize, last: usize, margin: usize) -> 
                 if first + 1 == last && joiner.fill_comment(left, &text, margin) {
                     break;
                 }
-                joiner.join_at(left, text.start);
+                if !joiner.join_quoted(left, line) {
+                    joiner.join_at(left, text.start);
+                }
                 end = Some(text.end);
             }
             (None, Some(text)) => {
@@ -112,6 +115,24 @@ impl Joiner<'_> {
     /// The line comment that a line's text ends with.
     fn line_comment(&self, end: usize) -> Option<usize> {
         self.comment(end - 1).map(|comment| comment.start).filter(|start| self.line_sign(*start).is_some())
+    }
+
+    /// `MarkdownJoinQuoteLinesHandler`: lines of one quote join without the second one's signs, and those of others don't.
+    fn join_quoted(&mut self, end: usize, line: usize) -> bool {
+        if self.doc.syntax().is_none_or(|syntax| syntax.language().name != "markdown") {
+            return false;
+        }
+        let signs = |line: usize| {
+            let signs: String = self.doc.line(line).chars().take_while(|c| matches!(c, ' ' | '\t' | '>')).collect();
+            signs.contains('>').then_some(signs)
+        };
+        let (Some(own), Some(next)) = (signs(self.doc.position_of(end).0), signs(line)) else { return false };
+        if own.trim() == next.trim() {
+            self.caret.get_or_insert((end, 0));
+            let text = self.doc.char_index(line, 0) + next.chars().count();
+            self.edits.push((end..text, if self.at(text).is_none_or(|c| c == '\n') { "" } else { " " }.into()));
+        }
+        true
     }
 
     fn join_at(&mut self, end: usize, next: usize) {
@@ -218,6 +239,16 @@ mod tests {
         assert_eq!(rust("a\n\n  \nb"), "a| b");
         assert_eq!(rust(" \n  "), "|");
         assert_eq!(joined("a.txt", "a\n.b", 120), "a| .b");
+    }
+
+    /// `MarkdownJoinQuoteLinesTest`
+    #[test]
+    fn joins_quoted_lines() {
+        let quoted = |text| joined("a.md", text, 120);
+        assert_eq!(quoted("> This is a\n> block quote."), "> This is a| block quote.");
+        assert_eq!(quoted("> a\n> b\n> > c\n> d\n> e"), "> a| b\n> > c\n> d e");
+        assert_eq!(quoted("- a\n  b"), "- a| b");
+        assert_eq!(quoted("> a\nb"), "> a| b");
     }
 
     #[test]

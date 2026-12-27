@@ -1,14 +1,14 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from plugins/markdown/core/src/org/intellij/plugins/markdown/editor/fence/MarkdownBackgroundHighlightingPassFactory.kt.
 
-//! The parts of Markdown that have a background of their own, apart from their text's.
+//! The parts of Markdown's text that differ from the rest of it: those with a background of their own, and links and code.
 
 use std::ops::Range;
 
 use ropey::Rope;
 use tree_sitter::Node;
 
-use crate::{Syntax, embedded_trees};
+use crate::{Syntax, children_in, embedded_trees, for_each_tree_in};
 
 /// What a background is behind (`MarkdownBackgroundRenderer`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,12 +44,37 @@ impl Syntax {
         }
         found
     }
-}
 
-fn children<'a>(node: Node<'a>, range: &Range<usize>) -> Vec<Node<'a>> {
-    let mut cursor = node.walk();
-    let touches = |child: &Node| child.start_byte() < range.end && range.start < child.end_byte();
-    node.children(&mut cursor).filter(touches).collect()
+    /// Whether the character at a byte of Markdown is in a link, a picture, code or a tag
+    /// (`MarkdownLinkPastePreProcessor.isInIgnoredContext`). Needs the parsed text.
+    pub fn is_in_link_or_code(&self, rope: &Rope, byte: usize) -> bool {
+        const MARKUP: [&str; 13] = [
+            "code_span",
+            "collapsed_reference_link",
+            "email_autolink",
+            "fenced_code_block",
+            "full_reference_link",
+            "html_block",
+            "html_tag",
+            "image",
+            "indented_code_block",
+            "inline_link",
+            "link_reference_definition",
+            "shortcut_link",
+            "uri_autolink",
+        ];
+        let mut is_in = false;
+        for_each_tree_in(self, rope, &(byte..byte + 1), |language, tree| {
+            if matches!(language, "markdown" | "markdown_inline") {
+                let mut node = tree.root_node().descendant_for_byte_range(byte, byte + 1);
+                while let Some(at) = node {
+                    is_in |= MARKUP.contains(&at.kind());
+                    node = at.parent();
+                }
+            }
+        });
+        is_in
+    }
 }
 
 fn blocks(node: Node, rope: &Rope, range: &Range<usize>, in_quote: bool, found: &mut Vec<(Backdrop, Range<usize>)>) {
@@ -69,7 +94,7 @@ fn blocks(node: Node, rope: &Rope, range: &Range<usize>, in_quote: bool, found: 
         }
         _ => {}
     }
-    for child in children(node, range) {
+    for child in children_in(node, range) {
         blocks(child, rope, range, in_quote || is_quote, found);
     }
 }
@@ -86,7 +111,7 @@ fn code_spans(node: Node, range: &Range<usize>, found: &mut Vec<(Backdrop, Range
         }
         return;
     }
-    children(node, range).into_iter().for_each(|child| code_spans(child, range, found));
+    children_in(node, range).into_iter().for_each(|child| code_spans(child, range, found));
 }
 
 /// The end of a block's last line: the grammar counts the line break, and empty lines after it.

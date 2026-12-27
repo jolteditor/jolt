@@ -585,6 +585,8 @@ type Known = (ropey::Rope, usize, usize, usize);
 pub(super) struct Folding {
     provider: Option<Rc<dyn FoldingProvider>>,
     asking: asking::Asking,
+    /// The search in the syntax tree, while one runs.
+    search: std::sync::Weak<()>,
     /// The settings when it was asked.
     asked_with: CodeFoldingSettings,
     /// Whether what was found was taken once, collapsed as by default.
@@ -662,8 +664,18 @@ impl Editor {
         let (provider, syntax) = (self.folding.provider.clone(), self.document.syntax().cloned());
         self.folding.asking.request = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
+            // One started for an earlier text goes on to its end, which can take a while in a very long one.
+            let search = Arc::new(());
+            while !this.update(cx, |this, _| this.starts_search(&search)).unwrap_or(true) {
+                cx.background_executor().timer(asking::DELAY).await;
+            }
             let rope = text.clone();
-            let parsed = cx.background_spawn(async move { syntax.map(|syntax| found_in_tree(&syntax, &rope)).unwrap_or_default() }).await;
+            let parsed = cx.background_spawn(async move {
+                let found = syntax.map(|syntax| found_in_tree(&syntax, &rope)).unwrap_or_default();
+                drop(search);
+                found
+            });
+            let parsed = parsed.await;
             let asked = this.update(cx, |this, cx| {
                 let asked = provider.and_then(|provider| provider.ranges(cx));
                 // At first also until the servers answer, which can take a while.
@@ -686,6 +698,14 @@ impl Editor {
             })
             .ok();
         }));
+    }
+
+    fn starts_search(&mut self, search: &Arc<()>) -> bool {
+        let is_free = self.folding.search.strong_count() == 0;
+        if is_free {
+            self.folding.search = Arc::downgrade(search);
+        }
+        is_free
     }
 
     /// Places the error stripe's marks again once other rows show.

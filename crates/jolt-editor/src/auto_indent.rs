@@ -12,7 +12,7 @@ use jolt_syntax::{Depth, LineIndent};
 
 use crate::Document;
 use crate::settings::SmartKeysSettings;
-use crate::smart_keys::{Code, IndentStyle};
+use crate::smart_keys::{Code, IndentStyle, text_indents};
 
 fn is_blank(c: char) -> bool {
     matches!(c, ' ' | '\t')
@@ -25,7 +25,7 @@ pub(crate) fn blanks(doc: &Document, line: usize) -> String {
 
 /// Whether lines of a document can be indented by what they are in.
 pub(crate) fn is_supported(doc: &Document) -> bool {
-    doc.syntax().is_some_and(|syntax| !matches!(syntax.language().name, "yaml" | "markdown" | "markdown_inline"))
+    doc.syntax().is_some_and(|syntax| !matches!(syntax.language().name, "yaml" | "markdown_inline"))
 }
 
 /// A replacement of the lines' blanks, where they change. Comments in the first column can be kept there.
@@ -69,6 +69,9 @@ pub(crate) fn indented_as(
     style: IndentStyle,
 ) -> Vec<(Range<usize>, String)> {
     let Some(syntax) = doc.syntax() else { return Vec::new() };
+    if syntax.language().name == "markdown" {
+        return text_indents(doc, lines);
+    }
     let rope = doc.rope();
     let mut changed: HashMap<usize, String> = HashMap::new();
     let mut edits = Vec::new();

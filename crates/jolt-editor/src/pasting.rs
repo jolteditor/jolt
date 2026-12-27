@@ -46,6 +46,9 @@ fn pasted(document: &Document, selection: Range<usize>, text: &str, raw: Option<
         return plain(indent_plain(document, &selection, &text));
     }
     let code = Code::new(document, selection.clone(), settings);
+    if code.is_markdown() {
+        return code.pasted_in_markdown(&selection, &text);
+    }
     if let Some(text) = code.pasted_in_comment(selection.start, &text) {
         return plain(text);
     }

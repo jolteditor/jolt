@@ -29,6 +29,7 @@ mod line_columns;
 mod line_joining;
 pub mod line_status;
 pub mod live_templates;
+mod markdown_blocks;
 pub mod markup;
 pub mod metrics;
 mod pasting;
@@ -96,8 +97,9 @@ pub use search_bar::{
     KEY_CONTEXT as SEARCH_BAR_KEY_CONTEXT,
 };
 pub use settings::{
-    CaretEasing, CodeEditingSettings, CodeFoldingSettings, CompletionSettings, EditorSettings, GeneralSettings, JsonSettings,
-    OnSaveSettings, ScrollSettings, SmartBackspace, SmartKeysSettings, StripSpaces, TagSettings, TagTree, ViewMode, word_settings,
+    CaretEasing, CodeEditingSettings, CodeFoldingSettings, CompletionSettings, EditorSettings, GeneralSettings, JsonSettings, ListNumbers,
+    MarkdownSettings, OnSaveSettings, ScrollSettings, SmartBackspace, SmartKeysSettings, StripSpaces, TagSettings, TagTree, ViewMode,
+    word_settings,
 };
 pub use text_completion::TextCompletion;
 pub use text_field::{EditorTextField, Outline};

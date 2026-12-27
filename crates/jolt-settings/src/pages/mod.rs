@@ -354,8 +354,8 @@ fn create<P: SettingsPage>(new: impl FnOnce(&mut Context<P>) -> P, cx: &mut App)
 }
 
 /// The pages Jolt has ported, but for those of the color scheme ([`color_scheme::PAGES`]).
-const PORTED: [PortedPage; 28] = {
-    use language_smart_keys::{JSON, LanguageSmartKeysPage, WEB, YAML};
+const PORTED: [PortedPage; 29] = {
+    use language_smart_keys::{JSON, LanguageSmartKeysPage, MARKDOWN, WEB, YAML};
     macro_rules! page {
         ($id:expr, $new:expr $(, $hits:expr)?) => {
             PortedPage { id: $id, create: |cx| create($new, cx), search_hits: page!(@ $($hits)?) }
@@ -387,6 +387,7 @@ const PORTED: [PortedPage; 28] = {
         page!(WEB.id, |cx| LanguageSmartKeysPage::new(&WEB, cx), |cx| WEB.search_hits(cx)),
         page!(YAML.id, |cx| LanguageSmartKeysPage::new(&YAML, cx), |cx| YAML.search_hits(cx)),
         page!(JSON.id, |cx| LanguageSmartKeysPage::new(&JSON, cx), |cx| JSON.search_hits(cx)),
+        page!(MARKDOWN.id, |cx| LanguageSmartKeysPage::new(&MARKDOWN, cx), |cx| MARKDOWN.search_hits(cx)),
         page!(folding::ID, CodeFoldingPage::new, folding::search_hits),
         page!(editor_general::ID, EditorGeneralPage::new, editor_general::search_hits),
         page!(code_editing::ID, CodeEditingPage::new, code_editing::search_hits),

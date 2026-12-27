@@ -22,8 +22,12 @@
 //! IntelliJ asks each language's lexer and formatter. Here one set of rules, `JavaLikeLangLineIndentProvider`'s, works for all
 //! of them on the brackets outside strings and comments, which the syntax tree tells.
 
+mod changed;
 mod going_on;
 mod json;
+mod markdown;
+mod markdown_pasting;
+mod markdown_tables;
 mod plain_text;
 mod tags;
 mod words;
@@ -31,6 +35,11 @@ mod yaml;
 mod yaml_pasting;
 
 pub(crate) use json::with_commas;
+pub(crate) use markdown::{indented_items, line_after_removed, renumbered, starts_item};
+pub(crate) use markdown_pasting::text_indents;
+pub(crate) use markdown_tables::next_cell;
+
+use changed::Changed;
 
 use std::ops::Range;
 
@@ -61,11 +70,13 @@ pub(crate) struct Edit {
     pub quotes: bool,
     /// It ended with a blank that the user may type too (`myWhitespaceAdded`).
     pub spaced: bool,
+    /// It broke the line in a table's cell, which a second Enter takes back (`firstEnterPosition`).
+    pub breaks: bool,
 }
 
 impl Edit {
     pub(crate) fn new(range: Range<usize>, text: String, caret: usize) -> Self {
-        Self { range, text, caret, anchor: None, closes: false, after: 0, quotes: false, spaced: false }
+        Self { range, text, caret, anchor: None, closes: false, after: 0, quotes: false, spaced: false, breaks: false }
     }
 }
 
@@ -423,6 +434,9 @@ impl<'a> Code<'a> {
         if self.is_json() {
             return self.typed_in_json(&selection, forward, character).or_else(|| self.typed_here(selection, forward, character));
         }
+        if self.is_markdown() {
+            return self.typed_in_markdown(selection, forward, character);
+        }
         self.typed_here(selection, forward, character)
     }
 
@@ -682,6 +696,11 @@ impl<'a> Code<'a> {
         {
             return Some(edit);
         }
+        if self.is_markdown()
+            && let Some(edit) = self.backspace_in_markdown(caret)
+        {
+            return Some(edit);
+        }
         if let Some(edit) = self.unindent(caret, typing) {
             return Some(edit);
         }
@@ -703,6 +722,9 @@ impl<'a> Code<'a> {
             return None;
         }
         let end = self.skip_blanks(caret);
+        if start == 0 && caret > 0 && !typing.colon_blocks && self.settings.backspace == SmartBackspace::AutoIndent {
+            return Some(Edit::new(0..end, String::new(), 0));
+        }
         let (level, _) = indent_style(self.style_of, self.typing);
         if self.settings.backspace == SmartBackspace::Indent || typing.colon_blocks {
             // `getBackspaceUnindentPosition`.
@@ -974,6 +996,9 @@ impl<'a> Code<'a> {
 
     /// What Enter over `selection` does.
     pub fn enter(&self, selection: Range<usize>) -> Edit {
+        if self.is_markdown() {
+            return self.enter_in_markdown(selection);
+        }
         let in_json = if self.is_json() && selection.is_empty() { self.enter_in_json(selection.start) } else { None };
         in_json.unwrap_or_else(|| self.enter_here(selection))
     }

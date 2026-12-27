@@ -101,8 +101,8 @@ impl SmartKeysPage {
 
     /// The settings with this page's options. Those of its subpages stay.
     fn changed(&self, cx: &App) -> SmartKeysSettings {
-        let SmartKeysSettings { tags, json, yaml_keys_on_paste, .. } = SmartKeysSettings::get(cx);
-        SmartKeysSettings { tags, json, yaml_keys_on_paste, ..self.settings }
+        let SmartKeysSettings { tags, json, markdown, yaml_keys_on_paste, .. } = SmartKeysSettings::get(cx);
+        SmartKeysSettings { tags, json, markdown, yaml_keys_on_paste, ..self.settings }
     }
 
     pub fn is_modified(&self, cx: &App) -> bool {

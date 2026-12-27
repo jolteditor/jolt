@@ -24,8 +24,8 @@ use jolt_editor::live_templates::ExpandKey;
 use jolt_editor::postfix::{Body, Condition, OwnTemplate, PostfixSettings};
 use jolt_editor::settings::STICKY_LINES_RANGE;
 use jolt_editor::{
-    CodeEditingSettings, CodeFoldingSettings, CompletionSettings, EditorSettings, GeneralSettings, SmartBackspace, SmartKeysSettings,
-    StripSpaces,
+    CodeEditingSettings, CodeFoldingSettings, CompletionSettings, EditorSettings, GeneralSettings, ListNumbers, SmartBackspace,
+    SmartKeysSettings, StripSpaces,
 };
 use jolt_theme::Color;
 use jolt_ui::color_picker::ColorPickerSettings;
@@ -338,6 +338,11 @@ pub fn load(cx: &mut App) {
             Some("indent") => SmartBackspace::Indent,
             _ => SmartBackspace::AutoIndent,
         };
+        settings.markdown.numbers = match keys.get("markdownNumbers").and_then(Value::as_str) {
+            Some("ones") => ListNumbers::Ones,
+            Some("previous") => ListNumbers::Previous,
+            _ => ListNumbers::Sequential,
+        };
         cx.set_global(settings);
     }
     if let Some(saved) = options.get("postfixTemplates") {
@@ -578,7 +583,7 @@ fn code_folding(settings: &mut CodeFoldingSettings) -> [(&'static str, &mut bool
     ]
 }
 
-fn smart_keys(settings: &mut SmartKeysSettings) -> [(&'static str, &mut bool); 25] {
+fn smart_keys(settings: &mut SmartKeysSettings) -> [(&'static str, &mut bool); 31] {
     [
         ("smartHome", &mut settings.smart_home),
         ("smartEnd", &mut settings.smart_end),
@@ -605,6 +610,12 @@ fn smart_keys(settings: &mut SmartKeysSettings) -> [(&'static str, &mut bool); 2
         ("jsonSpaceAfterColon", &mut settings.json.space_after_colon),
         ("jsonColonOutOfQuotes", &mut settings.json.colon_out),
         ("jsonCommaOutOfQuotes", &mut settings.json.comma_out),
+        ("markdownBreaksInCells", &mut settings.markdown.breaks_in_cells),
+        ("markdownRowsBelow", &mut settings.markdown.rows_below),
+        ("markdownGoesThroughCells", &mut settings.markdown.goes_through_cells),
+        ("markdownIndentsItems", &mut settings.markdown.indents_items),
+        ("markdownSmartEnter", &mut settings.markdown.smart_enter),
+        ("markdownRenumbers", &mut settings.markdown.renumbers),
     ]
 }
 
@@ -990,9 +1001,15 @@ pub fn save(cx: &App) {
             SmartBackspace::Indent => "indent",
             SmartBackspace::AutoIndent => "autoIndent",
         };
+        let numbers = match keys.markdown.numbers {
+            ListNumbers::Sequential => "sequential",
+            ListNumbers::Ones => "ones",
+            ListNumbers::Previous => "previous",
+        };
         let mut saved: serde_json::Map<_, _> =
             smart_keys(&mut keys).into_iter().map(|(key, option)| (key.to_owned(), json!(*option))).collect();
         saved.insert("backspace".into(), json!(backspace));
+        saved.insert("markdownNumbers".into(), json!(numbers));
         options.insert("smartKeys".into(), Value::Object(saved));
     }
     let postfix = PostfixSettings::get(cx);

@@ -616,10 +616,12 @@ impl State {
                         .ok_or("expected {\"text\": …, \"keys\": …}")?;
                     let part = |name: &str| request[name].as_str().unwrap_or_default().to_owned();
                     // Without "text" it goes on in the text there is.
+                    // "mark" stands for the caret where the text has bars of its own.
+                    let mark = part("mark").chars().next().unwrap_or('|');
                     // "actions": performed after the keys; all carets are given then.
                     let actions = request["actions"].as_array().into_iter().flatten();
                     let actions: Vec<String> = actions.filter_map(|id| id.as_str().map(str::to_owned)).collect();
-                    return jolt_workbench::debug_typing(window, &part("text"), &part("keys"), &actions, cx);
+                    return jolt_workbench::debug_typing(window, (&part("text"), mark), &part("keys"), &actions, cx);
                 }
                 // eoffset: the selected editor's scroll offsets, caret and sticky lines.
                 "eoffset" => return jolt_workbench::debug_view(window, cx),

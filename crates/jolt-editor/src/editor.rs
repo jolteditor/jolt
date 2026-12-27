@@ -609,6 +609,8 @@ pub struct Editor {
     quoted_at: Vec<usize>,
     /// Where a blank came with a colon.
     spaced_at: Vec<usize>,
+    /// Where Enter broke the line in a table's cell.
+    broken_at: Vec<usize>,
     /// Runs an action "in different CamelHumps mode".
     other_humps: bool,
     /// Comment with Line Comment is what was done last.
@@ -1618,6 +1620,7 @@ impl Editor {
             tab_outs: Vec::new(),
             quoted_at: Vec::new(),
             spaced_at: Vec::new(),
+            broken_at: Vec::new(),
             grouped: None,
             tag_names: None,
             other_humps: false,
@@ -3454,6 +3457,9 @@ impl Editor {
             return;
         }
         self.replace_plainly(range, text, cx);
+        if text == " " {
+            self.renumber_started_list(cx);
+        }
     }
 
     /// Inserts typed text as it is, without quotes and brackets that go with it.
