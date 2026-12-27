@@ -1901,6 +1901,15 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `item_widths` in `crates/jolt-ui/src/popup_menu.rs`.
 - **Fork:** measure all items alike.
 
+### A submenu's entry isn't always level with the item that opened it
+
+- **IntelliJ:** a context menu's submenu that opens downward has its first entry level with its item. One that opens upward, where there
+  is no room below, has its last entry 6 pixels above it: `OurPopupFactory.fixPopupLocation` (`LafManagerImpl.kt`) moves both up by half
+  the menu's top inset, and `JMenu.getPopupMenuOrigin` leaves out the insets for both. In the main menu, which it doesn't move, the
+  first entry is 3 pixels below its item.
+- **Jolt:** the same, `submenu_origin` in `crates/jolt-ui/src/popup_menu.rs`.
+- **Fork:** put the first or the last entry level with the item in all of them.
+
 ### The Problems tabs are 2 pixels wider on each side
 
 - **IntelliJ:** a tab's title with a counter is an HTML table (`ProblemsViewPanel.getName`), and the style
