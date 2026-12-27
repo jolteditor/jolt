@@ -1,7 +1,7 @@
 //! Text and icons.
 
 use gpui::{App, FontWeight, ParentElement as _, SharedString, Styled as _, Window, canvas, div, px};
-use jolt_ui::badge::Badge;
+use jolt_ui::badge::{Badge, BadgeColor};
 use jolt_ui::bookmark_icon::{BookmarkIcon, BookmarkIconSize};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::shortcut_text::ShortcutsCell;
@@ -145,13 +145,30 @@ pub fn icons(_: &mut Window, _: &mut App) -> Content {
                 "Made of text",
                 vec![
                     still("Text icon", text("42")),
-                    still("Badge", Badge::beta("Beta")),
                     still("Bookmark", BookmarkIcon::new(None, BookmarkIconSize::Regular)),
                     still("Bookmark with a digit", BookmarkIcon::new(Some('1'), BookmarkIconSize::Regular)),
                     still("Bookmark with a letter", BookmarkIcon::new(Some('A'), BookmarkIconSize::Regular)),
                     still("Bookmark in the gutter", BookmarkIcon::new(Some('1'), BookmarkIconSize::Gutter)),
                 ],
             ),
+            section(
+                "Badges",
+                vec![
+                    still("New", Badge::new_badge(cx)),
+                    still("New, disabled", Badge::new_badge(cx).enabled(false)),
+                    still("Alpha", Badge::alpha(cx)),
+                    still("Alpha, disabled", Badge::alpha(cx).enabled(false)),
+                    still("Beta", Badge::beta(cx)),
+                    still("Beta, disabled", Badge::beta(cx).enabled(false)),
+                    still("Trial", Badge::trial(cx)),
+                    still("Trial, disabled", Badge::trial(cx).enabled(false)),
+                    still("Free", Badge::free(cx)),
+                    still("Free, disabled", Badge::free(cx).enabled(false)),
+                    still("Blue, secondary", Badge::new("Blue")),
+                    still("Gray, secondary", Badge::new("Gray").color(BadgeColor::GraySecondary)),
+                ],
+            )
+            .note("The common words have their own colors. For another word, take the secondary blue unless its meaning asks for a different color."),
             section("Common icons", shown).note("jolt-icons has them all, in crates/jolt-icons/icons."),
         ]
     })

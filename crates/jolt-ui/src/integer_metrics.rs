@@ -83,7 +83,7 @@ impl IntegerMetricsTextSystem {
         let advance = self.inner.advance(font_id, glyph_id).map_or(0., |advance| advance.width);
         let advance = advance / self.units_per_em(font_id) * f32::from(font_size);
         match metrics {
-            Metrics::Integer => (advance + 0.5).floor(),
+            Metrics::Integer => crate::text_metrics::whole_pixels(advance),
             Metrics::Fractional | Metrics::UiFractional => advance,
         }
     }

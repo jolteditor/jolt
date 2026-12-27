@@ -209,7 +209,7 @@ impl Render for CompletionPopupPage {
         let read_only_text = message(CODE_INSIGHT, "options.command.completion.enabled.read.only.files", cx);
         let read_only_width = CheckBox::width(&read_only_text, window, cx);
         let read_only = CheckBox::new("read-only-commands", read_only_text.clone(), true).enabled(settings.commands);
-        let beta = Badge::beta(message(IDE, "badge.text.beta", cx));
+        let beta = Badge::beta(cx);
         let beta_width = beta.width(window, cx);
         let rows = vec![
             Row::new(vec![Cell::label(message(APPLICATION, "completion.description", cx), window, cx)]).bottom_gap(SMALL_ROW_GAP),

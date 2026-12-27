@@ -407,6 +407,15 @@ actions has the small one in its corner.
   The wait and the fade by their frames.
 - **Not checked:** the preview's own, in the app, with a language server that takes that long.
 
+#### Badges
+
+`jolt_ui::badge` (`Badge`): a word in a pill. The code completion settings have a "Beta" one.
+
+- **Works:** "New", "Alpha", "Beta", "Trial" and "Free" in their own colors; a word of its own in any of the six colors; disabled.
+- **Missing:** badges in lists, tabs and menus, where IntelliJ has them as icons (Jolt's icons are files of an icon set).
+- **Checked:** the gallery's Icons page against the reference in Islands Light and Dark, 24 pictures: only glyph edges differ. The settings
+  page before and after: the pill is a pixel narrower, as in the reference.
+
 #### Lists of elements to mark
 
 `elements_chooser.rs` in `jolt-ui`; used by Search Everywhere's filter, whose popup never has the focus.

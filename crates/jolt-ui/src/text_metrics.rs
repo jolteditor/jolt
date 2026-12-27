@@ -207,7 +207,7 @@ pub fn integer_string_width(text: &str, font: &gpui::Font, size: Pixels, window:
                 Ok(advance) => f32::from(advance.width),
                 Err(_) => fallback::advance(font, size, ch).unwrap_or(0.),
             };
-            (exact + 0.5).floor()
+            whole_pixels(exact)
         })
         .sum())
 }
@@ -220,6 +220,12 @@ pub fn java_text_width(text: &str, font: &gpui::Font, size: Pixels, window: &gpu
     text.chars().map(|ch| java_char_advance(ch, id, font, size, window)).sum()
 }
 
+/// An advance rounded to whole pixels, as `FontMetrics.charWidth` gives it with integer metrics. Inter's "h" at 11 is 6.5 wide,
+/// so 7, where single precision makes it 6.4999995.
+pub(crate) fn whole_pixels(advance: f32) -> f32 {
+    ((advance * 1024.).round() / 1024. + 0.5).floor()
+}
+
 /// A character's advance in a line of UI text: as `FontMetrics.charWidth` gives it with integer
 /// metrics, its glyph's advance rounded to whole pixels; with fractional ones, exact. The glyph is
 /// the font's, or for a character the font has no glyph for, the glyph of the font the platform
@@ -230,7 +236,7 @@ fn java_char_advance(ch: char, id: gpui::FontId, font: &gpui::Font, size: Pixels
         Ok(advance) => f32::from(advance.width),
         Err(_) => fallback::advance(font, size, ch).unwrap_or(0.),
     };
-    if crate::fonts::ui_fractional_metrics() { exact } else { (exact + 0.5).floor() }
+    if crate::fonts::ui_fractional_metrics() { exact } else { whole_pixels(exact) }
 }
 
 #[cfg(target_os = "macos")]
@@ -438,6 +444,13 @@ mod tests {
         assert_eq!((metrics.ascent, metrics.descent, metrics.height), (13, 4, 17));
         let metrics = FontMetrics::from_exact(12.04, 3.04, 0.);
         assert_eq!((metrics.ascent, metrics.descent), (12, 3));
+    }
+
+    #[test]
+    fn advances_round_to_whole_pixels() {
+        // Inter's "h": 1664 of its 2816 units.
+        assert_eq!(whole_pixels(1664. / 2816. * 11.), 7.);
+        assert_eq!([6.49, 6.51].map(whole_pixels), [6., 7.]);
     }
 
     #[test]
