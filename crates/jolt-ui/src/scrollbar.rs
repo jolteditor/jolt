@@ -37,6 +37,8 @@ use crate::{ActiveTheme, Theme, hsla};
 
 /// `MacScrollBarUI`'s thickness: 14, and 11 for a collapsed overlay track.
 pub const THICKNESS: Pixels = px(14.);
+/// `UIUtil.getScrollBarWidth`: the look and feel's `ScrollBar.width` (Aqua's, or Metal's under `IdeaLaf`), more than the bar has.
+pub const LAF_WIDTH: f32 = if cfg!(target_os = "macos") { 16. } else { 17. };
 
 /// `ScrollPaneLayout.minimumLayoutSize` for a scroll pane whose scroll bars show as needed,
 /// `border` wide on each side, with a column header or not: along each axis the viewport's least

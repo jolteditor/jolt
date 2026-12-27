@@ -20,9 +20,9 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, DispatchPhase, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, canvas,
-    div, point, px, rgba,
+    AnyElement, App, AppContext as _, Bounds, Context, DispatchPhase, Entity, EventEmitter, Hsla, InteractiveElement, IntoElement,
+    MouseButton, MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, canvas, div, point, px, rgba,
 };
 
 use crate::button::Button;
@@ -30,6 +30,7 @@ use crate::html::{self, HtmlStyle};
 use crate::link_label::LinkLabel;
 use crate::list_popup::{ListEntry, ListItem, ListPopup};
 use crate::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuItem};
+use crate::scrollbar::{Scrollbar, gradient_edges, vertical_pane};
 use crate::shadow::{HiddenSide, Shadow, gradient_rect};
 use crate::text_metrics::{centered, java_string_width};
 use crate::unported::Unported as _;
@@ -238,6 +239,7 @@ struct Geometry {
 struct ContentGeometry {
     y: f32,
     lines: Vec<wrapped_text::Line>,
+    full_height: f32,
     /// The height shown: the lines' or, collapsed, as many lines as fit.
     height: f32,
     /// Where "..." goes after the last line shown, when collapsed.
@@ -414,7 +416,7 @@ fn layout(notification: &Notification, expanded: bool, window: &Window, cx: &App
                 Some((center_x + end.floor(), BORDER_TOP + top + line.top))
             })
             .flatten();
-        ContentGeometry { y: BORDER_TOP + top, lines, height: content_shown, ellipsis }
+        ContentGeometry { y: BORDER_TOP + top, lines, full_height, height: content_shown, ellipsis }
     });
     let expand = collapsible.then(|| {
         let x = center_x + center_width - ICON_SIZE - RIGHT_ACTIONS_OFFSET;
@@ -468,11 +470,17 @@ struct Folded {
     suggestions: bool,
 }
 
+/// The `GradientViewport`'s insets at the top and the bottom.
+const GRADIENT: f32 = 10.;
+
 struct Balloon {
     id: u64,
     notification: Notification,
     folded: Option<Folded>,
     expanded: bool,
+    /// Its text's, which scrolls when it is long.
+    scroll: ScrollHandle,
+    scrollbar: Entity<Scrollbar>,
     /// The mouse was over it when it last moved (`BalloonImpl.myLastMoveWasInsideBalloon`).
     hovered: bool,
     /// The button at the top right that the mouse is over.
@@ -527,11 +535,14 @@ impl NotificationBalloons {
     pub fn notify(&mut self, notification: Notification, cx: &mut Context<Self>) {
         self.next_id += 1;
         let delay = if notification.sticky { STICKY_DELAY } else { DELAY };
+        let scroll = ScrollHandle::new();
         let mut balloon = Balloon {
             id: self.next_id,
             notification,
             folded: None,
             expanded: false,
+            scrollbar: crate::scrollbar::for_handle(&scroll, cx),
+            scroll,
             hovered: false,
             button: None,
             timer: Timer::Waiting(delay),
@@ -543,6 +554,14 @@ impl NotificationBalloons {
             self.fold_for(&mut balloon, cx);
         }
         self.balloons.push(balloon);
+        cx.notify();
+    }
+
+    /// Shows the whole text of each balloon, as the arrow does, or shortens it again.
+    pub fn expand_all(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        for balloon in &mut self.balloons {
+            balloon.expanded = expanded;
+        }
         cx.notify();
     }
 
@@ -861,8 +880,7 @@ impl NotificationBalloons {
             );
         }
         if let Some(content) = &geometry.content {
-            let mut text =
-                div().absolute().left(px(center_x)).top(px(content.y)).w(px(center_width)).h(px(content.height)).overflow_hidden();
+            let mut text = div().relative().w(px(center_width)).h(px(content.full_height));
             for line in &content.lines {
                 for piece in &line.pieces {
                     let baseline = (line.top + line.ascent) as i32;
@@ -880,7 +898,18 @@ impl NotificationBalloons {
                     );
                 }
             }
-            card = card.child(text);
+            let scrolls = balloon.expanded && content.height < content.full_height;
+            // `CenteredLayoutWithActions`: a pane that scrolls ends a pixel before the border.
+            let width = if scrolls { center_width - 1. } else { center_width };
+            let place = div().absolute().left(px(center_x)).top(px(content.y)).w(px(width)).h(px(content.height));
+            card = card.child(if scrolls {
+                // `VERTICAL_SCROLLBAR_AS_NEEDED`, in a `GradientViewport`.
+                let text = div().id(("balloon-text", id)).size_full().overflow_y_scroll().track_scroll(&balloon.scroll).child(text);
+                let pane = div().relative().size_full().child(text).child(gradient_edges(&balloon.scroll, GRADIENT, fill));
+                place.child(vertical_pane(pane, &balloon.scroll, &balloon.scrollbar, cx).size_full())
+            } else {
+                place.overflow_hidden().child(text)
+            });
             if let Some((x, y)) = content.ellipsis {
                 card = card.child(
                     div()
@@ -908,6 +937,7 @@ impl NotificationBalloons {
                     cx.listener(move |this, _, _, cx| {
                         if let Some(balloon) = this.balloon(id) {
                             balloon.expanded = !balloon.expanded;
+                            balloon.scroll.set_offset(Point::default());
                         }
                         cx.notify();
                     }),
@@ -1425,5 +1455,28 @@ mod tests {
         cx.run_until_parked();
         let folded = shown(&balloons, cx).into_iter().map(|(_, line)| line).collect::<Vec<_>>();
         assert_eq!(folded, [None, None, None]);
+    }
+
+    #[gpui::test]
+    fn a_whole_text_of_over_ten_lines_scrolls(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (balloons, cx) = cx.add_window_view(NotificationBalloons::new);
+        let text = vec!["Line"; 14].join("<br>");
+        balloons.update(cx, |balloons, cx| {
+            balloons.notify(Notification::new("test", "Files changed", text, NotificationType::Information), cx);
+        });
+        let scrolled = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let bounds = balloons.read_with(cx, |balloons, _| balloons.balloons[0].bounds.get());
+            let delta = gpui::ScrollDelta::Pixels(point(px(0.), px(-1000.)));
+            cx.simulate_event(gpui::ScrollEvent { position: bounds.center(), delta, ..Default::default() });
+            cx.run_until_parked();
+            balloons.read_with(cx, |balloons, _| -f32::from(balloons.balloons[0].scroll.offset().y))
+        };
+        // Shortened it stays at its first lines.
+        assert_eq!(scrolled(cx), 0.);
+        balloons.update(cx, |balloons, cx| balloons.expand_all(true, cx));
+        let line = cx.update(|_, cx| content_height(1, cx.theme(), cx));
+        assert_eq!(scrolled(cx), 4. * line);
     }
 }

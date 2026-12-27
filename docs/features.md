@@ -191,6 +191,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
       menu. On Windows Alt alone selects the first name, or closes the menu that is open, a context menu too.
     - Settings…, Check for Updates…, About and Exit are in File and Help, as macOS has them in the application's menu.
   - Menus underline their letters, but on macOS only if the option is on.
+  - A menu taller than the screen is as tall as that and scrolls: by the wheel, and with the mouse at its top or bottom edge.
   - Recent Projects, the open projects in the Window menu, Close (All, Other) Projects, Next and Previous Project Window.
   - File Properties: read-only, BOM and line separators, for the open file or files and folders of the Project view.
   - Actions that name themselves in code have their names (`scripts/action-texts.py`), so Find Action and the keymap list them.
@@ -319,8 +320,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 - **Works:** icon, title, wrapped message, "do not ask" check box and buttons, sized and placed as
   `AlertDialog` does; mnemonics size the buttons; the dialog widens to its buttons; focus, Tab,
-  Space, Enter, Left and Right, ⌘W; dragging by the panels.
+  Space, Enter, Left and Right, ⌘W; dragging by the panels. A message of over seven lines or 326 letters scrolls in a pane as tall
+  as eight; the links of one in HTML open in the browser.
 - **Checked on screen:** the Checkout alert and the Remove Remote question, placement included.
+- **Checked** against the reference, light and dark: a message of 20 lines and one with a link; the size of 16 others.
 - **Missing:**
   - Pages for the [help](#help-of-dialogs). Selecting and copying the texts, and their place in the Tab order.
   - Fallback-font measuring off macOS.
@@ -940,7 +943,8 @@ chooses its viewer with one.
 - **Works:** balloons, raised by Git and for language servers that aren't installed. The mouse over one is an arrow, or a hand
   over its links and the text that expands it; what is behind it gets no clicks. Links and buttons react a few pixels
   around them too. Three show at once; older ones are folded into a line under the next of their kind ("2 more
-  notifications"), and a window too small for them shows fewer.
+  notifications"), and a window too small for them shows fewer. A long text is shortened, and its arrow shows it whole: ten lines
+  of it, the rest scrolls.
 - **Checked:** against the reference, light: a balloon with a button and a link, its links hovered and beside them; the cursor at
   900 points of it and at 296 of the main window.
 - **Not checked:** the underline of links in tool windows' balloons; dark.
@@ -948,7 +952,7 @@ chooses its viewer with one.
   button closes both, and the menu goes when its balloon does. The buttons stay while the mouse is on the part of the menu over the
   balloon, and go on the rest of it.
 - **Checked** against the reference, light and dark: the line for older ones, for one and for two kinds, and which of six rows of
-  notifications it folds.
+  notifications it folds; a text of 14 lines shortened and whole, one of eight whole.
 - **Differs:** over a button the mouse is always an arrow (see fork-candidates). A middle click on the line for older ones leaves no gap.
 - **Missing:** the Notifications tool window is empty, so the line for older ones can't open it yet; the balloon's Settings opens an
   empty page.

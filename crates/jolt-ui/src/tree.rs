@@ -359,8 +359,6 @@ pub struct HoverIcon {
 }
 
 const HOVER_ICON_SIZE: f32 = 16.;
-/// `UIUtil.getScrollBarWidth`: the look and feel's `ScrollBar.width`, more than the bar has.
-const SCROLL_BAR_WIDTH: f32 = 16.;
 
 /// Draws a row's cell, as the renderer returns it.
 pub type CellPainter = crate::expandable_items::ItemPainter;
@@ -773,7 +771,7 @@ impl<T: TreeId> Tree<T> {
         let bar = self.scrollbar.read(cx);
         let range = bar.range().get();
         let lies_over = range.content > range.viewport && !bar.takes_space(cx);
-        HOVER_ICON_SIZE + if lies_over { SCROLL_BAR_WIDTH } else { 2. }
+        HOVER_ICON_SIZE + if lies_over { crate::scrollbar::LAF_WIDTH } else { 2. }
     }
 
     /// `HoverChangesTreeRenderer.prepareIcon`: none on the row whose hint shows.

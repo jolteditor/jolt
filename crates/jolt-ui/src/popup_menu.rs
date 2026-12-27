@@ -11,6 +11,7 @@
 // - platform/platform-impl/src/com/intellij/ui/WindowRoundedCornersManager.java
 // - platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/ActionUpdater.kt (expandGroupChild)
 // - platform/platform-api/src/com/intellij/openapi/keymap/MacKeymapUtil.java (shortcut text)
+// - platform/platform-api/src/com/intellij/openapi/ui/JBPopupMenu.java (menus taller than the screen)
 
 //! A popup menu, as a right click shows one (`ActionPopupMenu`: a `JBPopupMenu` painted by
 //! `IdeaPopupMenuUI`, its items by `BegMenuItemUI`, submenus by `IdeaMenuUI` and separators by
@@ -603,6 +604,11 @@ pub struct PopupMenu {
     pending_submenu: Option<gpui::Task<()>>,
     /// The open levels' windows, in order.
     windows: Vec<LevelWindow>,
+    /// How far each open level is scrolled (`JBPopupMenu.MyLayout.myShift`).
+    shifts: Vec<f32>,
+    /// While the mouse at an edge scrolls a level.
+    edge_scroll: Option<EdgeScroll>,
+    wheel: crate::wheel::Wheel,
     look: ItemLook,
     /// The menu bar's item it is the menu of, in the window.
     bar_item: Option<gpui::Bounds<Pixels>>,
@@ -610,6 +616,23 @@ pub struct PopupMenu {
     pub(crate) toggles: Option<Toggles<MenuEntry>>,
     /// See [`ContextMenu::follow_mouse`].
     on_mouse_move: Option<std::rc::Rc<dyn Fn(Point<Pixels>, &mut App)>>,
+}
+
+/// How near to its edge the mouse scrolls a menu taller than the screen, how far at once and how often
+/// (`JBPopupMenu.MyLayout.actionPerformed`, its timer).
+const EDGE: f32 = 10.;
+const EDGE_STEP: f32 = 5.;
+const EDGE_PERIOD: std::time::Duration = std::time::Duration::from_millis(40);
+/// How far a turn of the wheel scrolls one (`JBPopupMenu.processMouseWheelEvent`).
+const WHEEL_STEP: f32 = 10.;
+/// How many lines fade out where a menu goes on (`MyLayout.dim`).
+const FADED_LINES: usize = 10;
+
+/// A level that the mouse scrolls, and by how much at once, until its task is dropped.
+struct EdgeScroll {
+    level: usize,
+    step: f32,
+    _task: gpui::Task<()>,
 }
 
 /// Where a key that a menu of a menu bar has no use for goes: to the menu beside it (`BasicPopupMenuUI`'s `selectChild` and
@@ -642,6 +665,9 @@ impl PopupMenu {
             armed: vec![None],
             pending_submenu: None,
             windows: Vec::new(),
+            shifts: Vec::new(),
+            edge_scroll: None,
+            wheel: Default::default(),
             look: ItemLook::default(),
             bar_item: None,
             toggles: None,
@@ -728,6 +754,56 @@ impl PopupMenu {
             }));
         }
         cx.notify();
+    }
+
+    fn shift(&self, level: usize) -> f32 {
+        self.shifts.get(level).copied().unwrap_or_default()
+    }
+
+    /// How far a level that is taller than its window can be scrolled.
+    fn max_shift(&self, level: usize, cx: &App) -> f32 {
+        let (Some(window), Some(entries)) = (self.windows.get(level), self.level_entries(level)) else { return 0. };
+        (level_height(entries, self.look, cx) - f32::from(window.place.bounds.size.height)).max(0.)
+    }
+
+    /// `updateShift`, which closes the submenus.
+    fn scroll_level(&mut self, level: usize, by: f32, cx: &mut Context<Self>) {
+        let shift = (self.shift(level) + by).clamp(0., self.max_shift(level, cx));
+        if shift == self.shift(level) {
+            return;
+        }
+        if self.shifts.len() <= level {
+            self.shifts.resize(level + 1, 0.);
+        }
+        self.shifts[level] = shift;
+        self.pending_submenu = None;
+        self.armed.truncate(level + 1);
+        cx.notify();
+    }
+
+    /// The mouse is at `y` in a level's window, or left it: near an edge it scrolls the level (`actionPerformed`).
+    fn mouse_at(&mut self, level: usize, y: Option<f32>, cx: &mut Context<Self>) {
+        let height = self.windows.get(level).map_or(0., |window| f32::from(window.place.bounds.size.height));
+        let step = match y {
+            Some(y) if (y - height).abs() < EDGE => EDGE_STEP,
+            Some(y) if y.abs() < EDGE => -EDGE_STEP,
+            _ => {
+                self.edge_scroll = None;
+                return;
+            }
+        };
+        if self.edge_scroll.as_ref().is_some_and(|scroll| scroll.level == level && scroll.step == step) {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(EDGE_PERIOD).await;
+                if this.update(cx, |menu, cx| menu.scroll_level(level, step, cx)).is_err() {
+                    return;
+                }
+            }
+        });
+        self.edge_scroll = Some(EdgeScroll { level, step, _task: task });
     }
 
     /// `clicked` has the modifiers of a click; none for a key.
@@ -1013,7 +1089,8 @@ impl PopupMenu {
         // The border, where the content draws it, takes the place of a pixel of the insets.
         let border = colors.content_border();
         let in_border = if border.is_some() { 1. } else { 0. };
-        div()
+        let (shift, max_shift) = (self.shift(level), self.max_shift(level, cx));
+        let panel = div()
             .id(("popup-menu-panel", level))
             .size_full()
             .bg(colors.background)
@@ -1021,10 +1098,45 @@ impl PopupMenu {
             .py(px(POPUP_INSET_Y - in_border))
             .px(px(POPUP_INSET_X - in_border))
             .font(painter)
-            .text_size(size)
-            .children(rows)
+            .text_size(size);
+        if max_shift == 0. {
+            return panel.children(rows).into_any_element();
+        }
+        let fades = [(shift > 0., false), (shift < max_shift, true)].map(|(goes_on, below)| goes_on.then(|| fade(below, width, cx)));
+        panel
+            .overflow_hidden()
+            .child(div().relative().top(px(-shift)).children(rows))
+            .children(fades.into_iter().flatten())
+            .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                this.mouse_at(level, Some(f32::from(event.position.y)), cx);
+            }))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if !hovered {
+                    this.mouse_at(level, None, cx);
+                }
+            }))
+            .on_scroll(cx.listener(move |this, event: &gpui::ScrollEvent, _, cx| {
+                let turned = this.wheel.turn(&event.delta);
+                this.scroll_level(level, turned as f32 * WHEEL_STEP, cx);
+            }))
             .into_any_element()
     }
+}
+
+/// Where a menu goes on above or below its window (`JBPopupMenu.MyLayout.paintIfNeeded`): its edge fades out under an arrow.
+/// `width` is that of the items.
+fn fade(below: bool, width: f32, cx: &App) -> impl IntoElement {
+    // `JBColor.background`.
+    let color = cx.theme().color_or("List.background", 0x191A1C);
+    let lines = (0..FADED_LINES).map(move |line| {
+        let faded = div().absolute().left_0().w_full().h(px(1.)).bg(color.opacity(1. - line as f32 / FADED_LINES as f32));
+        // The lowest one is past the window.
+        if below { faded.bottom(px(line as f32 - 1.)) } else { faded.top(px(line as f32)) }
+    });
+    let arrow = icon(if below { "expui/general/chevronDown.svg" } else { "expui/general/chevronUp.svg" }).size(px(ICON_SIZE));
+    let left = ((width + 2. * POPUP_INSET_X) / 2.).floor() - (ICON_SIZE / 2.).floor();
+    let arrow = div().absolute().left(px(left)).child(arrow);
+    div().absolute().inset_0().children(lines).child(if below { arrow.bottom_0() } else { arrow.top_0() })
 }
 
 /// A level's panel in its window (`HeavyWeightWindow`).
@@ -1081,7 +1193,16 @@ impl PopupMenu {
         let mut invoker: Option<gpui::Bounds<f32>> = None;
         for level in 0..self.armed.len() {
             let Some(entries) = self.level_entries(level).filter(|entries| !entries.is_empty()) else { break };
-            let size = level_size(entries, self.look, window, cx);
+            let mut size = level_size(entries, self.look, window, cx);
+            // `getMaxHeight`.
+            let max_height = match self.bar_item.filter(|_| level == 0).map(|item| item.map(f32::from)) {
+                Some(item) => {
+                    let above = item.origin.y + origin.y - screen.origin.y;
+                    above.max(screen.size.height - above - item.size.height)
+                }
+                None => screen.size.height,
+            };
+            size.height = size.height.min(max_height);
             let at = match (invoker, self.bar_item) {
                 (Some(item), _) => submenu_origin(item, size, screen, self.look),
                 (None, Some(item)) => {
@@ -1094,7 +1215,10 @@ impl PopupMenu {
             };
             places.push(LevelPlace { path: self.armed[..level].to_vec(), bounds: gpui::Bounds::new(at.map(px), size.map(px)) });
             invoker = self.armed[level].map(|index| gpui::Bounds {
-                origin: point(at.x + POPUP_INSET_X, at.y + POPUP_INSET_Y + rows_height(&entries[..index], self.look, cx)),
+                origin: point(
+                    at.x + POPUP_INSET_X,
+                    at.y + POPUP_INSET_Y + rows_height(&entries[..index], self.look, cx) - self.shift(level),
+                ),
                 size: gpui::size(size.width - 2. * POPUP_INSET_X, item_height),
             });
         }
@@ -1108,6 +1232,8 @@ impl PopupMenu {
         for closed in self.windows.drain(keep..) {
             closed.close(cx);
         }
+        self.shifts.truncate(keep);
+        self.edge_scroll.take_if(|scroll| scroll.level >= keep);
         let display_id = window.display(cx).map(|display| display.id());
         for (level, place) in places.into_iter().enumerate().skip(keep) {
             let options = gpui::WindowOptions {
@@ -1159,7 +1285,9 @@ impl PopupMenu {
 /// `JBPopupMenu` is never lightweight (`setLightWeightPopupEnabled(false)`).
 impl Render for PopupMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        cx.defer_in(window, |menu, window, cx| menu.update_windows(window, cx));
+        // Not `defer_in`, which may take the window of a level, where the menu is drawn too.
+        let menu = cx.entity();
+        window.defer(cx, move |window, cx| menu.update(cx, |menu, cx| menu.update_windows(window, cx)));
         gpui::Empty
     }
 }
@@ -1197,7 +1325,11 @@ fn item_widths(entries: &[MenuEntry], look: ItemLook, window: &Window, cx: &App)
 /// A level's window's size.
 fn level_size(entries: &[MenuEntry], look: ItemLook, window: &Window, cx: &App) -> gpui::Size<f32> {
     let (_, width) = item_widths(entries, look, window, cx);
-    gpui::size(width + 2. * POPUP_INSET_X, rows_height(entries, look, cx) + 2. * POPUP_INSET_Y)
+    gpui::size(width + 2. * POPUP_INSET_X, level_height(entries, look, cx))
+}
+
+fn level_height(entries: &[MenuEntry], look: ItemLook, cx: &App) -> f32 {
+    rows_height(entries, look, cx) + 2. * POPUP_INSET_Y
 }
 
 /// The height of a run of entries.
@@ -1951,5 +2083,48 @@ mod tests {
         let tidy = tidy(entries, false);
         assert_eq!(tidy.len(), 3);
         assert!(matches!(tidy[1], MenuEntry::Separator));
+    }
+
+    #[gpui::test]
+    fn a_menu_taller_than_the_screen_scrolls(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let entries = |count: usize| (0..count).map(|index| MenuItem::new(index.to_string(), index.to_string())).collect::<Vec<_>>();
+        let mut items = entries(100);
+        items[99].submenu = Some(entries(2).into_iter().map(MenuEntry::Item).collect());
+        let items = items.into_iter().map(MenuEntry::Item).collect();
+        let (menu, cx) = cx.add_window_view(|_, cx| PopupMenu::new(items, point(px(10.), px(10.)), cx));
+        cx.run_until_parked();
+        let screen = cx.update(|window, cx| f32::from(window.display(cx).expect("a screen").visible_bounds().size.height));
+        let shown = |cx: &mut gpui::VisualTestContext| menu.read_with(cx, |menu, _| (menu.shift(0), menu.windows.len()));
+        let wait = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.executor().advance_clock(EDGE_PERIOD);
+            }
+            cx.run_until_parked();
+        };
+        let full = menu.read_with(cx, |menu, cx| level_height(&menu.entries, menu.look, cx));
+        assert!(full > screen);
+        assert_eq!(menu.read_with(cx, |menu, _| f32::from(menu.windows[0].place.bounds.size.height)), screen);
+        // Not above its first item, nor past its last.
+        menu.update(cx, |menu, cx| menu.scroll_level(0, -30., cx));
+        assert_eq!(shown(cx), (0., 1));
+        menu.update(cx, |menu, cx| menu.mouse_at(0, Some(screen - 4.), cx));
+        wait(cx);
+        assert_eq!(shown(cx), (3. * EDGE_STEP, 1));
+        menu.update(cx, |menu, cx| menu.mouse_at(0, None, cx));
+        wait(cx);
+        assert_eq!(shown(cx), (3. * EDGE_STEP, 1));
+        menu.update(cx, |menu, cx| menu.scroll_level(0, full, cx));
+        assert_eq!(shown(cx), (full - screen, 1));
+        // The submenu of its last item is on the screen, and closes once the menu scrolls.
+        menu.update(cx, |menu, cx| menu.choose(0, 99, None, cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), (full - screen, 2));
+        let bottom = menu.read_with(cx, |menu, _| f32::from(menu.windows[1].place.bounds.bottom()));
+        assert!(bottom <= screen && bottom > screen - 100., "{bottom} of {screen}");
+        menu.update(cx, |menu, cx| menu.scroll_level(0, -WHEEL_STEP, cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), (full - screen - WHEEL_STEP, 1));
     }
 }

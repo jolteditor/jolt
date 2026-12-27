@@ -7,12 +7,14 @@
 //! belongs to. Escape cancels; Enter performs the default option.
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
-    WindowOptions, actions, div, point, px, size,
+    App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowKind, WindowOptions, actions, div, point, px, size,
 };
 
 use crate::button::Button;
+use crate::html::{self, HtmlStyle};
+use crate::scrollbar::{Scrollbar, vertical_pane};
 use crate::text_metrics::java_string_width;
 use crate::{ActiveTheme, FontMetrics, button, wrapped_text};
 
@@ -204,7 +206,7 @@ type CloseHandler = Box<dyn FnOnce(Option<usize>, bool, &mut App)>;
 
 pub struct AlertDialog {
     title: SharedString,
-    lines: Vec<SharedString>,
+    message: Message,
     options: Vec<SharedString>,
     default: usize,
     icon: AlertIcon,
@@ -256,20 +258,77 @@ fn button_width(option: &str, window: &Window, cx: &App) -> f32 {
     (width + 2 * grow) as f32
 }
 
-/// The message's lines at `width` (`withWordWrapViewFactory`).
-fn wrap(message: &str, width: f32, window: &Window, cx: &App) -> Vec<SharedString> {
+/// The lines of the check box's text at `width`.
+fn wrap(text: &str, width: f32, window: &Window, cx: &App) -> Vec<SharedString> {
     let theme = cx.theme();
-    let run = wrapped_text::Run::new(message.to_owned(), crate::fonts::ui_font(&theme.ui_font_family), gpui::transparent_black());
+    let run = wrapped_text::Run::new(text.to_owned(), crate::fonts::ui_font(&theme.ui_font_family), gpui::transparent_black());
     let lines = wrapped_text::layout(&[run], width, theme.ui_font_size, true, window, cx);
     lines.iter().map(|line| line.pieces.iter().map(|piece| piece.text.as_ref()).collect::<String>().trim_end().to_owned().into()).collect()
 }
 
-/// The text of a message, which may be HTML with line breaks.
-fn without_tags(message: &str) -> std::borrow::Cow<'_, str> {
-    if !message.starts_with("<html>") {
-        return message.into();
+/// The message's text pane (`createTextComponent`), in one that scrolls when it is long.
+struct Message {
+    runs: Vec<wrapped_text::Run>,
+    links: Vec<Option<SharedString>>,
+    width: f32,
+    height: f32,
+    text_height: f32,
+    scroll: ScrollHandle,
+    scrollbar: Entity<Scrollbar>,
+}
+
+/// The most that the message's preferred width is (`wrapToScrollPaneIfNeeded`'s `width450`).
+const MAX_MESSAGE_WIDTH: f32 = 450.;
+
+impl Message {
+    /// `width` is `configureMessageWidth`'s. The message is HTML if it says so.
+    fn new(message: &str, width: f32, window: &Window, cx: &mut App) -> Self {
+        let theme = cx.theme();
+        let (family, size) = (&theme.ui_font_family, theme.ui_font_size);
+        let font = crate::fonts::ui_font(family);
+        let style = HtmlStyle {
+            bold: font.clone().bold(),
+            font: font.clone(),
+            color: theme.color_or("Label.foreground", 0xD1D3D9),
+            link: theme.color_or("Link.activeForeground", 0x548AF7),
+        };
+        let (runs, links): (Vec<_>, Vec<_>) = if message.starts_with("<html>") {
+            html::runs(&message.replace('\n', "<br/>"), &style).into_iter().map(|run| (run.run, run.link)).unzip()
+        } else {
+            (vec![wrapped_text::Run::new(message.replace("\r\n", "\n"), font, style.color)], vec![None])
+        };
+        let text_height = wrapped_text::height(&wrapped_text::layout(&runs, width, size, true, window, cx));
+        // `wrapToScrollPaneIfNeeded` looks at the text without its lines wrapped, and at how long the document is, which has a line
+        // break before it.
+        let lines = runs.iter().map(|run| run.text.matches('\n').count()).sum::<usize>() + 1;
+        let length = runs.iter().map(|run| run.text.encode_utf16().count()).sum::<usize>() + 1;
+        let max_height = (f32::from(size) * 9.45).trunc();
+        let column = (1.2 * MAX_MESSAGE_WIDTH / f32::from(size)).trunc() as usize;
+        let scrolls = lines as f32 * message_metrics(cx).height as f32 >= max_height || length >= column * 8;
+        let scroll = ScrollHandle::new();
+        Self {
+            runs,
+            links,
+            width,
+            height: if scrolls { max_height + crate::scrollbar::LAF_WIDTH } else { text_height },
+            text_height,
+            scrollbar: crate::scrollbar::for_handle(&scroll, cx),
+            scroll,
+        }
     }
-    message.replace("<html>", "").replace("</html>", "").replace("<br>", "\n").replace("<br/>", "\n").into()
+
+    fn render(&self, cx: &App) -> gpui::Div {
+        // `BrowserHyperlinkListener`.
+        let open = std::rc::Rc::new(|url: &SharedString, _: &mut Window, cx: &mut App| cx.open_url(url));
+        let text = wrapped_text::WrappedText::new(self.runs.clone(), self.width, cx.theme().ui_font_size);
+        let text = text.break_words().links(self.links.clone(), open);
+        let place = div().w(px(self.width)).h(px(self.height));
+        if self.text_height <= self.height {
+            return place.child(text);
+        }
+        let text = div().id("alert-message").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(text);
+        place.child(vertical_pane(text, &self.scroll, &self.scrollbar, cx).size_full())
+    }
 }
 
 impl AlertDialog {
@@ -301,9 +360,8 @@ impl AlertDialog {
         // buttons when they pass the message's 450.
         let column_width = if buttons_width > 348. { message_width.max(buttons_width) } else { message_width };
         let width = side + column_width;
-        let lines = wrap(&without_tags(&options.message), message_width, parent, cx);
+        let message = Message::new(&options.message, message_width, parent, cx);
         let title = title_metrics(cx);
-        let message = message_metrics(cx);
         // The check box's text wraps in the column past its box (its `<html>` text).
         let check_box_text_x = crate::checkbox::ICON_SIZE + crate::checkbox::TEXT_GAP;
         let do_not_ask =
@@ -312,14 +370,7 @@ impl AlertDialog {
             Some(lines) => CHECK_BOX_TOP + crate::checkbox::CheckBox::height(lines.len(), cx) + CHECK_BOX_BUTTONS_GAP,
             None => BUTTONS_TOP,
         };
-        let height = TOP
-            + title.height as f32
-            + TEXT_GAP
-            + lines.len() as f32 * message.height as f32
-            + TEXT_GAP
-            + below_text
-            + button::height(cx)
-            + BOTTOM;
+        let height = TOP + title.height as f32 + TEXT_GAP + message.height + TEXT_GAP + below_text + button::height(cx) + BOTTOM;
         let window_size = size(px(width), px(height));
         let AlertOptions { title, options, default, icon, help, .. } = options;
         let on_close: CloseHandler = Box::new(on_close);
@@ -327,7 +378,7 @@ impl AlertDialog {
         let build = move |window: &mut Window, cx: &mut App| {
             let dialog = cx.new(|cx| Self {
                 title,
-                lines,
+                message,
                 options,
                 default,
                 icon,
@@ -377,10 +428,9 @@ impl Render for AlertDialog {
         let foreground = theme.color_or("Label.foreground", 0xD1D3D9);
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let title = title_metrics(cx);
-        let message = message_metrics(cx);
         let text_x = LEFT + ICON_SIZE + ICON_GAP;
         let message_top = TOP + title.height as f32 + TEXT_GAP;
-        let text_bottom = message_top + self.lines.len() as f32 * message.height as f32 + TEXT_GAP;
+        let text_bottom = message_top + self.message.height + TEXT_GAP;
         let check_box_top = text_bottom + CHECK_BOX_TOP;
         let buttons_top = match &self.do_not_ask {
             Some(lines) => check_box_top + crate::checkbox::CheckBox::height(lines.len(), cx) + CHECK_BOX_BUTTONS_GAP,
@@ -452,19 +502,15 @@ impl Render for AlertDialog {
                 .child(crate::icon("expui/windows/closeActive.svg").size(px(CLOSE_SIZE.1)))
                 .on_click(cx.listener(|this, _, window, cx| this.close(None, window, cx)))
         });
-        let size = theme.ui_font_size;
-        let line = |text: SharedString, top: f32, metrics: FontMetrics, weight: FontWeight| {
-            let size = if weight == FontWeight::BOLD { size + px(1.) } else { size };
-            not_draggable(div())
-                .absolute()
-                .left(px(text_x))
-                .top(metrics.top_for_baseline(metrics.label_baseline(top as i32, metrics.height)))
-                .line_height(metrics.line_height())
-                .whitespace_nowrap()
-                .font_weight(weight)
-                .text_size(size)
-                .child(text)
-        };
+        let title = not_draggable(div())
+            .absolute()
+            .left(px(text_x))
+            .top(title.top_for_baseline(title.label_baseline(TOP as i32, title.height)))
+            .line_height(title.line_height())
+            .whitespace_nowrap()
+            .font_weight(FontWeight::BOLD)
+            .text_size(theme.ui_font_size + px(1.))
+            .child(self.title.clone());
         div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -485,25 +531,46 @@ impl Render for AlertDialog {
             .text_color(foreground)
             .child(drag_area())
             .child(not_draggable(div()).absolute().left(px(LEFT)).top(px(TOP)).child(crate::icon(self.icon.path()).size(px(ICON_SIZE))))
-            .child(line(self.title.clone(), TOP, title, FontWeight::BOLD))
+            .child(title)
             // The message's text pane, over the panel.
-            .child(
-                not_draggable(div())
-                    .absolute()
-                    .left(px(text_x))
-                    .right(px(RIGHT))
-                    .top(px(message_top))
-                    .h(px(self.lines.len() as f32 * message.height as f32)),
-            )
-            .children(
-                self.lines.iter().enumerate().map(|(index, text)| {
-                    line(text.clone(), message_top + index as f32 * message.height as f32, message, FontWeight::NORMAL)
-                }),
-            )
+            .child(not_draggable(self.message.render(cx)).absolute().left(px(text_x)).top(px(message_top)))
             .children(check_box)
             .child(div().absolute().right(px(RIGHT)).top(px(buttons_top)).flex().children(buttons))
             .children(help)
             .children(close)
             .children(window_border(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn long_messages_scroll(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let cx = cx.add_empty_window();
+        let mut heights = |message: String| {
+            cx.update(|window, cx| {
+                let message = Message::new(&message, 4000., window, cx);
+                (message.height, message.text_height)
+            })
+        };
+        let lines = |count: usize| vec!["Line"; count].join("\n");
+        let line = heights(lines(1)).0;
+        // Seven of them with the real font.
+        let most = (122. / line).ceil() as usize - 1;
+        assert_eq!(heights(lines(most)), (most as f32 * line, most as f32 * line));
+        // IntelliJ's is 138 high on macOS, whatever the text needs.
+        let pane = 122. + crate::scrollbar::LAF_WIDTH;
+        assert_eq!(heights(lines(30)), (pane, 30. * line));
+        assert_eq!(heights(lines(most + 1)).0, pane);
+        assert_eq!(heights(lines(30).replace('\n', "\r\n")), (pane, 30. * line));
+        // By its length: 326 letters are shown whole.
+        assert!(heights("long ".repeat(65) + ".").0 < pane);
+        assert_eq!(heights("long ".repeat(65) + "..").0, pane);
+        // Tags don't count.
+        let html = format!("<html>{}<b>Line</b></html>", "Line<br>".repeat(most - 1));
+        assert_eq!(heights(html), (most as f32 * line, most as f32 * line));
     }
 }

@@ -34,6 +34,10 @@ impl Render for Message {
     }
 }
 
+const LINKED: &str = "<html>The files have changed. See <a href=\"https://example.org\">the page</a> for how to <b>merge</b> them.</html>";
+const LONG: &str = "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\nLine 8\nLine 9\nLine 10\nLine 11\nLine 12\nLine 13\nLine 14\nLine 15\n\
+    Line 16\nLine 17\nLine 18\nLine 19\nLine 20";
+
 pub fn dialogs(_: &mut Window, cx: &mut App) -> Content {
     let host = cx.new(|_| ProgressHost::default());
     let shown = host.clone();
@@ -90,6 +94,8 @@ pub fn dialogs(_: &mut Window, cx: &mut App) -> Content {
                     alert("Update Finished", AlertIcon::Information, "All files are up-to-date.", &["OK"], false),
                     alert("Unsaved Changes", AlertIcon::Warning, "The changes will be lost.", &["Discard", "Keep", "Cancel"], false),
                     alert("Cannot Save", AlertIcon::Error, "There is no space left on the disk.", &["OK"], false),
+                    alert("Files Changed", AlertIcon::Information, LINKED, &["OK"], false),
+                    alert("Long Message", AlertIcon::Information, LONG, &["OK", "Cancel"], false),
                 ],
             ),
             section("Input", vec![input]),

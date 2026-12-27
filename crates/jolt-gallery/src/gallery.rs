@@ -592,8 +592,10 @@ mod tests {
                         let gap = f32::from(shown.top() - component.bottom());
                         let what = format!("{page}: {} opens {shown:?} for {component:?}", placed.name);
                         println!("{what}");
-                        // A menu goes up by the room over its first item.
-                        assert!(beside && (-8. ..=10.).contains(&gap), "{what}");
+                        // A menu goes up by the room over its first item, and one as tall as the screen has nowhere else to be.
+                        let screen = window.update(cx, |_, window, cx| window.display(cx).map(|screen| screen.bounds().size.height));
+                        let is_tall = screen.ok().flatten() == Some(shown.size.height);
+                        assert!(beside && (is_tall || (-8. ..=10.).contains(&gap)), "{what}");
                         opened.insert(page);
                         popup.update(cx, |_, window, _| window.remove_window()).ok();
                     }

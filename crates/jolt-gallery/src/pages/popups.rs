@@ -103,6 +103,14 @@ pub fn menus(_: &mut Window, cx: &mut App) -> Content {
             })
         };
         let host = shown.clone();
+        let tall = opened("Taller than the screen", move |bounds, window, cx| {
+            host.update(cx, |host, cx| {
+                let item = |number: usize| MenuEntry::Item(MenuItem::new(format!("tall-{number}"), format!("Item {number}")));
+                let items = (1..=80).map(item).collect();
+                ContextMenu::show(host, |host| &mut host.menu, items, bounds.bottom_left(), |_, _, _, _| {}, window, cx);
+            });
+        });
+        let host = shown.clone();
         // Over its button, as in a window's header.
         let bar = opened("Over a window's header", move |bounds, window, cx| {
             let height = main_toolbar::COMPACT_HEADER_HEIGHT;
@@ -115,7 +123,7 @@ pub fn menus(_: &mut Window, cx: &mut App) -> Content {
             });
         });
         vec![
-            section("Menus", vec![menu("Icons, shortcuts and a submenu", false), menu("Toggles", true)]),
+            section("Menus", vec![menu("Icons, shortcuts and a submenu", false), menu("Toggles", true), tall]),
             section("Menu bar", vec![bar]).note("Shown by the menu button on Windows and Linux."),
         ]
     })

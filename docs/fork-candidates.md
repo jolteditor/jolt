@@ -1873,6 +1873,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `render_preview` in `crates/jolt-editor/src/editor/stripe_hover.rs`.
 - **Fork:** draw both at the same place.
 
+### The arrow keys don't scroll a menu taller than the screen
+
+- **IntelliJ:** `JBPopupMenu` scrolls such a menu by the wheel and with the mouse at its edges only. The arrow keys go on to items
+  that aren't in view. Its edges also fade into the background of lists (`JBColor.background`), which isn't the menu's.
+- **Jolt:** the same, `scroll_level` and `fade` in `crates/jolt-ui/src/popup_menu.rs`.
+- **Fork:** scroll to the item that the keys go to, and fade into the menu's background.
+
+### A message of 327 letters has more room than it needs
+
+- **IntelliJ:** `AlertDialog.wrapToScrollPaneIfNeeded` goes by the message's letters and its own line breaks, not by its lines once
+  wrapped, and gives the pane the same height always. So one of 327 letters, seven lines, gets a pane as tall as eight.
+- **Jolt:** the same, `Message` in `crates/jolt-ui/src/alert_dialog.rs`.
+- **Fork:** wrap first, then scroll only what is taller than the pane.
+
 ### A menu item with a submenu is measured by other rules
 
 - **IntelliJ:** `IdeaMenuUI` measures with whole-pixel glyph advances, other items with fractional ones, so

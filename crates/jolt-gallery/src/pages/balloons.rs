@@ -205,13 +205,25 @@ pub fn notifications(window: &mut Window, cx: &mut App) -> Content {
         (name, balloons)
     };
     let folded = [several("One more", "tttt"), several("Several more", "tttttt"), several("Of two kinds", "ttsst")];
+    let mut long = |lines: usize, expanded: bool, cx: &mut App| {
+        let text = (1..=lines).map(|line| format!("Line {line}")).collect::<Vec<_>>().join("<br>");
+        cx.new(|cx| {
+            let mut balloons = NotificationBalloons::new(window, cx);
+            balloons.notify(Notification::new("gallery", "Files changed", text, NotificationType::Information), cx);
+            balloons.expand_all(expanded, cx);
+            balloons
+        })
+    };
+    let long = [("Shortened", long(14, false, cx)), ("Whole", long(8, true, cx)), ("Longer than ten lines", long(14, true, cx))];
     Content::new(move |_, _| {
         // They stack up at the bottom right of what they are in.
         let specimens = shown.iter().map(|(name, balloons)| still(*name, div().relative().w(px(400.)).h(px(140.)).child(balloons.clone())));
         let specimens = specimens.collect();
+        let long = long.iter().map(|(name, balloons)| still(*name, div().relative().w(px(400.)).h(px(260.)).child(balloons.clone())));
         let folded = folded.iter().map(|(name, balloons)| still(*name, div().relative().w(px(400.)).h(px(400.)).child(balloons.clone())));
         vec![
             section("Notifications", specimens).note("The buttons at the top right show while the mouse is over one."),
+            section("Long texts", long.collect()).note("The arrow shows the whole text, or shortens it. Ten lines show at most."),
             section("More", folded.collect()).note("Three show at once. Older ones are counted under the next of their kind."),
         ]
     })
