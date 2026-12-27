@@ -46,6 +46,11 @@ pub fn is_close_click(event: &ClickEvent) -> bool {
     !event.is_keyboard() && event.modifiers().shift
 }
 
+/// `UIUtil.isCloseClick`, which counts a press: with the middle button, or with Shift and the left one.
+pub fn is_close_press(event: &MouseDownEvent) -> bool {
+    event.button == MouseButton::Middle || event.button == MouseButton::Left && event.modifiers.shift
+}
+
 /// A press on an action button (`myMouseDown`), and whether the mouse is over the button (`myRollover`).
 struct Press {
     over: bool,

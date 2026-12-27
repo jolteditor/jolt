@@ -882,16 +882,22 @@ impl GotItTooltips {
 
     /// Takes the shown one away, and shows the next whose target is there.
     fn take(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Shown> {
-        let shown = self.shown.take()?;
-        let focused = [&shown.handles.button, &shown.handles.secondary].iter().any(|handle| handle.is_focused(window));
-        if let Some(before) = shown.before.as_ref().filter(|_| focused) {
-            window.focus(before, cx);
-        }
+        let shown = self.take_alone(window, cx)?;
         while let Some((tooltip, target)) = self.waiting.pop_front() {
             if target(window, cx).is_some() {
                 self.present(tooltip, target, cx);
                 break;
             }
+        }
+        Some(shown)
+    }
+
+    /// Takes the shown one away. The next waits for another to be shown (`pendingRefresh`).
+    fn take_alone(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Shown> {
+        let shown = self.shown.take()?;
+        let focused = [&shown.handles.button, &shown.handles.secondary].iter().any(|handle| handle.is_focused(window));
+        if let Some(before) = shown.before.as_ref().filter(|_| focused) {
+            window.focus(before, cx);
         }
         cx.notify();
         Some(shown)
@@ -968,7 +974,11 @@ impl Render for GotItTooltips {
         let viewport = window.viewport_size().map(f32::from);
         let target = target.map(f32::from);
         let placement = balloon::place(&style, size, (target.x, target.y), tooltip.position, (viewport.width, viewport.height));
-        div().absolute().size_0().child(balloon::render(&style, &placement, 1., content, window, cx)).into_any_element()
+        let this = cx.weak_entity();
+        // `Balloon.hide(false)`: the user hasn't seen it.
+        let close = move |window: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.take_alone(window, cx));
+        let close = balloon::close_click(placement.component_bounds(&style), close);
+        div().absolute().size_0().child(balloon::render(&style, &placement, 1., content, window, cx)).child(close).into_any_element()
     }
 }
 
@@ -1021,6 +1031,36 @@ mod tests {
         cx.run_until_parked_with_frame();
         assert_eq!(shown(cx), None);
         assert_eq!(*log.borrow(), ["first"], "one that was hidden wasn't seen");
+    }
+
+    /// `BalloonImpl.myHideOnCloseClick` hides it without having been seen, and the next waits (`pendingRefresh`).
+    #[gpui::test]
+    fn a_middle_or_shift_click_puts_it_off(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton};
+        let (tooltips, mut cx) = open(cx);
+        let cx = &mut cx;
+        let log = Log::default();
+        let show = |id: &'static str, cx: &mut VisualTestContext| {
+            let tooltip = GotItTooltip::new(id, "Some text").on_seen(logs(&log, id));
+            tooltips.update(cx, |tooltips, cx| tooltips.show(tooltip, at(400., 300.), cx));
+            cx.run_until_parked_with_frame();
+        };
+        let shown =
+            |cx: &mut VisualTestContext| tooltips.read_with(cx, |tooltips, _| tooltips.shown.as_ref().map(|s| s.tooltip.id.clone()));
+        show("first", cx);
+        show("second", cx);
+        let inside = point(px(400.), px(330.));
+        cx.simulate_mouse_down(inside, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_down(point(px(20.), px(20.)), MouseButton::Middle, Modifiers::none());
+        assert_eq!(shown(cx).as_deref(), Some("first"));
+        cx.simulate_mouse_down(inside, MouseButton::Middle, Modifiers::none());
+        cx.run_until_parked_with_frame();
+        assert_eq!(shown(cx), None);
+        show("third", cx);
+        assert_eq!(shown(cx).as_deref(), Some("third"));
+        cx.simulate_mouse_down(inside, MouseButton::Left, Modifiers::shift());
+        cx.run_until_parked_with_frame();
+        assert_eq!((shown(cx), log.borrow().len()), (None, 0));
     }
 
     #[gpui::test]

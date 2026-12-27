@@ -38,6 +38,8 @@ struct Shown {
     message: Option<MessageType>,
     style: BalloonStyle,
     placement: Placement,
+    /// The window's size when it was placed.
+    pane: gpui::Size<Pixels>,
     opacity: f32,
     hiding: bool,
 }
@@ -132,7 +134,7 @@ impl<V: 'static> LabelBalloons<V> {
         let cut = content.0 - (placement.width - style.insets.1 - style.insets.3);
         let id = self.next;
         self.next += 1;
-        self.shown.push(Shown { id, text, cut: cut.max(0.), message, style, placement, opacity: 0., hiding: false });
+        self.shown.push(Shown { id, text, cut: cut.max(0.), message, style, placement, pane: viewport, opacity: 0., hiding: false });
         let (this, owner, handle) = (self.this, cx.weak_entity(), window.window_handle());
         self.keys = Some(cx.intercept_keystrokes(move |_, window, cx| {
             if window.window_handle() == handle {
@@ -200,7 +202,16 @@ impl<V: 'static> LabelBalloons<V> {
             .iter()
             .zip(colors)
             .map(|(shown, color)| {
-                let (id, owner, bounds) = (shown.id, owner.clone(), shown.placement.component_bounds(&shown.style));
+                let (id, bounds) = (shown.id, shown.placement.component_bounds(&shown.style));
+                let owner = owner.clone();
+                let hide = {
+                    let owner = owner.clone();
+                    move |_: &mut Window, cx: &mut App| owner.update(cx, |view, cx| this(view).hide_one(id, cx))
+                };
+                // `setHideOnFrameResize`.
+                if shown.pane != window.viewport_size() && !shown.hiding {
+                    window.defer(cx, hide.clone());
+                }
                 // `setHideOnClickOutside`.
                 let watch = canvas(
                     |_, _, _| {},
@@ -246,6 +257,8 @@ impl<V: 'static> LabelBalloons<V> {
                 } else {
                     text.into_any_element()
                 };
+                let closes = (!shown.hiding).then(|| balloon::close_click(bounds, hide));
+                let text = div().child(text).children(closes).into_any_element();
                 balloon::render(&shown.style, &shown.placement, shown.opacity, text, window, cx)
             })
             .collect()
@@ -263,4 +276,53 @@ fn message_colors(kind: MessageType, theme: &Theme) -> (Hsla, Hsla, Hsla) {
         theme.color_or("Notification.ToolWindow.informativeBorderColor", if dark { 0x85997A } else { 0xA0BF9D }),
         theme.color_chain(&["Notification.ToolWindow.informativeForeground", "ToolTip.foreground"], 0xDFE1E5),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Modifiers, MouseButton, TestAppContext, point, size};
+
+    use super::*;
+
+    struct Host(LabelBalloons<Self>);
+
+    impl gpui::Render for Host {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+            let owner = cx.entity();
+            div().size_full().children(self.0.render(&owner, window, cx))
+        }
+    }
+
+    /// `BalloonImpl`'s listeners: a middle or Shift-click in it, any press beside it, and another size of the window.
+    #[gpui::test]
+    fn what_hides_it(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (host, mut cx) = cx.add_window_view(|_, _| Host(LabelBalloons::new(|host: &mut Host| &mut host.0)));
+        let cx = &mut cx;
+        cx.simulate_resize(size(px(600.), px(400.)));
+        let at = point(px(300.), px(100.));
+        for hides in 0..5 {
+            host.update_in(cx, |host, window, cx| {
+                let style = LabelBalloons::<Host>::error_style(cx.theme());
+                host.0.show("Some message", at, style, Duration::from_secs(60), window, cx);
+            });
+            cx.run_until_parked_with_frame();
+            let bounds = host.read_with(cx, |host, _| {
+                let shown = host.0.shown.last().expect("it shows");
+                shown.placement.component_bounds(&shown.style)
+            });
+            let inside = point(px(bounds.0 + bounds.2 / 2.), px(bounds.1 + bounds.3 / 2.));
+            match hides {
+                0 => cx.simulate_mouse_down(inside, MouseButton::Left, Modifiers::none()),
+                1 => cx.simulate_mouse_down(inside, MouseButton::Middle, Modifiers::none()),
+                2 => cx.simulate_mouse_down(inside, MouseButton::Left, Modifiers::shift()),
+                3 => cx.simulate_mouse_down(point(px(5.), px(5.)), MouseButton::Left, Modifiers::none()),
+                _ => cx.simulate_resize(size(px(600.), px(420.))),
+            }
+            cx.run_until_parked_with_frame();
+            let is_hiding = host.read_with(cx, |host, _| host.0.shown.iter().all(|shown| shown.hiding));
+            assert_eq!(is_hiding, hides != 0, "{hides}");
+            host.update(cx, |host, cx| host.0.hide(cx));
+        }
+    }
 }

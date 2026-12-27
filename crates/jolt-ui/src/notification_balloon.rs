@@ -21,18 +21,20 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, DispatchPhase, Entity, EventEmitter, Hsla, InteractiveElement, IntoElement,
-    MouseButton, MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, canvas, div, point, px, rgba,
+    MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled, Window, canvas, div, point, px, rgba,
 };
 
 use crate::button::Button;
+use crate::help_tooltip::HelpTooltip;
 use crate::html::{self, HtmlStyle};
 use crate::link_label::LinkLabel;
 use crate::list_popup::{ListEntry, ListItem, ListPopup};
 use crate::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuItem};
+use crate::press::is_close_press;
 use crate::scrollbar::{Scrollbar, gradient_edges, vertical_pane};
 use crate::shadow::{HiddenSide, Shadow, gradient_rect};
-use crate::text_metrics::{centered, java_string_width};
+use crate::text_metrics::{centered, clip_string, java_string_width};
 use crate::unported::Unported as _;
 use crate::wrapped_text::{self, Run};
 use crate::{ActiveTheme, FontMetrics, Theme};
@@ -366,7 +368,7 @@ fn layout(notification: &Notification, expanded: bool, window: &Window, cx: &App
             }
         }
     }
-    let item_sizes: Vec<(f32, f32)> = items
+    let mut item_sizes: Vec<(f32, f32)> = items
         .iter()
         .map(|item| match item {
             ActionItem::Button(index) => (button_width(*index), crate::button::height(cx)),
@@ -374,6 +376,16 @@ fn layout(notification: &Notification, expanded: bool, window: &Window, cx: &App
             ActionItem::More(_) => link_size(more_text, true),
         })
         .collect();
+    // `checkActionWidth`: a button and what is beside it are cut to fit, neither to less than a half.
+    if let (true, [first, second]) = (notification.suggestion, &mut item_sizes[..]) {
+        let (over, half) = (first.0 + ACTION_GAP + second.0 - actions_width, (actions_width / 2.).floor());
+        if over > 0. && first.0 > half && second.0 > half {
+            (first.0, second.0) = (half, half);
+        } else if over > 0. {
+            let longer = if first.0 > half { first } else { second };
+            longer.0 -= over;
+        }
+    }
     let actions_height = item_sizes.iter().map(|&(_, height)| height).fold(0., f32::max);
     let expand_height = if collapsible && !collapsed { ICON_SIZE } else { 0. };
 
@@ -676,6 +688,12 @@ impl NotificationBalloons {
         cx.notify();
     }
 
+    /// `BalloonLayoutImpl.closeAll`.
+    pub fn remove_all(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<_> = self.balloons.iter().map(|balloon| balloon.id).collect();
+        ids.into_iter().for_each(|id| self.remove(id, cx));
+    }
+
     /// The mouse entered or left a balloon: its timer pauses, keeping what is left, or runs on
     /// (`BalloonImpl`'s mouse listener).
     fn hover(&mut self, id: u64, hovered: bool, cx: &mut Context<Self>) {
@@ -832,8 +850,14 @@ impl NotificationBalloons {
             // What is behind it hears nothing of the mouse, nor sets the cursor; its shadow lets the mouse through
             // (`BalloonImpl.MyComponent.contains`).
             .occlude()
-            // A middle click hides it (`BalloonImpl`'s `isCloseByMouse`).
-            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.remove(id, cx)))
+            // `BalloonImpl.myHideOnCloseClick`: before anything in it hears of the press.
+            .capture_any_mouse_down(cx.listener(move |this, event, window, cx| {
+                if is_close_press(event) {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    this.remove(id, cx);
+                }
+            }))
             .absolute()
             .left(px(SHADOW))
             .top(px(SHADOW))
@@ -945,7 +969,14 @@ impl NotificationBalloons {
             );
         }
         let link_color = theme.color_or("Notification.linkForeground", 0x71A1FE);
+        // What an action's text becomes in a width that is too small for it (`cutWidth`).
+        let fitted = |text: &SharedString, natural: f32, width: f32, window: &Window| {
+            let room = width - (natural - f32::from(java_string_width(text, &font, size, window)));
+            if width < natural { SharedString::from(clip_string(text, room, &font, size, window)) } else { text.clone() }
+        };
         for (item, x, y, width, height) in &geometry.actions {
+            // The text in its tooltip, if that was cut.
+            let mut whole = None;
             let element: AnyElement = match item {
                 ActionItem::Button(index) => {
                     let action = notification.actions[*index].clone();
@@ -969,11 +1000,14 @@ impl NotificationBalloons {
                                 }
                             }),
                     );
-                    let button = Button::new(("balloon-button", id), action.text.clone())
+                    let text = fitted(&action.text, Button::width(&action.text, window, cx), *width, window);
+                    whole = Some(action.text.clone()).filter(|whole| *whole != text);
+                    let button = Button::new(("balloon-button", id), text)
+                        .fixed_width(*width)
                         .colors(
-                            theme.color_or("Notification.Button.background", 0x33353B),
-                            theme.color_opt("Notification.Button.borderColor").unwrap_or_else(|| rgba(0xFFFFFF3B).into()),
-                            theme.color_or("Notification.Button.foreground", 0xD1D3D9),
+                            cx.theme().color_or("Notification.Button.background", 0x33353B),
+                            cx.theme().color_opt("Notification.Button.borderColor").unwrap_or_else(|| rgba(0xFFFFFF3B).into()),
+                            cx.theme().color_or("Notification.Button.foreground", 0xD1D3D9),
                         )
                         .on_click(self.action_handler(id, action, cx));
                     crate::unported::wrap(button, unported)
@@ -981,7 +1015,9 @@ impl NotificationBalloons {
                 ActionItem::Link(index) => {
                     let action = notification.actions[*index].clone();
                     let unported = action.unported;
-                    let link = LinkLabel::new(("balloon-link", id * 100 + *index as u64), action.text.clone())
+                    let text = fitted(&action.text, LinkLabel::size(&action.text, false, window, cx).0, *width, window);
+                    whole = Some(action.text.clone()).filter(|whole| *whole != text);
+                    let link = LinkLabel::new(("balloon-link", id * 100 + *index as u64), text)
                         .color(link_color)
                         .reach(ACTION_HOVER)
                         .on_click(self.action_handler(id, action, cx));
@@ -1001,10 +1037,14 @@ impl NotificationBalloons {
                         .into_any_element()
                 }
             };
-            card = card.child(div().absolute().left(px(*x)).top(px(*y)).child(element));
+            let place = div().id(("balloon-action", id * 100 + *x as u64)).absolute().left(px(*x)).top(px(*y)).child(element);
+            card = card.child(match whole {
+                Some(text) => HelpTooltip::new(text).install_on(place, ("balloon-action-tooltip", id * 100 + *x as u64), window, cx),
+                None => place,
+            });
         }
         if balloon.hovered {
-            card = card.children(self.render_buttons(&geometry, center_x, card_width, fill, id, balloon.button, cx));
+            card = card.children(self.render_buttons(&geometry, center_x, card_width, fill, id, balloon.button, window, cx));
         }
 
         let bounds = balloon.bounds.clone();
@@ -1015,7 +1055,7 @@ impl NotificationBalloons {
             .w(px(width))
             .h(px(height))
             .opacity(balloon.opacity)
-            .children(Shadow::Notification.paint_without(hidden, width, height, SHADOW_ARC, None, theme))
+            .children(Shadow::Notification.paint_without(hidden, width, height, SHADOW_ARC, None, cx.theme()))
             .child(card)
             .child(canvas(move |element_bounds, _, _| bounds.set(element_bounds), |_, _, _, _| {}).absolute().size_full());
         let Some(folded) = balloon.folded else { return balloon_itself.into_any_element() };
@@ -1051,16 +1091,17 @@ impl NotificationBalloons {
         let card = div()
             .id(("balloon-folded", id))
             .occlude()
-            // `BalloonImpl`'s `isCloseClick`.
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(move |this, _, _, cx| {
-                    if let Some(balloon) = this.balloon(id) {
-                        balloon.folded = None;
-                    }
-                    cx.notify();
-                }),
-            )
+            // `BalloonImpl.myHideOnCloseClick`.
+            .capture_any_mouse_down(cx.listener(move |this, event, _, cx| {
+                if !is_close_press(event) {
+                    return;
+                }
+                cx.stop_propagation();
+                if let Some(balloon) = this.balloon(id) {
+                    balloon.folded = None;
+                }
+                cx.notify();
+            }))
             .absolute()
             .left(px(SHADOW))
             .top(px(SHADOW))
@@ -1094,7 +1135,8 @@ impl NotificationBalloons {
         fill: Hsla,
         id: u64,
         over: Option<ActionButton>,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let theme = cx.theme();
         let mut elements = Vec::new();
@@ -1144,15 +1186,34 @@ impl NotificationBalloons {
                 })
                 .child(div().absolute().left(px(HOVER_BOUNDS.0)).top(px(HOVER_BOUNDS.1)).child(crate::icon(icon)))
         };
+        let with_tooltip =
+            |text: SharedString, name: &'static str, button: gpui::Stateful<gpui::Div>, window: &mut Window, cx: &mut App| {
+                HelpTooltip::new(text).install_on(button, (name, id), window, cx)
+            };
         elements.push(
-            button(ActionButton::Close, "balloon-close", "expui/general/close.svg", close_button_bounds())
-                .on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx)))
-                .into_any_element(),
+            with_tooltip(
+                close_tooltip(),
+                "balloon-close-tooltip",
+                button(ActionButton::Close, "balloon-close", "expui/general/close.svg", close_button_bounds()),
+                window,
+                cx,
+            )
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| match event.modifiers().alt {
+                true => this.remove_all(cx),
+                false => this.remove(id, cx),
+            }))
+            .into_any_element(),
         );
         elements.push(
-            button(ActionButton::More, "balloon-gear", "expui/general/moreVertical.svg", more_button_bounds())
-                .on_click(cx.listener(move |this, _, window, cx| this.show_more(id, window, cx)))
-                .into_any_element(),
+            with_tooltip(
+                MORE_TOOLTIP.into(),
+                "balloon-gear-tooltip",
+                button(ActionButton::More, "balloon-gear", "expui/general/moreVertical.svg", more_button_bounds()),
+                window,
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| this.show_more(id, window, cx)))
+            .into_any_element(),
         );
         elements
     }
@@ -1198,6 +1259,15 @@ impl NotificationBalloons {
         ContextMenu::show(self, |this| &mut this.menu, entries, crate::inline_banner::more_menu_place(link), choose, window, cx);
         self.menu.follow_mouse(Self::mouse_moved_in_menu(window, cx), cx);
     }
+}
+
+/// `tooltip.turn.notification.off`.
+const MORE_TOOLTIP: &str = "Turn off or change behavior";
+
+/// `tooltip.close.notification`.
+fn close_tooltip() -> SharedString {
+    let alt = if cfg!(target_os = "macos") { "\u{2325}" } else { "Alt+" };
+    format!("Close. {alt}click to close all notifications").into()
 }
 
 /// The metrics of that line's font (`JBFont.medium`).
@@ -1261,7 +1331,7 @@ impl Render for NotificationBalloons {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
     use super::*;
 
@@ -1444,6 +1514,77 @@ mod tests {
         assert_eq!(titles(raise("tttt", room(3., 1.) - 1., cx)), ["3", "4"]);
         assert_eq!(titles(raise("ttt", room(1., 0.), cx)), ["3"]);
         assert!(raise("t", room(1., 0.) - 1., cx).is_empty());
+    }
+
+    /// `BalloonImpl.myHideOnCloseClick`, and Alt on the close button.
+    #[gpui::test]
+    fn clicks_that_close(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (balloons, mut cx) = cx.add_window_view(NotificationBalloons::new);
+        let cx = &mut cx;
+        let titles = |cx: &mut VisualTestContext| shown(&balloons, cx).into_iter().map(|(title, _)| title).collect::<String>();
+        let raise = |cx: &mut VisualTestContext| {
+            for title in ["1", "2", "3"] {
+                balloons.update(cx, |balloons, cx| {
+                    balloons.notify(Notification::new("test", title, "Text", NotificationType::Information), cx);
+                });
+            }
+            cx.run_until_parked_with_frame();
+        };
+        raise(cx);
+        // The close button of the balloon shown at `index`, to which the mouse goes.
+        let close = |index: usize, cx: &mut VisualTestContext| {
+            let bounds = balloons.read_with(cx, |balloons, _| balloons.balloons[index].bounds.get());
+            let (x, y, width, height) = close_button_bounds();
+            cx.simulate_mouse_move(bounds.center(), None, Modifiers::default());
+            bounds.origin + point(px(SHADOW + x + width / 2.), px(SHADOW + y + height / 2.))
+        };
+        let all = titles(cx);
+        let at = close(1, cx);
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        assert_eq!(titles(cx), all);
+        // Shift closes it at the press, also on a button.
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::shift());
+        cx.run_until_parked_with_frame();
+        assert_eq!(titles(cx), format!("{}{}", &all[..1], &all[2..]));
+        let at = close(0, cx);
+        cx.simulate_mouse_down(at, MouseButton::Middle, Modifiers::default());
+        cx.run_until_parked_with_frame();
+        assert_eq!(titles(cx), all[2..]);
+        raise(cx);
+        let at = close(0, cx);
+        cx.simulate_click(at, Modifiers::alt());
+        cx.run_until_parked_with_frame();
+        assert_eq!(titles(cx), "");
+    }
+
+    /// `checkActionWidth`.
+    #[gpui::test]
+    fn two_long_actions_are_cut(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (_, mut cx) = cx.add_window_view(NotificationBalloons::new);
+        let cx = &mut cx;
+        let long = "An action whose text is much too long for it";
+        let widths = |texts: [&'static str; 2], cx: &mut VisualTestContext| {
+            let actions = texts.map(|text| NotificationAction::expiring(text, |_, _| {})).to_vec();
+            let notification = Notification::new("test", "Title", "Text", NotificationType::Information);
+            let notification = Notification { actions, suggestion: true, ..notification };
+            cx.update(|window, cx| {
+                let natural = [Button::width(texts[0], window, cx), LinkLabel::size(texts[1], false, window, cx).0];
+                let actions = layout(&notification, false, window, cx).actions;
+                (natural, [actions[0].3, actions[1].3], actions[1].1 + actions[1].3 - actions[0].1)
+            })
+        };
+        let (natural, fitted, _) = widths(["One", "Two"], cx);
+        assert_eq!(fitted, natural);
+        let (natural, fitted, row) = widths([long, "Two"], cx);
+        assert!(fitted[0] < natural[0] && fitted[1] == natural[1]);
+        let (_, halves, _) = widths([long, long], cx);
+        assert_eq!(halves[0], halves[1]);
+        // What is beside the button is cut alone if the button takes less than half.
+        let (natural, fitted, same) = widths(["One", long], cx);
+        assert!(fitted[0] == natural[0] && fitted[1] < natural[1]);
+        assert_eq!(row, same);
     }
 
     #[gpui::test]

@@ -204,11 +204,10 @@ impl ToolWindowBalloon {
 
     /// A mouse press in the window (`BalloonImpl`'s AWT listener): outside the balloon, after its
     /// first moments, it hides; inside, a middle click or a Shift-click hides it.
-    pub fn mouse_down(&mut self, position: Point<Pixels>, button: gpui::MouseButton, shift: bool, cx: &mut Context<Self>) {
+    pub fn mouse_down(&mut self, event: &gpui::MouseDownEvent, cx: &mut Context<Self>) {
         let Some(shown) = self.shown.as_ref().filter(|shown| !shown.hiding) else { return };
-        let inside = shown.shape.borrow().is_some_and(|bounds| bounds.contains(&position));
-        let close_inside = button == gpui::MouseButton::Middle || button == gpui::MouseButton::Left && shift;
-        if inside && close_inside || !inside && shown.since.elapsed() >= CLICK_GUARD {
+        let inside = shown.shape.borrow().is_some_and(|bounds| bounds.contains(&event.position));
+        if inside && crate::press::is_close_press(event) || !inside && shown.since.elapsed() >= CLICK_GUARD {
             self.hide(cx);
         }
     }

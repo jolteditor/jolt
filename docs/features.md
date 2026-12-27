@@ -750,6 +750,8 @@ chooses its viewer with one.
 #### Got It tooltips
 
 - **Works:** the tooltip itself, in `jolt-ui` (`got_it_tooltip.rs`) and the gallery; see the list of components the gallery shows.
+  A middle or ⇧-click in it puts it off: it shows again another time, and the next one waits. The balloons with a label (messages at
+  fields and in the editor) close so too, and when the window's size changes.
 - **Missing:** the places that show one, e.g. the speed search's "Type any symbol to open the search…" after Cmd+F.
 
 #### Expanded item hints
@@ -1018,17 +1020,18 @@ chooses its viewer with one.
   over its links and the text that expands it; what is behind it gets no clicks. Links and buttons react a few pixels
   around them too. Three show at once; older ones are folded into a line under the next of their kind ("2 more
   notifications"), and a window too small for them shows fewer. A long text is shortened, and its arrow shows it whole: ten lines
-  of it, the rest scrolls.
+  of it, the rest scrolls. A middle or ⇧-click anywhere in one closes it, ⌥-click (Alt) on the close button all of them. Its two
+  buttons have tooltips. A button and a link too long for it are shortened, with their texts as tooltips.
 - **Checked:** against the reference, light: a balloon with a button and a link, its links hovered and beside them; the cursor at
   900 points of it and at 296 of the main window.
-- **Not checked:** the underline of links in tool windows' balloons; dark.
+- **Not checked:** the underline of links in tool windows' balloons; dark; the tooltips and shortened actions against the reference.
 - **Checked** too, in the reference: with the menu of the ⋮ button open, the buttons still react to the mouse, one click on the close
   button closes both, and the menu goes when its balloon does. The buttons stay while the mouse is on the part of the menu over the
   balloon, and go on the rest of it.
 - **Checked** against the reference, light and dark: the line for older ones, for one and for two kinds, and which of six rows of
   notifications it folds; a text of 14 lines shortened and whole, one of eight whole.
 - **Differs:** over a button the mouse is always an arrow (see fork-candidates). A middle click on the line for older ones leaves no gap.
-- **Missing:** the Notifications tool window is empty, so the line for older ones can't open it yet; the balloon's Settings opens an
+- **Missing:** selecting and copying a whole text (`TextCaret`); the Notifications tool window is empty, so the line for older ones can't open it yet; the balloon's Settings opens an
   empty page.
 
 #### Crash reports

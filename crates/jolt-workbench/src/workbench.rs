@@ -4655,8 +4655,7 @@ impl Render for Workbench {
             .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                 crate::autosave::user_activity(cx);
                 this.notifications.update(cx, |balloons, cx| balloons.input_event(window, cx));
-                this.tool_window_balloon
-                    .update(cx, |balloon, cx| balloon.mouse_down(event.position, event.button, event.modifiers.shift, cx));
+                this.tool_window_balloon.update(cx, |balloon, cx| balloon.mouse_down(event, cx));
             }))
             // `ModifierKeyDoubleClickHandler`: double Shift opens Search Everywhere.
             .on_modifiers_changed(cx.listener(|this, event: &gpui::ModifiersChangedEvent, window, cx| {

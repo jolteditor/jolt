@@ -557,6 +557,22 @@ pub fn fade<V: 'static>(
     })
 }
 
+/// `BalloonImpl.myHideOnCloseClick`: a middle or Shift-click in the balloon, at `bounds` in the window, closes it before anything in it
+/// hears of the press.
+pub(crate) fn close_click(bounds: (f32, f32, f32, f32), close: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+    let listen = move |_: gpui::Bounds<gpui::Pixels>, _: (), window: &mut Window, _: &mut App| {
+        window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, cx| {
+            let at = (f32::from(event.position.x), f32::from(event.position.y));
+            if phase.capture() && crate::press::is_close_press(event) && crate::ide_tooltip::contains(bounds, at) {
+                cx.stop_propagation();
+                window.prevent_default();
+                close(window, cx);
+            }
+        });
+    };
+    gpui::canvas(|_, _, _| (), listen).absolute().size_0()
+}
+
 /// The balloon in the frame (`MyComponent` in the layered pane): its shadow, its shape filled
 /// and outlined (a 1 pixel `BasicStroke`, antialiased) and `content` at its origin, at `opacity`
 /// while it fades (`myAlpha`).
