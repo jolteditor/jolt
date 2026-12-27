@@ -1389,6 +1389,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt** does the same (`TableEvent::RowsExchanged`).
 - **Fork** could move the row to where the line is, and leave the others in their order.
 
+### Small combo box buttons look flat
+
+- **IntelliJ:** a `ComboBoxAction`'s small button, such as the severity on the Commit page of the settings, has a background of its own
+  (`ComboBoxButton.background`), but the Islands themes give it the panel's color. It looks the same under the mouse, pressed, and
+  while its list shows (`DarculaButtonUI.getBackground` asks for none of these).
+- **Jolt** does the same (`ComboBoxButton`).
+- **Fork** could draw it as the combo boxes beside it, with a hovered and a pressed look.
+
 ### Columns come back as they were
 
 - **IntelliJ:** most tables forget the order and widths that their columns were given once the dialog closes.

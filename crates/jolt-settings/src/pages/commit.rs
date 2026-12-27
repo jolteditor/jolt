@@ -339,7 +339,8 @@ impl CommitPage {
         let open = move |button: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
             page.update(cx, |page, cx| page.choose_severity(inspection, button, window, cx)).ok();
         };
-        let severity = ComboBoxButton::new("severity", icon, state.severity.name(), open).enabled(state.enabled).cell(window, cx);
+        let severity = ComboBoxButton::new("severity", icon, state.severity.name(), open).with_icon_gap();
+        let severity = severity.enabled(state.enabled).cell(window, cx);
         // `InspectionsBundle`'s `inspection.severity`.
         let mut rows = vec![Row::labeled("Severity:", vec![severity]).label_enabled(state.enabled)];
         if inspection.has_margin() {

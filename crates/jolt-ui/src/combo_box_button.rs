@@ -32,8 +32,9 @@ type OpenHandler = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct ComboBoxButton {
     id: ElementId,
-    /// None is `EmptyIcon.ICON_0`, as a severity without an icon has: no room of its own, but the gap to the text.
     icon: Option<Icon>,
+    /// The gap that an icon has to the text, without one.
+    icon_gap: bool,
     text: SharedString,
     enabled: bool,
     on_open: OpenHandler,
@@ -47,7 +48,14 @@ impl ComboBoxButton {
         text: impl Into<SharedString>,
         on_open: impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static,
     ) -> Self {
-        Self { id: id.into(), icon, text: text.into(), enabled: true, on_open: Rc::new(on_open) }
+        let icon_gap = icon.is_some();
+        Self { id: id.into(), icon, icon_gap, text: text.into(), enabled: true, on_open: Rc::new(on_open) }
+    }
+
+    /// Without an icon it has `EmptyIcon.ICON_0`, which has no room of its own, but the gap to the text.
+    pub fn with_icon_gap(mut self) -> Self {
+        self.icon_gap = true;
+        self
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -69,7 +77,8 @@ impl ComboBoxButton {
 
     /// The text's left, after the icon and its gap.
     fn text_left(&self) -> f32 {
-        SMALL_INSETS.0 + MARGIN.0 + if self.icon.is_some() { ICON } else { 0. } + ICON_TEXT_GAP
+        let icon = if self.icon.is_some() { ICON } else { 0. };
+        SMALL_INSETS.0 + MARGIN.0 + icon + if self.icon_gap { ICON_TEXT_GAP } else { 0. }
     }
 
     /// Where the popup of a button at `button` has its top left (`showUnderneathOf`).
