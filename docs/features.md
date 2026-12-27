@@ -313,11 +313,13 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Stripe drag image, its tip, a toolbar's overflow, a button's tooltip (Islands Dark).
   - Find in Files' menu and Copy popup.
   - A list popup without rows (Islands Light): its size with and without a title, and where its text is.
+- **Checked** in Windows 11 (ARM) with a real mouse, not against the reference: the main menu and a tree's context menu (a click on an
+  entry, dragging to one, a click outside), the main toolbar's popups, Search Everywhere, Find in Files, the settings. They open where
+  they should, without a white flash. The frame is moved and resized, and opens again where it was.
 - **Missing:**
-  - Focusless menus and overflow popups off macOS: a click can activate them.
   - A toolbar's overflow aligned right in a tool window on the right.
   - A toolbar button staying highlighted while its popup is open.
-  - A real mouse on menus, and dragging a name popup, are unchecked.
+  - Dragging a name popup, and a real mouse on menus on macOS, are unchecked.
   - Active popups show macOS's brighter key-window rim (`47494F` vs `43454B`); unchecked against an
     active reference.
   - Windows 11 rounded corners and border color (DWM).
