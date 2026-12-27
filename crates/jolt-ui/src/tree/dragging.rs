@@ -3,7 +3,6 @@
 // - platform/platform-impl/dnd/src/com/intellij/ide/dnd/DnDManagerImpl.java
 // - platform/platform-impl/dnd/src/com/intellij/ide/dnd/Highlighters.java (RectangleHighlighter, FilledRectangleHighlighter)
 // - platform/platform-impl/dnd/src/com/intellij/ide/dnd/aware/DnDAwareTree.java (the row's image)
-// - platform/platform-api/src/com/intellij/ide/dnd/SmoothAutoScroller.java
 
 //! Dragging a tree's rows onto other rows, and files from other programs onto them: the image under the pointer, a window of its
 //! own, the row they would drop on or beside, the pointer, and scrolling near the edges.
@@ -14,8 +13,8 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, CursorStyle, Div, DragMoveEvent, Entity, EventEmitter, ExternalDragPayload,
-    ExternalPaths, FileDragPaths, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, Size, Stateful,
+    AnyElement, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Entity, EventEmitter, ExternalDragPayload, ExternalPaths,
+    FileDragPaths, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, Size, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, div, point, px, size,
 };
 
@@ -23,6 +22,7 @@ use super::{CellPainter, CellState, Tree, TreeId, TreeRow};
 use crate::ActiveTheme as _;
 use crate::UiSettings;
 use crate::drag_image::{DragLook, DragWindow};
+use crate::drop_target;
 
 /// Where something is dropped at a row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,26 +247,6 @@ impl Render for RowsImage {
 /// `DnDAwareTree.createDragImage`'s composite.
 const ROW_OPACITY: f32 = 0.7;
 
-/// `SmoothAutoScroller`'s timer and margin.
-const SCROLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
-const SCROLL_MARGIN: f32 = 5.;
-
-/// `SmoothAutoScroller.getDelta`: how far to scroll at a tick, faster nearer the edge, from `count` margins away.
-fn scroll_delta(count: i32, value: f32, min: f32, max: f32) -> f32 {
-    let offset = (count as f32 * SCROLL_MARGIN).min((max - min) / 2.);
-    let delta = |distance: f32| {
-        let delta = distance / SCROLL_MARGIN;
-        if (count as f32) < delta { 0. } else { (delta * delta).floor() }
-    };
-    if value < min + offset {
-        -delta(min + offset - value)
-    } else if value > max - offset {
-        delta(value - (max - offset))
-    } else {
-        0.
-    }
-}
-
 impl<T: TreeId> Tree<T> {
     /// Lets the rows be dragged.
     pub fn set_dragging(&mut self, dragging: Dragging<T>) {
@@ -333,24 +313,12 @@ impl<T: TreeId> Tree<T> {
         if self.drag_over.scrolling.is_none() && self.viewport().contains(&position) {
             self.drag_over.scrolling = Some(cx.spawn_in(window, async move |this, cx| {
                 loop {
-                    cx.background_executor().timer(SCROLL_INTERVAL).await;
+                    cx.background_executor().timer(drop_target::SCROLL_INTERVAL).await;
                     if !this.update_in(cx, Self::scroll_dragging).unwrap_or(false) {
                         break;
                     }
                 }
             }));
-        }
-    }
-
-    /// `DnDAction.getCursor`, `getRejectCursor`.
-    fn show_drag_pointer(accepted: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let cursor = match accepted {
-            true if UiSettings::copies_dragged(window, cx) => CursorStyle::DragCopy,
-            true => CursorStyle::Arrow,
-            false => CursorStyle::OperationNotAllowed,
-        };
-        if cx.active_drag_cursor_style() != Some(cursor) {
-            cx.set_active_drag_cursor_style(cursor, window);
         }
     }
 
@@ -361,19 +329,8 @@ impl<T: TreeId> Tree<T> {
             self.drag_over.scrolling = None;
             return false;
         }
-        let delta = point(
-            scroll_delta(3, f32::from(position.x), f32::from(view.left()), f32::from(view.right())),
-            scroll_delta(5, f32::from(position.y), f32::from(view.top()), f32::from(view.bottom())),
-        );
         let handle = self.scroll_handle.0.borrow().base_handle.clone();
-        let (from, most) = (handle.offset(), handle.max_offset());
-        let to = point((from.x - px(delta.x)).clamp(-most.x, px(0.)), (from.y - px(delta.y)).clamp(-most.y, px(0.)));
-        if to != from {
-            handle.set_offset(to);
-            // Another row may be under the pointer.
-            let modifiers = window.modifiers();
-            let event = gpui::MouseMoveEvent { position, pressed_button: Some(gpui::MouseButton::Left), modifiers };
-            window.defer(cx, move |window, cx| _ = window.dispatch_event(gpui::PlatformInput::MouseMove(event), cx));
+        if drop_target::scroll_near_edges(&handle, view, position, window, cx) {
             cx.notify();
         }
         true
@@ -418,11 +375,7 @@ impl<T: TreeId> Tree<T> {
             let bounds = Bounds::new(window.mouse_position(), size);
             let popup = DragWindow::open_at(lines.clone(), bounds, look, window, cx);
             drag.image.replace(popup.clone());
-            let keys = cx.intercept_keystrokes(|event, window, cx| {
-                if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
-                    cx.stop_propagation();
-                }
-            });
+            let keys = drop_target::ends_with_escape(cx);
             RowsImage { lines, popup, size, opacity, offset, _keys: keys }
         })
     }
@@ -482,7 +435,7 @@ impl<T: TreeId> Tree<T> {
             window.defer(cx, move |window, cx| {
                 this.update(cx, |this, cx| {
                     this.drag_over.accepted = accepted.take();
-                    Self::show_drag_pointer(this.drag_over.accepted, window, cx);
+                    drop_target::show_pointer(this.drag_over.accepted, window, cx);
                 })
                 .ok();
             });
@@ -526,7 +479,7 @@ impl<T: TreeId> Tree<T> {
             .on_modifiers_changed(cx.listener(|this, _, window, cx| {
                 UiSettings::drag_keys_changed(window, cx);
                 if cx.has_active_drag() {
-                    Self::show_drag_pointer(this.drag_over.accepted, window, cx);
+                    drop_target::show_pointer(this.drag_over.accepted, window, cx);
                 }
             }))
     }
@@ -547,7 +500,7 @@ impl<T: TreeId> Tree<T> {
         let theme = cx.theme();
         let dark = theme.is_dark();
         // `JBUI.CurrentTheme.DragAndDrop`; the row's own colors were meant to be see-through, but are taken without their alpha.
-        let border = theme.color_or("DragAndDrop.borderColor", if dark { 0x2F65CA } else { 0x2675BF });
+        let border = drop_target::border_color(cx);
         let fill = theme.color_or("DragAndDrop.rowBackground", if dark { 0x65CA33 } else { 0x75BF26 });
         let height = self.layout.row_height;
         let offset = self.scroll_handle.0.borrow().base_handle.offset();
@@ -564,23 +517,5 @@ impl<T: TreeId> Tree<T> {
             DropPlace::Below => (top + height - 1., shape.h(px(2.)).bg(border)),
         };
         Some(div().absolute().left(px(left)).top(px(top)).child(gpui::deferred(shape)).into_any_element())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scrolls_faster_nearer_the_edges() {
-        let at = |value| scroll_delta(5, value, 100., 500.);
-        assert_eq!(at(300.), 0.);
-        assert_eq!(at(125.), 0.);
-        assert_eq!(at(119.), -1.);
-        assert_eq!(at(101.), -23.);
-        assert_eq!(at(476.), 0.);
-        assert_eq!(at(490.), 9.);
-        // A view lower than both margins.
-        assert_eq!(scroll_delta(5, 3., 0., 20.), -1.);
     }
 }

@@ -3536,7 +3536,11 @@ impl GitLogView {
             // A column's drag follows the pointer past the table too.
             .child(jolt_ui::table_header::track_drag(
                 view,
-                |this: &mut Self, event, window, cx| this.table_mouse_drag(event.position, window, cx),
+                |this: &mut Self, event, window, cx| {
+                    if event.pressed_button == Some(gpui::MouseButton::Left) {
+                        this.table_mouse_drag(event.position, window, cx);
+                    }
+                },
                 |this, _, _, cx| this.table_mouse_up(cx),
             ));
         let table = div()

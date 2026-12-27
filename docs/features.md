@@ -337,6 +337,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Page Up, Page Down, ⌃Home and ⌃End in every table; with ⇧ they and the arrows select several rows where that is allowed.
   - Cells with a list of values and with check boxes; the grid, the border of the cell with the focus, the hint of a cut-off
     cell; a table that is turned off.
+  - Dragging over the rows selects the one the pointer gets to, or all up to it where several can be selected; past the top or
+    bottom edge the table scrolls on, faster farther away.
+  - Edit Template Variables: a row dragged onto another one changes places with it. A line shows where, the table scrolls near its
+    edges, Escape ends the drag, and the setting that asks for ⌥ holds for it too (`row_dragging.rs`).
 - **Checked** against the reference: both dialogs in every state above, dark; File Nesting also light and compact; its error message
   before and after it is corrected; Git Remotes. The same pixels.
 - **Differs:**
@@ -344,9 +348,12 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - After Reset to Default with no rows left, IntelliJ's Remove button stays enabled.
   - The focused check box cell has the border of the other cells; IntelliJ on macOS shows one from Java's own look.
   - Space ticks the focused check box; in the reference it did nothing.
-- **Not checked:** the page keys in each table; a unit test has the reference's rows and scroll places.
-- **Missing:** dragging rows in tables with Up and Down buttons; scrolling while dragging past a table's edge; File Nesting's
-  default rules, which IntelliJ's plugins supply.
+- **Checked** against the reference: the line in both Islands themes, its place at each row; the rows that a drag in one-row and
+  several-row tables selects, inside the table, beside it and below it.
+- **Missing:** File Nesting's default rules, which IntelliJ's plugins supply; dragging rows of lists, none of which has Up and Down
+  buttons yet.
+- **Not checked:** dragging rows with a real mouse; the page keys in each table (a unit test has the reference's rows and scroll
+  places).
 
 #### Table headers
 
@@ -359,9 +366,14 @@ Remotes, Actions on Save. The Git log has no header and drags its columns over i
   - A double click on an edge fits the column to its widest cell, and to its name when it is that wide already.
   - The resize cursor at the edges. A press leaves the focus and a cell being edited; a drag ends the editing.
   - The arrows, Tab, Home and End go through the columns as they are shown.
+  - Any mouse button drags.
+  - A click on a name sorts the rows by its column, and another click turns them around, where a table allows it
+    (`table_sorting.rs`). An arrow shows the column and the direction. The selection stays with its rows, and new and changed rows
+    take their places. No table in Jolt sorts yet, as the ones it has don't in IntelliJ; the gallery shows it.
+- **Checked** the arrows, sorted either way, turned off and in a narrow column, in both Islands themes; the order, the selection and
+  the clicks that sort: the same as the reference.
 - **Checked** beside the reference in Edit Template Variables and Actions on Save: widths and order after each step, the pictures
   while a column is dragged, the cursor, a drag during editing, F2 after it.
-- **Missing:** dragging with the other mouse buttons; sorting by a click on a name, which no table with a header does yet.
 - **Differs:** in IntelliJ a double click sometimes does nothing; in Jolt it always fits the column.
 
 #### Tabbed panes

@@ -199,6 +199,10 @@ impl EditableTable {
                     });
                 });
             }
+            if let TableEvent::RowsExchanged(row, other) = *event {
+                this.stop(true, cx);
+                this.model.borrow_mut().exchange_rows(row, other);
+            }
             if let TableEvent::CellPressed(row, column) = *event {
                 let this = cx.entity();
                 cx.defer(move |cx| {
@@ -222,6 +226,11 @@ impl EditableTable {
     /// Tells `edited` of each text a cell's editor has set.
     pub fn on_edited(&mut self, edited: impl Fn(usize, usize, &str, &mut App) + 'static) {
         self.edited = Some(Rc::new(edited));
+    }
+
+    /// Lets the rows be dragged to others' places, as a toolbar with Up and Down buttons does (`ToolbarDecorator.installDnD`).
+    pub fn set_row_dragging(&mut self, cx: &mut Context<Self>) {
+        self.table.update(cx, |table, _| table.set_row_dragging(|_, _, _| true));
     }
 
     pub fn table(&self) -> &Entity<Table> {
@@ -256,6 +265,8 @@ impl EditableTable {
         if is_edited || !self.enabled {
             return;
         }
+        // `BasicTableUI.mouseDragged` selects nothing while a cell is edited.
+        self.table.update(cx, |table, _| table.stop_selecting());
         self.stop(true, cx);
         if self.is_edited(column) {
             self.edit(row, column, Some(window.mouse_position()), window, cx);

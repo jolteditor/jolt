@@ -272,7 +272,7 @@ pub fn resize_subsequent(columns: &[ColumnSpec], column: usize, width: f32) -> V
 }
 
 /// The rest of a drag that a press on `view` began, which goes on past the table: `dragged` with
-/// each move of the pointer while the left button is down, `released` with its release. Listened
+/// each move of the pointer, `released` with the button's release. Listened
 /// for whenever the table draws, not only once a frame has drawn with a drag under way: a quick
 /// click (a trackpad tap) releases before the next frame, and the drag would never end.
 pub fn track_drag<V: 'static>(
@@ -284,7 +284,7 @@ pub fn track_drag<V: 'static>(
     let listen = move |_, _, window: &mut gpui::Window, _: &mut gpui::App| {
         let moved = view.clone();
         window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
-            if phase == gpui::DispatchPhase::Bubble && event.pressed_button == Some(gpui::MouseButton::Left) {
+            if phase == gpui::DispatchPhase::Bubble {
                 moved.update(cx, |this, cx| dragged(this, event, window, cx));
             }
         });

@@ -8,12 +8,13 @@ use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::editable_table::{CellKind, EditableModel, EditableTable};
 use jolt_ui::elements_chooser::{Element, ElementsChooser};
 use jolt_ui::jb_list::{self, JbList};
-use jolt_ui::table::{Table, TableColumn, TableLook};
+use jolt_ui::table::{CellState, Table, TableColumn, TableEvent, TableLook};
+use jolt_ui::table_sorting::Sorting;
 use jolt_ui::tree;
 use jolt_ui::{ActiveTheme as _, current_theme};
 
 use crate::gallery::Content;
-use crate::specimen::{focusable, section, still};
+use crate::specimen::{draggable, focusable, section, still};
 
 const BRANCHES: [&str; 8] =
     ["master", "gallery", "feature/completion", "feature/a-branch-with-a-name-too-long-for-the-list", "fix/scroll", "v1", "v2", "v3"];
@@ -75,25 +76,30 @@ const COMMITS: [[&str; 3]; 5] = [
     ["First commit", "me", "15 Dec"],
 ];
 
+fn commit_cell(row: usize, column: usize, state: CellState, _: &mut Window, cx: &mut App) -> tree::CellPainter {
+    tree::paint_element(
+        ColoredCell::new(Table::bordered_row_height(cx)).table_border().append(Fragment::new(COMMITS[row][column], state.foreground)),
+    )
+}
+
+fn commit_width(row: usize, column: usize, window: &mut Window, cx: &mut App) -> f32 {
+    let color = current_theme::table::foreground(cx.theme());
+    ColoredCell::new(Table::bordered_row_height(cx))
+        .table_border()
+        .append(Fragment::new(COMMITS[row][column], color))
+        .preferred_width(window, cx)
+}
+
+fn commits_look(cx: &App) -> TableLook {
+    TableLook { row_height: Some(Table::bordered_row_height(cx)), ..Default::default() }
+}
+
 fn commits(rows: usize, change: impl FnOnce(&mut Table, &mut Context<Table>), cx: &mut App) -> Entity<Table> {
     let columns = vec![TableColumn::new("Subject", 260.), TableColumn::new("Author", 90.), TableColumn::new("Date", 70.)];
     cx.new(|cx| {
-        let mut table = Table::new(
-            columns,
-            |row, column, state, _, cx| {
-                tree::paint_element(
-                    ColoredCell::new(Table::row_height(cx)).table_border().append(Fragment::new(COMMITS[row][column], state.foreground)),
-                )
-            },
-            cx,
-        );
-        table.set_cell_width(|row, column, window, cx| {
-            let color = current_theme::table::foreground(cx.theme());
-            ColoredCell::new(Table::row_height(cx))
-                .table_border()
-                .append(Fragment::new(COMMITS[row][column], color))
-                .preferred_width(window, cx)
-        });
+        let mut table = Table::new(columns, commit_cell, cx);
+        table.set_look(commits_look(cx));
+        table.set_cell_width(commit_width);
         table.set_search_text(|row, _| Some(COMMITS[row][0].to_owned()));
         table.set_row_count(rows, cx);
         change(&mut table, cx);
@@ -101,19 +107,64 @@ fn commits(rows: usize, change: impl FnOnce(&mut Table, &mut Context<Table>), cx
     })
 }
 
+/// The same commits, sorted by the subject and the author, and by the date if `dated`.
+fn sorted_commits(dated: bool, by: Option<(usize, bool)>, cx: &mut App) -> Entity<Table> {
+    commits(
+        5,
+        |table, cx| {
+            let sorting =
+                Sorting::new(move |column| column < 2 || dated, |column, row, other, _| COMMITS[row][column].cmp(COMMITS[other][column]));
+            table.set_sorting(Some(by.map_or_else(|| sorting.clone(), |(column, descending)| sorting.clone().by(column, descending))), cx);
+        },
+        cx,
+    )
+}
+
+/// The commits in an order that dragging changes.
+fn dragged_commits(cx: &mut App) -> Entity<Table> {
+    let order = Rc::new(RefCell::new([0, 1, 2, 3, 4]));
+    let (shown, measured) = (order.clone(), order.clone());
+    let table = commits(
+        5,
+        |table, cx| {
+            table.set_renderer(move |row, column, state, window, cx| commit_cell(shown.borrow()[row], column, state, window, cx));
+            table.set_cell_width(move |row, column, window, cx| commit_width(measured.borrow()[row], column, window, cx));
+            table.set_row_dragging(|_, _, _| true);
+            table.select(Some(1), cx);
+        },
+        cx,
+    );
+    cx.subscribe(&table, move |_, event: &TableEvent, _| {
+        if let TableEvent::RowsExchanged(row, other) = *event {
+            order.borrow_mut().swap(row, other);
+        }
+    })
+    .detach();
+    table
+}
+
 pub fn table(_: &mut Window, cx: &mut App) -> Content {
     let regular = commits(5, |table, cx| table.select(Some(0), cx), cx);
-    let grid = commits(5, |table, _| table.set_look(TableLook { grid: true, ..Default::default() }), cx);
+    let grid = commits(5, |table, cx| table.set_look(TableLook { grid: true, ..commits_look(cx) }), cx);
     let bare = commits(
         5,
         |table, cx| {
-            table.set_look(TableLook { header: false, ..Default::default() });
+            table.set_look(TableLook { header: false, ..commits_look(cx) });
             table.select(Some(1), cx);
         },
         cx,
     );
     let disabled = commits(3, |table, cx| table.set_enabled(false, cx), cx);
     let empty = commits(0, |table, cx| table.set_empty_text("No commits", cx), cx);
+    let (unsorted, sorted) = (sorted_commits(false, None, cx), sorted_commits(true, Some((0, false)), cx));
+    let (descending, sorted_disabled) = (sorted_commits(true, Some((0, true)), cx), sorted_commits(true, Some((0, true)), cx));
+    sorted_disabled.update(cx, |table, cx| table.set_enabled(false, cx));
+    let narrow = sorted_commits(true, Some((2, false)), cx);
+    narrow.update(cx, |table, cx| {
+        let columns = [TableColumn::new("Subject", 260.), TableColumn::new("Author", 90.), TableColumn::new("Date", 40.).limits(40., 40.)];
+        table.set_columns(columns.to_vec(), cx);
+    });
+    let dragged = dragged_commits(cx);
     Content::new(move |_, _| {
         vec![
             section(
@@ -130,6 +181,19 @@ pub fn table(_: &mut Window, cx: &mut App) -> Content {
                 "Drag a name in a header to move its column and an edge to resize it. A double click on an edge fits the column. \
                  Typing searches the rows.",
             ),
+            section(
+                "Sorting",
+                vec![
+                    focusable("None", sized(400., 170., &unsorted)),
+                    focusable("Sorted", sized(400., 170., &sorted)),
+                    focusable("Sorted descending", sized(400., 170., &descending)),
+                    focusable("Sorted disabled", sized(400., 170., &sorted_disabled)),
+                    focusable("Narrow", sized(400., 170., &narrow)),
+                ],
+            )
+            .note("A click on a name sorts the rows by its column, and another one turns them around. The first table can't be sorted by date."),
+            section("Rows to drag", vec![draggable("Regular", sized(400., 170., &dragged)).mouse_at(30., 60.).then_mouse_at(30., 110.)])
+                .note("Drag a row onto another one and the two change places."),
         ]
     })
 }
@@ -167,6 +231,10 @@ impl EditableModel for Variables {
     fn set_checked(&mut self, row: usize, _: usize, checked: bool) {
         self.0[row].2 = checked;
     }
+
+    fn exchange_rows(&mut self, row: usize, other: usize) {
+        self.0.swap(row, other);
+    }
 }
 
 pub fn editable_table(_: &mut Window, cx: &mut App) -> Content {
@@ -179,6 +247,7 @@ pub fn editable_table(_: &mut Window, cx: &mut App) -> Content {
             let height = Table::row_height(cx);
             let mut table = EditableTable::new(columns, model, height, cx);
             table.set_enabled(enabled, cx);
+            table.set_row_dragging(cx);
             table
         })
     };
@@ -189,7 +258,7 @@ pub fn editable_table(_: &mut Window, cx: &mut App) -> Content {
                 "Tables to edit",
                 vec![focusable("Regular", sized(340., 130., &regular)), still("Disabled", sized(340., 130., &disabled))],
             )
-            .note("A click on a cell edits it: a text, a text with choices, or a check box."),
+            .note("A click on a cell edits it: a text, a text with choices, or a check box. The rows can be dragged."),
         ]
     })
 }

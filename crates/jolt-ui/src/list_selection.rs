@@ -241,6 +241,11 @@ impl ListSelection {
         self.lead = self.lead.and_then(&map);
     }
 
+    /// The anchor goes to the lead (`JTable.SortManager.restoreSelection`).
+    pub fn anchor_at_lead(&mut self) {
+        self.anchor = self.lead;
+    }
+
     /// `VcsLogNewUiCellWrapper.getSelectedRowType`: a selected row's place in its run.
     pub fn shape(&self, row: usize) -> RowShape {
         if self.min() == self.max() {

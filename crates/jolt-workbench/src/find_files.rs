@@ -1102,7 +1102,9 @@ impl FindFiles {
             jolt_ui::table::TableEvent::DoubleClicked(_) => this.open(cx),
             jolt_ui::table::TableEvent::Clicked { .. }
             | jolt_ui::table::TableEvent::CellPressed(..)
-            | jolt_ui::table::TableEvent::ColumnsChanged => {}
+            | jolt_ui::table::TableEvent::ColumnsChanged
+            | jolt_ui::table::TableEvent::Sorted(_)
+            | jolt_ui::table::TableEvent::RowsExchanged(..) => {}
             // `transferFocus`: the table is not in the order (`ListFocusTraversalPolicy`), so the
             // focus goes to the default component, the first: the search field.
             jolt_ui::table::TableEvent::ViewChanged => this.results_view_changed(cx),

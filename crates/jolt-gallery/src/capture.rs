@@ -249,6 +249,16 @@ fn enter(window: AnyWindowHandle, placed: &Placed, state: State, cx: &mut AsyncA
             mouse(window, at, Some(true), cx);
             mouse(window, at, Some(false), cx);
         }
+        State::Dragged => {
+            mouse(window, at, Some(true), cx);
+            // Dragging starts with one move and goes on with the next.
+            let to = placed.then_mouse().unwrap_or(at);
+            for position in [at + (to - at) / 2., to, to] {
+                let event = MouseMoveEvent { position, pressed_button: Some(MouseButton::Left), modifiers: Modifiers::default() };
+                window.dispatch_event(PlatformInput::MouseMove(event), cx);
+                draw_now(window, cx);
+            }
+        }
         State::Focused if let Some(focus) = &placed.own_focus => {
             window.focus(focus, cx);
             draw_now(window, cx);
@@ -268,7 +278,7 @@ fn enter(window: AnyWindowHandle, placed: &Placed, state: State, cx: &mut AsyncA
 fn leave(window: AnyWindowHandle, state: State, cx: &mut AsyncApp) -> Result<()> {
     window.update(cx, |_, window, cx| {
         // Let go elsewhere, the press does nothing.
-        mouse(window, AWAY, (state == State::Pressed).then_some(false), cx);
+        mouse(window, AWAY, matches!(state, State::Pressed | State::Dragged).then_some(false), cx);
         window.blur(cx);
         draw_now(window, cx);
     })

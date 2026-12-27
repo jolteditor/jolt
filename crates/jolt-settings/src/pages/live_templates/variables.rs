@@ -97,6 +97,7 @@ impl VariablesDialog {
                     renamed(old, &new, cx);
                 }
             });
+            editable.set_row_dragging(cx);
             editable.table().update(cx, |table, cx| {
                 table.set_visible_row_count(VISIBLE_ROWS);
                 table.set_viewport_width(VIEWPORT_WIDTH);

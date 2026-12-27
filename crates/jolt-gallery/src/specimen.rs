@@ -20,6 +20,8 @@ pub enum State {
     Focused,
     /// Right after the button was let go.
     Clicked,
+    /// The button still down, somewhere else ([`Specimen::then_mouse_at`]).
+    Dragged,
 }
 
 impl State {
@@ -29,6 +31,7 @@ impl State {
             Self::Pressed => "pressed",
             Self::Focused => "focused",
             Self::Clicked => "clicked",
+            Self::Dragged => "dragged",
         }
     }
 }
@@ -54,7 +57,7 @@ pub struct Specimen {
     mouse: Option<Point<Pixels>>,
     /// What a capture run focuses: what Tab goes to if none is given.
     focus: Option<FocusHandle>,
-    /// Where the mouse goes in what the specimen opened, from the specimen's corner.
+    /// Where the mouse goes in what the specimen opened, or while the button is down, from the specimen's corner.
     then_mouse: Option<Point<Pixels>>,
 }
 
@@ -113,6 +116,11 @@ pub fn focusable(name: impl Into<SharedString>, element: impl IntoElement) -> Sp
     Specimen::new(name, element, Kind::Shown(&[State::Hovered, State::Focused]))
 }
 
+/// Something with the focus whose parts can be dragged.
+pub fn draggable(name: impl Into<SharedString>, element: impl IntoElement) -> Specimen {
+    Specimen::new(name, element, Kind::Shown(&[State::Hovered, State::Focused, State::Dragged]))
+}
+
 /// Something that opens a list or the like when pressed.
 pub fn opens(name: impl Into<SharedString>, element: impl IntoElement) -> Specimen {
     Specimen::new(name, element, Kind::Opened)
@@ -149,7 +157,7 @@ impl Specimen {
         Self { mouse: Some(point(px(x), px(y))), ..self }
     }
 
-    /// Has a capture run move the mouse to a place in what opened, from the corner of the specimen, for another picture.
+    /// Has a capture run move the mouse to a place in what opened, from the corner of the specimen, for another picture; or drag to it.
     pub fn then_mouse_at(self, x: f32, y: f32) -> Self {
         Self { then_mouse: Some(point(px(x), px(y))), ..self }
     }

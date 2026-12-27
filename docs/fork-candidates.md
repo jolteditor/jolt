@@ -1375,6 +1375,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt** does the same in `EditableTable`. None of its tables with check boxes is ever disabled yet, except in the gallery.
 - **Fork** could draw the boxes of every disabled table as disabled ones.
 
+### A row dragged back keeps the last row's line
+
+- **IntelliJ:** while a table's row is dragged, a line shows at the row it would change places with. Back over its own row nothing
+  tells the line to go (`RowsDnDSupport`), so it stays at the last row, though a drop there does nothing.
+- **Jolt** does the same (`row_dragging::dragged_over`).
+- **Fork** could hide the line over the row itself.
+
+### Dragged rows change places instead of moving between others
+
+- **IntelliJ:** a row dropped on another one is exchanged with it (`EditableModel.exchangeRows`), so dragging the first of five rows
+  to the end puts the last one first. The line above or below the row looks like a place between two rows.
+- **Jolt** does the same (`TableEvent::RowsExchanged`).
+- **Fork** could move the row to where the line is, and leave the others in their order.
+
 ### Columns come back as they were
 
 - **IntelliJ:** most tables forget the order and widths that their columns were given once the dialog closes.

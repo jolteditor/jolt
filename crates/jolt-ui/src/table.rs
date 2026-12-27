@@ -12,7 +12,11 @@
 //! one row selected at a time or several (`setSelectionMode`), the hovered row highlighted, the columns sharing the width as a
 //! `JTable` shares it, and the empty text over a table with no rows. A cell or a column name cut
 //! off at its column's edge shows whole in a hint (`TableExpandableItemsHandler`,
-//! `TableHeaderExpandableItemsHandler`), which `JBTable` installs.
+//! `TableHeaderExpandableItemsHandler`), which `JBTable` installs. A click on a column's name sorts the rows by it
+//! ([`Table::set_sorting`]), and rows can be dragged to others' places ([`Table::set_row_dragging`]).
+//!
+//! Everything outside tells a row by its number in the model, wherever sorting puts it; only [`Table::selection`] is in places from
+//! the top.
 
 use std::rc::Rc;
 
@@ -27,9 +31,11 @@ use crate::colored_text::ColoredCell;
 use crate::current_theme::table;
 use crate::list_selection::{self, ListSelection, TableKey};
 use crate::name_matcher::MinusculeMatcher;
+use crate::row_dragging::{self, RowDragging, RowOwner};
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use crate::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
 use crate::table_header::{self, Change, ColumnSpec, HeaderDrag};
+use crate::table_sorting::{SortKey, Sorting};
 use crate::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 use crate::{ActiveTheme, FontMetrics};
 
@@ -69,9 +75,16 @@ pub fn bind_keys(cx: &mut App) {
 const HEADER_TEXT_INSET: f32 = 8.;
 /// Table.cellNoFocusBorder (Darcula and IntelliJ themes).
 pub const CELL_INSET: f32 = 3.;
+/// Its top and bottom.
+const CELL_INSET_TOP: f32 = 2.;
 /// `TableHeaderExpandableItemsHandler.getCellRendererAndBounds`: the room added to a column
 /// name's renderer (`JBUI.scale(5)`).
 const HEADER_HINT_EXTRA: f32 = 5.;
+/// `Table.ascendingSortIcon` and `Table.descendingSortIcon`, with a `JLabel`'s gap before them.
+const SORT_ICON: f32 = 16.;
+const SORT_ICON_GAP: f32 = 4.;
+/// How often a table scrolls while a press is dragged outside its view (`Autoscroller`).
+const AUTOSCROLL_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// A column: its name in the header and its preferred width (`TableColumn.setPreferredWidth`).
 #[derive(Clone)]
@@ -129,6 +142,11 @@ pub enum TableEvent {
     /// A drag in the header moved or resized a column (`columnMoved`, `columnMarginChanged`), which
     /// ends the editing of a cell.
     ColumnsChanged,
+    /// A click on a column's name sorted the rows by it.
+    Sorted(SortKey),
+    /// A row was dropped on another, and the owner of the rows exchanges them ([`Table::set_row_dragging`]). The other place is
+    /// selected then.
+    RowsExchanged(usize, usize),
     /// The menu of [`Table::set_popup_menu`] was asked for, at a window position.
     ContextMenu(gpui::Point<gpui::Pixels>),
     /// The rows were scrolled, or their number or the view's size changed (an `AdjustmentListener`
@@ -156,6 +174,8 @@ pub struct Table {
     /// anywhere yet.
     header_drag: HeaderDrag,
     header_dragged: bool,
+    /// The button that is down since a press in the header, any of which drags.
+    header_button: Option<MouseButton>,
     header_bounds: Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     enabled: bool,
     /// The columns' widths from left to right at the last layout.
@@ -165,8 +185,10 @@ pub struct Table {
     /// `ListSelectionModel.MULTIPLE_INTERVAL_SELECTION`: clicks with modifiers and drags select
     /// several rows.
     multiple: bool,
-    /// The left button went down on a row and is still down, with whether it toggles.
-    selecting: Option<bool>,
+    /// The left button went down on a row and is still down.
+    selecting: Option<Selecting>,
+    sorting: Option<Sorting>,
+    row_dragging: RowDragging,
     hovered: Option<usize>,
     /// `setVisibleRowCount`: the rows the preferred height makes room for.
     visible_row_count: usize,
@@ -204,6 +226,15 @@ pub struct Table {
     popup_menu: bool,
     /// The rows' view in the window, from the last paint.
     rows_bounds: Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+}
+
+/// A press on the rows that goes on, which selects the row it is dragged to.
+struct Selecting {
+    toggle: bool,
+    /// Where the mouse is, in the window.
+    at: gpui::Point<gpui::Pixels>,
+    /// Goes on with the drag while the mouse rests outside the view (`JComponent.setAutoscrolls`, on in a `JTable`).
+    autoscroll: Option<gpui::Task<()>>,
 }
 
 /// How a table is set up beyond the default `JBTable`: no header (`setShowColumns(false)`), a
@@ -299,6 +330,7 @@ impl Table {
             columns,
             header_drag: HeaderDrag::default(),
             header_dragged: false,
+            header_button: None,
             header_bounds: Default::default(),
             enabled: true,
             widths: Vec::new(),
@@ -306,6 +338,8 @@ impl Table {
             selection: ListSelection::new(),
             multiple: false,
             selecting: None,
+            sorting: None,
+            row_dragging: RowDragging::default(),
             hovered: None,
             visible_row_count: 4,
             viewport_width,
@@ -332,6 +366,13 @@ impl Table {
             popup_menu: false,
             rows_bounds: Default::default(),
         }
+    }
+
+    pub fn set_renderer(
+        &mut self,
+        renderer: impl Fn(usize, usize, CellState, &mut Window, &mut App) -> crate::tree::CellPainter + 'static,
+    ) {
+        self.renderer = Rc::new(renderer);
     }
 
     pub fn set_look(&mut self, look: TableLook) {
@@ -412,7 +453,7 @@ impl Table {
         if row >= self.row_count || column >= self.columns.len() {
             return None;
         }
-        let width = (self.cell_width.clone()?)(row, column, window, cx);
+        let width = (self.cell_width.clone()?)(self.row_at_place(row), column, window, cx);
         let focused = crate::popup_window::contains_focus(&self.focus_handle, window, cx);
         let theme = cx.theme();
         let selected = self.selection.contains(row);
@@ -441,7 +482,7 @@ impl Table {
             border: crate::expandable_items::BORDER,
         };
         let background = self.row_background(row, focused, cx);
-        let painter = (self.renderer.clone())(row, column, state, window, cx);
+        let painter = (self.renderer.clone())(self.row_at_place(row), column, state, window, cx);
         Some(crate::expandable_items::ExpandableDetails { item, background, painter })
     }
 
@@ -467,6 +508,11 @@ impl Table {
         let background = table::header_background(theme);
         let (foreground, top) = (table::header_foreground(theme), header_text_top(Self::header_height(cx) as i32 - 1, cx));
         let line_height = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx).line_height();
+        let sorted = self.sort_icon(*column).map(|icon| {
+            let font = crate::fonts::ui_font(&theme.ui_font_family);
+            (icon, f32::from(crate::text_metrics::java_string_width(&name, &font, theme.ui_font_size, window)))
+        });
+        let cell_height = Self::header_height(cx) - 1.;
         let painter: crate::tree::CellPainter = Rc::new(move |_, _| {
             div()
                 .relative()
@@ -475,6 +521,7 @@ impl Table {
                 .child(
                     div().absolute().left(px(HEADER_TEXT_INSET)).top(top).line_height(line_height).whitespace_nowrap().child(name.clone()),
                 )
+                .children(sorted.map(|(icon, width)| sort_icon_at(icon, HEADER_TEXT_INSET + width, cell_height)))
                 .into_any_element()
         });
         Some(crate::expandable_items::ExpandableDetails { item, background, painter })
@@ -505,6 +552,7 @@ impl Table {
             cx.emit(TableEvent::SelectionChanged(None));
         }
         self.selection.reset();
+        self.sort(cx);
         cx.notify();
     }
 
@@ -513,21 +561,21 @@ impl Table {
         self.row_count = rows;
         self.selecting = None;
         self.hovered = self.hovered.filter(|row| *row < rows);
-        let before = self.selection.clone();
-        self.selection.remap(map);
-        if self.selection != before {
-            cx.emit(TableEvent::SelectionChanged(self.selection.min()));
-        }
+        self.sort_mapped(map, cx);
         cx.notify();
     }
 
     /// A row was inserted at `row` (`fireTableRowsInserted`): the selection moves with its rows.
     pub fn insert_row(&mut self, row: usize, cx: &mut Context<Self>) {
         self.row_count += 1;
-        let before = self.selection.clone();
-        self.selection.insert_row(row);
-        if self.selection != before {
-            cx.emit(TableEvent::SelectionChanged(self.selection.lead()));
+        if self.sorting.is_some() {
+            self.sort_mapped(|at| Some(if at >= row { at + 1 } else { at }), cx);
+        } else {
+            let before = self.selection.clone();
+            self.selection.insert_row(row);
+            if self.selection != before {
+                cx.emit(TableEvent::SelectionChanged(self.selection.lead()));
+            }
         }
         cx.notify();
     }
@@ -535,7 +583,71 @@ impl Table {
     /// Rows were added after the last (`fireTableRowsInserted`): the selection stays.
     pub fn append_rows(&mut self, rows: usize, cx: &mut Context<Self>) {
         self.row_count += rows;
+        self.sort_mapped(Some, cx);
         cx.notify();
+    }
+
+    /// What the rows show changed (`fireTableRowsUpdated`), so they may be in another order (`setSortsOnUpdates`).
+    pub fn rows_updated(&mut self, cx: &mut Context<Self>) {
+        self.sort_mapped(Some, cx);
+        cx.notify();
+    }
+
+    /// Sorts the rows by the column whose name is clicked (`setRowSorter`).
+    pub fn set_sorting(&mut self, sorting: Option<Sorting>, cx: &mut Context<Self>) {
+        let places = self.sorting.take();
+        self.sorting = sorting;
+        self.keep_selection(places, Some, cx);
+        cx.notify();
+    }
+
+    /// The column the rows are sorted by.
+    pub fn sort_key(&self) -> Option<SortKey> {
+        self.sorting.as_ref().and_then(Sorting::key)
+    }
+
+    fn sort(&mut self, cx: &App) {
+        if let Some(sorting) = &mut self.sorting {
+            sorting.sort(self.row_count, cx);
+        }
+    }
+
+    fn sort_mapped(&mut self, map: impl Fn(usize) -> Option<usize>, cx: &mut Context<Self>) {
+        let places = self.sorting.clone();
+        self.keep_selection(places, map, cx);
+    }
+
+    /// `JTable.sortedTableChanged`: sorts the rows, whose places were those of `before`, and leaves the selection with its rows, `map`
+    /// telling where a row is now.
+    fn keep_selection(&mut self, before: Option<Sorting>, map: impl Fn(usize) -> Option<usize>, cx: &mut Context<Self>) {
+        self.sort(cx);
+        let selection = self.selection.clone();
+        let sorting = &self.sorting;
+        self.selection.remap(|place| {
+            let row = map(before.as_ref().map_or(Some(place), |before| before.row_at(place))?)?;
+            sorting.as_ref().map_or(Some(row), |sorting| sorting.place_of(row))
+        });
+        if self.sorting.is_some() {
+            self.selection.anchor_at_lead();
+        }
+        if self.selection != selection {
+            cx.emit(TableEvent::SelectionChanged(self.selected()));
+        }
+    }
+
+    /// The row of the model at a place from the top (`convertRowIndexToModel`).
+    pub fn row_at_place(&self, place: usize) -> usize {
+        self.sorting.as_ref().and_then(|sorting| sorting.row_at(place)).unwrap_or(place)
+    }
+
+    /// The place from the top of a row of the model (`convertRowIndexToView`).
+    pub fn place_of_row(&self, row: usize) -> usize {
+        self.sorting.as_ref().and_then(|sorting| sorting.place_of(row)).unwrap_or(row)
+    }
+
+    /// Lets a row be dragged onto another one that it `may_exchange` places with, which [`TableEvent::RowsExchanged`] then asks for.
+    pub fn set_row_dragging(&mut self, may_exchange: impl Fn(usize, usize, &App) -> bool + 'static) {
+        self.row_dragging.set(may_exchange);
     }
 
     pub fn row_count(&self) -> usize {
@@ -660,10 +772,10 @@ impl Table {
 
     /// `JTable.getSelectedRow`: the first selected row.
     pub fn selected(&self) -> Option<usize> {
-        self.selection.min()
+        self.selection.min().map(|place| self.row_at_place(place))
     }
 
-    /// The selected rows, with their anchor and lead.
+    /// The places of the selected rows, with their anchor and lead.
     pub fn selection(&self) -> &ListSelection {
         &self.selection
     }
@@ -679,6 +791,10 @@ impl Table {
 
     /// Selects one row, or none, and shows it.
     pub fn select(&mut self, row: Option<usize>, cx: &mut Context<Self>) {
+        self.select_place(row.map(|row| self.place_of_row(row)), cx);
+    }
+
+    fn select_place(&mut self, row: Option<usize>, cx: &mut Context<Self>) {
         let row = row.filter(|row| *row < self.row_count);
         if let Some(row) = row
             && self.selection.single_row() != Some(row)
@@ -693,7 +809,7 @@ impl Table {
             let same_rows = self.selection.rows().eq(selection.rows());
             self.selection = selection;
             if !same_rows {
-                cx.emit(TableEvent::SelectionChanged(self.selection.min()));
+                cx.emit(TableEvent::SelectionChanged(self.selected()));
                 cx.notify();
             }
         }
@@ -767,7 +883,12 @@ impl Table {
         cx.notify();
     }
 
-    /// `JBTable.getRowHeight`: the tallest renderer's (a colored cell's), at least the label font's
+    /// The row height of a table whose cells are `ColoredTableCellRenderer`s with the border the table gives them.
+    pub fn bordered_row_height(cx: &App) -> f32 {
+        Self::row_height(cx).max(ColoredCell::preferred_height(cx) + 2. * CELL_INSET_TOP)
+    }
+
+    /// `JBTable.getRowHeight`: the tallest renderer's (a colored cell's without a border), at least the label font's
     /// height and `Table.rowHeight`.
     pub fn row_height(cx: &App) -> f32 {
         let theme = cx.theme();
@@ -833,15 +954,18 @@ impl Table {
     fn header_pressed(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         let x = self.header_x(event.position);
         self.header_drag.press_header(&self.column_specs(), (self.look.reorderable, self.look.resizable), x);
-        self.header_dragged = false;
+        (self.header_button, self.header_dragged) = (Some(event.button), false);
         cx.notify();
     }
 
     fn header_dragged(&mut self, event: &gpui::MouseMoveEvent, cx: &mut Context<Self>) {
-        if self.header_drag.gesture().is_none() {
+        if self.header_button.is_none() || event.pressed_button != self.header_button {
             return;
         }
         self.header_dragged = true;
+        if self.header_drag.gesture().is_none() {
+            return;
+        }
         let x = self.header_x(event.position);
         match self.header_drag.drag(&self.column_specs(), self.widths.iter().sum(), x, 0.) {
             Some(Change::Widths(widths)) => self.set_widths(widths),
@@ -862,25 +986,51 @@ impl Table {
     }
 
     fn header_released(&mut self, event: &gpui::MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.header_drag.gesture().is_none() {
+        if self.header_button != Some(event.button) {
             return;
         }
+        self.header_button = None;
         self.header_drag.release();
         // `AbstractExpandableItemsHandler`: the release tells which column the pointer is over now.
         let header = self.header_bounds.get().contains(&event.position);
         let under = table_header::column_at(&self.column_specs(), self.header_x(event.position)).filter(|_| header);
         let under = under.map(|place| self.order[place]);
         self.header_expandable.mouse_key(under, false, |this| &mut this.header_expandable, Self::header_details, window, cx);
+        cx.notify();
+        let Some(column) = under.filter(|_| !self.header_dragged && event.button == MouseButton::Left) else { return };
         // `JBTableHeader.processMouseEvent`: every second click on an edge.
-        if !self.header_dragged && event.click_count % 2 == 0 && self.look.resizable {
-            let specs = self.column_specs();
-            if let Some(place) = table_header::column_to_pack(&specs, self.header_x(event.position)) {
+        let specs = self.column_specs();
+        let edge = table_header::column_to_pack(&specs, self.header_x(event.position)).filter(|_| self.look.resizable);
+        if let Some(place) = edge {
+            if event.click_count % 2 == 0 {
                 let width = self.packed_width(place, window, cx);
                 self.set_widths(table_header::resize_subsequent(&specs, place, width));
                 cx.emit(TableEvent::ColumnsChanged);
             }
+            return;
         }
-        cx.notify();
+        // `BasicTableHeaderUI.MouseInputHandler.mouseClicked`: the first click, and every second one after it.
+        if event.click_count % 2 == 1 {
+            self.sort_by(column, cx);
+        }
+    }
+
+    /// `RowSorter.toggleSortOrder`.
+    fn sort_by(&mut self, column: usize, cx: &mut Context<Self>) {
+        let before = self.sorting.clone();
+        if self.sorting.as_mut().is_some_and(|sorting| sorting.toggle(column)) {
+            self.keep_selection(before, Some, cx);
+            if let Some(key) = self.sort_key() {
+                cx.emit(TableEvent::Sorted(key));
+            }
+            cx.notify();
+        }
+    }
+
+    /// The arrow after a column's name.
+    fn sort_icon(&self, column: usize) -> Option<&'static str> {
+        let key = self.sort_key().filter(|key| key.column == column)?;
+        Some(if key.descending { "expui/general/chevronDown.svg" } else { "expui/general/chevronUp.svg" })
     }
 
     /// `JBTableHeader.packColumn`: the width of the widest cell or the name, or of the name alone
@@ -899,7 +1049,7 @@ impl Table {
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let text = crate::text_metrics::java_string_width(&self.columns[column].name, &font, theme.ui_font_size, window);
-        f32::from(text) + 2. * HEADER_TEXT_INSET
+        f32::from(text) + 2. * HEADER_TEXT_INSET + self.sort_icon(column).map_or(0., |_| SORT_ICON_GAP + SORT_ICON)
     }
 
     /// The widths that a drag gave the columns, which they prefer from then on
@@ -916,7 +1066,7 @@ impl Table {
             return;
         }
         let row = self.selection.lead().map_or(0, |row| row.saturating_sub(1));
-        self.select(Some(row), cx);
+        self.select_place(Some(row), cx);
     }
 
     fn select_next_row(&mut self, _: &SelectNextRow, _: &mut Window, cx: &mut Context<Self>) {
@@ -924,7 +1074,7 @@ impl Table {
             return;
         }
         let row = self.selection.lead().map_or(0, |row| (row + 1).min(self.row_count.saturating_sub(1)));
-        self.select(Some(row), cx);
+        self.select_place(Some(row), cx);
     }
 
     fn table_key(&mut self, key: &TableKey, _: &mut Window, cx: &mut Context<Self>) {
@@ -947,7 +1097,7 @@ impl Table {
         cx.propagate();
     }
 
-    fn mouse_down(&mut self, row: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn mouse_down(&mut self, place: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.enabled {
             return;
         }
@@ -961,21 +1111,62 @@ impl Table {
             self.selecting = None;
             return;
         }
+        // The menu shortcut key toggles (`BasicTableUI`'s `isMenuShortcutKeyDown`).
+        let toggle = event.modifiers.secondary(cx);
+        // Dragging a row selects no others.
+        let drags = row_dragging::drags(self, window, cx);
+        self.selecting = (!drags).then(|| Selecting { toggle, at: event.position, autoscroll: None });
         if self.multiple {
-            // The menu shortcut key toggles (`BasicTableUI`'s `isMenuShortcutKeyDown`).
-            let toggle = event.modifiers.secondary(cx);
-            self.selecting = Some(toggle);
-            self.change_selection(row, toggle, event.modifiers.shift, cx);
+            self.change_selection(place, toggle, event.modifiers.shift, cx);
         } else {
-            self.select(Some(row), cx);
+            self.select_place(Some(place), cx);
         }
         if let Some(column) = self.selected_column {
-            cx.emit(TableEvent::CellPressed(row, column));
+            cx.emit(TableEvent::CellPressed(self.row_at_place(place), column));
         }
         // `DoubleClickListener`.
         if event.click_count == 2 {
-            cx.emit(TableEvent::DoubleClicked(row));
+            cx.emit(TableEvent::DoubleClicked(self.row_at_place(place)));
         }
+    }
+
+    /// `BasicTableUI.mouseDragged`, and `Autoscroller`: a press that goes on selects the row it gets to, and from outside the view it
+    /// goes on by itself.
+    fn drag_to(&mut self, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        let is_inside = self.rows_bounds.get().contains(&at);
+        let Some(selecting) = &mut self.selecting else { return };
+        if std::mem::replace(&mut selecting.at, at) == at {
+            return;
+        }
+        if is_inside {
+            selecting.autoscroll = None;
+        } else if selecting.autoscroll.is_none() {
+            selecting.autoscroll = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(AUTOSCROLL_DELAY).await;
+                    let Ok(()) = this.update(cx, |this, cx| this.select_dragged(cx)) else { return };
+                }
+            }));
+        }
+        self.select_dragged(cx);
+    }
+
+    fn select_dragged(&mut self, cx: &mut Context<Self>) {
+        let Some((at, toggle)) = self.selecting.as_ref().map(|selecting| (selecting.at, selecting.toggle)) else { return };
+        let bounds = self.rows_bounds.get();
+        let Some(place) = self.row_under(at, cx).filter(|_| at.x >= bounds.left() && at.x < bounds.right()) else { return };
+        if self.selection.lead() != Some(place) {
+            if self.multiple {
+                self.change_selection(place, toggle, true, cx);
+            } else {
+                self.change_selection(place, false, false, cx);
+            }
+        }
+    }
+
+    /// A press on the rows selects no others as it goes on (`JTable.isEditing`).
+    pub fn stop_selecting(&mut self) {
+        self.selecting = None;
     }
 
     fn render_header(&self, widths: &[f32], window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -986,7 +1177,6 @@ impl Table {
         let separator = table::header_separator(theme);
         // The cells are laid out a pixel shorter, above the bottom separator.
         let cell_height = height as i32 - 1;
-        let top = header_text_top(cell_height, cx);
         let mut x = 0.;
         let mut cells = Vec::new();
         let mut dragged = Vec::new();
@@ -1000,18 +1190,24 @@ impl Table {
                     div().absolute().left(px(x)).top(px(1.)).w(px(1.)).h(px((cell_height - 2) as f32)).bg(separator).into_any_element(),
                 );
             }
-            let room = (width - 2. * HEADER_TEXT_INSET).max(0.);
-            let name = crate::text_metrics::clip_string(&column.name, room, &font, theme.ui_font_size, window);
-            let name = |x: f32, top: gpui::Pixels| {
-                div()
+            let sorted = self.sort_icon(index);
+            // `SwingUtilities.layoutCompoundLabel`: the arrow comes after what of the name its room leaves.
+            let room = width - 2. * HEADER_TEXT_INSET;
+            let name_room = room - sorted.map_or(0., |_| SORT_ICON_GAP + SORT_ICON);
+            let name = crate::text_metrics::clip_string(&column.name, name_room, &font, theme.ui_font_size, window);
+            let name_width = f32::from(crate::text_metrics::java_string_width(&name, &font, theme.ui_font_size, window));
+            let name = |x: f32, height: i32| {
+                let text = div()
                     .absolute()
-                    .left(px(x + HEADER_TEXT_INSET))
-                    .top(top)
-                    .w(px(room))
+                    .left_0()
+                    .top(header_text_top(height, cx))
+                    .w(px(room.max(0.)))
                     .overflow_hidden()
                     .line_height(metrics.line_height())
                     .whitespace_nowrap()
-                    .child(name)
+                    .child(name);
+                let icon = sorted.map(|icon| sort_icon_at(icon, name_width, height as f32));
+                div().absolute().top_0().left(px(x + HEADER_TEXT_INSET)).w(px(room.max(0.))).h(px(height as f32)).child(text).children(icon)
             };
             match self.header_drag.moving().filter(|(moving, _)| *moving == place) {
                 // Its place in the viewport's background, which is the header's, over the separator
@@ -1020,9 +1216,9 @@ impl Table {
                 Some((_, distance)) => {
                     let area =
                         |x: f32| div().absolute().left(px(x)).top_0().w(px(*width)).h(px(height)).bg(table::header_background(theme));
-                    dragged.extend([area(x), area(x + distance), name(x + distance, header_text_top(height as i32, cx))]);
+                    dragged.extend([area(x), area(x + distance), name(x + distance, height as i32)]);
                 }
-                None => cells.push(name(x, top).into_any_element()),
+                None => cells.push(name(x, cell_height).into_any_element()),
             }
             // The column's bounds for the header's hint (`TableUtil.getColumnBounds`, a pixel
             // shorter), and the mouse over them (`handleMouseEvent`).
@@ -1093,9 +1289,7 @@ impl Table {
             .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
-                if event.button == MouseButton::Left {
-                    this.header_pressed(event, cx);
-                }
+                this.header_pressed(event, cx);
             }))
             .text_color(if self.enabled { table::header_foreground(theme) } else { table::header_disabled_foreground(theme) })
             .child(div().absolute().top_0().left_0().w(px(total)).h(px(height)).bg(table::header_background(theme)))
@@ -1113,6 +1307,7 @@ impl Table {
     }
 
     fn render_row(&self, index: usize, widths: &[f32], focused: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let row = self.row_at_place(index);
         let selected = self.selection.contains(index);
         let hovered = self.look.hover && self.hovered == Some(index);
         let panel = self.look.panel_selection;
@@ -1147,7 +1342,7 @@ impl Table {
         let mut x = 0.;
         let mut cells = Vec::new();
         let mut dragged = Vec::new();
-        let spans = self.spanning.as_ref().is_some_and(|spanning| spanning(index));
+        let spans = self.spanning.as_ref().is_some_and(|spanning| spanning(row));
         let shown = if spans { vec![(0, widths.iter().sum())] } else { self.order.iter().copied().zip(widths.iter().copied()).collect() };
         let moving = self.header_drag.moving().filter(|_| !spans);
         let grid = self.look.grid.then(|| table::grid(theme));
@@ -1159,9 +1354,9 @@ impl Table {
             let area = gpui::size(width - spacing, height - spacing);
             // `ExpandedItemRendererComponentWrapper`: an expanded cell is laid out at its preferred width.
             let expanded = preferred.as_ref().filter(|_| self.expandable.expanded() == Some(&key));
-            let cell_width = expanded.map_or(area.width, |preferred| preferred(index, column, window, cx).max(area.width));
+            let cell_width = expanded.map_or(area.width, |preferred| preferred(row, column, window, cx).max(area.width));
             let state = CellState { width: cell_width, has_focus: self.is_focused_cell(index, column, window), ..state.clone() };
-            let cell = renderer(index, column, state, window, cx)(window, cx);
+            let cell = renderer(row, column, state, window, cx)(window, cx);
             let cell = div()
                 .id(("table-cell", index * 64 + column))
                 .absolute()
@@ -1227,8 +1422,7 @@ impl Table {
             cells.push(line.into_any_element());
         }
         cells.extend(dragged);
-        div()
-            .id(("table-row", index))
+        row_dragging::draggable(self, index, div().id(("table-row", index)), window, cx)
             .relative()
             .w_full()
             .h(px(height))
@@ -1249,7 +1443,7 @@ impl Table {
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| this.mouse_down(index, event, window, cx)),
             )
             .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
-                cx.emit(TableEvent::Clicked { row: index, modifiers: event.modifiers(), count: event.click_count() });
+                cx.emit(TableEvent::Clicked { row, modifiers: event.modifiers(), count: event.click_count() });
             }))
             // `JBTable.MyMouseListener`: a right press selects its row unless several are selected.
             .on_mouse_down(
@@ -1260,30 +1454,29 @@ impl Table {
                     }
                     this.selecting = None;
                     if this.selection.len() < 2 {
-                        this.select(Some(index), cx);
+                        this.select_place(Some(index), cx);
                     }
                 }),
             )
-            // Moving with the button down extends the selection to the row under the pointer
-            // (`mouseDragged`).
             .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
                 let moved = this.mouse.replace(event.position) != Some(event.position);
                 if event.pressed_button != Some(MouseButton::Left) {
-                    this.selecting = None;
                     if this.look.hover_selects && moved && event.pressed_button.is_none() && this.selection.single_row() != Some(index) {
                         let mut selection = this.selection.clone();
                         selection.set_interval(index, index);
                         this.set_selection(selection, cx);
                         cx.notify();
                     }
-                } else if let Some(toggle) = this.selecting
-                    && this.selection.lead() != Some(index)
-                {
-                    this.change_selection(index, toggle, true, cx);
                 }
             }))
             .into_any_element()
     }
+}
+
+/// The arrow of the column that the rows are sorted by, after a name that ends at `x`, in a cell `height` high.
+fn sort_icon_at(icon: &'static str, x: f32, height: f32) -> AnyElement {
+    let top = crate::text_metrics::centered(height, SORT_ICON);
+    div().absolute().left(px(x + SORT_ICON_GAP)).top(px(top)).child(crate::icon(icon).size(px(SORT_ICON))).into_any_element()
 }
 
 /// Where a column name's text sits in a header's cell (`DarculaTableHeaderUI`'s label, centered on
@@ -1337,16 +1530,50 @@ impl SpeedSearchHost for Table {
     }
 
     fn element_text(&self, index: usize, cx: &App) -> Option<String> {
-        self.search_text.as_ref().and_then(|text| text(index, cx))
+        self.search_text.as_ref().and_then(|text| text(self.row_at_place(index), cx))
     }
 
     fn selected_element(&self) -> Option<usize> {
-        self.selected()
+        self.selection.min()
     }
 
     /// `setSelectionInterval` and `TableUtil.scrollSelectionToVisible`.
     fn select_element(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.select(Some(index), cx);
+        self.select_place(Some(index), cx);
+    }
+}
+
+impl RowOwner for Table {
+    fn row_dragging(&self) -> &RowDragging {
+        &self.row_dragging
+    }
+
+    fn row_dragging_mut(&mut self) -> &mut RowDragging {
+        &mut self.row_dragging
+    }
+
+    fn takes_rows(&self) -> bool {
+        self.enabled
+    }
+
+    fn rows_view(&self) -> (gpui::Bounds<gpui::Pixels>, gpui::ScrollHandle) {
+        (self.rows_bounds.get(), self.scroll_handle.0.borrow().base_handle.clone())
+    }
+
+    /// `JTable.rowAtPoint`.
+    fn row_under(&self, position: gpui::Point<gpui::Pixels>, cx: &App) -> Option<usize> {
+        let (view, viewport) = (self.rows_bounds.get(), self.viewport(cx));
+        viewport.row_at(f32::from(position.y - view.top()) + viewport.offset)
+    }
+
+    fn row_extent(&self, row: usize, cx: &App) -> (f32, f32) {
+        let height = self.effective_height(cx);
+        (self.look.list_inset + row as f32 * height - self.viewport(cx).offset, height)
+    }
+
+    fn exchange_rows(&mut self, row: usize, other: usize, cx: &mut Context<Self>) {
+        cx.emit(TableEvent::RowsExchanged(self.row_at_place(row), self.row_at_place(other)));
+        self.select_place(Some(other), cx);
     }
 }
 
@@ -1401,6 +1628,7 @@ impl Table {
         let background = self.look.background.unwrap_or_else(|| table::background(cx.theme()));
         let search_popup = self.render_search_popup(self.rows_bounds.get().origin, window, cx);
         Self::with_speed_search_keys(div().id("table"), cx)
+            .map(|table| row_dragging::droppable(self, table, cx))
             .children(search_popup)
             .relative()
             .size_full()
@@ -1488,8 +1716,20 @@ impl Table {
                         .left_0()
                         .size_full(),
                     )
+                    .child(table_header::track_drag(
+                        cx.entity(),
+                        |this: &mut Self, event, _, cx| {
+                            if event.pressed_button == Some(MouseButton::Left) {
+                                this.drag_to(event.position, cx);
+                            } else {
+                                this.selecting = None;
+                            }
+                        },
+                        |this, _, _, _| this.selecting = None,
+                    ))
                     .children(footer)
                     .children(status)
+                    .children(row_dragging::drop_line(self, cx))
                     .child(scrollbar::overlay(&self.scrollbar, Axis::Vertical, false)),
             )
     }
@@ -1619,6 +1859,187 @@ mod tests {
         assert!(!focused(cx));
         cx.simulate_click(point(px(50.), px(40.)), Modifiers::none());
         assert!(focused(cx));
+    }
+
+    fn click(x: f32, count: usize, cx: &mut VisualTestContext) {
+        press(x, count, cx);
+        release(x, count, cx);
+    }
+
+    /// The rows from the top, those selected in negative numbers less one, and the anchor and the lead.
+    fn order(table: &Entity<Table>, cx: &VisualTestContext) -> (Vec<isize>, Option<usize>, Option<usize>) {
+        table.read_with(cx, |table, _| {
+            let row = |place| (table.row_at_place(place) as isize, table.selection.contains(place));
+            let rows = (0..table.row_count).map(row).map(|(row, selected)| if selected { -row - 1 } else { row }).collect();
+            (rows, table.selection.anchor(), table.selection.lead())
+        })
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_name_sorts(cx: &mut TestAppContext) {
+        let (table, cx) = shown(|_| {}, cx);
+        // The rows in the order Subject has them, and Author, and Date, which doesn't sort.
+        let keys = Rc::new(std::cell::RefCell::new([vec![4, 2, 3, 1, 0], vec![0, 0, 1, 0, 0]]));
+        let compared = keys.clone();
+        table.update(cx, |table, cx| {
+            table.set_row_count(5, cx);
+            let sorting = Sorting::new(
+                |column| column < 2,
+                move |column, row, other, _| {
+                    let keys = compared.borrow();
+                    keys[column][row].cmp(&keys[column][other])
+                },
+            );
+            table.set_sorting(Some(sorting), cx);
+            table.select(Some(2), cx);
+        });
+        assert_eq!(order(&table, cx), (vec![0, 1, -3, 3, 4], Some(2), Some(2)));
+        click(60., 1, cx);
+        assert_eq!(order(&table, cx), (vec![4, 3, 1, -3, 0], Some(3), Some(3)));
+        click(60., 1, cx);
+        assert_eq!(order(&table, cx), (vec![0, -3, 1, 3, 4], Some(1), Some(1)));
+        // The second click of a double click doesn't sort, the third one does.
+        click(60., 2, cx);
+        assert_eq!(order(&table, cx).0, [0, -3, 1, 3, 4]);
+        click(60., 3, cx);
+        assert_eq!(order(&table, cx).0, [4, 3, 1, -3, 0]);
+        click(250., 1, cx);
+        assert_eq!(order(&table, cx).0, [0, 1, 3, 4, -3]);
+        // A column that doesn't sort, an edge, and a drag.
+        click(350., 1, cx);
+        click(198., 1, cx);
+        click(202., 1, cx);
+        drag(60., &[70.], cx);
+        cx.simulate_event(MouseDownEvent {
+            position: at(60.),
+            button: MouseButton::Right,
+            click_count: 1,
+            modifiers: Modifiers::none(),
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: at(60.),
+            button: MouseButton::Right,
+            click_count: 1,
+            modifiers: Modifiers::none(),
+        });
+        assert_eq!(order(&table, cx).0, [0, 1, 3, 4, -3]);
+        // Moved, a column sorts where it is now.
+        drag(250., &[150., 90.], cx);
+        click(30., 1, cx);
+        assert_eq!((columns(&table, cx).0, order(&table, cx).0), (vec![1, 0, 2], vec![-3, 0, 1, 3, 4]));
+        // Rows that come, go and change take their places.
+        keys.borrow_mut()[1].push(2);
+        table.update(cx, |table, cx| table.append_rows(1, cx));
+        assert_eq!(order(&table, cx), (vec![5, -3, 0, 1, 3, 4], Some(1), Some(1)));
+        keys.borrow_mut()[1].remove(0);
+        table.update(cx, |table, cx| table.change_rows(5, |row| row.checked_sub(1), cx));
+        assert_eq!(order(&table, cx).0, [4, -2, 0, 2, 3]);
+        keys.borrow_mut()[1][3] = 9;
+        table.update(cx, |table, cx| table.rows_updated(cx));
+        assert_eq!(order(&table, cx).0, [3, 4, -2, 0, 2]);
+        table.read_with(cx, |table, _| {
+            assert_eq!((table.selected(), table.sort_key()), (Some(1), Some(SortKey { column: 1, descending: true })));
+        });
+        table.update(cx, |table, cx| table.set_sorting(None, cx));
+        assert_eq!(order(&table, cx).0, [0, -2, 2, 3, 4]);
+    }
+
+    /// The rows' own height, and a point in a row.
+    fn in_row(row: f32, cx: &mut VisualTestContext) -> gpui::Point<gpui::Pixels> {
+        cx.update(|_, cx| point(px(30.), px(Table::header_height(cx) + (row + 0.5) * Table::row_height(cx))))
+    }
+
+    fn press_row(row: f32, cx: &mut VisualTestContext) {
+        let position = in_row(row, cx);
+        let button = MouseButton::Left;
+        cx.simulate_event(MouseDownEvent { position, button, click_count: 1, modifiers: Modifiers::none(), first_mouse: false });
+    }
+
+    fn drag_to_row(row: f32, cx: &mut VisualTestContext) {
+        let position = in_row(row, cx);
+        cx.simulate_mouse_move(position, MouseButton::Left, Modifiers::none());
+    }
+
+    fn drop_at_row(row: f32, cx: &mut VisualTestContext) {
+        let position = in_row(row, cx);
+        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+    }
+
+    #[gpui::test]
+    fn a_press_goes_on_selecting(cx: &mut TestAppContext) {
+        for multiple in [false, true] {
+            let (table, cx) = shown(|_| {}, cx);
+            table.update(cx, |table, cx| {
+                table.multiple = multiple;
+                table.set_row_count(40, cx);
+            });
+            let rows = |cx: &VisualTestContext| table.read_with(cx, |table, _| table.selection.rows().collect::<Vec<_>>());
+            let selected = |last: usize| if multiple { (1..=last).collect::<Vec<_>>() } else { vec![last] };
+            press_row(1., cx);
+            drag_to_row(3., cx);
+            assert_eq!(rows(cx), selected(3));
+            // Beside the table and over its header nothing changes.
+            let beside = point(px(-5.), in_row(2., cx).y);
+            cx.simulate_mouse_move(beside, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(at(30.), MouseButton::Left, Modifiers::none());
+            assert_eq!(rows(cx), selected(3));
+            // Below, the table scrolls on by itself until the pointer is back or the button up.
+            drag_to_row(8., cx);
+            let first = rows(cx).last().copied().unwrap_or_default();
+            let wait = |cx: &mut VisualTestContext| {
+                cx.executor().advance_clock(AUTOSCROLL_DELAY);
+                cx.run_until_parked();
+            };
+            wait(cx);
+            wait(cx);
+            let later = rows(cx).last().copied().unwrap_or_default();
+            assert!(first >= 8 && later > first, "{first} {later}");
+            drop_at_row(8., cx);
+            wait(cx);
+            assert_eq!(rows(cx).last(), Some(&later));
+        }
+    }
+
+    #[gpui::test]
+    fn a_dragged_row_changes_places(cx: &mut TestAppContext) {
+        let (table, cx) = shown(|_| {}, cx);
+        table.update(cx, |table, cx| {
+            table.set_row_count(5, cx);
+            table.set_row_dragging(|_, other, _| other != 4);
+        });
+        let exchanged = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = exchanged.clone();
+        let subscription = cx.update(|_, cx| {
+            cx.subscribe(&table, move |_, event: &TableEvent, _| {
+                if let TableEvent::RowsExchanged(row, other) = *event {
+                    seen.borrow_mut().push((row, other));
+                }
+            })
+        });
+        let line = |cx: &VisualTestContext| table.read_with(cx, |table, _| (table.row_dragging.line(), table.selected()));
+        press_row(1., cx);
+        drag_to_row(1.3, cx);
+        drag_to_row(3., cx);
+        assert_eq!(line(cx), (Some((3, true)), Some(1)));
+        // Its own row leaves the line where it is, a row that can't take it and the room below take it away.
+        drag_to_row(1., cx);
+        assert_eq!(line(cx).0, Some((3, true)));
+        drag_to_row(4., cx);
+        assert_eq!(line(cx).0, None);
+        drag_to_row(0., cx);
+        assert_eq!(line(cx).0, Some((0, false)));
+        drag_to_row(5.5, cx);
+        assert_eq!(line(cx), (None, Some(1)));
+        drop_at_row(5.5, cx);
+        assert_eq!((exchanged.borrow().as_slice(), line(cx).1), (&[][..], Some(1)));
+        // At once, without a move on the row itself.
+        press_row(1., cx);
+        drag_to_row(2., cx);
+        drag_to_row(3., cx);
+        drop_at_row(3., cx);
+        assert_eq!((exchanged.borrow().as_slice(), line(cx).1), (&[(1, 3)][..], Some(3)));
+        drop(subscription);
     }
 
     #[test]
