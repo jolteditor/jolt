@@ -17,6 +17,7 @@ use gpui::{
     KeyBinding, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
     Subscription, WeakEntity, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
 };
+use jolt_ui::breadcrumbs::{Breadcrumbs, Crumb};
 use jolt_ui::button::{Button, HelpButton};
 use jolt_ui::dialog::DialogPlace;
 use jolt_ui::dialog::{FocusNextComponent, FocusPreviousComponent};
@@ -26,7 +27,6 @@ use jolt_ui::link_label::{ACTION_FOCUS_INSET, LinkLabel};
 use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::splitter::Splitter;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
-use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow, TreeStyle};
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, icon};
 
@@ -1036,34 +1036,18 @@ impl SettingsDialog {
     fn render_banner(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tooltip = crate::text::message("messages.ProjectConceptBundle", "configurable.current.project.tooltip", cx);
         let theme = cx.theme();
-        let color = theme.color_or("Label.foreground", 0xD1D3D9);
         let family = theme.ui_font_family.clone();
         let size = theme.ui_font_size;
-        let metrics = FontMetrics::new(&family, size, FontWeight::SEMIBOLD, cx);
-        // `Breadcrumbs.CrumbView.paint` draws the text itself (`Graphics.drawString`, whole-pixel
-        // advances), but `update` measures it with the component's metrics, as a label's.
-        let bold = gpui::Font { weight: FontWeight::SEMIBOLD, ..jolt_ui::fonts::integer_ui_font(&family) };
-        // `Breadcrumbs`: each crumb's text 5 pixels into it and 5 into its painted bounds; 14
-        // pixels from a text's end to the separator's tip and 10 from there to the next text.
-        let baseline = 5 + 3 + metrics.ascent;
         let mut banner = div().relative().h(px(BANNER_HEIGHT)).flex_none().w_full();
         // `SimpleBanner.centerComponentsVertically` (`ide.settings.header.centered`), beside the breadcrumbs' 23 pixels.
         let centered = |height: f32| ((23. - height) / 2.).trunc();
-        let mut x = 16.;
-        let mut separators = Vec::new();
         let path = self.path(self.selected);
         let project_level = path.last().is_some_and(|node| node.project_level);
-        for (index, node) in path.into_iter().enumerate() {
-            if index > 0 {
-                separators.push(x + 14.);
-                x += 14. + 10.;
-            }
-            let text_width = f32::from(java_string_width(&node.name, &bold, size, window));
-            banner = banner.child(text_at(x, baseline, node.name.clone(), FontWeight::SEMIBOLD, color, &metrics, cx).font(bold.clone()));
-            x += text_width;
-        }
-        // Each crumb ends 14 pixels after its text.
-        x += 14.;
+        let crumbs = path.into_iter().map(|node| Crumb::new(node.name.clone())).collect();
+        let crumbs = Breadcrumbs::new("page-path", crumbs).bold();
+        const CRUMBS_LEFT: f32 = 6.;
+        let mut x = CRUMBS_LEFT + crumbs.width(window, cx);
+        banner = banner.child(div().absolute().left(px(CRUMBS_LEFT)).top(px(5.)).child(crumbs));
         if project_level {
             // `myProjectIcon`, in an empty border (0, 4, 0, 8).
             const ICON: f32 = 9.;
@@ -1107,32 +1091,6 @@ impl SettingsDialog {
                 })),
             );
         }
-        // The separator (`Breadcrumbs.CrumbView.paint`): the polyline of `createPath` from
-        // (tip - 9, 0) to (tip, h / 2) to (tip - 9, h), drawn with the default stroke, clipped from
-        // 30% of the right gap plus the left gap before the crumb, which leaves its last two
-        // pixels and the miter past the tip.
-        banner = banner.child(
-            canvas(
-                |_, _, _| {},
-                move |bounds, _, window, cx| {
-                    use jolt_ui::java2d::{Paint, Segment, Stroke};
-                    let top = f32::from(bounds.origin.y) + 5.;
-                    for tip in &separators {
-                        let tip = f32::from(bounds.origin.x) + tip;
-                        let clip = gpui::Bounds::from_corners(point(px(tip - 2.), px(top)), point(px(tip + 2.), px(top + 23.)));
-                        let path = [Segment::Move(tip - 9., top), Segment::Line(tip, top + 11.5), Segment::Line(tip - 9., top + 23.)];
-                        let paint = Paint {
-                            fill: None,
-                            stroke: Some(Stroke::new(color, 1.)),
-                            normalize: jolt_ui::java2d::StrokeControl::Normalize,
-                        };
-                        jolt_ui::java2d::paint_path(&path, paint, clip, window, cx);
-                    }
-                },
-            )
-            .absolute()
-            .size_full(),
-        );
         // The toolbar: Back, Forward and the pin, which shows the window floats.
         let hover = theme.color_or("ActionButton.hoverBackground", 0x393B40);
         let pressed = theme.color_or("ActionButton.pressedBackground", 0x43454A);

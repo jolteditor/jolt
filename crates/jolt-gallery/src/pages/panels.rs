@@ -4,6 +4,7 @@ use gpui::{
     App, InteractiveElement as _, IntoElement as _, ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window,
     div, px, size,
 };
+use jolt_ui::breadcrumbs::{Breadcrumbs, Crumb};
 use jolt_ui::content_tab::ContentTab;
 use jolt_ui::content_tab_strip::ContentTabStrip;
 use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
@@ -227,5 +228,52 @@ pub fn empty_text(_: &mut Window, _: &mut App) -> Content {
                 still("With a link", framed(status_lines(with_link, owner, true, window, cx))),
             ],
         )]
+    })
+}
+
+pub fn breadcrumbs(_: &mut Window, _: &mut App) -> Content {
+    let chosen = [None, Some(1)].map(kept);
+    Content::new(move |_, cx| {
+        let names = ["Workbench", "render_tabs", "for tab in tabs"];
+        let icons = ["expui/nodes/folder.svg", "expui/nodes/class.svg", "expui/nodes/method.svg"];
+        let crumbs = |icons_too: bool| {
+            let crumb = |(name, icon): (&'static str, &'static str)| {
+                let crumb = Crumb::new(name).tooltip(format!("The place {name}"));
+                if icons_too { crumb.icon(icon) } else { crumb }
+            };
+            names.into_iter().zip(icons).map(crumb).collect::<Vec<_>>()
+        };
+        let theme = cx.theme();
+        let background = theme.scheme_attributes("TEXT").and_then(|text| text.background).map(jolt_ui::hsla).unwrap_or_default();
+        let of_editor = |id: &'static str, index: usize| {
+            let chosen = chosen[index].clone();
+            let row = Breadcrumbs::new(id, crumbs(false)).editor_colors(theme).selected(chosen.get());
+            let row = row.on_select(move |crumb, window, cx| {
+                set(&chosen, Some(crumb), window);
+                say(format!("Chose {}", names[crumb]), cx);
+            });
+            div().bg(background).child(row)
+        };
+        let row = |id: &'static str, icons: bool| Breadcrumbs::new(id, crumbs(icons));
+        vec![
+            section(
+                "Breadcrumbs",
+                vec![
+                    still("Bold", row("bold", false).bold()),
+                    still("Regular", row("regular", false)),
+                    still("With icons", row("icons", true)),
+                    still("Large", row("large", true).font_size(px(22.))),
+                ],
+            )
+            .note("Those of the settings are bold. The gaps and icons grow with the font."),
+            section(
+                "As the editor shows them",
+                vec![
+                    control("None chosen", of_editor("none", 0)).mouse_at(40., 10.),
+                    control("One chosen", of_editor("one", 1)).mouse_at(200., 10.),
+                ],
+            )
+            .note("A press chooses a place; those inside it turn paler."),
+        ]
     })
 }

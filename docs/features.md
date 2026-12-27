@@ -369,6 +369,18 @@ without a page (`TabbedPaneHeader`).
   glyph and pill edges, but for the names of scrolled tabs, which IntelliJ puts in the wrong place (`fork-candidates.md`). Rows for 80
   widths and the keys from each tab match the reference's too.
 
+#### Breadcrumbs
+
+`jolt_ui::breadcrumbs` (`Breadcrumbs`): the path of a settings page is one.
+
+- **Works:** icons, tooltips and bold texts; a font of any size, with which the gaps and icons grow; each crumb's own colors by whether it
+  is hovered, chosen or inside the chosen one, with the arrows between different backgrounds; the editor scheme's colors for them
+  (`PsiBreadcrumbs`); presses and context menus.
+- **Missing:** effects of the scheme's attributes (underlines and boxes; none of the bundled schemes has one); the
+  `editor.breadcrumbs.marker` line; the editor's own breadcrumbs, which will use it.
+- **Checked:** the gallery's Breadcrumbs page against the reference in Islands Light and Dark, 16 pictures: only glyph edges differ. Which
+  crumb is under the mouse, at the arrows' tips and notches.
+
 #### Lists of elements to mark
 
 `elements_chooser.rs` in `jolt-ui`; used by Search Everywhere's filter, whose popup never has the focus.

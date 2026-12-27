@@ -97,6 +97,7 @@ pub const PAGES: &[Page] = &[
     page!("progress", "Progress", DIALOGS, ["progress_bar", "spinning_icon"], dialogs::progress),
     page!("tabs", "Tabs", PANELS, ["content_tab", "content_tab_strip", "islands_tab"], panels::tabs),
     page!("tabbed-panes", "Tabbed panes", PANELS, ["tabbed_pane"], panels::tabbed_panes),
+    page!("breadcrumbs", "Breadcrumbs", PANELS, ["breadcrumbs"], panels::breadcrumbs),
     page!("splitter", "Splitter", PANELS, ["splitter"], panels::splitter),
     page!("scroll-bars", "Scroll bars", PANELS, ["scrollbar"], panels::scroll_bars),
     page!("banners", "Banners and titles", PANELS, ["editor_notification_panel", "title_panel"], panels::banners),

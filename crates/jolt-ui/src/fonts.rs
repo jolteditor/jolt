@@ -23,6 +23,11 @@ pub const MONOSPACED: &str = if cfg!(target_os = "macos") {
 /// `JBUIScale.DEF_SYSTEM_FONT_SIZE`, which `computeSystemFontDataForMacOs` changes: what `getFontScale` is relative to.
 pub const SYSTEM_FONT_SIZE: f32 = if cfg!(target_os = "macos") { 13. } else { 12. };
 
+/// `JBUIScale.getFontScale`: how much larger than the system's font one of `size` is, by which what goes with it grows.
+pub fn font_scale(size: gpui::Pixels) -> f32 {
+    f32::from(size) / SYSTEM_FONT_SIZE
+}
+
 const FONTS: &[&[u8]] = &[
     include_bytes!("../fonts/inter/Inter-Regular.otf"),
     include_bytes!("../fonts/inter/Inter-Italic.otf"),
