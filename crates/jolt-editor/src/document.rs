@@ -327,6 +327,26 @@ impl Document {
         crumbs
     }
 
+    /// The start of what the opening bracket at a character belongs to, if it starts something with a body.
+    pub(crate) fn construct_start(&self, offset: usize) -> usize {
+        let Some(syntax) = self.syntax.as_ref().filter(|_| offset < self.rope.len_chars()) else { return offset };
+        self.byte_to_char(syntax.construct_start(&self.code(), self.rope.char_to_byte(offset))).min(offset)
+    }
+
+    /// The start of the element that a fold is a part of.
+    pub(crate) fn folded_start(&self, fold: std::ops::Range<usize>) -> usize {
+        let Some(syntax) = &self.syntax else { return fold.start };
+        let bytes = self.char_to_byte(fold.start)..self.char_to_byte(fold.end);
+        self.byte_to_char(syntax.folded_start(&self.code(), bytes)).min(fold.start)
+    }
+
+    /// The declarations around a character without their bodies, from the innermost out.
+    pub(crate) fn declarations(&self, offset: usize) -> Vec<std::ops::Range<usize>> {
+        let Some(syntax) = &self.syntax else { return Vec::new() };
+        let found = syntax.declarations(&self.code(), self.char_to_byte(offset)).into_iter();
+        found.map(|range| self.byte_to_char(range.start)..self.byte_to_char(range.end)).collect()
+    }
+
     /// The strings, characters and comments that touch the characters `range`.
     pub fn literals(&self, range: std::ops::Range<usize>) -> Vec<(std::ops::Range<usize>, jolt_syntax::Literal)> {
         let Some(syntax) = &self.syntax else { return Vec::new() };

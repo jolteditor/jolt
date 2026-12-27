@@ -1347,6 +1347,22 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** not reproduced: each box does what it says (`crates/jolt-workbench/src/layout_code/{bulk,files_dialogs}.rs`).
 - **Fork:** nothing to do.
 
+### A hint above the editor covers the tabs
+
+- **IntelliJ:** the hint with an opening line that is out of view goes over the tabs, the banners or the toolbar above the editor
+  (`EditorFragmentHint.show`), and how many lines it has depends on how much of the window is above the editor
+  (`getAvailableVisualLinesAboveEditor`). Of a longer declaration it shows the last lines, without its name.
+- **Jolt:** the same (`render_fragment` and `lines_above` in `crates/jolt-editor/src/editor/fragment_hint.rs`).
+- **Fork:** show it in the editor, as the sticky lines are, and always with the line that has the name.
+
+### Context Info ends in nothing
+
+- **IntelliJ:** each press of Context Info shows the declaration around the one shown before. After the outermost the hint goes, and the next
+  press starts from the innermost one again (`ShowContainerInfoHandler`). Declarations that are in view are skipped without a word, so
+  that nothing happens where all are.
+- **Jolt:** the same (`show_context_info`).
+- **Fork:** the breadcrumbs or the sticky lines tell the same at once.
+
 ## Commit messages
 
 ### A light bulb with nothing behind it

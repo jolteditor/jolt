@@ -121,6 +121,7 @@ impl Editor {
     pub fn hide_hints(&mut self, cx: &mut Context<Self>) {
         self.cancel_automatic_parameters();
         self.hide_parameters(cx);
+        self.hide_fragment(|_| true, cx);
         self.hint = None;
     }
 

@@ -233,7 +233,7 @@ fn text_run(node: Node) -> Range<usize> {
     before.map_or(around.start, |node| node.end_byte())..after.map_or(around.end, |node| node.start_byte())
 }
 
-fn is_comment(node: Node) -> bool {
+pub(crate) fn is_comment(node: Node) -> bool {
     literal(node) == Some(Literal::Comment)
 }
 

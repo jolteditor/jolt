@@ -262,6 +262,8 @@ pub struct EditorArea {
     bookmarks: Entity<crate::bookmarks::BookmarksManager>,
     groups: groups::Groups,
     history: workspace::History,
+    /// The active tab's editor, as the editors know it.
+    selected_editor: Option<gpui::WeakEntity<Editor>>,
     prompting: bool,
     /// The files whose conflict between their document and their changed file waits for its
     /// dialog (`MemoryDiskConflictResolver`'s conflict queue), in the order they came; a save of
@@ -409,6 +411,7 @@ impl EditorArea {
             bookmarks,
             groups: Default::default(),
             history: Default::default(),
+            selected_editor: None,
             prompting: false,
             conflicts: Vec::new(),
             reloading: Default::default(),
@@ -2039,6 +2042,7 @@ impl EditorArea {
 impl Render for EditorArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keep_pinned_first();
+        self.follow_active_editor(cx);
         let vertical = TabOptions::get(cx).vertical();
         for side in self.tabs.iter().flat_map(|t| std::iter::once(t.side).chain(t.mirrors.keys().copied())) {
             self.groups.panes.entry(side).or_default();

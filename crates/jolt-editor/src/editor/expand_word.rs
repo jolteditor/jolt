@@ -217,7 +217,7 @@ impl Editor {
         let Some(variant) = moved else { return };
         if variant.other.is_none() {
             let this = cx.weak_entity();
-            let keys = cx.intercept_keystrokes(move |_, _, cx| {
+            let keys = on_any_key(cx, move |_, cx| {
                 this.update(cx, |this, cx| {
                     this.expanded_from = None;
                     this.update_stripe_marks(cx);

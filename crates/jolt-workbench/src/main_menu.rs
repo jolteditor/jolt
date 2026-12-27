@@ -743,6 +743,8 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         "EditorToggleUseSoftWraps" => item.checked = editor.soft_wraps,
         "CollapseSelection" => item.enabled = editor.can_fold,
         "CollapseBlock" => item.enabled = editor.can_fold_blocks,
+        // `ShowContainerInfoAction.isValidForFile`: only plain text has no structure view.
+        "EditorContextInfo" => item.enabled = !editor.can_fill,
         "AutoIndentLines" => item.enabled = editor.can_auto_indent,
         crate::surround_with::ACTION => item.enabled = editor.can_surround,
         crate::unwrap::ACTION => item.enabled = editor.can_unwrap,

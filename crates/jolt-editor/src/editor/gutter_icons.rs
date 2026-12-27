@@ -441,7 +441,7 @@ impl Editor {
         let look = if below { editor_hint::gutter_tooltip_below } else { editor_hint::gutter_tooltip_at_right };
         icons.tooltips.show_with(key, middle, size, look, this, window, cx);
         let (owner, editor) = (window.window_handle(), cx.weak_entity());
-        let keys = cx.intercept_keystrokes(move |_, window, cx| {
+        let keys = super::on_any_key(cx, move |window, cx| {
             if window.window_handle() == owner {
                 editor.update(cx, |editor, cx| editor.hide_icon_tooltip(window, cx)).ok();
             }

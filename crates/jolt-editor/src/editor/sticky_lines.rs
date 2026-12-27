@@ -174,6 +174,17 @@ impl Editor {
         placed(&shown_lines(lines), view)
     }
 
+    /// `StickyLinesManager.suppressHintForLine`: whether the panel shows a line, or one next to it.
+    pub(super) fn is_near_sticky_line(&self, line: usize, cx: &App) -> bool {
+        let projection = self.projection(cx);
+        let line_of = |row: usize| match &projection {
+            None => row,
+            Some(shown) => shown.logical(Position { line: shown.text_row(row), column: 0 }).line,
+        };
+        let placed = self.placed_sticky_lines(f32::from(self.scroll.y) as i32, cx);
+        placed.lines.iter().any(|(sticky, _)| line_of(sticky.primary).abs_diff(line) <= 1)
+    }
+
     /// `EditorImpl.getStickyLinesPanelHeight`: as the panel is, for the place that the view stands at.
     pub(super) fn sticky_lines_height(&self, cx: &App) -> i32 {
         self.placed_sticky_lines(f32::from(self.standing_scroll(cx).y) as i32, cx).height

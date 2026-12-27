@@ -87,6 +87,11 @@ impl Editor {
         self.gliding.from.is_some() || self.gliding.glide.is_some()
     }
 
+    /// Whether what happened since the last frame moves the view, or it still is on its way.
+    pub(super) fn is_moving(&self, cx: &App) -> bool {
+        self.gliding.glide.is_some() || self.standing_scroll(cx) != self.scroll
+    }
+
     /// `canAnimateScroll`. A comparison's sides follow each other's place at each change, so they
     /// don't glide yet.
     fn glides(&self, cx: &App) -> bool {

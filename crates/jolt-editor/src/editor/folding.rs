@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use gpui::Task;
 
+use super::fragment_hint::Subject;
 use super::*;
 use crate::CodeFoldingSettings;
 
@@ -37,9 +38,6 @@ const UNCHANGED_PLACEHOLDER: &str = "     ";
 const ARROW_SIZE: f32 = 9.;
 /// `FoldingPopupManager.TOOLTIP_DELAY_MS`.
 const POPUP_DELAY: Duration = Duration::from_millis(300);
-/// `EditorFragmentHint.LINE_BORDER_THICKNESS` and `EMPTY_BORDER_THICKNESS`.
-const LINE_BORDER: f32 = 1.;
-const EMPTY_BORDER: f32 = 2.;
 /// How many edits another view of the text can be behind.
 const KNOWN_EDITS: usize = 100;
 /// `ide.animation.showing.duration`, `ide.animation.hiding.delay` and `ide.animation.hiding.duration`.
@@ -599,7 +597,10 @@ pub(super) struct Folding {
     /// The placeholder pressed (`myMouseSelectedRegion`).
     pressed: Option<Range<usize>>,
     arrows: Fade,
-    popup: Option<FoldedText>,
+    /// Shows the text of what is folded under the mouse after a while.
+    popup: Option<Task<()>>,
+    /// The arrows drawn last.
+    drawn: Vec<Arrow>,
     /// The rows that the error stripe's marks were placed by.
     marked_in: std::rc::Weak<projection::Projection>,
     /// The folded part without changes that the mouse is over, here or on the comparison's other side, and here.
@@ -607,16 +608,6 @@ pub(super) struct Folding {
     pub over_unchanged: Option<usize>,
     /// Where a button went down.
     pub pressed_at: Option<Point<Pixels>>,
-}
-
-/// The text of what is folded under the mouse, shown after a while.
-struct FoldedText {
-    range: Range<usize>,
-    /// Where the view was: scrolling closes it.
-    scroll: Point<Pixels>,
-    shown: bool,
-    _delay: Task<()>,
-    _keys: gpui::Subscription,
 }
 
 impl Editor {
@@ -1110,115 +1101,36 @@ impl Editor {
         }
         let over = if inside { None } else { self.placeholder_at(event.position, window, cx) };
         self.hover_placeholder(over, window, cx);
+        self.hover_fold_arrow(self.arrow_at(event.position, cx), window, cx);
     }
 
     /// `FoldingPopupManager.mouseMoved`.
     fn hover_placeholder(&mut self, over: Option<Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(range) = over else { return self.close_folded_text(cx) };
-        if self.folding.popup.as_ref().is_some_and(|popup| popup.range == range && popup.shown) {
+        if self.shows_fragment(&range) {
             return;
         }
-        let delay = cx.spawn(async move |this, cx| {
+        self.folding.popup = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(POPUP_DELAY).await;
-            this.update(cx, |this, cx| {
-                if let Some(popup) = &mut this.folding.popup {
-                    (popup.shown, popup.scroll) = (true, this.scroll);
-                    cx.notify();
-                }
-            })
-            .ok();
-        });
-        let (this, owner) = (cx.weak_entity(), window.window_handle());
-        let keys = cx.intercept_keystrokes(move |_, window, cx| {
-            if window.window_handle() == owner {
-                this.update(cx, |this, cx| this.close_folded_text(cx)).ok();
-            }
-        });
-        self.folding.popup = Some(FoldedText { range, scroll: self.scroll, shown: false, _delay: delay, _keys: keys });
+            this.update_in(cx, |this, window, cx| this.show_fragment(Subject::Folded, range, window, cx)).ok();
+        }));
     }
 
     pub(super) fn close_folded_text(&mut self, cx: &mut Context<Self>) {
-        if self.folding.popup.take().is_some_and(|popup| popup.shown) {
-            cx.notify();
-        }
+        self.folding.popup = None;
+        self.hide_fragment(|subject| *subject == Subject::Folded, cx);
     }
 
-    /// The whole lines of what is folded, with their gutter, under the row with its placeholder, over the frame
-    /// (`EditorFragmentHint.showAt`).
-    pub(super) fn render_folded_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let popup = self.folding.popup.as_ref().filter(|popup| popup.shown)?;
-        if popup.scroll != self.scroll || self.layout.folds.collapsed_at(popup.range.start) != Some(popup.range.clone()) {
-            self.folding.popup = None;
-            return None;
-        }
-        let range = popup.range.clone();
-        let line_height = self.metrics(cx).line_height as f32;
+    /// `EditorGutterComponentImpl.findFoldingAnchorAt`: the region of the arrow at a point of the window.
+    fn arrow_at(&self, at: Point<Pixels>, cx: &App) -> Option<Range<usize>> {
         let bounds = self.painted.get();
-        let origin = bounds.origin.map(f32::from);
-        let (start, end) = (self.position_of(range.start), self.position_of(range.end));
-        let row = self.projection(cx).map_or(start, |view| view.visual(start)).line;
-        let y = origin.y + (row + 1) as f32 * line_height - f32::from(self.scroll.y);
-        let viewport = window.viewport_size().map(f32::from);
-        // As many lines as there is room for.
-        let room = ((viewport.height - y) / line_height).max(0.) as usize;
-        let last = end.line.min(start.line + room);
-
-        // The text with nothing folded.
-        let unnumbered = self.unnumbered_lines(&(0..usize::MAX));
-        let folds = std::mem::take(&mut self.layout.folds);
-        let cache = self.layout.take_cache();
-        let view = self.projection(cx);
-        let visual = |line, column| {
-            let place = Position { line, column };
-            view.as_ref().map_or(place, |view| view.visual(place)).line
+        let (left, width) = self.gutter(cx).folding_area();
+        let x = f32::from(if self.mirrored { bounds.right() - at.x } else { at.x - bounds.left() });
+        let row = f32::from(at.y - bounds.top() + self.scroll.y) / self.metrics(cx).line_height as f32;
+        let is_over = |arrow: &&Arrow| {
+            left < x && x <= left + width && bounds.contains(&at) && arrow.row as f32 <= row && row < arrow.row as f32 + 1.
         };
-        let (first_row, last_row) = (visual(start.line, 0), visual(last, usize::MAX));
-        let document = view.as_ref().map_or(&self.document, |view| &view.doc);
-        let (metrics, (font, size)) = (self.metrics(cx), self.font(cx));
-        let gutter = self.gutter(cx);
-        let widest = (first_row..=last_row)
-            .map(|row| {
-                let length = document.line_len(row);
-                f32::from(x_for_column(document, row, length, &metrics, font.clone(), size, self.gaps(row, cx), window))
-            })
-            .fold(0., f32::max);
-        // `getMaxWidthInRange` with the text's inset, and `EditorUtil.getSpaceWidth(Font.PLAIN)`.
-        let inset = if self.mirrored { f32::from(mirrored_text_inset(cx)) } else { 0. };
-        let text_width = inset + widest.trunc() + metrics.space_width.round();
-        let width = gutter.width + text_width;
-        let height = (last_row + 1 - first_row) as f32 * line_height;
-        let scroll = std::mem::replace(&mut self.scroll, point(px(0.), px(first_row as f32 * line_height)));
-        let mut frame = self.frame(window, cx);
-        let icons = self.gutter_icons(&gutter, cx);
-        self.scroll = scroll;
-        self.layout.folds = folds;
-        self.layout.put_cache(cache);
-        frame.thumbnail = true;
-        // `setCaretVisible(false)`.
-        frame.caret_visible = false;
-        frame.unnumbered = unnumbered;
-
-        let theme = cx.theme();
-        let background = theme.scheme_color("CARET_ROW_COLOR").unwrap_or_else(|| jolt_ui::current_theme::editor::background(theme));
-        let border = theme.scheme_color("SELECTED_TEARLINE_COLOR");
-        let around = 2. * (LINE_BORDER + EMPTY_BORDER);
-        // `adjustHintPosition`: moved to the left where it would pass the frame's right edge.
-        let x = (origin.x - LINE_BORDER - EMPTY_BORDER).min(viewport.width - width - around).max(0.);
-        let content = div().relative().w(px(width)).h(px(height)).overflow_hidden();
-        let content = if self.mirrored {
-            // `ImageComponent`: the gutter's image comes first in any editor.
-            let part = |left: f32, width: f32| div().absolute().left(px(left)).top_0().w(px(width)).h_full().overflow_hidden();
-            let whole = || div().absolute().top_0().w(px(width)).h_full();
-            let beside = whole().right_0().child(frame.clone().canvas(gutter, false)).children(icons);
-            let text = whole().left_0().child(frame.canvas(gutter, false));
-            content.child(part(0., gutter.width).child(beside)).child(part(gutter.width, text_width).child(text))
-        } else {
-            content.child(frame.canvas(gutter, false)).children(icons)
-        };
-        let hint = div().absolute().left(px(x)).top(px(y)).p(px(EMPTY_BORDER)).bg(background).border(px(LINE_BORDER)).child(content);
-        let hint = hint.when_some(border, |hint, border| hint.border_color(border)).cursor_default();
-        // Placed in the window, not in the editor.
-        Some(gpui::deferred(gpui::anchored().position(point(px(0.), px(0.))).child(div().size_0().child(hint))).into_any_element())
+        self.folding.drawn.iter().find(is_over).map(|arrow| arrow.range.clone())
     }
 
     /// Whether the editor has the arrows' area (`isFoldingOutlineShown`), which it never has in presentation mode.
@@ -1233,8 +1145,22 @@ impl Editor {
         }
     }
 
+    /// Those of lines shown elsewhere, where the mouse doesn't find them.
+    pub(super) fn pictured_fold_arrows(
+        &mut self,
+        gutter: &GutterLayout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let drawn = std::mem::take(&mut self.folding.drawn);
+        let arrows = self.fold_arrows(gutter, window, cx);
+        self.folding.drawn = drawn;
+        arrows
+    }
+
     /// `doPaintFoldingTree`.
     pub(super) fn fold_arrows(&mut self, gutter: &GutterLayout, window: &mut Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        self.folding.drawn.clear();
         if self.layout.folds.is_empty() || !self.has_arrows(cx) {
             return Vec::new();
         }
@@ -1264,6 +1190,7 @@ impl Editor {
             view.as_ref().map_or(place, |view| view.visual(place)).line
         };
         let arrows = self.layout.folds.arrows(shown, settings.bottom_arrows, |offset| self.document.position_of(offset).0, row);
+        self.folding.drawn = arrows.clone();
         let scale = self.gutter_scale(cx);
         let (size, (left, width)) = (scale.icon(ARROW_SIZE), gutter.folding_area());
         // `getFoldingIconY`.

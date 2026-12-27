@@ -18,20 +18,30 @@ pub(super) type Cache = std::cell::RefCell<Option<(ropey::Rope, usize, [bool; 2]
 
 impl Editor {
     /// The brackets highlighted now (`BackgroundHighlightingUtil.needMatching`): none while something is selected or a
-    /// snippet is filled in.
+    /// snippet is filled in, or for a caret beside a wrap. Nor by a bracket in folded text (`doHighlight`, `highlightScope`).
     pub(super) fn highlighted_braces(&self, cx: &App) -> Rc<Highlighted> {
         let kept = self.highlights_at_caret() && self.selection().is_none() && !self.fills_in();
         let settings = CodeEditingSettings::get(cx);
         if !kept || !settings.matched_brace || self.document.needs_parsing() {
             return Rc::default();
         }
+        // `SoftWrapModel.isInsideOrBeforeSoftWrap`.
+        if let Some(view) = self.projection(cx).filter(|view| view.wraps_at(self.caret))
+            && self.shown_caret(Some(&view)) != view.visual(self.caret)
+        {
+            return Rc::default();
+        }
         let (caret, options) = (self.char_index(self.caret), [EditorSettings::get(cx).block_caret, settings.current_scope]);
+        let shown = |found: &Rc<Highlighted>| match self.layout.folds.collapsed_at(found.at.unwrap_or(caret)) {
+            Some(_) => Rc::default(),
+            None => found.clone(),
+        };
         let mut cache = self.braces.borrow_mut();
         if let Some((rope, at, had, found)) = &*cache
             && rope.is_instance(self.document.rope())
             && (*at, *had) == (caret, options)
         {
-            return found.clone();
+            return shown(found);
         }
         let mut found = braces::highlighted(&self.document, caret, options[0]);
         if settings.current_scope
@@ -41,7 +51,7 @@ impl Editor {
         }
         let found = Rc::new(found);
         *cache = Some((self.document.rope().clone(), caret, options, found.clone()));
-        found
+        shown(&found)
     }
 
     /// The pair over the text, below everything else that is above the problems.

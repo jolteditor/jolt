@@ -31,6 +31,20 @@ impl EditorArea {
         Some((tab.path.clone(), editor.clone()))
     }
 
+    /// Tells the editors which one is selected (`FileEditorManagerListener.selectionChanged`).
+    pub(super) fn follow_active_editor(&mut self, cx: &mut Context<Self>) {
+        let active = self.active_editor().map(|(_, editor)| editor.downgrade());
+        if active == self.selected_editor {
+            return;
+        }
+        let before = std::mem::replace(&mut self.selected_editor, active.clone());
+        for (editor, is_selected) in [(before, false), (active, true)] {
+            if let Some(editor) = editor.and_then(|editor| editor.upgrade()) {
+                editor.update(cx, |editor, cx| editor.set_selected(is_selected, cx));
+            }
+        }
+    }
+
     /// `getCurrentPlaceInfo`.
     pub(super) fn place(&self, cx: &App) -> Option<Place> {
         let (path, editor) = self.active_editor()?;

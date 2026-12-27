@@ -57,6 +57,7 @@ mod following;
 pub(crate) mod font_sample;
 pub(crate) mod font_size;
 pub(crate) mod fragment;
+mod fragment_hint;
 mod glide;
 mod go_to_line;
 pub(crate) mod gutter_icons;
@@ -275,6 +276,7 @@ pub const ACTIONS: &[&str] = &[
     "EditorDeleteToWordEnd",
     "EditorDeleteLine",
     "EditorToggleUseSoftWraps",
+    "EditorContextInfo",
     "CollapseSelection",
     "CollapseBlock",
     "ExpandRegion",
@@ -668,6 +670,7 @@ pub struct Editor {
     gaps: line_gaps::LineGaps,
     sticky: sticky_lines::StickyLines,
     folding: folding::Folding,
+    fragment: fragment_hint::FragmentHint,
     caret_memory: Vec<((Position, Position), each_caret::CaretMemory)>,
     /// An action runs for one of several carets.
     for_each_caret: bool,
@@ -1649,6 +1652,7 @@ impl Editor {
             gaps: Default::default(),
             sticky: Default::default(),
             folding: Default::default(),
+            fragment: Default::default(),
             in_tab: None,
             far_caret: Cell::new(px(0.)),
             caret_memory: Vec::new(),
@@ -2892,7 +2896,7 @@ impl Editor {
 
     fn show_hint_at(&mut self, hint: EditorHint, place: HintPlace, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
-        let keys = cx.intercept_keystrokes(move |_, _, cx| {
+        let keys = on_any_key(cx, move |_, cx| {
             this.update(cx, |this, cx| {
                 this.hide_hint(cx);
                 // The key's own action still knows that the hint was there.
@@ -3031,6 +3035,7 @@ impl Editor {
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (from, selected) = (self.saved_place(cx), self.has_selection());
         self.press_unchanged(event.position);
+        self.hide_fragment_by_key(cx);
         self.mouse_pressed(event, window, cx);
         // `processMousePressed`: a click that only moves the caret is a navigation.
         if event.button != MouseButton::Right && !selected && !self.has_selection() {
@@ -3543,6 +3548,10 @@ impl Editor {
 
     fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_automatic_parameters();
+        // These two look at what is shown.
+        if !matches!(&*action.id, "EditorEscape" | "EditorContextInfo") {
+            self.hide_fragment_by_key(cx);
+        }
         // Each `EditorAction` runs in a command (`EditorActionHandler.executeInCommand`).
         if action.id.starts_with("Editor") || matches!(&*action.id, "$SelectAll" | "$Copy") {
             self.start_command();
@@ -3573,7 +3582,7 @@ impl Editor {
                 if !self.expanding_action(&action.id, window, cx)
                     && !self.renaming_action(&action.id, window, cx)
                     && !self.template_action(&action.id, cx)
-                    && !(action.id == "EditorEscape" && self.hide_parameters(cx))
+                    && !(action.id == "EditorEscape" && (self.hide_parameters(cx) | self.hide_fragment_by_key(cx)))
                 {
                     self.perform_and_note(action, window, cx);
                 }
@@ -3723,6 +3732,7 @@ impl Editor {
         match base {
             "MethodDown" | "MethodUp" if self.embedded.is_none() => return self.go_to_declaration(base == "MethodDown", cx),
             "EditorMatchBrace" => return self.match_brace(cx),
+            "EditorContextInfo" if self.embedded.is_none() && !self.one_line => return self.show_context_info(window, cx),
             "EditorCodeBlockStart" | "EditorCodeBlockEnd" => {
                 self.secondary.clear();
                 return self.move_to_block_edge(base == "EditorCodeBlockEnd", extend, cx);
@@ -4520,6 +4530,7 @@ impl Render for Editor {
         self.completion_watch(window, cx);
         self.watch_parameters(window, cx);
         self.watch_occurrences(cx);
+        self.watch_fragments(window, cx);
         self.watch_names(cx);
         self.watch_inlay_hints(cx);
         self.watch_colors(cx);
@@ -4601,7 +4612,7 @@ impl Render for Editor {
         let sticky_lines = self.render_sticky_lines(&frame, gutter, window, cx);
         let preview = self.render_preview(window, cx);
         let arrows = self.fold_arrows(&gutter, window, cx);
-        let folded_text = self.render_folded_text(window, cx);
+        let fragment = self.render_fragment(window, cx);
         let icon_tooltip = self.render_icon_tooltip(window, cx);
         let stripe_cursor = if self.stripe_hover.hand { gpui::CursorStyle::PointingHand } else { gpui::CursorStyle::Arrow };
         let main = div()
@@ -4786,11 +4797,21 @@ impl Render for Editor {
             .children(self.search_bar.clone())
             .child(main)
             .children(preview)
-            .children(folded_text)
+            .children(fragment)
             .children(icon_tooltip)
             .children(self.stripe_hover.menu.render(window))
             .children(self.render_lens_menu(window))
     }
+}
+
+/// What `HintManager.HIDE_BY_ANY_KEY` listens to: each key that can be an action. gpui takes a modifier that is pressed and let go on
+/// its own for a keystroke too.
+fn on_any_key(cx: &mut App, mut pressed: impl FnMut(&mut Window, &mut App) + 'static) -> gpui::Subscription {
+    cx.intercept_keystrokes(move |event, window, cx| {
+        if !matches!(&*event.keystroke.key, "shift" | "control" | "alt" | "platform" | "function") {
+            pressed(window, cx);
+        }
+    })
 }
 
 /// `DiffDrawUtil.lineToY`: the row at whose top a line of `source` starts, or ends. Past the last line, it is the last line's

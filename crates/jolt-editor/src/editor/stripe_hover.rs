@@ -275,7 +275,7 @@ impl Editor {
                 })
             });
             let (this, owner) = (cx.weak_entity(), window.window_handle());
-            let keys = cx.intercept_keystrokes(move |_, window, cx| {
+            let keys = on_any_key(cx, move |window, cx| {
                 if window.window_handle() == owner {
                     this.update(cx, |this, cx| this.hide_preview(cx)).ok();
                 }

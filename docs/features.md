@@ -1758,9 +1758,9 @@ chooses its viewer with one.
   - Match Brace goes to the other bracket, or to the one the caret is inside, for every caret.
   - In HTML, XML and JSX an element's first `<` and last `>` are a pair, as are a value's quotes and the ends of `CDATA`.
   - Move Caret to Code Block Start and End, with and without selection, by `{}` or the indent guide at the caret.
+  - A hint above the editor with the opening line, if that is scrolled out of view (see [Hints above the editor](#hints-above-the-editor)).
 - **Differs:** a match more than 512K characters from the caret isn't looked for.
 - **Missing:**
-  - The hint with the opening line when it is scrolled out of view.
   - Languages whose blocks are words.
   - In split editors each one shows its pair, not only the active one.
   - Moving to a block's edge isn't a step for Back.
@@ -1768,8 +1768,29 @@ chooses its viewer with one.
   match; in one invalid text `<>` isn't known to surround types; the others were at indent guides, which the
   reference hadn't made yet). Colors, light: only text smoothing differs, in Java and Python. Dark in Jolt only.
   Match Brace from 52 places in HTML and XML (51; the other is in a script, a language the reference doesn't know).
+  At a folded bracket and at 12 ends of wrapped rows: the same, by pixels.
 - **Not checked:** block moves along an indent guide and Current scope's guide against the reference (it draws no
-  guides without a JDK), folded and wrapped lines.
+  guides without a JDK).
+
+#### Hints above the editor
+
+`editor/fragment_hint.rs` in `jolt-editor`, `jolt-syntax/src/constructs.rs`.
+
+- **Works:** lines that are scrolled out of view, with their numbers, colors, icons and arrows, over the tabs. They aren't wrapped.
+  - The declaration or statement that the bracket at the caret closes, 0.3 s after the caret rests; again when its tab is selected.
+  - The first line of the indent guide that the caret has come to.
+  - The first lines of what the fold arrow under the mouse belongs to, with its comments.
+  - Context Info (⌃⇧Q): the function, type or element around the caret, the next one out with each press.
+  - As many lines as there is room for above the editor. None for what the sticky lines show.
+  - The wheel, the mouse over it, a press, a key, an edit and another tab hide it. That of an indent guide stays while the caret does.
+  - What is folded shows below its row, in the same kind of hint.
+- **Differs:**
+  - The fold arrows in the hint are fully drawn. In IntelliJ they are as faint as they were when the mouse came to the gutter.
+  - In Python a fold arrow's lines start at the `def`, in IntelliJ at the body.
+- **Checked** against the reference, by pixels: brackets in JSON at 9 places, by content in Java at 9 places (its banners
+  move the editor down); indent guides; Context Info in HTML; fold arrows; 16 ways to hide it or not; tabs, splits, the find bar, a
+  line wider than the window, wrapped lines, sticky lines, dark. In Jolt only: Rust, Python and a file of 400,000 lines.
+- **Not checked:** code lenses above the line.
 
 #### Usages at the caret
 
@@ -1909,6 +1930,7 @@ chooses its viewer with one.
     Comments, Fold Selection, and the toggle. Fold Code Block folds the block around the caret, and the next one out if
     pressed again, in all languages with braces (Java only in IntelliJ).
   - What is folded shows as the server's text or `...`; a click unfolds it, and hovering it shows its lines.
+  - A bottom arrow whose region starts out of view shows the first lines (see [Hints above the editor](#hints-above-the-editor)).
   - Imports, file headers and some of Markdown and HTML are folded in a newly opened file. Settings | Editor | General |
     Code Folding says what, and has the arrows' options.
   - What is folded or unfolded by hand stays so when the file is opened again, also if it was changed elsewhere, as far as the
@@ -1920,7 +1942,6 @@ chooses its viewer with one.
 - **Missing:**
   - Java's one-line methods, closures, generic parameters and I18n strings; Markdown's table of contents and `<details>`;
     HTML entities by name other than the basic ones. The Java and JSON groups on the settings page.
-  - The hint with a region's first lines at its bottom arrow.
 - **Differs:**
   - Left and Right step over folded text at once. In IntelliJ the caret goes through each character of the placeholder, and a press
     inside it shows the caret there.
