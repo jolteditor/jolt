@@ -23,7 +23,8 @@ use gpui::{
     MouseUpEvent, ParentElement, Pixels, Point, Render, Styled, Window, canvas, div, point, px, quad, size,
 };
 use jolt_ui::animator::Animator;
-use jolt_ui::scrollbar::{self, ScrollRange, Style};
+use jolt_ui::scrollbar::held::{self, Held, HeldBar, Parts};
+use jolt_ui::scrollbar::{self, ScrollRange, ScrollTo, Style};
 use jolt_ui::{ActiveTheme, hsla};
 
 use crate::settings::CodeEditingSettings;
@@ -59,8 +60,6 @@ pub struct StripeMark {
     pub thin: bool,
     pub layer: i32,
 }
-
-type ScrollTo = Rc<dyn Fn(Pixels, &mut Window, &mut App)>;
 
 /// Collect timer updates independently of paints when the display link stops.
 #[cfg(feature = "debug-port")]
@@ -100,9 +99,7 @@ pub struct ErrorStripe {
     mouse_over: bool,
     /// The pointer is over the thumb's rows (the legacy style's hover).
     over_thumb: bool,
-    drag: Option<f32>,
-    paging: Option<(bool, Point<Pixels>)>,
-    paging_scroll: Option<Pixels>,
+    held: Held,
     /// Where the button went down, until it moves.
     pressed: Option<Point<Pixels>>,
     last: Rc<Cell<(Pixels, Bounds<Pixels>)>>,
@@ -138,9 +135,7 @@ impl ErrorStripe {
             expand_epoch: 0,
             mouse_over: false,
             over_thumb: false,
-            drag: None,
-            paging: None,
-            paging_scroll: None,
+            held: Held::default(),
             pressed: None,
             last: Rc::new(Cell::new((px(-1.), Bounds::default()))),
             marks: Rc::default(),
@@ -198,7 +193,7 @@ impl ErrorStripe {
         self.fade_epoch += 1;
         let epoch = self.fade_epoch;
         self.fade = 0.;
-        if self.over_thumb || self.drag.is_some() {
+        if self.over_thumb || self.held.is_dragging() {
             return;
         }
         // ButtonlessScrollBarUI.initRegularThumbAnimator uses FRAMES_COUNT * 50 ms.
@@ -243,7 +238,7 @@ impl ErrorStripe {
     fn schedule_fade(&mut self, cx: &mut Context<Self>) {
         self.fade_epoch += 1;
         let epoch = self.fade_epoch;
-        if self.mouse_over || self.drag.is_some() {
+        if self.mouse_over || self.held.is_dragging() {
             return;
         }
         cx.spawn(async move |this, cx| {
@@ -336,74 +331,31 @@ impl ErrorStripe {
             self.restart_regular_animator(cx);
         }
     }
+}
 
-    fn mouse_down(&mut self, position: Point<Pixels>, geometry: &Geometry, window: &mut Window, cx: &mut Context<Self>) {
-        match geometry.thumb {
-            Some(thumb) if thumb.contains(&position) => self.drag = Some(f32::from(position.y - thumb.origin.y)),
-            thumb => {
-                // A press on the track pages toward it, repeating (macOS "jump to the next page").
-                let reversed = match thumb {
-                    Some(thumb) => position.y < thumb.origin.y,
-                    None => position.y < geometry.track.center().y,
-                };
-                self.page(reversed, window, cx);
-                self.paging = Some((reversed, position));
-                self.start_paging_timer(cx);
-            }
-        }
+impl HeldBar for ErrorStripe {
+    fn held(&mut self) -> &mut Held {
+        &mut self.held
     }
 
-    fn page(&self, reversed: bool, window: &mut Window, cx: &mut App) {
-        let range = self.range.get();
-        let delta = (self.block)(range, reversed);
-        let target = if reversed { range.offset - delta } else { range.offset + delta };
-        let target = target.clamp(px(0.), range.max_offset());
-        if target != range.offset {
-            (self.scroll_to)(target, window, cx);
-        }
+    fn parts(&self, cx: &App) -> Parts {
+        Geometry::new(self.last.get().1, self.range.get(), self.expand, scrollbar::style(cx), self.mirrored).parts()
     }
 
-    fn start_paging_timer(&self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let mut delay = 300;
-            loop {
-                cx.background_executor().timer(Duration::from_millis(delay)).await;
-                delay = 60;
-                let more = this
-                    .update(cx, |this, cx| {
-                        let Some((reversed, mouse)) = this.paging else { return false };
-                        let geometry = Geometry::new(this.last.get().1, this.range.get(), this.expand, scrollbar::style(cx), this.mirrored);
-                        let Some(thumb) = geometry.thumb else { return false };
-                        let past = if reversed { mouse.y < thumb.origin.y } else { mouse.y > thumb.bottom() };
-                        if past {
-                            let range = this.range.get();
-                            let delta = (this.block)(range, reversed);
-                            let target = if reversed { range.offset - delta } else { range.offset + delta };
-                            this.paging_scroll = Some(target.clamp(px(0.), range.max_offset()));
-                            cx.notify();
-                        }
-                        past
-                    })
-                    .unwrap_or(false);
-                if !more {
-                    break;
-                }
-            }
-        })
-        .detach();
+    fn scrolled(&self) -> ScrollRange {
+        self.range.get()
     }
 
-    fn drag_to(&mut self, position: Point<Pixels>, geometry: &Geometry, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(offset), Some(thumb)) = (self.drag, geometry.thumb) else { return };
-        let track = geometry.track;
-        let thumb_max = f32::from(track.size.height - thumb.size.height);
-        let pos = (f32::from(position.y - track.origin.y) - offset).clamp(0., thumb_max);
-        let range = self.range.get();
-        let value_max = f32::from(range.max_offset());
-        // `BasicScrollBarUI.TrackListener`: the end of the track is the end of the range.
-        let value = if pos >= thumb_max { value_max } else { (pos / thumb_max * value_max).round() };
+    fn page_length(&self, range: ScrollRange, reversed: bool) -> Pixels {
+        (self.block)(range, reversed)
+    }
+
+    fn scroll(&self) -> ScrollTo {
+        self.scroll_to.clone()
+    }
+
+    fn thumb_dragged(&mut self, cx: &mut Context<Self>) {
         self.brighten(cx);
-        (self.scroll_to)(px(value), window, cx);
     }
 }
 
@@ -456,6 +408,11 @@ impl Geometry {
         });
         Self { track: bounds, thumb, fill }
     }
+
+    fn parts(&self) -> Parts {
+        let along = |bounds: Bounds<Pixels>| (f32::from(bounds.origin.y), f32::from(bounds.size.height));
+        Parts { track: along(self.track), thumb: self.thumb.map(along) }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -467,11 +424,7 @@ struct Colors {
 }
 
 impl Render for ErrorStripe {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(target) = self.paging_scroll.take() {
-            let scroll_to = self.scroll_to.clone();
-            cx.defer_in(window, move |_, window, cx| scroll_to(target, window, cx));
-        }
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         // The editor color scheme's `ScrollBar.Mac` colors (`ColorKey.FUNCTION_KEY`).
         let color = |key: &str, dark: u32| {
@@ -502,10 +455,9 @@ impl Render for ErrorStripe {
                     let range = range.get();
                     let geometry = Geometry::new(bounds, range, expand, style, mirrored);
                     // A scroll or a resize brightens the thumb (the adjustment and resize listeners).
-                    let (last_offset, last_bounds) = last.get();
+                    let (last_offset, last_bounds) = last.replace((range.offset, bounds));
                     if last_offset != range.offset || last_bounds.size.height != bounds.size.height {
                         let first = last_offset < px(0.);
-                        last.set((range.offset, bounds));
                         let entity = entity.clone();
                         // The first layout blinks the thumb too (`installUI`).
                         let _ = first;
@@ -544,12 +496,10 @@ impl Render for ErrorStripe {
                         handler.update(cx, |this, cx| {
                             let moved = |from: Point<Pixels>| (event.position - from).magnitude() > f64::from(CLICK_SLOP);
                             this.pressed = this.pressed.filter(|from| !moved(*from));
-                            if this.drag.is_some() && event.pressed_button == Some(MouseButton::Left) {
-                                this.drag_to(event.position, &geometry, window, cx);
-                            } else {
-                                if let Some((_, mouse)) = this.paging.as_mut() {
-                                    *mouse = event.position;
-                                }
+                            if event.pressed_button.is_some_and(held::takes) {
+                                this.drag(f32::from(event.position.y), geometry.parts(), window, cx);
+                            }
+                            if !this.held.is_dragging() {
                                 this.hover(bounds.contains(&event.position), cx);
                                 let on_thumb = geometry.thumb.is_some_and(|thumb| thumb.contains(&event.position));
                                 this.thumb_hover(on_thumb, cx);
@@ -558,28 +508,30 @@ impl Render for ErrorStripe {
                     });
                     let handler = entity.clone();
                     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                        if phase != DispatchPhase::Bubble || event.button != MouseButton::Left || !bounds.contains(&event.position) {
+                        if phase != DispatchPhase::Bubble || !held::takes(event.button) || !bounds.contains(&event.position) {
                             return;
                         }
                         // The strip always takes the press (`alwaysPaintThumb` makes `contains` true).
                         let geometry = Geometry::new(bounds, range, expand, style, mirrored);
                         handler.update(cx, |this, cx| {
-                            this.pressed = Some(event.position);
-                            this.mouse_down(event.position, &geometry, window, cx);
+                            let is_middle = event.button == MouseButton::Middle;
+                            this.pressed = (!is_middle).then_some(event.position);
+                            // `getSupportsAbsolutePositioning`: the middle button jumps, on every system.
+                            let jumps = is_middle || scrollbar::jumps_to_spot(cx);
+                            this.press(f32::from(event.position.y), geometry.parts(), jumps, window, cx);
                         });
                         cx.stop_propagation();
                     });
                     let handler = entity.clone();
                     window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                        if phase != DispatchPhase::Bubble {
+                        if phase != DispatchPhase::Bubble || event.button == MouseButton::Right {
                             return;
                         }
                         handler.update(cx, |this, cx| {
                             if this.pressed.take().is_some() && event.button == MouseButton::Left {
                                 cx.emit(StripeClicked(f32::from(event.position.y - bounds.origin.y)));
                             }
-                            let was_dragging = this.drag.take().is_some();
-                            this.paging = None;
+                            let was_dragging = this.held.release();
                             if was_dragging && !this.mouse_over {
                                 this.schedule_fade(cx);
                             }

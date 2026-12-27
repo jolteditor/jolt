@@ -35,6 +35,9 @@ use jolt_theme::Color;
 
 use crate::{ActiveTheme, Theme, hsla};
 
+pub mod held;
+use held::{Held, HeldBar, Parts};
+
 /// `MacScrollBarUI`'s thickness: 14, and 11 for a collapsed overlay track.
 pub const THICKNESS: Pixels = px(14.);
 /// `UIUtil.getScrollBarWidth`: the look and feel's `ScrollBar.width` (Aqua's, or Metal's under `IdeaLaf`), more than the bar has.
@@ -73,6 +76,8 @@ pub enum Style {
 
 struct CurrentStyle {
     style: Style,
+    /// Whether a click beside the thumb brings it there.
+    jumps: bool,
     /// Whether it stays, whatever the system prefers.
     fixed: bool,
 }
@@ -84,8 +89,13 @@ pub fn style(cx: &App) -> Style {
     cx.try_global::<CurrentStyle>().map_or(Style::Overlay, |current| current.style)
 }
 
+/// Whether a click beside the thumb jumps to that spot rather than to the next page (`MacScrollBarUI.Behavior`), as set in macOS.
+pub fn jumps_to_spot(cx: &App) -> bool {
+    cx.try_global::<CurrentStyle>().is_some_and(|current| current.jumps)
+}
+
 /// Follows the system's scroll bar style (`MacScrollBarUI.CURRENT_STYLE`), which changes when a
-/// mouse is attached or the setting changes.
+/// mouse is attached or the setting changes, and what a click beside the thumb does (`CURRENT_BEHAVIOR`).
 pub fn watch_style(cx: &mut App) {
     // `JOLT_SCROLLBAR_STYLE=legacy|overlay` fixes the style, for development.
     let forced = match std::env::var("JOLT_SCROLLBAR_STYLE").as_deref() {
@@ -94,10 +104,10 @@ pub fn watch_style(cx: &mut App) {
         _ => None,
     };
     if let Some(style) = forced {
-        cx.set_global(CurrentStyle { style, fixed: true });
+        cx.set_global(CurrentStyle { style, jumps: prefers_jumps(), fixed: true });
         return;
     }
-    cx.set_global(CurrentStyle { style: preferred_style(), fixed: false });
+    cx.set_global(CurrentStyle { style: preferred_style(), jumps: prefers_jumps(), fixed: false });
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -105,9 +115,9 @@ pub fn watch_style(cx: &mut App) {
                 if cx.global::<CurrentStyle>().fixed {
                     return true;
                 }
-                let style = preferred_style();
-                if style != self::style(cx) {
-                    cx.set_global(CurrentStyle { style, fixed: false });
+                let (style, jumps) = (preferred_style(), prefers_jumps());
+                if style != self::style(cx) || jumps != jumps_to_spot(cx) {
+                    cx.set_global(CurrentStyle { style, jumps, fixed: false });
                     cx.refresh_windows();
                 }
                 false
@@ -132,6 +142,18 @@ fn preferred_style() -> Style {
     Style::Legacy
 }
 
+/// "Click in the scroll bar to: Jump to the spot that's clicked" (`MacScrollbarPreferences.isJumpToSpot`).
+#[cfg(target_os = "macos")]
+fn prefers_jumps() -> bool {
+    use objc2_foundation::{NSString, NSUserDefaults};
+    NSUserDefaults::standardUserDefaults().boolForKey(&NSString::from_str("AppleScrollerPagingBehavior"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn prefers_jumps() -> bool {
+    false
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Axis {
     Vertical,
@@ -152,7 +174,7 @@ impl ScrollRange {
     }
 }
 
-type ScrollTo = Rc<dyn Fn(Pixels, &mut Window, &mut App)>;
+pub type ScrollTo = Rc<dyn Fn(Pixels, &mut Window, &mut App)>;
 
 /// A scroll bar. The owner keeps it as a child view and writes the range into [`Scrollbar::range`]
 /// before the bar paints (for example while painting its content).
@@ -171,22 +193,13 @@ pub struct Scrollbar {
     thumb: TwoWayAnimator,
     track_hovered: bool,
     hide_requests: usize,
-    drag: Option<f32>,
-    paging: Option<Paging>,
-    /// A page the scroll timer asked for, done at the next render (which has a window).
-    paging_scroll: Option<Pixels>,
+    held: Held,
     /// The offset and track bounds at the last paint, to notice moves as `updateThumbBounds` does.
     last: Rc<Cell<(Pixels, Bounds<Pixels>)>>,
     /// The modality the bar was made in (`ModalityState.defaultModalityState`, which
     /// `MacScrollBarAnimationBehavior` hides the thumb in): while a dialog over it is open, the
     /// thumb stays shown.
     modality: usize,
-}
-
-#[derive(Clone, Copy)]
-struct Paging {
-    reversed: bool,
-    mouse: Point<Pixels>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -210,9 +223,7 @@ impl Scrollbar {
             thumb: TwoWayAnimator::new(150, 125, 300, 125),
             track_hovered: false,
             hide_requests: 0,
-            drag: None,
-            paging: None,
-            paging_scroll: None,
+            held: Held::default(),
             last: Rc::new(Cell::new((px(-1.), Bounds::default()))),
             modality: crate::dialog::modal_dialogs(),
         }
@@ -230,7 +241,7 @@ impl Scrollbar {
 
     /// `JScrollBar.getValueIsAdjusting`: whether the thumb is being dragged.
     pub fn is_adjusting(&self) -> bool {
-        self.drag.is_some()
+        self.held.is_dragging()
     }
 
     /// `MacScrollBarAnimationBehavior.onThumbMove`: the content moved, so show the thumb at once
@@ -353,103 +364,23 @@ impl Scrollbar {
         style == Style::Legacy || (self.track.value() > 0. && self.thumb.value() > 0.)
     }
 
-    fn mouse_down(&mut self, position: Point<Pixels>, geometry: &Geometry, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Whether a press at `position` is the bar's. One on a bar that doesn't show goes to the content under it
+    /// (`passMouseEventThroughInvisibleScrollbar`).
+    fn takes_press(&self, position: Point<Pixels>, geometry: &Geometry, cx: &App) -> bool {
         if self.tabs && geometry.thumb.is_none() {
             return false;
         }
         let style = style(cx);
         let thumb_shown = style == Style::Legacy || self.thumb.value() > 0.;
-        let on_thumb = geometry.thumb.is_some_and(|thumb| thumb.contains(&position));
-        if !self.track_clickable(style) && !(thumb_shown && on_thumb) {
-            // Clicks through an invisible bar reach the content.
-            return false;
-        }
-        if let (true, Some(thumb)) = (on_thumb, geometry.thumb) {
-            self.drag = Some(self.along(position) - self.along(thumb.origin));
-        } else if geometry.track.contains(&position) {
-            // macOS "click in the scroll bar to jump to the next page", the default.
-            let thumb_start = geometry.thumb.map(|thumb| self.along(thumb.origin));
-            let reversed = match thumb_start {
-                Some(start) => self.along(position) < start,
-                None => self.along(position) < self.along(geometry.track.center()),
-            };
-            self.page(reversed, window, cx);
-            self.paging = Some(Paging { reversed, mouse: position });
-            self.start_paging_timer(cx);
-        }
-        true
+        self.track_clickable(style) || thumb_shown && geometry.thumb.is_some_and(|thumb| thumb.contains(&position))
     }
 
+    /// A place along the bar.
     fn along(&self, point: Point<Pixels>) -> f32 {
         f32::from(match self.axis {
             Axis::Vertical => point.y,
             Axis::Horizontal => point.x,
         })
-    }
-
-    /// `Listener.scroll`: by the block increment, the visible length.
-    fn page(&self, reversed: bool, window: &mut Window, cx: &mut App) {
-        let range = self.range.get();
-        let delta = if reversed { -range.viewport } else { range.viewport };
-        let target = (range.offset + delta).clamp(px(0.), range.max_offset());
-        if target != range.offset {
-            (self.scroll_to)(target, window, cx);
-        }
-    }
-
-    /// The scroll timer: after 300ms, a page every 60ms while the pointer stays past the thumb.
-    fn start_paging_timer(&self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let mut delay = 300;
-            loop {
-                cx.background_executor().timer(Duration::from_millis(delay)).await;
-                delay = 60;
-                let more = this
-                    .update(cx, |this, cx| {
-                        let Some(paging) = this.paging else { return false };
-                        let geometry = Geometry::new(this.last.get().1, this.axis, this.range.get(), this.track.value());
-                        let Some(thumb) = geometry.thumb else { return false };
-                        let mouse = this.along(paging.mouse);
-                        let start = this.along(thumb.origin);
-                        let end = start
-                            + f32::from(match this.axis {
-                                Axis::Vertical => thumb.size.height,
-                                Axis::Horizontal => thumb.size.width,
-                            });
-                        let past = if paging.reversed { mouse < start } else { mouse > end };
-                        if past {
-                            let range = this.range.get();
-                            let delta = if paging.reversed { -range.viewport } else { range.viewport };
-                            this.paging_scroll = Some((range.offset + delta).clamp(px(0.), range.max_offset()));
-                            cx.notify();
-                        }
-                        past
-                    })
-                    .unwrap_or(false);
-                if !more {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn drag_to(&mut self, position: Point<Pixels>, geometry: &Geometry, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(offset), Some(thumb)) = (self.drag, geometry.thumb) else { return };
-        let track_start = self.along(geometry.track.origin);
-        let (track_len, thumb_len) = match self.axis {
-            Axis::Vertical => (geometry.track.size.height, thumb.size.height),
-            Axis::Horizontal => (geometry.track.size.width, thumb.size.width),
-        };
-        let thumb_min = track_start;
-        let thumb_max = track_start + f32::from(track_len - thumb_len);
-        let pos = (self.along(position) - offset).clamp(thumb_min, thumb_max);
-        let range = self.range.get();
-        let value_max = f32::from(range.max_offset());
-        // `setValueFrom`: the end of the track is the end of the range; elsewhere, proportional.
-        let value = if pos >= thumb_max { value_max } else { convert(value_max, pos - thumb_min, thumb_max - thumb_min) };
-        self.thumb_moved(cx);
-        (self.scroll_to)(px(value), window, cx);
     }
 
     /// `ScrollBarPainter`'s colors: the editor color scheme's for editor scroll bars, else the
@@ -612,6 +543,19 @@ impl Geometry {
         Self { track, thumb: thumb.flatten() }
     }
 
+    fn parts(&self, axis: Axis) -> Parts {
+        let along = |bounds: Bounds<Pixels>| match axis {
+            Axis::Vertical => (f32::from(bounds.origin.y), f32::from(bounds.size.height)),
+            Axis::Horizontal => (f32::from(bounds.origin.x), f32::from(bounds.size.width)),
+        };
+        Parts { track: along(self.track), thumb: self.thumb.map(along) }
+    }
+
+    /// Whether the mouse is over what shows that it is: the thumb of a tabs' bar, the track of others.
+    fn is_hovered(&self, mouse: Point<Pixels>, tabs: bool) -> bool {
+        if tabs { self.thumb.is_some_and(|thumb| thumb.contains(&mouse)) } else { self.track.contains(&mouse) }
+    }
+
     /// `DefaultScrollBarUI.paint(painter)`: the painted part of `bounds`, narrower by the track
     /// offset while the track is collapsed (`getTrackOffset`).
     fn painted(bounds: Bounds<Pixels>, axis: Axis, track_frame: f32, style: Style) -> Bounds<Pixels> {
@@ -646,12 +590,35 @@ impl Geometry {
     }
 }
 
+impl HeldBar for Scrollbar {
+    fn held(&mut self) -> &mut Held {
+        &mut self.held
+    }
+
+    fn parts(&self, _: &App) -> Parts {
+        Geometry::new(self.last.get().1, self.axis, self.range.get(), self.track.value()).parts(self.axis)
+    }
+
+    fn scrolled(&self) -> ScrollRange {
+        self.range.get()
+    }
+
+    /// The visible length.
+    fn page_length(&self, range: ScrollRange, _: bool) -> Pixels {
+        range.viewport
+    }
+
+    fn scroll(&self) -> ScrollTo {
+        self.scroll_to.clone()
+    }
+
+    fn thumb_dragged(&mut self, cx: &mut Context<Self>) {
+        self.thumb_moved(cx);
+    }
+}
+
 impl Render for Scrollbar {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(target) = self.paging_scroll.take() {
-            let scroll_to = self.scroll_to.clone();
-            cx.defer_in(window, move |_, window, cx| scroll_to(target, window, cx));
-        }
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
         let axis = self.axis;
         let range = self.range.clone();
@@ -727,47 +694,52 @@ impl Render for Scrollbar {
                     }
 
                     let handler_entity = entity.clone();
-                    let hover = hitbox.clone();
+                    let (hover, press_hitbox) = (hitbox.clone(), hitbox.clone());
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase != DispatchPhase::Bubble {
                             return;
                         }
                         let geometry = Geometry::new(bounds, axis, range, track_frame);
                         handler_entity.update(cx, |this, cx| {
-                            if this.drag.is_some() && event.pressed_button == Some(MouseButton::Left) {
-                                this.drag_to(event.position, &geometry, window, cx);
-                            } else {
-                                if let Some(paging) = this.paging.as_mut() {
-                                    paging.mouse = event.position;
-                                }
-                                let over = if tabs {
-                                    geometry.thumb.is_some_and(|t| t.contains(&event.position))
-                                } else {
-                                    geometry.track.contains(&event.position)
-                                };
-                                this.track_hover(over && hover.is_hovered(window), cx);
+                            if event.pressed_button.is_some_and(held::takes) {
+                                this.drag(this.along(event.position), geometry.parts(axis), window, cx);
+                            }
+                            if !this.held.is_dragging() {
+                                this.track_hover(geometry.is_hovered(event.position, tabs) && hover.is_hovered(window), cx);
                             }
                         });
                     });
                     let handler_entity = entity.clone();
                     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                        if phase != DispatchPhase::Bubble || event.button != MouseButton::Left || !hitbox.is_hovered(window) {
+                        if phase != DispatchPhase::Bubble || !press_hitbox.is_hovered(window) {
                             return;
                         }
                         let geometry = Geometry::new(bounds, axis, range, track_frame);
-                        let handled = handler_entity.update(cx, |this, cx| this.mouse_down(event.position, &geometry, window, cx));
-                        if handled {
+                        handler_entity.update(cx, |this, cx| {
+                            if !this.takes_press(event.position, &geometry, cx) {
+                                return;
+                            }
+                            // The right button does nothing on a bar, nor to what is under it.
                             cx.stop_propagation();
-                        }
+                            if held::takes(event.button) && geometry.track.contains(&event.position) {
+                                let jumps = match cfg!(target_os = "macos") {
+                                    true => jumps_to_spot(cx),
+                                    false => event.button == MouseButton::Middle,
+                                };
+                                this.press(this.along(event.position), geometry.parts(axis), jumps, window, cx);
+                            }
+                        });
                     });
                     let handler_entity = entity.clone();
-                    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                        if phase != DispatchPhase::Bubble {
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Bubble || event.button == MouseButton::Right {
                             return;
                         }
-                        handler_entity.update(cx, |this, _| {
-                            this.drag = None;
-                            this.paging = None;
+                        let geometry = Geometry::new(bounds, axis, range, track_frame);
+                        handler_entity.update(cx, |this, cx| {
+                            if this.held.release() {
+                                this.track_hover(geometry.is_hovered(event.position, tabs) && hitbox.is_hovered(window), cx);
+                            }
                         });
                     });
                 },
@@ -1081,7 +1053,7 @@ mod tests {
     fn nested(style: Style, cx: &mut TestAppContext) -> (Entity<Nested>, VisualTestContext) {
         cx.update(|cx| {
             crate::init("Islands Dark", cx).expect("the theme");
-            cx.set_global(CurrentStyle { style, fixed: true });
+            cx.set_global(CurrentStyle { style, jumps: false, fixed: true });
         });
         let (view, cx) = cx.add_window_view(|_, cx| {
             let (page, pane) = (ScrollHandle::new(), ScrollHandle::new());
@@ -1118,6 +1090,87 @@ mod tests {
         assert_eq!(turn(250., -30., cx), [true, false, false], "the page, with the pane in it");
         assert_eq!(rest(cx), [false; 3]);
         assert_eq!(turn(30., -20., cx), [false, true, false], "the pane");
+    }
+
+    /// A button on the bar of a page of ten views, as wide as the window and as high.
+    #[gpui::test]
+    fn a_button_held_on_a_bar(cx: &mut TestAppContext) {
+        use gpui::Modifiers;
+        let (view, mut cx) = nested(Style::Legacy, cx);
+        let cx = &mut cx;
+        cx.simulate_resize(size(px(300.), px(200.)));
+        cx.run_until_parked_with_frame();
+        let none = Modifiers::none();
+        let offset = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| -f32::from(view.page.0.offset().y));
+        let last = view.read_with(cx, |view, _| f32::from(view.page.0.max_offset().y));
+        let at = |y: f32| point(px(295.), px(y));
+        let wait = |millis: u64, cx: &mut VisualTestContext| {
+            cx.advance_clock(Duration::from_millis(millis));
+            cx.run_until_parked_with_frame();
+        };
+        // Pages until the thumb is under the mouse.
+        cx.simulate_mouse_down(at(90.), MouseButton::Left, none);
+        cx.run_until_parked_with_frame();
+        assert_eq!(offset(cx), 200.);
+        wait(290, cx);
+        assert_eq!(offset(cx), 200., "it waits before the second page");
+        for _ in 0..10 {
+            wait(60, cx);
+        }
+        let stopped = offset(cx);
+        assert!(stopped > 200. && stopped < last, "{stopped}");
+        // Dragged on, it goes on, but not back.
+        cx.simulate_mouse_move(at(20.), MouseButton::Left, none);
+        wait(600, cx);
+        assert_eq!(offset(cx), stopped);
+        cx.simulate_mouse_move(at(150.), MouseButton::Left, none);
+        for _ in 0..12 {
+            wait(60, cx);
+        }
+        let further = offset(cx);
+        assert!(further > stopped, "{further}");
+        // The right button leaves it held, the left one ends it.
+        cx.simulate_mouse_up(at(150.), MouseButton::Right, none);
+        cx.simulate_mouse_move(at(199.), MouseButton::Left, none);
+        cx.simulate_mouse_up(at(199.), MouseButton::Left, none);
+        wait(600, cx);
+        assert_eq!(offset(cx), further);
+        // The thumb goes along with the mouse, to the very start.
+        let thumb = 200. * further / (last + 200.) + 5.;
+        cx.simulate_mouse_down(at(thumb), MouseButton::Left, none);
+        cx.simulate_mouse_move(at(-50.), MouseButton::Left, none);
+        cx.simulate_mouse_up(at(-50.), MouseButton::Left, none);
+        cx.run_until_parked_with_frame();
+        assert_eq!(offset(cx), 0.);
+        // The right one does nothing.
+        cx.simulate_mouse_down(at(150.), MouseButton::Right, none);
+        cx.simulate_mouse_up(at(150.), MouseButton::Right, none);
+        assert_eq!(offset(cx), 0.);
+    }
+
+    /// `isAbsolutePositioning`: the thumb's middle goes to the mouse, and stays with it.
+    #[gpui::test]
+    fn a_click_beside_the_thumb_jumps(cx: &mut TestAppContext) {
+        use gpui::Modifiers;
+        let (view, mut cx) = nested(Style::Legacy, cx);
+        let cx = &mut cx;
+        cx.simulate_resize(size(px(300.), px(200.)));
+        cx.update(|_, cx| cx.set_global(CurrentStyle { style: Style::Legacy, jumps: true, fixed: true }));
+        cx.run_until_parked_with_frame();
+        let none = Modifiers::none();
+        let offset = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| -f32::from(view.page.0.offset().y));
+        let last = view.read_with(cx, |view, _| f32::from(view.page.0.max_offset().y));
+        let at = |y: f32| point(px(295.), px(y));
+        // On macOS as the setting has it, elsewhere the middle button.
+        let button = if cfg!(target_os = "macos") { MouseButton::Left } else { MouseButton::Middle };
+        cx.simulate_mouse_down(at(100.), button, none);
+        cx.run_until_parked_with_frame();
+        let middle = offset(cx);
+        assert!((middle - last / 2.).abs() < 5., "{middle} of {last}");
+        cx.simulate_mouse_move(at(300.), button, none);
+        cx.simulate_mouse_up(at(300.), button, none);
+        cx.run_until_parked_with_frame();
+        assert_eq!(offset(cx), last);
     }
 
     #[gpui::test]
