@@ -749,7 +749,8 @@ Remotes, Actions on Save. The Git log has no header and drags its columns over i
   900 points of it and at 296 of the main window.
 - **Not checked:** the underline of links in tool windows' balloons; dark.
 - **Checked** too, in the reference: with the menu of the ⋮ button open, the buttons still react to the mouse, one click on the close
-  button closes both, and the menu goes when its balloon does.
+  button closes both, and the menu goes when its balloon does. The buttons stay while the mouse is on the part of the menu over the
+  balloon, and go on the rest of it.
 - **Differs:** over a button the mouse is always an arrow (see fork-candidates).
 - **Missing:** balloons past the visible maximum are dropped; the Notifications tool window is
   empty; the balloon's Settings opens an empty page. The "More" link opens a list popup at the mouse; IntelliJ's is a popup menu

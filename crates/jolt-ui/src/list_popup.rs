@@ -626,6 +626,8 @@ pub struct ListPopup {
     on_select: Option<std::rc::Rc<dyn Fn(&SharedString, &mut App)>>,
     /// Takes a key before the list does (`WizardPopup.registerAction`).
     on_key: Option<std::rc::Rc<dyn Fn(&gpui::Keystroke, &mut App) -> bool>>,
+    /// See [`Self::with_on_mouse_move`].
+    on_mouse_move: Option<std::rc::Rc<dyn Fn(Point<Pixels>, &mut App)>>,
     /// The popup menu of the selected row, and what shows it.
     row_menu: Option<RowMenu>,
     context_menu: crate::popup_menu::ContextMenu,
@@ -713,6 +715,7 @@ impl ListPopup {
             selected_button: None,
             on_select: None,
             on_key: None,
+            on_mouse_move: None,
             row_menu: None,
             context_menu: Default::default(),
             pointer: None,
@@ -1037,6 +1040,25 @@ impl ListPopup {
     pub fn with_on_key(mut self, on_key: impl Fn(&gpui::Keystroke, &mut App) -> bool + 'static) -> Self {
         self.on_key = Some(std::rc::Rc::new(on_key));
         self
+    }
+
+    /// `on_mouse_move` hears of each move of the mouse over the popup, with its place on the screen, as a listener of all of
+    /// IntelliJ's windows does (`Toolkit.addAWTEventListener`).
+    pub fn with_on_mouse_move(mut self, on_mouse_move: impl Fn(Point<Pixels>, &mut App) + 'static) -> Self {
+        self.on_mouse_move = Some(std::rc::Rc::new(on_mouse_move));
+        self
+    }
+
+    fn render_mouse_listener(&self) -> Option<impl IntoElement + use<>> {
+        let on_mouse_move = self.on_mouse_move.clone()?;
+        let listen = move |_: gpui::Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    on_mouse_move(window.bounds().origin + event.position, cx);
+                }
+            });
+        };
+        Some(gpui::canvas(|_, _, _| (), listen).absolute().size_0())
     }
 
     /// A right click shows `row_menu` for the selected row.
@@ -2613,6 +2635,7 @@ impl Render for ListPopup {
             // The content's center (the list, which the popup's size can leave room below) and
             // its south (the ad, `setFooterComponent`).
             .children(self.render_scale_fit(cx))
+            .children(self.render_mouse_listener())
             .child(crate::popup_window::bordered(
                 border,
                 div()

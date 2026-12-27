@@ -2485,3 +2485,10 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   `SimpleColoredComponent`. A `HyperlinkLabel`, such as a banner's link in the same color, is underlined.
 - **Jolt:** the same (`status_text.rs`).
 - **Fork:** underline the link under the mouse everywhere.
+
+### A notification's buttons go while its menu is open
+
+- **IntelliJ:** the ⋮ and close buttons show while the mouse is over the balloon's place on the screen (`BalloonImpl.isInside`), so they
+  stay on the part of the ⋮ menu that covers the balloon and go on the rest of it. The ⋮ button doesn't look pressed meanwhile.
+- **Jolt:** the same (`NotificationBalloons::mouse_moved` in `notification_balloon.rs`).
+- **Fork:** the buttons stay as long as the menu is open, with the ⋮ button looking pressed.

@@ -18,15 +18,17 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Bounds, Context, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, Window, canvas, div, point, px, rgba,
+    AnyElement, App, AppContext as _, Bounds, Context, DispatchPhase, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton,
+    MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, canvas,
+    div, point, px, rgba,
 };
 
 use crate::button::Button;
 use crate::html::{self, HtmlStyle};
 use crate::link_label::LinkLabel;
-use crate::list_popup::{ListEntry, ListItem};
+use crate::list_popup::{ListEntry, ListItem, ListPopup};
 use crate::popup_menu::ContextMenu;
 use crate::shadow::{Shadow, gradient_rect};
 use crate::text_metrics::java_string_width;
@@ -454,13 +456,23 @@ struct Balloon {
     id: u64,
     notification: Notification,
     expanded: bool,
+    /// The mouse was over it when it last moved (`BalloonImpl.myLastMoveWasInsideBalloon`).
     hovered: bool,
+    /// The button at the top right that the mouse is over.
+    button: Option<ActionButton>,
     timer: Timer,
     /// Each change of the timer outdates the tasks of the one before.
     generation: u64,
     opacity: f32,
     /// The balloon's bounds in the window, for the "more" popup.
     bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
+}
+
+/// A button at the top right (`BalloonImpl.ActionButton`, of `NotificationBalloonActionProvider`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ActionButton {
+    Close,
+    More,
 }
 
 /// The balloons of a window (`ActionCenterBalloonLayout`): the oldest at the bottom, each newer
@@ -503,6 +515,7 @@ impl NotificationBalloons {
             notification,
             expanded: false,
             hovered: false,
+            button: None,
             timer: Timer::Waiting(delay),
             generation: 0,
             opacity: 1.,
@@ -613,6 +626,85 @@ impl NotificationBalloons {
         cx.notify();
     }
 
+    /// The mouse moved to `position` in the window, over the window itself or over a menu in front of it: it is over a balloon by its
+    /// place alone (`BalloonImpl.isInside`), but over a button only in the balloon's own window.
+    fn mouse_moved(&mut self, position: Option<gpui::Point<Pixels>>, own_window: bool, cx: &mut Context<Self>) {
+        let mut entered = Vec::new();
+        for balloon in &mut self.balloons {
+            let bounds = balloon.bounds.get();
+            let at =
+                position.map(|position| (f32::from(position.x - bounds.left()) - SHADOW, f32::from(position.y - bounds.top()) - SHADOW));
+            let size = (f32::from(bounds.size.width) - 2. * SHADOW, f32::from(bounds.size.height) - 2. * SHADOW);
+            let hovered = at.is_some_and(|at| crate::ide_tooltip::contains((0., 0., size.0, size.1), at));
+            let buttons = [(ActionButton::Close, close_button_bounds()), (ActionButton::More, more_button_bounds())];
+            let over = |bounds| own_window && hovered && at.is_some_and(|at| crate::ide_tooltip::contains(bounds, at));
+            let button = buttons.into_iter().find(|(_, bounds)| over(*bounds)).map(|(button, _)| button);
+            if balloon.button != button {
+                balloon.button = button;
+                cx.notify();
+            }
+            if balloon.hovered != hovered {
+                entered.push((balloon.id, hovered));
+            }
+        }
+        for (id, hovered) in entered {
+            self.hover(id, hovered, cx);
+        }
+    }
+
+    /// The mouse left the window. What is under it in the menu tells whether it is still over the balloon.
+    fn mouse_left(&mut self, cx: &mut Context<Self>) {
+        if !self.menu.is_open() {
+            return self.mouse_moved(None, true, cx);
+        }
+        for balloon in self.balloons.iter_mut().filter(|balloon| balloon.button.is_some()) {
+            balloon.button = None;
+            cx.notify();
+        }
+    }
+
+    /// Follows the mouse in the window (`BalloonImpl.myAwtActivityListener`).
+    fn mouse_listener(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let (moved, left) = (cx.weak_entity(), cx.weak_entity());
+        let listen = move |_: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                // Not of a drag (`MOUSE_DRAGGED`).
+                if phase == DispatchPhase::Capture && event.pressed_button.is_none() {
+                    moved.update(cx, |this, cx| this.mouse_moved(Some(event.position), true, cx)).ok();
+                }
+            });
+            window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    left.update(cx, |this, cx| this.mouse_left(cx)).ok();
+                }
+            });
+        };
+        canvas(|_, _, _| (), listen).absolute().size_0()
+    }
+
+    /// Shows a menu of the balloon's, which goes with it.
+    fn show_menu(
+        &mut self,
+        id: u64,
+        entries: Vec<ListEntry>,
+        position: gpui::Point<Pixels>,
+        on_choose: impl Fn(&mut Self, SharedString, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu_of = id;
+        let (this, own) = (cx.weak_entity(), window.window_handle());
+        let mouse_moved = move |on_screen: gpui::Point<Pixels>, cx: &mut App| {
+            own.update(cx, |_, window, cx| {
+                let position = on_screen - window.bounds().origin;
+                this.update(cx, |this, cx| this.mouse_moved(Some(position), false, cx)).ok();
+            })
+            .ok();
+        };
+        let popup = cx.new(|cx| ListPopup::new(None, entries, cx).with_on_mouse_move(mouse_moved));
+        ContextMenu::show_popup(self, |this| &mut this.menu, popup, position, None, on_choose, window, cx);
+    }
+
     /// `NotificationBalloonActionProvider.showMorePopup`, under the "more" button.
     fn show_more(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(balloon) = self.balloons.iter().find(|balloon| balloon.id == id) else { return };
@@ -625,11 +717,8 @@ impl NotificationBalloons {
             ListEntry::Item(ListItem::new("project", "Don\u{2019}t Show Again For This Project")),
             ListEntry::Item(ListItem::new("app", "Don\u{2019}t Show Again")),
         ];
-        self.menu_of = id;
-        ContextMenu::show_list(
-            self,
-            |this| &mut this.menu,
-            None,
+        self.show_menu(
+            id,
             entries,
             position,
             move |this, chosen, _, cx| {
@@ -672,7 +761,6 @@ impl NotificationBalloons {
             // What is behind it hears nothing of the mouse, nor sets the cursor; its shadow lets the mouse through
             // (`BalloonImpl.MyComponent.contains`).
             .occlude()
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.hover(id, *hovered, cx)))
             // A middle click hides it (`BalloonImpl`'s `isCloseByMouse`).
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.remove(id, cx)))
             .absolute()
@@ -832,7 +920,7 @@ impl NotificationBalloons {
             card = card.child(div().absolute().left(px(*x)).top(px(*y)).child(element));
         }
         if balloon.hovered {
-            card = card.children(self.render_buttons(&geometry, center_x, card_width, fill, id, cx));
+            card = card.children(self.render_buttons(&geometry, center_x, card_width, fill, id, balloon.button, cx));
         }
 
         let bounds = balloon.bounds.clone();
@@ -857,6 +945,7 @@ impl NotificationBalloons {
         card_width: f32,
         fill: Hsla,
         id: u64,
+        over: Option<ActionButton>,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let theme = cx.theme();
@@ -885,37 +974,35 @@ impl NotificationBalloons {
         );
         let hover = theme.color_opt("Notification.iconHoverBackground").unwrap_or_else(|| rgba(0xFFFFFF17).into());
         let button_radius = crate::current_theme::button_radius(theme);
-        let button = |name: &'static str, icon: &'static str, (x, y, w, h): (f32, f32, f32, f32)| {
-            let group = SharedString::from(format!("{name}-{id}"));
+        let button = |button: ActionButton, name: &'static str, icon: &'static str, (x, y, w, h): (f32, f32, f32, f32)| {
             div()
                 .id((name, id))
-                .group(group.clone())
                 .absolute()
                 .left(px(x))
                 .top(px(y))
                 .w(px(w))
                 .h(px(h))
                 // The hover: a rounded square two pixels around the icon.
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(HOVER_BOUNDS.0 - 2.))
-                        .top(px(HOVER_BOUNDS.1 - 2.))
-                        .size(px(ICON_SIZE + 4.))
-                        .rounded(button_radius)
-                        .bg(hover)
-                        .opacity(0.)
-                        .group_hover(group, |style| style.opacity(1.)),
-                )
+                .when(over == Some(button), |element| {
+                    element.child(
+                        div()
+                            .absolute()
+                            .left(px(HOVER_BOUNDS.0 - 2.))
+                            .top(px(HOVER_BOUNDS.1 - 2.))
+                            .size(px(ICON_SIZE + 4.))
+                            .rounded(button_radius)
+                            .bg(hover),
+                    )
+                })
                 .child(div().absolute().left(px(HOVER_BOUNDS.0)).top(px(HOVER_BOUNDS.1)).child(crate::icon(icon)))
         };
         elements.push(
-            button("balloon-close", "expui/general/close.svg", close_button_bounds())
+            button(ActionButton::Close, "balloon-close", "expui/general/close.svg", close_button_bounds())
                 .on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx)))
                 .into_any_element(),
         );
         elements.push(
-            button("balloon-gear", "expui/general/moreVertical.svg", more_button_bounds())
+            button(ActionButton::More, "balloon-gear", "expui/general/moreVertical.svg", more_button_bounds())
                 .on_click(cx.listener(move |this, _, window, cx| this.show_more(id, window, cx)))
                 .into_any_element(),
         );
@@ -952,11 +1039,8 @@ impl NotificationBalloons {
             .enumerate()
             .map(|(index, action)| ListEntry::Item(ListItem::new(index.to_string(), action.text.clone())))
             .collect();
-        self.menu_of = id;
-        ContextMenu::show_list(
-            self,
-            |this| &mut this.menu,
-            None,
+        self.show_menu(
+            id,
             entries,
             position,
             move |this, chosen, window, cx| {
@@ -998,6 +1082,7 @@ impl Render for NotificationBalloons {
             .flex()
             .flex_col()
             .children(balloons)
+            .child(self.mouse_listener(cx))
             .children(self.menu.render(window))
     }
 }
@@ -1021,7 +1106,7 @@ mod tests {
         let center =
             |(x, y, width, height): (f32, f32, f32, f32)| bounds.origin + point(px(SHADOW + x + width / 2.), px(SHADOW + y + height / 2.));
         cx.simulate_mouse_move(bounds.center(), None, Modifiers::default());
-        cx.run_until_parked();
+        cx.simulate_mouse_move(center(more_button_bounds()), None, Modifiers::default());
         cx.simulate_click(center(more_button_bounds()), Modifiers::default());
         cx.run_until_parked();
         assert_eq!(cx.windows().len(), 2, "the menu shows");
@@ -1056,5 +1141,41 @@ mod tests {
         }
         assert!(balloons.read_with(cx, |balloons, _| balloons.is_empty()));
         assert_eq!(cx.windows().len(), 1, "the menu went with it");
+    }
+
+    /// The buttons stay while the mouse is over the balloon's place, though the menu is in front of it (`BalloonImpl.isInside`).
+    #[gpui::test]
+    fn buttons_show_through_the_menu(cx: &mut TestAppContext) {
+        let (balloons, close, cx) = with_menu_open(cx);
+        let seen =
+            |cx: &mut VisualTestContext| balloons.read_with(cx, |balloons, _| (balloons.balloons[0].hovered, balloons.balloons[0].button));
+        assert_eq!(seen(cx), (true, Some(ActionButton::More)));
+        cx.simulate_event(MouseExitEvent { position: close, pressed_button: None, modifiers: Modifiers::default() });
+        assert_eq!(seen(cx), (true, None), "it is on the menu now");
+        let own = cx.update(|window, _| window.window_handle());
+        let menu = cx.windows().into_iter().find(|window| *window != own).expect("the menu");
+        let origin = |window: gpui::AnyWindowHandle, cx: &mut VisualTestContext| {
+            window.update(cx, |_, window, _| window.bounds().origin).expect("a window")
+        };
+        let offset = origin(own, cx) - origin(menu, cx);
+        let card = balloons.read_with(cx, |balloons, _| balloons.balloons[0].bounds.get()).inset(px(SHADOW));
+        let corner = card.bottom_right() - point(px(4.), px(4.));
+        let outside = [corner + point(px(20.), px(0.)), corner + point(px(0.), px(20.))];
+        for (position, hovered) in [(corner, true), (outside[0], false), (corner, true), (outside[1], false)] {
+            VisualTestContext::from_window(menu, cx).simulate_mouse_move(position + offset, None, Modifiers::default());
+            assert_eq!(seen(cx), (hovered, None), "at {position:?}");
+        }
+    }
+
+    /// Without a menu, they go as the mouse leaves the window.
+    #[gpui::test]
+    fn buttons_go_with_the_mouse(cx: &mut TestAppContext) {
+        let (balloons, close, cx) = with_menu_open(cx);
+        balloons.update(cx, |balloons, cx| balloons.menu.close(cx));
+        cx.run_until_parked();
+        cx.simulate_mouse_move(close, None, Modifiers::default());
+        assert_eq!(balloons.read_with(cx, |balloons, _| balloons.balloons[0].button), Some(ActionButton::Close));
+        cx.simulate_event(MouseExitEvent { position: close, pressed_button: None, modifiers: Modifiers::default() });
+        assert!(!balloons.read_with(cx, |balloons, _| balloons.balloons[0].hovered));
     }
 }
