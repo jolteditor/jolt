@@ -403,7 +403,6 @@ After a release, `canary.yml` and `published.yml` start the workflows of
 
 - **A welcome screen.** Without a project on the command line, Jolt opens the last one, or asks for a folder if there is
   none.
-- **Opening folders from the Finder**, and with Jolt's icon in the Dock (`on_open_urls`).
 - **The `jolt` command** on macOS and Windows, where nothing puts it in the `PATH`.
 - **Linux with a graphics card.** Jolt was only tried in a virtual machine that draws without one (`docs/features.md`, "Linux: Wayland
   and X11").

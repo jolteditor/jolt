@@ -39,6 +39,7 @@ mod editor_actions;
 mod editor_area;
 mod editor_config;
 mod encodings;
+mod external_files;
 mod file_documentation;
 mod file_path_popup;
 mod file_structure_popup;
@@ -132,6 +133,7 @@ pub use bookmarks::BookmarkType;
 pub use commit_view::VcsSettings;
 pub use dialogs::use_test_trash;
 pub use editor_area::breadcrumbs::place_breadcrumbs;
+pub use external_files::{ExternalPath, Origin, open_external, show_error, show_last_project};
 pub use workbench::app_updates::{check_for_updates, check_for_updates_over, tell_update_failed, updates_itself};
 pub use workbench::{Workbench, choose_frame_option, frame_option, save_all};
 
@@ -203,6 +205,7 @@ pub fn init(cx: &mut App) {
     });
     editor_config::install();
     encodings::install(cx);
+    external_files::init(cx);
     actions_on_save::init(cx);
     jolt_ui::tree::bind_keys(cx);
     jolt_ui::list_selection::bind_keys(cx);
@@ -353,15 +356,15 @@ pub(crate) fn window_buttons_inset(height: gpui::Pixels) -> gpui::Pixels {
     (height + px(2. * WINDOW_BUTTON_SPACING / jolt_ui::ide_scale::factor())).ceil()
 }
 
-/// The projects on their way to a window: asked about, or their window opening.
+/// The projects on their way to a window: asked about, or their window opening. Each keeps what is here until then.
 #[derive(Default)]
-struct Opening(usize);
+struct Opening(Vec<std::rc::Weak<()>>);
 
 impl gpui::Global for Opening {}
 
 /// Whether a project is about to open: the app doesn't quit without a window then.
 pub fn is_opening(cx: &App) -> bool {
-    cx.try_global::<Opening>().is_some_and(|opening| opening.0 > 0)
+    cx.try_global::<Opening>().is_some_and(|opening| opening.0.iter().any(|project| project.strong_count() > 0))
 }
 
 /// Opens a window for the project at `root` (`ProjectManagerImpl.openProjectAsync`), once the user
@@ -376,16 +379,19 @@ pub fn open_project(
 ) {
     let parent = cx.active_window().and_then(|window| window.update(cx, |_, window, _| window.bounds()).ok());
     let path = root.clone();
+    let on_its_way = std::rc::Rc::new(());
+    let opening = &mut cx.default_global::<Opening>().0;
+    opening.retain(|project| project.strong_count() > 0);
+    opening.push(std::rc::Rc::downgrade(&on_its_way));
     let answered = move |opens: bool, cx: &mut App| {
         if !opens {
             return;
         }
-        cx.default_global::<Opening>().0 += 1;
         let window = open_window(path, focus, cx);
         cx.spawn(async move |cx| {
             let result = window.await.and_then(|window| window.update(cx, opened));
+            drop(on_its_way);
             cx.update(|cx| {
-                cx.default_global::<Opening>().0 -= 1;
                 if let Err(error) = result {
                     log::error!("cannot open the project: {error:#}");
                     if cx.windows().is_empty() {

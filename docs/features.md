@@ -122,6 +122,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Notifications](#notifications) | Balloons for events and errors | Partial |
 | [Crash reports](#crash-reports) | What happened, a report for GitHub, and a restart | Partial |
 | [Log file](#log-file) | What Jolt logs, and Show Log in Finder | Partial |
+| [Opening from outside](#opening-from-outside) | The `jolt` command, the Finder and the Dock, and one Jolt for all of them | Partial |
 | [Trusted projects](#trusted-projects) | The trust question, safe mode and its banner | Partial |
 | [Recent projects](#recent-projects) | Opening and switching projects | Partial |
 | [Compact mode](#compact-mode) | Denser toolbars, tabs and tool windows | Partial |
@@ -1193,6 +1194,22 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
   - Help | Show Log in Finder (Explorer, or the file manager).
   - A build from source also logs to its terminal, and so does any with `RUST_LOG`, which sets the levels as well.
 - **Missing:** Help | Collect Logs and Diagnostic Data, Debug Log Settings, and the freezes and memory use that IntelliJ logs.
+
+#### Opening from outside
+
+- **Works:**
+  - `jolt [--line N] [--column N] PATH…` in a terminal opens folders as projects, and files in the project that has them, else in
+    the one last used, else in the project they are in on disk (`CommandLineProcessor`). A path that isn't there is told in a
+    dialog and in the terminal. `jolt` alone opens the folder it is started in, or shows Jolt.
+  - Only one Jolt runs. Another start hands its command line to it (`DirectoryLock`, `crates/jolt/src/instance.rs`). If it doesn't
+    answer within 5 seconds, a dialog tells so. Stable and canary run beside each other.
+  - An installed Jolt doesn't keep the terminal: the command ends once Jolt has the paths or goes on by itself.
+  - macOS: Open With in the Finder, and folders and files dropped on the icon, also as what Jolt starts with. Of several folders the
+    first opens, as in IntelliJ.
+  - Tools | Create Command-Line Launcher tells which folder to add to the `PATH`, or that the command is there.
+- **Missing:** the options `--wait` (for `EDITOR`), `--edit`, `--temp-project`, and the commands `diff` and `merge`. On Wayland the running Jolt may only
+  ask for attention instead of coming to the front, as the other one's activation token isn't handed over.
+- **Differs:** a file after a folder may also be named from that folder: `jolt project src/main.rs`.
 
 #### Trusted projects
 

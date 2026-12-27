@@ -10,6 +10,7 @@ publish.workspace = true
 chrono.workspace = true
 dunce.workspace = true
 env_logger.workspace = true
+futures = "0.3"
 gpui.workspace = true
 gpui_platform.workspace = true
 image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
@@ -25,6 +26,7 @@ jolt-ui.workspace = true
 jolt-update.workspace = true
 jolt-workbench.workspace = true
 log.workspace = true
+percent-encoding = "2"
 serde_json.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -34,7 +36,14 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_System_SystemInformation"] }
+# Sockets with a path, which the standard library has on Unix only.
+uds_windows = "1"
+windows-sys = { version = "0.61", features = [
+    "Wdk_System_SystemServices",
+    "Win32_Foundation",
+    "Win32_System_SystemInformation",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 winresource = "0.1"

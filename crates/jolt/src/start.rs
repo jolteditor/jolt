@@ -5,14 +5,16 @@ use std::path::{Path, PathBuf};
 /// The folder Jolt was started in, if someone chose it, or else the last project
 /// (`GeneralSettings.isReopenLastProject`). None if there isn't any yet.
 pub fn project() -> Option<PathBuf> {
+    let folder = std::env::current_dir().ok().and_then(|folder| chosen(&folder));
+    let recent = || jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path).find(|path| path.is_dir());
+    folder.or_else(recent)
+}
+
+/// The folder that Jolt was started in, if someone chose it.
+pub fn chosen(folder: &Path) -> Option<PathBuf> {
     let program = std::env::current_exe().ok();
     let program = program.as_deref().and_then(Path::parent);
-    if let Ok(folder) = std::env::current_dir()
-        && is_chosen(&folder, std::env::home_dir().as_deref(), program)
-    {
-        return Some(folder);
-    }
-    jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path).find(|path| path.is_dir())
+    is_chosen(folder, std::env::home_dir().as_deref(), program).then(|| folder.to_owned())
 }
 
 /// Not where an app is started without a terminal: `/` from the Dock, the home folder from a Linux desktop, and the

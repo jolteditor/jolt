@@ -246,11 +246,11 @@ fn message_metrics(cx: &App) -> FontMetrics {
 /// 20 pixels from the button's left edge, grown evenly on both sides. The text's offset is
 /// `UIUtil.getButtonTextHorizontalOffset`'s: `layoutCompoundLabel` centers it in the width less the
 /// right inset, halving the width and the text's width each in whole pixels.
-fn button_width(option: &str, window: &Window, cx: &App) -> f32 {
+fn button_width(option: &str, cx: &App) -> f32 {
     let theme = cx.theme();
     let font = crate::fonts::ui_font(&theme.ui_font_family);
     let label = crate::mnemonic::dialog_button_text(option);
-    let text = f32::from(java_string_width(&label, &font, theme.ui_font_size, window)) as i32;
+    let text = f32::from(java_string_width(&label, &font, theme.ui_font_size, cx)) as i32;
     let width = Button::width_around(text as f32) as i32;
     let minimum = 72 + 2 * button::INSETS as i32;
     if width < minimum {
@@ -262,10 +262,10 @@ fn button_width(option: &str, window: &Window, cx: &App) -> f32 {
 }
 
 /// The lines of the check box's text at `width`.
-fn wrap(text: &str, width: f32, window: &Window, cx: &App) -> Vec<SharedString> {
+fn wrap(text: &str, width: f32, cx: &App) -> Vec<SharedString> {
     let theme = cx.theme();
     let run = wrapped_text::Run::new(text.to_owned(), crate::fonts::ui_font(&theme.ui_font_family), gpui::transparent_black());
-    let lines = wrapped_text::layout(&[run], width, theme.ui_font_size, true, window, cx);
+    let lines = wrapped_text::layout(&[run], width, theme.ui_font_size, true, cx, cx);
     lines.iter().map(|line| line.pieces.iter().map(|piece| piece.text.as_ref()).collect::<String>().trim_end().to_owned().into()).collect()
 }
 
@@ -285,7 +285,7 @@ const MAX_MESSAGE_WIDTH: f32 = 450.;
 
 impl Message {
     /// `width` is `configureMessageWidth`'s. The message is HTML if it says so.
-    fn new(message: &str, width: f32, window: &Window, cx: &mut App) -> Self {
+    fn new(message: &str, width: f32, cx: &mut App) -> Self {
         let theme = cx.theme();
         let (family, size) = (&theme.ui_font_family, theme.ui_font_size);
         let font = crate::fonts::ui_font(family);
@@ -300,7 +300,7 @@ impl Message {
         } else {
             (vec![wrapped_text::Run::new(message.replace("\r\n", "\n"), font, style.color)], vec![None])
         };
-        let text_height = wrapped_text::height(&wrapped_text::layout(&runs, width, size, true, window, cx));
+        let text_height = wrapped_text::height(&wrapped_text::layout(&runs, width, size, true, cx, cx));
         // `wrapToScrollPaneIfNeeded` looks at the text without its lines wrapped, and at how long the document is, which has a line
         // break before it.
         let lines = runs.iter().map(|run| run.text.matches('\n').count()).sum::<usize>() + 1;
@@ -353,7 +353,17 @@ impl AlertDialog {
         on_close: impl FnOnce(Option<usize>, bool, &mut App) + 'static,
         cx: &mut App,
     ) {
-        let buttons_width: f32 = options.options.iter().map(|option| button_width(option, parent, cx)).sum::<f32>()
+        Self::show_over(options, Some(parent.bounds()), on_close, cx);
+    }
+
+    /// The same over a window with the bounds `parent`, or in the middle of the screen.
+    pub fn show_over(
+        options: AlertOptions,
+        parent: Option<Bounds<gpui::Pixels>>,
+        on_close: impl FnOnce(Option<usize>, bool, &mut App) + 'static,
+        cx: &mut App,
+    ) {
+        let buttons_width: f32 = options.options.iter().map(|option| button_width(option, cx)).sum::<f32>()
             + BUTTON_GAP * options.options.len().saturating_sub(1) as f32;
         // `calculateInitialSize`: 370 wide for a short message, its tags counted, and few buttons, else 440, or as
         // wide as many buttons need.
@@ -368,12 +378,12 @@ impl AlertDialog {
         // buttons when they pass the message's 450.
         let column_width = if buttons_width > 348. { message_width.max(buttons_width) } else { message_width };
         let width = side + column_width;
-        let message = Message::new(&options.message, message_width, parent, cx);
+        let message = Message::new(&options.message, message_width, cx);
         let title = title_metrics(cx);
         // The check box's text wraps in the column past its box (its `<html>` text).
         let check_box_text_x = crate::checkbox::ICON_SIZE + crate::checkbox::TEXT_GAP;
         let do_not_ask =
-            options.do_not_ask.as_ref().map(|text| wrap(text, message_width + crate::checkbox::INSETS.1 - check_box_text_x, parent, cx));
+            options.do_not_ask.as_ref().map(|text| wrap(text, message_width + crate::checkbox::INSETS.1 - check_box_text_x, cx));
         let below_text = match &do_not_ask {
             Some(lines) => CHECK_BOX_TOP + crate::checkbox::CheckBox::height(lines.len(), cx) + CHECK_BOX_BUTTONS_GAP,
             None => BUTTONS_TOP,
@@ -402,7 +412,7 @@ impl AlertDialog {
             window.focus(&focus, cx);
             dialog
         };
-        open_window(window_size, Some(parent.bounds()), true, build, cx).detach();
+        open_window(window_size, parent, true, build, cx).detach();
     }
 
     fn close(&mut self, choice: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
@@ -479,7 +489,7 @@ impl Render for AlertDialog {
         }
         let buttons = order.into_iter().enumerate().flat_map(|(position, index)| {
             let gap = (position > 0).then(|| div().w(px(BUTTON_GAP)).flex_none().into_any_element());
-            let width = button_width(&self.options[index], window, cx);
+            let width = button_width(&self.options[index], cx);
             let label = crate::mnemonic::dialog_button_text(&self.options[index]);
             let element = not_draggable(div())
                 .w(px(width))
@@ -578,8 +588,8 @@ mod tests {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
         let mut cx = cx.add_empty_window();
         let mut heights = |message: String| {
-            cx.update(|window, cx| {
-                let message = Message::new(&message, 4000., window, cx);
+            cx.update(|_, cx| {
+                let message = Message::new(&message, 4000., cx);
                 (message.height, message.text_height)
             })
         };

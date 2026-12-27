@@ -3729,6 +3729,14 @@ impl Workbench {
         cx.notify();
     }
 
+    /// The same with the caret at `column` of `line`, both of which start at 0. Without a line it stays where it was.
+    pub fn open_file_at(&mut self, path: PathBuf, line: Option<usize>, column: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_file(path.clone(), window, cx);
+        if let Some(line) = line {
+            self.editors.update(cx, |editors, cx| editors.go_to_line(&path, line, column, cx));
+        }
+    }
+
     fn focus_handle_of(&self, id: &str, cx: &App) -> Option<FocusHandle> {
         if id == layout::PROJECT {
             Some(self.project_view.focus_handle(cx))

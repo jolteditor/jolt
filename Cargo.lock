@@ -3400,6 +3400,7 @@ dependencies = [
  "chrono",
  "dunce",
  "env_logger",
+ "futures",
  "gpui",
  "gpui_platform",
  "image",
@@ -3418,7 +3419,9 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "percent-encoding",
  "serde_json",
+ "uds_windows",
  "windows-sys 0.61.2",
  "winresource",
 ]

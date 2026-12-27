@@ -34,6 +34,7 @@ rustup target add wasm32-unknown-unknown  # once: the plugins are built for WebA
 cargo run -p jolt                         # opens the current directory as a project
 cargo run -p jolt -- path/to/project      # opens another project
 cargo run -p jolt -- path/to/project a.rs # opens files in it
+cargo run -p jolt -- --line 12 a.rs       # opens a file at a line
 cargo test                                # runs the tests
 ```
 

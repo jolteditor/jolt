@@ -177,6 +177,9 @@ one command per line (`move`, `down`, `up`, `click`, `scroll`, `key`, `capture P
 so it works while the screen is locked. `JOLT_SCROLLBAR_STYLE=legacy` or `overlay` fixes the scroll
 bar style, which otherwise follows the system's.
 
+Such a Jolt runs beside others with the same settings, where usually a second one hands its command line to the first. Set
+`JOLT_HANDS_OVER=1` to test that.
+
 After feature changes, rebuild and restart the development instance with the same project and
 debug socket. Set `JOLT_FAKE_FULL_SCREEN=1` on test instances: windows then only claim to be in full screen, which
 keeps the user's screen as it is. Set `JOLT_LOG_LINKS=1` on them, too: links and files that would open in another program

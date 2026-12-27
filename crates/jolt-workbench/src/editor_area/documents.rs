@@ -116,6 +116,17 @@ impl EditorArea {
         }
     }
 
+    /// Puts the caret of the open file at `path` at a line and a column, or as near to them as the text goes.
+    pub(crate) fn go_to_line(&mut self, path: &Path, line: usize, column: usize, cx: &mut Context<Self>) {
+        if let Some(editor) = self.cached_editor(path) {
+            editor.update(cx, |editor, cx| {
+                let document = editor.document();
+                let offset = document.char_index(line.min(document.line_count() - 1), column);
+                editor.move_caret_and_center(offset, cx)
+            });
+        }
+    }
+
     /// Goes to a place that a language server tells (`LspDefinitionNavigationTarget.navigationRequest`).
     pub(crate) fn navigate_to_target(&mut self, target: &jolt_lsp::Target, window: &mut Window, cx: &mut Context<Self>) {
         self.navigate_to_place(target, true, window, cx);

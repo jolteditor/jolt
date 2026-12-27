@@ -1,5 +1,5 @@
-//! Jolt: `jolt [project] [file...]` opens the project (see `start` for the default) and the
-//! given files in it, like IntelliJ's command-line launcher. `jolt --version` tells the version.
+//! Jolt: `jolt [project] [[--line N] [--column N] file]...` opens the project and the files, like IntelliJ's command-line
+//! launcher, in the Jolt that runs already if there is one (see `opening`). `jolt --version` tells the version.
 
 // Without it, Windows opens a console window beside Jolt's. Development builds keep it for the log.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -7,8 +7,10 @@
 mod crash;
 #[cfg(feature = "debug-port")]
 mod debug_port;
+mod instance;
 mod log_file;
 mod menus;
+mod opening;
 mod start;
 mod updates;
 
@@ -34,27 +36,52 @@ fn main() -> ExitCode {
         log_file::init_console();
         return crash::show();
     }
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    let folder = std::env::current_dir().unwrap_or_default();
+    let command_line = opening::CommandLine::parse(&arguments, &folder);
+    // Those that the debug port controls run beside each other, with the same folders.
+    let is_alone =
+        cfg!(feature = "debug-port") && std::env::var_os("JOLT_DEBUG_SOCKET").is_some() && std::env::var_os("JOLT_HANDS_OVER").is_none();
+    let started = if is_alone { None } else { Some(instance::lock_or_activate(&folder, &arguments)) };
+    let lock = match started {
+        None => None,
+        Some(Ok(instance::Start::First(lock))) => Some(lock),
+        Some(Ok(instance::Start::Other(answer))) => {
+            if !answer.message.is_empty() {
+                eprintln!("{}", answer.message);
+            }
+            return ExitCode::from(answer.code);
+        }
+        Some(Ok(instance::Start::Stuck { process })) => {
+            let process = process.map_or_else(String::new, |process| format!(" (process {process})"));
+            eprintln!("{} is running{process} and does not respond. If it is starting or quitting, try again later.", updates::product());
+            return ExitCode::FAILURE;
+        }
+        // Better two of them than none.
+        Some(Err(error)) => {
+            eprintln!("cannot tell whether {} is running: {error}", updates::product());
+            None
+        }
+    };
     log_file::init();
     crash::watch();
 
     // The shell's environment, for the programs run later: reading it takes a while.
     jolt_env::load();
 
-    let mut args = std::env::args_os().skip(1).map(PathBuf::from).peekable();
-    let dialog = args.next_if(|argument| argument.as_os_str() == crash::WAITS).and_then(|_| args.next());
-    let reopens = args.next_if(|argument| argument.as_os_str() == updates::REOPEN).is_some();
-    let root = args.next().or_else(start::project).map(|root| dunce::canonicalize(&root).unwrap_or(root));
-    // The files to open in the project, or the other projects.
-    let (projects, files) = if reopens { (args.collect(), Vec::new()) } else { (Vec::new(), args.collect::<Vec<_>>()) };
-    let files: Vec<PathBuf> = files.into_iter().map(|file| root.as_ref().map_or(file.clone(), |root| root.join(file))).collect();
-
-    application().run(move |cx: &mut App| {
+    // The lock stays until the process ends, so that another Jolt starts only once this one has saved everything.
+    let (_lock, mut listening, requests) =
+        lock.map_or((None, None, None), |lock| (Some(lock.file), Some(lock.listening), Some(lock.requests)));
+    let application = application();
+    let urls = opening::listen(&application);
+    application.run(move |cx: &mut App| {
         init_ui(cx);
         // By now, the projects of closed windows are gone too.
         cx.observe_new(|_: &mut jolt_workbench::Workbench, _, cx| cx.defer(crash::remember_projects)).detach();
         cx.on_window_closed(|cx, _| cx.defer(crash::remember_projects)).detach();
-        cx.on_app_quit(|_| {
+        cx.on_app_quit(move |_| {
             crash::quitting();
+            drop(listening.take());
             log_file::end();
             async {}
         })
@@ -83,20 +110,8 @@ fn main() -> ExitCode {
 
         // Development restarts can leave the current application in front.
         let focus = !(cfg!(feature = "debug-port") && std::env::var("JOLT_BACKGROUND").as_deref() == Ok("1"));
-        let files = files.clone();
-        let open_files = move |workbench: &mut jolt_workbench::Workbench, window: &mut gpui::Window, cx: &mut gpui::Context<_>| {
-            for file in files {
-                workbench.open_file(file, window, cx);
-            }
-        };
-        match root.clone() {
-            Some(root) => jolt_workbench::open_project(root, focus, open_files, cx),
-            // Where IntelliJ shows its welcome screen.
-            None => jolt_workbench::open_project_with_chooser(cx),
-        }
-        for project in &projects {
-            jolt_workbench::open_project(project.clone(), false, |_, _, _| {}, cx);
-        }
+        let dialog = command_line.dialog.clone();
+        opening::start(command_line, urls, requests, focus, cx);
         updates::init(cx);
         if let Some(dialog) = &dialog {
             crash::tell_window(dialog, cx);

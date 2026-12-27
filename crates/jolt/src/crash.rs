@@ -275,7 +275,7 @@ impl Drop for Restarting {
 }
 
 /// Tells the dialog of process `dialog` once Jolt has a window. Any will do: the first may ask whether to trust a project.
-pub fn tell_window(dialog: &std::path::Path, cx: &mut gpui::App) {
+pub fn tell_window(dialog: &std::ffi::OsStr, cx: &mut gpui::App) {
     let sign = sign(&dialog.to_string_lossy());
     cx.spawn(async move |cx| {
         while cx.update(|cx| cx.windows().is_empty()) {

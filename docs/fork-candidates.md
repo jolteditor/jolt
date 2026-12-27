@@ -3094,6 +3094,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`go_to` in `tree.rs`, `table_key` in `table.rs`).
 - **Fork:** the keys with ⇧ move the selection, as in lists; ⌘A does nothing.
 
+### Only the first of several folders opens from the Finder
+
+- **IntelliJ:** of folders dropped on its icon in the Dock, or opened with it in the Finder, only the first opens, and files among them
+  are left out (`ProjectUtil.openOrImportFilesAsync` ends with the first project). Files go to the project last used, not to the one
+  they are in, which is where the command line opens them.
+- **Jolt:** the same (`plan` in `crates/jolt-workbench/src/external_files.rs`).
+- **Fork:** every folder opens, and files go where they belong.
+
 ## Changed already
 
 Where Jolt is meant to differ from IntelliJ today.
