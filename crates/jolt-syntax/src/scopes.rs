@@ -133,7 +133,13 @@ pub(crate) fn name(node: Node) -> Node {
     }
     let mut cursor = node.walk();
     // Not those in brackets of a group, such as Go's `const ( … )`.
-    let inner = node.named_children(&mut cursor).find(|child| child.kind().ends_with("_declarator") || child.kind().ends_with("_spec"));
+    let names = |child: &Node| {
+        let kind = child.kind();
+        kind.ends_with("_declarator")
+            || kind.ends_with("_spec")
+            || matches!(kind, "variable_declaration" | "const_element" | "property_element")
+    };
+    let inner = node.named_children(&mut cursor).find(names);
     inner.filter(|inner| inner.prev_sibling().is_none_or(|before| before.kind() != "(")).map_or(node, name)
 }
 

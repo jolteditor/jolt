@@ -1,6 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/DuplicateAction.java
+// - platform/lang-impl/src/com/intellij/openapi/editor/actions/NamedElementDuplicateHandler.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/DeleteLineAction.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/AbstractPermuteLinesHandler.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/SortLinesAction.java
@@ -62,6 +63,18 @@ pub(crate) fn duplicate(doc: &Document, caret: Position, selection: Selection, l
         (doc.len_chars(), text)
     };
     Replacement { start: end, end, text, after: CaretState::at(Position { line: caret.line + last + 1 - first, ..caret }) }
+}
+
+/// The caret to duplicate lines with: at the name of what they declare, if it is elsewhere (`NamedElementDuplicateHandler`).
+pub(crate) fn at_declared_name(doc: &Document, caret: Position, (first, last): (usize, usize)) -> Position {
+    doc.parse(None);
+    let end = if last + 1 < doc.line_count() { doc.char_index(last + 1, 0) } else { doc.len_chars() };
+    let Some(name) = doc.declared_name(doc.char_index(first, 0)..end) else { return caret };
+    if (name.start..=name.end).contains(&doc.char_index(caret.line, caret.column)) {
+        return caret;
+    }
+    let (line, column) = doc.position_of(name.start);
+    Position { line, column }
 }
 
 /// Replacements in order as a single one.
@@ -324,6 +337,17 @@ mod tests {
         let doc = Document::from_text("");
         let copy = duplicate(&doc, pos(0, 0), None, (0, 0));
         assert_eq!(result(doc, copy), ("\n".into(), pos(1, 0), None));
+    }
+
+    #[test]
+    fn duplicate_goes_to_the_name_of_a_declaration() {
+        let mut doc = Document::from_text("class A {\n  int abc = 1;\n  { g(); }\n}");
+        doc.set_language(std::path::Path::new("A.java"));
+        let from = |line, column| at_declared_name(&doc, pos(line, column), (line, line));
+        assert_eq!([0, 5, 14].map(|column| from(1, column)), [pos(1, 6); 3]);
+        // In the name, and at its end.
+        assert_eq!([7, 9].map(|column| from(1, column)), [7, 9].map(|column| pos(1, column)));
+        assert_eq!([from(2, 3), from(3, 1), from(0, 9)], [pos(2, 3), pos(3, 1), pos(0, 9)]);
     }
 
     #[test]

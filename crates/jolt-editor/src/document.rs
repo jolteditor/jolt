@@ -333,6 +333,13 @@ impl Document {
         self.byte_to_char(syntax.construct_start(&self.code(), self.rope.char_to_byte(offset))).min(offset)
     }
 
+    /// The name of what a range of the text declares.
+    pub(crate) fn declared_name(&self, range: std::ops::Range<usize>) -> Option<std::ops::Range<usize>> {
+        let bytes = self.char_to_byte(range.start)..self.char_to_byte(range.end);
+        let name = self.syntax.as_ref()?.declared_name(&self.code(), bytes)?;
+        Some(self.byte_to_char(name.start)..self.byte_to_char(name.end))
+    }
+
     /// The start of the element that a fold is a part of.
     pub(crate) fn folded_start(&self, fold: std::ops::Range<usize>) -> usize {
         let Some(syntax) = &self.syntax else { return fold.start };

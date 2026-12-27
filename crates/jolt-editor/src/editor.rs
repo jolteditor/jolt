@@ -4047,7 +4047,9 @@ impl Editor {
             }
             "EditorDuplicate" => {
                 let lines = self.layout.folds.joined_lines(&self.document, (line, line));
-                return self.replace_lines(crate::line_actions::duplicate(&self.document, self.in_text(self.caret), selection, lines), cx);
+                let caret = self.in_text(self.caret);
+                let caret = if selection.is_none() { crate::line_actions::at_declared_name(&self.document, caret, lines) } else { caret };
+                return self.replace_lines(crate::line_actions::duplicate(&self.document, caret, selection, lines), cx);
             }
             "EditorDeleteLine" => {
                 let lines = crate::line_actions::lines(self.own_caret().selection());

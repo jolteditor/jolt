@@ -283,7 +283,7 @@ pub(crate) fn declared_as(node: Node, language: &str) -> Option<Declared> {
 }
 
 /// The declaration in what is around it: `export`, a template's parameters, decorators.
-fn declared(node: Node) -> Node {
+pub(crate) fn declared(node: Node) -> Node {
     let inner = match node.kind() {
         "export_statement" => node.child_by_field_name("declaration").or_else(|| node.child_by_field_name("value")),
         "decorated_definition" => node.child_by_field_name("definition"),

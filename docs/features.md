@@ -1431,23 +1431,24 @@ chooses its viewer with one.
   - Dragging text to and from other apps and other windows; the outline sliding back after a drop that did nothing.
   - Colors with copied text on Linux and Windows (the clipboard gets plain text); colors in text dragged or pasted.
   - Java's text blocks and JSON, Markdown and Python's own paste rules.
-  - Duplicate Line taking the caret to the name of what it duplicates, in code.
   - Focusing the gutter.
   - Scrolling to the bottom doesn't scroll sideways.
 
 #### Line operations
 
 - **Works:**
+  - Duplicate Line puts the caret at the name of the variable, function or type that the line declares, in every language that
+    declares any (`names.rs`); elsewhere, and with the caret in the name, in the same column.
   - Move Line, Duplicate, Delete, Sort, Reverse, Unique, Toggle Case.
   - Join Lines: line comments become one, or a block comment before code; a joined comment stays in the right margin;
     ` * ` goes; blank lines go; at several carets.
   - Split Line indents as Enter does and keeps the caret.
-- **Checked:** against the reference in Java, 38 to 41 places each.
+- **Checked:** against the reference in Java, 38 to 41 places each. Duplicate Line's caret in 120 lines of Java, shell, JSON, YAML,
+  TOML, XML, HTML, CSS and Markdown, and with several carets, folds and undo; the other languages go by the same rule unchecked.
 - **Differs:** Join Lines puts one space between code but inside `()` and `[]` and before `.`, `,` and `;`. IntelliJ asks
   its formatter.
 - **Missing:**
   - Joining a declaration with its assignment, removing braces, joining strings (IntelliJ's Java rules).
-  - Duplicate going to the name of a duplicated declaration.
   - Splitting inside an expression doesn't use a continuation indent.
 
 #### Moving statements and elements

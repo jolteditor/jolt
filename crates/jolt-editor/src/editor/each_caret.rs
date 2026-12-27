@@ -427,6 +427,7 @@ impl Editor {
                     true,
                     |doc, caret, selection| {
                         let lines = folds.joined_lines(&before, (caret.line, caret.line));
+                        let caret = if selection.is_none() { line_actions::at_declared_name(&before, caret, lines) } else { caret };
                         Some(line_actions::duplicate(doc, caret, selection, lines))
                     },
                     |_, _, at| at,
