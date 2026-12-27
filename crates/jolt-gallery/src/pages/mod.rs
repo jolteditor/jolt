@@ -52,7 +52,7 @@ macro_rules! page {
 }
 
 pub const PAGES: &[Page] = &[
-    page!("buttons", "Buttons", BUTTONS, ["button"], buttons::buttons),
+    page!("buttons", "Buttons", BUTTONS, ["button", "disclosure_button"], buttons::buttons),
     page!("action-buttons", "Action buttons", BUTTONS, ["action_button"], buttons::action_buttons),
     page!("toolbars", "Toolbars", BUTTONS, ["action_toolbar", "toolbar_decorator"], buttons::toolbars),
     page!("toolbar-combos", "Main toolbar buttons", BUTTONS, ["toolbar_combo"], buttons::toolbar_combos),

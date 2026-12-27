@@ -33,6 +33,7 @@ pub mod darcula;
 pub mod date_format;
 pub mod date_picker;
 pub mod dialog;
+pub mod disclosure_button;
 pub mod documentation_pane;
 pub mod drag_image;
 pub mod drop_down_link;

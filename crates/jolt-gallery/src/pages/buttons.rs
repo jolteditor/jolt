@@ -8,6 +8,7 @@ use gpui::{
 };
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::button::{Button, HelpButton, OptionButton};
+use jolt_ui::disclosure_button::DisclosureButton;
 use jolt_ui::drop_down_link::DropDownLink;
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::hyperlink_label::HyperlinkLabel;
@@ -24,7 +25,7 @@ use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme as _, current_them
 
 use super::{kept, open_list, say_choice, set};
 use crate::gallery::{Content, say};
-use crate::specimen::{control, opens, opens_at_end, rested, section, still};
+use crate::specimen::{Specimen, control, opens, opens_at_end, rested, section, still};
 
 const COMMIT: &[&str] = &["Commit and Push…", "Create Patch…"];
 const MERGE: &[&str] = &["Merge without Fast-Forward", "Squash and Merge"];
@@ -103,8 +104,31 @@ pub fn buttons(_: &mut Window, _: &mut App) -> Content {
                     opens_at_end("Its options", option_button("option-open", "Merge", MERGE)),
                 ],
             ),
+            section("Disclosure buttons", disclosure_buttons(cx)),
         ]
     })
+}
+
+fn disclosure_buttons(cx: &App) -> Vec<Specimen> {
+    const ADD: &str = "expui/general/add.svg";
+    let said = |text: &'static str| move |_: &Bounds<Pixels>, _: &mut Window, cx: &mut App| say(format!("Pressed {text}"), cx);
+    let plain = |id: &'static str, text: &'static str| DisclosureButton::new(id, text).on_click(said(text));
+    let button = |id: &'static str, text: &'static str| plain(id, text).icon(ADD);
+    let acting = |id: &'static str| button(id, "Remote").width(278.).on_action(said("the action"));
+    let blue = cx.theme().color_or("Button.default.startBackground", 0x3871E1);
+    vec![
+        control("Regular", button("disclosure", "New project").width(278.)),
+        control("As wide as its text", button("disclosure-narrow", "New project")),
+        control("Text only", plain("disclosure-text", "New project")),
+        control("Short text", plain("disclosure-short", "Go")),
+        control("Icon after the text", button("disclosure-right", "Plugins").right_icon("expui/status/info.svg").width(278.)),
+        control("Without an arrow", button("disclosure-no-arrow", "Open").without_arrow()),
+        control("With an action", acting("disclosure-action")),
+        control("With an action, under the mouse", acting("disclosure-action-hovered")).mouse_at(253., 20.),
+        control("Small", DisclosureButton::small("disclosure-small", "New project").icon(ADD).on_click(said("New project"))),
+        control("Cut text", button("disclosure-cut", "A text that is longer than its button").width(160.)),
+        control("Own background", button("disclosure-blue", "New project").background(blue)),
+    ]
 }
 
 pub fn action_buttons(_: &mut Window, _: &mut App) -> Content {

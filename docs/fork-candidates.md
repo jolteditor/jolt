@@ -2400,6 +2400,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `on_off_button.rs` does the same.
 - **Fork:** give them a hovered and a pressed look, and slide the notch.
 
+### A disclosure button counts its focus room twice across
+
+- **IntelliJ:** `DarculaDisclosureButtonUI.getPreferredSize` adds the border's insets to a width that has them already, so that a button
+  as wide as its text has 6 pixels more between the text and the arrow than its gap says.
+- **Jolt:** `DisclosureButton::preferred_size` does the same.
+- **Fork:** add them once.
+
 ### A selected line break shows as one pixel
 
 - **IntelliJ:** Swing's text areas mark each row up to its text's end and the caret after it, so that an empty line in a selection is a

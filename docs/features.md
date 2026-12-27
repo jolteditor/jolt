@@ -3486,6 +3486,13 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     background for tool windows.
   - Checked against the reference: a menu, Search Everywhere's actions and the Keymap page without icons; the backgrounds, dark
     and light. The toggles and drags only in Jolt.
+- **Disclosure buttons** (`disclosure_button.rs` in `jolt-ui`), so far only in the gallery; IntelliJ's start page has them:
+  - Works: the regular and the small one; an icon before the text and one after it, the arrow or an action in its place; hovering,
+    pressing, the focus ring, Space; a text cut to its width.
+  - Differs: a press on the button that is let go over its action does nothing; in IntelliJ it runs the action and leaves the button
+    looking pressed.
+  - Missing: a disabled one. IntelliJ draws its text twice, as Swing's oldest look did, and nothing disables one.
+  - Checked against the reference in Islands Light and Dark: 82 pictures without differences.
 - **Text areas** (`text_area.rs`, `text_rows.rs` in `jolt-ui`), so far only in the crash dialog:
   - Works: a form's and one in the editor's font; long lines cut or wrapped, at words or anywhere; tabs with their stops; error, warning,
     disabled, empty text, without a scroll pane; keys, clicks and the selection by rows; Page Up/Down; Tab types a tab and Control Tab
