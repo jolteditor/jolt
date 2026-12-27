@@ -4,12 +4,14 @@
 //! - `jolt-gallery --list`: the pages, and the modules of `jolt-ui` that each shows.
 //! - `jolt-gallery --capture FOLDER [PAGE...] [--theme THEME]...`: saves a picture of every specimen in every state it has, and
 //!   an `index.html` with them all. In the Islands themes, or those named; `--theme all` takes every theme.
+//! - `jolt-gallery --inputs [PAGE...]`: prints which keys each specimen takes that can have the focus.
 //!
 //! `JOLT_THEME` picks the theme it opens with, and `JOLT_BACKGROUND=1` leaves the focus where it is, as they do for Jolt.
 
 mod actions;
 mod capture;
 mod gallery;
+mod inputs;
 mod owner;
 mod pages;
 mod source;
@@ -21,11 +23,12 @@ use std::process::ExitCode;
 use gpui::App;
 use jolt_platform::{JoltPlatform, PlatformOptions};
 
-const USAGE: &str = "usage: jolt-gallery [PAGE] | --list | --capture FOLDER [PAGE...] [--theme THEME|all]...";
+const USAGE: &str = "usage: jolt-gallery [PAGE] | --list | --capture FOLDER [PAGE...] [--theme THEME|all]... | --inputs [PAGE...]";
 
 #[derive(Default)]
 struct Arguments {
     list: bool,
+    inputs: bool,
     capture: Option<PathBuf>,
     themes: Vec<String>,
     pages: Vec<String>,
@@ -37,6 +40,7 @@ fn arguments() -> Result<Arguments, String> {
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--list" => read.list = true,
+            "--inputs" => read.inputs = true,
             "--capture" => read.capture = Some(arguments.next().ok_or("--capture needs a folder")?.into()),
             "--theme" => read.themes.push(arguments.next().ok_or("--theme needs a theme's id")?),
             option if option.starts_with('-') => return Err(format!("unknown option {option}")),
@@ -68,11 +72,13 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    let automatic = arguments.capture.is_some() || arguments.inputs;
     let options = PlatformOptions {
         app_id: "com.jolteditor.Gallery",
         window_button_spacing: None,
         // A capture run stays in the background, where nothing would draw as focused.
-        always_active: arguments.capture.is_some(),
+        always_active: automatic,
+        isolated: automatic,
     };
     let platform = std::rc::Rc::new(JoltPlatform::new(gpui_platform::current_platform(false), options));
     gpui::Application::with_platform(platform).run(move |cx: &mut App| {
@@ -97,6 +103,7 @@ fn main() -> ExitCode {
         jolt_ui::speed_search::init(cx);
         actions::init(cx);
         match arguments.capture {
+            None if arguments.inputs => inputs::run(arguments.pages, cx),
             Some(folder) => capture::run(folder, arguments.pages, arguments.themes, cx),
             None => {
                 let window = gallery::open(arguments.pages.first().map(String::as_str), false, cx);

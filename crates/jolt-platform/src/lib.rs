@@ -45,6 +45,8 @@ pub struct PlatformOptions {
     pub window_button_spacing: Option<f32>,
     /// Windows draw as active whether they are or not, for captures made in the background.
     pub always_active: bool,
+    /// The user's browser, Finder and clipboard stay as they are, and file dialogs end without a file: for runs that press everything.
+    pub isolated: bool,
 }
 
 pub struct JoltPlatform {
@@ -69,13 +71,26 @@ pub fn is_test_instance() -> bool {
     cfg!(feature = "debug-port") && std::env::var_os("JOLT_LOG_LINKS").is_some()
 }
 
-/// Whether what would open in another program is only logged: in tests.
-fn only_logs(opened: impl std::fmt::Display) -> bool {
-    let only_logs = is_test_instance();
-    if only_logs {
-        log::info!("Not opening {opened}");
+impl JoltPlatform {
+    fn is_isolated(&self) -> bool {
+        self.options.isolated || is_test_instance()
     }
-    only_logs
+
+    /// Whether what would open in another program is only logged: in tests.
+    fn only_logs(&self, opened: impl std::fmt::Display) -> bool {
+        let only_logs = self.is_isolated();
+        if only_logs {
+            log::info!("Not opening {opened}");
+        }
+        only_logs
+    }
+}
+
+/// The answer of a file dialog that was closed without a choice.
+fn no_choice<T: 'static>() -> oneshot::Receiver<Result<Option<T>>> {
+    let (sender, receiver) = oneshot::channel();
+    sender.send(Ok(None)).ok();
+    receiver
 }
 
 impl Platform for JoltPlatform {
@@ -214,7 +229,7 @@ impl Platform for JoltPlatform {
     }
 
     fn open_url(&self, url: &str) {
-        if !only_logs(url) {
+        if !self.only_logs(url) {
             self.inner.open_url(url)
         }
     }
@@ -234,6 +249,9 @@ impl Platform for JoltPlatform {
             sender.send(Ok(answer.map(|path| vec![path]))).ok();
             return receiver;
         }
+        if self.options.isolated {
+            return no_choice();
+        }
         self.inner.prompt_for_paths(options)
     }
 
@@ -245,6 +263,9 @@ impl Platform for JoltPlatform {
             sender.send(Ok(answer)).ok();
             return receiver;
         }
+        if self.options.isolated {
+            return no_choice();
+        }
         self.inner.prompt_for_new_path(directory, suggested_name)
     }
 
@@ -253,13 +274,13 @@ impl Platform for JoltPlatform {
     }
 
     fn reveal_path(&self, path: &Path) {
-        if !only_logs(path.display()) {
+        if !self.only_logs(path.display()) {
             self.inner.reveal_path(path)
         }
     }
 
     fn open_with_system(&self, path: &Path) {
-        if !only_logs(path.display()) {
+        if !self.only_logs(path.display()) {
             self.inner.open_with_system(path)
         }
     }
@@ -401,21 +422,21 @@ impl Platform for JoltPlatform {
     }
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
-        if is_test_instance() {
+        if self.is_isolated() {
             return CLIPBOARD.with_borrow(Clone::clone);
         }
         self.inner.read_from_clipboard()
     }
 
     fn write_to_clipboard(&self, item: ClipboardItem) {
-        if is_test_instance() {
+        if self.is_isolated() {
             return CLIPBOARD.set(Some(item));
         }
         self.inner.write_to_clipboard(item)
     }
 
     fn read_from_clipboard_async(&self) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
-        if is_test_instance() {
+        if self.is_isolated() {
             return Task::ready(Ok(self.read_from_clipboard()));
         }
         self.inner.read_from_clipboard_async()

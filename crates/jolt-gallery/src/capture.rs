@@ -192,7 +192,7 @@ async fn capture_specimen(
 }
 
 /// Draws the window as it would for its next frame, twice, as what is measured while drawing is used in the next.
-fn draw(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+pub fn draw(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
     window.update(cx, |_, window, cx| draw_now(window, cx))
 }
 
@@ -203,13 +203,13 @@ fn draw_now(window: &mut Window, cx: &mut App) {
     }
 }
 
-fn placed(gallery: WindowHandle<Gallery>, cx: &mut AsyncApp) -> Result<Vec<Placed>> {
+pub fn placed(gallery: WindowHandle<Gallery>, cx: &mut AsyncApp) -> Result<Vec<Placed>> {
     draw(gallery.into(), cx)?;
     Ok(cx.update(|cx| cx.global::<Specimens>().placed()))
 }
 
 /// Scrolls the page to a specimen.
-fn bring_into_view(gallery: WindowHandle<Gallery>, index: usize, cx: &mut AsyncApp) -> Result<Placed> {
+pub fn bring_into_view(gallery: WindowHandle<Gallery>, index: usize, cx: &mut AsyncApp) -> Result<Placed> {
     let specimen = |cx: &mut AsyncApp| placed(gallery, cx)?.into_iter().nth(index).context("the page has fewer specimens than before");
     let bounds = specimen(cx)?.bounds;
     gallery.update(cx, |gallery, window, _| {
@@ -240,7 +240,7 @@ fn mouse(window: &mut Window, position: Point<Pixels>, down: Option<bool>, cx: &
     }
 }
 
-fn enter(window: AnyWindowHandle, placed: &Placed, state: State, cx: &mut AsyncApp) -> Result<()> {
+pub fn enter(window: AnyWindowHandle, placed: &Placed, state: State, cx: &mut AsyncApp) -> Result<()> {
     let at = placed.mouse();
     window.update(cx, |_, window, cx| match state {
         State::Hovered => mouse(window, at, None, cx),
@@ -275,7 +275,7 @@ fn enter(window: AnyWindowHandle, placed: &Placed, state: State, cx: &mut AsyncA
     })
 }
 
-fn leave(window: AnyWindowHandle, state: State, cx: &mut AsyncApp) -> Result<()> {
+pub fn leave(window: AnyWindowHandle, state: State, cx: &mut AsyncApp) -> Result<()> {
     window.update(cx, |_, window, cx| {
         // Let go elsewhere, the press does nothing.
         mouse(window, AWAY, matches!(state, State::Pressed | State::Dragged).then_some(false), cx);
@@ -285,11 +285,11 @@ fn leave(window: AnyWindowHandle, state: State, cx: &mut AsyncApp) -> Result<()>
 }
 
 /// The other windows, the one opened last at the end.
-fn others(gallery: AnyWindowHandle, cx: &mut AsyncApp) -> Vec<AnyWindowHandle> {
+pub fn others(gallery: AnyWindowHandle, cx: &mut AsyncApp) -> Vec<AnyWindowHandle> {
     cx.update(|cx| cx.windows().into_iter().filter(|window| *window != gallery).collect())
 }
 
-async fn close_others(gallery: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+pub async fn close_others(gallery: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
     let others = others(gallery, cx);
     if others.is_empty() {
         return Ok(());
@@ -303,7 +303,7 @@ async fn close_others(gallery: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()>
 }
 
 /// What a window shows, or a part of it with some room around, and how many of its pixels are one of the window's units.
-fn picture(window: AnyWindowHandle, part: Option<Bounds<Pixels>>, cx: &mut AsyncApp) -> Result<(RgbaImage, f32)> {
+pub fn picture(window: AnyWindowHandle, part: Option<Bounds<Pixels>>, cx: &mut AsyncApp) -> Result<(RgbaImage, f32)> {
     window.update(cx, |_, window, cx| {
         draw_now(window, cx);
         let (image, scale) = (window.render_to_image()?, window.scale_factor());

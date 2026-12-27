@@ -115,6 +115,7 @@ fn application() -> gpui::Application {
         // system's own distance differs between its versions.
         window_button_spacing: Some(jolt_workbench::WINDOW_BUTTON_SPACING),
         always_active: false,
+        isolated: false,
     };
     gpui::Application::with_platform(std::rc::Rc::new(platform::JoltPlatform::new(gpui_platform::current_platform(false), options)))
 }

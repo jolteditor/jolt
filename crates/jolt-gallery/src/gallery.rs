@@ -105,6 +105,12 @@ pub fn say(what: impl Into<SharedString>, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// Takes what was said, for a run that finds out what does something.
+pub fn take_said(cx: &mut App) -> Option<SharedString> {
+    let said = std::mem::take(&mut cx.default_global::<Said>().0);
+    (!said.is_empty()).then_some(said)
+}
+
 /// Whether the focus is to stay where it is.
 pub fn in_background() -> bool {
     std::env::var("JOLT_BACKGROUND").as_deref() == Ok("1")
