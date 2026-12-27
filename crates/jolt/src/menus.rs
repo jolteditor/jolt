@@ -264,6 +264,7 @@ fn install(cx: &mut App) {
     cx.set_global(jolt_ui::popup_menu::ActionGroups(std::rc::Rc::new(move |group, place| {
         popup_entries(&groups, &groups.registry.menu_at(group, place), place)
     })));
+    cx.set_global(jolt_ui::words::WordSettingsSource(jolt_editor::word_settings));
     let text_keys = keymap.clone();
     cx.set_global(jolt_ui::popup_menu::ActionTextKeys(std::rc::Rc::new(move |id| {
         text_keys.keymap.shortcut_in_texts(id, &bundled_keymap).map(|shortcut| jolt_ui::keymap_text::text_keys(&strokes(shortcut)))

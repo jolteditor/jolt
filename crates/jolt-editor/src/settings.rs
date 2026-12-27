@@ -571,6 +571,13 @@ impl SmartKeysSettings {
     }
 }
 
+/// How the caret moves by words, in text fields too.
+pub fn word_settings(cx: &App) -> jolt_ui::words::WordSettings {
+    let general = GeneralSettings::get(cx);
+    let camel = SmartKeysSettings::get(cx).camel_words;
+    jolt_ui::words::WordSettings { camel, word_stops: general.word_stops, line_stops: general.line_stops }
+}
+
 impl EditorSettings {
     pub fn get(cx: &App) -> Self {
         cx.try_global::<Self>().cloned().unwrap_or_default()

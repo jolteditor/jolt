@@ -22,6 +22,7 @@ use crate::mouse_drag::{MouseDrag, track_drag};
 use crate::text_field::{AREA_KEY_CONTEXT, KEY_CONTEXT, READ_ONLY_CARET, TextFieldKey};
 use crate::text_metrics::java_advances_width;
 use crate::text_moves::{Moves, selected_by_presses};
+use crate::words::WordSettings;
 use crate::wrapped_text::{ICON, Line, Run};
 use crate::{ActiveTheme, FontMetrics, PerformAction};
 
@@ -372,9 +373,16 @@ impl SelectableText {
         cx.notify();
     }
 
-    fn moves<T>(&self, of: impl FnOnce(&Moves) -> T) -> T {
+    fn moves<T>(&self, cx: &App, of: impl FnOnce(&Moves) -> T) -> T {
         let row_at = |at| self.row_at(at);
-        of(&Moves { chars: &self.chars, caret: self.caret, selection: self.selection(), row_at: &row_at })
+        of(&Moves {
+            chars: &self.chars,
+            caret: self.caret,
+            selection: self.selection(),
+            row_at: &row_at,
+            words: WordSettings::get(cx),
+            one_line: true,
+        })
     }
 
     /// A key of the pane's input map (`EditorPane.focusInputMap`).
@@ -390,7 +398,7 @@ impl SelectableText {
             (_, "copy-to-clipboard") => {
                 self.copy(cx);
             }
-            (_, action) => match self.moves(|moves| moves.by_key(action)) {
+            (_, action) => match self.moves(cx, |moves| moves.by_key(action)) {
                 Some((target, extend)) => self.move_to(target, extend, cx),
                 None => cx.propagate(),
             },
@@ -401,15 +409,17 @@ impl SelectableText {
     fn perform(&mut self, action: &PerformAction, _: &mut Window, cx: &mut Context<Self>) {
         match action.id.as_ref() {
             "$SelectAll" => self.select_all(cx),
-            "$Copy" if self.copy(cx) => {}
-            // In HTML the whole text is a line to them, as its root element has the head and the body
-            // (`TextComponentDocument.getLineEndOffset`).
-            "EditorLineStart" | "EditorLineStartWithSelection" => self.move_to(0, action.id.ends_with("Selection"), cx),
-            "EditorLineEnd" | "EditorLineEndWithSelection" => self.move_to(self.chars.len(), action.id.ends_with("Selection"), cx),
+            "$Copy" | "EditorKillRingSave" if self.copy(cx) => {}
             id @ ("EditorUp" | "EditorDown" | "EditorUpWithSelection" | "EditorDownWithSelection") => {
                 self.move_row(id.starts_with("EditorDown"), id.ends_with("Selection"), cx)
             }
-            id => match self.moves(|moves| moves.by_action(id)) {
+            "EditorSelectWord" => {
+                if let Some((anchor, caret)) = self.moves(cx, |moves| moves.extended_selection()) {
+                    (self.anchor, self.caret) = (Some(anchor), caret);
+                    cx.notify();
+                }
+            }
+            id => match self.moves(cx, |moves| moves.by_action(id)) {
                 Some((target, extend)) => self.move_to(target, extend, cx),
                 None => cx.propagate(),
             },

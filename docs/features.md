@@ -574,8 +574,9 @@ chooses its viewer with one.
 
 - **Works:**
   - Keys go to the keymap's text-component editor actions first (word moves and deletes, line
-    ends, Delete Line, Cut Line End, Toggle Case, line Copy and Cut), then to the look and feel's
-    input map (Aqua's on macOS, Basic's elsewhere).
+    ends, Delete Line, Cut Line End, Extend Selection, Toggle Case, line Copy and Cut, Emacs' cuts and copies), then to the look
+    and feel's input map (Aqua's on macOS, Basic's elsewhere).
+  - Words end where the editor's settings say: at "CamelHumps", at a word's start or end, and at line breaks.
   - Undo and redo one change at a time, as Swing's `UndoManager`. A text that Jolt sets itself starts undo anew, but in a text area,
     where undo takes it back.
   - A press beside the text, on the field's padding, places the caret. The selection goes on while the mouse is dragged out of the
@@ -598,15 +599,17 @@ chooses its viewer with one.
     goes into the field. On the Git page and System Settings.
     The path is completed (`path_completion.rs`): ⌃Space, and typing after that, lists the folders, and the files where one can be
     chosen, that go on with it. `~` is the user's home. Without path variables (`$HOME$`).
-- **Checked:** 47 keys and double clicks on 29 texts, text, caret and selection after each. How far a color field's digits
-  scroll, for each place of the caret.
+- **Checked:** 47 keys and double clicks on 29 texts, text, caret and selection after each. The word moves and deletes, Extend
+  Selection and Toggle Case at each place of two texts, with a selection and without, with "CamelHumps" on and off: 3692 cases as in
+  the reference. How far a color field's digits scroll, for each place of the caret.
+  Not checked: the cuts and copies of the kill ring beside the reference.
   A field with a history and its list against the reference in Islands Light and Dark: 12 pictures without differences; the order of
   ⌥↑, what is remembered, the list's place. Not checked: the list on screen.
   The completion of a path to a file on the Git page, light: the same entries, order, size and selection as in the reference, for a
   folder with hidden, ignored and linked files. Not checked: Windows' hidden files.
 - **Missing:** dropping text dragged from an editor or another program (gpui tells only of files); the middle click in editors on
-  Linux (`EditorPasteFromX11`); field tooltips (but for the settings' search), camel-hump word
-  moves, kill ring actions, the word iterator for ideographs and kana.
+  Linux (`EditorPasteFromX11`); field tooltips (but for the settings' search), the word iterator
+  for ideographs and kana.
 
 #### Combo boxes
 
@@ -3459,9 +3462,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - A drag on its text selects, also over several paragraphs and cells, and ⌘C and ⌘A copy and select all of it.
   - The ⋮ menu, here and in the popup shown on hover: Show on Mouse Move, Restore Size.
 - **Missing:** opening the tool window (F1 again, and Show Documentation Popup First), the rest of the ⋮ menu, its right-click menu,
-  the font size with ⌘ and the wheel, the middle mouse button with ⌃, documentation in Search Everywhere. The popup shown on hover and
-  the one beside a completion list don't take the focus when they are pressed, so their text can't be selected and Tab doesn't go to
-  their links.
+  the font size with ⌘ and the wheel, the middle mouse button with ⌃, documentation in Search Everywhere.
 - **Differs:**
   - Copied text leaves out the icons after links, for which IntelliJ copies a space.
   - Code with tabs can be 2 px narrower.
@@ -3550,12 +3551,12 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   bottom. The widget's popup, its menu and levels, dark and light, and "OFF".
   The stripe's preview (top, middle and bottom of the file, with a message), its tooltip, menu and
   level list, and clicks on a mark and a preview. Documentation: the same Markdown in both, dark and light, alone and under a message, long,
-  scrolled, on the screen; then rust-analyzer's own.
+  scrolled, on the screen; then rust-analyzer's own. In Jolt with a real mouse and keyboard on macOS: a press in the documentation,
+  selecting and copying all of it, Tab to a link, Escape.
 - **Not checked:** the stripe with folded or soft-wrapped lines, and dragging its thumb over marks;
   the widget popup's shadow on the screen, and its submenu at the screen's edge; other
   color schemes (High contrast's bold lines, dotted lines), 1x screens, the
-  small icon's place against the reference, split editors; a real press in the documentation, whose focus is only tested
-  with made-up ones; following a popup's link, closing it as
+  small icon's place against the reference, split editors; following a popup's link, closing it as
   another window takes the focus, its place at the screen's right edge.
 
 #### Problems tool window

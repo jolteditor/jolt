@@ -97,7 +97,7 @@ pub use search_bar::{
 };
 pub use settings::{
     CaretEasing, CodeEditingSettings, CodeFoldingSettings, CompletionSettings, EditorSettings, GeneralSettings, OnSaveSettings,
-    ScrollSettings, SmartBackspace, SmartKeysSettings, StripSpaces, TagSettings, TagTree, ViewMode,
+    ScrollSettings, SmartBackspace, SmartKeysSettings, StripSpaces, TagSettings, TagTree, ViewMode, word_settings,
 };
 pub use text_completion::TextCompletion;
 pub use text_field::{EditorTextField, Outline};

@@ -199,7 +199,7 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 use crate::text_moves::{Moves, selected_by_presses};
-use crate::words::{java_next_word as next_word, java_previous_word as previous_word};
+use crate::words::{WordSettings, java_next_word as next_word, java_previous_word as previous_word};
 
 /// A change Swing's undo manager keeps as one step (`AbstractDocument.DefaultDocumentEvent` under
 /// `SwingUndoUtil`'s `UndoManager`): text inserted or removed at a character offset. Replacing
@@ -1018,7 +1018,15 @@ impl TextField {
             "redo" => self.redo(cx),
             action => {
                 let row_at = |index| self.row_at(index);
-                let moved = Moves { chars: &chars, caret: self.caret, selection: (start, end), row_at: &row_at }.by_key(action);
+                let moved = Moves {
+                    chars: &chars,
+                    caret: self.caret,
+                    selection: (start, end),
+                    row_at: &row_at,
+                    words: WordSettings::get(cx),
+                    one_line: false,
+                }
+                .by_key(action);
                 if let Some((target, extend)) = moved {
                     self.move_to(target, extend, cx);
                 }
@@ -1084,18 +1092,26 @@ impl TextField {
     /// and undo and redo. Other actions go on to the field's input map and the owner.
     fn perform(&mut self, action: &PerformAction, _: &mut Window, cx: &mut Context<Self>) {
         let chars: Vec<char> = self.text.chars().collect();
-        let at = |i: usize| chars.get(i).copied();
         let len = chars.len();
         let (start, end) = self.selection();
         let has_selection = start != end;
         let (line_start, line_end) = self.line_at(self.caret);
-        use crate::words::{CaretStop, WordMoves};
-        let words = WordMoves { at, camel: false, tokens: crate::words::Tokens::None, literals: Vec::new() };
-        let next_word = |from: usize| words.next(from, len, CaretStop::End);
-        let previous_word = |from: usize| words.previous(from, 0, CaretStop::Start);
+        let settings = WordSettings::get(cx);
+        let row_at = |_| (line_start, line_end);
+        let moves = Moves { chars: &chars, caret: self.caret, selection: (start, end), row_at: &row_at, words: settings, one_line: false };
         match action.id.as_ref() {
             // Not out of a password field, nor by its owner's.
-            "$Copy" | "$Cut" | "EditorCutLineEnd" | "EditorCutLineBackward" | "$Undo" | "$Redo" if self.is_password => {}
+            "$Copy"
+            | "$Cut"
+            | "EditorCutLineEnd"
+            | "EditorCutLineBackward"
+            | "$Undo"
+            | "$Redo"
+            | "EditorKillRegion"
+            | "EditorKillRingSave"
+            | "EditorKillToWordStart"
+            | "EditorKillToWordEnd"
+                if self.is_password => {}
             // `NextPrevWordHandler`, for `EditorUtil.isPasswordEditor`.
             id @ ("EditorNextWord" | "EditorNextWordWithSelection") if self.is_password => self.move_to(len, id.ends_with("Selection"), cx),
             id @ ("EditorPreviousWord" | "EditorPreviousWordWithSelection") if self.is_password => {
@@ -1118,18 +1134,34 @@ impl TextField {
                     self.replace(self.caret - 1, self.caret, "", cx);
                 }
             }
-            "EditorDeleteToWordStart" | "EditorDeleteToWordEnd" if has_selection => self.replace(start, end, "", cx),
-            "EditorDeleteToWordStart" => {
-                let from = previous_word(self.caret);
-                if from < self.caret {
-                    self.replace(from, self.caret, "", cx);
+            id if id.starts_with("EditorDeleteToWord") => {
+                let other_humps = id.ends_with("InDifferentHumpsMode");
+                let (from, to) = match id.starts_with("EditorDeleteToWordStart") {
+                    _ if has_selection => (start, end),
+                    true => moves.to_word_start(other_humps),
+                    false => moves.to_word_end(other_humps),
+                };
+                if to > from {
+                    self.replace(from, to, "", cx);
                 }
             }
-            "EditorDeleteToWordEnd" => {
-                // `getRangeToWordEnd`.
-                let to = words.next(self.caret, len, CaretStop::Both);
-                if to > self.caret {
-                    self.replace(self.caret, to, "", cx);
+            // `KillRingUtil`: a field's cuts don't join, as each action has a document of its own (`TextComponentDocument`).
+            id if id.starts_with("EditorKill") => {
+                let (from, to) = match id {
+                    "EditorKillToWordStart" | "EditorKillToWordEnd" => moves.to_kill(id == "EditorKillToWordEnd"),
+                    _ => (start, end),
+                };
+                if to > from {
+                    crate::clipboard::write(chars[from..to].iter().collect::<String>(), cx);
+                    if id != "EditorKillRingSave" {
+                        self.replace(from, to, "", cx);
+                    }
+                }
+            }
+            "EditorSelectWord" if self.is_password => self.select_range(0, len, cx),
+            "EditorSelectWord" => {
+                if let Some((anchor, caret)) = moves.extended_selection() {
+                    self.select_range(anchor, caret, cx);
                 }
             }
             // The line with its line break, its start or its end.
@@ -1147,26 +1179,20 @@ impl TextField {
                 }
             }
             "EditorJoinLines" | "EditorDeleteLine" | "EditorDeleteToLineStart" | "EditorDeleteToLineEnd" => {}
-            // `ToggleCaseAction`: the selection, or the word at the caret, selected after.
+            // `ToggleCaseAction`: the selection, or what Extend Selection takes, selected after.
             "EditorToggleCase" => {
-                let (from, to) = if has_selection {
-                    (start, end)
-                } else {
-                    let from = if self.caret > 0
-                        && at(self.caret - 1).is_some_and(|ch| crate::words::char_class(ch) == crate::words::CharClass::Identifier)
-                    {
-                        previous_word(self.caret)
-                    } else {
-                        self.caret
-                    };
-                    (from, next_word(from).max(self.caret))
+                let (anchor, caret) = match self.anchor {
+                    Some(anchor) if has_selection => (anchor, self.caret),
+                    _ => moves.extended_selection().unwrap_or((self.caret, self.caret)),
                 };
+                let (from, to) = (anchor.min(caret), anchor.max(caret));
                 if to > from {
                     let text: String = chars[from..to].iter().collect();
-                    let toggled = if text.chars().any(char::is_lowercase) { text.to_uppercase() } else { text.to_lowercase() };
+                    let lower = text.to_lowercase();
+                    let toggled = if lower == text { text.to_uppercase() } else { lower };
                     self.replace(from, to, &toggled, cx);
-                    self.anchor = Some(from);
-                    self.caret = from + toggled.chars().count();
+                    let end = from + toggled.chars().count();
+                    self.select_range(if anchor < caret { from } else { end }, if anchor < caret { end } else { from }, cx);
                 }
             }
             // Without a selection the editor's copy and cut take the caret's line.
@@ -1187,9 +1213,7 @@ impl TextField {
             "$Undo" => self.undo(cx),
             "$Redo" => self.redo(cx),
             id => {
-                let row_at = |index| self.line_at(index);
-                let moved = Moves { chars: &chars, caret: self.caret, selection: (start, end), row_at: &row_at }.by_action(id);
-                let Some((target, extend)) = moved else {
+                let Some((target, extend)) = moves.by_action(id) else {
                     cx.propagate();
                     return;
                 };
@@ -2007,6 +2031,75 @@ mod tests {
     }
 
     /// The digits of a color field, 48 pixels wide inside its margins of 9 and 6: how far IntelliJ scrolls them.
+    /// What the editor's actions give in a field, as recorded in IntelliJ: `|` is the caret and `[` or `]` the selection's other end.
+    #[gpui::test]
+    fn word_actions_work_as_in_the_editor(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (field, mut cx) = cx.add_window_view(|_, cx| TextField::new(cx));
+        let cx = &mut cx;
+        cx.update(|_, cx| crate::clipboard::keep_private(Some(String::new()), cx));
+        let act = |camel: bool, text: &str, id: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                cx.set_global(crate::words::WordSettingsSource(match camel {
+                    true => |_| WordSettings { camel: true, ..Default::default() },
+                    false => |_| WordSettings::default(),
+                }));
+                field.update(cx, |field, cx| {
+                    let plain = text.replace(['[', ']'], "");
+                    let caret = plain.find('|').expect("a caret");
+                    let other = text.replace('|', "").find(['[', ']']);
+                    field.multiline = true;
+                    field.set_text(&plain.replace('|', ""), cx);
+                    field.select_range(other.unwrap_or(caret), caret, cx);
+                    field.perform(&PerformAction { id: id.to_owned().into() }, window, cx);
+                    let (caret, anchor) = (field.caret, field.anchor.unwrap_or(field.caret));
+                    let mut text: Vec<char> = field.text.chars().collect();
+                    text.insert(caret, '|');
+                    if anchor != caret {
+                        text.insert(if anchor > caret { anchor + 1 } else { anchor }, if anchor > caret { ']' } else { '[' });
+                    }
+                    text.into_iter().collect::<String>()
+                })
+            })
+        };
+        for (camel, before, id, after) in [
+            (false, "|fooBar baz", "EditorNextWord", "fooBar| baz"),
+            (true, "|fooBar baz", "EditorNextWord", "foo|Bar baz"),
+            (false, "|fooBar baz", "EditorNextWordInDifferentHumpsMode", "foo|Bar baz"),
+            (true, "|fooBar baz", "EditorNextWordInDifferentHumpsMode", "fooBar| baz"),
+            (false, "fooBar|", "EditorPreviousWordInDifferentHumpsModeWithSelection", "foo|Bar]"),
+            // Nothing to go to, so the selection stays.
+            (false, "foo[Bar|", "EditorNextWord", "foo[Bar|"),
+            // The start of the next line, and the end of the one before.
+            (false, "one|\n\n  two", "EditorNextWord", "one\n|\n  two"),
+            (false, "one\n|  two", "EditorPreviousWord", "one|\n  two"),
+            (false, "fooBar| baz", "EditorDeleteToWordStart", "| baz"),
+            (false, "fooBar| baz", "EditorDeleteToWordStartInDifferentHumpsMode", "foo| baz"),
+            (true, "|fooBar baz", "EditorDeleteToWordEnd", "|Bar baz"),
+            // The word, the line and the text.
+            (false, "one t|wo\nend", "EditorSelectWord", "one [two|\nend"),
+            (false, "one [two|\nend", "EditorSelectWord", "[one two|\nend"),
+            (false, "[one two|\nend", "EditorSelectWord", "[one two\nend|"),
+            (true, "snake_|caseName", "EditorSelectWord", "snake_|case]Name"),
+            (true, "snake|_caseName", "EditorSelectWord", "[snake_case|Name"),
+            (false, "f|ooBar baz", "EditorToggleCase", "[foobar| baz"),
+            (false, "[foo|bar baz", "EditorToggleCase", "[FOO|bar baz"),
+        ] {
+            assert_eq!(act(camel, before, id, cx), after, "{id} in {before:?}, camel {camel}");
+        }
+        // Emacs' cuts, which line breaks don't stop.
+        for (before, id, after, cut) in [
+            ("one|\n  two three", "EditorKillToWordEnd", "one| three", "\n  two"),
+            ("one\n  |two", "EditorKillToWordStart", "|two", "one\n  "),
+            ("a [bc| d", "EditorKillRingSave", "a [bc| d", "bc"),
+            ("a [bc| d", "EditorKillRegion", "a | d", "bc"),
+        ] {
+            assert_eq!(act(false, before, id, cx), after, "{id} in {before:?}");
+            assert_eq!(cx.update(|_, cx| crate::clipboard::read(cx)).as_deref(), Some(cut), "{id} in {before:?}");
+        }
+        cx.update(|_, cx| crate::clipboard::keep_private(None, cx));
+    }
+
     #[gpui::test]
     fn a_password_stays_in_its_field(cx: &mut TestAppContext) {
         let (field, mut cx) = area("", LineWrap::None, cx);

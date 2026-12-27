@@ -3262,14 +3262,14 @@ impl Editor {
         jolt_ui::words::WordMoves {
             literals: self.document.literals(lines).into_iter().map(|(range, _)| range).collect(),
             at: |offset| rope.get_char(offset),
-            camel: crate::SmartKeysSettings::get(cx).camel_words != self.other_humps,
+            camel: crate::word_settings(cx).camel != self.other_humps,
             tokens: if self.document.syntax().is_some() { jolt_ui::words::Tokens::Code } else { jolt_ui::words::Tokens::Brackets },
         }
     }
 
     /// `EditorActionUtil.moveCaretToNextWord`, to where the settings have it stop.
     fn next_word(&self, from: Position, cx: &App) -> Position {
-        let settings = crate::GeneralSettings::get(cx);
+        let settings = crate::word_settings(cx);
         let (doc, offset) = (&self.document, self.char_index(from));
         let (word, line) = (settings.word_stops.forward(), settings.line_stops.forward());
         // `getNextLineStopOffset`.
@@ -3295,7 +3295,7 @@ impl Editor {
 
     /// `EditorActionUtil.moveCaretToPreviousWord`.
     fn previous_word(&self, from: Position, cx: &App) -> Position {
-        let settings = crate::GeneralSettings::get(cx);
+        let settings = crate::word_settings(cx);
         let (doc, offset) = (&self.document, self.char_index(from));
         let (word, line) = (settings.word_stops.backward(), settings.line_stops.backward());
         // `getPreviousLineStopOffset`.

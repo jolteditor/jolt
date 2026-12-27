@@ -80,6 +80,32 @@ impl CaretStopBoundary {
     }
 }
 
+/// The settings of moves by words, which are the editor's and hold in every text (`CaretStopOptions`, `isCamelWords`).
+#[derive(Clone, Copy, Debug)]
+pub struct WordSettings {
+    /// "CamelHumps" words.
+    pub camel: bool,
+    pub word_stops: CaretStopBoundary,
+    pub line_stops: CaretStopBoundary,
+}
+
+impl Default for WordSettings {
+    fn default() -> Self {
+        Self { camel: false, word_stops: CaretStopBoundary::Current, line_stops: CaretStopBoundary::Neighbor }
+    }
+}
+
+/// Where the application has them; the usual ones hold without it.
+pub struct WordSettingsSource(pub fn(&gpui::App) -> WordSettings);
+
+impl gpui::Global for WordSettingsSource {}
+
+impl WordSettings {
+    pub fn get(cx: &gpui::App) -> Self {
+        cx.try_global::<WordSettingsSource>().map_or_else(Self::default, |source| source.0(cx))
+    }
+}
+
 /// Which characters are tokens, where words end too.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tokens {
@@ -217,8 +243,9 @@ fn is_hump_bound(at: &impl Fn(usize) -> Option<char>, offset: usize, start: bool
 
 /// The part of the word from `start` to `end` that is the hump at `column`.
 pub fn hump_at(at: impl Fn(usize) -> Option<char>, start: usize, end: usize, column: usize) -> (usize, usize) {
-    let from = (start + 1..=column.min(end.saturating_sub(1))).rev().find(|offset| is_hump_bound(&at, *offset, true)).unwrap_or(start);
-    let to = (from + 1..end).find(|offset| is_hump_bound(&at, *offset, false)).unwrap_or(end);
+    let column = column.min(end.saturating_sub(1));
+    let from = (start + 1..=column).rev().find(|offset| is_hump_bound(&at, *offset, true)).unwrap_or(start);
+    let to = (column + 1..end).find(|offset| is_hump_bound(&at, *offset, false)).unwrap_or(end);
     (from, to)
 }
 
