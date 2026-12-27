@@ -392,7 +392,7 @@ fn popup_entries(system: &ActionSystem, entries: &[MenuEntry], place: Option<&st
     entries
         .iter()
         .map(|entry| match entry {
-            MenuEntry::Separator => Entry::Separator,
+            MenuEntry::Separator(caption) => separator(caption),
             MenuEntry::Action { id, text } => {
                 let shortcut = shortcut_text(system, id);
                 Entry::Item(MenuItem {
@@ -496,7 +496,7 @@ fn collect_ids(entries: &[MenuEntry], ids: &mut HashSet<String>) {
                 ids.insert(id.clone());
             }
             MenuEntry::Submenu { children, .. } => collect_ids(children, ids),
-            MenuEntry::Separator => {}
+            MenuEntry::Separator(_) => {}
         }
     }
 }
@@ -508,7 +508,7 @@ fn menu_entries(system: &ActionSystem, entries: &[MenuEntry], compact: bool, cx:
     let mut items = Vec::new();
     for entry in entries {
         match entry {
-            MenuEntry::Separator => items.push(Entry::Separator),
+            MenuEntry::Separator(caption) => items.push(separator(caption)),
             MenuEntry::Action { id, text } => {
                 if IN_APP_MENU.contains(&id.as_str()) {
                     continue;
@@ -582,15 +582,13 @@ fn menu_entries(system: &ActionSystem, entries: &[MenuEntry], compact: bool, cx:
             }
         }
     }
-    // `Utils.expandActionGroup`: one line between items, though what was between two is hidden.
-    items.dedup_by(|next, item| matches!((next, item), (Entry::Separator, Entry::Separator)));
-    if matches!(items.first(), Some(Entry::Separator)) {
-        items.remove(0);
-    }
-    if matches!(items.last(), Some(Entry::Separator)) {
-        items.pop();
-    }
-    items
+    // One line between items, though what was between two is hidden.
+    jolt_ui::popup_menu::tidy_separators(items)
+}
+
+/// `Utils.createSeparator`.
+fn separator(caption: &Option<String>) -> Entry {
+    caption.as_ref().map_or(Entry::Separator, |caption| Entry::Header(caption.clone().into()))
 }
 
 /// The mnemonic of an action's or a group's text in the main menu.

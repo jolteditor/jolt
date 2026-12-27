@@ -531,6 +531,16 @@ pub(crate) fn with_keys(button: gpui::Stateful<gpui::Div>, focus: &FocusHandle, 
     })
 }
 
+/// A check box, radio button or switch has the arrow keys go through its group (`JToggleButton`'s `Next` and `Previous`); alone, it
+/// takes them for nothing.
+pub(crate) fn takes_arrows<E: InteractiveElement>(button: E) -> E {
+    button.on_key_down(|event, _, cx| {
+        if !event.keystroke.modifiers.modified() && matches!(event.keystroke.key.as_str(), "up" | "down" | "left" | "right") {
+            cx.stop_propagation();
+        }
+    })
+}
+
 /// Gives a button its mnemonic, if its text has one.
 fn press_with_letter(
     button: gpui::Stateful<gpui::Div>,

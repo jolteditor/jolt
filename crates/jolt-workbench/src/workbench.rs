@@ -1038,6 +1038,7 @@ impl Workbench {
             ToolbarWidget::Vcs => self.show_branches_popup_under(bounds, window, cx),
             ToolbarWidget::MainMenu => self.menu_bar.update(cx, |menu, cx| menu.toggle(window, cx)),
             ToolbarWidget::Settings => self.show_settings_entry_point(bounds, window, cx),
+            ToolbarWidget::MoreToolWindows => self.show_more_tool_windows(window, cx),
             ToolbarWidget::RunConfiguration => self.show_run_configurations(bounds, window, cx),
             ToolbarWidget::RunMore => self.show_run_more(bounds, window, cx),
             ToolbarWidget::Project => self.show_project_widget(bounds, window, cx),
@@ -1405,6 +1406,7 @@ impl Workbench {
             cx,
         );
         self.toolbar_popup = Some(popup);
+        self.toolbar.popup = Some(main_toolbar::ToolbarWidget::Settings);
     }
 
     /// The run widget's popups' least width (`MINIMAL_POPUP_WIDTH`, `setMinimumSize`).

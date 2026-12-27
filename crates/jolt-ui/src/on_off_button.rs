@@ -88,7 +88,7 @@ impl RenderOnce for OnOffButton {
         let has_focus = focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active();
         let switch = div().id(id).flex_none().w(px(WIDTH)).h(px(HEIGHT)).child(look(self.focused || has_focus));
         let mut switch = match focus {
-            Some(focus) => crate::button::with_focus(switch, focus, None),
+            Some(focus) => crate::button::takes_arrows(crate::button::with_focus(switch, focus, None)),
             None => switch.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()),
         };
         if self.enabled

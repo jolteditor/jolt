@@ -6,9 +6,17 @@ use crate::registry::{ActionKind, ActionRegistry};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuEntry {
-    Action { id: String, text: String },
-    Submenu { id: String, text: String, children: Vec<MenuEntry> },
-    Separator,
+    Action {
+        id: String,
+        text: String,
+    },
+    Submenu {
+        id: String,
+        text: String,
+        children: Vec<MenuEntry>,
+    },
+    /// With a caption if it has a text.
+    Separator(Option<String>),
 }
 
 impl ActionRegistry {
@@ -41,8 +49,8 @@ impl ActionRegistry {
         }
         for child in children.iter() {
             let id = match child {
-                Child::Separator(_) => {
-                    out.push(MenuEntry::Separator);
+                Child::Separator(text) => {
+                    out.push(MenuEntry::Separator(text.clone()));
                     continue;
                 }
                 Child::Action(id) => id,
@@ -51,7 +59,7 @@ impl ActionRegistry {
             // An action registered with the `Separator` class (as Backup and Sync's separator in
             // the settings entry point is) is a separator where it is added.
             if def.class.as_deref() == Some("com.intellij.openapi.actionSystem.Separator") {
-                out.push(MenuEntry::Separator);
+                out.push(MenuEntry::Separator(None));
                 continue;
             }
             match &def.kind {
@@ -98,18 +106,19 @@ impl ActionRegistry {
     }
 }
 
-/// Drops separators at the start and end and collapses runs of them.
+/// Separators only between items: of several the last stays, and at the start one with a caption (`Utils.filterInvisible`).
 fn tidy_separators(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
     let mut result: Vec<MenuEntry> = Vec::with_capacity(entries.len());
     for entry in entries {
-        if entry == MenuEntry::Separator && matches!(result.last(), None | Some(MenuEntry::Separator)) {
-            continue;
+        if matches!(entry, MenuEntry::Separator(_)) {
+            result.pop_if(|last| matches!(last, MenuEntry::Separator(_)));
+            if result.is_empty() && entry == MenuEntry::Separator(None) {
+                continue;
+            }
         }
         result.push(entry);
     }
-    if result.last() == Some(&MenuEntry::Separator) {
-        result.pop();
-    }
+    result.pop_if(|last| matches!(last, MenuEntry::Separator(_)));
     result
 }
 

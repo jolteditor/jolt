@@ -407,7 +407,7 @@ impl CheckBox {
                     group.0.borrow_mut().push(Member { focus: focus.clone(), on_toggle });
                     check = check.on_key_down(move |event, window, cx| group.on_key(event, window, cx));
                 }
-                crate::button::with_focus(check, focus, None)
+                crate::button::takes_arrows(crate::button::with_focus(check, focus, None))
             }
             None => check.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()),
         };

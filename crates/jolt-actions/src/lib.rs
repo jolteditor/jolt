@@ -242,7 +242,7 @@ mod tests {
             .iter()
             .filter_map(|entry| match entry {
                 MenuEntry::Submenu { text, .. } | MenuEntry::Action { text, .. } => Some(text.as_str()),
-                MenuEntry::Separator => None,
+                MenuEntry::Separator(_) => None,
             })
             .collect()
     }

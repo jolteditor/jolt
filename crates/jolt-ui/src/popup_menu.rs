@@ -1974,31 +1974,30 @@ pub(crate) fn checkmark(theme: &crate::Theme, enabled: bool, selected: bool) -> 
 /// with a caption), down the submenus too. Whether disabled submenus stay without items (`Presentation.isDisableGroupIfEmpty`)
 /// is for whoever makes the entries to say.
 fn tidy(entries: Vec<MenuEntry>, keeps_empty: bool) -> Vec<MenuEntry> {
+    let entries = entries.into_iter().filter_map(|entry| {
+        let MenuEntry::Item(mut item) = entry else { return Some(entry) };
+        item.submenu = item.submenu.map(|children| tidy(children, keeps_empty));
+        // A group that would compute its children, left without any (`hideIfNoVisibleChildren`).
+        let hides = !keeps_empty && item.submenu.as_ref().is_some_and(Vec::is_empty);
+        (!hides).then_some(MenuEntry::Item(item))
+    });
+    tidy_separators(entries)
+}
+
+/// The separators of one menu, as [`tidy`] has them.
+pub fn tidy_separators(entries: impl IntoIterator<Item = MenuEntry>) -> Vec<MenuEntry> {
+    let is_separator = |entry: &mut MenuEntry| !matches!(entry, MenuEntry::Item(_));
     let mut out: Vec<MenuEntry> = Vec::new();
-    for entry in entries {
-        match entry {
-            MenuEntry::Separator | MenuEntry::Header(_) => {
-                if !matches!(out.last(), None | Some(MenuEntry::Item(_))) {
-                    out.pop();
-                }
-                if !out.is_empty() || entry != MenuEntry::Separator {
-                    out.push(entry);
-                }
-            }
-            MenuEntry::Item(mut item) => {
-                item.submenu = item.submenu.map(|children| tidy(children, keeps_empty));
-                // A group that would compute its children, left without any
-                // (`hideIfNoVisibleChildren`).
-                if !keeps_empty && item.submenu.as_ref().is_some_and(Vec::is_empty) {
-                    continue;
-                }
-                out.push(MenuEntry::Item(item));
+    for mut entry in entries {
+        if is_separator(&mut entry) {
+            out.pop_if(is_separator);
+            if out.is_empty() && entry == MenuEntry::Separator {
+                continue;
             }
         }
+        out.push(entry);
     }
-    if !matches!(out.last(), None | Some(MenuEntry::Item(_))) {
-        out.pop();
-    }
+    out.pop_if(is_separator);
     out
 }
 

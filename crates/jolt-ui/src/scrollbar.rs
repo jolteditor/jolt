@@ -870,6 +870,35 @@ fn wheel_keeper(handle: &ScrollHandle) -> impl IntoElement {
     .size_full()
 }
 
+/// The keys that what has the focus in a pane leaves to it (`JBScrollPane`'s actions, as the reference does them): a page up or
+/// down, to the top left corner and to the bottom right one, and by the arrows a little way. A key that leads no further is
+/// the pane's too.
+fn with_keys(pane: gpui::Div, handle: &ScrollHandle) -> gpui::Div {
+    /// How far an arrow goes over a view that names no distance of its own (is no `Scrollable`).
+    const UNIT: Pixels = px(10.);
+    let handle = handle.clone();
+    pane.on_key_down(move |event, window, cx| {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let (offset, max, page) = (handle.offset(), handle.max_offset(), handle.bounds().size.height);
+        let to = match event.keystroke.key.as_str() {
+            "up" => offset + point(px(0.), UNIT),
+            "down" => offset - point(px(0.), UNIT),
+            "left" => offset + point(UNIT, px(0.)),
+            "right" => offset - point(UNIT, px(0.)),
+            "pageup" => offset + point(px(0.), page),
+            "pagedown" => offset - point(px(0.), page),
+            "home" => point(px(0.), px(0.)),
+            "end" => point(-max.x, -max.y),
+            _ => return,
+        };
+        handle.set_offset(point(to.x.clamp(-max.x, px(0.)), to.y.clamp(-max.y, px(0.))));
+        window.refresh();
+        cx.stop_propagation();
+    })
+}
+
 /// A pane scrolled both ways (`JBScrollPane`, both bars as needed): `content`, scrolled by
 /// `handle` and filling a relatively positioned parent, with `vertical` at its right edge and
 /// `horizontal` at its bottom. An opaque bar takes its room from the viewport; the horizontal one
@@ -892,7 +921,7 @@ pub fn scroll_pane(
     let bottom = if horizontal.read(cx).takes_space(cx) { THICKNESS } else { px(0.) };
     let handle = handle.clone();
     let bars = (vertical.clone(), horizontal.clone());
-    div()
+    with_keys(div(), &handle)
         .relative()
         .on_mouse_move(move |_, _, cx| {
             bars.0.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
@@ -961,7 +990,7 @@ pub fn vertical_pane_over_corner(
     let range = scrollbar.read(cx).range();
     let handle = handle.clone();
     let bar = scrollbar.clone();
-    div()
+    with_keys(div(), &handle)
         .relative()
         .on_mouse_move(move |_, _, cx| bar.update(cx, |bar, cx| bar.pane_mouse_moved(cx)))
         .child(wheel_keeper(&handle))
@@ -1062,6 +1091,62 @@ mod tests {
         });
         cx.run_until_parked_with_frame();
         (view, cx)
+    }
+
+    /// Controls in a pane, further down and to the right than it shows.
+    struct Controls {
+        pane: (ScrollHandle, Entity<Scrollbar>, Entity<Scrollbar>),
+        focus: [gpui::FocusHandle; 2],
+        field: Entity<crate::text_field::TextField>,
+    }
+
+    impl Render for Controls {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let [button, check] = &self.focus;
+            let controls = div()
+                .w(px(600.))
+                .h(px(900.))
+                .child(crate::button::Button::new("button", "Button").focus_handle(button.clone()))
+                .child(crate::checkbox::CheckBox::new("check", "Check", false).focus_handle(check.clone()))
+                .child(self.field.clone());
+            let (handle, down, across) = &self.pane;
+            scroll_pane("pane", controls, handle, down, across, cx).flex_none().w(px(200.)).h(px(160.))
+        }
+    }
+
+    #[gpui::test]
+    fn keys_that_a_control_leaves_scroll_its_pane(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            crate::text_field::bind_keys(cx);
+        });
+        let (view, mut cx) = cx.add_window_view(|_, cx| {
+            let handle = ScrollHandle::new();
+            let pane = (handle.clone(), for_handle(&handle, cx), for_handle_horizontal(&handle, cx));
+            Controls { pane, focus: [cx.focus_handle(), cx.focus_handle()], field: cx.new(crate::text_field::TextField::new) }
+        });
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
+        let (handle, [button, check], field) = view
+            .read_with(cx, |view, cx| (view.pane.0.clone(), view.focus.clone(), gpui::Focusable::focus_handle(view.field.read(cx), cx)));
+        let mut moved = |focus: &gpui::FocusHandle| {
+            ["up", "down", "left", "right", "pageup", "pagedown", "home", "end"].map(|key| {
+                cx.update(|window, cx| window.focus(focus, cx));
+                cx.run_until_parked();
+                handle.set_offset(point(px(-100.), px(-300.)));
+                cx.simulate_keystrokes(key);
+                let offset = handle.offset();
+                (-f32::from(offset.x) as i32 - 100, -f32::from(offset.y) as i32 - 300)
+            })
+        };
+        // As in the reference, whose pane is 2 smaller for its border. The bars take a part of the pane where they don't lie over it.
+        let bar = if cfg!(target_os = "macos") { 0 } else { 14 };
+        let (up, down, home, end) = ((0, bar - 160), (0, 160 - bar), (-100, -300), (300 + bar, 440 + bar));
+        assert_eq!(moved(&button), [(0, -10), (0, 10), (-10, 0), (10, 0), up, down, home, end]);
+        assert_eq!(moved(&check), [(0, 0), (0, 0), (0, 0), (0, 0), up, down, home, end]);
+        // Only Aqua's fields have the arrows up and down for themselves (`TextField.focusInputMap`).
+        let line = if cfg!(target_os = "macos") { 0 } else { 10 };
+        assert_eq!(moved(&field), [(0, -line), (0, line), (0, 0), (0, 0), up, down, (0, 0), (0, 0)]);
     }
 
     #[gpui::test]

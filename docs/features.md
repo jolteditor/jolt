@@ -220,8 +220,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Titled separators (Configure Local Changes' "Display as") show as plain lines.
   - Mark Directory As's source roots and Checkout Revision are listed but marked.
   - Main menu on Windows and Linux: none in full screen but by its keys' actions (`FloatingMenuBarFlavor` is missing); the button
-    can't be focused; a toggle with an icon has a check mark in place of a framed icon; pressing on a menu, moving to an entry and
-    letting go doesn't choose it.
+    can't be focused; a toggle with an icon has a check mark in place of a framed icon.
   - Where the main menu is (`MainMenuDisplayMode`) changes at once, where IntelliJ keeps parts of the old layout until it is
     started again and on Linux asks for that. With all names in the header, Right on the last and Left on the first go around.
   - Actions and groups that name themselves in code, as they show, have no letter underlined.
@@ -327,7 +326,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   they should, without a white flash. The frame is moved and resized, and opens again where it was.
 - **Missing:**
   - A toolbar's overflow aligned right in a tool window on the right.
-  - A toolbar button staying highlighted while its popup is open.
   - Dragging a name popup, and a real mouse on menus on macOS, are unchecked.
   - Active popups show macOS's brighter key-window rim (`47494F` vs `43454B`); unchecked against an
     active reference.
@@ -552,7 +550,6 @@ chooses its viewer with one.
     combo boxes that aren't editable have it too (`copied_rows.rs`). A view with a Copy of its own keeps that.
   - In a list without a speed search typing goes to the next row that starts with it (`type_ahead.rs`).
 - **Missing:**
-  - Left and Right, which scroll a wide list in IntelliJ.
   - Copying from trees whose rows have no text to search.
 - **Checked:** the keys that lists, tables, trees and combo boxes take, against a list of all input maps in the reference (the
   gallery prints Jolt's with `--inputs`); what is copied, in unit tests.
@@ -937,7 +934,9 @@ chooses its viewer with one.
   A press beside the thumb goes on by a page, then by more until the thumb is under the mouse, also when it is dragged further. With
   macOS set to jump to the spot that's clicked it brings the thumb there, as the middle button does off macOS and in editors. The
   right button does nothing on a bar.
-- **Checked:** the wheel over a list in a scrolled settings page: in it, at both ends, and where everything fits; the Select
+  Page Up, Page Down, Home, End and the arrows scroll the pane around what has the focus, but for the keys that it has itself: a
+  settings page scrolls by Page Down while the focus is in a field or on a check box.
+- **Checked:** which of these keys a button, check box, switch and field leave to the pane, and how far each one goes; the wheel over a list in a scrolled settings page: in it, at both ends, and where everything fits; the Select
   Paths to Filter by dialog; a tree with both bars (the vertical one goes down to the corner, except
   where bars take room from the content).
 - **Missing:**
@@ -964,8 +963,8 @@ chooses its viewer with one.
   with the drag. On Linux the middle button pastes what is selected. In dialogs Tab goes to these texts too, elsewhere it passes over
   them. So can the text of [Quick Documentation](#quick-documentation).
 - **Differs:** Select All copies the text alone; IntelliJ puts a line break in front of it.
-- **Missing:** the same in the documentation shown on hover and beside a completion list, in the names of branches and tags of a
-  commit's details, and in the crash report's texts; ⌘T and ⌘Space, which go through the links of a text and open them.
+- **Missing:** the same in the names of branches and tags of a commit's details, and in the crash report's texts; ⌘T and ⌘Space,
+  which go through the links of a text and open them.
 - **Checked:** against the reference: clicks and drags in and around the text, which keys move the caret, the look in both themes with
   a part selected, with and without the focus, and a banner whose text is cut off. In Jolt by tests.
 - **Not checked:** a real mouse; Windows and Linux.
@@ -973,7 +972,8 @@ chooses its viewer with one.
 #### Main toolbar
 
 - **Works:**
-  - The project and branch widgets, highlighted while their popup is open.
+  - The project and branch widgets, highlighted while their popup is open. The settings button, and a stripe's More button, look
+    pressed then.
   - The branch widget names the branch, or what the repository is in the middle of ("Merging main", "Rebasing topic"), and a tag
     or a short hash without a branch, with a warning sign then; long names are shortened, and the tooltip explains.
   - The project's color behind it, also in the themes without islands; "Use project colors in main toolbar" or Show Project

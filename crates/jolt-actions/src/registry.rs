@@ -164,7 +164,7 @@ impl ActionRegistry {
                         self.process_group(element, &context);
                     }
                     "reference" => self.process_reference(element),
-                    "separator" => self.process_separator(element, None),
+                    "separator" => self.process_separator(element, None, &context),
                     _ => {}
                 }
             }
@@ -292,7 +292,7 @@ impl ActionRegistry {
                     referenced.map(|r| Child::Action(r.to_owned()))
                 }
                 "separator" => {
-                    self.process_separator(child, Some(&id));
+                    self.process_separator(child, Some(&id), context);
                     None
                 }
                 "add-to-group" => {
@@ -323,8 +323,10 @@ impl ActionRegistry {
     }
 
     /// A separator inside a group, or with `<add-to-group>` children placing it elsewhere.
-    fn process_separator(&mut self, element: Node, group_id: Option<&str>) {
-        let text = element.attribute("text").map(str::to_owned);
+    fn process_separator(&mut self, element: Node, group_id: Option<&str>, context: &Context) {
+        // The run toolbar's texts of its own tell how wide a separator is ("type.large").
+        let text = element.attribute("text").filter(|text| !text.starts_with("type."));
+        let text = text.or_else(|| context.bundles.get(context.bundle, element.attribute("key")?)).map(str::to_owned);
         if let Some(group_id) = group_id {
             self.add_child(group_id, Child::Separator(text.clone()), Anchor::Last);
         }

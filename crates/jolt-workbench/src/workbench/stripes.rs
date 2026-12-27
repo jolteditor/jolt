@@ -23,6 +23,7 @@ use jolt_ui::tool_window_balloon::{BalloonPlace, BalloonPosition, BalloonTarget}
 use super::docked_areas::DraggedDivider;
 use super::stripe_drag::{LEFT_COLUMN, RIGHT_COLUMN, SEPARATOR_HEIGHT};
 use super::*;
+use crate::main_toolbar::ToolbarWidget;
 
 /// The stripe bounds' key for the More button.
 pub(super) const MORE_TOOL_WINDOWS: &str = "<more tool windows>";
@@ -476,6 +477,12 @@ impl Workbench {
                     .icon_size(stripe::icon_size(theme))
                     .radius(stripe::button_radius(theme))
                     .hover_background(stripe::button_hover_background(theme))
+                    // `createPopup`: selected while its popup shows (`PopupUtil.addToggledStateListener`).
+                    .pushed(
+                        self.toolbar.popup == Some(ToolbarWidget::MoreToolWindows),
+                        stripe::button_pushed_background(theme),
+                        stripe::button_pushed_border(theme),
+                    )
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.show_more_tool_windows(window, cx))),
             );
         help.wrap(cell, CELL).into_any_element()
@@ -510,7 +517,7 @@ impl Workbench {
     /// (`ToolWindowsGroup.getToolWindowActions` skipping those shown), by their ⌘ digit and then
     /// their id, at least 300 wide, at the bar's edge level with the More button.
     /// Choosing one shows it, which puts its button on its stripe.
-    fn show_more_tool_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_more_tool_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, PopupWindow};
         const MIN_POPUP_WIDTH: f32 = 300.;
         let Some(button) = self.stripe_bounds.borrow().get(MORE_TOOL_WINDOWS).copied() else { return };
@@ -556,6 +563,7 @@ impl Workbench {
             cx,
         );
         self.toolbar_popup = Some(popup);
+        self.toolbar.popup = Some(ToolbarWidget::MoreToolWindows);
     }
 
     /// A tool window's button (`SquareStripeButtonLook`): selected while the tool window is active, pushed while it is visible

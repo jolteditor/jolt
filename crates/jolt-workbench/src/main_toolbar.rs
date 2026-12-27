@@ -356,6 +356,8 @@ pub enum ToolbarWidget {
     CloseFile,
     /// `IdeUpdateToolbarWidget`.
     Update,
+    /// `ShowMoreToolWindowsAction`, on a stripe.
+    MoreToolWindows,
 }
 
 /// What a click on a widget does, given the widget's bounds in the window (its popup shows under
@@ -478,12 +480,21 @@ pub fn render(
             &on_click,
         ))
         .child(clickable(
-            main_toolbar_button(
-                "settings",
-                general::SETTINGS_20,
-                model.gradient,
-                theme,
-                HelpTooltip::new(bundle("ActionsBundle", "group.SettingsEntryPoint.text", &[], cx)),
+            cell(
+                main_toolbar::icon_insets(theme),
+                main_toolbar_action(
+                    "settings",
+                    general::SETTINGS_20,
+                    model.gradient,
+                    theme,
+                    HelpTooltip::new(bundle("ActionsBundle", "group.SettingsEntryPoint.text", &[], cx)),
+                )
+                // `SettingsEntryPointAction.createPopup`: selected while its popup shows (`PopupUtil.addToggledStateListener`).
+                .selected(
+                    model.popup == Some(ToolbarWidget::Settings),
+                    main_toolbar::icon_pressed_background(theme, model.gradient),
+                    None,
+                ),
             ),
             ToolbarWidget::Settings,
             &on_click,
@@ -1071,16 +1082,19 @@ fn run_widget_button(
 /// A main toolbar button (`MyActionToolbarImpl`): the toolbar's minimum button size inside
 /// `MainToolbar.Icon.insets`, with the toolbar's icon size (`HeaderToolbarButtonLook`).
 fn main_toolbar_button(id: &'static str, path: &'static str, gradient: bool, theme: &Theme, help: HelpTooltip) -> Div {
+    cell(main_toolbar::icon_insets(theme), main_toolbar_action(id, path, gradient, theme, help))
+}
+
+fn main_toolbar_action(id: &'static str, path: &'static str, gradient: bool, theme: &Theme, help: HelpTooltip) -> ActionButton {
     let icon_size = main_toolbar::icon_size(theme);
-    let button = ActionButton::new(id, jolt_ui::icon_of_size(path, icon_size))
+    ActionButton::new(id, jolt_ui::icon_of_size(path, icon_size))
         .dark_icon(is_dark_on_light(theme))
         .help(help)
         .size(main_toolbar::button_size(theme))
         .icon_size(px(icon_size as f32))
         .radius(main_toolbar::button_radius(theme))
         .hover_background(main_toolbar::icon_hover_background(theme, gradient))
-        .pressed_background(main_toolbar::icon_pressed_background(theme, gradient));
-    cell(main_toolbar::icon_insets(theme), button)
+        .pressed_background(main_toolbar::icon_pressed_background(theme, gradient))
 }
 
 /// The project icon (`AvatarUtils.generateColoredAvatar`): a square with corners of 0.4 of its

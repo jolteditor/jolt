@@ -975,6 +975,8 @@ impl TextField {
                 self.move_page(key.key.ends_with("down"), key.key.starts_with("shift"), cx);
                 return;
             }
+            // A field of one line has no such keys: they scroll the pane around it.
+            _ if key.key.ends_with("pageup") || key.key.ends_with("pagedown") => return cx.propagate(),
             "insert-tab" => self.replace(start, end, "\t", cx),
             "insert-break" => self.insert_break(cx),
             "focus-next" => {
