@@ -243,7 +243,7 @@ const SHOWN_AS: [(&str, &str); 3] =
     [("List", "expui/general/show.svg"), ("Tree", "expui/general/edit.svg"), ("Table", "expui/general/settings.svg")];
 
 pub fn other_buttons(_: &mut Window, cx: &mut App) -> Content {
-    let chosen = kept([Some(0), Some(0), Some(1), Some(0), None]);
+    let chosen = kept([Some(0), Some(0), Some(1), Some(0), None, Some(0)]);
     let switches = kept([true, false]);
     // One for the look and one for the list, as a combo box has one place.
     let many = ["many", "many-open"].map(|id| {
@@ -273,6 +273,8 @@ pub fn other_buttons(_: &mut Window, cx: &mut App) -> Content {
         };
         let mut last_disabled = segments(false, true);
         last_disabled[2] = Segment::text(SHOWN_AS[2].0).enabled(false);
+        let mut four = segments(false, true);
+        four.push(Segment::text("Grid"));
         let switch = |id: &'static str, index: usize| {
             let switches = switches.clone();
             OnOffButton::new(id, switches.get()[index]).on_toggle(move |turned, window, _| {
@@ -291,6 +293,7 @@ pub fn other_buttons(_: &mut Window, cx: &mut App) -> Content {
                     control("Texts and icons", segmented("segmented-both", 2, segments(true, true))).mouse_at(114., 11.),
                     control("One disabled", segmented("segmented-one-disabled", 3, last_disabled)).mouse_at(87., 11.),
                     control("None chosen", segmented("segmented-none", 4, segments(false, true))).mouse_at(87., 11.),
+                    control("As wide as its place", segmented("segmented-wide", 5, four).width(301.)).mouse_at(113., 11.),
                     control("Disabled", SegmentedButton::new("segmented-disabled", segments(false, true), Some(0)).enabled(false)),
                     control("Icons, disabled", SegmentedButton::new("segmented-off", segments(true, false), Some(0)).enabled(false)),
                     control("More than six", many[0].clone()),

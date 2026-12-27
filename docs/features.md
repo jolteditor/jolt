@@ -544,12 +544,10 @@ actions has the small one in its corner.
 chooses its viewer with one.
 
 - **Works:** segments with an icon, a text or both, and their tooltips; one of them disabled, or all; none selected; hovered, pressed and
-  focused; Left and Right select; an error's or a warning's outline; more choices than fit (six by default) as a combo box, whose list has
+  focused; Left and Right select, or the keys that the keymap has for them; an error's or a warning's outline; one as wide as its place,
+  whose segments share the extra room; more choices than fit (six by default) as a combo box, whose list has
   the disabled ones gray and passes over them.
-- **Missing:** a segmented button wider than its segments (`align(AlignX.FILL)`), which IntelliJ gives the extra room in equal parts; its
-  keys follow the arrows rather than the keymap's keys for the caret (⌃B and ⌃F on macOS); icons in the combo box's list, which nothing
-  asks for yet, aren't compared.
-- **Checked:** the gallery's page against the reference in Islands Light and Dark, 46 pictures: only glyph edges differ. The clipboard's
+- **Checked:** the gallery's page against the reference in Islands Light and Dark, 54 pictures: only glyph edges differ. The clipboard's
   comparison before and after: no difference but for a pressed segment, which now shows it.
 - **Not checked:** an error's and a warning's outline against the reference.
 

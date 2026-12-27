@@ -24,6 +24,7 @@ use crate::darcula::{BW, LW};
 use crate::form::{Outline, outline_ring, text_at};
 use crate::help_tooltip::HelpTooltip;
 use crate::java2d::{fill_even_odd, fill_even_odd_gradient, round_rectangle};
+use crate::popup_menu::ActionKeystrokes;
 use crate::text_metrics::integer_string_width;
 use crate::{ActiveTheme, FontMetrics, icon};
 
@@ -124,12 +125,13 @@ pub struct SegmentedButton {
     outline: Option<Outline>,
     focusable: bool,
     focus: Option<FocusHandle>,
+    width: Option<f32>,
     on_select: Option<OnSelect>,
 }
 
 impl SegmentedButton {
     pub fn new(id: impl Into<SharedString>, segments: Vec<Segment>, selected: Option<usize>) -> Self {
-        Self { id: id.into(), segments, selected, enabled: true, outline: None, focusable: true, focus: None, on_select: None }
+        Self { id: id.into(), segments, selected, enabled: true, outline: None, focusable: true, focus: None, width: None, on_select: None }
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -155,6 +157,12 @@ impl SegmentedButton {
         self
     }
 
+    /// As wide as its place (`align(AlignX.FILL)`): the segments share the room beyond what they need.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
     /// Hears which segment the user selects in place of the selected one.
     pub fn on_select(mut self, on_select: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(on_select));
@@ -172,6 +180,27 @@ impl SegmentedButton {
     pub const VISUAL_PADDING: f32 = BW;
 }
 
+/// `ColumnsSizeCalculator.calculateResizedWidths`: columns that take equal parts of the room beyond (or missing from) `widths` in a
+/// row `room` wide, in whole pixels, the later ones what is left over.
+fn resized(mut widths: Vec<f32>, room: f32) -> Vec<f32> {
+    let mut extra = room - widths.iter().sum::<f32>();
+    let count = widths.len();
+    for (index, width) in widths.iter_mut().enumerate() {
+        let part = (extra / (count - index) as f32).trunc();
+        extra -= part;
+        *width += part;
+    }
+    widths
+}
+
+/// Whether a key is one of the action `id`'s, or the key `plain` where there is no keymap.
+fn moves(id: &str, plain: &str, event: &KeyDownEvent, cx: &App) -> bool {
+    match cx.has_global::<ActionKeystrokes>() {
+        true => ActionKeystrokes::matches(id, &event.keystroke, cx),
+        false => event.keystroke.key == plain && !event.keystroke.modifiers.modified(),
+    }
+}
+
 /// `moveSelection`: the segment `by` places from the selected one, or the first without one. It stops at the ends, and takes
 /// disabled segments too.
 fn moved(selected: Option<usize>, by: isize, count: usize) -> Option<usize> {
@@ -181,7 +210,8 @@ fn moved(selected: Option<usize>, by: isize, count: usize) -> Option<usize> {
 
 impl RenderOnce for SegmentedButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (width, height) = self.preferred_size(window, cx);
+        let (preferred, height) = self.preferred_size(window, cx);
+        let width = self.width.unwrap_or(preferred);
         let segment_height = height - 2. * INSETS;
         let id = ElementId::from(self.id.clone());
         let focus = crate::button::take_focus(&id, self.focus, self.focusable && self.enabled, window, cx);
@@ -189,7 +219,7 @@ impl RenderOnce for SegmentedButton {
         let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active();
         let mouse = window.use_keyed_state(SharedString::from(format!("{}-mouse", self.id)), cx, |_, _| Mouse::default());
         let (hovered, pressed) = (mouse.read(cx).hovered, mouse.read(cx).pressed);
-        let widths: Vec<f32> = self.segments.iter().map(|segment| segment.size(window, cx).0).collect();
+        let widths = resized(self.segments.iter().map(|segment| segment.size(window, cx).0).collect(), width - 2. * INSETS);
         let theme = cx.theme();
         // `DarculaUIUtil.BUTTON_ARC`.
         let arc = theme.int("Button.arc", 6) as f32;
@@ -318,10 +348,9 @@ impl RenderOnce for SegmentedButton {
             let on_select = self.on_select;
             whole = whole.track_focus(&focus).on_key_down(move |event: &KeyDownEvent, window, cx| {
                 // `SegmentedButton-left` and `-right`, which have the shortcuts of `EditorLeft` and `EditorRight`.
-                let by = match event.keystroke.key.as_str() {
-                    _ if event.keystroke.modifiers.modified() => return,
-                    "left" => -1,
-                    "right" => 1,
+                let by = match () {
+                    _ if moves("EditorLeft", "left", event, cx) => -1,
+                    _ if moves("EditorRight", "right", event, cx) => 1,
                     _ => return,
                 };
                 cx.stop_propagation();
@@ -486,6 +515,30 @@ mod tests {
         assert_eq!(moved(Some(1), 1, 3), Some(2));
         assert_eq!(moved(Some(2), 1, 3), Some(2));
         assert_eq!(moved(None, 1, 0), None);
+    }
+
+    #[test]
+    fn segments_share_the_extra_room() {
+        assert_eq!(resized(vec![50., 60., 40.], 150.), [50., 60., 40.]);
+        assert_eq!(resized(vec![50., 60., 40.], 161.), [53., 64., 44.]);
+        assert_eq!(resized(vec![50., 60., 40.], 142.), [48., 57., 37.]);
+    }
+
+    #[gpui::test]
+    fn the_keymaps_caret_keys_select(cx: &mut TestAppContext) {
+        let (choice, mut cx) = choice(3, cx);
+        let cx = &mut cx;
+        cx.update(|window, cx| {
+            cx.set_global(ActionKeystrokes(Rc::new(|id| match id {
+                "EditorRight" => vec!["right".into(), "ctrl-f".into()],
+                _ => Vec::new(),
+            })));
+            window.focus_next(cx);
+        });
+        cx.simulate_keystrokes("ctrl-f");
+        assert_eq!(choice.read_with(cx, |choice, _| choice.selected()), Some(1));
+        cx.simulate_keystrokes("left");
+        assert_eq!(choice.read_with(cx, |choice, _| choice.selected()), Some(1), "the keymap has no key for it");
     }
 
     fn choice(count: usize, cx: &mut TestAppContext) -> (Entity<SegmentedChoice>, VisualTestContext) {
