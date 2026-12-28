@@ -3419,3 +3419,11 @@ Where Jolt is meant to differ from IntelliJ today.
     none. They keep the blue of an older theme.
 - **Jolt:** the same (`plugin_button.rs`, `count.rs`, `rating.rs` in `crates/jolt-ui/src`), without the opaque count.
 - **Fork:** let the pill grow with its number, fill the last star by its exact part, in a color of the theme.
+
+### The list of kinds opens at its top
+
+- **IntelliJ:** the popup for a new item chooses the kind that was used last, but doesn't scroll to it (`CreateWithTemplatesDialogPanel`
+  sets the list's selection before it shows). With more than eight kinds the chosen one may be out of sight. The two lists also look
+  different: the kinds are round in the popup's color, the suggested folders square in the color of lists.
+- **Jolt:** the same (`input_popup.rs` in `crates/jolt-ui/src`).
+- **Fork:** scroll to the chosen kind, and draw both lists as other popups draw theirs.

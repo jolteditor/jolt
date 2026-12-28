@@ -64,6 +64,7 @@ platform/icons/src/expui/nodes/folder.svg
 platform/icons/src/expui/nodes/module.svg
 platform/icons/src/expui/nodes/module8x8.svg
 platform/icons/src/expui/nodes/sourceRoot.svg
+platform/icons/src/expui/nodes/testRoot.svg
 platform/icons/src/expui/nodes/excludeRoot.svg
 platform/icons/src/nodes/excludedFromCompile.svg
 platform/icons/src/nodes/errorMark.svg

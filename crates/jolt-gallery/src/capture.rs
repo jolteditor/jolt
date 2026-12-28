@@ -24,6 +24,8 @@ const OPENING: Duration = Duration::from_millis(700);
 const RESTING: Duration = Duration::from_millis(1200);
 /// Long enough for what a closed popup leaves to go.
 const CLOSING: Duration = Duration::from_millis(30);
+/// ...and for a window to get another size.
+const RESIZING: Duration = Duration::from_millis(200);
 
 /// A picture, for the index.
 struct Picture {
@@ -157,6 +159,13 @@ async fn capture_specimen(
             match others(gallery.into(), cx).last() {
                 Some(&popup) => {
                     save("", picture(popup, None, cx)?)?;
+                    if let Some(typed) = placed.typed {
+                        type_into(popup, typed, cx)?;
+                        // It may get another size.
+                        draw(popup, cx)?;
+                        cx.background_executor().timer(RESIZING).await;
+                        save(State::Typed.name(), picture(popup, None, cx)?)?;
+                    }
                     if let Some(at) = placed.then_mouse {
                         popup.update(cx, |_, window, cx| mouse(window, at, None, cx))?;
                         save(State::Hovered.name(), picture(popup, None, cx)?)?;
@@ -267,23 +276,27 @@ pub fn enter(window: AnyWindowHandle, placed: &Placed, state: State, cx: &mut As
         }
         State::Focused => focus(window, placed, cx),
         State::Letters => hold(Modifiers::alt(), window, cx),
-        State::Typed => {
-            focus(window, placed, cx);
-            let letter = |c: char| gpui::Keystroke { key: c.to_string(), key_char: Some(c.to_string()), ..Default::default() };
-            let keys: Vec<_> = match placed.typed {
-                None => Vec::new(),
-                Some(Typed::Text(text)) => text.chars().map(letter).collect(),
-                Some(Typed::Keys(keys)) => {
-                    let os = cx.platform_info().os;
-                    keys.iter().map(|key| gpui::Keystroke::parse_with_os(key, os).expect("a key")).collect()
-                }
-            };
-            for key in keys {
-                window.dispatch_keystroke(key, cx);
-                draw_now(window, cx);
-            }
-        }
-    })
+        State::Typed => focus(window, placed, cx),
+    })?;
+    match placed.typed {
+        Some(typed) if state == State::Typed => type_into(window, typed, cx),
+        _ => Ok(()),
+    }
+}
+
+/// Presses keys one after another, as what one changes is told to others only when it has been handled.
+fn type_into(window: AnyWindowHandle, typed: Typed, cx: &mut AsyncApp) -> Result<()> {
+    let letter = |c: char| gpui::Keystroke { key: c.to_string(), key_char: Some(c.to_string()), ..Default::default() };
+    let os = cx.update(|cx| cx.platform_info().os);
+    let keys: Vec<_> = match typed {
+        Typed::Text(text) => text.chars().map(letter).collect(),
+        Typed::Keys(keys) => keys.iter().map(|key| gpui::Keystroke::parse_with_os(key, os).expect("a key")).collect(),
+    };
+    for key in keys {
+        window.update(cx, |_, window, cx| window.dispatch_keystroke(key, cx))?;
+        draw(window, cx)?;
+    }
+    Ok(())
 }
 
 fn hold(modifiers: Modifiers, window: &mut Window, cx: &mut App) {

@@ -10,6 +10,8 @@
 // - platform/platform-api/src/com/intellij/ui/components/JBViewport.java (getPreferredScrollableViewportSize)
 // - platform/platform-api/src/com/intellij/ui/components/WideSelectionListUI.java (getItemPreferredSize)
 // - platform/platform-impl/src/com/intellij/ui/dsl/listCellRenderer/impl/LcrRowImpl.kt (getListCellRendererComponent, initItem)
+// - platform/platform-api/src/com/intellij/ui/SeparatorWithText.java
+// - platform/lang-impl/src/com/intellij/ide/actions/CreateDirectoryOrPackagePopup.java (setupRenderers)
 
 //! A list in a scroll pane (`JBList` in a `JBScrollPane`), its rows drawn by a
 //! renderer: Swing's `DefaultListCellRenderer` by default, a label inside a one-pixel empty border.
@@ -44,6 +46,11 @@ const FILTER_KEY_CONTEXT: &str = "JBList ListWithFilter";
 
 /// `DefaultListCellRenderer.noFocusBorder`: an `EmptyBorder(1, 1, 1, 1)` around the label.
 pub const CELL_BORDER: f32 = 1.;
+
+/// `UIUtil.DEFAULT_VGAP / 2`, under a caption and above the first one, twice that above the others; and `SeparatorWithText`'s gap
+/// at its sides.
+const CAPTION_GAP: f32 = 2.;
+const CAPTION_INSET: f32 = 3.;
 
 /// The gap above a UI DSL renderer's cell (`LcrRowImpl.applyCellConstraints`), which is centered with it.
 const CELL_TOP_GAP: gpui::Pixels = px(1.);
@@ -191,6 +198,11 @@ pub struct JbList {
     panel_rows: bool,
     /// The list's background, where it isn't `List.background` (`setBackground`).
     background: Option<fn(&crate::Theme) -> gpui::Hsla>,
+    /// The room around the rows, where it isn't `List.border` (`setBorder`).
+    insets: Option<gpui::Edges<gpui::Pixels>>,
+    /// The group that an item is in, whose name is above its first row.
+    captions: Option<Rc<dyn Fn(usize) -> SharedString>>,
+    follows_field: bool,
     scroll: ScrollHandle,
     scrollbar: Entity<Scrollbar>,
     /// The widest row's preferred width, measured once for the rows that show (`BasicListUI.updateLayoutState`).
@@ -260,6 +272,9 @@ impl JbList {
             border: ListBorder::All,
             panel_rows: false,
             background: None,
+            insets: None,
+            captions: None,
+            follows_field: false,
             scrollbar: scrollbar::for_handle(&scroll, cx),
             widest: None,
             horizontal_scrollbar: None,
@@ -340,7 +355,7 @@ impl JbList {
     pub fn with_first_selected(mut self, cx: &App) -> Self {
         if self.row_count() > 0 {
             self.selection = ListSelection::single(0);
-            self.scroll.set_offset(gpui::point(px(0.), -crate::current_theme::list::insets(cx.theme()).top));
+            self.scroll.set_offset(gpui::point(px(0.), -self.insets(cx).top));
         }
         self
     }
@@ -391,7 +406,7 @@ impl JbList {
     }
 
     fn viewport(&self, cx: &App) -> Viewport {
-        let insets = crate::current_theme::list::insets(cx.theme());
+        let insets = self.insets(cx);
         // Whether the bar over the list shows: by the rows' widths once they are measured, as it was at the last layout till then.
         let shows_bar = self.horizontal_scrollbar.as_ref().is_some_and(|bar| {
             let (bar, area) = (bar.read(cx), self.scroll.bounds().size.width);
@@ -407,8 +422,64 @@ impl JbList {
             is_list: true,
             inset: f32::from(insets.top),
             bar_room: if shows_bar { f32::from(scrollbar::THICKNESS) } else { 0. },
-            ends: None,
+            ends: self.row_ends(cx),
         }
+    }
+
+    /// Where the rows end that have captions above them, from the first one's top.
+    fn row_ends(&self, cx: &App) -> Option<Rc<[f32]>> {
+        self.captions.as_ref()?;
+        let height = self.row_height(cx);
+        let ends = (0..self.row_count()).scan(0., |end, row| {
+            *end += self.caption_height(row, cx) + height;
+            Some(*end)
+        });
+        Some(ends.collect())
+    }
+
+    /// The group's name above a row that is its first.
+    fn caption(&self, row: usize) -> Option<SharedString> {
+        let captions = self.captions.as_ref()?;
+        let caption = captions(self.item(row));
+        (row == 0 || captions(self.item(row - 1)) != caption).then_some(caption)
+    }
+
+    fn caption_metrics(cx: &App) -> (gpui::Pixels, crate::text_metrics::FontMetrics) {
+        let theme = cx.theme();
+        let size = crate::fonts::small_font_size(theme.ui_font_size);
+        (size, crate::text_metrics::FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx))
+    }
+
+    /// The room above a caption's text.
+    fn caption_gap(row: usize) -> f32 {
+        if row == 0 { CAPTION_GAP } else { 2. * CAPTION_GAP }
+    }
+
+    fn caption_height(&self, row: usize, cx: &App) -> f32 {
+        let height = |_| Self::caption_gap(row) + Self::caption_metrics(cx).1.height as f32 + CAPTION_GAP;
+        self.caption(row).map_or(0., height)
+    }
+
+    fn render_caption(&self, row: usize, cx: &App) -> Option<AnyElement> {
+        let text = self.caption(row)?;
+        let (size, metrics) = Self::caption_metrics(cx);
+        let baseline = Self::caption_gap(row) as i32 + metrics.ascent;
+        let color = cx.theme().color_or("Popup.separatorForeground", 0x868A91);
+        let caption = crate::size_aware(move |area, window, cx| {
+            let font = crate::fonts::ui_font(&cx.theme().ui_font_family);
+            let text = crate::text_metrics::clip_string(&text, f32::from(area.width) - 2. * CAPTION_INSET, &font, size, window);
+            div().relative().size_full().child(crate::form::text_at(text, CAPTION_INSET, baseline, size, color, cx))
+        });
+        Some(div().flex_none().w_full().h(px(self.caption_height(row, cx))).child(caption).into_any_element())
+    }
+
+    fn insets(&self, cx: &App) -> gpui::Edges<gpui::Pixels> {
+        self.insets.unwrap_or_else(|| crate::current_theme::list::insets(cx.theme()))
+    }
+
+    /// Whether the selection looks as in a list with the focus.
+    fn looks_focused(&self, window: &Window, cx: &App) -> bool {
+        if self.follows_field { window.is_window_active() } else { crate::popup_window::contains_focus(&self.focus_handle, window, cx) }
     }
 
     /// Changes the selection, and scrolls to it.
@@ -511,6 +582,41 @@ impl JbList {
         inset + inner
     }
 
+    /// The room around the rows, rather than the theme's.
+    pub fn with_insets(mut self, insets: gpui::Edges<gpui::Pixels>) -> Self {
+        self.insets = Some(insets);
+        self
+    }
+
+    /// The items are in groups, told by an item's index, and each group's name is above its first row (a `SeparatorWithText`
+    /// without lines, in the small font, as `CreateDirectoryOrPackagePopup` has it).
+    pub fn with_captions(mut self, group: impl Fn(usize) -> SharedString + 'static) -> Self {
+        self.captions = Some(Rc::new(group));
+        self
+    }
+
+    /// The list belongs to a text field, whose keys move the selection ([`field_key`](Self::field_key)). It takes no focus, and
+    /// its selection looks focused while the window is active (`RenderingUtil.ALWAYS_PAINT_SELECTION_AS_FOCUSED`).
+    pub fn following_a_field(mut self) -> Self {
+        self.follows_field = true;
+        self
+    }
+
+    /// A key of the field that the list belongs to: up and down as in `ScrollingUtil.installMoveUpAction` and
+    /// `installMoveDownAction`, and with Shift, where several rows can be selected, as in `redirectExpandSelection`.
+    pub fn field_key(&mut self, stroke: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(step) = KeyMove::of(stroke, self.multiple, cx) else { return false };
+        let is_step = match step {
+            KeyMove::Cyclic(_) => true,
+            KeyMove::Action(action) => matches!(action, "selectPreviousRowExtendSelection" | "selectNextRowExtendSelection"),
+        };
+        if !is_step || self.row_count() == 0 {
+            return false;
+        }
+        self.change(cx, |selection, viewport| step.apply(selection, viewport));
+        true
+    }
+
     /// Has room for so many rows, however many there are (`FORCE_VISIBLE_ROW_COUNT_KEY`).
     /// The list's own height is at least this (`setPreferredSize`), so that its view scrolls although its rows end before.
     pub fn with_least_height(mut self, height: f32) -> Self {
@@ -572,7 +678,7 @@ impl JbList {
         if row >= self.row_count() {
             return None;
         }
-        let focused = crate::popup_window::contains_focus(&self.focus_handle, window, cx);
+        let focused = self.looks_focused(window, cx);
         let list_row = self.list_row(row, focused);
         let width = (self.cell_width.as_ref()?)(&list_row, window, cx);
         let theme = cx.theme();
@@ -657,17 +763,30 @@ impl JbList {
     /// list's insets (`List.border`).
     pub fn preferred_viewport_size(&self, widest: f32, cx: &App) -> (f32, f32) {
         let theme = cx.theme();
-        let insets = crate::current_theme::list::insets(theme);
+        let insets = self.insets(cx);
         let (dx, dy) = (f32::from(insets.left + insets.right), f32::from(insets.top + insets.bottom));
         if self.items == 0 {
             let row = f32::from(crate::current_theme::list::row_height(theme));
             let visible = self.visible_rows.unwrap_or(EMPTY_VISIBLE_ROWS);
             return (EMPTY_WIDTH + dx, dy + row * visible as f32 + (row / 2.).floor());
         }
-        let row = self.row_height(cx);
         let visible = self.visible_rows.unwrap_or(self.items.min(VISIBLE_ROW_COUNT));
-        let extra = if self.items > visible { (row / 2.).floor() } else { 0. };
-        (widest + dx, dy + row * visible as f32 + extra)
+        let last = visible.min(self.items) - 1;
+        let (top, height) = self.row_span(last, cx);
+        let extra = if self.items > visible { (height / 2.).floor() } else { (visible - self.items.min(visible)) as f32 * height };
+        (widest + dx, dy + top + height + extra)
+    }
+
+    /// A row's top from the first one's, and its height, a caption's with it (`getCellBounds`).
+    fn row_span(&self, row: usize, cx: &App) -> (f32, f32) {
+        let height = self.row_height(cx);
+        match self.row_ends(cx) {
+            None => (row as f32 * height, height),
+            Some(ends) => {
+                let top = if row == 0 { 0. } else { ends[row - 1] };
+                (top, ends[row] - top)
+            }
+        }
     }
 
     /// The list's scroll pane's minimum size, its border a pixel wide.
@@ -939,7 +1058,9 @@ impl JbList {
         if !self.enabled {
             return;
         }
-        window.focus(&self.focus_handle, cx);
+        if !self.follows_field {
+            window.focus(&self.focus_handle, cx);
+        }
         let Some(row) = self.row_at(event.position, cx) else { return };
         let (toggle, extend) = (event.modifiers.secondary(cx), event.modifiers.shift);
         self.click.press(event);
@@ -993,9 +1114,17 @@ impl JbList {
 
     /// The rows inside the list's insets (`List.border`), in the viewport.
     fn render_rows(&self, focused: bool, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let insets = crate::current_theme::list::insets(cx.theme());
-        let mut rows: Vec<AnyElement> = (0..self.row_count()).map(|row| self.render_row(row, focused, window, cx)).collect();
-        let height = self.row_height(cx) * rows.len() as f32 + f32::from(insets.top + insets.bottom);
+        let insets = self.insets(cx);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for row in 0..self.row_count() {
+            rows.extend(self.render_caption(row, cx));
+            rows.push(self.render_row(row, focused, window, cx));
+        }
+        let height = self.row_count().checked_sub(1).map_or(0., |last| {
+            let (top, height) = self.row_span(last, cx);
+            top + height
+        });
+        let height = height + f32::from(insets.top + insets.bottom);
         let rest = self.least_height.map_or(0., |least| least - height);
         if rest > 0. && !rows.is_empty() {
             rows.push(div().flex_none().h(px(rest)).into_any_element());
@@ -1023,6 +1152,12 @@ impl JbList {
             ))
     }
 
+    /// How wide the widest row would like to be, the list's insets not counted.
+    pub fn widest_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+        self.measure_rows(window, cx);
+        self.widest.unwrap_or(0.)
+    }
+
     /// Measures the rows, unless they have been since they last changed.
     pub fn measure_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.widest.is_none()
@@ -1045,7 +1180,7 @@ impl JbList {
 
     /// The scroll pane inside its border, `area` large.
     fn render_pane(&mut self, area: gpui::Size<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let focused = crate::popup_window::contains_focus(&self.focus_handle, window, cx);
+        let focused = self.looks_focused(window, cx);
         let rows = self.render_rows(focused, window, cx);
         let Some(horizontal) = self.horizontal_scrollbar.clone() else {
             let content = div()
@@ -1059,7 +1194,7 @@ impl JbList {
         };
         self.measure_rows(window, cx);
         let widest = self.widest.unwrap_or(0.);
-        let insets = crate::current_theme::list::insets(cx.theme());
+        let insets = self.insets(cx);
         let width = px(widest) + insets.left + insets.right;
         // `JBViewport.ViewBorder`: the room under a scroll bar that lies over the list.
         let bar_room = if width > area.width && !horizontal.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
@@ -1090,8 +1225,9 @@ impl RowOwner for JbList {
     }
 
     fn row_extent(&self, row: usize, cx: &App) -> (f32, f32) {
-        let (viewport, height) = (self.viewport(cx), self.row_height(cx));
-        (viewport.inset + row as f32 * height - viewport.offset, height)
+        let viewport = self.viewport(cx);
+        let (top, height) = self.row_span(row, cx);
+        (viewport.inset + top - viewport.offset, height)
     }
 
     fn row_id(&self, row: usize) -> usize {
@@ -1186,7 +1322,7 @@ impl Render for JbList {
         let (is_searchable, focus) = (self.can_search(), self.focus_handle.clone());
         let list = div()
             .id("jb-list")
-            .when(self.enabled, |list| {
+            .when(self.enabled && !self.follows_field, |list| {
                 list.track_focus(&self.focus_handle)
                     .key_context(if is_searchable { FILTER_KEY_CONTEXT } else { KEY_CONTEXT })
                     .on_action(cx.listener(Self::select_previous))

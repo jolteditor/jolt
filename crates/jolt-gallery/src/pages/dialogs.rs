@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use gpui::{App, AppContext as _, Context, FontWeight, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px, size};
+use gpui::{
+    App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px, size,
+};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::CheckBox;
@@ -11,7 +13,7 @@ use jolt_ui::dialog::{DialogButton, DialogOptions, DialogWrapper};
 use jolt_ui::form::{self, BorderedField};
 use jolt_ui::form_layout::{self, Cell, Row};
 use jolt_ui::input_dialog::InputDialogOptions;
-use jolt_ui::input_popup::{self, InputMessage, InputPopup};
+use jolt_ui::input_popup::{self, InputMessage, InputPopup, InputPopupEvent, ItemKind, Suggestion};
 use jolt_ui::loading_decorator::{LoadingDecorator, LoadingLayer, LoadingPlace};
 use jolt_ui::mnemonic::MNEMONIC;
 use jolt_ui::progress_bar::{self, ProgressBar};
@@ -131,8 +133,77 @@ pub fn input_popup(_: &mut Window, _: &mut App) -> Content {
                 input_popup::show(popup, window, cx);
             })
         };
-        vec![section("Name of a new item", vec![popup("Empty", ""), popup("With a name", "lib.rs")]).note("The name main.rs is taken.")]
+        let taken = |name: &str| (name == "index.html").then(|| InputMessage::Error("A file with this name exists".into()));
+        let kinds = |name: &'static str, kinds: fn() -> Vec<ItemKind>, chosen: &'static str| {
+            opened(name, move |_, window, cx| {
+                let popup = cx.new(|cx| InputPopup::new("New File", false, taken, cx).with_kinds(kinds(), Some(chosen), cx));
+                show_new_item(popup, window, cx);
+            })
+        };
+        let of_files = || {
+            vec![
+                ItemKind::new("text", "Text file").icon("expui/fileTypes/text.svg"),
+                ItemKind::new("html", "HTML file").icon("expui/fileTypes/html.svg").usual_name("index.html"),
+                ItemKind::new("json", "JSON file").icon("expui/fileTypes/json.svg"),
+                ItemKind::new("none", "Without an icon"),
+            ]
+        };
+        let many =
+            || (1..=12).map(|kind| ItemKind::new(format!("k{kind}"), format!("Kind {kind}")).icon("expui/fileTypes/text.svg")).collect();
+        let suggestions = |name: &'static str| {
+            opened(name, |_, window, cx| {
+                let all = [("src", "Source"), ("examples", "Source"), ("tests", "Test"), ("benches", "Test")].map(|(name, source)| {
+                    let icon = if source == "Source" { "expui/nodes/sourceRoot.svg" } else { "expui/nodes/testRoot.svg" };
+                    Suggestion { name: name.into(), icon: Some(icon.into()), source: format!("{source} folders").into() }
+                });
+                let popup = cx.new(|cx| InputPopup::new("New Directory", true, |_| None, cx).with_suggestions(all.into(), cx));
+                show_new_item(popup, window, cx);
+            })
+        };
+        vec![
+            section("Name of a new item", vec![popup("Empty", ""), popup("With a name", "lib.rs")]).note("The name main.rs is taken."),
+            section(
+                "Name and kind of a new item",
+                vec![
+                    kinds("Kinds", of_files, "text").typed_keys(&["down"]),
+                    kinds("Taken", of_files, "text").typed_keys(&["down", "enter"]),
+                    kinds("Without an icon", of_files, "none"),
+                    kinds("Many kinds", many, "k11").typed_keys(&["down"]),
+                    kinds("One kind", || vec![ItemKind::new("text", "Text file").icon("expui/fileTypes/text.svg")], "text"),
+                ],
+            )
+            .note("Up and Down choose the kind while the field has the focus. An HTML file is usually called index.html, which is taken."),
+            section(
+                "Path of a new folder",
+                vec![
+                    suggestions("Suggestions").typed_keys(&["down"]),
+                    suggestions("Several chosen").typed_keys(&["down", "shift-down", "shift-down"]),
+                    suggestions("Found").typed("es"),
+                    suggestions("Nothing found").typed("zz"),
+                ],
+            )
+            .note("With Shift the keys choose several folders at once."),
+        ]
     })
+}
+
+/// Shows the popup, and says what it is answered with.
+fn show_new_item(popup: Entity<InputPopup>, window: &mut Window, cx: &mut App) {
+    cx.subscribe(&popup, |popup, event, cx| {
+        if let InputPopupEvent::Applied(name) = event {
+            let (kind, folders) = (popup.read(cx).kind(cx), popup.read(cx).suggestions(cx));
+            say(
+                match kind {
+                    Some(kind) => format!("Created {name} from {kind}"),
+                    None if folders.is_empty() => format!("Created {name}"),
+                    None => format!("Created {}", folders.join(", ")),
+                },
+                cx,
+            );
+        }
+    })
+    .detach();
+    input_popup::show(popup, window, cx);
 }
 
 pub fn forms(_: &mut Window, cx: &mut App) -> Content {

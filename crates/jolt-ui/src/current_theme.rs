@@ -37,6 +37,16 @@ pub mod popup {
         t.color_chain(&["Popup.Header.inactiveForeground", "Label.disabledForeground"], 0x5A5D63)
     }
 
+    /// `JBUI.CurrentTheme.Popup.BACKGROUND`.
+    pub fn background(t: &Theme) -> Hsla {
+        t.color_chain(&["Popup.background", "List.background"], 0x26282C)
+    }
+
+    /// `JBUI.CurrentTheme.Popup.separatorColor`.
+    pub fn separator(t: &Theme) -> Hsla {
+        t.color_or("Popup.separatorColor", 0x33353B)
+    }
+
     /// `Popup.Selection`'s `LEFT_RIGHT_INSET`, the left one of its `innerInsets` and its `ARC`: a row's selection, as a
     /// `SelectablePanel` has it.
     pub fn selection(t: &Theme) -> (f32, f32, f32) {

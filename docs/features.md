@@ -766,6 +766,25 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
 - **Not Tab stops:** links in notifications and banners (`LinkLabel`, which takes the focus only with a screen reader), and those of
   the search bar and Search Everywhere, whose Tab has its own order.
 
+#### Popups for the name of a new item
+
+`input_popup.rs` in `jolt-ui` (`NewItemSimplePopupPanel` and the panels that extend it). Jolt asks for the names of files and folders with
+it; the two kinds with a list are only in the gallery.
+
+- **Works:**
+  - Enter checks the name and takes it, or says why not over the field. Escape and a press outside cancel.
+  - A list of the kinds that the item can be of (`with_kinds`). Up and Down choose one, from an end on at the other, while the field keeps
+    the focus. The field has the kind's icon, and its usual name unless the user has typed another. A double click takes the name. A
+    single kind has no list. The name can choose the kind until the user does (`with_kinds_by_name`).
+  - A list of names to take (`with_suggestions`), under where they are from. Typing finds them, and the popup gets as high as those that
+    are left. Shift+Up and Shift+Down choose several, all of which are taken.
+  - For both, a `JbList` can follow a field, have names above its groups of rows, and other room around them than the theme's.
+- **Missing:** who suggests folders (`CreateDirectoryCompletionContributor`), as languages do that in IntelliJ, and templates of files.
+- **Differs:** where a name chooses the kind, IntelliJ looks at the old name with the letter typed at its end, and at nothing for a name
+  that is pasted. Jolt looks at the name as it is then.
+- **Checked** against the reference in Islands Light and Dark: 13 pictures each and what each key chooses and writes, all the same but for the
+  caret, which blinks. The popup's top stays where it is on screen as the list gets shorter.
+
 #### Parts of plugin pages
 
 What a page of plugins needs beside its texts, for now only in the gallery. The page itself isn't there yet.

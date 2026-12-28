@@ -60,6 +60,23 @@ pub struct Toggle {
 }
 
 impl Extension {
+    /// One with everything as in the interface, and nothing to show yet.
+    pub(crate) fn plain() -> Self {
+        Self {
+            icon: None,
+            hovered_icon: None,
+            before_text: false,
+            focusable: false,
+            gap: 5.,
+            after_icon_offset: 0.,
+            on_click: None,
+            text_icon: None,
+            toggle: None,
+            view: None,
+            tooltip: None,
+        }
+    }
+
     /// `SearchExtension`: the magnifier before the text, with the history arrow when the field
     /// keeps a history (`AllIcons.Actions.SearchWithHistory`); `getSearchIconGap` (2) and
     /// `SearchTextField`'s `JTextField.Search.Gap` (4) after it. It isn't an action: a press on it is the field's
