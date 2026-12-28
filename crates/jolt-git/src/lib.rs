@@ -1059,7 +1059,9 @@ impl Repository {
             read.env("GIT_INDEX_FILE", &index).arg("read-tree");
             if head {
                 // With the times of the files that git knows, or it would read all of them again.
-                std::fs::copy(self.git_dir.join("index"), &index).ok();
+                if copy_index(&self.git_dir.join("index"), &index).is_err() {
+                    std::fs::remove_file(&index).ok();
+                }
                 read.args(["--reset", "HEAD"]);
             } else {
                 read.arg("--empty");
@@ -2346,6 +2348,13 @@ pub fn own_changes(to_parents: &[Vec<Change>]) -> Vec<Vec<Change>> {
     first.iter().filter_map(of_file).collect()
 }
 
+/// Copies an index together with its time, which a copy on Linux doesn't have by itself. Git goes by it: a file with the time and
+/// size that the index has for it can still have changed in the second in which the index was written, and only then git reads it.
+fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::copy(from, to)?;
+    std::fs::File::options().write(true).open(to)?.set_modified(std::fs::metadata(from)?.modified()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2439,6 +2448,35 @@ mod tests {
         assert_eq!(repository.file_content("", &dir.join("c.txt")).unwrap(), b"c\n");
         assert!(repository.file_content("HEAD", &dir.join("c.txt")).is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Git takes a file for unchanged that has the size and the second it had, unless its index is as old as that second.
+    #[test]
+    fn commits_a_file_that_changed_twice_in_a_second() {
+        let next_second = || {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1005 - u64::from(now.subsec_millis())));
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git").current_dir(folder.path()).args(args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        for (key, value) in [("user.name", "T"), ("user.email", "t@example.org"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")] {
+            git(&["config", key, value]);
+        }
+        let repository = Repository::discover(folder.path()).unwrap();
+        let file = repository.root().join("a");
+        next_second();
+        std::fs::write(&file, "one\n").unwrap();
+        git(&["add", "a"]);
+        git(&["commit", "-q", "-m", "one"]);
+        std::fs::write(&file, "two\n").unwrap();
+        next_second();
+        repository.commit("two", &CommitContent { files: vec![file], ..Default::default() }, false).unwrap();
+        assert_eq!(git(&["show", "HEAD:a"]), "two");
     }
 
     #[test]
