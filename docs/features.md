@@ -4812,7 +4812,11 @@ Apache 2.0.
   - Only some changes or lines of a file, as chosen in its [comparison](#diff). The tree then shows a third state in the
     file's box and "3 of 11 changes" beside its name. What was left out stays unticked after the commit. The commit keeps the file's
     encoding and line separators, also from the gutter's popup.
-  - Names with characters that are patterns to git, as `[id].tsx`: only that file is staged, committed or rolled back.
+  - Names with characters that are patterns to git, as `[id].tsx`: only that file is staged, committed or rolled back. Names with a
+    backslash on macOS and Linux.
+  - A new file where a moved or removed one was isn't committed with that one unless it is ticked, too.
+  - Some of the files while a cherry-pick is in conflict, which `git commit` with paths refuses.
+  - More files than fit in one command on Windows.
   - The line under the toolbar while the tree is scrolled, also in the log and the Problems window.
   - Message history (the clock, or ⌃M in the window): the last 25 messages of commits, amended ones and stashes. Moving
     through the list shows each in the field, typing searches the whole messages, Escape brings back what was there.
@@ -4858,6 +4862,8 @@ Apache 2.0.
   - Commits of parts, whose results are the same in both: single lines with a whole file, three of four changes, a renamed file,
     amending with unsaved text. In Jolt only: a file in Latin-1 with Windows line separators, byte by byte, also from the
     gutter's popup; the same with a renamed file.
+  - 1,200 random commits and rollbacks (`random_changes` in `jolt-git`): what was ticked is taken, whole or in part, and the other
+    files, the disk and what else is staged stay as they were.
   - Clicks on partly ticked files and folders. The line under the toolbars, but for the Problems window's.
 - **Not checked:** the staging area's operation texts and balloons against IntelliJ; a red text that is taller than one line; the
   history's list while searching against IntelliJ, and its edges on screen; the changes trees in dark; the ignore actions from the

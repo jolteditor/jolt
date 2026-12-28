@@ -38,6 +38,8 @@ mod checkout;
 mod file_history;
 mod hashes;
 mod progress;
+#[cfg(test)]
+mod random_changes;
 mod rewriting;
 mod signatures;
 mod tags;
@@ -124,6 +126,24 @@ pub struct PartialFile {
     /// The path that a rename left.
     pub old_path: Option<PathBuf>,
     pub content: Vec<u8>,
+}
+
+/// What a commit takes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommitContent {
+    /// Files as they are on disk.
+    pub files: Vec<PathBuf>,
+    /// Where files were that are gone or were moved. What is on disk there by now stays out, unless it is one of the `files`.
+    pub removed: Vec<PathBuf>,
+    pub parts: Vec<PartialFile>,
+}
+
+impl CommitContent {
+    /// Takes all of a change (`ChangedPath`).
+    pub fn add(&mut self, change: &Change) {
+        self.removed.extend(change.old_path.clone());
+        if change.status == FileStatus::Deleted { &mut self.removed } else { &mut self.files }.push(change.path.clone());
+    }
 }
 
 /// What `git log` starts from for the commits of all references (`GitLogUtil.LOG_ALL`).
@@ -615,6 +635,32 @@ fn literal(path: impl AsRef<Path>) -> std::ffi::OsString {
     spec
 }
 
+/// The most characters of paths that one command is given (`VcsFileUtil.FILE_PATH_LIMIT`): all of it has to fit in 32,767 on Windows.
+/// Other systems take a megabyte or more, and a command may have to write a large index each time.
+const PATHS_LENGTH: usize = if cfg!(windows) { 7600 } else { 200_000 };
+
+/// Splits paths over several commands (`VcsFileUtil.chunkArguments`).
+fn chunks<T>(paths: &[T], length: impl Fn(&T) -> usize) -> Vec<&[T]> {
+    let mut chunks = Vec::new();
+    let (mut start, mut size) = (0, 0);
+    for (index, path) in paths.iter().enumerate() {
+        let length = length(path);
+        if index > start && size + length > PATHS_LENGTH {
+            chunks.push(&paths[start..index]);
+            (start, size) = (index, 0);
+        }
+        size += length;
+    }
+    chunks.extend((start < paths.len()).then(|| &paths[start..]));
+    chunks
+}
+
+/// A path as git writes it. Other systems than Windows allow a backslash in a name.
+pub fn with_slashes(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) { path.replace('\\', "/") } else { path.into_owned() }
+}
+
 impl Repository {
     /// The repository `path` is in, unless the project isn't trusted ([`set_trust_check`]).
     pub fn discover(path: &Path) -> Option<Self> {
@@ -747,6 +793,12 @@ impl Repository {
         command
     }
 
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = self.git();
+        command.args(args);
+        command
+    }
+
     fn run(&self, command: &mut Command) -> Result<Output> {
         let output = command.output().map_err(|error| Error(format!("cannot run git: {error}")))?;
         if output.status.success() {
@@ -757,6 +809,13 @@ impl Repository {
             let text = if stderr.trim().is_empty() { stdout } else { stderr };
             Err(Error(text.trim().to_owned()))
         }
+    }
+
+    /// Runs a command for the paths, or several if there are too many for one; none without any.
+    fn run_for(&self, paths: &[PathBuf], command: impl Fn() -> Command) -> Result<Vec<Output>> {
+        // Each is `literal`, which short names are shorter than.
+        let chunks = chunks(paths, |path| path.as_os_str().len() + 12);
+        chunks.into_iter().map(|paths| self.run(command().args(paths.iter().map(literal)))).collect()
     }
 
     /// The working tree's changes and unversioned files (`GitChangesCollector`, from
@@ -784,10 +843,7 @@ impl Repository {
         }
         // Both staged and unstaged: a change only if the work tree differs from HEAD, as a
         // staged change may have been reverted in the work tree.
-        if !both_modified.is_empty() {
-            let mut command = self.git();
-            command.args(["diff", "HEAD", "--name-only", "-z", "--"]).args(both_modified.iter().map(literal));
-            let output = self.run(&mut command)?;
+        for output in self.run_for(&both_modified, || self.command(&["diff", "HEAD", "--name-only", "-z", "--"]))? {
             for path in String::from_utf8_lossy(&output.stdout).split('\0').filter(|path| !path.is_empty()) {
                 status.changes.push(Change { path: PathBuf::from(path), status: FileStatus::Modified, old_path: None });
             }
@@ -806,23 +862,14 @@ impl Repository {
     /// Adds files to the index (`GitFileUtils.addPaths`): their work tree state, deletions
     /// included (`-A`), as staging does and included unversioned files are before a commit.
     pub fn add(&self, paths: &[PathBuf]) -> Result<()> {
-        if paths.is_empty() {
-            return Ok(());
-        }
-        let mut command = self.git();
-        command.args(["add", "--ignore-errors", "-A", "--"]).args(paths.iter().map(literal));
-        self.run(&mut command).map(|_| ())
+        self.run_for(paths, || self.command(&["add", "--ignore-errors", "-A", "--"])).map(|_| ())
     }
 
     /// Takes files out of the index and leaves them on disk (`GitFileUtils.deleteFilesFromCache`), `recursive` with folders among
     /// them.
     pub fn remove_from_index(&self, paths: &[PathBuf], recursive: bool) -> Result<()> {
-        let mut command = self.git();
-        command.args(["rm", "--cached"]);
-        if recursive {
-            command.args(["-r", "--ignore-unmatch"]);
-        }
-        self.run(command.arg("--").args(paths.iter().map(literal))).map(|_| ())
+        let options: &[&str] = if recursive { &["-r", "--ignore-unmatch"] } else { &[] };
+        self.run_for(paths, || self.command(&[&["rm", "--cached"], options, &["--"]].concat())).map(|_| ())
     }
 
     /// The repository's own list of what to ignore (`GitRepositoryFiles.getExcludeFile`).
@@ -850,12 +897,9 @@ impl Repository {
 
     /// Which of the files on disk at or under the paths git neither tracks nor ignores (`GitUntrackedFilesHelper`).
     pub fn untracked_files(&self, paths: &[PathBuf]) -> Result<HashSet<PathBuf>> {
-        if paths.is_empty() {
-            return Ok(HashSet::new());
-        }
-        let output =
-            self.run(self.git().args(["ls-files", "--exclude-standard", "--others", "-z", "--"]).args(paths.iter().map(literal)))?;
-        Ok(String::from_utf8_lossy(&output.stdout).split('\0').filter(|line| !line.is_empty()).map(PathBuf::from).collect())
+        let outputs = self.run_for(paths, || self.command(&["ls-files", "--exclude-standard", "--others", "-z", "--"]))?;
+        let listed: Vec<_> = outputs.iter().map(|output| String::from_utf8_lossy(&output.stdout)).collect();
+        Ok(listed.iter().flat_map(|listed| listed.split('\0')).filter(|line| !line.is_empty()).map(PathBuf::from).collect())
     }
 
     /// Adds files to the index as empty ones, which leaves their texts to be staged (`GitFileUtils.addPathsToIndex`).
@@ -881,12 +925,7 @@ impl Repository {
     /// Takes files out of the index back to their `HEAD` state (`GitFileUtils.resetPaths`), as
     /// unstaging does.
     pub fn reset(&self, paths: &[PathBuf]) -> Result<()> {
-        if paths.is_empty() {
-            return Ok(());
-        }
-        let mut command = self.git();
-        command.args(["reset", "--"]).args(paths.iter().map(literal));
-        self.run(&mut command).map(|_| ())
+        self.run_for(paths, || self.command(&["reset", "--"])).map(|_| ())
     }
 
     /// Rolls changes back to `HEAD` (`GitRollbackEnvironment.rollbackChanges`): an added file leaves
@@ -910,9 +949,7 @@ impl Repository {
             }
         }
         for paths in [&unindex, &unversion] {
-            if !paths.is_empty() {
-                self.run(self.git().args(["rm", "--cached", "-f", "--"]).args(paths.iter().map(literal)))?;
-            }
+            self.run_for(paths, || self.command(&["rm", "--cached", "-f", "--"]))?;
         }
         if delete_added {
             delete.extend(unversion);
@@ -923,44 +960,24 @@ impl Repository {
                 std::fs::remove_file(&path).map_err(|error| Error(format!("cannot delete {}: {error}", path.display())))?;
             }
         }
-        if !revert.is_empty() {
-            self.run(self.git().args(["checkout", "HEAD", "--"]).args(revert.iter().map(literal)))?;
-        }
-        Ok(())
+        self.run_for(&revert, || self.command(&["checkout", "HEAD", "--"])).map(|_| ())
     }
 
     /// Drops the unstaged changes of `paths`, the work tree taking the index's state
     /// (`GitFileUtils.revertUnstagedPaths`: `git checkout -- paths`).
     pub fn revert_unstaged(&self, paths: &[PathBuf]) -> Result<()> {
-        if paths.is_empty() {
-            return Ok(());
-        }
-        let mut command = self.git();
-        command.args(["checkout", "--"]).args(paths.iter().map(literal));
-        self.run(&mut command).map(|_| ())
+        self.run_for(paths, || self.command(&["checkout", "--"])).map(|_| ())
     }
 
-    /// Commits the working tree's state of `paths` with `message` (`GitRepositoryCommitter`):
-    /// the message goes through a file (`-F`), and only the given paths are committed, whatever
-    /// else is staged. `amend` replaces the last commit. One that finishes a merge takes what is staged,
-    /// too: git makes no other.
-    pub fn commit(&self, message: &str, paths: &[PathBuf], amend: bool) -> Result<()> {
-        if self.state() == RepositoryState::Merging {
-            self.add(paths)?;
-            return self.commit_staged(message, amend);
-        }
-        self.run_commit(message, amend, |command| {
-            command.arg("--only").arg("--").args(paths.iter().map(literal));
-        })
-    }
-
-    /// Commits texts as the states of files, and nothing else of those (`GitCheckinEnvironment`'s partial commit:
-    /// `addPartialChangesToIndex`, then `commitUsingIndex`), and the working tree's state of the files at `paths`. Each text is
-    /// written as a blob through the path's filters with its staged mode (`GitIndexUtil.write`) into an index read from `HEAD`,
-    /// which is committed. Other staged files stay out of the commit and staged, as `GitStagingAreaStateManager` keeps them; the
-    /// index then holds what was committed for the files, as IntelliJ's is left. One that finishes a merge takes what is staged,
-    /// too.
-    pub fn commit_parts(&self, message: &str, paths: &[PathBuf], parts: &[PartialFile], amend: bool) -> Result<()> {
+    /// Commits `content` with `message` (`GitCheckinEnvironment.commitRepository`), and nothing else that is staged. `amend`
+    /// replaces the last commit; without content that one gets another message. One that finishes a merge takes what is staged, too:
+    /// git makes no other.
+    ///
+    /// The commit is made from an index of its own, which starts as `HEAD`. Then the repository's index gets the same for these
+    /// files, as IntelliJ's is left (`GitStagingAreaStateManager`), and keeps what else is staged. Files taken in part are written as
+    /// blobs through their path's filters with their staged mode (`addPartialChangesToIndex`, `GitIndexUtil.write`).
+    pub fn commit(&self, message: &str, content: &CommitContent, amend: bool) -> Result<()> {
+        let CommitContent { files, removed, parts } = content;
         let mut infos = Vec::with_capacity(parts.len());
         for PartialFile { path, old_path, content } in parts {
             let staged = match (self.staged_file(path)?, old_path) {
@@ -972,9 +989,12 @@ impl Repository {
             infos.push(format!("{mode},{},{relative}", self.hash_object(&relative, content)?));
         }
         // `add` refuses files that are neither on disk nor in the index, which a rename may have taken them out of.
-        let (there, gone): (Vec<_>, Vec<_>) = paths.iter().partition(|path| self.root.join(path).symlink_metadata().is_ok());
+        let (there, gone): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|path| self.root.join(path).symlink_metadata().is_ok());
+        // `stageAndCommit`: what the commit has a file at isn't removed.
+        let added: HashSet<String> = there.iter().chain(parts.iter().map(|part| &part.path)).map(|path| self.relative(path)).collect();
         let old_paths = parts.iter().filter_map(|part| part.old_path.as_ref());
-        let removed: Vec<String> = old_paths.chain(gone).map(|path| self.relative(path)).collect();
+        let removed = removed.iter().chain(old_paths).chain(&gone).map(|path| self.relative(path));
+        let removed: Vec<String> = removed.filter(|path| !added.contains(path)).collect();
         // Puts the files into an index: the repository's, or the one of the commit.
         let update = |index: Option<&Path>| {
             let git = |args: &[&str]| {
@@ -982,16 +1002,14 @@ impl Repository {
                 command.envs(index.map(|index| ("GIT_INDEX_FILE", index))).args(args);
                 command
             };
-            if !removed.is_empty() {
-                self.run(git(&["update-index", "--force-remove", "--"]).args(&removed))?;
+            for removed in chunks(&removed, String::len) {
+                self.run(git(&["update-index", "--force-remove", "--"]).args(removed))?;
             }
             for info in &infos {
                 self.run(&mut git(&["update-index", "--add", "--cacheinfo", info]))?;
             }
-            if !there.is_empty() {
-                self.run(git(&["add", "--ignore-errors", "-A", "--"]).args(there.iter().map(literal)))?;
-            }
-            Ok(())
+            // `addPathsForce`: a file can be in version control and ignored.
+            self.run_for(&there, || git(&["add", "--ignore-errors", "-A", "-f", "--"])).map(|_| ())
         };
         if self.state() == RepositoryState::Merging {
             update(None)?;
@@ -999,12 +1017,18 @@ impl Repository {
         }
         static INDEXES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = INDEXES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let index = self.git_dir.join(format!("jolt-partial-commit-index-{}-{n}", std::process::id()));
+        let index = self.git_dir.join(format!("jolt-commit-index-{}-{n}", std::process::id()));
         let result = (|| {
             let head = self.run(self.git().args(["rev-parse", "--verify", "-q", "HEAD"])).is_ok();
             let mut read = self.git();
             read.env("GIT_INDEX_FILE", &index).arg("read-tree");
-            read.arg(if head { "HEAD" } else { "--empty" });
+            if head {
+                // With the times of the files that git knows, or it would read all of them again.
+                std::fs::copy(self.git_dir.join("index"), &index).ok();
+                read.args(["--reset", "HEAD"]);
+            } else {
+                read.arg("--empty");
+            }
             self.run(&mut read)?;
             update(Some(&index))?;
             self.run_commit(message, amend, |command| {
@@ -1018,7 +1042,7 @@ impl Repository {
 
     /// A path as git names it: from the root, with slashes.
     fn relative(&self, path: &Path) -> String {
-        path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+        with_slashes(path.strip_prefix(&self.root).unwrap_or(path))
     }
 
     /// What the index holds of a file (`GitIndexUtil.listStaged`): none for one it doesn't have, or has in conflict.
@@ -1914,7 +1938,7 @@ impl Repository {
     /// The path a file has in `HEAD` (`VcsUtil.getLastCommitPath`): its old one if it was renamed since.
     pub fn last_commit_path(&self, path: &Path) -> PathBuf {
         let relative = path.strip_prefix(&self.root).unwrap_or(path);
-        let spec = format!("HEAD:{}", relative.to_string_lossy().replace('\\', "/"));
+        let spec = format!("HEAD:{}", with_slashes(relative));
         if self.run(self.git().args(["cat-file", "-e"]).arg(spec)).is_ok() {
             return relative.to_path_buf();
         }
@@ -1992,7 +2016,7 @@ impl Repository {
     /// endings, as a checkout would write it.
     pub fn file_content(&self, revision: &str, path: &Path) -> Result<Vec<u8>> {
         let relative = path.strip_prefix(&self.root).unwrap_or(path);
-        let spec = format!("{revision}:{}", relative.to_string_lossy().replace('\\', "/"));
+        let spec = format!("{revision}:{}", with_slashes(relative));
         Ok(self.run(self.git().args(["cat-file", "--filters"]).arg(spec))?.stdout)
     }
 
@@ -2400,8 +2424,11 @@ mod tests {
         git(&["add", "b.txt"]);
 
         let repository = Repository::discover(&dir.join("a.txt")).unwrap();
-        let part = |content: &str| PartialFile { path: dir.join("a.txt"), old_path: None, content: content.into() };
-        repository.commit_parts("part", &[], &[part("1\nX\n3\n")], false).unwrap();
+        let part = |content: &str| {
+            let part = PartialFile { path: dir.join("a.txt"), old_path: None, content: content.into() };
+            CommitContent { parts: vec![part], ..Default::default() }
+        };
+        repository.commit("part", &part("1\nX\n3\n"), false).unwrap();
         assert_eq!(git(&["show", "HEAD:a.txt"]), "1\nX\n3\n");
         assert_eq!(git(&["show", "HEAD:b.txt"]), "b\n");
         assert_eq!(git(&["log", "-1", "--format=%s"]).trim(), "part");
@@ -2410,7 +2437,7 @@ mod tests {
         assert_eq!(git(&["diff", "--cached", "--name-only"]).trim(), "b.txt");
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "1\nX\n3\nY\n");
 
-        repository.commit_parts("part, amended", &[], &[part("1\nX\n3\nY\n")], true).unwrap();
+        repository.commit("part, amended", &part("1\nX\n3\nY\n"), true).unwrap();
         assert_eq!(git(&["rev-list", "--count", "HEAD"]).trim(), "2");
         assert_eq!(git(&["log", "-1", "--format=%s"]).trim(), "part, amended");
         assert_eq!(git(&["diff", "--name-only"]).trim(), "");
@@ -2449,8 +2476,10 @@ mod tests {
 
         let repository = Repository::discover(&dir).unwrap();
         let part = PartialFile { path: dir.join("new.sh"), old_path: Some(dir.join("old.sh")), content: b"old.sh\nX\n2\n3\n".into() };
-        let whole = ["whole.txt", "gone.txt", "from.txt", "to.txt", "a[1].txt"].map(|name| dir.join(name));
-        repository.commit_parts("parts", &whole, &[part], false).unwrap();
+        let all = |names: &[&str]| names.iter().map(|name| dir.join(name)).collect();
+        // One of them is known to be gone, the other isn't.
+        let (files, removed) = (all(&["whole.txt", "gone.txt", "to.txt", "a[1].txt"]), all(&["from.txt"]));
+        repository.commit("parts", &CommitContent { files, removed, parts: vec![part] }, false).unwrap();
         assert_eq!(git(&["ls-tree", "-r", "--name-only", "HEAD"]), "a1.txt\na[1].txt\nnew.sh\nstaged.txt\nto.txt\nwhole.txt\n");
         assert_eq!(git(&["show", "HEAD:a[1].txt"]), "changed\n");
         assert_eq!(git(&["show", "HEAD:a1.txt"]), "a1.txt\n1\n2\n3\n");
@@ -2551,7 +2580,7 @@ mod tests {
         repository.rollback(&[Change { path: own[0].clone(), status: FileStatus::Modified, old_path: None }], false).unwrap();
         assert_eq!(git(&["diff", "--name-only"]), "d.tsx\n");
         write("3\n");
-        repository.commit("own", &own, false).unwrap();
+        repository.commit("own", &CommitContent { files: own.to_vec(), ..Default::default() }, false).unwrap();
         assert_eq!(git(&["show", "--format=", "--name-only", "HEAD"]), "[id].tsx\n");
         assert_eq!(repository.status_of(&own[0]).unwrap(), []);
         assert_eq!(repository.tracked_files(&own[0]).unwrap(), own);
@@ -2647,7 +2676,9 @@ mod tests {
         git(&["mv", "old.txt", "new.txt"]);
         std::fs::write(dir.join("x.txt"), "changed\n").unwrap();
         let change = repository.status(false).unwrap().changes.into_iter().find(|change| change.old_path.is_some()).unwrap();
-        repository.commit("renamed", &[change.path, change.old_path.unwrap()], false).unwrap();
+        let mut content = CommitContent::default();
+        content.add(&change);
+        repository.commit("renamed", &content, false).unwrap();
         assert_eq!(git(&["show", "--format=", "--name-status", "-M"]), "R100\told.txt\tnew.txt");
         assert_eq!(git(&["status", "--porcelain"]), "M x.txt");
         git(&["commit", "-q", "-a", "-m", "main"]);
@@ -2655,7 +2686,7 @@ mod tests {
         // Without files, the last commit only gets another message, whatever is staged.
         std::fs::write(dir.join("staged.txt"), "s\n").unwrap();
         git(&["add", "staged.txt"]);
-        repository.commit("main, amended", &[], true).unwrap();
+        repository.commit("main, amended", &CommitContent::default(), true).unwrap();
         assert_eq!(git(&["log", "-1", "--format=%s"]), "main, amended");
         assert_eq!(git(&["status", "--porcelain"]), "A  staged.txt");
         git(&["rm", "-q", "-f", "staged.txt"]);
@@ -2665,7 +2696,7 @@ mod tests {
         git(&["commit", "-q", "-a", "-m", "side"]);
         assert!(!run(&["merge", "-q", "main"]).status.success());
         std::fs::write(dir.join("x.txt"), "both\n").unwrap();
-        repository.commit("merged", &["x.txt".into()], false).unwrap();
+        repository.commit("merged", &CommitContent { files: vec!["x.txt".into()], ..Default::default() }, false).unwrap();
         assert_eq!(git(&["log", "-1", "--format=%s|%P"]).split(' ').count(), 2);
         assert_eq!(repository.state(), RepositoryState::Normal);
         std::fs::remove_dir_all(&dir).ok();

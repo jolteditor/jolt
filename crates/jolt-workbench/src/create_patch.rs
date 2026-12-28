@@ -181,7 +181,7 @@ fn file_patch(
 }
 
 fn relative_path(base: &Path, path: &Path) -> String {
-    path.strip_prefix(base).unwrap_or(path).to_string_lossy().replace('\\', "/")
+    jolt_git::with_slashes(path.strip_prefix(base).unwrap_or(path))
 }
 
 #[cfg(unix)]

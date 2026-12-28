@@ -14,4 +14,5 @@ regex.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
+rand.workspace = true
 tempfile = "3"

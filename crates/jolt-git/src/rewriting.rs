@@ -450,9 +450,7 @@ done
 
 /// A path in single quotes for git's shell, which wants slashes on Windows, too.
 fn shell_path(path: &Path) -> String {
-    let path = path.to_string_lossy();
-    let path = if cfg!(windows) { path.replace('\\', "/") } else { path.into_owned() };
-    path.replace('\'', r"'\''")
+    crate::with_slashes(path).replace('\'', r"'\''")
 }
 
 /// Why the branch can't be moved.

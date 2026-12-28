@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Window};
 use jolt_editor::{Editor, EditorEvent};
-use jolt_git::{Commit, FileStatus, PartialFile, StatusRecord};
+use jolt_git::{Commit, CommitContent, FileStatus, PartialFile, StatusRecord};
 use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html};
 
 use super::progress_panel::Missing;
@@ -32,9 +32,8 @@ const GIT: &str = "messages.GitBundle";
 
 /// What to hand to git.
 enum What {
-    /// The files included, those not in version control yet and those that a rename left, and files with only a part of their
-    /// changes.
-    Files { paths: Vec<PathBuf>, unversioned: Vec<PathBuf>, parts: Vec<PartialFile> },
+    /// What is included, and which of the files aren't in version control yet.
+    Files { content: CommitContent, unversioned: Vec<PathBuf> },
     /// What is staged, with these files added first.
     Staged { add: Vec<PathBuf> },
 }
@@ -121,20 +120,22 @@ impl CommitView {
         }
         let included = self.included.borrow().clone();
         let unversioned: Vec<_> = self.status.unversioned.iter().filter(|path| included.contains(path)).cloned().collect();
-        let (mut paths, mut parts, mut texts) = (unversioned.clone(), Vec::new(), Vec::new());
+        let mut content = CommitContent { files: unversioned.clone(), ..Default::default() };
+        let mut texts = Vec::new();
         for change in self.status.changes.iter().filter(|change| included.contains(&change.path)) {
             let path = self.absolute(&change.path);
             let part = self.editors.update(cx, |editors, cx| editors.partial_content(&path, cx)).ok().flatten();
-            if let Some((text, content)) = part {
+            if let Some((text, part)) = part {
                 texts.push((path.clone(), text));
-                parts.push(PartialFile { path, old_path: change.old_path.as_ref().map(|old| self.absolute(old)), content });
+                let old_path = change.old_path.as_ref().map(|old| self.absolute(old));
+                content.parts.push(PartialFile { path, old_path, content: part });
                 continue;
             }
             let whole = self.editors.read_with(cx, |editors, cx| editors.whole_content(&path, cx)).ok().flatten();
             texts.extend(whole.map(|text| (path, text)));
-            paths.extend([Some(change.path.clone()), change.old_path.clone()].into_iter().flatten());
+            content.add(change);
         }
-        (What::Files { paths, unversioned, parts }, texts)
+        (What::Files { content, unversioned }, texts)
     }
 
     /// The commit that the next one is to go into, for as long as its message says so.
@@ -171,10 +172,9 @@ impl CommitView {
             async move {
                 let result = match what {
                     What::Staged { add } => repository.add(&add).and_then(|()| repository.commit_staged(&text, amend)),
-                    What::Files { paths, unversioned, parts } => repository.add(&unversioned).and_then(|()| match &*parts {
-                        [] => repository.commit(&text, &paths, amend),
-                        parts => repository.commit_parts(&text, &paths, parts, amend),
-                    }),
+                    What::Files { content, unversioned } => {
+                        repository.add(&unversioned).and_then(|()| repository.commit(&text, &content, amend))
+                    }
                 };
                 result.map(|()| repository.head())
             }
