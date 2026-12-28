@@ -183,7 +183,12 @@ pub(crate) fn show(
     };
     let options = popup_window::resizable_options(window, bounds, display, MINIMUM_SIZE);
     let theme = cx.theme();
-    let border = if cfg!(target_os = "macos") && theme.is_dark() { header_background(theme) } else { popup_window::default_border(cx) };
+    // `topPanel.getBackground()`: a `CaptionPanel` paints the header's background, but has none itself, so it tells its parent's.
+    let border = if cfg!(target_os = "macos") && theme.is_dark() {
+        theme.color_or("Panel.background", 0x191A1C)
+    } else {
+        popup_window::default_border(cx)
+    };
     let owned = popup_window::Owned::by(window);
     let content = popup.clone();
     cx.open_window(options, move |window, cx| {
