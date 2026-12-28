@@ -1317,6 +1317,8 @@ Settings are one.
     Show on Double-Click, Configure Local Changes.
   - Windows: IntelliJ's own undecorated frame.
   - Dragged away from stripes the image stays the button's (IntelliJ shows a thumbnail).
+  - An area grows at each start if the system makes the frame another size than Jolt opened it with: GNOME maximizes one that
+    nearly fills the screen. The area keeps its pixels, and its weight is then taken of the new width.
   - A middle or ⇧-click on the first row of the background processes' popup cancels that process in IntelliJ.
   - Escape doesn't cancel a drag; a floating window can't be dragged onto a stripe.
 - **Differs:**
@@ -4377,6 +4379,10 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   Light and the light theme with a dark header, and in windows 340 to 1400 wide; the popup and its submenu, which opens and
   closes with the pointer; the window with short and long notes, scrolled, and at its least size; the settings page and the
   window without a new version.
+- **Checked:** the window that shows an update, in Islands Dark and Light with each stage, the question, both errors, the keys and at
+  a larger size. In whole updates on macOS, Windows 11 and Ubuntu (GNOME on Wayland): the new version opens in front of the other
+  windows. Replacing Jolt and starting the new version took 7 seconds on a slow Windows machine, after 45 to 75 before the
+  installer unpacked early.
 - **Not checked:** the shadows and edges of the popup and the window on screen.
 
 #### Settings dialog

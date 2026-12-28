@@ -106,7 +106,6 @@ impl Install {
     }
 
     /// The same install, at another place.
-    #[cfg(not(windows))]
     pub(crate) fn at(&self, root: &Path) -> Self {
         Self { root: root.to_owned(), program: self.program.clone() }
     }

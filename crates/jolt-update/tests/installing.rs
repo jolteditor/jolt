@@ -40,13 +40,14 @@ fn main() -> ExitCode {
         return Jolt::of(&role).run();
     }
     type Test = fn() -> Result<()>;
-    let tests: [(&str, Test); 13] = [
+    let tests: [(&str, Test); 14] = [
         ("a_new_version_takes_over", a_new_version_takes_over),
         ("jolt_may_take_a_while_to_end", jolt_may_take_a_while_to_end),
         ("the_lock_may_be_let_go_late", the_lock_may_be_let_go_late),
         ("jolt_opens_again_without_the_update", jolt_opens_again_without_the_update),
         ("a_version_that_does_not_start_is_undone", a_version_that_does_not_start_is_undone),
         ("an_open_jolt_is_left_alone", an_open_jolt_is_left_alone),
+        ("a_wrong_version_is_not_installed", a_wrong_version_is_not_installed),
         ("a_failed_install_leaves_the_old_version", a_failed_install_leaves_the_old_version),
         ("a_folder_of_others_is_left_alone", a_folder_of_others_is_left_alone),
         ("the_window_shows_each_stage", the_window_shows_each_stage),
@@ -284,6 +285,7 @@ impl Setup {
         let lock = fs::File::open(self.state().join("update.lock"))?;
         wait(|| lock.try_lock().is_ok()).with_context(|| self.helper_log())?;
         let role = fs::read_to_string(program(&self.root()).with_file_name("role.txt"))?;
+        ensure!(!self.root().join(".update/jolt.exe").exists(), "the new version is still in its folder");
         Ok((role.split(' ').next().unwrap().into(), fs::read_dir(self.root().parent().unwrap())?.count()))
     }
 }
@@ -326,7 +328,7 @@ fn pack(role: &str) -> Result<Vec<u8>> {
 #[cfg(windows)]
 use installer::pack;
 
-/// An installer with NSIS's options: this executable, and the role of what it installs after its end.
+/// An installer with the options that windows.nsi describes: this executable, and the role of what it installs after its end.
 #[cfg(windows)]
 mod installer {
     use super::*;
@@ -340,18 +342,27 @@ mod installer {
     }
 
     pub fn run(program: &Path) -> ExitCode {
+        let part = std::env::args().nth(2).unwrap();
         // As it is, since NSIS doesn't take quotes either.
-        let line = std::env::args().skip(2).collect::<Vec<_>>().join(" ");
+        let line = std::env::args().skip(3).collect::<Vec<_>>().join(" ");
+        let root = Path::new(line.strip_prefix("/D=").unwrap());
         let bytes = fs::read(program).unwrap();
         let end = String::from_utf8_lossy(&bytes[bytes.len() - 1000..]).into_owned();
         let role = end.rsplit(MARK).next().unwrap();
-        if role.contains("fails") {
-            // Not before it has done some harm.
-            let root = Path::new(line.strip_prefix("/D=").unwrap());
-            fs::write(super::program(root), "half").unwrap();
-            return ExitCode::from(2);
+        match &*part {
+            "/UNPACK" => lay_out(root, role).unwrap(),
+            "/PLACED" if role.contains("fails") => {
+                // Not before it has done some harm.
+                fs::write(super::program(root), "half").unwrap();
+                return ExitCode::from(2);
+            }
+            "/PLACED" => {
+                assert_eq!(fs::read_to_string(super::program(root).with_file_name("role.txt")).unwrap(), role);
+                // Time enough to cancel it.
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            _ => return ExitCode::from(3),
         }
-        lay_out(Path::new(line.strip_prefix("/D=").unwrap()), role).unwrap();
         ExitCode::SUCCESS
     }
 }
@@ -437,20 +448,30 @@ fn an_open_jolt_is_left_alone() -> Result<()> {
     assert_eq!(setup.result()?, ("0.2.0".into(), 1));
     Ok(())
 }
-
-/// Windows learns of it from the installer, once Jolt has quit; the others while it is still open.
-fn a_failed_install_leaves_the_old_version() -> Result<()> {
+/// It is found out while Jolt is still open.
+fn a_wrong_version_is_not_installed() -> Result<()> {
     let setup = Setup::new()?;
-    setup.offer("0.2.0", &setup.role(if cfg!(windows) { "0.2.0" } else { "0.1.9" }, "fails"))?;
+    setup.offer("0.2.0", &setup.role("0.1.9", "works"))?;
+    setup.run("update")?;
+    assert_eq!(setup.wait_for_log(1)?, [r#"0.1.0 error: The update is "Jolt 0.1.9", not Jolt 0.2.0"#]);
+    assert_eq!(fs::read_dir(setup.root().parent().unwrap())?.count(), 1);
+    assert!(!setup.root().join(".update").exists());
+    setup.run("check")?;
+    assert_eq!(setup.log()[1], r#"0.1.0 offers Some("0.2.0")"#);
+    Ok(())
+}
+
+/// Only Windows has a step that can fail once Jolt has quit.
+fn a_failed_install_leaves_the_old_version() -> Result<()> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let setup = Setup::new()?;
+    setup.offer("0.2.0", &setup.role("0.2.0", "fails"))?;
     setup.run("update")?;
     let log = setup.wait_for_log(1)?;
-    if cfg!(windows) {
-        assert!(log[0].starts_with(r#"0.1.0 opens ["project", "a file"] after 0.1.0 to 0.2.0: The installer failed"#), "{log:#?}");
-        assert_eq!(setup.result()?, ("0.1.0".into(), 1));
-    } else {
-        assert_eq!(log, [r#"0.1.0 error: The update is "Jolt 0.1.9", not Jolt 0.2.0"#]);
-        assert_eq!(fs::read_dir(setup.root().parent().unwrap())?.count(), 1);
-    }
+    assert!(log[0].starts_with(r#"0.1.0 opens ["project", "a file"] after 0.1.0 to 0.2.0: The installer failed"#), "{log:#?}");
+    assert_eq!(setup.result()?, ("0.1.0".into(), 1));
     setup.run("check")?;
     assert_eq!(setup.log()[1], r#"0.1.0 offers Some("0.2.0")"#);
     Ok(())

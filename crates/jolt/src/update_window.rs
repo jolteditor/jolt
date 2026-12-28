@@ -167,7 +167,13 @@ impl UpdateView {
     fn hear(&mut self, news: News, cx: &mut Context<Self>) {
         match news {
             News::Versions { .. } => {}
-            News::Stage(stage) => self.stage = stage,
+            News::Stage(stage) => {
+                self.stage = stage;
+                if stage == Stage::Starting {
+                    // While this window is in front, Jolt's would open behind the others.
+                    crate::instance::allow_activation();
+                }
+            }
             // Nobody is there to read it, so the old version tells it.
             News::Failed { .. } if cfg!(feature = "update-test") => cx.quit(),
             News::Failed { reason, back } => {

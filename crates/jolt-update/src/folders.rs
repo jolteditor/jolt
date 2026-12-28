@@ -9,11 +9,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use rustix::fs::{CWD, RenameFlags};
 use rustix::io::Errno;
-use semver::Version;
 use serde::{Deserialize, Serialize};
 
 use crate::feed::Update;
-use crate::install::{Install, Updates};
+use crate::install::Install;
 use crate::state::{State, remove};
 
 /// Of the folders beside the install. Hidden, so that nobody takes the app in one for the installed one.
@@ -37,11 +36,7 @@ impl Step {
         let entries: Vec<_> = fs::read_dir(folder.path())?.collect::<std::io::Result<_>>()?;
         let [entry] = &*entries else { bail!("The update has {} folders, not one", entries.len()) };
         let new = install.at(&entry.path());
-        // One that doesn't update itself would never be replaced again.
-        if Updates::of(&new.program()) != Updates::Itself(new.clone()) {
-            bail!("The update is not one that Jolt can install");
-        }
-        check_version(&new.program(), &update.version)?;
+        crate::helper::check_new(&new, &update.version)?;
         _ = folder.keep();
         Ok(Self { other: new.root })
     }
@@ -88,16 +83,6 @@ pub fn remove_leftovers(install: &Install, _: &State) -> Result<()> {
         if is_leftover(&path, install) && path.is_dir() {
             remove(&path)?;
         }
-    }
-    Ok(())
-}
-
-/// Whether the program runs here at all, and is the version that the feed told of. If not, it would be found out only
-/// after Jolt has quit, or offered as an update again and again.
-fn check_version(program: &Path, version: &Version) -> Result<()> {
-    let answer = crate::helper::ask_version(program).context("The new version does not run on this system")?;
-    if answer != format!("Jolt {version}") {
-        bail!("The update is {answer:?}, not Jolt {version}");
     }
     Ok(())
 }

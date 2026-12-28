@@ -244,7 +244,7 @@ fn redirection(port_file: &Path) -> io::Result<PathBuf> {
 }
 
 /// Windows doesn't let a program come to the front by itself, but the one in front may let others do so.
-fn allow_activation() {
+pub fn allow_activation() {
     // SAFETY: it takes no pointers.
     #[cfg(windows)]
     unsafe {

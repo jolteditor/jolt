@@ -11,7 +11,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
-use crate::install::Install;
+use crate::install::{Install, Updates};
 use crate::replace::Step;
 use crate::state::{Outcome, State, remove};
 use crate::window::{News, Stage, Window};
@@ -107,6 +107,20 @@ pub fn ask_version(program: &Path) -> Result<String> {
         bail!("{status}");
     }
     Ok(answer.trim().into())
+}
+
+/// Whether the program of a new version runs here at all, and is the version that the feed told of. If not, it would be found
+/// out only after Jolt has quit, or offered as an update again and again.
+pub fn check_new(new: &Install, version: &Version) -> Result<()> {
+    // One that doesn't update itself would never be replaced again.
+    if Updates::of(&new.program()) != Updates::Itself(new.clone()) {
+        bail!("The update is not one that Jolt can install");
+    }
+    let answer = ask_version(&new.program()).context("The new version does not run on this system")?;
+    if answer != format!("Jolt {version}") {
+        bail!("The update is {answer:?}, not Jolt {version}");
+    }
+    Ok(())
 }
 
 /// Lets a program go on when this one, or the terminal it is in, ends.

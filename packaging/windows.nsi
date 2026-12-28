@@ -1,11 +1,14 @@
-; Installs Jolt for the current user, without asking for an administrator's password. The updater runs it as
-; `/S /D=<folder>`: silently, over the version in that folder. windows.ps1 gives the names and files.
+; Installs Jolt for the current user, without asking for an administrator's password. With `/S /D=<folder>` silently, over
+; the version in that folder. windows.ps1 gives the names and files.
+; The updater runs it twice: with `/UNPACK` it only writes the files, into a folder where they wait until Jolt has quit. Once
+; the updater has moved them into place, `/PLACED` does the rest.
 
 Unicode true
 SetCompressor /SOLID lzma
 ManifestDPIAware true
 RequestExecutionLevel user
 
+!include FileFunc.nsh
 !include LogicLib.nsh
 !include MUI2.nsh
 !include x64.nsh
@@ -88,20 +91,28 @@ Function ChoosePicture
 FunctionEnd
 
 Section
-  !insertmacro WAIT_UNTIL_CLOSED
-  ClearErrors
-  SetOutPath "$INSTDIR"
-  File "${FILES}\jolt.exe"
-  File "${FILES}\install.json"
-  SetOutPath "$INSTDIR\bin"
-  File "${FILES}\bin\${COMMAND}.exe"
-  SetOutPath "$INSTDIR\licenses"
-  File "${FILES}\licenses\*"
-  WriteUninstaller "$INSTDIR\uninstall.exe"
+  ${GetParameters} $1
+  ${GetOptions} $1 "/PLACED" $2
   ${If} ${Errors}
-    MessageBox MB_OK|MB_ICONSTOP "${NAME} could not be written to $INSTDIR." /SD IDOK
-    SetErrorLevel 2
-    Quit
+    !insertmacro WAIT_UNTIL_CLOSED
+    ClearErrors
+    SetOutPath "$INSTDIR"
+    File "${FILES}\jolt.exe"
+    File "${FILES}\install.json"
+    SetOutPath "$INSTDIR\bin"
+    File "${FILES}\bin\${COMMAND}.exe"
+    SetOutPath "$INSTDIR\licenses"
+    File "${FILES}\licenses\*"
+    WriteUninstaller "$INSTDIR\uninstall.exe"
+    ${If} ${Errors}
+      MessageBox MB_OK|MB_ICONSTOP "${NAME} could not be written to $INSTDIR." /SD IDOK
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+    ${GetOptions} $1 "/UNPACK" $2
+    ${IfNot} ${Errors}
+      Return
+    ${EndIf}
   ${EndIf}
 
   ; It is also the folder that the shortcut starts Jolt in.
@@ -142,6 +153,8 @@ Section "Uninstall"
   Delete "$INSTDIR\install.json"
   Delete "$INSTDIR\uninstall.exe"
   RMDir /r "$INSTDIR\licenses"
+  ; Of an update that was not installed.
+  RMDir /r "$INSTDIR\.update"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${NAME}.lnk"
   DeleteRegKey HKCU "${APP_PATHS}"

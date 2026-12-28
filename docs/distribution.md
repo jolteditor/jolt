@@ -280,10 +280,11 @@ kept somewhere on the way could pair a new feed with an old signature.
    file's size and hash.
 3. Offer to restart. Nothing is replaced while a Jolt window is open, and another Jolt of the same install has to be
    closed first.
-4. On macOS and Linux, unpack the update beside the install and ask it for its version (`jolt --version`). One that
+4. Unpack the update beside the install, on Windows in it, and ask it for its version (`jolt --version`). One that
    doesn't run on this system is found out while Jolt is still open.
-5. Copy the running executable for the helper, on Windows the whole install too, and run the copy once: virus scanners
-   and macOS look through a new program when it first starts, for many seconds. All this is done while Jolt is still open.
+5. Copy the running executable for the helper, on Windows the whole install too, and run the copy once. All this is done
+   while Jolt is still open: virus scanners and macOS look through a new program when it first starts, for many seconds.
+   They remember it for the file, also after it was moved.
 6. Start the helper, and quit. The helper waits for Jolt to exit, installs the update and starts the new version, which
    opens the same projects. Meanwhile another copy shows a window (`jolt_update::window`). It is a program of its own, so
    that the update goes on if the window can't open or fails. Cancelling puts the old version back.
@@ -293,7 +294,7 @@ kept somewhere on the way could pair a new feed with an old signature.
 | Platform | How the helper installs it |
 |---|---|
 | macOS | Unpacks next to the app, on the same volume, and swaps the two folders in one step (`renamex_np` with `RENAME_SWAP`). Writing into the running app's files can crash it |
-| Windows | Keeps a copy of the old executable, then runs the new installer silently |
+| Windows | Moves the files over the old ones, of which it keeps a copy, then runs the new installer silently for the list of installed apps (`/PLACED`; it also unpacked them, `/UNPACK`) |
 | Linux | Unpacks next to the install and renames the folders |
 
 The helper is what makes putting the old version back possible on Windows too. Deno does this from its

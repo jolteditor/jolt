@@ -1,5 +1,6 @@
-//! Replacing the install on Windows: the new version's installer runs over the old one, as it does when the user or winget
-//! starts it. So the list of installed programs, by which winget goes, has the new version too.
+//! Replacing the install on Windows. The new version's installer writes the files into a folder while Jolt is open, as that
+//! takes long: virus scanners look through each. Then they are moved over the old ones, and the installer does the rest. So the
+//! list of installed programs, by which winget goes, has the new version too.
 
 use std::fs;
 use std::os::windows::process::CommandExt as _;
@@ -16,6 +17,8 @@ use crate::state::{State, remove};
 
 pub const PREFIX: &str = ".jolt-update-";
 pub const PACKAGE_SUFFIX: &str = ".exe";
+/// The new version's folder, in the install's: files can't be moved from one volume to another.
+const NEW: &str = ".update";
 /// The system, or a virus scanner, may hold a program's file for a while after it has ended.
 const LONGEST_HOLD: Duration = Duration::from_secs(30);
 
@@ -34,6 +37,13 @@ impl Step {
         let backup = state.path("backup");
         remove(&backup)?;
         copy_folder(&install.root, &backup).context("Cannot keep a copy of the old version")?;
+        let new = install.at(&install.root.join(NEW));
+        // Running it once has it looked through, which counts for the file at its later place too.
+        let unpacked = run(package, "/UNPACK", &new.root).and_then(|()| crate::helper::check_new(&new, &update.version));
+        if unpacked.is_err() {
+            _ = remove(&new.root);
+        }
+        unpacked?;
         Ok(Self { installer: package.to_owned(), file: update.file.clone(), program: install.program.clone(), backup })
     }
 
@@ -46,22 +56,12 @@ impl Step {
     }
 
     fn install(&self, root: &Path, note: &dyn Fn(&str)) -> Result<()> {
-        // The installer can't replace a file that is in use.
+        // A file that is in use can't be replaced.
         retry(|| fs::OpenOptions::new().write(true).open(root.join(&self.program)).map(drop)).context("Jolt is still in use")?;
         note("Jolt's file is free");
-        let mut command = Command::new(&self.installer);
-        // NSIS's options: without questions, and the folder, which has to come last and without quotes.
-        command.arg("/S").raw_arg(format!("/D={}", root.display()));
-        let mut installer = retry(|| command.spawn()).context("Cannot start the installer")?;
-        note("the installer runs");
-        let status = installer.wait()?;
-        if !status.success() {
-            bail!("The installer failed ({status})");
-        }
-        if !root.join(&self.program).is_file() {
-            bail!("The installer did not install Jolt");
-        }
-        Ok(())
+        move_files(&root.join(NEW), root)?;
+        note("the files are in place");
+        run(&self.installer, "/PLACED", root)
     }
 
     /// The files that only the new version has stay, which does no harm.
@@ -69,13 +69,43 @@ impl Step {
         copy_folder(&self.backup, root).context("Cannot put the old version back")
     }
 
-    pub fn clean_up(&self, _: &Install) -> Result<()> {
+    pub fn clean_up(&self, install: &Install) -> Result<()> {
+        remove(&install.root.join(NEW))?;
         remove(&self.backup)
     }
 }
 
-pub fn remove_leftovers(_: &Install, state: &State) -> Result<()> {
+/// Removes what is left of an update that was got ready and never installed.
+pub fn remove_leftovers(install: &Install, state: &State) -> Result<()> {
+    remove(&install.root.join(NEW))?;
     remove(&state.path("backup"))
+}
+
+/// Runs the installer for one of its two parts, which windows.nsi describes.
+fn run(installer: &Path, part: &str, folder: &Path) -> Result<()> {
+    let mut command = Command::new(installer);
+    // NSIS's options: without questions, and the folder, which has to come last and without quotes.
+    command.args(["/S", part]).raw_arg(format!("/D={}", folder.display()));
+    let status = retry(|| command.status()).context("Cannot start the installer")?;
+    if !status.success() {
+        bail!("The installer failed ({status})");
+    }
+    Ok(())
+}
+
+/// Moves files over those with the same names, each in one step.
+fn move_files(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            move_files(&entry.path(), &target)?;
+        } else {
+            retry(|| fs::rename(entry.path(), &target)).with_context(|| format!("Cannot replace {}", target.display()))?;
+        }
+    }
+    Ok(())
 }
 
 fn copy_folder(from: &Path, to: &Path) -> Result<()> {
