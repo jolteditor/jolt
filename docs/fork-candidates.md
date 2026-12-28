@@ -1721,6 +1721,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt** draws the same (`Badge::grayed`), in a disabled `TabbedPane`.
 - **Fork** could draw a disabled component's badges in their disabled colors.
 
+### A press in a row chooses its field only once
+
+- **IntelliJ:** a press on a row that opens into an editor gives the focus to the field that is at that place. But once a field had
+  the focus, the same one gets it in every other row, wherever the press is (`JBListTable.myLastFocusedEditorComponentIdx`).
+- **Jolt** does the same (`RowTable::edit`).
+- **Fork** could let a press always choose, and keep the remembered field for the keys.
+
+### Escape on an empty row closes the dialog too
+
+- **IntelliJ:** Escape removes a selected empty row (`JBListTable.isRowEmpty`). When the row isn't edited, the key goes on and closes
+  the dialog as well.
+- **Jolt** does the same (`RowTable::takes`).
+- **Fork** could stop at removing the row.
+
 ### A cell's list can't be used by keyboard
 
 - **IntelliJ:** F2 or Space opens the list of a cell with a `ComboBoxTableRenderer`, but the table keeps the focus: an arrow closes the

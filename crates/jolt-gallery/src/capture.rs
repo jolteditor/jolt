@@ -24,6 +24,8 @@ const OPENING: Duration = Duration::from_millis(700);
 const RESTING: Duration = Duration::from_millis(1200);
 /// Long enough for what a closed popup leaves to go.
 const CLOSING: Duration = Duration::from_millis(30);
+/// ...and for what typed keys start to move, as a row that opens, to come to rest.
+const TYPED: Duration = Duration::from_millis(400);
 /// ...and for a window to get another size.
 const RESIZING: Duration = Duration::from_millis(200);
 
@@ -124,6 +126,9 @@ async fn capture_specimen(
                 if *state == State::Hovered {
                     // An item that is cut off changes with its hint.
                     cx.background_executor().timer(jolt_ui::expandable_items::SHOW_DELAY * 3).await;
+                }
+                if *state == State::Typed {
+                    cx.background_executor().timer(TYPED).await;
                 }
                 // Focusing something may scroll to it, and a state may show more than fits.
                 let bounds = self::placed(gallery, cx)?.get(index).map_or(placed.bounds, |placed| placed.bounds);

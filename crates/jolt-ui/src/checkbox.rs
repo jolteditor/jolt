@@ -157,9 +157,17 @@ pub struct CheckBox {
     /// Text after the label in a color of its own (`<font color>` in `<html>` text).
     note: Option<(SharedString, gpui::Hsla)>,
     on_toggle: Option<ToggleHandler>,
+    /// `UIUtil.ComponentStyle.SMALL`.
+    small: bool,
 }
 
 impl CheckBox {
+    /// The text in the small font (`UIUtil.applyStyle`). For one line without a part in bold or a mnemonic.
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
     /// Marks the control as shown but not working yet (`crate::unported`).
     pub fn unported(mut self) -> Self {
         self.unported = true;
@@ -195,6 +203,7 @@ impl CheckBox {
             color: None,
             note: None,
             on_toggle: None,
+            small: false,
         }
     }
 
@@ -254,7 +263,7 @@ impl CheckBox {
 
     /// The preferred width with `range` of the text in bold.
     pub fn width_with_bold(label: &str, range: std::ops::Range<usize>, window: &Window, cx: &App) -> f32 {
-        let last = Self::pieces(label, Some(range), window, cx).pop();
+        let last = Self::pieces(label, Some(range), cx.theme().ui_font_size, window, cx).pop();
         ICON_SIZE + TEXT_GAP + last.map_or(0., |(_, _, x, width)| x + width)
     }
 
@@ -263,6 +272,7 @@ impl CheckBox {
     fn pieces(
         label: &str,
         bold: Option<std::ops::Range<usize>>,
+        size: gpui::Pixels,
         window: &Window,
         cx: &App,
     ) -> Vec<(SharedString, gpui::FontWeight, f32, f32)> {
@@ -279,7 +289,7 @@ impl CheckBox {
         .map(|(range, weight)| {
             let font = gpui::Font { weight, ..crate::fonts::ui_font(&theme.ui_font_family) };
             let text = &label[range];
-            let width = f32::from(java_string_width(text, &font, theme.ui_font_size, window));
+            let width = f32::from(java_string_width(text, &font, size, window));
             let piece = (SharedString::from(text.to_owned()), weight, x, width);
             x += width;
             piece
@@ -343,10 +353,12 @@ impl CheckBox {
         let is_tab_stop = group.as_ref().is_none_or(|group| group.is_tab_stop(self.checked));
         let focus = focus.map(|focus| focus.tab_stop(is_tab_stop));
         let focused = self.focused || (focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active());
-        let mut pieces: Vec<_> = Self::pieces(&self.label, self.bold.clone(), window, cx).into_iter().map(|piece| (piece, None)).collect();
+        let size = if self.small { crate::fonts::small_font_size(cx.theme().ui_font_size) } else { cx.theme().ui_font_size };
+        let mut pieces: Vec<_> =
+            Self::pieces(&self.label, self.bold.clone(), size, window, cx).into_iter().map(|piece| (piece, None)).collect();
         if let Some((text, color)) = &self.note {
             let start = pieces.last().map_or(0., |((_, _, x, width), _)| x + width);
-            let note = Self::pieces(text, None, window, cx).into_iter();
+            let note = Self::pieces(text, None, size, window, cx).into_iter();
             pieces.extend(note.map(|(text, weight, x, width)| ((text, weight, start + x, width), Some(*color))));
         }
         let width = ICON_SIZE + TEXT_GAP + pieces.last().map_or(0., |((_, _, x, width), _)| x + width);
@@ -359,7 +371,9 @@ impl CheckBox {
             true => self.color.unwrap_or_else(|| theme.color_or("CheckBox.foreground", 0xD1D3D9)),
             false => theme.color_or("CheckBox.disabledText", 0x4C4F56),
         };
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
+        // `SwingUtilities.layoutCompoundLabel`: the text in the middle of the icon.
+        let baseline = if self.small { ICON_SIZE as i32 / 2 - metrics.height / 2 + metrics.ascent } else { BASELINE };
         // `DarculaCheckBoxUI`: multi-line text goes at the icon's top (`verticalTextPosition TOP`),
         // and the two are centered in the box less its insets, which the text fills; one line is
         // shorter than the icon, which then starts at the box's top.
@@ -367,7 +381,6 @@ impl CheckBox {
         let icon_top = if lines > 1 { INSETS.0 } else { 0. };
         let line_height = metrics.height as f32;
         let font = crate::fonts::ui_font(&theme.ui_font_family);
-        let size = theme.ui_font_size;
         let more = self.more_lines.into_iter().enumerate().map(|(index, line)| {
             div()
                 .absolute()
@@ -412,11 +425,11 @@ impl CheckBox {
                 div()
                     .absolute()
                     .left(px(ICON_SIZE + TEXT_GAP + x))
-                    .top(metrics.top_for_baseline(BASELINE))
+                    .top(metrics.top_for_baseline(baseline))
                     .h(metrics.line_height())
                     .line_height(metrics.line_height())
                     .font(gpui::Font { weight, ..crate::fonts::ui_font(&theme.ui_font_family) })
-                    .text_size(theme.ui_font_size)
+                    .text_size(size)
                     .text_color(own_color.unwrap_or(color))
                     .whitespace_nowrap()
                     .child(text)

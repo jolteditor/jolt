@@ -390,7 +390,7 @@ impl Viewport {
 
     /// `JTable.getCellRect`'s top: a row past the last is at the table's bottom, before the first
     /// at its top.
-    fn row_top(&self, row: isize) -> f32 {
+    pub(crate) fn row_top(&self, row: isize) -> f32 {
         let row = row.clamp(0, self.rows as isize) as usize;
         self.inset
             + match &self.ends {

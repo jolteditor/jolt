@@ -429,13 +429,20 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     cell; a table that is turned off.
   - Dragging over the rows selects the one the pointer gets to, or all up to it where several can be selected; past the top or
     bottom edge the table scrolls on, faster farther away.
+  - A table whose rows open into editors with several fields (`row_table.rs`), which nothing uses yet: a press, Enter, F2 or a letter
+    opens a row, which grows to the editor's height. Tab goes round the fields; Enter closes the row and selects the next one; the
+    arrows up and down open the next one where the field doesn't take them; the field that had the focus gets it in the next row
+    too; Escape gives up what was entered, and removes an empty row; the focus going elsewhere keeps it.
   - Edit Template Variables: a row dragged onto another one changes places with it. A line shows where, the table scrolls near its
     edges, Escape ends the drag, and the setting that asks for ⌥ holds for it too (`row_dragging.rs`).
 - **Checked** against the reference: both dialogs in every state above, dark; File Nesting also light and compact; its error message
   before and after it is corrected; Git Remotes. The same pixels.
 - **Checked** too, in both Islands themes: cells with messages and with lists, selected, focused and edited, the lists themselves and
   where the messages are. The same pixels.
+- **Checked** too, in both Islands themes: rows that open into editors, closed, selected and open: the same pixels. A test has the
+  reference's answers to the keys and to presses.
 - **Differs:**
+  - While a row opens, its fields are cut off at the row's end; IntelliJ squeezes them.
   - A cell whose list is open keeps its text; IntelliJ's sometimes goes blank (see fork-candidates).
   - In File Nesting IntelliJ leaves OK grey after an error for good; Jolt enables it once the error is gone.
   - After Reset to Default with no rows left, IntelliJ's Remove button stays enabled.
@@ -445,7 +452,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   several-row tables selects, inside the table, beside it and below it.
 - **Missing:** File Nesting's default rules, which IntelliJ's plugins supply; a combo box as a cell's editor that shows an error
   around itself.
-- **Not checked:** dragging rows with a real mouse; a list and a message at their cell on screen; the page keys in each table (a unit test has the reference's rows and scroll
+- **Not checked:** dragging rows with a real mouse; a list and a message at their cell on screen; whether the letter that opens a row
+  goes to its field in IntelliJ; the page keys in each table (a unit test has the reference's rows and scroll
   places).
 
 #### Table headers

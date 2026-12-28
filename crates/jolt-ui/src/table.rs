@@ -87,7 +87,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", SelectNextRow, Some(KEY_CONTEXT)),
         KeyBinding::new("enter", Enter, Some(KEY_CONTEXT)),
     ]);
-    let keys = [("pageup", "scrollUpChangeSelection"), ("pagedown", "scrollDownChangeSelection"), ("f2", START_EDITING)];
+    let keys =
+        [("pageup", "scrollUpChangeSelection"), ("pagedown", "scrollDownChangeSelection"), ("f2", START_EDITING), ("escape", "cancel")];
     let keys = keys.into_iter().chain(list_selection::TABLE_KEYS).chain(CELL_KEYS);
     cx.bind_keys(keys.map(|(key, action)| KeyBinding::new(key, TableKey { action: action.into() }, Some(KEY_CONTEXT))).collect::<Vec<_>>());
 }
@@ -263,6 +264,8 @@ pub struct Table {
     /// The rows that show (`JTable.getRowCount`), and all those of the model.
     row_count: usize,
     model_rows: usize,
+    /// The model's rows with a height of their own.
+    row_heights: std::collections::BTreeMap<usize, f32>,
     /// The model's rows that show, while the speed search leaves others out (`DefaultRowSorter.setRowFilter`).
     filter: Option<Rc<RowFilter>>,
     selection: ListSelection,
@@ -437,6 +440,7 @@ impl Table {
             enabled: true,
             widths: Vec::new(),
             row_count: 0,
+            row_heights: Default::default(),
             model_rows: 0,
             filter: None,
             selection: ListSelection::new(),
@@ -724,6 +728,7 @@ impl Table {
     /// The model's rows changed (`fireTableDataChanged`): the selection is cleared.
     pub fn set_row_count(&mut self, rows: usize, cx: &mut Context<Self>) {
         self.model_rows = rows;
+        self.row_heights.clear();
         self.hovered = None;
         self.selecting = None;
         if !self.selection.is_empty() {
@@ -752,6 +757,7 @@ impl Table {
             self.sort_mapped(|at| Some(if at >= row { at + 1 } else { at }), cx);
         } else {
             self.row_count = self.model_rows;
+            self.move_heights(|at| Some(if at >= row { at + 1 } else { at }));
             let before = self.selection.clone();
             self.selection.insert_row(row);
             if self.selection != before {
@@ -807,7 +813,8 @@ impl Table {
             rows.remap(|place| before.as_ref().map_or(Some(place), |before| before.row_at(place)));
             rows
         });
-        rows.remap(map);
+        rows.remap(&map);
+        self.move_heights(map);
         self.sort(cx);
         self.selection = rows.clone();
         if let Some(sorting) = &self.sorting {
@@ -820,6 +827,54 @@ impl Table {
         if self.selection != selection {
             cx.emit(TableEvent::SelectionChanged(self.selected()));
         }
+    }
+
+    /// The heights stay with their rows, `map` telling where a row is now.
+    fn move_heights(&mut self, map: impl Fn(usize) -> Option<usize>) {
+        let heights = std::mem::take(&mut self.row_heights);
+        self.row_heights = heights.into_iter().filter_map(|(row, height)| Some((map(row)?, height))).collect();
+    }
+
+    /// Gives a row a height of its own, or that of the others again (`JTable.setRowHeight(row, height)`).
+    pub fn set_row_height(&mut self, row: usize, height: Option<f32>, cx: &mut Context<Self>) {
+        match height {
+            Some(height) => self.row_heights.insert(row, height),
+            None => self.row_heights.remove(&row),
+        };
+        cx.notify();
+    }
+
+    /// How high the rows are that have no height of their own (`JTable.getRowHeight()`).
+    pub fn usual_row_height(&self, cx: &App) -> f32 {
+        self.effective_height(cx)
+    }
+
+    /// `TableUtil.scrollSelectionToVisible`.
+    pub fn scroll_selection_to_visible(&mut self, cx: &mut Context<Self>) {
+        let Some((first, last)) = self.selection.min().zip(self.selection.max()) else { return };
+        let mut viewport = self.viewport(cx);
+        viewport.scroll_rows_to_visible(first as isize, last as isize);
+        self.set_view_offset(viewport.offset);
+        cx.notify();
+    }
+
+    /// How high a row is (`JTable.getRowHeight(row)`).
+    pub fn height_of_row(&self, row: usize, cx: &App) -> f32 {
+        self.row_heights.get(&row).copied().unwrap_or_else(|| self.effective_height(cx))
+    }
+
+    /// Where each row ends, where they aren't all as high.
+    fn row_ends(&self, cx: &App) -> Option<Rc<[f32]>> {
+        let ends = |end: &mut f32, place| {
+            *end += self.height_of_row(self.row_at_place(place), cx);
+            Some(*end)
+        };
+        (!self.row_heights.is_empty()).then(|| (0..self.row_count).scan(0., ends).collect())
+    }
+
+    /// How high all rows are together.
+    fn rows_height(&self, cx: &App) -> f32 {
+        self.row_ends(cx).map_or(self.row_count as f32 * self.effective_height(cx), |ends| ends.last().copied().unwrap_or(0.))
     }
 
     /// The row of the model at a place from the top (`convertRowIndexToModel`).
@@ -882,10 +937,9 @@ impl Table {
     pub fn popup_location(&mut self, cx: &mut Context<Self>) -> Option<gpui::Point<gpui::Pixels>> {
         let row = self.selection.lead().max(self.selection.anchor())?;
         let (view, _) = self.view(cx);
-        let height = self.effective_height(cx);
         let bounds = self.rows_bounds.get();
-        let row_top = self.look.list_inset + row as f32 * height;
-        let mut top = row_top - f32::from(view.offset);
+        let (mut top, height) = self.row_extent(row, cx);
+        let row_top = top + f32::from(view.offset);
         if top + height <= 0. || top >= f32::from(view.viewport) {
             // `scrollRectToVisible`.
             top = if top < 0. { 0. } else { f32::from(view.viewport) - height };
@@ -898,7 +952,7 @@ impl Table {
 
     /// The rows' scroll model, and their height.
     pub fn view(&self, cx: &App) -> (ScrollRange, f32) {
-        (self.scrollbar.read(cx).range().get(), self.row_count as f32 * self.effective_height(cx) + 2. * self.look.list_inset)
+        (self.scrollbar.read(cx).range().get(), self.rows_height(cx) + 2. * self.look.list_inset)
     }
 
     pub fn set_columns(&mut self, columns: Vec<TableColumn>, cx: &mut Context<Self>) {
@@ -1083,7 +1137,7 @@ impl Table {
             is_list: false,
             inset: self.look.list_inset,
             bar_room: 0.,
-            ends: None,
+            ends: self.row_ends(cx),
         }
     }
 
@@ -1424,6 +1478,10 @@ impl Table {
                 None => cx.propagate(),
             };
         }
+        // `BasicTableUI.Actions.CANCEL_EDITING` is off unless a cell is edited.
+        if key.action == "cancel" {
+            return cx.propagate();
+        }
         if CELL_KEYS.iter().any(|(_, action)| key.action == *action) {
             if !self.cell_key(&key.action, cx) {
                 cx.propagate();
@@ -1729,7 +1787,7 @@ impl Table {
             },
             speed_search: self.speed_search.shown_matcher(),
         };
-        let height = self.effective_height(cx);
+        let height = self.height_of_row(row, cx);
         let (renderer, preferred, spacing) = (self.renderer.clone(), self.cell_width.clone(), self.spacing());
         let mut x = 0.;
         let mut cells = Vec::new();
@@ -2031,8 +2089,8 @@ impl RowOwner for Table {
     }
 
     fn row_extent(&self, row: usize, cx: &App) -> (f32, f32) {
-        let height = self.effective_height(cx);
-        (self.look.list_inset + row as f32 * height - self.viewport(cx).offset, height)
+        let viewport = self.viewport(cx);
+        (viewport.row_top(row as isize) - viewport.offset, self.height_of_row(self.row_at_place(row), cx))
     }
 
     fn row_id(&self, place: usize) -> usize {
@@ -2084,7 +2142,7 @@ impl Table {
             let offset = f32::from(self.scroll_handle.0.borrow().base_handle.offset().y);
             let inset = self.look.list_inset;
             // A list's own last row (its loading row) comes right after the others.
-            let rows = self.row_count as f32 * self.effective_height(cx);
+            let rows = self.rows_height(cx);
             let top = if inset > 0. { inset + rows + offset } else { rows.max(viewport - height) + offset };
             div().absolute().left_0().top(px(top)).w_full().h(px(height)).child(footer(window, cx))
         });
@@ -2154,6 +2212,7 @@ impl Table {
                                 range.map(|index| this.render_row(index, &row_widths, focused, window, cx)).collect::<Vec<_>>()
                             }),
                         )
+                        .with_ends(self.row_ends(cx))
                         .track_scroll(&self.scroll_handle)
                         .mr(bar_room)
                         .pt(px(self.look.list_inset))
@@ -2514,6 +2573,37 @@ mod tests {
             wait(cx);
             assert_eq!(rows(cx).last(), Some(&later));
         }
+    }
+
+    #[gpui::test]
+    fn rows_have_heights_of_their_own(cx: &mut TestAppContext) {
+        let (table, mut cx) = shown(|look| (look.header, look.row_height) = (false, Some(20.)), cx);
+        let cx = &mut cx;
+        table.update(cx, |table, cx| {
+            table.set_row_count(10, cx);
+            table.set_row_height(1, Some(70.), cx);
+        });
+        cx.simulate_resize(gpui::size(px(300.), px(100.)));
+        cx.run_until_parked_with_frame();
+        let press = |y: f32, cx: &mut VisualTestContext| {
+            cx.simulate_click(point(px(30.), px(y)), Modifiers::none());
+            cx.run_until_parked_with_frame();
+            table.read_with(cx, |table, _| table.selected())
+        };
+        assert_eq!([10., 25., 85., 95.].map(|y| press(y, cx)), [Some(0), Some(1), Some(1), Some(2)]);
+        // The last row is 20 high too, at the end of 250.
+        let extent = |row: usize, cx: &mut VisualTestContext| table.read_with(cx, |table, cx| table.row_extent(row, cx));
+        table.update(cx, |table, cx| table.select(Some(9), cx));
+        cx.run_until_parked_with_frame();
+        assert_eq!((extent(9, cx), extent(1, cx)), ((80., 20.), (-130., 70.)));
+        assert_eq!(press(5., cx), Some(5));
+        // The height goes along with its row.
+        table.update(cx, |table, cx| table.insert_row(0, cx));
+        assert_eq!(table.read_with(cx, |table, cx| [1, 2].map(|row| table.height_of_row(row, cx))), [20., 70.]);
+        table.update(cx, |table, cx| table.change_rows(9, |row| row.checked_sub(2), cx));
+        assert_eq!(table.read_with(cx, |table, cx| [0, 1].map(|row| table.height_of_row(row, cx))), [70., 20.]);
+        table.update(cx, |table, cx| table.set_row_height(0, None, cx));
+        assert_eq!(table.read_with(cx, |table, cx| (table.height_of_row(0, cx), table.view(cx).1)), (20., 180.));
     }
 
     #[gpui::test]

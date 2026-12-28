@@ -52,6 +52,13 @@ impl FontMetrics {
         }
     }
 
+    /// `EditorView.measureMetrics`: how high an editor's line is with lines `spacing` apart, and where its baseline is. The room that
+    /// adds goes half above the text and half below.
+    pub fn spaced_line(&self, spacing: f32) -> (i32, i32) {
+        let height = ((self.height as f32 * spacing).ceil() as i32).max(1);
+        (height, height - self.descent - (height - self.height) / 2)
+    }
+
     /// The ascent before rounding, which puts the baseline that far into a line placed with
     /// [`Self::top_for_baseline`].
     pub fn exact_ascent(&self) -> f32 {

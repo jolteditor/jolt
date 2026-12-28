@@ -2,7 +2,8 @@
 // Modified by the Jolt authors: copied from gpui 0.3.0's src/elements/uniform_list.rs, with the items
 // shown down to the bottom of the list's bounds: gpui shows only those that start above its bottom
 // padding, which leaves the rows over the padding blank until the list scrolls. A list that moves with the
-// wheel keeps it from the panes around it, and moves along one axis at a time.
+// wheel keeps it from the panes around it, and moves along one axis at a time. Items may each have a height
+// of their own.
 
 //! A scrollable list of elements with uniform height, optimized for large lists.
 //! Rather than use the full taffy layout system, uniform_list simply measures
@@ -43,6 +44,7 @@ where
 
     UniformList {
         item_count,
+        ends: Ends::default(),
         item_to_measure_index: 0,
         render_items: Box::new(render_range),
         decorations: Vec::new(),
@@ -61,6 +63,7 @@ where
 /// A list element for efficiently laying out and displaying a list of uniform-height elements.
 pub struct UniformList {
     item_count: usize,
+    ends: Ends,
     item_to_measure_index: usize,
     render_items: Box<dyn for<'a> Fn(Range<usize>, &'a mut Window, &'a mut App) -> SmallVec<[AnyElement; 64]>>,
     decorations: Vec<Box<dyn UniformListDecoration>>,
@@ -253,14 +256,14 @@ impl Element for UniformList {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let max_items = self.item_count;
         let item_size = self.measure_item(None, window, cx);
+        let desired_height = self.ends.height(max_items, item_size.height);
         let layout_id =
             self.interactivity.request_layout(global_id, inspector_id, window, cx, |style, window, cx| match self.sizing_behavior {
                 ListSizingBehavior::Infer => window.with_text_style(style.text_style().cloned(), |window| {
                     window.request_keyed_measured_layout(
                         style,
-                        (item_size, max_items),
+                        (item_size, max_items, desired_height),
                         move |known_dimensions, available_space, _window, _cx| {
-                            let desired_height = item_size.height * max_items;
                             let width = known_dimensions.width.unwrap_or(match available_space.width {
                                 AvailableSpace::Definite(x) => x,
                                 AvailableSpace::MinContent | AvailableSpace::MaxContent => item_size.width,
@@ -304,7 +307,7 @@ impl Element for UniformList {
         let longest_item_size = self.measure_item(None, window, cx);
         let content_width =
             if can_scroll_horizontally { padded_bounds.size.width.max(longest_item_size.width) } else { padded_bounds.size.width };
-        let content_size = Size { width: content_width, height: longest_item_size.height * self.item_count };
+        let content_size = Size { width: content_width, height: self.ends.height(self.item_count, longest_item_size.height) };
 
         // Jolt: the offset the tracked scroll handle holds, which the interactivity shares.
         let shared_scroll_offset = self.scroll_handle.as_ref().map(|handle| handle.0.borrow().base_handle.clone()).unwrap_or_default();
@@ -315,6 +318,7 @@ impl Element for UniformList {
             handle.deferred_scroll_to_item.take()
         });
 
+        let ends = self.ends.clone();
         self.interactivity.prepaint(
             global_id,
             inspector_id,
@@ -331,7 +335,7 @@ impl Element for UniformList {
                 };
 
                 if self.item_count > 0 {
-                    let content_height = item_height * self.item_count;
+                    let content_height = ends.height(self.item_count, item_height);
 
                     let is_scrolled_vertically = !scroll_offset.y.is_zero();
                     let max_scroll_offset = padded_bounds.size.height - content_height;
@@ -354,7 +358,7 @@ impl Element for UniformList {
                         }
                         let list_height = padded_bounds.size.height;
                         let mut updated_scroll_offset = shared_scroll_offset.offset();
-                        let mut item_top = item_height * item_index;
+                        let (mut item_top, item_height) = ends.place(item_index, item_height);
                         let item_bottom = item_top + item_height;
                         let scroll_top = -updated_scroll_offset.y;
                         let offset_pixels = item_height * offset;
@@ -405,11 +409,18 @@ impl Element for UniformList {
 
                     let scroll_top = -scroll_offset.y.to_f64();
                     let item_height_f64 = item_height.to_f64();
-                    let first_visible_element_ix = ((scroll_top - padding.top.to_f64()) / item_height_f64).floor() as usize;
+                    let first_visible = scroll_top - padding.top.to_f64();
+                    let first_visible_element_ix = match &ends.0 {
+                        Some(ends) => ends.partition_point(|&end| f64::from(end) <= first_visible),
+                        None => (first_visible / item_height_f64).floor() as usize,
+                    };
                     // Jolt: the items show down to the bottom of the bounds, past the bottom
                     // padding, which only adds to how far the list scrolls.
-                    let last_visible_element_ix =
-                        ((scroll_top + (bounds.size.height - padding.top - border.top).to_f64()) / item_height_f64).ceil() as usize;
+                    let last_visible = scroll_top + (bounds.size.height - padding.top - border.top).to_f64();
+                    let last_visible_element_ix = match &ends.0 {
+                        Some(ends) => ends.partition_point(|&end| f64::from(end) < last_visible) + 1,
+                        None => (last_visible / item_height_f64).ceil() as usize,
+                    };
 
                     let visible_range = first_visible_element_ix..cmp::min(last_visible_element_ix, self.item_count);
 
@@ -426,7 +437,11 @@ impl Element for UniformList {
                     let content_mask = ContentMask { bounds };
                     window.with_content_mask(Some(content_mask), |window| {
                         for (mut item, ix) in items.into_iter().zip(visible_range.clone()) {
-                            let item_top = item_height_f64 * ix as f64 - scroll_top;
+                            let (item_start, item_height) = ends.place(ix, item_height);
+                            let item_top = match &ends.0 {
+                                Some(_) => item_start.to_f64() - scroll_top,
+                                None => item_height_f64 * ix as f64 - scroll_top,
+                            };
                             let item_origin = padded_bounds.origin + point(scroll_offset.x, Pixels::from(item_top));
 
                             let available_width = if can_scroll_horizontally {
@@ -521,6 +536,24 @@ impl<T: UniformListDecoration + 'static> UniformListDecoration for Entity<T> {
     }
 }
 
+/// Where each item ends from the first one's top, for items not of one height.
+#[derive(Clone, Default)]
+struct Ends(Option<Rc<[f32]>>);
+
+impl Ends {
+    /// How high `count` items are, `item_height` each if they are all as high.
+    fn height(&self, count: usize, item_height: Pixels) -> Pixels {
+        self.0.as_ref().map_or(item_height * count, |ends| px(ends.last().copied().unwrap_or(0.)))
+    }
+
+    /// Where an item starts, and its height.
+    fn place(&self, ix: usize, item_height: Pixels) -> (Pixels, Pixels) {
+        let Some(ends) = &self.0 else { return (item_height * ix, item_height) };
+        let start = |ix: usize| px(ix.min(ends.len()).checked_sub(1).map_or(0., |before| ends[before]));
+        (start(ix), start(ix.saturating_add(1)) - start(ix))
+    }
+}
+
 impl UniformList {
     /// Selects a specific list item for measurement.
     pub fn with_width_from_item(mut self, item_index: Option<usize>) -> Self {
@@ -553,6 +586,12 @@ impl UniformList {
     /// Adds a decoration element to the list.
     pub fn with_decoration(mut self, decoration: impl UniformListDecoration + 'static) -> Self {
         self.decorations.push(Box::new(decoration));
+        self
+    }
+
+    /// Items not of one height: where each one ends from the first one's top.
+    pub fn with_ends(mut self, ends: Option<Rc<[f32]>>) -> Self {
+        self.ends = Ends(ends);
         self
     }
 

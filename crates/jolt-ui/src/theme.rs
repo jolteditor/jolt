@@ -220,6 +220,12 @@ impl Theme {
         Ok(())
     }
 
+    /// How far the editor's lines are apart, as a factor of the font's height (`FontPreferences.DEFAULT_LINE_SPACING` where nothing
+    /// says so).
+    pub fn line_spacing(&self) -> f32 {
+        self.editor_line_spacing.or_else(|| self.editor_scheme.line_spacing()).unwrap_or(1.2)
+    }
+
     /// The editor font: its family and main weight, ligatures (the `calt` and `liga` features)
     /// on or off, the chosen features and the fallback font.
     pub fn editor_font(&self) -> gpui::Font {

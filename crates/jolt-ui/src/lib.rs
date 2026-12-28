@@ -122,6 +122,7 @@ pub mod progress_dialog;
 pub mod rating;
 pub mod regex_help;
 mod row_dragging;
+pub mod row_table;
 pub mod scrollbar;
 pub mod search_field;
 pub mod search_history;

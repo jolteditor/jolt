@@ -10,8 +10,6 @@ use jolt_ui::{ActiveTheme, FontMetrics, Theme};
 
 /// `ide.new.ui.editor.normalized.line.height`.
 const NORMALIZED_LINE_HEIGHT: f32 = 18.;
-/// `FontPreferences.DEFAULT_LINE_SPACING`.
-const DEFAULT_LINE_SPACING: f32 = 1.2;
 
 /// The ranges of both spacings (`EditorFontsConstants`).
 pub const LINE_SPACING_RANGE: (f32, f32) = (0.6, 3.);
@@ -34,7 +32,7 @@ impl Spacing {
     pub fn of(theme: &Theme) -> Self {
         let letter = theme.editor_letter_spacing.or_else(|| theme.editor_scheme().letter_spacing()).filter(|letter| !letter.is_nan());
         Self {
-            line: theme.editor_line_spacing.or_else(|| theme.editor_scheme().line_spacing()).unwrap_or(DEFAULT_LINE_SPACING),
+            line: theme.line_spacing(),
             // `checkAndFixEditorLetterSpacing`.
             letter: letter.unwrap_or(0.).clamp(LETTER_SPACING_RANGE.0, LETTER_SPACING_RANGE.1),
         }
@@ -69,8 +67,7 @@ impl EditorMetrics {
     /// options off, their defaults); the extra space goes half above, half below the text.
     pub fn new(family: &SharedString, size: Pixels, spacing: Spacing, cx: &App) -> Self {
         let font = FontMetrics::new(family, size, FontWeight::NORMAL, cx);
-        let line_height = ((font.height as f32 * spacing.line).ceil() as i32).max(1);
-        let descent = font.descent + (line_height - font.height) / 2;
+        let (line_height, ascent) = font.spaced_line(spacing.line);
         let text_system = cx.text_system();
         let id = text_system.resolve_font(&gpui::font(family.clone()));
         // `letterSpacingPixels`, with fractional metrics.
@@ -83,8 +80,8 @@ impl EditorMetrics {
         let letter_width = text_system.advance(bold_italic, size, 'W').map_or(space_width, |a| f32::from(a.width) + letter_spacing);
         Self {
             line_height,
-            ascent: line_height - descent,
-            descent,
+            ascent,
+            descent: line_height - ascent,
             cap_height,
             space_width,
             letter_width,

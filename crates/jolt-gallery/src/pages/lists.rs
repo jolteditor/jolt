@@ -3,17 +3,24 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{App, AppContext as _, Context, Entity, ParentElement as _, Render, SharedString, Styled as _, Window, div, px};
+use gpui::{
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Window, div, px,
+};
 use jolt_ui::badge::Badge;
 use jolt_ui::check_box_list::{CheckBoxList, CheckItem, ItemChecked};
+use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::colored_text::{CellFont, ColoredCell, Fragment};
 use jolt_ui::editable_table::{CellKind, CellList, CellValue, EditableModel, EditableTable, Wrong};
 use jolt_ui::elements_chooser::{Element, ElementsChooser};
+use jolt_ui::form::{self, BorderedField};
 use jolt_ui::jb_list::{self, ItemDropped, ItemsExchanged, JbList};
 use jolt_ui::lcr_row::{Align, LcrRow, RowState};
+use jolt_ui::row_table::{self, RowEditor, RowTable, RowTableModel, code_row, labeled, labeled_height};
 use jolt_ui::table::{self, CellState, Table, TableColumn, TableEvent, TableLook};
 use jolt_ui::table_sorting::Sorting;
-use jolt_ui::tree;
+use jolt_ui::text_field::TextField;
+use jolt_ui::tree::{self, CellPainter};
 use jolt_ui::{ActiveTheme as _, DropPlace, RowDrops, current_theme, speed_search};
 
 use crate::gallery::{Content, say};
@@ -517,6 +524,7 @@ pub fn editable_table(_: &mut Window, cx: &mut App) -> Content {
     let height = EditableTable::editor_row_height(cx);
     let [names, error, warning, changed, lists, icons] = [3, 1, 2, 1, 1, 1].map(|selected| dependencies(selected, height, cx));
     let low = dependencies(3, Table::row_height(cx), cx);
+    let parameters = parameters(cx);
     Content::new(move |_, _| {
         let table = |table: &Entity<EditableTable>| sized(400., 150., table);
         vec![
@@ -541,7 +549,100 @@ pub fn editable_table(_: &mut Window, cx: &mut App) -> Content {
                 "A name that is missing or has a blank gets an icon. What is wrong with it shows while the mouse is over the cell, and as it \
                  is edited until it changes. The other columns open a list.",
             ),
+            section(
+                "Rows that open into editors",
+                vec![focusable("Rows", sized(400., 260., &parameters)).mouse_at(200., 11.).typed_keys(&["enter"])],
+            )
+            .note(
+                "A click or Enter opens a row, Enter again closes it and goes to the next. Escape gives the old texts back, and removes an \
+                 empty row.",
+            ),
         ]
+    })
+}
+
+/// The parameters of a method: a type, a name and a default value.
+struct Parameters(Rc<RefCell<Vec<[String; 3]>>>);
+
+/// Edits one of them.
+struct ParameterEditor {
+    fields: [Entity<TextField>; 3],
+    /// The first one has no default value.
+    has_value: bool,
+    any: (bool, FocusHandle),
+    width: f32,
+}
+
+impl Render for ParameterEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let half = self.width / 2.;
+        let [kind, name, value] = self.fields.clone().map(|field| BorderedField::new(field, half));
+        let toggle = cx.listener(|this, checked: &bool, _, cx| {
+            this.any.0 = *checked;
+            cx.notify();
+        });
+        let any = CheckBox::new("any", "Use any variable", self.any.0)
+            .small()
+            .focus_handle(self.any.1.clone())
+            .on_toggle(move |checked, window, cx| toggle(&checked, window, cx));
+        // The box in the middle of the field's height.
+        let any = div().h(px(form::field_height(cx))).pt(px((form::field_height(cx) - checkbox::ICON_SIZE) / 2.)).child(any);
+        let first = div().flex().child(labeled("Type:", kind, half, cx)).child(labeled("Name:", name, half, cx));
+        let second = div().flex().child(labeled("Default value:", value, half, cx)).child(labeled(" ", any, half, cx));
+        div().child(first).children(self.has_value.then_some(second))
+    }
+}
+
+impl RowTableModel for Parameters {
+    fn row_count(&self) -> usize {
+        self.0.borrow().len()
+    }
+
+    fn painter(&self, row: usize, state: &CellState, cx: &App) -> CellPainter {
+        let [kind, name, value] = &self.0.borrow()[row];
+        let value = if value.is_empty() { String::new() } else { format!(" // Default value: {value}") };
+        code_row(format!(" {kind} {name}{value}"), state, cx)
+    }
+
+    fn editor(&self, row: usize, width: f32, pressed: Option<f32>, _: &mut Window, cx: &mut App) -> RowEditor {
+        let fields = self.0.borrow()[row].clone().map(|text| {
+            cx.new(|cx| {
+                let mut field = TextField::new(cx);
+                field.set_text(&text, cx);
+                field.move_to_end(cx);
+                field
+            })
+        });
+        let any = cx.focus_handle();
+        let (rows, has_value, entered) = (self.0.clone(), row > 0, fields.clone());
+        let mut focusable: Vec<FocusHandle> = fields.iter().map(|field| field.focus_handle(cx)).chain([any.clone()]).collect();
+        focusable.truncate(if has_value { 4 } else { 2 });
+        let line = labeled_height(form::field_height(cx), cx);
+        RowEditor {
+            view: cx.new(|_| ParameterEditor { fields, has_value, any: (false, any), width }).into(),
+            height: if has_value { 2. * line } else { line },
+            focusable,
+            preferred: usize::from(pressed.is_some_and(|x| x >= 80.)),
+            accept: Rc::new(move |cx| rows.borrow_mut()[row] = entered.clone().map(|field| field.read(cx).text().to_owned())),
+        }
+    }
+
+    fn is_empty(&self, row: usize) -> bool {
+        self.0.borrow()[row][..2].iter().all(String::is_empty)
+    }
+
+    fn remove_row(&mut self, row: usize) {
+        self.0.borrow_mut().remove(row);
+    }
+}
+
+fn parameters(cx: &mut App) -> Entity<RowTable> {
+    let rows = [["String", "name", ""], ["int", "count", "0"], ["", "", ""], ["boolean", "a_name_too_long_for_the_row", "false"]];
+    let rows = Parameters(Rc::new(RefCell::new(rows.map(|row| row.map(str::to_owned)).to_vec())));
+    cx.new(|cx| {
+        let table = RowTable::new(Rc::new(RefCell::new(rows)), 400., row_table::code_row_height(cx), cx);
+        table.table().update(cx, |table, cx| table.select(Some(1), cx));
+        table
     })
 }
 

@@ -107,7 +107,7 @@ pub const PAGES: &[Page] = &[
     page!("list", "List", LISTS, ["jb_list", "list_filter", "elements_chooser", "check_box_list", "lcr_row"], lists::list),
     page!("finder", "Lists side by side", LISTS, ["finder_panel"], finder::finder),
     page!("table", "Table", LISTS, ["table", "table_header", "table_sorting", "row_dragging"], lists::table),
-    page!("editable-table", "Editable table", LISTS, ["editable_table"], lists::editable_table),
+    page!("editable-table", "Editable table", LISTS, ["editable_table", "row_table"], lists::editable_table),
     page!("menus", "Menus", POPUPS, ["popup_menu", "floating_menu_bar", "menu_bar"], popups::menus),
     page!("list-popups", "List popups", POPUPS, ["list_popup", "popup_window"], popups::list_popups),
     page!("completion", "Completion", POPUPS, ["lookup_popup"], completion::completion),
