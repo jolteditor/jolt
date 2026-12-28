@@ -2576,7 +2576,7 @@ What the language servers tell about a declaration, in a row of its own above it
   - In HTML and XML: lines of text, all of an element's content, its tags, the element; class names with their hyphens.
   - In prose and comments: what is in quotes or brackets, sentences, paragraphs.
   - White space around the caret; several carets; Shrink Selection goes the same way back. The caret stays where it is.
-- **Checked:** against the reference, step by step from about 180 places in Java and 52 in plain text; shrinking in 189
+- **Checked:** against the reference, step by step from about 180 places in Java and every place in 72 plain texts; shrinking in 189
   cases, but for a doc comment's `/**`; 56 sequences in HTML and XML (2 differ: file paths, below).
 - **Missing:**
   - `int x, y;` as one field and a comment after a block on its line (IntelliJ's Java parser has them so).

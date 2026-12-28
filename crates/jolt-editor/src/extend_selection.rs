@@ -77,8 +77,9 @@ fn ranges(doc: &Document, caret: usize, selection: &Range<usize>, settings: &Sma
     if doc.len_chars() == 0 {
         return Vec::new();
     }
-    let mut offset = text.adjusted(caret, selection).min(doc.len_chars() - 1);
+    let mut offset = text.adjusted(caret, selection);
     let Some(syntax) = doc.syntax() else { return vec![text.plain(offset)] };
+    offset = offset.min(doc.len_chars() - 1);
     let mut found = Vec::new();
     let at = |offset: usize, outermost| syntax.elements(doc.rope(), doc.char_to_byte(offset), outermost);
     // White space in a string or a comment is a part of it.
@@ -270,12 +271,13 @@ impl Text<'_> {
                 ranges
             }
             ElementKind::Comment => {
-                let mut ranges = self.words(offset);
-                ranges.extend(self.block_comment_text(&range));
-                ranges.extend(self.natural(&range, offset));
-                ranges.extend(self.doc_comment_text(&range));
-                ranges.extend(self.whole_lines_or_ends(range));
+                // In the order of the selectioners, as for plain text.
+                let mut ranges = self.natural(&range, offset);
+                ranges.extend(self.whole_lines_or_ends(range.clone()));
+                ranges.extend(self.words(offset));
                 ranges.extend(run.into_iter().flat_map(|run| self.whole_lines(run, true)));
+                ranges.extend(self.block_comment_text(&range));
+                ranges.extend(self.doc_comment_text(&range));
                 ranges
             }
             ElementKind::String => {
@@ -344,14 +346,15 @@ impl Text<'_> {
     /// Plain text is one element.
     fn plain(&self, offset: usize) -> Ranges {
         let all = 0..self.doc.len_chars();
-        let mut ranges = self.words(offset);
+        // In the order of the selectioners: of ranges of which none is in the other the first is taken.
+        let line = self.doc.position_of(offset).0;
+        let mut ranges = vec![self.doc.char_index(line, 0)..self.doc.char_index(line, self.doc.line_len(line))];
+        ranges.extend(self.natural(&all, offset));
         let blanks = self.blanks(offset);
         if self.is_blank(offset) || offset > 0 && self.is_blank(offset - 1) {
             ranges.extend(self.whole_lines_or_ends(blanks));
         }
-        let line = self.doc.position_of(offset).0;
-        ranges.push(self.doc.char_index(line, 0)..self.doc.char_index(line, self.doc.line_len(line)));
-        ranges.extend(self.natural(&all, offset));
+        ranges.extend(self.words(offset));
         ranges
     }
 
@@ -360,14 +363,15 @@ impl Text<'_> {
         let mut ranges: Ranges = Vec::new();
         ranges.extend(self.word(offset, |c| c == '\''));
         ranges.extend(self.word(offset, |c| matches!(c, '\'' | '-')));
-        let mut last = offset..offset;
-        while let Some(next) = self.next_natural(element, &last) {
-            if last != (offset..offset) && contains(&last, &next) {
+        let mut found: Ranges = Vec::new();
+        while let Some(next) = self.next_natural(element, found.last().unwrap_or(&(offset..offset))) {
+            // One that was there before would come again and again.
+            if found.last().is_some_and(|last| contains(last, &next)) || found.contains(&next) {
                 break;
             }
-            ranges.push(next.clone());
-            last = next;
+            found.push(next);
         }
+        ranges.extend(found);
         ranges
     }
 
@@ -441,15 +445,21 @@ impl Text<'_> {
         Some(if before + 1 < selected.start || after > selected.end { before + 1..after } else { before..after + 1 })
     }
 
-    /// `findParagraphRange`: up to empty lines; from the last paragraph, everything.
+    /// `findParagraphRange`: up to two line breaks one after the other; from the last paragraph, and between more than two, everything.
     fn paragraph(&self, element: &Range<usize>, selected: &Range<usize>) -> Range<usize> {
-        let empty = |line: &usize| self.doc.line_len(*line) == 0;
+        // Where a line ends that an empty one with a break of its own follows.
+        let two_breaks = |line: usize| {
+            let end = self.doc.char_index(line, self.doc.line_len(line));
+            let is_there = line + 2 < self.doc.line_count() && self.doc.line_len(line + 1) == 0;
+            (is_there && end >= element.start && end + 2 <= element.end).then_some(end)
+        };
         let (first, last) = (self.doc.position_of(selected.start).0, self.doc.position_of(selected.end).0);
-        let line_end = |line| self.doc.char_index(line, self.doc.line_len(line));
-        let next = (last + 1..self.doc.line_count() - 1).find(empty).map(|line| line_end(line - 1));
-        let Some(end) = next.filter(|end| *end < element.end) else { return element.clone() };
-        let start = (0..first).rev().find(empty).map_or(element.start, |line| self.doc.char_index(line + 1, 0).max(element.start));
-        start..end.max(start)
+        let Some(end) = (last..self.doc.line_count()).find_map(two_breaks) else { return element.clone() };
+        match (0..=first).rev().find_map(|line| two_breaks(line).filter(|at| *at <= selected.start)) {
+            Some(start) if start >= end => element.clone(),
+            Some(start) => start + 2..end.max(start + 2),
+            None => element.start..end,
+        }
     }
 }
 
@@ -477,6 +487,34 @@ mod tests {
         }
         found.pop();
         found
+    }
+
+    /// The reference's steps for a caret at `caret`, as `START-END`, in texts with empty lines and signs around the caret.
+    #[test]
+    fn plain_text_grows_as_in_the_reference() {
+        let lines = "\n\n\n\n        line 1\nline 2\nline 3\n";
+        let sentences = "one two. Three four!\n\nFive (six \"seven\" eight) nine?\nTen\n";
+        for (text, caret, steps) in [
+            // One that found the empty selection again and again.
+            (lines, 1, "0-33"),
+            (lines, 4, "4-12 4-18 0-33"),
+            (lines, 33, "0-33"),
+            (sentences, 32, "32-33 32-39 28-45 27-46 22-52 0-57"),
+            (sentences, 57, "0-57"),
+            ("a\n\n\nb. c\n\n", 2, "0-6 0-10"),
+            ("a\n\n\nb. c\n\n", 3, "0-10"),
+            (". ] !?!word", 2, "2-11 0-11"),
+        ] {
+            let mut doc = Document::from_text(text);
+            doc.set_language(std::path::Path::new("a.txt"));
+            let mut selection = caret..caret;
+            let mut found = Vec::new();
+            while selection != (0..doc.len_chars()) {
+                selection = extended(&doc, caret, selection.clone(), &SmartKeysSettings::default());
+                found.push(format!("{}-{}", selection.start, selection.end));
+            }
+            assert_eq!(found.join(" "), steps, "{text:?} at {caret}");
+        }
     }
 
     #[test]
