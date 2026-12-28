@@ -333,6 +333,16 @@ fn restart(cx: &mut TestAppContext) {
     cx.update(|cx| jolt_workbench::open_external(vec![file.into()], jolt_workbench::Origin::CommandLine, false, cx)).expect("it is there");
     cx.run_until_parked_with_frame();
     assert_eq!(open(cx), ["A", "b", "d"]);
+    // Typing goes to a project, where Backspace takes a letter back. Without a search Delete closes the project, and the keys stay in
+    // the list.
+    perform("FocusProjectList", window, cx);
+    press("b x backspace enter", cx);
+    assert_eq!(open(cx), ["a", "B", "d"]);
+    perform("FocusProjectList", window, cx);
+    press("delete", cx);
+    assert_eq!(open(cx), ["a", "D"]);
+    press("up delete", cx);
+    assert_eq!(open(cx), ["D"]);
     perform("CloseAllProjects", window, cx);
     assert_eq!((open(cx), jolt_workbench::last_open()), (Vec::new(), Some(LastOpen::default())));
 }

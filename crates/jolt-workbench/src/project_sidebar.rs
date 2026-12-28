@@ -5,17 +5,19 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, Entity, EntityId, FocusHandle, FontWeight, HighlightStyle,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, Entity, EntityId, FocusHandle, Focusable, FontWeight, HighlightStyle,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window, canvas, div, px,
 };
 use jolt_settings::AppProperties;
 use jolt_ui::balloon::Position;
+use jolt_ui::colored_text::{Fragment, fragments_width, search_match};
 use jolt_ui::current_theme::{
     islands, main_toolbar as toolbar_theme, popup, tool_window, tool_window::stripe, tree, window as window_theme,
 };
@@ -23,10 +25,11 @@ use jolt_ui::fonts::small_font_size;
 use jolt_ui::got_it_tooltip::{self, GotItTooltip};
 use jolt_ui::help_tooltip::{Alignment, HelpTooltip, PopupPanel};
 use jolt_ui::icons::general;
-use jolt_ui::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
+use jolt_ui::popup_menu::{ActionKeystrokes, ActionTexts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::press::Releases;
 use jolt_ui::row_dragging::{self, RowDragging, RowDrops, RowOwner};
 use jolt_ui::scrollbar::{self, Scrollbar};
+use jolt_ui::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
 use jolt_ui::splitter::{DividerDrag, DividerMove, DividerZone, MOUSE_ZONE};
 use jolt_ui::{ActionButton, ActiveTheme, DropPlace, Theme, icon};
 
@@ -141,6 +144,9 @@ pub(crate) fn pointed_at(button: impl IntoElement, cx: &App) -> Div {
         place.map(|place| canvas(move |bounds, _, _| place.set(Some(bounds)), |_, _, _, _| {}).absolute().top_0().left_0().size_full());
     div().relative().child(button).children(place)
 }
+
+/// The list while it has the focus.
+pub(crate) const KEY_CONTEXT: &str = "ProjectList";
 
 pub(crate) const HINT: &str = "projects.sidebar.names";
 
@@ -349,6 +355,8 @@ pub struct ProjectSidebar {
     came_from: Option<FocusHandle>,
     /// The line that the keys go to: a project, or after them one that is being cloned.
     lead: usize,
+    /// Typing goes to the line that has the text.
+    search: SpeedSearch,
     menu: ContextMenu,
     _projects: Subscription,
 }
@@ -386,6 +394,7 @@ impl ProjectSidebar {
             focus: cx.focus_handle(),
             came_from: None,
             lead: 0,
+            search: SpeedSearch::new(Comparator::DEFAULT),
             menu: ContextMenu::default(),
             _projects: cx.observe_global::<OpenProjects>(Self::update),
         };
@@ -474,6 +483,7 @@ impl ProjectSidebar {
             Some(SidebarState::Hidden) => set_state(Some(SidebarState::Open), cx),
             Some(_) => {}
         }
+        self.update_rows(cx);
         if self.focus.is_focused(window) || self.rows.is_empty() && self.clones.is_empty() {
             return;
         }
@@ -504,12 +514,21 @@ impl ProjectSidebar {
     }
 
     /// Up, Down, Home and End go through the lines, Enter and Space show one, Alt+Up and Alt+Down move a project
-    /// (`CommonShortcuts.MOVE_UP`, `MOVE_DOWN`), and Escape goes back to where the focus was.
+    /// (`CommonShortcuts.MOVE_UP`, `MOVE_DOWN`), Delete closes one, and Escape goes back to where the focus was. While something is
+    /// typed, the first four go through the lines that have it.
     fn key_down(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        let searches = self.search.is_active();
+        if !searches && self.can_search() && ActionKeystrokes::matches("$Delete", &event.keystroke, cx) {
+            cx.stop_propagation();
+            return self.close_lead(cx);
+        }
         let moves = modifiers == gpui::Modifiers::alt() && matches!(key, "up" | "down");
-        if modifiers.modified() && !moves {
+        if modifiers.modified() && !moves || searches && key == "space" {
             return;
+        }
+        if !moves && matches!(key, "up" | "down" | "home" | "end") && self.search_navigate(key, cx) {
+            return cx.stop_propagation();
         }
         let count = if self.is_shut { 0 } else { self.rows.len() + self.clones.len() };
         let Some(last) = count.checked_sub(1).filter(|_| key != "escape") else {
@@ -547,9 +566,22 @@ impl ProjectSidebar {
         }
     }
 
+    /// Closes the project that the keys are at, or takes the clone there off the list. The keys stay in the list.
+    fn close_lead(&self, cx: &mut App) {
+        let lead = self.lead.min((self.rows.len() + self.clones.len()).saturating_sub(1));
+        match (self.rows.get(lead), self.clones.get(lead.saturating_sub(self.rows.len()))) {
+            (Some(row), _) => projects_window::close_projects(vec![row.root.clone()], cx),
+            (None, Some(clone)) => projects_window::remove_clone(clone.cloning.entity_id(), cx),
+            (None, None) => return,
+        }
+        // The project that comes to the front instead of it takes the focus.
+        projects_window::focus_project_list(cx);
+    }
+
     /// The list, which the keys go to while it has the focus. A press in it leaves the focus where it is.
     fn with_keys(&self, list: gpui::Stateful<Div>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let has_lines = !self.is_shut && !(self.rows.is_empty() && self.clones.is_empty());
+        let list = Self::with_speed_search_keys(list.key_context(KEY_CONTEXT), cx);
         let list = list.track_focus(&self.focus.clone().tab_stop(has_lines)).on_key_down(cx.listener(Self::key_down));
         row_dragging::droppable(self, list.on_any_mouse_down(|_, window, _| window.prevent_default()), cx)
     }
@@ -806,6 +838,7 @@ impl ProjectSidebar {
         let muted = HighlightStyle { color: Some(window_theme::info_foreground(theme)), ..Default::default() };
         let text = row.branch.as_ref().map_or(row.name.to_string(), |branch| format!("{} {branch}", row.name));
         let muted = (row.name.len()..text.len(), muted);
+        let (text, matches) = self.name_text(text, vec![muted], window, cx);
         let (closed, root) = (row.root.clone(), row.root.clone());
         let more = ActionButton::new(("project-more", index), general::MORE_VERTICAL).on_click(
             cx.listener(move |this, event: &ClickEvent, window, cx| this.show_row_menu(root.clone(), event.position(), window, cx)),
@@ -813,11 +846,31 @@ impl ProjectSidebar {
         let close = ActionButton::new(("project-close", index), general::CLOSE)
             .on_click(move |_, _, cx| projects_window::close_projects(vec![closed.clone()], cx));
         let line = line(("project", index), &group, row.in_front, theme).child(avatar);
-        let line = line.child(line_text(&group).child(StyledText::new(text).with_highlights([muted])));
+        let line = line.child(line_text(&group).children(matches).child(text));
         let line = self.on_project(line, row, cx).child(line_buttons(group, more, close));
         let line = line.children(self.lead_ring(index, row_radius(cx.theme()), window, cx));
         let line = row_dragging::draggable(self, index, line, window, cx);
         card(row).install_on(line, ("project-card", index), window, cx).into_any_element()
+    }
+
+    /// A line's text with the matches of what is typed, and the boxes behind those (`ColoredCell`).
+    fn name_text(
+        &self,
+        text: String,
+        styles: Vec<(Range<usize>, HighlightStyle)>,
+        window: &Window,
+        cx: &App,
+    ) -> (StyledText, Vec<AnyElement>) {
+        let found = self.search.shown_matcher().and_then(|matcher| matcher.matching_fragments(&text));
+        let found = found.map(|fragments| jolt_ui::name_matcher::byte_ranges(&text, &fragments)).unwrap_or_default();
+        let color = Some(if cx.theme().is_dark() { gpui::black() } else { gpui::rgb(0x323232).into() });
+        let marked = found.iter().map(|range| (range.clone(), HighlightStyle { color, ..Default::default() }));
+        let width = |end: usize| fragments_width(&[Fragment::new(text[..end].to_owned(), gpui::black())], window, cx);
+        let boxes =
+            found.iter().flat_map(|range| search_match(width(range.start), width(range.end), ROW_HEIGHT as i32, window.scale_factor(), cx));
+        let boxes = boxes.collect();
+        let styles: Vec<_> = gpui::combine_highlights(styles, marked).collect();
+        (StyledText::new(text).with_highlights(styles), boxes)
     }
 
     /// A project that is being cloned, with how far it is.
@@ -837,7 +890,8 @@ impl ProjectSidebar {
         // The buttons are over it.
         let status = div().flex_none().text_color(color).group_hover(group.clone(), |style| style.invisible()).child(row.status.clone());
         let line = line(("clone", index), &group, row.in_front, theme).child(avatar);
-        let line = line.child(line_text(&group).child(row.name.clone())).child(status);
+        let (name, matches) = self.name_text(row.name.to_string(), Vec::new(), window, cx);
+        let line = line.child(line_text(&group).children(matches).child(name)).child(status);
         let line = self.on_clone(line, index, id, cx).child(line_buttons(group, more, close));
         let line = line.children(self.lead_ring(self.rows.len() + index, row_radius(cx.theme()), window, cx));
         clone_card(row).install_on(line, ("clone-card", index), window, cx).into_any_element()
@@ -980,6 +1034,41 @@ impl RowOwner for ProjectSidebar {
     }
 }
 
+impl Focusable for ProjectSidebar {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl SpeedSearchHost for ProjectSidebar {
+    fn speed_search(&mut self) -> &mut SpeedSearch {
+        &mut self.search
+    }
+
+    fn can_search(&self) -> bool {
+        !self.is_shut && self.element_count() > 0
+    }
+
+    fn element_count(&self) -> usize {
+        self.rows.len() + self.clones.len()
+    }
+
+    /// Its name, and the branch where that shows.
+    fn element_text(&self, index: usize, cx: &App) -> Option<String> {
+        let Some(row) = self.rows.get(index) else { return Some(self.clones.get(index - self.rows.len())?.name.to_string()) };
+        let branch = row.branch.as_ref().filter(|_| !is_folded(cx));
+        Some(branch.map_or(row.name.to_string(), |branch| format!("{} {branch}", row.name)))
+    }
+
+    fn selected_element(&self) -> Option<usize> {
+        self.element_count().checked_sub(1).map(|last| self.lead.min(last))
+    }
+
+    fn select_element(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.go_to(index, cx);
+    }
+}
+
 /// A line of the open list.
 fn line(id: (&'static str, usize), group: &SharedString, in_front: bool, theme: &Theme) -> gpui::Stateful<Div> {
     let hover = tree::hover_background(theme);
@@ -990,8 +1079,7 @@ fn line(id: (&'static str, usize), group: &SharedString, in_front: bool, theme: 
 
 /// The room for a line's text.
 fn line_text(group: &SharedString) -> Div {
-    const LINE: f32 = 18.;
-    let text = div().flex_1().min_w_0().line_height(px(LINE)).truncate();
+    let text = div().relative().flex_1().min_w_0().line_height(px(ROW_HEIGHT)).truncate();
     // The buttons are over its end.
     text.group_hover(group.clone(), |style| style.mr(px(2. * jolt_ui::action_toolbar::BUTTON_WIDTH - PADDING + 4.)))
 }
@@ -1021,6 +1109,9 @@ impl Render for ProjectSidebar {
             SidebarState::Folded => Some(self.render_rail(frame, window, cx)),
             SidebarState::Hidden => None,
         });
+        let search = self.render_search_popup(self.scroll.bounds().origin, window, cx);
+        let (this, focus) = (cx.entity(), self.focus.clone());
+        let typed = move |window: &mut Window, cx: &mut App| jolt_ui::ide_scale::handle_input(window, &focus, SpeedSearchInput(this), cx);
         div()
             .id("project-sidebar")
             .flex_none()
@@ -1031,6 +1122,8 @@ impl Render for ProjectSidebar {
                 cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| this.show_state_menu(event.position, window, cx)),
             )
             .children(content)
+            .child(canvas(|_, _, _| {}, move |_, _, window, cx| typed(window, cx)).absolute().size_0())
+            .children(search)
             .children(self.menu.render(window))
     }
 }

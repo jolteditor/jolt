@@ -245,6 +245,7 @@ pub fn init(cx: &mut App) {
     jolt_ui::jb_list::bind_keys(cx);
     jolt_ui::speed_search::bind_keys(switcher::KEY_CONTEXT, cx);
     jolt_ui::speed_search::bind_keys(recent_locations::KEY_CONTEXT, cx);
+    jolt_ui::speed_search::bind_keys(project_sidebar::KEY_CONTEXT, cx);
     jolt_ui::table::bind_keys(cx);
     jolt_ui::text_field::bind_keys(cx);
     find_files::load_settings(cx);
