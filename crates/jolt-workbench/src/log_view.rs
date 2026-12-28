@@ -53,7 +53,8 @@ use crate::log_data::{Collapsed, LogData, LogDataEvent, WholeLog};
 use crate::log_filters;
 use crate::log_graph::{self, GraphElement};
 use crate::log_layout;
-use crate::main_menu::{git_message, log_message};
+use crate::log_refs::LogRefs;
+use crate::main_menu::{git_message, log_message, message};
 use crate::stage_tree::{self, Kind, Place};
 use crate::table_properties;
 use jolt_settings::log_properties::LogProperty;
@@ -61,6 +62,7 @@ use jolt_settings::{LogOption, LogOptions, LogProperties, LogPropertiesChanged};
 use jolt_ui::status_text::StatusLine;
 
 /// Where the project keeps whether the commit details show (`CommonUiProperties.SHOW_DETAILS`).
+const GIT: &str = "messages.GitBundle";
 const SHOW_DETAILS: LogProperty = ("SHOW_DETAILS", true);
 /// The same of `MainVcsLogUiProperties.SHOW_ONLY_AFFECTED_CHANGES`.
 const SHOW_ONLY_AFFECTED: LogProperty = ("SHOW_ONLY_AFFECTED_CHANGES", false);
@@ -509,9 +511,14 @@ impl GitLogView {
         self.data.read(cx).repository()
     }
 
-    /// The local branches at a commit that can be checked out (`GitCheckoutActionGroup`).
-    pub(crate) fn checkout_branches(&self, hash: &str) -> Vec<String> {
-        self.log.refs.checkout_branches(hash)
+    /// The repository's branches and tags.
+    pub(crate) fn refs(&self) -> &LogRefs {
+        &self.log.refs
+    }
+
+    /// The branches with a commit among theirs, `HEAD` with them.
+    pub(crate) fn containing_branches(&self, hash: &str) -> Vec<String> {
+        self.log.containing_branches(&[hash]).pop().unwrap_or_default()
     }
 
     /// `GitLogBranchOperationsActionGroup` for one selected commit without branches but the
@@ -530,14 +537,13 @@ impl GitLogView {
         if branched {
             return None;
         }
-        match &self.log.refs.current_branch {
-            Some(branch) if !table.rows().on_current_branch.contains(&row) => Some(format!("Rebase '{branch}' onto Selected Commit")),
-            Some(_) => None,
-            // `getCurrentBranchTruncatedPresentation` in the detached state: the revision.
-            None => {
-                self.log.refs.head.as_ref().map(|head| format!("Rebase '{}' onto Selected Commit", crate::change_diff::short_hash(head)))
-            }
-        }
+        // `getCurrentBranchTruncatedPresentation`: HEAD's commit while no branch is checked out.
+        let current = match &self.log.refs.current_branch {
+            Some(_) if table.rows().on_current_branch.contains(&row) => return None,
+            Some(branch) => branch,
+            None => crate::change_diff::short_hash(self.log.refs.head.as_ref()?),
+        };
+        Some(message(GIT, "branches.rebase.onto.selected.commit", &[&crate::branches_popup::quoted(current)], cx))
     }
 
     /// The filter over the loaded commits (`log_filter::filter` with the applied text and the
@@ -737,17 +743,27 @@ impl GitLogView {
         }
     }
 
-    /// `GitCommitEditingActionBase.checkCommitsEditingAvailability` for the selected commits: a
-    /// `HEAD` (`checkIsHeadBranch`), no merge commit among them (`checkNotMergeCommit`), and the
-    /// first and the last of them in `HEAD` (`checkCommitsCanBeEdited`).
-    pub fn commits_editable(&self, cx: &App) -> bool {
-        let table = self.table.read(cx);
-        let (commits, on_current_branch) = (&table.rows().commits, &table.rows().on_current_branch);
-        let rows: Vec<usize> = table.selection().rows().collect();
-        let (Some(&first), Some(&last)) = (rows.first(), rows.last()) else { return false };
-        self.log.refs.head.is_some()
-            && rows.iter().all(|&row| commits.get(row).is_some_and(|commit| commit.parents.len() <= 1))
-            && [first, last].iter().all(|row| on_current_branch.contains(row))
+    /// `GitCommitEditingActionBase.checkCommitsEditingAvailability`: what keeps the history of the selected commits from being
+    /// changed, if anything does.
+    pub(crate) fn why_not_editable(&self, cx: &App) -> Option<String> {
+        let commits = self.table.read(cx).action_commits();
+        let (first, last) = (commits.first()?, commits.last()?);
+        if self.log.refs.head.is_none() {
+            let count = commits.len().to_string();
+            return Some(message(GIT, "rebase.log.multiple.commit.editing.action.cant.find.head", &[&count], cx));
+        }
+        if let Some(merge) = commits.iter().find(|commit| commit.parents.len() > 1) {
+            let count = merge.parents.len().to_string();
+            return Some(message(GIT, "rebase.log.commit.editing.action.disabled.parents.description", &[&count], cx));
+        }
+        // `checkCommitsCanBeEdited`.
+        let containing = self.log.containing_branches(&[&first.hash, &last.hash]);
+        if containing.iter().any(|branches| !branches.iter().any(|name| name == "HEAD")) {
+            return Some(message(GIT, "rebase.log.commit.editing.action.commit.not.in.head.error.text", &[], cx));
+        }
+        let patterns = crate::update_process::git_options(cx).protected_branches;
+        let protected = self.log.refs.protected_remote_branch(&containing.concat(), &patterns)?;
+        Some(message(GIT, "rebase.log.commit.editing.action.commit.pushed.to.protected.branch.error.text", &[protected], cx))
     }
 
     /// Selects a commit and centers it (`VcsLogUiEx.jumpTo`), once it is read, and one of its files (`selectFilePath`).

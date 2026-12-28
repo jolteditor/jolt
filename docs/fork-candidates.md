@@ -418,6 +418,33 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`create_patch_of_commits`).
 - **Fork:** disable it for such a merge, or offer the changes against the first parent.
 
+### Checkout Revision doesn't say which
+
+- **IntelliJ:** the commit menu's Checkout names the entry for the commit itself "Revision 'hash'" beside the branches
+  (`GitCheckoutActionGroup`), but shows "Checkout Revision", as the action's own update sets its text again.
+- **Jolt:** the same (`commit_actions.rs`).
+- **Fork:** name the commit.
+
+### The notification about a deleted tag counts remotes the wrong way round
+
+- **IntelliJ:** `GitDeleteTagOperation` picks the texts for one or for several remotes by the wrong number, and a failed Restore has the
+  tag's name with its `<code>` tags in the title.
+- **Jolt:** both right (`branch_actions.rs`).
+- **Fork:** keep it.
+
+### Two ways to stash, one of them unasked
+
+- **IntelliJ:** what a checkout, a merge or a reset does with local changes in its way (stash or shelve) follows the option of Update
+  Project (`GitVcsSettings.getSaveChangesPolicy`), which the question's text alone tells.
+- **Jolt:** it always stashes, as it has no shelf (`smart_operation.rs`).
+- **Fork:** keep it.
+
+### A canceled reset counts as failed
+
+- **IntelliJ:** Don't Reset in the question about local changes ends in the notification of a failed reset (`GitResetOperation`).
+- **Jolt:** nothing more is said.
+- **Fork:** keep it.
+
 ## Version control
 
 ### A file that a merge added looks deleted

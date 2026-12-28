@@ -243,7 +243,7 @@ pub(crate) fn truncate_branch_name(name: &str) -> String {
 }
 
 /// `getSelectedBranchTruncatedPresentation`: the name truncated, in quotes.
-fn quoted(name: &str) -> String {
+pub(crate) fn quoted(name: &str) -> String {
     format!("'{}'", truncate_branch_name(name))
 }
 
@@ -1614,15 +1614,14 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
                 item.text = "Rename\u{2026}".into();
                 local
             }
-            // A remote branch unless protected (`isRemoteBranchProtected`); tag deletion isn't
-            // ported.
+            // Unless it is a protected remote branch (`isRemoteBranchProtected`).
             "GitDeleteRefAction" => {
                 item.text = "Delete".into();
                 let protected = remote && {
                     let short = name.split_once('/').map_or(name, |(_, branch)| branch);
                     crate::push_dialog::is_branch_protected(short, &crate::update_process::git_options(cx).protected_branches)
                 };
-                item.set_enabled((local || remote) && !protected);
+                item.set_enabled(!protected);
                 !current
             }
             // `GitTrackedBranchActionGroup`: the tracked branch's own actions, a step further; its
@@ -2025,6 +2024,10 @@ pub(crate) fn run_ref_action(
             let (remote, remote_branch) = upstream.split_once('/')?;
             Some(BranchAction::UpdateBranch { branch: name.to_owned(), remote: remote.to_owned(), remote_branch: remote_branch.to_owned() })
         }),
+        "GitDeleteRefAction" if kind == RefKind::Tag => {
+            branch_actions::delete_tag(repository, name.to_owned(), owner, workbench, cx);
+            return;
+        }
         "GitDeleteRefAction" if kind == RefKind::RemoteBranch => {
             let (repository, branch, workbench) = (repository.clone(), name.to_owned(), workbench.clone());
             cx.update_window(owner, move |_, window, cx| branch_actions::delete_remote(repository, branch, window, workbench, cx)).ok();
@@ -2052,7 +2055,7 @@ pub(crate) fn run_ref_action(
                     };
                     this.new_branch_from(repository, format!("{name}^0"), format!("Create Branch from {name}").into(), initial, window, cx)
                 }
-                "GitPushBranchAction" => this.push_branch(Some(name.clone()), window, cx),
+                "GitPushBranchAction" => this.push_branch(Some(crate::push_dialog::PushSource::Branch(name.clone())), window, cx),
                 "Git.Rename.Local.Branch" => this.rename_branch(repository, name.clone(), upstream.is_some(), window, cx),
                 // `GitPullBranchAction`: the remote branch into the current one.
                 "GitPullBranchAction$WithRebase" | "GitPullBranchAction$WithMerge" => {
@@ -2068,21 +2071,60 @@ pub(crate) fn run_ref_action(
     .ok();
 }
 
-/// A ref's actions (`Git.Branch`) as a popup menu, as the branches popup presents them for it.
+fn full_name(kind: RefKind, name: &str) -> String {
+    let folder = match kind {
+        RefKind::LocalBranch => "heads",
+        RefKind::RemoteBranch => "remotes",
+        RefKind::Tag => "tags",
+    };
+    format!("refs/{folder}/{name}")
+}
+
+/// The id that a menu gives to `action` for a ref, as it may have the same action for several of them.
+pub(crate) fn ref_action_id(action: &str, kind: RefKind, name: &str) -> SharedString {
+    format!("{action} {}", full_name(kind, name)).into()
+}
+
+/// The action of such an id, and its ref.
+pub(crate) fn parse_ref_action(id: &str) -> Option<(&str, RefKind, &str)> {
+    let (action, full) = id.split_once(' ')?;
+    let (folder, name) = full.strip_prefix("refs/")?.split_once('/')?;
+    let kind = match folder {
+        "heads" => RefKind::LocalBranch,
+        "remotes" => RefKind::RemoteBranch,
+        "tags" => RefKind::Tag,
+        _ => return None,
+    };
+    Some((action, kind, name))
+}
+
+/// A ref's actions (`Git.Branch`) as a popup menu, as the branches popup presents them for it. Their ids are those of
+/// `ref_action_id`.
 pub(crate) fn ref_menu(kind: RefKind, name: &str, refs: &RefsState, cx: &App) -> Vec<MenuEntry> {
     let ty = match kind {
         RefKind::LocalBranch => RefType::Local,
         RefKind::RemoteBranch => RefType::Remote,
         RefKind::Tag => RefType::Tags,
     };
-    branch_menu(ty, name, (ty, name), refs, cx)
+    let entries = branch_menu(ty, name, (ty, name), refs, cx);
+    menu_of(entries, kind, name, &|| {
+        let tracked = refs.upstreams.get(name)?;
+        let entries = branch_menu(RefType::Remote, tracked, (ty, name), refs, cx);
+        Some(menu_of(entries, RefKind::RemoteBranch, tracked, &|| None))
+    })
+}
+
+/// The entries as those of a popup menu about a ref; `tracked` gives those about the branch it tracks.
+fn menu_of(entries: Vec<ListEntry>, kind: RefKind, name: &str, tracked: &dyn Fn() -> Option<Vec<MenuEntry>>) -> Vec<MenuEntry> {
+    entries
         .into_iter()
         .map(|entry| match entry {
             ListEntry::Item(item) => MenuEntry::Item(MenuItem {
                 enabled: item.enabled,
-                unported: item.unported || item.submenu,
+                unported: item.unported,
+                submenu: item.submenu.then(tracked).flatten(),
                 shortcut: item.shortcut,
-                ..MenuItem::new(item.id, item.text)
+                ..MenuItem::new(ref_action_id(&item.id, kind, name), item.text)
             }),
             ListEntry::Separator => MenuEntry::Separator,
             ListEntry::Header(text) => MenuEntry::Header(text),

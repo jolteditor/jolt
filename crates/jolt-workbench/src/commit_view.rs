@@ -857,6 +857,12 @@ impl CommitView {
         popup_window::contains_focus(&self.scope, window, cx)
     }
 
+    /// `CommitWorkflowHandler.setCommitMessage`: a text for the next commit, which goes to the message history, too.
+    pub(crate) fn set_commit_message(&mut self, text: &str, cx: &mut Context<Self>) {
+        jolt_settings::vcs_configuration::save_commit_message(&self.root, text);
+        crate::commit_message::set_message(&self.message, text, cx);
+    }
+
     /// Whether the caret is in the commit message.
     pub(crate) fn is_message_focused(&self, window: &Window, cx: &App) -> bool {
         self.message.focus_handle(cx).contains_focused(window, cx)

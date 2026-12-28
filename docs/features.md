@@ -228,7 +228,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The status bar's "... has been copied", and paths from a source root. The Copy popup's Copy Reference is
     the path and line, never a symbol's name. Its Toolbox URL is left out on purpose.
   - Repair IDE on File in the Project view menu.
-  - Mark Directory As's source roots and Checkout Revision are listed but marked.
+  - Mark Directory As's source roots are listed but marked.
   - Where the main menu is (`MainMenuDisplayMode`) changes at once, where IntelliJ keeps parts of the old layout until it is
     started again and on Linux asks for that. With all names in the header, Right on the last and Left on the first go around.
   - Actions and groups that name themselves in code, as they show, have no letter underlined.
@@ -4851,24 +4851,36 @@ Apache 2.0.
   commit's changes for the files then: it hides that entry, and enables Add, which would add the files of those names on the disk.
 - **Missing:**
   - Dragging past the table's ends doesn't scroll it.
-  - Go to Parent/Child on a merge or fork has no choice popup.
   - Cmd+F (Go to Hash/Branch/Tag, `Vcs.Log.GoToRef`) does nothing.
   - "Comparing Branches…" can't be canceled.
 - **None, as in IntelliJ:** typing over the table (speed search waits for `vcs.log.speedsearch`).
 
 **Context menu and toolbar**
 
-- **Works:** Refresh, Cherry-pick, Copy Revision Number, Revert Commit, Go to Parent or Child
-  Commit; with several commits, Copy Revision Number copies their hashes, Cherry-Pick and Revert
-  apply them one by one, and the menu hides and disables what IntelliJ's does.
-- **Checked:** the menus' entries.
+- **Works** (`commit_actions.rs`):
+  - Refresh, Cherry-pick, Copy Revision Number, Revert Commit. With several commits, Copy Revision Number copies their hashes,
+    Cherry-Pick and Revert apply them one by one, and the menu hides and disables what IntelliJ's does.
+  - Checkout: the commit's branches, and the commit itself. What stands in its way: see [Branches](#branches).
+  - Reset Current Branch to Here, soft, mixed, hard or keeping changes; the last kind is remembered.
+  - Undo Commit: a soft reset for the newest commit, whose message comes back to the Commit window. Not for one that a
+    protected remote branch has.
+  - Push All up to Here opens the Push dialog for the commits up to that one.
+  - Rebase the current branch onto the commit. A submenu for each branch and tag on it, with the entries of the Branches popup, all of
+    them under "Branches" or "Tags" when there are many.
+  - New Branch, with a name suggested from a remote branch there; New Tag, signed where the settings of Git say so.
+  - Go to Parent or Child Commit. With several a numbered popup asks which one.
+- **Checked** against the reference: the entries for plain commits, the newest, ones with a long, a local, a remote and seven
+  branches and with tags; the dialogs of Reset, New Branch, New Tag and Push, light and dark; the parents' popup; the question about
+  local changes, also narrow. In Jolt only, in a repository made for it: each action, each kind of reset with changes in the way,
+  deleting a tag here and on the remote, and bringing it back.
+- **Differs:**
+  - Undo Commit is disabled for a branch's first commit, where IntelliJ fails, and brings the message back only when it worked.
 - **Missing:**
-  - Disabled: Show Repository at Revision, Compare Versions, Compare with Local,
-    Checkout, Reset Current Branch to Here, Undo Commit, Edit Commit Message, Fixup, Squash, Drop,
-    Interactive Rebase, Push up to Here, New Branch, New Tag.
-  - The branch operations group offers only Rebase onto the commit.
+  - Disabled: Show Repository at Revision, Compare Versions, Compare with Local, Edit Commit Message, Fixup, Squash, Drop,
+    Interactive Rebase.
+  - Undo Commit doesn't ask for a changelist, as there are none.
   - Find Action doesn't have the options of the log and the file histories.
-  - Checkout Revision is marked; Go to Ref and graph options do nothing.
+  - Go to Ref and graph options do nothing.
 
 **Details and changes**
 
@@ -4931,7 +4943,7 @@ Apache 2.0.
   - In the details also hashes of commits, whole or shortened to 7 digits and more.
   - Going to a commit takes the focus along. A balloon tells when the filters hide it, and offers to reset them; in a file's history,
     when it isn't there, with links to all branches and to the log.
-  - The Push dialog's details have addresses only.
+  - The Push dialog's commits and details have addresses only.
 - **Checked** against the reference: rows and details of 20 commits, selected ones, matches of the text filter across links, a hint of a
   cut-off subject, labels on the left, where the hand cursor starts and ends, the links' line while hovered, clicks on each kind of
   them, the balloons, 23 branches shown and hidden; dark.
@@ -5071,14 +5083,27 @@ Apache 2.0.
 
 #### Branches
 
-- **Works:** most actions.
-- **Missing:** Compare With, Show Diff with Working Tree, New Worktree, deleting and pushing tags
-  (disabled); smart checkout when local changes block it.
+- **Works:**
+  - Checkout, New Branch, Merge, Rebase, Rename, Delete and Push.
+  - Local changes in the way of a checkout, a merge or a reset: a dialog with those files offers to stash them and bring them back
+    after it, to overwrite them where that can be done, or to stop (`smart_operation.rs`). It rolls files back and compares them.
+  - Untracked files in the way: a notification with their list.
+  - Tags: Checkout, Merge and Delete. The notification brings a deleted tag back, or deletes it on the remotes too.
+- **Checked** against the reference: the question about local changes, light and dark, at its first size, narrow and at its least.
+  In Jolt only: each answer, and changes that don't fit any more afterward.
+- **Differs:**
+  - Local changes are always stashed, also where the settings say to shelve them, and the texts say so.
+  - A tag brought back is the one that was deleted, with its message. IntelliJ makes a new one without it.
+- **Missing:**
+  - Compare With, Show Diff with Working Tree, New Worktree and pushing tags (disabled).
+  - A branch checked out in another worktree: Git's error, without IntelliJ's question.
+  - "Resolve…" for conflicts of changes that came back, as the conflicts dialog isn't there.
 
 #### Push, pull and update
 
 - **Works:**
-  - Push; its Diff opens a diff window.
+  - Push; its Diff opens a diff window. Of a branch, up to a commit, or of a detached HEAD.
+  - The Push dialog lists 20 commits, and more after each click on "…". Addresses in them are links. Enter pushes.
   - Fetch shows in the status bar with git's progress, and can be cancelled there.
   - A commit too long for the Push dialog's tree scrolls sideways, and the mouse over it shows its end.
   - Pull: the branch chosen for each remote; a remote without known branches says so, and ⌘R fetches it from the field.

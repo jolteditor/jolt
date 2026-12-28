@@ -156,6 +156,7 @@ pub const PAGES: &[Page] = &[
             "colored_text",
             "copyable_label",
             "multi_line_label",
+            "rich_label",
             "selectable_text",
             "wrapped_text",
             "text_effect",

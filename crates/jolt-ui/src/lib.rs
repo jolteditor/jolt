@@ -132,6 +132,7 @@ pub mod progress_bar;
 pub mod progress_dialog;
 pub mod rating;
 pub mod regex_help;
+pub mod rich_label;
 mod row_dragging;
 pub mod row_table;
 pub mod scrollbar;

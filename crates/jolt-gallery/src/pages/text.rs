@@ -9,6 +9,7 @@ use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::copyable_label::CopyableLabel;
 use jolt_ui::html::{self, HtmlStyle};
 use jolt_ui::multi_line_label::MultiLineLabel;
+use jolt_ui::rich_label::RichLabel;
 use jolt_ui::selectable_text::{Selectable, SelectableKind};
 use jolt_ui::shortcut_text::ShortcutsCell;
 use jolt_ui::software_list::{Software, SoftwareList};
@@ -120,7 +121,14 @@ pub fn text(_: &mut Window, cx: &mut App) -> Content {
                 ],
             )
             .note("One line, to select and copy as well."),
-            section("Several lines", vec![still("Label", MultiLineLabel::new("The first line\nand a second one"))]),
+            section(
+                "Several lines",
+                vec![
+                    still("Label", MultiLineLabel::new("The first line\nand a second one")),
+                    still("HTML", RichLabel::new("A <b>bold</b> word<br/>and <code>code</code>")),
+                    still("In less room", RichLabel::new("A <b>bold</b> word and <code>code</code>").within(90.)),
+                ],
+            ),
             section(
                 "Effects",
                 vec![

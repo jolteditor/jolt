@@ -28,7 +28,7 @@ use gpui::{
 };
 use jolt_settings::ProjectProperties;
 use jolt_ui::action_toolbar::{self, ActionToolbar};
-use jolt_ui::colored_text::{ColoredCell, Fragment};
+use jolt_ui::colored_text::{ColoredCell, Fragment, FragmentLink};
 use jolt_ui::dialog::DialogWrapper;
 use jolt_ui::icons::general;
 use jolt_ui::list_popup::{ListEntry, ListItem, PopupWindow};
@@ -263,6 +263,9 @@ impl ChangesTree {
             // `ChangesTree`: `DISCONTIGUOUS_TREE_SELECTION`.
             tree.set_multiple_selection(true);
             tree.set_double_click_any_row(!kind.folds());
+            if !options.opens {
+                tree.leave_enter_to_dialog();
+            }
             // `HoverChangesTree`.
             if kind == TreeKind::Staging {
                 tree.set_hover_icon(move |id, cx| button_view.upgrade()?.read(cx).hover_icon(id, button_view.clone(), cx));
@@ -622,18 +625,10 @@ impl ChangesTree {
     fn cell(&self, id: &NodeId, state: CellState, view: gpui::WeakEntity<Self>, cx: &App) -> CellPainter {
         let Some(node) = self.find(id) else { return jolt_ui::tree::paint_nothing() };
         if node.is_many() {
-            let (cell, kind) = (self.text_cell(node, state.row_height, cx), node.kind());
-            return Rc::new(move |window, cx| {
-                let view = view.clone();
-                browse_cell(
-                    cell.clone(),
-                    move |cx| {
-                        view.update(cx, |_, cx| cx.emit(ChangesTreeEvent::Browse(kind))).ok();
-                    },
-                    window,
-                    cx,
-                )
-            });
+            // Its text ends with a link to all the files.
+            let kind = node.kind();
+            let browse = FragmentLink::new(move |_, cx| _ = view.update(cx, |_, cx| cx.emit(ChangesTreeEvent::Browse(kind))));
+            return jolt_ui::tree::paint_element(self.text_cell(node, state.row_height, cx).link_at_end(browse));
         }
         // `ChangesBrowserNodeRenderer`: the speed search's matches in all the text.
         let cell = jolt_ui::speed_search::highlight(self.text_cell(node, state.row_height, cx), usize::MAX, state.speed_search.as_deref());
@@ -672,11 +667,8 @@ impl Render for ChangesTree {
             .key_context(KEY_CONTEXT)
             .size_full()
             // `MyEnterListener`: with several rows selected Enter opens them, whatever the lead is.
-            .capture_action(cx.listener(|this, _: &ActivateSelected, window, cx| {
-                if !this.options.opens {
-                    cx.stop_propagation();
-                    window.dispatch_action(Box::new(jolt_ui::dialog::ConfirmDialog), cx);
-                } else if this.tree.read(cx).selection().len() > 1 {
+            .capture_action(cx.listener(|this, _: &ActivateSelected, _, cx| {
+                if this.options.opens && this.tree.read(cx).selection().len() > 1 {
                     cx.stop_propagation();
                     cx.emit(ChangesTreeEvent::Open);
                 }
@@ -764,14 +756,6 @@ pub(crate) fn with_view_options(button: ActionButton, tree: &Entity<ChangesTree>
         let popup = PopupWindow::open_group(entries, origin, window, choose, cx);
         tree.update(cx, |tree, _| tree.popup = popup).ok();
     })
-}
-
-/// The cell of a kind with too many files to list: its text ends with a link, which has the hand cursor and calls `browse` on a click.
-fn browse_cell(cell: ColoredCell, browse: impl Fn(&mut App) + 'static, window: &Window, cx: &App) -> gpui::AnyElement {
-    use gpui::StatefulInteractiveElement as _;
-    let (x, width) = cell.last_fragment(window, cx);
-    let area = div().id("browse").absolute().top_0().bottom_0().left(px(x)).w(px(width)).cursor_pointer();
-    div().size_full().relative().child(cell).child(area.on_click(move |_, _, cx| browse(cx))).into_any_element()
 }
 
 /// The popup menu of a changes browser in a dialog (`ChangesBrowserBase.createPopupMenuActions`), of which `view` is the content: Show

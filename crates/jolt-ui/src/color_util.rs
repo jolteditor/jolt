@@ -14,6 +14,11 @@ pub fn gray() -> Hsla {
     gpui::rgb(0x808080).into()
 }
 
+/// `JBColor.BLUE`.
+pub fn blue(theme: &crate::Theme) -> Hsla {
+    gpui::rgb(if theme.is_dark() { 0x589DF6 } else { 0x0000FF }).into()
+}
+
 /// What the theme's gray filter makes of a color in a disabled icon (`UIUtil.getGrayFilter`).
 pub fn grayed(color: Hsla, theme: &crate::Theme) -> Hsla {
     let own = Rgba::from(color);

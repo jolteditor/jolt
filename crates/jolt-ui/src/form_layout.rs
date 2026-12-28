@@ -195,6 +195,18 @@ impl Cell {
         Self::new(element, width, metrics.height as f32, Padding::default(), Some(metrics.ascent))
     }
 
+    /// A label whose text is HTML.
+    pub fn rich_label(html: &str, window: &Window, cx: &App) -> Self {
+        let theme = cx.theme();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let label = crate::rich_label::RichLabel::new(html.to_owned());
+        let size = label.preferred_size(window, cx);
+        let element = div().w(px(size.width)).h(px(size.height)).child(label);
+        let mut cell = Self::new(element, size.width, size.height, Padding::default(), Some(metrics.ascent));
+        cell.is_label = true;
+        cell
+    }
+
     /// A check box: insets (4, 4, 4, 0) around what is drawn, baseline 17.
     pub fn checkbox(element: impl IntoElement, width: f32) -> Self {
         let (top, left, bottom, right) = crate::checkbox::INSETS;
@@ -498,6 +510,8 @@ pub struct Row {
     own_grid: bool,
     /// A comment under the row above, `offset` pixels further in (to a check box's text).
     pub comment: Option<(SharedString, f32)>,
+    /// The width it wants, which the panel's counts.
+    pub comment_width: f32,
     /// An icon before the comment's text (`<icon src='…'>&nbsp;`).
     pub comment_icon: Option<SharedString>,
     /// What a click on the comment's link runs.
@@ -521,6 +535,7 @@ impl Row {
             line: false,
             own_grid: false,
             comment: None,
+            comment_width: 0.,
             comment_icon: None,
             comment_link: None,
             independent: false,
@@ -549,23 +564,30 @@ impl Row {
         Self::comment_at(text, if under_toggle { INDENT } else { 0. })
     }
 
-    /// [`Row::comment`] with a `maxLineLength`: a longer text wraps where `columns` zeros end (`DslLabel.getSupposedWidth`).
+    /// [`Row::comment`] with a `maxLineLength`: a longer text is as wide as `columns` zeros are (`DslLabel.getSupposedWidth`) and
+    /// wraps there, its tags counted as letters. `nobr`, which Swing doesn't know, changes nothing.
     pub fn comment_wrapped(text: &str, columns: usize, under_toggle: bool, window: &Window, cx: &App) -> Self {
         let theme = cx.theme();
         let (font, size) = (crate::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size - px(1.));
         let width = |text: &str| java_string_width(text, &font, size, window);
-        let limit = width("0") * columns as f32;
+        let (limit, is_limited) = (width("0") * columns as f32, text.encode_utf16().count() > columns);
         let mut lines: Vec<String> = Vec::new();
-        for word in text.split(' ') {
-            match lines.last_mut() {
-                Some(line) if text.chars().count() <= columns || width(&format!("{line} {word}")) <= limit => {
-                    line.push(' ');
-                    line.push_str(word);
+        for paragraph in text.replace("<nobr>", "").replace("<nobr/>", "").replace("</nobr>", "").split("<br>") {
+            let mut words = paragraph.split(' ');
+            let mut line = words.next().unwrap_or_default().to_owned();
+            for word in words {
+                let longer = format!("{line} {word}");
+                if !is_limited || width(&longer) <= limit {
+                    line = longer;
+                } else {
+                    lines.push(std::mem::replace(&mut line, word.to_owned()));
                 }
-                _ => lines.push(word.to_owned()),
             }
+            lines.push(line);
         }
-        Self::comment(lines.join("\n"), under_toggle)
+        let widest = lines.iter().map(|line| f32::from(width(line))).fold(0., f32::max);
+        let comment_width = if is_limited { limit.into() } else { widest };
+        Self { comment_width, ..Self::comment(lines.join("\n"), under_toggle) }
     }
 
     /// A comment `offset` pixels in, such as under a labeled row's component.
@@ -700,6 +722,7 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
         // replaces its gap with the row's.
         if let Some((text, offset)) = row.comment {
             let x = row.indent as f32 * INDENT + offset;
+            width = width.max(x + row.comment_width);
             let (element, mut height) = linked_comment(&text, row.comment_link, cx);
             let mut shift = (0., 0.);
             if let Some(icon) = row.comment_icon {
@@ -888,6 +911,24 @@ mod tests {
             // The other rows' fields are at the same place.
             assert_eq!(width(vec![Row::labeled("A", field()), Row::headed(head(50.), field())]), 50. + SMALL_GAP + 100.);
             assert_eq!(width(vec![Row::headed(head(50.), field()), Row::headed(head(70.), field())]), 70. + SMALL_GAP + 100.);
+        });
+    }
+
+    #[gpui::test]
+    fn a_long_comment_is_as_wide_as_its_columns(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let mut cx = cx.add_empty_window().clone();
+        cx.update(|window, cx| {
+            let lines = |row: &Row| row.comment.as_ref().map_or(0, |(text, _)| text.split('\n').count());
+            let row = |text: &str| Row::comment_wrapped(text, 20, true, window, cx);
+            let (short, long) = (row("Short"), row("Longer than twenty letters, so that it wraps"));
+            assert_eq!((lines(&short), lines(&long)), (1, 3));
+            assert!(short.comment_width < long.comment_width);
+            // Its tags count, and make it as wide without wrapping it.
+            let tagged = row("<nobr>First line<nobr/><br><nobr>Second<nobr/>");
+            assert_eq!((lines(&tagged), tagged.comment_width), (2, long.comment_width));
+            let width = long.comment_width;
+            assert_eq!(layout_dialog(vec![long], window, cx).1, (INDENT + width).ceil());
         });
     }
 

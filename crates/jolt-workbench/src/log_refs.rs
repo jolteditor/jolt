@@ -14,6 +14,7 @@ use jolt_git::{Ref, RefKind};
 
 use crate::commit_details::{self, LabelKey};
 use crate::commit_table::labels::{RefColor, TooltipLine};
+use crate::push_dialog::is_branch_protected;
 
 /// `GitRefManager.REMOTE_TABLE_SEPARATOR`.
 const REMOTE_TABLE_SEPARATOR: &str = " & ";
@@ -127,6 +128,15 @@ impl LogRefs {
             .filter(|r| r.kind == RefKind::LocalBranch && self.current_branch.as_deref() != Some(r.name.as_str()))
             .map(|r| r.name.clone())
             .collect()
+    }
+
+    /// `findProtectedRemoteBranch`: the first of the remote branches that is protected and among the `containing` ones.
+    pub(crate) fn protected_remote_branch(&self, containing: &[String], patterns: &str) -> Option<&str> {
+        let is_protected = |r: &&Ref| {
+            let name = r.name.split_once('/').map_or(r.name.as_str(), |(_, name)| name);
+            r.kind == RefKind::RemoteBranch && is_branch_protected(name, patterns) && containing.contains(&r.name)
+        };
+        self.refs.iter().find(is_protected).map(|r| r.name.as_str())
     }
 
     fn key(&self, r: &Ref) -> LabelKey {
@@ -268,6 +278,18 @@ mod tests {
         let tag = log_refs(vec![at_a("v1", Tag)]);
         assert_eq!((labels(&tag, true, false), labels(&tag, true, true)), (named(&[("", 1)]), named(&[("v1", 1)])));
         assert!(refs.label_groups("b", true, false).is_empty());
+    }
+
+    #[test]
+    fn finds_the_protected_branch_with_a_commit() {
+        use RefKind::{LocalBranch, RemoteBranch};
+        let refs = log_refs(vec![at_a("main", LocalBranch), at_a("origin/fix", RemoteBranch), at_a("origin/main", RemoteBranch)]);
+        let protected = |containing: &[&str]| {
+            let containing: Vec<String> = containing.iter().map(|name| name.to_string()).collect();
+            refs.protected_remote_branch(&containing, "master;main").map(str::to_owned)
+        };
+        assert_eq!(protected(&["HEAD", "main", "origin/fix"]), None, "the local one isn't");
+        assert_eq!(protected(&["HEAD", "origin/fix", "origin/main"]).as_deref(), Some("origin/main"));
     }
 
     #[test]

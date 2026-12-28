@@ -3,6 +3,7 @@
 // - platform/platform-api/src/com/intellij/ui/SimpleColoredComponent.java
 // - platform/util/ui/src/com/intellij/util/ui/UIUtil.java (drawSearchMatch)
 // - platform/platform-api/src/com/intellij/ui/speedSearch/SpeedSearchUtil.java (applySpeedSearchHighlighting)
+// - platform/platform-impl/src/com/intellij/openapi/vcs/changes/issueLinks/LinkMouseListenerBase.java
 
 //! Text in fragments of their own weight and color, with an icon before them, as
 //! `SimpleColoredComponent` (and so `ColoredTreeCellRenderer` and `ColoredListCellRenderer`)
@@ -10,8 +11,13 @@
 //! 1 pixel border, each fragment where the one before ends by its width with integer metrics, the
 //! text on the component's baseline.
 
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder as _;
-use gpui::{App, FontWeight, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px};
+use gpui::{
+    App, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    Styled, Window, div, px,
+};
 
 use crate::bookmark_icon::BookmarkIcon;
 use crate::{ActiveTheme, FontMetrics, icon};
@@ -44,6 +50,33 @@ pub struct Fragment {
     pub italic: bool,
     /// `STYLE_WAVED` in this color.
     pub wave: Option<Hsla>,
+    /// Its tag: what a click on it in a [`ColoredCell`] does.
+    pub link: Option<FragmentLink>,
+}
+
+/// What a fragment does as a link, over which the pointer is a hand (`LinkMouseListenerBase`).
+#[derive(Clone)]
+pub struct FragmentLink {
+    click: Rc<dyn Fn(&mut Window, &mut App)>,
+    hover: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
+}
+
+impl FragmentLink {
+    pub fn new(click: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        Self { click: Rc::new(click), hover: None }
+    }
+
+    /// Hears whether the pointer is over it.
+    pub fn on_hover(mut self, hover: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.hover = Some(Rc::new(hover));
+        self
+    }
+}
+
+impl std::fmt::Debug for FragmentLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FragmentLink")
+    }
 }
 
 impl Fragment {
@@ -58,6 +91,7 @@ impl Fragment {
             strikeout: false,
             italic: false,
             wave: None,
+            link: None,
         }
     }
 
@@ -72,6 +106,7 @@ impl Fragment {
             strikeout: false,
             italic: false,
             wave: None,
+            link: None,
         }
     }
 
@@ -111,6 +146,12 @@ impl Fragment {
 
     pub fn wave(mut self, color: Hsla) -> Self {
         self.wave = Some(color);
+        self
+    }
+
+    /// `SimpleColoredComponent.append` with a tag.
+    pub fn link(mut self, link: FragmentLink) -> Self {
+        self.link = Some(link);
         self
     }
 
@@ -391,6 +432,14 @@ impl ColoredCell {
         self
     }
 
+    /// Makes a link of the last fragment.
+    pub fn link_at_end(mut self, link: FragmentLink) -> Self {
+        if let Some(last) = self.fragments.last_mut() {
+            last.link = Some(link);
+        }
+        self
+    }
+
     /// `SpeedSearchUtil.applySpeedSearchHighlighting` with the main text only: the first
     /// `main_fragments` fragments' text, where `ranges` (byte ranges in that text) split them and
     /// mark the parts inside as search matches (`STYLE_SEARCH_MATCH`).
@@ -477,13 +526,6 @@ impl ColoredCell {
         2. * IPAD_TOP + (metrics.height as f32).max(ICON_SIZE) + 2. * TEXT_BORDER
     }
 
-    /// The left edge and the width of the last fragment, a link for instance (`findFragmentAt`).
-    pub fn last_fragment(&self, window: &Window, cx: &App) -> (f32, f32) {
-        let font = self.cell_font(cx);
-        let Some((last, before)) = self.fragments.split_last() else { return (self.text_left(), 0.) };
-        (self.text_left() + fragments_width_in(before, &font, window), fragments_width_in(std::slice::from_ref(last), &font, window))
-    }
-
     /// The cell's preferred width (`SimpleColoredComponent.computePreferredSize`): the ipad, the
     /// icon and its gap, the text inside its border, and the ipad again.
     pub fn preferred_width(&self, window: &Window, cx: &App) -> f32 {
@@ -509,10 +551,18 @@ impl RenderOnce for ColoredCell {
         // ones transparent.
         let match_color = if theme.is_dark() { gpui::black() } else { gpui::rgb(0x323232).into() };
         let transparent = gpui::transparent_black();
-        let mut highlights = Vec::new();
+        let (mut highlights, mut links) = (Vec::new(), Vec::new());
         let mut x = text_x;
-        for fragment in &self.fragments {
+        for (index, fragment) in self.fragments.iter().enumerate() {
             let width = fragments_width_in(std::slice::from_ref(fragment), &font, window);
+            if let Some(FragmentLink { click, hover }) = fragment.link.clone() {
+                // `findFragmentAt`: over the whole height.
+                let area = div().id(("link", index)).absolute().top_0().bottom_0().left(px(x)).w(px(width)).cursor_pointer();
+                links.push(
+                    area.on_click(move |_, window, cx| click(window, cx))
+                        .when_some(hover, |area, hover| area.on_hover(move |over, window, cx| hover(*over, window, cx))),
+                );
+            }
             if fragment.search_match {
                 highlights.extend(search_match(x, x + width, self.height as i32, window.scale_factor(), cx));
             }
@@ -556,6 +606,7 @@ impl RenderOnce for ColoredCell {
             .child(place(fragments_in(first_pass, &font, window, cx)))
             .children(highlights)
             .children(second_pass.map(|second| place(fragments_in(second, &font, window, cx))))
+            .children(links)
     }
 }
 
@@ -617,4 +668,39 @@ pub fn search_match(start: f32, end: f32, height: i32, scale: f32, cx: &App) -> 
         }
     }
     parts
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use gpui::{Context, Modifiers, Render, TestAppContext, point};
+
+    use super::*;
+
+    struct Linked(Rc<Cell<usize>>);
+
+    impl Render for Linked {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.0.clone();
+            let link = FragmentLink::new(move |_, _| clicks.set(clicks.get() + 1));
+            let cell = ColoredCell::new(20.).append(Fragment::new("Files: ", gpui::black()));
+            div().w(px(200.)).h(px(20.)).child(cell.append(Fragment::new("browse", gpui::black()).link(link)))
+        }
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_fragment_follows_its_link(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let clicks = Rc::new(Cell::new(0));
+        let (_, mut cx) = cx.add_window_view(|_, _| Linked(clicks.clone()));
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
+        let start =
+            cx.update(|window, cx| IPAD_LEFT + TEXT_BORDER + fragments_width(&[Fragment::new("Files: ", gpui::black())], window, cx));
+        for (x, expected) in [(start - 1., 0), (start + 1., 1), (199., 1)] {
+            cx.simulate_click(point(px(x), px(18.)), Modifiers::default());
+            assert_eq!(clicks.get(), expected, "at {x}");
+        }
+    }
 }

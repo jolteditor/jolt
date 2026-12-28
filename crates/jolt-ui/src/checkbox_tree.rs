@@ -175,9 +175,9 @@ pub fn own_color(color: gpui::Hsla, state: &crate::tree::CellState, cx: &App) ->
     if forced { foreground(state, cx) } else { color }
 }
 
-/// `JBColor.BLUE`, of a node that was changed.
+/// The color of a node that was changed.
 pub fn changed_color(cx: &App) -> gpui::Hsla {
-    gpui::rgb(if cx.theme().is_dark() { 0x589DF6 } else { 0x0000FF }).into()
+    crate::color_util::blue(cx.theme())
 }
 
 /// A row's icon and text.

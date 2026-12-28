@@ -500,6 +500,11 @@ impl LiteGraph {
         Self { up, down }
     }
 
+    /// `LinearGraphUtils.getDownNodes`, or `getUpNodes`.
+    pub fn adjacent_rows(&self, row: usize, down: bool) -> &[usize] {
+        self.nodes(row, !down)
+    }
+
     fn nodes(&self, node: usize, is_up: bool) -> &[usize] {
         if is_up { &self.up[node] } else { &self.down[node] }
     }
@@ -736,6 +741,14 @@ fn hsb_to_rgb(hue: f32, saturation: f32, brightness: f32) -> (u8, u8, u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_merge_is_next_to_its_parents() {
+        let edge = |row| (row, EdgeKind::Usual);
+        let graph = LiteGraph::new(&vec![vec![edge(2), edge(1)], vec![edge(3)], vec![edge(3)], Vec::new()]);
+        assert_eq!((graph.adjacent_rows(0, true), graph.adjacent_rows(0, false)), (&[2, 1][..], &[][..]));
+        assert_eq!((graph.adjacent_rows(3, false), graph.adjacent_rows(3, true)), (&[1, 2][..], &[][..]));
+    }
 
     #[test]
     fn linear_fragments_stop_at_pinned_and_forks() {

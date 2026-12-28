@@ -122,7 +122,7 @@ impl Workbench {
     }
 
     /// Does `work` in the background as a process with a title and a text (`Task.Backgroundable`).
-    pub(super) fn run_in_background<T: Send + 'static>(
+    pub(crate) fn run_in_background<T: Send + 'static>(
         &self,
         title: String,
         text: String,
@@ -217,7 +217,7 @@ impl Workbench {
     }
 
     /// `VirtualFileDeleteProvider.deleteElement`: asks only for files the trash can't take.
-    fn delete_to_trash(&mut self, mut files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn delete_to_trash(&mut self, mut files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         files.sort();
         let Some(first) = files.first() else { return };
         let command = message("messages.IdeBundle", "command.deleting.files", &[], cx);

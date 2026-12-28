@@ -5,19 +5,25 @@
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/ui/SelectFilePathsDialog.java
 
 //! The dialog that asks which of several files to do something with: a changes tree with check boxes, all of them checked at first.
+//! It can also show files only, which can be deleted there.
 
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement as _, Render, Size, Styled as _, Window,
-    div, px, size,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement as _, Render, Size, Styled as _,
+    Subscription, WeakEntity, Window, div, px, size,
 };
+use jolt_icons::expui::general;
+use jolt_ui::ActionButton;
 use jolt_ui::action_toolbar::ActionToolbar;
+use jolt_ui::dialog::DialogWrapper;
 use jolt_ui::multi_line_label::MultiLineLabel;
 
-use crate::changes_tree::{ChangesTree, ChangesTreeOptions, Inclusion, TreeKind, browser_panel};
+use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, Inclusion, TreeKind, browser_panel};
+use crate::file_statuses::FileStatuses;
 use crate::project_view::file_icon_for;
 use crate::stage_tree::{self, Kind, Place};
+use crate::workbench::Workbench;
 
 /// `createActionToolbar`'s place.
 const TOOLBAR: &str = "VcsSelectFilesDialog";
@@ -30,7 +36,18 @@ pub(crate) struct SelectFilesDialog {
     included: Inclusion,
     tree: Entity<ChangesTree>,
     prompt: Option<MultiLineLabel>,
+    deletable: Option<Deletable>,
 }
+
+/// What it takes to delete the files (`VirtualFileDeleteProvider`).
+struct Deletable {
+    root: PathBuf,
+    project: PathBuf,
+    workbench: WeakEntity<Workbench>,
+    _changes: [Subscription; 2],
+}
+
+const DELETE: &str = "$Delete";
 
 /// A tree of files by their path from `root` (`AsyncChangesTreeImpl`), with check boxes for what is `included`, if they are given.
 pub(crate) fn files_tree(
@@ -46,15 +63,19 @@ pub(crate) fn files_tree(
         project: project.to_owned(),
         icon: file_icon_for,
         inclusion: included,
-        actions: &[],
+        actions: &[DELETE],
         opens: false,
     };
     let tree = cx.new(|cx| ChangesTree::new(options, cx));
+    show_files(&tree, kind, files, root, project, cx);
+    tree.update(cx, |tree, cx| tree.reset_state(cx));
+    tree
+}
+
+fn show_files(tree: &Entity<ChangesTree>, kind: Kind, files: Vec<PathBuf>, root: &Path, project: &Path, cx: &mut App) {
     tree.update(cx, |tree, cx| {
         tree.set_nodes(Place::new(root, project), move |place, grouping| stage_tree::plain_files(kind, &files, place, grouping), cx);
-        tree.reset_state(cx);
     });
-    tree
 }
 
 impl SelectFilesDialog {
@@ -66,7 +87,46 @@ impl SelectFilesDialog {
             included.borrow_mut().set(file, true);
         }
         let tree = files_tree(kind, files.clone(), root, project, Some(included.clone()), cx);
-        Self { files, included, tree, prompt: None }
+        Self { files, included, tree, prompt: None, deletable: None }
+    }
+
+    /// Untracked files that can't be chosen but deleted (`selectableFiles` false, `deletableFiles` true).
+    pub fn to_look_at(files: Vec<PathBuf>, root: &Path, project: &Path, workbench: WeakEntity<Workbench>, cx: &mut Context<Self>) -> Self {
+        let tree = files_tree(Kind::Unversioned, files.clone(), root, project, None, cx);
+        let deletes = cx.subscribe(&tree, |this, _, event: &ChangesTreeEvent, cx| match event {
+            ChangesTreeEvent::Perform(id) if id == DELETE => this.delete(cx),
+            ChangesTreeEvent::SelectionChanged { .. } => cx.notify(),
+            _ => {}
+        });
+        let changes = cx.observe_global::<FileStatuses>(Self::leave_out_deleted);
+        let deletable = Deletable { root: root.to_owned(), project: project.to_owned(), workbench, _changes: [deletes, changes] };
+        Self { files, included: Inclusion::default(), tree, prompt: None, deletable: Some(deletable) }
+    }
+
+    /// Asks as deleting files elsewhere does.
+    fn delete(&mut self, cx: &mut Context<Self>) {
+        let Some(deletable) = &self.deletable else { return };
+        let files: Vec<PathBuf> = self.tree.read(cx).selected_files(cx).into_iter().map(|file| deletable.root.join(&file.path)).collect();
+        let (view, workbench) = (cx.entity_id(), deletable.workbench.clone());
+        // The dialog's window is being updated.
+        cx.defer(move |cx| {
+            let Some(window) = DialogWrapper::window_of(view, cx) else { return };
+            let deleted = window.update(cx, |_, window, cx| workbench.update(cx, |this, cx| this.delete_to_trash(files, window, cx)));
+            if let Err(error) = deleted.and_then(|deleted| deleted) {
+                log::error!("cannot delete the files: {error}");
+            }
+        });
+    }
+
+    /// `VirtualFileList.buildTreeModel`: files that are gone don't show.
+    fn leave_out_deleted(&mut self, cx: &mut Context<Self>) {
+        let Some(deletable) = &self.deletable else { return };
+        let left: Vec<PathBuf> = self.files.iter().filter(|file| deletable.root.join(file).exists()).cloned().collect();
+        if left.len() < self.files.len() {
+            show_files(&self.tree, Kind::Unversioned, left.clone(), &deletable.root, &deletable.project, cx);
+            self.files = left;
+            cx.notify();
+        }
     }
 
     /// Has a text over it.
@@ -96,7 +156,18 @@ impl SelectFilesDialog {
 
 impl Render for SelectFilesDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let browser = browser_panel(ActionToolbar::new("select-files-toolbar"), &self.tree, Some(TOOLBAR), window, cx);
+        let mut toolbar = ActionToolbar::new("select-files-toolbar");
+        if self.deletable.is_some() {
+            toolbar = toolbar
+                .button(
+                    ActionButton::new("select-files-delete", general::REMOVE)
+                        .action(DELETE, Some(TOOLBAR))
+                        .disabled(self.tree.read(cx).selected_files(cx).is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
+                )
+                .separator();
+        }
+        let browser = browser_panel(toolbar, &self.tree, Some(TOOLBAR), window, cx);
         let (vertical, horizontal) = PROMPT_INSETS;
         let north = self.prompt.clone().map(|prompt| div().flex_none().px(px(horizontal)).py(px(vertical)).child(prompt));
         div().size_full().flex().flex_col().children(north).child(div().flex_1().min_h_0().child(browser))

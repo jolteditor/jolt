@@ -545,6 +545,7 @@ pub struct Tree<T: TreeId> {
     shrinks_selection: bool,
     /// Rows that Enter reports rather than toggles (an action registered on the tree with Enter).
     enter_rows: Option<Rc<RowCheck<T>>>,
+    enter_for_dialog: bool,
     /// The widest row in view and the tree's width at the last render, and the scroll position and view they are for.
     widest: Option<(usize, f32)>,
     measured_view: (Point<Pixels>, gpui::Size<Pixels>),
@@ -740,6 +741,7 @@ impl<T: TreeId> Tree<T> {
             shrinks: false,
             shrinks_selection: false,
             enter_rows: None,
+            enter_for_dialog: false,
             widest: None,
             measured_view: Default::default(),
             dragging: None,
@@ -1137,6 +1139,12 @@ impl<T: TreeId> Tree<T> {
     /// The rows for which Enter is an action's, reported as [`TreeEvent::Entered`].
     pub fn set_enter_rows(&mut self, check: impl Fn(&T) -> bool + 'static) {
         self.enter_rows = Some(Rc::new(check));
+    }
+
+    /// Leaves Enter to the dialog around, whose default button it presses: a tree without a handler of its own for it
+    /// (`EditSourceOnEnterKeyHandler`).
+    pub fn leave_enter_to_dialog(&mut self) {
+        self.enter_for_dialog = true;
     }
 
     /// JTree.setToggleClickCount and single-click file activation are independent.
@@ -2170,9 +2178,12 @@ impl<T: TreeId> Tree<T> {
         }
     }
 
-    fn activate_selected(&mut self, _: &ActivateSelected, _: &mut Window, cx: &mut Context<Self>) {
+    fn activate_selected(&mut self, _: &ActivateSelected, window: &mut Window, cx: &mut Context<Self>) {
         // Enter closes the popup and goes on to the tree.
         self.hide_search(cx);
+        if self.enter_for_dialog {
+            return window.dispatch_action(Box::new(crate::dialog::ConfirmDialog), cx);
+        }
         if let Some(index) = self.selected_index() {
             let id = &self.rows[index].id;
             if self.enter_rows.as_ref().is_some_and(|check| check(id)) {
@@ -3094,6 +3105,43 @@ mod tests {
     }
 
     /// The islands' hover is translucent, and the hint has nothing behind it.
+    #[gpui::test]
+    fn enter_can_be_the_dialogs(cx: &mut gpui::TestAppContext) {
+        struct Around(Entity<Tree<&'static str>>, usize);
+        impl Render for Around {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let confirm = cx.listener(|this, _: &crate::dialog::ConfirmDialog, _, _| this.1 += 1);
+                div().size(px(200.)).on_action(confirm).child(self.0.clone())
+            }
+        }
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            bind_keys(cx);
+        });
+        let (around, mut cx) = cx.add_window_view(|_, cx| {
+            let tree = cx.new(|cx| {
+                let mut tree = Tree::new(TreeLayout::from_theme(cx), |_, _, _, _| paint_nothing(), cx);
+                tree.set_roots(vec![TreeNode::branch("src", vec![TreeNode::leaf("main.rs")])], cx);
+                tree.select(Some("src"), cx);
+                tree
+            });
+            Around(tree, 0)
+        });
+        let cx = &mut cx;
+        let tree = around.read_with(cx, |around, _| around.0.clone());
+        cx.run_until_parked_with_frame();
+        let focus = tree.read_with(cx, |tree, _| tree.focus_handle.clone());
+        cx.update(|window, cx| window.focus(&focus, cx));
+        let press = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked_with_frame();
+            cx.simulate_keystrokes("enter");
+            (tree.read_with(cx, |tree, _| tree.rows.len()), around.read_with(cx, |around, _| around.1))
+        };
+        assert_eq!(press(cx), (2, 0), "it unfolds the node");
+        tree.update(cx, |tree, _| tree.leave_enter_to_dialog());
+        assert_eq!(press(cx), (2, 1), "it presses the dialog's button");
+    }
+
     #[gpui::test]
     fn a_hovered_rows_hint_is_opaque(cx: &mut gpui::TestAppContext) {
         for theme in ["Islands Dark", "Islands Light"] {

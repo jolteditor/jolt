@@ -80,13 +80,12 @@ impl Push {
         }
         // `findRootsWithMergeCommits`: rebasing the branch's merge commits would bring their
         // conflicts back.
-        let problem = self.repository.has_merges_with_conflicts(
-            &format!("refs/remotes/{}", self.request.target.remote_branch()),
-            &format!("refs/heads/{}", self.request.source),
-        );
+        let problem = self
+            .repository
+            .has_merges_with_conflicts(&format!("refs/remotes/{}", self.request.target.remote_branch()), &self.request.source.revision());
         let this = self.clone();
         let shown = cx.update_window(self.window, |_, window, cx| {
-            let dialog = rejected_dialog(&self.request.source, saved, problem);
+            let dialog = rejected_dialog(&self.request.source.presentation(), saved, problem);
             AlertDialog::show_checked(
                 dialog,
                 window,
@@ -139,7 +138,7 @@ impl Push {
                     let rejected = PushRepoResult {
                         kind: PushResultType::RejectedNoFf,
                         commits: None,
-                        source: self.request.source.clone(),
+                        source: self.request.source.presentation(),
                         target: self.request.target.remote_branch(),
                         fetch_first: false,
                         error: None,
@@ -168,10 +167,14 @@ impl Push {
 
 /// `GitPushOperation.doPush` for the request, read into the source's result.
 fn push_once(repository: &Repository, request: &PushRequest, force: bool) -> PushRepoResult {
-    let source = format!("refs/heads/{}", request.source);
+    let source = request.source.revision();
     let target = format!("refs/remotes/{}", request.target.remote_branch());
-    // `createPushSpec`: the target's full name to set an upstream.
-    let target_ref = if request.set_upstream { format!("refs/heads/{}", request.target.branch) } else { request.target.branch.clone() };
+    // `createPushSpec`: the target's full name to set an upstream, and for a commit, which doesn't tell git what to make.
+    let target_ref = if request.set_upstream || !request.source.is_branch() {
+        format!("refs/heads/{}", request.target.branch)
+    } else {
+        request.target.branch.clone()
+    };
     // `ForceMode.FORCE_WITH_LEASE`, as `git.use.push.force.with.lease` is on by default.
     let force = if force {
         jolt_git::Force::WithLease { branch: request.target.branch.clone(), hash: request.expected_hash.clone() }

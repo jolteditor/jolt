@@ -10,6 +10,7 @@ use jolt_ui::list_popup::PopupWindow;
 use jolt_ui::popup_menu::{ActionGroups, ContextMenu, present};
 use jolt_ui::tool_window_balloon::BalloonLink;
 
+use super::commit_actions::present_commit_action;
 use super::content_tabs::HeaderTab;
 use super::*;
 use crate::contents::ContentManager;

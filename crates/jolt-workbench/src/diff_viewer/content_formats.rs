@@ -98,7 +98,7 @@ impl SimpleDiffViewer {
 /// None for the title's own.
 fn charset_color(charset: Charset, theme: &Theme) -> Option<Hsla> {
     match charset {
-        Charset::UTF_8 => Some(blue(theme)),
+        Charset::UTF_8 => Some(jolt_ui::color_util::blue(theme)),
         Charset::ISO_8859_1 => Some(red(theme)),
         _ => None,
     }
@@ -108,7 +108,7 @@ fn charset_color(charset: Charset, theme: &Theme) -> Option<Hsla> {
 fn separators_color(separators: Endings, theme: &Theme) -> Option<Hsla> {
     match separators {
         Endings::Crlf => Some(red(theme)),
-        Endings::Lf => Some(blue(theme)),
+        Endings::Lf => Some(jolt_ui::color_util::blue(theme)),
         // `JBColor.MAGENTA`.
         Endings::Cr => Some(by_theme(theme, 0xFF00FF, 0x9776A9)),
         Endings::Mixed => None,
@@ -118,11 +118,6 @@ fn separators_color(separators: Endings, theme: &Theme) -> Option<Hsla> {
 /// `JBColor.RED`.
 fn red(theme: &Theme) -> Hsla {
     by_theme(theme, 0xFF0000, 0xFF6464)
-}
-
-/// `JBColor.BLUE`.
-fn blue(theme: &Theme) -> Hsla {
-    by_theme(theme, 0x0000FF, 0x589DF6)
 }
 
 fn by_theme(theme: &Theme, light: u32, dark: u32) -> Hsla {

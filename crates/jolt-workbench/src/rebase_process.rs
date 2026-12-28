@@ -100,12 +100,12 @@ fn execute(repository: &Repository, step: &RebaseStep, already_saved: bool) -> (
             }
             (Outcome::Done, false)
         }
-        Err(UpdateFailure::Conflicts) => (Outcome::Conflicts, saved),
+        Err(UpdateFailure::Conflicts | UpdateFailure::Unmerged) => (Outcome::Conflicts, saved),
         Err(UpdateFailure::Error(error)) => (Outcome::Failed(error), saved),
         Err(UpdateFailure::LocalChangesOverwritten(_)) => {
             (Outcome::Failed("Your local changes would be overwritten by the rebase.".into()), saved)
         }
-        Err(UpdateFailure::UntrackedOverwritten) => {
+        Err(UpdateFailure::UntrackedOverwritten(_)) => {
             (Outcome::Failed("Untracked working tree files would be overwritten by the rebase.".into()), saved)
         }
     }

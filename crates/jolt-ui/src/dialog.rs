@@ -226,6 +226,8 @@ pub struct DialogButton {
     bounds: Option<ButtonBounds>,
     /// `Action.SHORT_DESCRIPTION`.
     tooltip: Option<SharedString>,
+    /// `FOCUSED_ACTION`.
+    is_focused: bool,
 }
 
 /// Where a dialog's button is in its window.
@@ -283,6 +285,7 @@ impl DialogButton {
             unported: false,
             bounds: None,
             tooltip: None,
+            is_focused: false,
         }
     }
 
@@ -318,6 +321,13 @@ impl DialogButton {
     /// What it does, in a tooltip (`Action.SHORT_DESCRIPTION`).
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
         self.tooltip = Some(text.into());
+        self
+    }
+
+    /// Has it take the focus on macOS, if the content doesn't (`FOCUSED_ACTION`). Elsewhere that stays with the default button
+    /// (`DialogWrapper.getPreferredFocusedComponent`).
+    pub fn focused(mut self) -> Self {
+        self.is_focused = true;
         self
     }
 
@@ -751,8 +761,9 @@ impl DialogWrapper {
             // button, if enabled.
             let focus = focus.or_else(|| {
                 let dialog = dialog.read(cx);
-                let default = dialog.buttons.iter().position(|button| button.default && button.is_enabled(cx))?;
-                Some(dialog.button_focus[left_count + default].clone())
+                let focused = dialog.buttons.iter().position(|button| button.is_focused).filter(|_| cfg!(target_os = "macos"));
+                let default = || dialog.buttons.iter().position(|button| button.default && button.is_enabled(cx));
+                Some(dialog.button_focus[left_count + focused.or_else(default)?].clone())
             });
             let focus = focus.unwrap_or_else(|| dialog.focus_handle(cx));
             window.focus(&focus, cx);
@@ -1101,6 +1112,10 @@ impl Render for DialogWrapper {
                     .focus_handle(self.button_focus[index].clone())
                     .enabled(button.is_enabled(cx))
                     .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Left(index), window, cx)));
+                let element = match button.tooltip.clone() {
+                    Some(tooltip) => tipped(("dialog-left-button-tooltip", index), tooltip, element).into_any_element(),
+                    None => element.into_any_element(),
+                };
                 let element = button.recorded(element);
                 gap.into_iter().chain(std::iter::once(element))
             })

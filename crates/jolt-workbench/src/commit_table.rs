@@ -7,6 +7,7 @@
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/table/SelectionSnapshot.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/highlighters/CurrentBranchHighlighter.java
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/highlighters/VcsLogCommitsHighlighter.java
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/actions/GoToParentOrChildAction.kt
 
 //! The table of commits with their graph (`VcsLogGraphTable`), which the log and a file's history
 //! show: its columns, selection, scrolling, the graph under the mouse, and the hints and tooltips
@@ -26,14 +27,15 @@ use std::sync::Arc;
 use chrono::Local;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, point, px,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, point, px,
 };
 use jolt_git::{Commit, RefKind};
 use jolt_settings::{LogColumn, LogOption, LogOptions};
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::date_format::{self, pretty_date};
 use jolt_ui::ide_tooltip::{TipText, TooltipLook};
+use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, Numbering, PopupWindow};
 use jolt_ui::list_selection::{self, ListSelection, RowShape};
 use jolt_ui::notification_balloon::escape_html;
 use jolt_ui::status_text::StatusLine;
@@ -78,7 +80,9 @@ pub const TABLE_KEY_CONTEXT: &str = "GitLogTable";
 /// The keymap actions the commits table performs while it has the focus
 /// (`GoToParentOrChildAction`, enabled for a key only then); they come before `ScrollingUtil`'s. Show Diff's owner performs it
 /// (`MainFrame` registers it on the table, `CompareRevisionsFromFileHistoryActionProvider`).
-pub const TABLE_ACTIONS: [&str; 4] = ["Vcs.Log.GoToParent", "Vcs.Log.GoToChild", "Diff.ShowDiff", "Diff.ShowStandaloneDiff"];
+pub const TABLE_ACTIONS: [&str; 4] = [GO_TO_PARENT, GO_TO_CHILD, "Diff.ShowDiff", "Diff.ShowStandaloneDiff"];
+pub(crate) const GO_TO_PARENT: &str = "Vcs.Log.GoToParent";
+pub(crate) const GO_TO_CHILD: &str = "Vcs.Log.GoToChild";
 
 /// `VcsLogUtil.MAX_SELECTED_COMMITS`: the most selected commits the log's actions take.
 const MAX_SELECTED_COMMITS: usize = 1000;
@@ -188,6 +192,16 @@ impl CommitRows {
         let (date, time) = (date_format::date(commit.author_time), date_format::time(commit.author_time));
         let args = [subject.as_str(), &author_presentation(commit), &date, &time];
         log_message("vcs.log.graph.arrow.tooltip.jump.to.subject.author.date.time", &args, cx).into()
+    }
+
+    /// `GoToParentOrChildAction.getActionText`: a commit among several to go to.
+    fn action_text(&self, row: usize, cx: &App) -> SharedString {
+        const LONGEST_SUBJECT: usize = 40;
+        let commit = &self.commits[row];
+        let subject = format!("\"{}\"", shorten_text_with_symbol(&commit.subject, LONGEST_SUBJECT, 0, "..."));
+        let (date, time) = (date_format::date(commit.author_time), date_format::time(commit.author_time));
+        let hash = crate::change_diff::short_hash(&commit.hash);
+        log_message("action.go.to.select.hash.subject.author.date.time", &[hash, &subject, &author_presentation(commit), &date, &time], cx)
     }
 
     /// The background that the row has unless it is selected.
@@ -354,6 +368,8 @@ pub(crate) struct CommitTable {
     /// The root column's width as last drawn, before the other columns.
     root_width: f32,
     signatures: SignatureColumn,
+    /// The popup that asks to which parent or child to go.
+    relatives_popup: Option<PopupWindow>,
 }
 
 impl gpui::EventEmitter<CommitTableEvent> for CommitTable {}
@@ -404,6 +420,7 @@ impl CommitTable {
             path_names: false,
             root_width: 0.,
             signatures: Default::default(),
+            relatives_popup: None,
         }
     }
 
@@ -599,25 +616,50 @@ impl CommitTable {
         self.selected_commits().into_iter().take(MAX_SELECTED_COMMITS).cloned().collect()
     }
 
-    /// The selected commit while only one is.
-    pub(crate) fn selected_commit(&self) -> Option<&Commit> {
-        self.selection.single_row().and_then(|row| self.rows.commits.get(row))
+    /// `GoToParentOrChildAction.getRowsToJump`: with one commit selected, the shown rows its edges go to.
+    pub(crate) fn relatives(&self, parent: bool) -> Vec<usize> {
+        let mut rows = self.selection.single_row().map(|row| self.rows.lite_graph.adjacent_rows(row, parent).to_vec()).unwrap_or_default();
+        rows.sort_unstable();
+        rows
     }
 
-    /// `Vcs.Log.GoToParent` and `GoToChild` (`GoToParentOrChildAction.getRowsToJump`): with one
-    /// commit selected, its first parent or its first child among the shown commits, selected and
-    /// centered (`jumpToGraphRow`).
-    pub(crate) fn go_to_relative(&mut self, parent: bool, cx: &mut Context<Self>) {
-        let Some(commit) = self.selected_commit().cloned() else { return };
-        let target = if parent {
-            commit.parents.first().and_then(|hash| self.rows.commits.iter().position(|c| &c.hash == hash))
-        } else {
-            self.rows.commits.iter().rposition(|c| c.parents.iter().any(|p| *p == commit.hash))
-        };
-        if let Some(row) = target {
-            self.scroll_to_row(row, cx);
-            self.set_selection(ListSelection::single(row), cx);
+    /// `Vcs.Log.GoToParent` and `GoToChild` (`GoToParentOrChildAction`): to the one there is, or a popup asks to which.
+    pub(crate) fn go_to_relative(&mut self, parent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.relatives(parent);
+        if let [row] = rows[..] {
+            self.jump_to_row(row, cx);
+            window.focus(&self.table_focus, cx);
+            return;
         }
+        if rows.is_empty() {
+            return;
+        }
+        let entries = rows.iter().map(|&row| ListEntry::Item(ListItem::new(row.to_string(), self.rows.action_text(row, cx)))).collect();
+        let title = if parent { "action.go.to.select.parent.to.navigate" } else { "action.go.to.select.child.to.navigate" };
+        let (this, handle) = (cx.weak_entity(), window.window_handle());
+        let choose = move |id: SharedString, cx: &mut App| {
+            let Ok(row) = id.parse() else { return };
+            let jump = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                this.jump_to_row(row, cx);
+                window.focus(&this.table_focus, cx);
+            };
+            cx.update_window(handle, |_, window, cx| this.update(cx, |this, cx| jump(this, window, cx)).ok()).ok();
+        };
+        let origin = window.bounds().origin + self.best_popup_position(window, cx);
+        let style = ListStyle { numbering: Numbering::Digits, ..Default::default() };
+        self.relatives_popup = Some(PopupWindow::open(Some(log_message(title, &[], cx)), entries, style, origin, window, choose, cx));
+    }
+
+    /// `PopupFactoryImpl.guessBestPopupLocation` for a table: under the cell that leads the selection, which is brought into view.
+    fn best_popup_position(&self, window: &Window, cx: &App) -> gpui::Point<Pixels> {
+        let mut viewport = self.table_viewport(cx);
+        let row = self.selection.lead().max(self.selection.anchor()).unwrap_or_default();
+        viewport.scroll_row_to_visible(row);
+        self.set_table_offset(viewport.offset);
+        let widths = self.view_widths(self.table_width(cx), window, cx);
+        // Without a column the cell starts at the table's edge (`JTable.getCellRect`).
+        let x = self.columns_selected.lead().map_or(0., |column| self.root_width + widths[..column].iter().sum::<f32>());
+        self.visible_bounds().origin + point(px(x), px((row + 1) as f32 * viewport.row_height - viewport.offset - 1.))
     }
 
     /// `VcsLogGraphTable.scrollToRowIndex` with `vcs.log.table.show.centered`: a view's worth of
@@ -1687,14 +1729,10 @@ impl CommitTable {
             }))
             .key_context(TABLE_KEY_CONTEXT)
             .track_focus(&self.table_focus)
-            .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, _, cx| {
+            .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
                 let handled = match action.id.as_ref() {
-                    "Vcs.Log.GoToParent" => {
-                        this.go_to_relative(true, cx);
-                        true
-                    }
-                    "Vcs.Log.GoToChild" => {
-                        this.go_to_relative(false, cx);
+                    GO_TO_PARENT | GO_TO_CHILD => {
+                        this.go_to_relative(action.id == GO_TO_PARENT, window, cx);
                         true
                     }
                     "Diff.ShowDiff" | "Diff.ShowStandaloneDiff" => {

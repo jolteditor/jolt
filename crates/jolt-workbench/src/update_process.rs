@@ -19,7 +19,6 @@
 //! store; Jolt has none, so it stashes them (`STASH`, the other policy). Conflicts end the update
 //! as IntelliJ's Conflicts dialog does when closed with conflicts left, as Jolt has no such dialog.
 
-use chrono::Local;
 use jolt_git::{FetchTagsMode, RefKind, Repository, RepositoryState, StashPopFailure, UpdateFailure};
 use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html};
 
@@ -259,19 +258,9 @@ fn update_branch(repository: &Repository, method: UpdateMethod, upstream: &str) 
         UpdateMethod::Reset => false,
     };
     let saved = if save {
-        // `GitPreservingProcess.getStashMessage`.
-        let message = format!("Uncommitted changes before Update at {}", Local::now().format("%-d/%m/%Y, %-I:%M\u{202F}%P"));
-        match repository.stash_save(&message) {
+        match save_changes(repository, "Update") {
             Ok(saved) => saved,
-            Err(error) => {
-                return UpdateOutcome::new(UpdateResult::Error).with(notification(
-                    IMPORTANT,
-                    "git.could.not.save.uncommitted.changes",
-                    "Could not save uncommitted changes on Update",
-                    format!("Could not stash local uncommitted changes:<br/>{}", escape_html(&error.to_string())),
-                    NotificationType::Error,
-                ));
-            }
+            Err(notice) => return UpdateOutcome::new(UpdateResult::Error).with(notice),
         }
     } else {
         false
@@ -285,17 +274,11 @@ fn update_branch(repository: &Repository, method: UpdateMethod, upstream: &str) 
     }
     // `GitPreservingProcess`: the changes come back after a success, else stay saved.
     if outcome.result.is_success() && outcome.result != UpdateResult::Incomplete {
-        if let Some(problem) = restore(repository) {
+        if let Some(problem) = restore(repository, false) {
             outcome.notifications.push(problem);
         }
     } else {
-        outcome.notifications.push(notification(
-            IMPORTANT,
-            "git.local.changes.not.restored",
-            "Local changes were not restored",
-            "Before Update your uncommitted changes were saved to stash.".to_owned(),
-            NotificationType::Warning,
-        ));
+        outcome.notifications.push(not_restored("Update"));
     }
     outcome
 }
@@ -331,21 +314,21 @@ fn rebased(result: Result<(), UpdateFailure>) -> UpdateOutcome {
 /// The notification for a merge or rebase stopped by files in its way or an error.
 fn failure_notification(failure: UpdateFailure, operation: &str, error_title: &str, display_id: &'static str) -> Notice {
     match failure {
-        UpdateFailure::UntrackedOverwritten => notification(
+        UpdateFailure::UntrackedOverwritten(_) => notification(
             IMPORTANT,
-            "git.untracked.files.overwritten",
+            "untracked.files.overwritten",
             &format!("Untracked Files Prevent {operation}"),
             format!("Move or commit them before {}", operation.to_lowercase()),
             NotificationType::Error,
         ),
-        UpdateFailure::LocalChangesOverwritten(files) => notification(
+        UpdateFailure::LocalChangesOverwritten(blocked) => notification(
             IMPORTANT,
             "git.merge.local.changes.detected",
             error_title,
             format!(
                 "Your local changes will be overwritten by {}.<br/>Commit, stash, or revert them to proceed.<br/>{}",
                 operation.to_lowercase(),
-                files.iter().map(|file| escape_html(file)).collect::<Vec<_>>().join("<br/>")
+                blocked.files.iter().map(|file| escape_html(file)).collect::<Vec<_>>().join("<br/>")
             ),
             NotificationType::Error,
         ),
@@ -354,13 +337,46 @@ fn failure_notification(failure: UpdateFailure, operation: &str, error_title: &s
                 if operation == "Rebase" { format!("Could not proceed with rebase. {}", escape_html(&error)) } else { escape_html(&error) };
             notification(IMPORTANT, display_id, error_title, content, NotificationType::Error)
         }
-        UpdateFailure::Conflicts => unresolved("Cannot complete update", ""),
+        UpdateFailure::Conflicts | UpdateFailure::Unmerged => unresolved("Cannot complete update", ""),
     }
 }
 
-/// `GitStashChangesSaver.load`: `git stash pop`, and what to report when it stops.
-fn restore(repository: &Repository) -> Option<Notice> {
-    let failure = repository.stash_pop().err()?;
+/// `GitPreservingProcess.save`: stashes the local changes before the operation called `title`, and tells whether there were any; or
+/// what to report when that fails.
+pub(crate) fn save_changes(repository: &Repository, title: &str) -> Result<bool, Notice> {
+    let mut words = title.chars();
+    let capitalized: String = words.next().into_iter().flat_map(char::to_uppercase).chain(words).collect();
+    let now = chrono::Utc::now().timestamp();
+    let message = format!("Uncommitted changes before {capitalized} at {}", jolt_ui::date_format::date_time(now));
+    repository.stash_save(&message).map_err(|error| {
+        notification(
+            IMPORTANT,
+            "git.could.not.save.uncommitted.changes",
+            &format!("Could not save uncommitted changes on {title}"),
+            format!(
+                "Could not stash local uncommitted changes:<br/>Cannot stash {}: {}",
+                escape_html(&repository.root().display().to_string()),
+                escape_html(&error.presentable())
+            ),
+            NotificationType::Error,
+        )
+    })
+}
+
+/// `GitChangesSaver.notifyLocalChangesAreNotRestored`: the changes stay in the stash after the operation called `title`.
+pub(crate) fn not_restored(title: &str) -> Notice {
+    notification(
+        IMPORTANT,
+        "git.local.changes.not.restored",
+        "Local changes were not restored",
+        format!("Before {title} your uncommitted changes were saved to stash."),
+        NotificationType::Warning,
+    )
+}
+
+/// `GitStashChangesSaver.load`: `git stash pop`, `with_index` if the staging area is in use, and what to report when it stops.
+pub(crate) fn restore(repository: &Repository, with_index: bool) -> Option<Notice> {
+    let failure = repository.unstash(None, true, with_index).err()?;
     Some(match failure {
         StashPopFailure::IndexConflict(error) => {
             notification(IMPORTANT, "git.unstash.failed", "Unstash failed due to an index conflict", escape_html(&error), NotificationType::Error)
@@ -375,7 +391,7 @@ fn restore(repository: &Repository) -> Option<Notice> {
         ),
         StashPopFailure::UntrackedOverwritten => notification(
             IMPORTANT,
-            "git.untracked.files.overwritten",
+            "untracked.files.overwritten",
             "Untracked Files Prevent Unstash",
             "Move or commit them before unstash".to_owned(),
             NotificationType::Error,

@@ -47,7 +47,12 @@ pub(crate) use files::{FileState, NEEDS_EDITOR, TabsState, separator_of};
 
 /// A message without its mnemonic.
 pub(crate) fn message(bundle: &str, key: &str, args: &[&str], cx: &App) -> String {
-    jolt_actions::strip_mnemonic(&ActionTexts::message(bundle, key, args, cx).unwrap_or_default())
+    // What the arguments bring may have ampersands of its own.
+    const AMPERSAND: &str = "\u{E000}";
+    let args: Vec<String> = args.iter().map(|arg| arg.replace('&', AMPERSAND)).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let text = ActionTexts::message(bundle, key, &args, cx).unwrap_or_default();
+    jolt_actions::strip_mnemonic(&text).replace(AMPERSAND, "&")
 }
 
 /// A tooltip or another plain text of the Git plugin's.

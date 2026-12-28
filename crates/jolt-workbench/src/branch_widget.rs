@@ -68,13 +68,7 @@ mod tests {
 
     #[gpui::test]
     fn shows_what_the_repository_is_in_the_middle_of(cx: &mut gpui::TestAppContext) {
-        let bundles = jolt_actions::ActionSystem::load_bundled("Mac OS X 10.5+").bundles;
-        let texts = jolt_ui::popup_menu::ActionTexts {
-            text: std::rc::Rc::new(|_, _| None),
-            description: std::rc::Rc::new(|_| None),
-            message: std::rc::Rc::new(move |bundle, key| bundles.get(bundle, key).map(|text| text.to_owned().into())),
-        };
-        cx.update(|cx| cx.set_global(texts));
+        cx.update(crate::test_support::load_texts);
         let folder = tempfile::tempdir().expect("a folder");
         let run = |args: &[&str]| {
             let settings =

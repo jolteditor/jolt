@@ -3519,6 +3519,7 @@ dependencies = [
  "jolt-env",
  "libc",
  "regex",
+ "tempfile",
 ]
 
 [[package]]

@@ -34,10 +34,12 @@
 
 pub mod ref_name;
 
+mod checkout;
 mod file_history;
 mod hashes;
 mod progress;
 mod signatures;
+mod tags;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -45,9 +47,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Arc, RwLock};
 
+pub use checkout::{Checkout, Overwritten, ResetMode};
 pub use file_history::FileRevision;
 pub use progress::Progress;
 pub use signatures::{Signature, Unverified};
+pub use tags::RemoteTagDeletion;
 
 /// The git executable Settings names (`GitExecutableManager.getPathToGit`); `None` runs `git`
 /// from the `PATH`, as the detected default does.
@@ -408,10 +412,23 @@ pub enum UpdateFailure {
     /// It stopped at conflicts.
     Conflicts,
     /// Local changes to these files would be overwritten.
-    LocalChangesOverwritten(Vec<String>),
-    /// Untracked files would be overwritten.
-    UntrackedOverwritten,
+    LocalChangesOverwritten(Overwritten),
+    /// These untracked files would be overwritten.
+    UntrackedOverwritten(Overwritten),
+    /// Conflicts have to be resolved first; only a checkout and a merge tell.
+    Unmerged,
     Error(String),
+}
+
+impl UpdateFailure {
+    /// How git put it, to be shown; nothing where Jolt has words of its own.
+    pub fn presentable(&self) -> String {
+        match self {
+            Self::Error(message) => Error(message.clone()).presentable(),
+            Self::LocalChangesOverwritten(blocked) | Self::UntrackedOverwritten(blocked) => Error(blocked.message.clone()).presentable(),
+            Self::Conflicts | Self::Unmerged => String::new(),
+        }
+    }
 }
 
 /// Why `git branch -d` failed.
@@ -431,8 +448,6 @@ pub enum StashPopFailure {
     Error(String),
 }
 
-/// A merge's or rebase's outcome from its output: done, or stopped at conflicts (a line with one
-/// of `conflicts`), at files it would overwrite, or at an error.
 /// A rebase's result: `GitRebaseProblemDetector`'s conflict messages.
 fn rebase_outcome(output: std::io::Result<Output>) -> std::result::Result<(), UpdateFailure> {
     update_outcome(
@@ -449,6 +464,8 @@ fn rebase_outcome(output: std::io::Result<Output>) -> std::result::Result<(), Up
     )
 }
 
+/// A merge's or rebase's outcome from its output: done, or stopped at conflicts (a line with one
+/// of `conflicts`), at files it would overwrite, or at an error.
 fn update_outcome(output: std::io::Result<Output>, conflicts: &[&str]) -> std::result::Result<(), UpdateFailure> {
     let output = output.map_err(|error| UpdateFailure::Error(format!("cannot run git: {error}")))?;
     if output.status.success() {
@@ -460,22 +477,10 @@ fn update_outcome(output: std::io::Result<Output>, conflicts: &[&str]) -> std::r
     if lines.iter().any(|line| conflicts.iter().any(|message| line.contains(message))) {
         return Err(UpdateFailure::Conflicts);
     }
-    if let Some(start) = lines.iter().position(|line| line.contains("Your local changes to the following files would be overwritten by")) {
-        // The files follow, indented, until the advice.
-        let files = lines[start + 1..]
-            .iter()
-            .take_while(|line| line.starts_with('\t') || line.starts_with("    "))
-            .map(|line| line.trim().to_owned())
-            .collect();
-        return Err(UpdateFailure::LocalChangesOverwritten(files));
-    }
-    if lines.iter().any(|line| line.contains("The following untracked working tree files would be overwritten by")) {
-        return Err(UpdateFailure::UntrackedOverwritten);
-    }
     // `getErrorOutput`: the error lines, without progress.
     let errors: Vec<&str> = stderr.lines().map(str::trim_end).filter(|line| !is_progress_line(line)).collect();
     let text = if errors.is_empty() { stdout.trim().to_owned() } else { errors.join("\n") };
-    Err(UpdateFailure::Error(text))
+    Err(UpdateFailure::Error(checkout::overwritten(&lines, text)?))
 }
 
 /// What fetching one remote did (`GitFetchSupportImpl.SingleRemoteResult`).
@@ -527,7 +532,7 @@ fn is_progress_line(line: &str) -> bool {
 }
 
 /// A failed git command, with what it printed.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error(pub String);
 
 impl fmt::Display for Error {
@@ -550,6 +555,11 @@ impl Error {
             .filter(|line| !(line.starts_with('@') && line.ends_with('@')))
             .map(cleanup_error_prefixes)
             .collect()
+    }
+
+    /// The same as one text, less the empty lines.
+    pub fn presentable(&self) -> String {
+        self.presentable_lines().into_iter().filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n")
     }
 
     /// `getErrorOutputAsHtmlString`: the presentable lines escaped (`XmlStringUtil.escapeString`),
@@ -1207,13 +1217,6 @@ impl Repository {
         Ok(())
     }
 
-    /// `GitImpl.checkout` of a new branch: `git checkout -b <name> <start>`, or `-B` to reset a
-    /// branch of that name to the start point.
-    pub fn checkout_new_branch(&self, name: &str, start_point: &str, reset: bool) -> Result<()> {
-        self.run(self.git().args(["checkout", if reset { "-B" } else { "-b" }, name, start_point]))?;
-        Ok(())
-    }
-
     /// `GitImpl.branchCreate`: `git branch [--force] <name> <start>`.
     pub fn create_branch(&self, name: &str, start_point: &str, force: bool) -> Result<()> {
         let mut command = self.git();
@@ -1232,18 +1235,6 @@ impl Repository {
         // A failed check counts as commits, to ask rather than lose them (`hasCommits`).
         self.run(self.git().args(["rev-list", "--max-count=1", &format!("{start_point}..{branch}"), "--"]))
             .map_or(true, |output| !output.stdout.is_empty())
-    }
-
-    /// `git checkout <reference>`: an existing branch, or a commit.
-    pub fn checkout(&self, reference: &str) -> Result<()> {
-        self.run(self.git().args(["checkout", reference]))?;
-        Ok(())
-    }
-
-    /// `GitImpl.checkout` with `detach`: `git checkout --detach <reference>`.
-    pub fn checkout_detached(&self, reference: &str) -> Result<()> {
-        self.run(self.git().args(["checkout", "--detach", reference]))?;
-        Ok(())
     }
 
     /// `git rebase <upstream> <branch>`: checks the branch out and rebases it.
@@ -1386,17 +1377,6 @@ impl Repository {
         if output.status.success() { Ok(()) } else { Err(Error(String::from_utf8_lossy(&output.stderr).trim().to_owned())) }
     }
 
-    /// `GitResetDialog.handler`: `git reset --<mode>` to `commit`, or HEAD.
-    pub fn reset_head(&self, mode: &str, commit: &str) -> Result<()> {
-        let mut command = self.git();
-        command.args(["reset", &format!("--{mode}")]);
-        if !commit.trim().is_empty() {
-            command.arg(commit.trim());
-        }
-        self.run(&mut command)?;
-        Ok(())
-    }
-
     /// Whether tracked files have changes, staged or not (`git status --porcelain
     /// --untracked-files=no`).
     pub fn has_tracked_changes(&self) -> bool {
@@ -1474,7 +1454,8 @@ impl Repository {
     pub fn merge_branch(&self, branch: &str, options: &[String]) -> std::result::Result<(), UpdateFailure> {
         let mut command = self.git();
         command.arg("merge").args(options).arg(branch);
-        update_outcome(command.output(), &["Automatic merge failed; fix conflicts and then commit the result"])
+        let conflicts = ["Automatic merge failed; fix conflicts and then commit the result"];
+        checkout::or_unmerged(update_outcome(command.output(), &conflicts))
     }
 
     /// `CherryPickProcess` through `GitImpl.cherryPick`: `git cherry-pick`, with `-x` for the
