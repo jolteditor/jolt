@@ -13,8 +13,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, AppContext as _, Context, Entity, EventEmitter, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use crate::ActiveTheme;
@@ -30,12 +30,18 @@ pub const PREFERRED_SIZE: gpui::Size<f32> = gpui::Size { width: 100., height: 15
 /// inset.
 const CHECK_COLUMN_WIDTH: f32 = checkbox::INSETS.1 + checkbox::ICON_SIZE;
 
-/// An element to mark: its text and icon (`getItemText`, `getItemIcon`).
-#[derive(Clone)]
+/// An element to mark: its text and icon (`getItemText`, `getItemIcon`), and more about it (`ElementProperties`).
+#[derive(Clone, Default)]
 pub struct Element {
     pub text: SharedString,
     pub icon: Option<SharedString>,
     pub marked: bool,
+    /// Follows the text, in parentheses and grey.
+    pub location: Option<SharedString>,
+    /// The text's color while the element is marked and not selected.
+    pub color: Option<Hsla>,
+    /// The background while the element is neither selected nor hovered.
+    pub background: Option<Hsla>,
 }
 
 /// Elements were marked or unmarked (`ElementsMarkListener`), all that one action changed.
@@ -66,7 +72,12 @@ impl ElementsChooser {
                     if column > 0 {
                         let matcher = state.speed_search.as_deref();
                         let cell = element_cell(&element, enabled, state.selected, state.foreground, matcher, cx);
-                        return crate::table::framed_cell(crate::tree::paint_element(cell), state.has_focus);
+                        let mut painter = crate::tree::paint_element(cell);
+                        if let Some(color) = element.background.filter(|_| !state.selected && !state.hovered) {
+                            let cell = painter;
+                            painter = Rc::new(move |window, cx| div().size_full().bg(color).child(cell(window, cx)).into_any_element());
+                        }
+                        return crate::table::framed_cell(painter, state.has_focus);
                     }
                     let this = this.clone();
                     Rc::new(move |_, cx| {
@@ -118,6 +129,11 @@ impl ElementsChooser {
             table.set_selectable(enabled);
             table.set_row_count(count, cx);
         });
+    }
+
+    /// `selectElements`.
+    pub fn select(&mut self, elements: &[usize], cx: &mut Context<Self>) {
+        self.table.update(cx, |table, cx| table.select_rows(elements, cx));
     }
 
     /// In a popup that never has the focus (`JBPopup.setFocusable(false)`).
@@ -207,15 +223,22 @@ fn element_cell(
     element: &Element,
     enabled: bool,
     selected: bool,
-    foreground: gpui::Hsla,
+    foreground: Hsla,
     matcher: Option<&MinusculeMatcher>,
     cx: &App,
 ) -> ColoredCell {
     // `NamedColorUtil.getInactiveTextColor`, a disabled `SimpleColoredComponent`'s.
-    let is_enabled = selected || enabled && element.marked;
-    let color = if is_enabled { foreground } else { cx.theme().color_or("Component.infoForeground", 0x868A91) };
+    let inactive = cx.theme().color_or("Component.infoForeground", 0x868A91);
+    // `TableCellState.modifyAttributes`: a selected row's texts all have the selection's color.
+    let (color, location_color) = match (selected, enabled && element.marked) {
+        (true, _) => (foreground, foreground),
+        (_, true) => (element.color.unwrap_or(foreground), inactive),
+        _ => (inactive, inactive),
+    };
     let cell = ColoredCell::new(row_height(cx)).table_border().append(Fragment::new(element.text.clone(), color));
     let cell = crate::speed_search::highlight(cell, 1, matcher);
+    let location = element.location.as_ref().filter(|location| !location.is_empty());
+    let cell = cell.append_all(location.map(|location| Fragment::new(format!(" ({location})"), location_color)));
     match &element.icon {
         Some(icon) => cell.icon(icon.clone()),
         None => cell,
@@ -246,7 +269,7 @@ mod tests {
             crate::table::bind_keys(cx);
         });
         let (chooser, mut cx) = cx.add_window_view(|window, cx| {
-            let elements = (0..5).map(|row| Element { text: format!("{row}").into(), icon: None, marked: row > 0 });
+            let elements = (0..5).map(|row| Element { text: format!("{row}").into(), marked: row > 0, ..Default::default() });
             let chooser = ElementsChooser::new(elements.collect(), cx);
             window.focus(&chooser.focus_handle(cx), cx);
             chooser
@@ -307,8 +330,8 @@ mod tests {
         ] {
             let (chooser, mut cx) = cx.add_window_view(|window, cx| {
                 let elements = ["alpha", "beta", "gamma", "alphabet", "delta"];
-                let chooser =
-                    ElementsChooser::new(elements.map(|text| Element { text: text.into(), icon: None, marked: false }).into(), cx);
+                let elements = elements.map(|text| Element { text: text.into(), ..Default::default() });
+                let chooser = ElementsChooser::new(elements.into(), cx);
                 window.focus(&chooser.focus_handle(cx), cx);
                 chooser
             });

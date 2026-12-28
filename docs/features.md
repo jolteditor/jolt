@@ -621,9 +621,11 @@ implementations have them.
   - Typing leaves only the elements that match, with the matches highlighted, until Escape. The filter stays while the focus is
     elsewhere.
   - The list disabled, with its boxes and texts grey. Nothing in Jolt needs it yet.
-- **Missing:** an element's location and its colors (`ElementProperties`).
-- **Checked** against the reference in both Islands themes: usual, disabled and typed in; what is selected after typing, Backspace
-  and Escape.
+  - An element's location, text color and background (`ElementProperties`), for which Jolt has no use yet either.
+- **Differs:** typing always selects the first element found. In IntelliJ it's another one if a mark was changed before by code while
+  nothing was selected (the selection isn't carried over to the filtered rows).
+- **Checked** against the reference in both Islands themes: usual, disabled and typed in, also with locations and colors, and those hovered
+  and selected; what is selected after typing, Backspace and Escape.
 - **Not checked:** the other keys, ported from the source, beside the reference.
 
 #### Text fields

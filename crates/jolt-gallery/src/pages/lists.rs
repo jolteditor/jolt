@@ -110,12 +110,40 @@ pub fn list(_: &mut Window, cx: &mut App) -> Content {
         text: text.into(),
         icon: Some(format!("expui/nodes/{icon}.svg").into()),
         marked: text != "Variables",
+        ..Default::default()
     });
     let chooser = cx.new(|cx| ElementsChooser::new(elements.to_vec(), cx));
     let disabled_chooser = cx.new(|cx| {
         let mut chooser = ElementsChooser::new(elements.to_vec(), cx);
         chooser.set_enabled(false, cx);
         chooser
+    });
+    let [blue, red, green] = [0x3574F0, 0xDB5C5C, 0x4E8052].map(|color| Some(gpui::rgb(color).into()));
+    let looks = [
+        ("app", Some("/src/app"), None, None),
+        ("lib", Some("/src/lib"), blue, None),
+        ("missing", None, red, None),
+        ("tests", Some("/tests"), None, green),
+        ("docs", Some("/docs"), blue, green),
+    ];
+    let looks = looks.map(|(text, location, color, background)| Element {
+        text: text.into(),
+        icon: location.map(|_| "expui/nodes/class.svg".into()),
+        marked: text != "docs",
+        location: location.map(Into::into),
+        color,
+        background,
+    });
+    let [looks, selected_looks, disabled_looks] = [0, 1, 2].map(|state| {
+        cx.new(|cx| {
+            let mut chooser = ElementsChooser::new(looks.to_vec(), cx);
+            match state {
+                1 => chooser.select(&[1, 3], cx),
+                2 => chooser.set_enabled(false, cx),
+                _ => {}
+            }
+            chooser
+        })
     });
     let boxes = |second: bool, cx: &mut App| {
         let names = ["Unused imports", "Missing return", "Long line", "A name that is too long for the width of the list", "Typo"];
@@ -167,6 +195,9 @@ pub fn list(_: &mut Window, cx: &mut App) -> Content {
                 vec![
                     focusable("Regular", sized(240., 150., &chooser)).typed("a"),
                     focusable("Disabled", sized(240., 150., &disabled_chooser)),
+                    focusable("With locations and colors", sized(240., 150., &looks)).mouse_at(60., 87.).typed("s"),
+                    focusable("With locations and colors, selected", sized(240., 150., &selected_looks)),
+                    focusable("With locations and colors, disabled", sized(240., 150., &disabled_looks)),
                 ],
             ),
             section(

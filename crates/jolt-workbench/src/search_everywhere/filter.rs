@@ -111,7 +111,7 @@ fn choices(tab: &str, cx: &App) -> Vec<(&'static str, Element)> {
                 CLASSES => "Classes".to_owned(),
                 _ => ide_message(key, cx),
             };
-            (id, Element { text: text.into(), icon: None, marked: true })
+            (id, Element { text: text.into(), marked: true, ..Default::default() })
         });
         sources.sort_by(|(_, a), (_, b)| a.text.cmp(&b.text));
         return sources.into();
@@ -121,7 +121,10 @@ fn choices(tab: &str, cx: &App) -> Vec<(&'static str, Element)> {
     crate::file_type::all()
         .into_iter()
         .filter(|file_type| !filters_languages || file_type.is_language())
-        .map(|file_type| (file_type.name, Element { text: file_type.display_name.into(), icon: Some(file_type.icon.into()), marked: true }))
+        .map(|file_type| {
+            let icon = Some(file_type.icon.into());
+            (file_type.name, Element { text: file_type.display_name.into(), icon, marked: true, ..Default::default() })
+        })
         .collect()
 }
 
