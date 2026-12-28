@@ -9,10 +9,13 @@ use gpui::{
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::badge::Badge;
 use jolt_ui::button::Button;
+use jolt_ui::checkbox::CheckBox;
+use jolt_ui::combo_box::ComboBox;
 use jolt_ui::current_theme::main_toolbar;
+use jolt_ui::field_extensions::Extension;
 use jolt_ui::floating_menu_bar::{ClockTime, FloatingMenuBar, FloatingMenuBarEvent};
 use jolt_ui::form::{BorderedField, FIELD_INSETS, Outline, context_help_for};
-use jolt_ui::help_tooltip::{HelpTooltip, TipPanel};
+use jolt_ui::help_tooltip::{HelpTooltip, TipPanel, tipped};
 use jolt_ui::list_popup::{EMPTY_ICON, ListEntry, ListItem, ListStyle, Numbering, PopupChain};
 use jolt_ui::menu_bar::{BarMenu, Header, MenuBar, MenuBarEvent};
 use jolt_ui::mnemonic::Mnemonic;
@@ -362,7 +365,14 @@ pub fn tooltips(_: &mut Window, cx: &mut App) -> Content {
             <a href=\"#other\">have a look at the other branch that has it</a> before going on.";
         (text == "main").then_some(message)
     });
+    let names = ["main", "feature/login", "release"].map(|text| text_field(text, cx));
+    let order = cx.new(|cx| ComboBox::new(["By name", "By date"].map(SharedString::from).to_vec(), 0, cx));
     Content::new(move |window, cx| {
+        let field = |id: &'static str, name: &Entity<TextField>, enabled: bool| {
+            let add = Extension::action("expui/general/add.svg", HelpTooltip::new("Add"), |_, cx| say("Pressed Add", cx));
+            let field = BorderedField::new(name.clone(), 200.).with_extension(add).enabled(enabled);
+            div_with_id(id).child(field.tooltip(Some(HelpTooltip::new("What it is called"))))
+        };
         let button = |id: &'static str, help: HelpTooltip| help.wrap(div_with_id(id).child(Button::new((id, 0usize), "Rest here")), id);
         let tip = panel.read(cx).size(window, cx);
         let text = "Shows the changes since the last commit, with those that are staged.";
@@ -380,6 +390,17 @@ pub fn tooltips(_: &mut Window, cx: &mut App) -> Content {
             .note("They show once the mouse rests."),
             section("Context help", vec![rested("Icon", context_help_for("context-help", text, window, cx))])
                 .note("It goes beside a setting that needs explaining."),
+            section(
+                "Of components",
+                vec![
+                    rested("Field", field("tipped-field", &names[0], true)).mouse_at(100., 17.),
+                    rested("Its icon", field("tipped-icon", &names[1], true)).mouse_at(186., 17.),
+                    rested("Disabled, its icon", field("tipped-disabled", &names[2], false)).mouse_at(186., 17.),
+                    rested("Combo box", tipped("tipped-combo", "How it is sorted", order.clone())),
+                    rested("Check box", tipped("tipped-check", "Those in its folders too", CheckBox::new("tipped-box", "Recursive", true))),
+                ],
+            )
+            .note("An icon in a field shows its own tooltip, unless the field is disabled."),
             section("Contents", vec![still("Title alone", div().w(tip.width).h(tip.height).child(panel.clone()))]),
             section(
                 "Validation",

@@ -171,11 +171,7 @@ impl RenderOnce for SearchFieldWithExtension {
         let radius = px(theme.int("Component.arc", 8) as f32 / 2.);
         let info = crate::current_theme::window::info_foreground(theme);
         // The field has no insets of its own; the box's border runs in its content insets.
-        let mut search = if self.history.is_some() { SearchHistory::icon(cx) } else { Extension::search(false) };
-        if self.tooltip.is_some() {
-            // The field's own shows over the icon too (`JComponent.getToolTipText`).
-            search.tooltip = None;
-        }
+        let search = if self.history.is_some() { SearchHistory::icon(cx) } else { Extension::search(false) };
         let text = self.editor.as_ref().map(|editor| editor.read(cx).text().to_owned()).unwrap_or_default();
         // `SearchTextField`'s clear extension, while there is text to clear.
         let on_clear = self.on_clear.clone();

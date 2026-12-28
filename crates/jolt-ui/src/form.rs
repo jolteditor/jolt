@@ -123,7 +123,7 @@ impl BorderedField {
         }
     }
 
-    /// The field's tooltip, over its extensions too (`setToolTipText`).
+    /// The field's tooltip (`setToolTipText`), but over an extension that has its own.
     pub fn tooltip(mut self, tooltip: Option<HelpTooltip>) -> Self {
         self.tooltip = tooltip;
         self
@@ -237,8 +237,9 @@ impl RenderOnce for BorderedField {
         let field = self.field.clone();
         let tip = gpui::ElementId::from(("field-tooltip", self.field.entity_id()));
         let mut extensions = self.extensions;
-        if self.tooltip.is_some() {
-            extensions.iter_mut().for_each(|extension| extension.tooltip = None);
+        if !enabled {
+            // `TextFieldWithPopupHandlerUI.getToolTipText`; the buttons keep theirs.
+            extensions.iter_mut().filter(|extension| !extension.focusable).for_each(|extension| extension.tooltip = None);
         }
         let element = div()
             .id(tip.clone())
@@ -283,7 +284,7 @@ impl RenderOnce for BorderedField {
             None => element,
         };
         match self.tooltip {
-            Some(tooltip) => tooltip.install_on(element, tip, window, cx),
+            Some(tooltip) => tooltip.of_component().install_on(element, tip, window, cx),
             None => element,
         }
     }

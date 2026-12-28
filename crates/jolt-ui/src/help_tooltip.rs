@@ -119,6 +119,12 @@ impl HelpTooltip {
         }
     }
 
+    /// The same with this one's title wherever the pointer is.
+    pub fn of_component(self) -> Self {
+        let title = self.title.clone();
+        Self { title_at: Some(std::rc::Rc::new(move |_, _| Some(title.clone()))), ..self }
+    }
+
     /// For a component that only knows its text once it has heard of the mouse itself: each move then starts the wait again, as
     /// it does over a part with a text after one without.
     pub fn known_after_entering(mut self) -> Self {
@@ -249,7 +255,7 @@ impl HelpTooltip {
                 move |hovered, window, cx| {
                     let mouse = window.mouse_position();
                     state.update(cx, |state, cx| match *hovered {
-                        true if tooltip.at(mouse - state.owner.origin, cx).is_none() => {}
+                        true if !state.has_text_at(&tooltip, mouse, cx) => {}
                         true if tooltip.known_after_entering => state.mouse_moved_in(mouse, cx),
                         true => state.mouse_entered(&tooltip, mouse, cx),
                         false => state.mouse_exited(&tooltip, cx),
@@ -263,7 +269,7 @@ impl HelpTooltip {
                     if event.pressed_button.is_some() {
                         return state.update(cx, |state, cx| state.hide_popup(true, cx));
                     }
-                    state.update(cx, |state, cx| match (tooltip.at(event.position - state.owner.origin, cx).is_some(), state.hovered) {
+                    state.update(cx, |state, cx| match (state.has_text_at(&tooltip, event.position, cx), state.hovered) {
                         (true, true) => state.mouse_moved(event.position, cx),
                         (true, false) if tooltip.title_at.is_some() => state.mouse_moved_in(event.position, cx),
                         (true, false) => state.mouse_entered(&tooltip, event.position, cx),
@@ -458,6 +464,22 @@ impl State {
     /// Whether a popup of the owner's window shows.
     fn owns_popup(&self) -> bool {
         self.owner_window.is_some_and(|owner| crate::popup_window::owns_popup(owner.window_id()))
+    }
+
+    /// Whether the tooltip is the one for a pointer at `mouse`. It isn't over a part of its owner that has one of its own: the
+    /// innermost component's shows, or the icon's in a field (`TextFieldWithPopupHandlerUI.getToolTipText`).
+    fn has_text_at(&self, tooltip: &HelpTooltip, mouse: Point<Pixels>, cx: &Context<Self>) -> bool {
+        let own = cx.entity_id();
+        let is_inner = |state: &State| {
+            state.hovered
+                && state.owner_window == self.owner_window
+                && self.owner != state.owner
+                && self.owner.intersect(&state.owner) == state.owner
+        };
+        // The parts have heard of the mouse first.
+        let others: Vec<_> = STATES.with(|states| states.borrow().iter().filter_map(|state| state.upgrade()).collect());
+        tooltip.at(mouse - self.owner.origin, cx).is_some()
+            && !others.iter().any(|state| state.entity_id() != own && is_inner(state.read(cx)))
     }
 
     /// The component's own text where the pointer is (`getToolTipText`).
@@ -1094,9 +1116,9 @@ impl gpui::Render for TipPanel {
 
 /// A component with a tooltip text of its own (`setToolTipText`), shown over all of it.
 pub fn tipped(id: impl Into<ElementId>, text: impl Into<SharedString>, component: impl IntoElement) -> WithHelp<gpui::Stateful<gpui::Div>> {
-    let (id, text) = (id.into(), text.into());
+    let id = id.into();
     let owner = div().id(id.clone()).relative().child(component);
-    HelpTooltip::by_place(move |_, _| Some(text.clone())).wrap(owner, id)
+    HelpTooltip::new(text).of_component().wrap(owner, id)
 }
 
 /// The help tooltip shared by toolbar buttons and status widgets: a title shown below the pointer.
@@ -1147,6 +1169,47 @@ mod tests {
         assert_eq!(shown_for(HelpTooltip::new("Build").description("Makes it."), cx), 30);
         assert_eq!(shown_for(HelpTooltip::new("").description("Makes it."), cx), 10);
         assert_eq!(shown_for(HelpTooltip::new("").description("Makes it.").never_hide_on_timeout(), cx), 40);
+    }
+
+    struct Fields(Vec<gpui::Entity<crate::text_field::TextField>>);
+
+    impl gpui::Render for Fields {
+        /// Fields with an icon at the right, 40 apart: with the tooltip on both, on the icon, with a silent icon, disabled with both,
+        /// and one with a button.
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use crate::field_extensions::Extension;
+            let rows = self.0.iter().enumerate().map(|(row, field)| {
+                let icon = Extension::action("expui/general/add.svg", HelpTooltip::new("Icon"), |_, _| {});
+                let icon = match row {
+                    2 => Extension { tooltip: None, ..icon },
+                    4 => Extension { focusable: true, ..icon },
+                    _ => icon,
+                };
+                let own = (row != 1).then(|| HelpTooltip::new("Own"));
+                let field = crate::form::BorderedField::new(field.clone(), 200.).with_extension(icon).enabled(row != 3).tooltip(own);
+                div().absolute().top(px(row as f32 * 40.)).child(field)
+            });
+            div().size_full().children(rows)
+        }
+    }
+
+    /// As `ExtendableTextField` shows them.
+    #[gpui::test]
+    fn an_icon_in_a_field_has_its_own(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (_, mut cx) = cx.add_window_view(|_, cx| Fields((0..5).map(|_| cx.new(crate::text_field::TextField::new)).collect()));
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
+        let mut at = |x: f32, row: usize| {
+            cx.simulate_mouse_move(point(px(x), px(row as f32 * 40. + 17.)), None, gpui::Modifiers::default());
+            cx.run_until_parked();
+            cx.advance_clock(Duration::from_millis(1300));
+            cx.run_until_parked();
+            let shown = cx.update(|_, cx| describe_shown(cx));
+            shown.iter().map(|shown| shown.split('\t').next().unwrap_or_default().to_owned()).collect::<Vec<_>>().join(" and ")
+        };
+        let seen: Vec<_> = (0..5).map(|row| [at(16., row), at(186., row), at(100., row)].join(", ")).collect();
+        assert_eq!(seen, ["Own, Icon, Own", ", Icon, ", "Own, Own, Own", "Own, Own, Own", "Own, Icon, Own"]);
     }
 
     #[gpui::test]

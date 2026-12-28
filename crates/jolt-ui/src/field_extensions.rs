@@ -341,7 +341,7 @@ pub fn render_holder(id: impl Into<gpui::ElementId>, extension: &Extension, hold
                 .on_click(move |_, window, cx| on_click(window, cx))
         });
     Some(match extension.tooltip.clone() {
-        Some(tooltip) => tooltip.wrap(element, tip).into_any_element(),
+        Some(tooltip) => tooltip.of_component().wrap(element, tip).into_any_element(),
         None => element.into_any_element(),
     })
 }
@@ -399,7 +399,7 @@ impl gpui::RenderOnce for IconButton {
         };
         let button = button.when_some(on_click, |button, on_click| button.on_click(move |_, window, cx| on_click(window, cx)));
         match self.tooltip {
-            Some(tooltip) => tooltip.install_on(button, tip, window, cx),
+            Some(tooltip) => tooltip.of_component().install_on(button, tip, window, cx),
             None => button,
         }
     }

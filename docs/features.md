@@ -680,7 +680,6 @@ implementations have them.
 - **Works:** text dragged from an editor or from another program can be dropped in a field (`text_drag.rs`), where the caret shows the
   place. It goes there selected, with the focus, and away from the editor unless it is copied (⌘, Ctrl elsewhere). Checked against five
   steps of each kind of field in the reference, and in the app with the find bar; from other programs by tests.
-- **Missing:** field tooltips (but for the settings' search).
 
 #### Combo boxes
 
@@ -856,6 +855,8 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
   - Plain tooltip texts (`setToolTipText`), also by the place in their owner (`HelpTooltip::by_place`): half a second after the
     pointer rests on a part with another text, that one shows. A press, a drag and a shortcut's action hide them.
   - Titles with paragraphs, lists, and bold, slanted and code texts.
+  - Any component can have one (`help_tooltip::tipped`). A part with its own shows that instead: a field's icon or button, but not the
+    icon of a disabled field. Checked against 24 places in fields, combo boxes, spinners and check boxes of the reference.
   - On the fields of the Stash, Unstash, Reset and Tag dialogs, Amend, the run configurations, Search Everywhere's scope, the
     log's filters, a comparison's paths, the commits to push, the settings of the project and the last check for updates.
 - **Checked:** position and pixels on the Project header, Commit view, Git log, Git tool window
