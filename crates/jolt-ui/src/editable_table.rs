@@ -51,7 +51,7 @@ pub const GRID: f32 = 1.;
 pub enum CellKind {
     Text,
     /// A text chosen or typed in a combo box.
-    Combo(Vec<SharedString>),
+    Combo(CellCombo),
     /// A path, with a button to browse for it (`TextFieldWithBrowseButton`).
     Path(Browse),
     /// A text chosen from the list that a button opens (`ComboBoxAction`), which [`EditableTable::on_choose`] shows.
@@ -59,6 +59,40 @@ pub enum CellKind {
     /// A value with an arrow, which opens a list to choose from (`ComboBoxTableRenderer`).
     List(Rc<CellList>),
     CheckBox,
+}
+
+/// A combo box that edits a cell (`DefaultCellEditor` with a `JComboBox`). Choosing a value ends the editing.
+#[derive(Clone)]
+pub struct CellCombo {
+    items: Vec<SharedString>,
+    is_editable: bool,
+    has_border: bool,
+    click_count: usize,
+}
+
+impl CellCombo {
+    /// One of `items`, with a border that shows the focus and what is wrong with the value.
+    pub fn new(items: Vec<SharedString>) -> Self {
+        Self { items, is_editable: false, has_border: true, click_count: 1 }
+    }
+
+    /// Other texts can be typed.
+    pub fn editable(mut self) -> Self {
+        self.is_editable = true;
+        self
+    }
+
+    /// Without the border (`ComboBoxCellEditor`), and so without a sign of the focus and of errors.
+    pub fn without_border(mut self) -> Self {
+        self.has_border = false;
+        self
+    }
+
+    /// The clicks that start the editing (`setClickCountToStart`): one, or two in a `ComboBoxCellEditor` that doesn't say.
+    pub fn with_click_count(mut self, count: usize) -> Self {
+        self.click_count = count;
+        self
+    }
 }
 
 /// What is wrong with a cell, and whether that is only a warning (`ValidationInfo`).
@@ -140,6 +174,7 @@ impl CellEditor {
     fn focus_handle(&self, cx: &App) -> Option<FocusHandle> {
         match self {
             Self::Choice(choice) => Some(choice.focus.clone()),
+            Self::Combo(combo) => Some(combo.focus_handle(cx)),
             _ => self.field(cx).map(|field| field.focus_handle(cx)),
         }
     }
@@ -149,6 +184,7 @@ impl CellEditor {
         match self {
             Self::Choice(choice) => Some(choice.text.to_string()),
             Self::List(_, text) => Some(text.to_string()),
+            Self::Combo(combo) => Some(combo.read(cx).selected_text(cx).to_string()),
             _ => self.field(cx).map(|field| field.read(cx).text().to_owned()),
         }
     }
@@ -169,12 +205,11 @@ struct Editing {
 impl Editing {
     /// What is wrong with what the editor has.
     fn wrong(&self, model: &dyn EditableModel, cx: &App) -> Option<Wrong> {
-        let field = self.editor.field(cx)?;
-        let text = field.read(cx).text();
+        let text = self.editor.text(cx).filter(|_| !matches!(self.editor, CellEditor::Choice(_) | CellEditor::List(..)))?;
         if model.validates_typed(self.column) {
-            return model.validate(self.row, self.column, text);
+            return model.validate(self.row, self.column, &text);
         }
-        if *text != *self.before {
+        if text != self.before {
             self.wrong.take();
         }
         self.wrong.borrow().clone()
@@ -365,11 +400,11 @@ impl EditableTable {
                 // `sorterChanged`.
                 this.stop(true, cx);
             }
-            if let TableEvent::CellPressed(row, column, count) = *event {
+            if let TableEvent::CellPressed(row, column, count, at) = *event {
                 let this = cx.entity();
                 cx.defer(move |cx| {
                     cx.with_window(this.entity_id(), |window, cx| {
-                        this.update(cx, |this, cx| this.pressed(row, column, count, window, cx));
+                        this.update(cx, |this, cx| this.pressed(row, column, count, at, window, cx));
                     });
                 });
             }
@@ -493,7 +528,7 @@ impl EditableTable {
     }
 
     /// A press starts to edit the cell (`setClickCountToStart(1)`), or goes to its box. A list may wait for a second click.
-    fn pressed(&mut self, row: usize, column: usize, count: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn pressed(&mut self, row: usize, column: usize, count: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let is_edited = self.editing.borrow().as_ref().is_some_and(|editing| (editing.row, editing.column) == (row, column));
         if is_edited || !self.enabled {
             return;
@@ -504,9 +539,10 @@ impl EditableTable {
         let kind = self.model.borrow().kind(column);
         if self.is_edited(column)
             && self.model.borrow().is_editable(row, column)
-            && !matches!(kind, CellKind::List(list) if count < list.click_count)
+            && !matches!(&kind, CellKind::List(list) if count < list.click_count)
+            && !matches!(&kind, CellKind::Combo(combo) if count < combo.click_count)
         {
-            self.edit(row, column, Some(window.mouse_position()), window, cx);
+            self.edit(row, column, Some(at), window, cx);
         } else {
             window.focus(&self.table.focus_handle(cx), cx);
         }
@@ -599,12 +635,14 @@ impl EditableTable {
                 let button_text = self.model.borrow().button_text(row, column).into();
                 CellEditor::Choice(Choice { text: text.clone().into(), button_text, focus: cx.focus_handle(), opens, open: Rc::new(open) })
             }
-            CellKind::Combo(items) => {
+            CellKind::Combo(CellCombo { items, is_editable, has_border, .. }) => {
                 let width = self.table.read(cx).column_width(column) - self.grid;
                 let area = size(width, self.row_height - self.grid);
+                let this = cx.weak_entity();
+                let chosen = move |window: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.combo_chosen(window, cx));
                 CellEditor::Combo(cx.new(|cx| {
-                    let mut combo = ComboBox::editable(items, &text, cx);
-                    combo.set_cell_editor(area);
+                    let mut combo = if is_editable { ComboBox::editable(items, &text, cx) } else { ComboBox::new(items, 0, cx) };
+                    combo.set_cell_editor(area, has_border, &text, pressed, chosen);
                     combo.set_default_renderer();
                     combo
                 }))
@@ -619,8 +657,10 @@ impl EditableTable {
                 }
             });
             TextField::focus(&field, window, cx);
-        } else if let CellEditor::Choice(choice) = &editor {
-            window.focus(&choice.focus, cx);
+        } else if let CellEditor::Choice(_) | CellEditor::Combo(_) = &editor
+            && let Some(focus) = editor.focus_handle(cx)
+        {
+            window.focus(&focus, cx);
         }
         let focus_lost = editor.focus_handle(cx).map(|focus| {
             cx.on_blur(&focus, window, |this, window, cx| {
@@ -648,6 +688,9 @@ impl EditableTable {
         {
             list.close(cx);
         }
+        if let CellEditor::Combo(combo) = &editing.editor {
+            combo.update(cx, |combo, cx| combo.close_list(cx));
+        }
         self.table.update(cx, |_, cx| cx.notify());
         cx.notify();
         let Some(text) = editing.editor.text(cx).filter(|_| commits) else { return };
@@ -657,6 +700,16 @@ impl EditableTable {
             edited(editing.row, editing.column, &old, cx);
         }
         self.table.update(cx, |table, cx| table.rows_updated(cx));
+    }
+
+    /// A value was taken from a combo box's list or by its keys (`DefaultCellEditor.EditorDelegate.actionPerformed`).
+    fn combo_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.editing.borrow().as_ref().map(|editing| &editing.editor), Some(CellEditor::Combo(_))) {
+            return;
+        }
+        self.stop(true, cx);
+        // `removeEditor`.
+        window.focus(&self.table.focus_handle(cx), cx);
     }
 
     /// What `read` tells of the open list of the cell that is edited.
@@ -756,9 +809,21 @@ impl EditableTable {
             }
             return is_escape;
         }
-        if let Some(CellEditor::Combo(combo)) = self.editing.borrow().as_ref().map(|editing| &editing.editor)
-            && (combo.read(cx).is_open() || matches!(keystroke.key.as_str(), "up" | "down"))
-        {
+        let combo = match self.editing.borrow().as_ref().map(|editing| &editing.editor) {
+            Some(CellEditor::Combo(combo)) => Some((combo.read(cx).is_open(), combo.read(cx).editor().is_some())),
+            _ => None,
+        };
+        let is_choice = combo.is_some_and(|(_, is_editable)| !is_editable);
+        let is_combos = match (combo, keystroke.key.as_str()) {
+            (None, _) | (_, "tab") => false,
+            // A box without an editor has no use for them, so they are the table's.
+            (Some((_, false)), "left" | "right") => false,
+            // Enter on a closed one goes on to the dialog.
+            (Some((is_open, is_editable)), "enter") => is_open || !is_editable,
+            (Some((is_open, _)), "escape") => is_open,
+            (Some((is_open, _)), key) => is_open || matches!(key, "up" | "down"),
+        };
+        if is_combos {
             return false;
         }
         // A table's own keys go from cell to cell.
@@ -781,6 +846,8 @@ impl EditableTable {
             "tab" => cell_after(row, place, (rows, self.columns), if modifiers.shift { -1 } else { 1 }),
             "up" => (row.saturating_sub(1), place),
             "down" => ((row + 1).min(rows - 1), place),
+            "left" if is_choice => (row, place.saturating_sub(1)),
+            "right" if is_choice => (row, (place + 1).min(self.columns.saturating_sub(1))),
             "escape" if editing.is_some() => {
                 self.stop(false, cx);
                 window.focus(&self.table.focus_handle(cx), cx);
@@ -894,7 +961,10 @@ fn render_editor(
     let icon = wrong.as_ref().map(|(_, warning)| Extension { icon: Some(cells::validation_icon(*warning).into()), ..Extension::plain() });
     let content = match &editing.editor {
         CellEditor::List(..) => div().into_any_element(),
-        CellEditor::Combo(combo) => combo.clone().into_any_element(),
+        CellEditor::Combo(combo) => {
+            combo.update(cx, |combo, _| combo.set_cell_outline(outline));
+            combo.clone().into_any_element()
+        }
         CellEditor::Text(field) => render_field(field, icon.into_iter().collect(), outline, area, window, cx),
         CellEditor::Path(field, what) => {
             let (chosen, what) = (field.clone(), *what);
@@ -928,10 +998,8 @@ fn render_editor(
                 .into_any_element()
         }
     };
-    let tooltip = editing.editor.field(cx).map(|field| {
-        let (focus, text) = (field.focus_handle(cx), field.read(cx).text().to_owned());
-        editing.tooltip.over(wrong, focus, &text, EDITOR_BORDER)
-    });
+    let watched = editing.editor.focus_handle(cx).zip(editing.editor.text(cx)).filter(|_| !matches!(editing.editor, CellEditor::Choice(_)));
+    let tooltip = watched.map(|(focus, text)| editing.tooltip.over(wrong, focus, &text, EDITOR_BORDER));
     let editor = div().relative().size_full().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
     editor.child(content).children(tooltip).into_any_element()
 }

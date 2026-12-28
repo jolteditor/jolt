@@ -167,8 +167,8 @@ pub enum TableEvent {
     DoubleClicked(usize),
     /// The second press of a double click.
     DoublePressed(usize),
-    /// A press on a cell, by its row and column and the number of the click, after the selection it made (`editCellAt`).
-    CellPressed(usize, usize, usize),
+    /// A press on a cell, by its row and column, the number of the click and the place, after the selection it made (`editCellAt`).
+    CellPressed(usize, usize, usize, gpui::Point<gpui::Pixels>),
     /// A press and release on a row (`mouseClicked`), after the selection the press made.
     Clicked {
         row: usize,
@@ -1562,7 +1562,7 @@ impl Table {
             self.pressed_column.take().map_or_else(|| self.columns_selected.lead().unwrap_or(0), |column| self.column_place(column));
         self.change_cell(place, column, toggle, event.modifiers.shift, cx);
         if let Some(column) = self.selected_column() {
-            cx.emit(TableEvent::CellPressed(self.row_at_place(place), column, event.click_count));
+            cx.emit(TableEvent::CellPressed(self.row_at_place(place), column, event.click_count, event.position));
         }
         if event.click_count == 2 {
             cx.emit(TableEvent::DoublePressed(self.row_at_place(place)));

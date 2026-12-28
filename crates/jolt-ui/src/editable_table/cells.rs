@@ -343,14 +343,14 @@ pub(super) fn editor_height() -> f32 {
 mod tests {
     use std::cell::RefCell;
 
-    use gpui::{Entity, Modifiers, MouseButton, Point, TestAppContext, VisualTestContext, size};
+    use gpui::{Entity, Focusable, Modifiers, MouseButton, Point, TestAppContext, VisualTestContext, size};
 
-    use super::super::{CellKind, EditableModel, EditableTable, Wrong};
+    use super::super::{CellCombo, CellEditor, CellKind, EditableModel, EditableTable, Wrong};
     use super::*;
     use crate::table::TableColumn;
 
-    /// Names that need a text without a blank, each with a letter from a list.
-    struct Rows(Vec<[String; 2]>, CellList);
+    /// Names that need a text without a blank, each with a letter to choose.
+    struct Rows(Vec<[String; 2]>, Box<dyn Fn() -> CellKind>);
 
     impl EditableModel for Rows {
         fn row_count(&self) -> usize {
@@ -358,7 +358,7 @@ mod tests {
         }
 
         fn kind(&self, column: usize) -> CellKind {
-            if column == 0 { CellKind::Text } else { CellKind::List(Rc::new(self.1.clone())) }
+            if column == 0 { CellKind::Text } else { (self.1)() }
         }
 
         fn text(&self, row: usize, column: usize) -> String {
@@ -392,12 +392,19 @@ mod tests {
     }
 
     fn shown_with(list: CellList, cx: &mut TestAppContext) -> (Shown, VisualTestContext) {
+        let list = Rc::new(list);
+        shown_as(move || CellKind::List(list.clone()), cx)
+    }
+
+    fn shown_as(kind: impl Fn() -> CellKind + 'static, cx: &mut TestAppContext) -> (Shown, VisualTestContext) {
         cx.update(|cx| {
             crate::init("Islands Dark", cx).expect("the theme");
             crate::table::bind_keys(cx);
+            crate::combo_box::bind_keys(cx);
+            crate::text_field::bind_keys(cx);
         });
         let texts = [["one", "A"], ["t wo", "B"], ["thr ee", "C"]].map(|row| row.map(str::to_owned));
-        let rows = Rc::new(RefCell::new(Rows(texts.to_vec(), list)));
+        let rows = Rc::new(RefCell::new(Rows(texts.to_vec(), Box::new(kind))));
         let model = rows.clone();
         let (table, mut cx) = cx.add_window_view(|_, cx| {
             let columns = ["Name", "Letter"].map(|name| TableColumn::new(name, 100.)).to_vec();
@@ -510,6 +517,104 @@ mod tests {
         assert_eq!(shown.rows.borrow().text(1, 1), "B");
         let windows = cx.update(|_, cx| cx.windows().len());
         assert_eq!(windows, 1, "its window closed");
+    }
+
+    /// What the reference answers to `DefaultCellEditor`s with combo boxes.
+    #[gpui::test]
+    fn a_choice_in_a_box_ends_the_editing(cx: &mut TestAppContext) {
+        let letters = || ["A", "B", "C"].map(SharedString::from).to_vec();
+        let (shown, mut cx) = shown_as(move || CellKind::Combo(CellCombo::new(letters())), cx);
+        let cx = &mut cx;
+        /// The row that is edited, whether the list is open, what the box and the cell have.
+        type State = (Option<(usize, bool, String)>, String);
+        let state = |cx: &VisualTestContext| -> State {
+            let edited = shown.table.read_with(cx, |table, cx| {
+                let editing = table.editing.borrow();
+                let editing = editing.as_ref()?;
+                let CellEditor::Combo(combo) = &editing.editor else { return None };
+                Some((editing.row, combo.read(cx).is_open(), combo.read(cx).selected_text(cx).to_string()))
+            });
+            (edited, shown.rows.borrow().text(1, 1))
+        };
+        let edits = |is_open: bool, value: &str| Some((1, is_open, value.to_owned()));
+        let is_in_table = |cx: &mut VisualTestContext| cx.update(|window, cx| shown.table.focus_handle(cx).is_focused(window));
+        let after = |keys: &str, cx: &mut VisualTestContext| {
+            for key in keys.split(' ') {
+                cx.simulate_keystrokes(key);
+                cx.run_until_parked_with_frame();
+            }
+            state(cx)
+        };
+        let again = |cx: &mut VisualTestContext| {
+            shown.table.update_in(cx, |table, window, cx| {
+                table.stop(false, cx);
+                table.model.borrow_mut().set_text(1, 1, "B".into());
+                table.select((1, 1), window, cx);
+            });
+            cx.run_until_parked_with_frame();
+        };
+        // One click opens the list.
+        shown.click(1, 1, cx);
+        assert_eq!(state(cx), (edits(true, "B"), "B".into()));
+        assert_eq!(after("down", cx), (edits(true, "B"), "B".into()));
+        assert_eq!(after("enter", cx), (None, "C".into()));
+        assert!(is_in_table(cx));
+        again(cx);
+        // F2 doesn't. Up does nothing, Down opens it, Escape closes it.
+        assert_eq!(after("f2", cx), (edits(false, "B"), "B".into()));
+        assert_eq!(after("up", cx), (edits(false, "B"), "B".into()));
+        assert_eq!(after("down", cx), (edits(true, "B"), "B".into()));
+        assert_eq!(after("escape", cx), (edits(false, "B"), "B".into()));
+        for (keys, value) in [
+            ("f2 space", "B"),
+            ("f2 down down space", "C"),
+            ("f2 c", "C"),
+            ("f2 down a", "A"),
+            ("f2 end", "C"),
+            ("f2 down home", "A"),
+            ("f2 pagedown", "C"),
+            ("f2 left", "B"),
+            ("f2 f2", "B"),
+        ] {
+            again(cx);
+            assert_eq!(after(keys, cx), (None, value.into()), "{keys}");
+            assert!(is_in_table(cx), "{keys}");
+            assert_eq!(cx.update(|_, cx| cx.windows().len()), 1, "{keys}");
+        }
+        // Tab goes on to the next cell, without what the open list has selected.
+        again(cx);
+        assert_eq!(after("f2 down down tab", cx), (None, "B".into()));
+        assert_eq!(shown.selected(cx), Some(2));
+        assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+    }
+
+    #[gpui::test]
+    fn a_box_with_a_text_opens_by_its_arrow(cx: &mut TestAppContext) {
+        let letters = || ["A", "B", "C"].map(SharedString::from).to_vec();
+        let (shown, mut cx) = shown_as(move || CellKind::Combo(CellCombo::new(letters()).editable()), cx);
+        let cx = &mut cx;
+        let combo = |cx: &VisualTestContext| {
+            shown.table.read_with(cx, |table, _| match table.editing.borrow().as_ref().map(|editing| &editing.editor) {
+                Some(CellEditor::Combo(combo)) => Some(combo.clone()),
+                _ => None,
+            })
+        };
+        let is_open = |cx: &VisualTestContext| combo(cx).map(|combo| combo.read_with(cx, |combo, _| combo.is_open()));
+        shown.click(1, 1, cx);
+        assert_eq!(is_open(cx), Some(false));
+        shown.table.update(cx, |table, cx| table.stop(false, cx));
+        let arrow = shown.bounds(1, 1, cx).top_right() + gpui::point(px(-10.), px(10.));
+        cx.simulate_click(arrow, Modifiers::none());
+        cx.run_until_parked_with_frame();
+        assert_eq!(is_open(cx), Some(true));
+        cx.simulate_keystrokes("down");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked_with_frame();
+        assert_eq!((is_open(cx), shown.rows.borrow().text(1, 1)), (None, "C".to_owned()));
+        // Typed ones are taken by Enter.
+        cx.simulate_keystrokes("f2 x enter");
+        cx.run_until_parked_with_frame();
+        assert_eq!((is_open(cx), shown.rows.borrow().text(1, 1)), (None, "Cx".to_owned()));
     }
 
     #[gpui::test]

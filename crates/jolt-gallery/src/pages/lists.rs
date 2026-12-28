@@ -11,7 +11,7 @@ use jolt_ui::badge::Badge;
 use jolt_ui::check_box_list::{CheckBoxList, CheckItem, ItemChecked};
 use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::colored_text::{CellFont, ColoredCell, Fragment};
-use jolt_ui::editable_table::{CellKind, CellList, CellLook, CellValue, EditableModel, EditableTable, Wrong};
+use jolt_ui::editable_table::{CellCombo, CellKind, CellList, CellLook, CellValue, EditableModel, EditableTable, Wrong};
 use jolt_ui::elements_chooser::{Element, ElementsChooser};
 use jolt_ui::form::{self, BorderedField};
 use jolt_ui::jb_list::{self, ItemDropped, ItemsExchanged, JbList};
@@ -476,7 +476,9 @@ impl EditableModel for Variables {
     fn kind(&self, column: usize) -> CellKind {
         match column {
             0 => CellKind::Text,
-            1 => CellKind::Combo(["className()", "date()", "user()"].map(SharedString::from).to_vec()),
+            1 => CellKind::Combo(
+                CellCombo::new(["className()", "date()", "user()"].map(SharedString::from).to_vec()).editable().without_border(),
+            ),
             _ => CellKind::CheckBox,
         }
     }
@@ -523,6 +525,23 @@ pub fn editable_table(window: &mut Window, cx: &mut App) -> Content {
     let [names, error, warning, changed, lists, icons] = [3, 1, 2, 1, 1, 1].map(|selected| dependencies(selected, height, cx));
     let low = dependencies(3, Table::row_height(cx), cx);
     let parameters = parameters(cx);
+    let functions = || CellCombo::new(["className()", "date()", "user()"].map(SharedString::from).to_vec());
+    let (high, low_row) = (30., Table::row_height(cx));
+    let boxes = [
+        (functions().editable(), None, low_row),
+        (functions().editable(), Some(false), low_row),
+        (functions().editable(), Some(true), low_row),
+        (functions(), None, low_row),
+        (functions(), Some(false), low_row),
+        (functions().editable(), None, high),
+        (functions(), None, high),
+        (functions().editable().without_border(), None, low_row),
+        (functions().without_border(), None, low_row),
+        (functions().without_border(), None, high),
+        (functions(), None, low_row),
+        (functions().editable(), None, low_row),
+    ];
+    let boxes = boxes.map(|(combo, wrong, height)| expressions(combo, wrong, height, cx));
     let over = [false, true, false].map(|is_wide| methods(is_wide, cx));
     let entries = || {
         let entry =
@@ -547,6 +566,7 @@ pub fn editable_table(window: &mut Window, cx: &mut App) -> Content {
     Content::new(move |_, _| {
         let table = |table: &Entity<EditableTable>| sized(400., 150., table);
         let to_tick = |index: usize| sized(300., 140., &to_tick[index]);
+        let boxed = |index: usize| sized(300., 120., &boxes[index]);
         vec![
             section(
                 "Tables to edit",
@@ -579,6 +599,27 @@ pub fn editable_table(window: &mut Window, cx: &mut App) -> Content {
             )
             .note("A click opens the list, which has the focus and a tick at the cell's value. The cell is empty meanwhile."),
             section(
+                "Boxes in cells",
+                vec![
+                    focusable("A text", boxed(0)).typed_keys(&["f2"]),
+                    focusable("An error", boxed(1)).typed_keys(&["f2"]),
+                    focusable("A warning", boxed(2)).typed_keys(&["f2"]),
+                    focusable("A choice", boxed(3)).typed_keys(&["f2"]),
+                    focusable("A wrong choice", boxed(4)).typed_keys(&["f2"]),
+                    focusable("High rows", boxed(5)).typed_keys(&["f2"]),
+                    focusable("High choices", boxed(6)).typed_keys(&["f2"]),
+                    focusable("Without a border", boxed(7)).typed_keys(&["f2"]),
+                    focusable("A choice without a border", boxed(8)).typed_keys(&["f2"]),
+                    focusable("High choices without a border", boxed(9)).typed_keys(&["f2"]),
+                    opens("A list to choose from", boxed(10)).mouse_at(200., 52.),
+                    opens("A list for a text", boxed(11)).mouse_at(286., 52.),
+                ],
+            )
+            .note(
+                "A click edits an expression, and opens the list of one that can only be chosen. Choosing a value ends the editing. The \
+                 border shows the focus, or that the function date() is wrong.",
+            ),
+            section(
                 "Rows that open into editors",
                 vec![focusable("Rows", sized(400., 260., &parameters)).mouse_at(200., 11.).typed_keys(&["enter"])],
             )
@@ -597,6 +638,53 @@ pub fn editable_table(window: &mut Window, cx: &mut App) -> Content {
             )
             .note("Space ticks all selected entries, or clears them. The third entry can't be changed, and nothing is while it is selected."),
         ]
+    })
+}
+
+/// Names with a function each, which a box edits. `wrong` is whether date() is one to warn of only.
+struct Expressions {
+    rows: [[String; 2]; 3],
+    combo: CellCombo,
+    wrong: Option<bool>,
+}
+
+impl EditableModel for Expressions {
+    fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn kind(&self, column: usize) -> CellKind {
+        if column == 0 { CellKind::Text } else { CellKind::Combo(self.combo.clone()) }
+    }
+
+    fn text(&self, row: usize, column: usize) -> String {
+        self.rows[row][column].clone()
+    }
+
+    fn set_text(&mut self, row: usize, column: usize, text: String) {
+        self.rows[row][column] = text;
+    }
+
+    fn validate(&self, _: usize, _: usize, text: &str) -> Option<Wrong> {
+        self.wrong.filter(|_| text == "date()").map(|warning| ("The function date() is no longer there".into(), warning))
+    }
+
+    fn validates_typed(&self, _: usize) -> bool {
+        true
+    }
+}
+
+fn expressions(combo: CellCombo, wrong: Option<bool>, height: f32, cx: &mut App) -> Entity<EditableTable> {
+    let rows = [["NAME", "className()"], ["DATE", "date()"], ["USER", "user()"]].map(|row| row.map(str::to_owned));
+    let model = Rc::new(RefCell::new(Expressions { rows, combo, wrong }));
+    let columns = vec![TableColumn::new("Name", 100.), TableColumn::new("Expression", 200.)];
+    cx.new(|cx| {
+        let table = EditableTable::new(columns, model, height, cx);
+        table.table().update(cx, |table, cx| {
+            table.select(Some(1), cx);
+            table.set_selected_column(Some(1));
+        });
+        table
     })
 }
 

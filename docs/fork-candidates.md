@@ -2721,6 +2721,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`CellList::over_cell` in `crates/jolt-ui/src/editable_table/cells.rs`).
 - **Fork:** select the cell's value, and keep showing it.
 
+### Escape in a cell's combo box closes the dialog
+
+- **IntelliJ:** `ComboBox.registerCancelOnEscape` ends the editing of a cell only if the box knows its editor (`tableCellEditor`), which
+  `ComboBox.registerTableCellEditor` sets. `DefaultCellEditor` and `ComboBoxCellEditor` don't, so Escape closes the whole dialog, as in
+  Edit Template Variables. A box that only offers values also takes the first one for a value it doesn't know.
+- **Jolt:** not reproduced. Escape gives the cell its old value back, and an unknown value stays (`crates/jolt-ui/src/editable_table.rs`).
+- **Fork:** keep it so.
+
 ### Combo boxes scroll to their choice in two ways
 
 - **IntelliJ:** the first time a plain list opens, the chosen row is at its top; later the list stays where it was, scrolled just as far as

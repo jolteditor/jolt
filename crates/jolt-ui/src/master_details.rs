@@ -142,6 +142,8 @@ pub enum MasterDetailsEvent<K> {
 }
 
 type MakePage<K> = Rc<dyn Fn(&K, &mut Window, &mut App) -> AnyView>;
+/// Makes the page of several items, if they have one together.
+type MakePageOfSeveral<K> = Rc<dyn Fn(&[K], &mut Window, &mut App) -> Option<AnyView>>;
 
 pub struct MasterDetails<K: TreeId> {
     nodes: Vec<MasterNode<K>>,
@@ -150,6 +152,7 @@ pub struct MasterDetails<K: TreeId> {
     looks: Rc<std::cell::RefCell<HashMap<K, MasterNode<K>>>>,
     details: Entity<DetailsComponent>,
     make_page: MakePage<K>,
+    page_of_several: Option<MakePageOfSeveral<K>>,
     pages: HashMap<K, AnyView>,
     shown: Option<K>,
     /// The page to show soon.
@@ -222,6 +225,7 @@ impl<K: TreeId> MasterDetails<K> {
             looks,
             details,
             make_page: Rc::new(make_page),
+            page_of_several: None,
             pages: HashMap::new(),
             shown: None,
             pending: None,
@@ -230,6 +234,11 @@ impl<K: TreeId> MasterDetails<K> {
             menu: ContextMenu::default(),
             _tree_events: events,
         }
+    }
+
+    /// Shows a page of their own while several items are selected (`updateMultiSelection`). Without one for them the first one's shows.
+    pub fn set_page_of_several(&mut self, make: impl Fn(&[K], &mut Window, &mut App) -> Option<AnyView> + 'static) {
+        self.page_of_several = Some(Rc::new(make));
     }
 
     /// `createActions`.
@@ -451,6 +460,15 @@ impl<K: TreeId> MasterDetails<K> {
     /// `updateSelectionFromTree`.
     fn show_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending = None;
+        let several = self.selection(cx);
+        let make = self.page_of_several.clone().filter(|_| several.len() > 1);
+        if let Some(page) = make.and_then(|make| make(&several, window, cx)) {
+            self.details.update(cx, |details, cx| details.set_content(Some(page), cx));
+            if self.shown.take().is_some() {
+                cx.emit(MasterDetailsEvent::Shown(None));
+            }
+            return cx.notify();
+        }
         let selected = self.selected(cx).filter(|id| find(&self.nodes, id).is_some());
         if selected == self.shown && (selected.is_none() || self.details.read(cx).content().is_some()) {
             return;
@@ -647,5 +665,40 @@ mod tests {
             assert_eq!(list.check_names("Scope", window, cx).as_deref(), Some("Name should contain non-space characters"));
             assert_eq!(list.selected(cx), Some(3));
         });
+    }
+
+    #[gpui::test]
+    fn several_items_can_have_a_page_together(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let together: Rc<std::cell::RefCell<Vec<Vec<u8>>>> = Rc::default();
+        let made = together.clone();
+        let (list, mut cx) = cx.add_window_view(|window, cx| {
+            let mut list = MasterDetails::new("Nothing", |_: &u8, _, cx| cx.new(|_| gpui::Empty).into(), window, cx);
+            list.set_nodes((1..4).map(|id| MasterNode::new(id, id.to_string())).collect(), cx);
+            list.set_page_of_several(move |ids, _, cx| {
+                made.borrow_mut().push(ids.to_vec());
+                (!ids.contains(&3)).then(|| cx.new(|_| gpui::Empty).into())
+            });
+            list
+        });
+        let cx = &mut cx;
+        cx.simulate_resize(size(px(620.), px(220.)));
+        cx.run_until_parked_with_frame();
+        let mut shown = |ids: &[u8]| {
+            let paths = ids.to_vec();
+            list.update(cx, |list, cx| list.tree.update(cx, |tree, cx| tree.select_many(paths, cx)));
+            cx.advance_clock(PAGE_DELAY);
+            cx.run_until_parked_with_frame();
+            list.read_with(cx, |list, cx| (list.shown, list.details.read(cx).content().map(AnyView::entity_id)))
+        };
+        let (first, page) = shown(&[1]);
+        assert_eq!(first, Some(1));
+        let (none, both) = shown(&[1, 2]);
+        assert_eq!(none, None);
+        assert_ne!(both, page);
+        assert_eq!(shown(&[1]), (Some(1), page));
+        // They have none, so the first one's shows.
+        assert_eq!(shown(&[2, 3]).0, Some(2));
+        assert_eq!(*together.borrow(), [vec![1, 2], vec![2, 3]]);
     }
 }

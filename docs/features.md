@@ -427,6 +427,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     press closes it, on its own cell without doing anything else.
   - Cells whose list opens over them by one click (`CellList::over_cell`, `JBComboBoxTableCellEditorComponent`), which nothing uses yet: the
     list has the focus and a tick at the cell's value, and can be made at least as wide as the cell. The cell is empty meanwhile.
+  - Cells edited in combo boxes (`CellCombo`), whose values are chosen only or typed too. A box has a border that shows the focus, or what
+    is wrong with the value, or none (`ComboBoxCellEditor`). One click on a cell to choose in opens the list, on one to type in only at
+    the arrow. Choosing a value ends the editing: a press on it, Enter or Space, a letter, Home, End and the page keys. Down opens the
+    list, Tab goes on to the next cell. Edit Template Variables has them, without a border.
   - Cells whose text has an error or a warning: its icon at the right, its message above the cell under the mouse; while it is edited
     also a red or yellow frame, until the text changes.
   - Cells with check boxes; the grid, the border of the cell with the focus, the hint of a cut-off
@@ -446,11 +450,15 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   before and after it is corrected; Git Remotes. The same pixels.
 - **Checked** too, in both Islands themes: the list over a cell, its two widths, and the cell with and without it; the entries to tick, several selected, with a header, after Space, and a check box with the
   focus: the same pixels. **Not checked:** the border of such a check box on Windows and Linux, which is the theme's there.
+- **Checked** too, in both Islands themes: combo boxes in cells, both kinds with and without a border, with the focus, an error and a
+  warning, in low and high rows, and their lists: the same pixels. A test has the reference's answers to the keys and to presses.
 - **Checked** too, in both Islands themes: cells with messages and with lists, selected, focused and edited, the lists themselves and
   where the messages are. The same pixels.
 - **Checked** too, in both Islands themes: rows that open into editors, closed, selected and open: the same pixels. A test has the
   reference's answers to the keys and to presses.
 - **Differs:**
+  - Escape in a combo box in a cell gives the old value back, where in IntelliJ it closes the dialog (see fork-candidates). A value that
+    isn't among those to choose stays until another is chosen; IntelliJ shows the first one instead, and sets it.
   - While a row opens, its fields are cut off at the row's end; IntelliJ squeezes them.
   - A cell whose list is open keeps its text; IntelliJ's sometimes goes blank (see fork-candidates).
   - In File Nesting IntelliJ leaves OK grey after an error for good; Jolt enables it once the error is gone.
@@ -459,8 +467,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Space ticks the focused check box; in the reference it did nothing.
 - **Checked** against the reference: the line in both Islands themes, its place at each row; the rows that a drag in one-row and
   several-row tables selects, inside the table, beside it and below it.
-- **Missing:** File Nesting's default rules, which IntelliJ's plugins supply; a combo box as a cell's editor that shows an error
-  around itself.
+- **Missing:** File Nesting's default rules, which IntelliJ's plugins supply.
 - **Not checked:** dragging rows with a real mouse; a list and a message at their cell on screen; whether the letter that opens a row
   goes to its field in IntelliJ; the page keys in each table (a unit test has the reference's rows and scroll
   places).
@@ -840,7 +847,8 @@ In `jolt-ui`; nothing in Jolt uses them yet.
     a text in the middle while there is no page.
   - `master_details` (`MasterDetailsComponent`): a tree of named items, with groups, and the page of the selected one beside it. Its
     actions are in the toolbar over the tree, in the tree's menu and on keys; an action can offer a list to choose from. A page is made
-    when it first shows, and shows 100 ms after a key selected its item, or at once on a click. After a deletion the next item is
+    when it first shows, and shows 100 ms after a key selected its item, or at once on a click. Several selected items can have a page
+    together, or else the first one's shows. After a deletion the next item is
     selected. Items are added by the order of their names. The check for empty and double names, and the names of an item and its groups
     to find it again.
   - `named_page` (`NamedConfigurable`): the item's name over its settings. An empty name gets a wavy line under the label with a tooltip,
@@ -849,8 +857,8 @@ In `jolt-ui`; nothing in Jolt uses them yet.
     the items changed, to apply them or go back.
   - The dialog that asks for a text can have the question mark at its left (`InputDialogOptions::question`).
   - The buttons after the usual ones over a list can have a shortcut, which their tooltip shows, and a popup (`ExtraAction`).
-- **Missing:** the project's icon in the banner (`forProject`), going back and forward between the items (`History`), a page for several
-  selected items (`updateMultiSelection`).
+- **Missing:** the project's icon in the banner (`forProject`), which nothing in IntelliJ sets, and going back and forward between the
+  items (`History`), which needs the Settings dialog's own Back and Forward.
 - **Checked** against the reference in Islands Light and Dark: the banner with a path, with links and with no page; the list with an item
   that can be renamed and one that can't, the focused name field, an empty name, no items, icons: no difference. The dialog's icon has
   only different edges. Adding, renaming, copying, deleting, groups, names and paths in unit tests.

@@ -10,7 +10,7 @@ use gpui::{App, AppContext as _, Context, Entity, Focusable, IntoElement, Render
 use jolt_editor::live_templates::{TemplateVariable, is_variable_name, macro_names};
 use jolt_ui::checkbox;
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
-use jolt_ui::editable_table::{CellKind, EditableModel, EditableTable};
+use jolt_ui::editable_table::{CellCombo, CellKind, EditableModel, EditableTable};
 use jolt_ui::table::{Table, TableColumn};
 use jolt_ui::toolbar_decorator::{DecoratorButton, ToolbarDecorator};
 
@@ -37,7 +37,7 @@ impl EditableModel for Variables {
 
     fn kind(&self, column: usize) -> CellKind {
         match column {
-            EXPRESSION => CellKind::Combo(self.1.clone()),
+            EXPRESSION => CellKind::Combo(CellCombo::new(self.1.clone()).editable().without_border()),
             SKIP => CellKind::CheckBox,
             _ => CellKind::Text,
         }

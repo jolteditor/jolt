@@ -70,6 +70,17 @@ fn places(names: &[&str], has_icon: bool, selected: &str, window: &mut Window, c
         let create = move || Place { name: String::new(), has_icon };
         let settings = |_: &Entity<NamedItems<Place>>, _, _: &mut Window, cx: &mut App| cx.new(|_| Label(10., Some(4))).into();
         let mut items = NamedItems::new(items, texts, create, settings, window, cx);
+        // Several selected ones have a page of their own.
+        items.master().clone().update(cx, |list, _| {
+            list.set_page_of_several(|ids, _, cx| {
+                let page = cx.new(|cx| {
+                    let mut page = DetailsComponent::new(false);
+                    page.set_empty_text(format!("{} items are selected", ids.len()), cx);
+                    page
+                });
+                Some(page.into())
+            });
+        });
         items.select(selected, window, cx);
         items
     })

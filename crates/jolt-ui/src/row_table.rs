@@ -129,10 +129,10 @@ impl RowTable {
             if let TableEvent::RowsExchanged(row, other) = *event {
                 this.model.borrow_mut().exchange_rows(row, other);
             }
-            if let TableEvent::CellPressed(row, ..) = *event {
+            if let TableEvent::CellPressed(row, _, _, at) = *event {
                 let this = cx.entity();
                 cx.defer(move |cx| {
-                    cx.with_window(this.entity_id(), |window, cx| this.update(cx, |this, cx| this.pressed(row, window, cx)));
+                    cx.with_window(this.entity_id(), |window, cx| this.update(cx, |this, cx| this.pressed(row, at, window, cx)));
                 });
             }
             cx.notify();
@@ -159,13 +159,13 @@ impl RowTable {
     }
 
     /// `editCellAt` by a press.
-    fn pressed(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn pressed(&mut self, row: usize, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if self.edited_row() == Some(row) || !self.table.read(cx).is_enabled() {
             return;
         }
         // `BasicTableUI.mouseDragged` selects nothing while a row is edited.
         self.table.update(cx, |table, _| table.stop_selecting());
-        let x = f32::from(window.mouse_position().x - self.table.read(cx).cell_bounds(row, 0, cx).left());
+        let x = f32::from(at.x - self.table.read(cx).cell_bounds(row, 0, cx).left());
         self.edit(row, Some(x), window, cx);
     }
 
