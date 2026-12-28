@@ -3023,6 +3023,29 @@ mod tests {
         }
     }
 
+    /// The key hides what is under the pointer, until files come over the window.
+    #[gpui::test]
+    fn files_can_be_dropped_after_a_key(cx: &mut gpui::TestAppContext) {
+        let (tree, mut cx) = rows(true, cx);
+        let cx = &mut cx;
+        tree.update(cx, |tree, _| tree.set_dragging(Dragging::new(|_, _| true, |_, _, _| true).with_files(|_| None)));
+        let dropped = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = dropped.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&tree, move |_, drop: &FilesDrop<usize>, _| seen.borrow_mut().push((drop.paths.clone(), drop.target)))
+        });
+        cx.run_until_parked_with_frame();
+        let (origin, layout) = tree.read_with(cx, |tree, _| (tree.viewport().origin, tree.layout()));
+        let position = origin + gpui::point(px(60.), px(layout.inset_top + 2.5 * layout.row_height));
+        let files = vec![std::path::PathBuf::from("a.txt")];
+        cx.simulate_keystrokes("a");
+        cx.simulate_event(gpui::FileDropEvent::Entered { position, paths: gpui::ExternalPaths(files.iter().cloned().collect()) });
+        cx.run_until_parked_with_frame();
+        cx.simulate_event(gpui::FileDropEvent::Submit { position });
+        cx.run_until_parked_with_frame();
+        assert_eq!(*dropped.borrow(), [(files, 2)]);
+    }
+
     #[gpui::test]
     fn a_dragged_row_goes_into_and_beside_others(cx: &mut gpui::TestAppContext) {
         use crate::{DropPlace, RowDrops};

@@ -7,7 +7,7 @@
 //! Files dropped on editors, their tabs or the empty area, from the Project view or another program: they open there.
 
 use super::*;
-use gpui::{Div, Stateful};
+use gpui::{Div, ExternalPaths, Stateful};
 
 impl EditorArea {
     /// Lets files be dropped on a group's `pane`.
@@ -16,8 +16,8 @@ impl EditorArea {
         let pane = jolt_ui::tree::takes_rows(pane, move |paths: &[PathBuf], window, cx| {
             area.update(cx, |area, cx| area.open_dropped(paths, side, window, cx)).ok();
         });
-        jolt_ui::file_drop::on_files_dropped(pane, move |paths, window, cx| {
-            external.update(cx, |area, cx| area.open_dropped(paths, side, window, cx)).ok();
+        pane.on_drop(move |files: &ExternalPaths, window, cx| {
+            external.update(cx, |area, cx| area.open_dropped(files.paths(), side, window, cx)).ok();
         })
     }
 

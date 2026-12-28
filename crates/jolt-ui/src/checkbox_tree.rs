@@ -162,10 +162,11 @@ impl<T: TreeId> gpui::Focusable for CheckboxTree<T> {
     }
 }
 
-/// The colour of a row's text (`Tree.foreground`), the selection's while selected.
+/// The colour of a row's text (`UIUtil.getTreeForeground`), the selection's while selected.
 pub fn foreground(state: &crate::tree::CellState, cx: &App) -> gpui::Hsla {
-    let key = if state.selected && state.focused { "Tree.selectionForeground" } else { "Tree.foreground" };
-    cx.theme().color_or(key, 0xDFE1E5)
+    use crate::current_theme::tree;
+    let theme = cx.theme();
+    if state.selected { tree::selection_foreground(theme, state.focused) } else { tree::foreground(theme) }
 }
 
 /// `ColoredTreeCellRenderer.append`: a fragment's own colour, which some themes leave out of a focused selection.

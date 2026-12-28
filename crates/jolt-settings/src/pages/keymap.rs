@@ -924,7 +924,7 @@ fn shortcuts_cell(
     let theme = cx.theme();
     let foreground = jolt_ui::current_theme::tree::foreground(theme);
     let color = if selected && focused {
-        theme.color_chain(&["Tree.selectionForeground", "Tree.foreground", "Label.foreground"], 0xDFE1E5)
+        jolt_ui::current_theme::tree::selection_foreground(theme, true)
     } else if data.changed && !selected {
         // `PlatformColors.BLUE`.
         theme.color_or("Tree.modifiedItemForeground", if theme.is_dark() { 0x589DF6 } else { 0x0000FF })

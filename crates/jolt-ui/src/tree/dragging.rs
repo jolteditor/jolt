@@ -482,8 +482,8 @@ impl<T: TreeId> Tree<T> {
             let paths = (!cfg!(target_os = "macos")).then(|| event.drag(cx).paths().to_vec());
             this.dragged_over(event.event.position, DraggedOver::Files(paths.as_deref()), window, cx);
         });
-        let files_dropped = cx.listener(|this, paths: &[PathBuf], window, cx| {
-            this.files_dropped(paths.to_vec(), UiSettings::copies_files(window, cx), window, cx);
+        let files_dropped = cx.listener(|this, files: &ExternalPaths, window, cx| {
+            this.files_dropped(files.paths().to_vec(), UiSettings::copies_files(window, cx), window, cx);
         });
         // The rows of another tree are files too (`FileCopyPasteUtil.getFileListFromAttachedObject`).
         let others_over = cx.listener(|this, event: &DragMoveEvent<DragRows<PathBuf>>, window, cx| {
@@ -502,7 +502,7 @@ impl<T: TreeId> Tree<T> {
             .on_drag_move(rows_over)
             .on_drop(rows_dropped)
             .when(dragging.files.is_some() || dragging.place_at.is_some(), |element| {
-                crate::file_drop::on_files_dropped(element.on_drag_move(files_over), files_dropped)
+                element.on_drag_move(files_over).on_drop(files_dropped)
             })
             .when(dragging.place_at.is_some() && !has_paths, |element| element.on_drag_move(others_over).on_drop(others_dropped))
             .on_modifiers_changed(cx.listener(|this, _, window, cx| {

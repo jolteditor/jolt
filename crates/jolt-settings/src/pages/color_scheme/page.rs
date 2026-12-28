@@ -132,7 +132,7 @@ fn find(nodes: &[TreeNode<Node>], options: &'static [SchemeOption], name: &str) 
 fn cell(row: &TreeRow<Node>, state: &CellState, options: &'static [SchemeOption], changed: &HashSet<Node>, cx: &App) -> ColoredCell {
     let theme = cx.theme();
     let color = match state.selected {
-        true if state.focused => theme.color_chain(&["Tree.selectionForeground", "Tree.foreground", "Label.foreground"], 0xDFE1E5),
+        true if state.focused => jolt_ui::current_theme::tree::selection_foreground(theme, true),
         false if changed.contains(&row.id) => modified_foreground(cx),
         _ => jolt_ui::current_theme::tree::foreground(theme),
     };

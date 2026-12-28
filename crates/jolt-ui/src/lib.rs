@@ -57,7 +57,6 @@ pub mod expand_stripe_button;
 pub mod expandable_field;
 pub mod expandable_items;
 pub mod field_extensions;
-pub mod file_drop;
 pub mod filter_component;
 pub mod finder_panel;
 pub mod floating_menu_bar;
