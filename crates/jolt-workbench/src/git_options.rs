@@ -321,7 +321,8 @@ pub(crate) fn command_label(text: &'static str, x: f32, width: f32, cx: &App) ->
 /// `CmdLabel.addComponent`'s gap before each component after the text.
 pub(crate) const CMD_COMPONENT_GAP: f32 = CMD_TEXT_X;
 
-/// The flat combo boxes of a command's field: one with lines all round (a remote's), and the last
-/// one, open at the left, with room for its focus at the right (a branch's).
+/// The flat combo boxes of a command's field: one with lines all round (a remote's), and the last one, with room for its
+/// focus at the right (a branch's). Beside a remote's, whose line divides them, that is open at the left.
 pub(crate) const MIDDLE_FIELD: Flat = Flat { outer: (2., 0., 2., 0.), left: true, right: true };
-pub(crate) const LAST_FIELD: Flat = Flat { outer: (2., 0., 2., 2.), left: false, right: true };
+pub(crate) const LAST_FIELD: Flat = Flat { outer: (2., 0., 2., 2.), left: true, right: true };
+pub(crate) const AFTER_REMOTE: Flat = Flat { left: false, ..LAST_FIELD };

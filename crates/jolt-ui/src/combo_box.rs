@@ -1869,7 +1869,8 @@ impl Render for ComboBox {
                                 .absolute()
                                 .left(px(left))
                                 .top(px(top))
-                                .w(px(width - arrow_width - left - right + flat.map_or(0., |flat| flat.outer.3)))
+                                // `rectangleForCurrentValue` takes the left inset off the arrow button's width, which has the right one.
+                                .w(px(width - arrow_width - left - right + flat.map_or(0., |flat| flat.outer.1)))
                                 .h(height)
                                 .child(editor.draw()),
                         )

@@ -23,7 +23,7 @@ use jolt_ui::combo_box::ComboBox;
 use jolt_ui::validation_popup::ValidationTooltip;
 use jolt_ui::{ActiveTheme, FontMetrics};
 
-use crate::git_options::{GAP, GitOption, Options, render_command, row_height};
+use crate::git_options::{GAP, GitOption, LAST_FIELD, Options, render_command, row_height};
 use crate::pull_dialog::{branch_cell, branch_field, matching_item, observe_field, validate_branch};
 
 /// `CmdLabel`'s width for "git merge" (`JBDimension(100, …)`).
@@ -132,7 +132,8 @@ impl MergeDialog {
             .or_else(|| tracked_name.filter(|name| branches.contains(name)))
             .or_else(|| branches.first().cloned())
             .unwrap_or_default();
-        let branch = branch_field(branches.iter().map(|b| SharedString::from(b.clone())).collect(), &preselected, &root, window, cx);
+        let branch =
+            branch_field(branches.iter().map(|b| SharedString::from(b.clone())).collect(), &preselected, LAST_FIELD, &root, window, cx);
         observe_field(&branch, cx);
         if let Some(editor) = editor_of(&branch, cx) {
             editor.update(cx, |field, cx| field.select_all(cx));

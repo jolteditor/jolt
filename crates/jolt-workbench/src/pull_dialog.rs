@@ -21,7 +21,7 @@ use jolt_ui::combo_box::{ComboBox, ComboBoxEvent, Flat};
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts};
 use jolt_ui::validation_popup::ValidationTooltip;
 
-use crate::git_options::{GitOption, LAST_FIELD, MIDDLE_FIELD, Options, render_command, row_height};
+use crate::git_options::{AFTER_REMOTE, GitOption, LAST_FIELD, MIDDLE_FIELD, Options, render_command, row_height};
 
 /// `CmdLabel`'s width for "git pull" (`JBDimension(85, …)`).
 const CMD_WIDTH: f32 = 85.;
@@ -174,7 +174,8 @@ impl PullDialog {
         });
         let remote_width = remote.read(cx).preferred_width(window, cx).max(REMOTE_MIN_WIDTH);
         remote.update(cx, |combo, _| combo.set_width(remote_width));
-        let branch = branch_field(names.iter().map(|n| SharedString::from(n.clone())).collect(), &preselected, &root, window, cx);
+        let branch =
+            branch_field(names.iter().map(|n| SharedString::from(n.clone())).collect(), &preselected, AFTER_REMOTE, &root, window, cx);
         let shortcut = ActionShortcuts::text(REFRESH, cx).filter(|text| !text.is_empty()).unwrap_or(FETCH_SHORTCUT.1.into());
         branch.update(cx, |combo, _| combo.set_popup_hint(Some(format!("Press {shortcut} to update branches").into())));
         cx.subscribe(&remote, |this, _, _: &ComboBoxEvent, cx| this.update_branches(cx)).detach();
@@ -341,11 +342,12 @@ impl PullDialog {
 pub(crate) fn branch_field<V: 'static>(
     items: Vec<SharedString>,
     text: &str,
+    flat: Flat,
     root: &std::path::Path,
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> Entity<ComboBox> {
-    completed_field(items, text, "Specify branch", LAST_FIELD, root, window, cx)
+    completed_field(items, text, "Specify branch", flat, root, window, cx)
 }
 
 /// `ComboBoxWithAutoCompletion` as the dialogs make it: editable, with a placeholder, the items like what is typed suggested.

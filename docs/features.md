@@ -497,8 +497,7 @@ Remotes, Actions on Save. The Git log has no header and drags its columns over i
 - **Works:** the keymap's shortcuts for the caret (`TableActions`): on macOS ⌃N and ⌃P as Down and Up, ⌃F and ⌃B as Right and Left,
   ⌥← and ⌥→ to the first and last cell, ⌘↑ and ⌘↓ to the first and last row.
 - **Checked** the keys against a plain table in the reference, in a unit test: Tab, ⇧Tab, Left, Right, End, from no cell, at the
-  ends and with two rows selected; Home, End, Enter and ⇧Enter.
-- **Not checked:** ⌃Tab in Jolt's dialogs.
+  ends and with two rows selected; Home, End, Enter and ⇧Enter. ⌃Tab and ⌃⇧Tab in the Git Remotes dialog.
 
 #### Tabbed panes
 
@@ -806,7 +805,9 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
   - The list's menu, tips and settings are the editor's.
 - **Checked** against the reference: Merge (dark and light), Pull, Rebase (with `--onto` and `--root`) and Rename (dark and
   light): texts typed step by step, undone and chosen, the list's place, size and pixels, its menu; the selection and the caret.
-- **Not checked:** a text longer than the field; a blank typed alone; the list's edges on screen; Linux and Windows.
+  A name longer than the field: how far it scrolls at each of its 84 places of the caret, and the fields without the focus in Merge, Pull
+  and Rebase. What a blank lists, alone and after 12 texts.
+- **Not checked:** the list's edges on screen; Linux and Windows.
 
 #### Validation tooltips
 
