@@ -533,9 +533,11 @@ impl RenderOnce for ActionToolbar {
                     cx.notify();
                 });
             }
+            // `AutoLayoutStrategy`: without the height for its insets, the buttons still start below the upper one.
+            let is_low = !vertical && self.insets_x.is_none() && height < popup_height;
             let render = |item: Item, window: &mut Window, cx: &mut App| match vertical {
                 true => item.render(true, window, cx),
-                false => item.render_in(height, window, cx),
+                false => item.render_in(if is_low { BUTTON_HEIGHT } else { height }, window, cx),
             };
             let mut row: Vec<AnyElement> = left[..visible].iter().cloned().map(|item| render(item, window, cx)).collect();
             if overflows {
@@ -587,8 +589,6 @@ impl RenderOnce for ActionToolbar {
                 row.extend(right.iter().cloned().map(|item| render(item, window, cx)));
             }
             let toolbar = div().size_full().relative().overflow_hidden().pl(px(inset_left)).pr(px(inset_right)).flex().items_center();
-            // `AutoLayoutStrategy`: without the height for its insets, the buttons still start below the upper one.
-            let is_low = !vertical && self.insets_x.is_none() && height < popup_height;
             let toolbar = toolbar.when(is_low, |toolbar| toolbar.items_start().pt(px(own_insets.top)));
             let moved = state.clone();
             toolbar.when(vertical, |d| d.pt(px(own_insets.top)).pb(px(own_insets.bottom)).flex_col()).children(row).when(
