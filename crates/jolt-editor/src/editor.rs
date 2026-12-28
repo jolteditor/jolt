@@ -4758,7 +4758,7 @@ impl Render for Editor {
         let fragment = self.render_fragment(window, cx);
         let icon_tooltip = self.render_icon_tooltip(window, cx);
         let stripe_cursor = if self.stripe_hover.hand { gpui::CursorStyle::PointingHand } else { gpui::CursorStyle::Arrow };
-        let main = div()
+        let main = jolt_ui::text_drag::takes_external(div())
             .id("editor")
             .track_focus(&self.focus_handle)
             // The theme's scheme colors the island the editor is in.

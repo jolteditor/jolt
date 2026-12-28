@@ -11,11 +11,11 @@ use gpui::{
     A11yCallbacks, Bounds, Capslock, Decorations, DispatchEventResult, DisplayId, DrawOutcome, ExternalDragPayload, FileDropEvent,
     ForegroundExecutor, GpuSpecs, KeyDownEvent, KeybindingKeystroke, Modifiers, NativeViewId, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, Scene,
-    ScrollDelta, Size, TextInputConfiguration, TextInputStateChange, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    ScrollDelta, Size, TextDrag, TextInputConfiguration, TextInputStateChange, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
     WindowControlArea, WindowControls, WindowInsets, WindowParams, WindowVisibility, px,
 };
 use jolt_ui::application_activation::WindowActivation;
-use jolt_ui::ide_scale::{self, factor, from_screen, to_screen};
+use jolt_ui::ide_scale::{self, area_to_screen, factor, from_screen, to_screen};
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle};
 
 type Resized = Box<dyn FnMut(Size<Pixels>, f32)>;
@@ -118,7 +118,10 @@ fn unscaled_input(mut input: PlatformInput) -> PlatformInput {
             &mut event.position
         }
         PlatformInput::FileDrop(
-            FileDropEvent::Entered { position, .. } | FileDropEvent::Pending { position } | FileDropEvent::Submit { position },
+            FileDropEvent::Entered { position, .. }
+            | FileDropEvent::TextEntered { position, .. }
+            | FileDropEvent::Pending { position }
+            | FileDropEvent::Submit { position },
         ) => position,
         _ => return input,
     };
@@ -358,6 +361,14 @@ impl PlatformWindow for ScaledWindow {
     }
 
     // In the system's units already (`ide_scale::handle_input`).
+    fn start_external_drag(&self, payload: &ExternalDragPayload) -> bool {
+        let mut payload = payload.clone();
+        if let ExternalDragPayload::Text(TextDrag { image: Some(image), .. }) = &mut payload {
+            image.bounds = area_to_screen(image.bounds);
+        }
+        self.inner().start_external_drag(&payload)
+    }
+
     fn update_ime_position(&self, bounds: Bounds<Pixels>) {
         self.inner().update_ime_position(bounds)
     }
@@ -508,7 +519,6 @@ impl PlatformWindow for ScaledWindow {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         fn request_decorations(&self, decorations: gpui::WindowDecorations);
         fn can_start_external_drag(&self) -> bool;
-        fn start_external_drag(&self, payload: &ExternalDragPayload) -> bool;
         fn start_window_resize(&self, edge: ResizeEdge);
         fn window_decorations(&self) -> Decorations;
         fn window_controls(&self) -> WindowControls;

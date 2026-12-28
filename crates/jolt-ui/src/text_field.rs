@@ -1479,7 +1479,7 @@ impl Render for TextField {
                 .size_full()
                 .overflow_hidden()
                 .when(enabled, |field| {
-                    Self::takes_drops(&cx.entity(), field)
+                    text_drag::takes_external(Self::takes_drops(&cx.entity(), field))
                         .key_context("Editor")
                         .track_focus(&self.focus_handle)
                         // `BasicTextUI`: the text cursor.
@@ -2029,6 +2029,47 @@ mod tests {
         drag((3., 64.), cx);
         release((3., 64.), cx);
         assert!(shown(cx).0.starts_with("Xhello"));
+    }
+
+    #[gpui::test]
+    fn takes_text_from_other_programs(cx: &mut TestAppContext) {
+        let (field, mut cx) = line("hello world", cx);
+        let cx = &mut cx;
+        field.update(cx, |field, cx| field.select_range(2, 5, cx));
+        cx.run_until_parked_with_frame();
+        let shown = |cx: &VisualTestContext| {
+            let (_, caret, selection) = state(&field, cx);
+            (field.read_with(cx, |field, _| field.text().to_string()), caret, selection)
+        };
+        let at = |(x, y): (f32, f32)| point(px(x), px(y));
+        let entered = |to, cx: &mut VisualTestContext| {
+            cx.simulate_event(gpui::FileDropEvent::TextEntered { position: at(to), text: gpui::ExternalText("one\r\ntwo".into()) });
+            cx.run_until_parked_with_frame();
+        };
+        let over = (60., 64.);
+        entered(over, cx);
+        let place = state(&field, cx).1;
+        assert_eq!(shown(cx), ("hello world".into(), place, (place, place)));
+        assert_ne!(place, 5);
+        cx.simulate_event(gpui::FileDropEvent::Exited);
+        cx.run_until_parked_with_frame();
+        assert_eq!(shown(cx), ("hello world".into(), 5, (2, 5)), "it left the window");
+        assert!(cx.update(|_, cx| text_drag::dragged(cx).is_none()));
+
+        // Dropped on nothing.
+        entered(over, cx);
+        cx.simulate_event(gpui::FileDropEvent::Pending { position: at((60., 150.)) });
+        cx.simulate_event(gpui::FileDropEvent::Submit { position: at((60., 150.)) });
+        cx.run_until_parked_with_frame();
+        assert_eq!(shown(cx), ("hello world".into(), 5, (2, 5)));
+        assert!(cx.update(|_, cx| text_drag::dragged(cx).is_none()));
+
+        entered(over, cx);
+        cx.simulate_event(gpui::FileDropEvent::Submit { position: at(over) });
+        cx.run_until_parked_with_frame();
+        let text = format!("{}one two{}", &"hello world"[..place], &"hello world"[place..]);
+        assert_eq!(shown(cx), (text, place + 7, (place, place + 7)));
+        assert!(cx.update(|_, cx| text_drag::dragged(cx).is_none()));
     }
 
     #[gpui::test]

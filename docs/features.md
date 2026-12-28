@@ -677,11 +677,10 @@ implementations have them.
   ⌥↑, what is remembered, the list's place. Not checked: the list on screen.
   The completion of a path to a file on the Git page, light: the same entries, order, size and selection as in the reference, for a
   folder with hidden, ignored and linked files. Not checked: Windows' hidden files.
-- **Works:** text dragged from an editor of the same window can be dropped in a field (`text_drag.rs`), where the caret shows the place.
-  It goes there selected, with the focus, and away from the editor unless it is copied (⌘, Ctrl elsewhere). Checked against five steps of
-  each kind of field in the reference, and in the app with the find bar.
-- **Missing:** dropping text dragged from another window or program (gpui tells only of files); field tooltips (but for the settings'
-  search).
+- **Works:** text dragged from an editor or from another program can be dropped in a field (`text_drag.rs`), where the caret shows the
+  place. It goes there selected, with the focus, and away from the editor unless it is copied (⌘, Ctrl elsewhere). Checked against five
+  steps of each kind of field in the reference, and in the app with the find bar; from other programs by tests.
+- **Missing:** field tooltips (but for the settings' search).
 
 #### Combo boxes
 
@@ -1539,8 +1538,10 @@ Settings are one.
     several where the language joins them; copying from a string unescapes.
   - Each caret pastes what the same caret copied, else a line each.
   - Dragging the selected text moves it, or copies it with ⌘ (Ctrl elsewhere): within an editor, to another one of the
-    window, and between the halves of a split. An outline follows the pointer and the caret shows the place; Escape cancels.
-    Can be turned off.
+    window, and between the halves of a split. The caret shows the place, and on macOS an outline follows the pointer; Escape
+    cancels. Can be turned off.
+  - Once the mouse leaves the window the system takes the text on, to other windows of Jolt and, as a copy, to other programs
+    (not on X11). Text that other programs drag goes into an editor in the same way.
   - Moves by words stop where Settings > Editor > General > Caret Movement has it: at words' starts, ends or both, and at
     line breaks or not.
   - Cut to Line End (⌃K) and the other kill ring actions; cuts in a row join in the clipboard.
@@ -1577,7 +1578,8 @@ Settings are one.
   the find bar only in Jolt. The names in the Edit menu after 59 changes and 33 completed statements: the same.
 - **Checked:** overwrite mode and sticky selection against the reference: 950 random runs of actions and keys in plain text and Java; the caret's looks in 7 places, light and dark
   and with the block caret on; 16 clicks and drags with sticky selection; a letter typed with the suggestions open.
-- **Not checked:** these with several carets; dragging over wrapped or folded lines; the outline against the reference.
+- **Not checked:** these with several carets; dragging over wrapped or folded lines; the outline against the reference; text
+  dragged to and from other programs with a real mouse on any system (tests and the debug port's `textdrag` on macOS only).
 - **Differs:**
   - In overwrite mode Enter never changes a line; IntelliJ still closes an open `{` there.
   - With sticky selection Cut cuts, Start New Line leaves the text alone, and a double click selects up to the word's end. In
@@ -1592,7 +1594,9 @@ Settings are one.
   - Fill Paragraph in Markdown, Python and other code.
   - Breakpoints on line numbers, and the option for it; the gutter's clicks count on them.
   - The advanced setting that undoes the text at once, wherever the caret is.
-  - Dragging text to and from other apps and other windows; the outline sliding back after a drop that did nothing.
+  - Dragging text to other programs on X11, which gpui can't yet. Moving it there, which IntelliJ offers and few programs take.
+  - A drag that hasn't left its window: over another window in front of that; the outline sliding back after a drop that did nothing.
+  - The pointer's plus sign for a copy, which macOS also shows over another window of Jolt that the text moves to.
   - Colors with copied text on Linux and Windows (the clipboard gets plain text); colors in text dragged or pasted.
   - Java's text blocks when pasting. Python's own rules: splitting strings and expressions on Enter, `self` for a method, a
     docstring's parameters, pasting and joining lines, and their settings page.

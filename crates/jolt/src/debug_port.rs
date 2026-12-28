@@ -354,6 +354,11 @@ impl State {
                     };
                     window.dispatch_event(PlatformInput::FileDrop(event), cx);
                 }
+                // textdrag X Y TEXT: text from another program; then as files, with filedrag X Y, filedrop and filedragend.
+                "textdrag" => {
+                    let text = gpui::ExternalText(args.get(2..).unwrap_or_default().join(" ").replace("\\n", "\n"));
+                    window.dispatch_event(PlatformInput::FileDrop(gpui::FileDropEvent::TextEntered { position: at()?, text }), cx);
+                }
                 // down|up|click X Y [COUNT] [right|middle|back|forward]
                 "down" | "up" | "click" => {
                     let position = at()?;

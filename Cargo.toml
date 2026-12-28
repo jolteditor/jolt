@@ -31,9 +31,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 dunce = "1"
 env_logger = "0.11"
 # Our fork, for what gpui lacks: see "Our gpui" in docs/architecture.md.
-gpui = { git = "https://github.com/jolteditor/gpui", rev = "be991dabf20a7d139050e4d0e010ce1a953500e6" }
+gpui = { git = "https://github.com/jolteditor/gpui", rev = "66e1c7c528a1c7a435adb2e8537364c69ceb8f96" }
 # Without `wayland` and `x11`, the Linux build is headless: it runs but opens no window.
-gpui_platform = { git = "https://github.com/jolteditor/gpui", rev = "be991dabf20a7d139050e4d0e010ce1a953500e6", features = ["font-kit", "wayland", "x11"] }
+gpui_platform = { git = "https://github.com/jolteditor/gpui", rev = "66e1c7c528a1c7a435adb2e8537364c69ceb8f96", features = ["font-kit", "wayland", "x11"] }
 indexmap = "2"
 log = "0.4"
 roxmltree = "0.21"

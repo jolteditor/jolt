@@ -3,9 +3,9 @@
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorImpl.java (processMousePressed, processMouseDragged, handleDrop)
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorTransferHandler.java
 
-//! Dragging the selected text to another place, or to another editor of the window.
+//! Dragging the selected text to another place, to another editor or to another program, and text from there to an editor.
 
-use gpui::{MouseUpEvent, canvas};
+use gpui::{ImageFrame, MouseUpEvent, RenderImage, Rgba, Size, canvas};
 use jolt_ui::drag_image::{DragLook, DragWindow};
 use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::text_drag::{self, TextDrag};
@@ -24,6 +24,8 @@ pub(super) struct Kept {
     /// Where on the window.
     point: Point<Pixels>,
     dragged: bool,
+    /// The part of the selection in view, there too, once it is dragged. Shown on macOS only, as in `exportAsDrag`.
+    outline: Option<Bounds<Pixels>>,
 }
 
 /// `createOutlineImage`.
@@ -49,6 +51,23 @@ impl Render for Outline {
         )
         .size_full()
     }
+}
+
+/// [`Outline`] of `size` as an image, for the system.
+fn outline_image(size: Size<Pixels>, scale: f32) -> Option<RenderImage> {
+    let device = |length: f32| (length * scale).round() as u32;
+    let (width, height) = (device(size.width.into()).max(1), device(size.height.into()).max(1));
+    let (right, bottom) = (width.saturating_sub(device(1.)), height.saturating_sub(device(1.)));
+    let stroke = device(OUTLINE_WIDTH);
+    let gray = Rgba::from(jolt_ui::color_util::gray());
+    let gray = [gray.b, gray.g, gray.r, gray.a].map(|part| (part * 255.).round() as u8);
+    let is_drawn = |x: u32, y: u32| {
+        let is_inside = x >= stroke && y >= stroke && x + stroke < right && y + stroke < bottom;
+        x < right && y < bottom && !is_inside
+    };
+    let pixels = (0..height).flat_map(|y| (0..width).flat_map(move |x| if is_drawn(x, y) { gray } else { [0; 4] })).collect();
+    let frame = ImageFrame::from_bgra(width, height, pixels, Duration::ZERO).ok()?;
+    Some(RenderImage::from_frames([frame]))
 }
 
 /// The changes that put `text`, `pasted` at `to`, there with the caret before it and it selected, and that remove it from where it was.
@@ -93,7 +112,7 @@ impl Editor {
         if at < start || at > end || at == end && after {
             return false;
         }
-        self.kept = Some(Kept { at, point: event.position, dragged: false });
+        self.kept = Some(Kept { at, point: event.position, dragged: false, outline: None });
         self.show_drop_caret(at, cx);
         true
     }
@@ -121,19 +140,25 @@ impl Editor {
             return true;
         }
         if !kept.dragged && event.position != kept.point {
-            self.kept = Some(Kept { dragged: true, ..kept });
+            let outline = if cfg!(target_os = "macos") { self.selection_outline(window, cx) } else { None };
+            self.kept = Some(Kept { dragged: true, outline, ..kept });
             // The caret of the editor that the text goes to, if another one, glides.
             self.caret_animation.borrow_mut().motion.is_dragged = true;
             self.start_text_drag(kept, window, cx);
         }
         text_drag::move_image(event.position, window, cx);
+        let outline = self.kept.and_then(|kept| kept.outline);
+        let image = |window: &Window| outline.and_then(|at| Some((outline_image(at.size, window.scale_factor())?, at)));
+        let this = cx.weak_entity();
+        let ended = move |cx: &mut App| _ = this.update(cx, |this, cx| this.release_kept(cx));
+        text_drag::leave(event.position, window, image, ended, cx);
         true
     }
 
     /// `exportAsDrag`, `createTransferable`.
     fn start_text_drag(&mut self, kept: Kept, window: &mut Window, cx: &mut Context<Self>) {
         let (start, end) = self.selected_chars();
-        let outline = self.selection_outline(window, cx);
+        let outline = self.kept.and_then(|kept| kept.outline);
         let image = outline.map(|outline| {
             let look = DragLook { opacity: 1., shadow: false, radius: None };
             let content = cx.new(|_| Outline);
@@ -220,7 +245,7 @@ impl Editor {
         let to = self.char_index(at);
         let drag = text_drag::take(cx).unwrap();
         self.drop_caret = None;
-        let source = drag.source.upgrade().and_then(|source| source.downcast::<Self>().ok());
+        let source = drag.source.as_ref().and_then(|source| source.upgrade()).and_then(|source| source.downcast::<Self>().ok());
         let (start, end) = (drag.range.start, drag.range.end);
         // The other half of a split shows the same text.
         let own = source.is_some_and(|source| source == cx.entity() || Arc::ptr_eq(&source.read(cx).document, &self.document));
@@ -280,6 +305,64 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_outline_ends_a_pixel_inside_of_its_image() {
+        let image = outline_image(size(px(8.), px(7.)), 1.).expect("an image");
+        let rows: Vec<String> = image
+            .as_bytes(0)
+            .expect("its pixels")
+            .chunks(8 * 4)
+            .map(|row| row.chunks(4).map(|pixel| if pixel == [128, 128, 128, 255] { '#' } else { '.' }).collect())
+            .collect();
+        assert_eq!(rows, ["#######.", "#######.", "##...##.", "##...##.", "#######.", "#######.", "........"]);
+        let image = outline_image(size(px(8.), px(7.)), 2.).expect("an image");
+        assert_eq!(image.size(0).map(i32::from), size(16, 14));
+        assert!(outline_image(size(px(1.), px(1.)), 1.).is_some());
+    }
+
+    #[gpui::test]
+    fn takes_text_from_other_programs(cx: &mut gpui::TestAppContext) {
+        use gpui::FileDropEvent;
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let window = cx.add_window(|window, cx| Editor::new(Arc::new(Document::from_text("one\ntwo\nthree")), window, cx));
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let cx = &mut cx;
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        };
+        draw(cx);
+        let start_of = |line: usize, cx: &mut gpui::VisualTestContext| {
+            window
+                .update(cx, |editor, _, cx| {
+                    let (bounds, height) = (editor.painted.get(), editor.metrics(cx).line_height_px());
+                    let left = editor.text_left(bounds, &editor.gutter(cx), cx);
+                    point(left, bounds.top() + height * (line as f32 + 0.5) - editor.scroll.y)
+                })
+                .unwrap()
+        };
+        let read =
+            |cx: &mut gpui::VisualTestContext| window.update(cx, |editor, _, _| (editor.document.contents(), editor.drop_caret)).unwrap();
+        let (second, third) = (start_of(1, cx), start_of(2, cx));
+        let entered = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_event(FileDropEvent::TextEntered { position: second, text: gpui::ExternalText("new\r\n".into()) });
+            draw(cx);
+        };
+        entered(cx);
+        assert_eq!(read(cx), ("one\ntwo\nthree".into(), Some(Position { line: 1, column: 0 })));
+        cx.simulate_event(FileDropEvent::Pending { position: third });
+        assert_eq!(read(cx).1, Some(Position { line: 2, column: 0 }));
+        cx.simulate_event(FileDropEvent::Exited);
+        draw(cx);
+        assert_eq!(read(cx), ("one\ntwo\nthree".into(), None));
+
+        entered(cx);
+        cx.simulate_event(FileDropEvent::Submit { position: second });
+        draw(cx);
+        assert_eq!(read(cx), ("one\nnew\ntwo\nthree".into(), None));
+        assert!(cx.update(|_, cx| text_drag::dragged(cx).is_none()));
+    }
 
     #[test]
     fn moves_text_both_ways() {
