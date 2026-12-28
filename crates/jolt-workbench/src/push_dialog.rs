@@ -33,6 +33,7 @@ use jolt_ui::colored_text::{ColoredCell, Fragment, TEXT_BORDER, fragments_width}
 use jolt_ui::combo_box::ComboBox;
 use jolt_ui::current_theme::tree;
 use jolt_ui::icons::general;
+use jolt_ui::loading_decorator::{DEFAULT_DELAY, LoadingDecorator, LoadingPlace};
 use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::splitter::Splitter;
 use jolt_ui::text_icon::TextIcon;
@@ -168,6 +169,8 @@ pub(crate) struct PushDialog {
     visible: usize,
     tree: Entity<Tree<PushNode>>,
     changes_tree: Entity<ChangesTree>,
+    /// `PushLog.myChangesLoadingPane`.
+    changes_loading: Entity<LoadingDecorator>,
     menu: ContextMenu,
     /// The commits' texts for the tree's speed search (`CommitNode`'s `toString`: the short hash and
     /// the subject in parentheses).
@@ -309,6 +312,7 @@ impl PushDialog {
             visible: VISIBLE_COMMITS,
             tree,
             changes_tree,
+            changes_loading: cx.new(|cx| LoadingDecorator::new(LoadingPlace::Middle, cx).delay(DEFAULT_DELAY)),
             menu: ContextMenu::default(),
             commit_search_texts,
             commit_changes: HashMap::new(),
@@ -456,8 +460,13 @@ impl PushDialog {
         self.load_details(cx);
         if selected.is_empty() {
             self.show_changes(None, cx);
+            self.changes_loading.update(cx, |loading, cx| loading.stop(cx));
             return;
         }
+        // The changes shown stay until the others are there, and an empty tree says nothing meanwhile
+        // (`AsyncChangesTree.isEmptyTextVisible`).
+        self.changes_tree.update(cx, |tree, cx| tree.set_empty_text(None, cx));
+        self.changes_loading.update(cx, |loading, cx| loading.start(cx));
         let missing: Vec<String> =
             selected.iter().map(|commit| commit.hash.clone()).filter(|hash| !self.commit_changes.contains_key(hash)).collect();
         let repository = self.repository.clone();
@@ -480,6 +489,7 @@ impl PushDialog {
                     .last()
                     .map(|newest| (newest.hash.clone(), selected.first().and_then(|oldest| oldest.parents.first().cloned())));
                 this.show_changes(Some(zipped), cx);
+                this.changes_loading.update(cx, |loading, cx| loading.stop(cx));
             })
             .ok();
         })
@@ -779,11 +789,13 @@ impl PushDialog {
             ));
         // `hideViewerBorder`: the scroll pane keeps only its top line.
         let browser = div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .child(toolbar)
-            .child(div().flex_1().min_h_0().border_t_1().border_color(border).child(self.changes_tree.clone()));
+            .child(div().flex_1().min_h_0().border_t_1().border_color(border).child(self.changes_tree.clone()))
+            .child(self.changes_loading.clone());
         // The details under the changes while they show for one commit.
         match self.details.as_ref().filter(|_| self.show_details && single_commit) {
             Some(details) => {

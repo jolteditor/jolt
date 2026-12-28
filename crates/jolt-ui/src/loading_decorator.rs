@@ -147,6 +147,9 @@ enum Phase {
     Fading(usize, #[allow(dead_code)] Task<()>),
 }
 
+/// `ProgressUIUtil.DEFAULT_PROGRESS_DELAY_MILLIS`: the delay of most.
+pub const DEFAULT_DELAY: Duration = Duration::from_millis(300);
+
 /// Shows a [`LoadingLayer`] while something is loaded (`LoadingDecorator`).
 pub struct LoadingDecorator {
     place: LoadingPlace,
