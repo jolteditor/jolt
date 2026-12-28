@@ -180,6 +180,8 @@ pub struct JbList {
     key_hook: Option<KeyHook>,
     _keys: Option<gpui::Subscription>,
     row_height: f32,
+    /// The heights of the items' own renderers, where they differ.
+    heights: Option<Rc<dyn Fn(usize, &App) -> f32>>,
     is_height_fixed: bool,
     renderer: Box<Renderer>,
     cell_width: Option<Box<CellWidth>>,
@@ -270,6 +272,7 @@ impl JbList {
             key_hook: None,
             _keys: None,
             row_height,
+            heights: None,
             is_height_fixed: false,
             renderer: Box::new(renderer),
             cell_width: None,
@@ -442,12 +445,13 @@ impl JbList {
         }
     }
 
-    /// Where the rows end that have captions above them, from the first one's top.
+    /// Where the rows end that have captions above them or heights of their own, from the first one's top.
     fn row_ends(&self, cx: &App) -> Option<Rc<[f32]>> {
-        self.captions.as_ref()?;
-        let height = self.row_height(cx);
+        if self.captions.is_none() && self.heights.is_none() {
+            return None;
+        }
         let ends = (0..self.row_count()).scan(0., |end, row| {
-            *end += self.caption_height(row, cx) + height;
+            *end += self.caption_height(row, cx) + self.height_of(row, cx);
             Some(*end)
         });
         Some(ends.collect())
@@ -834,6 +838,18 @@ impl JbList {
         self.row_height.max(f32::from(crate::current_theme::list::row_height(cx.theme())))
     }
 
+    /// The items have heights of their own: `height` says what an item's renderer would like (`JList` without a fixed cell height), of
+    /// which a row gets at least `List.rowHeight`.
+    pub fn set_row_heights(&mut self, height: impl Fn(usize, &App) -> f32 + 'static) {
+        self.heights = Some(Rc::new(height));
+    }
+
+    /// The height of the row at a place in the list, without a caption's.
+    fn height_of(&self, row: usize, cx: &App) -> f32 {
+        let Some(heights) = &self.heights else { return self.row_height(cx) };
+        heights(self.item(row), cx).max(f32::from(crate::current_theme::list::row_height(cx.theme())))
+    }
+
     /// `JBViewport.getPreferredScrollableViewportSize` for the list in its scroll pane, `widest`
     /// being the widest row's renderer: its rows up to `VISIBLE_ROW_COUNT`, and half a row more
     /// when it has more; empty, 10 rows of `List.rowHeight` and half of one, 256 wide; with the
@@ -879,6 +895,18 @@ impl JbList {
         let row = row.min(self.row_count() - 1);
         self.select(Some(row), cx);
         self.ensure_visible(row, cx);
+    }
+
+    /// The selection's move by a key of `BasicListUI`'s, towards the end or the start.
+    fn move_to(&mut self, row: usize, forwards: bool, cx: &mut Context<Self>) {
+        if self.row_count() == 0 {
+            return;
+        }
+        let row = row.min(self.row_count() - 1);
+        self.select(Some(row), cx);
+        let mut viewport = self.viewport(cx);
+        viewport.scroll_to_moved_row(row as isize, forwards);
+        self.scroll_to(viewport.offset);
     }
 
     /// The keys the speed search takes while it shows.
@@ -956,28 +984,28 @@ impl JbList {
         if self.is_found("up", cx) {
             return;
         }
-        self.select_visible(self.selection.lead().map_or(0, |row| row.saturating_sub(1)), cx);
+        self.move_to(self.selection.lead().map_or(0, |row| row.saturating_sub(1)), false, cx);
     }
 
     fn select_next(&mut self, _: &SelectNextRow, _: &mut Window, cx: &mut Context<Self>) {
         if self.is_found("down", cx) {
             return;
         }
-        self.select_visible(self.selection.lead().map_or(0, |row| row + 1), cx);
+        self.move_to(self.selection.lead().map_or(0, |row| row + 1), true, cx);
     }
 
     fn select_first(&mut self, _: &SelectFirstRow, _: &mut Window, cx: &mut Context<Self>) {
         if self.is_found("home", cx) {
             return;
         }
-        self.select_visible(0, cx);
+        self.move_to(0, false, cx);
     }
 
     fn select_last(&mut self, _: &SelectLastRow, _: &mut Window, cx: &mut Context<Self>) {
         if self.is_found("end", cx) {
             return;
         }
-        self.select_visible(self.row_count().saturating_sub(1), cx);
+        self.move_to(self.row_count().saturating_sub(1), true, cx);
     }
 
     fn scroll_up(&mut self, _: &ScrollUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -1083,7 +1111,7 @@ impl JbList {
         let theme = cx.theme();
         element
             .flex_none()
-            .h(px(self.row_height(cx)))
+            .h(px(self.height_of(row, cx)))
             .w_full()
             .flex()
             .items_center()
@@ -1544,6 +1572,56 @@ mod tests {
     fn after(keys: &str, list: &Entity<JbList>, cx: &mut VisualTestContext) -> Vec<usize> {
         cx.simulate_keystrokes(keys);
         list.read_with(cx, |list, _| list.selected_items())
+    }
+
+    /// What the reference answers with a `JBList` whose renderers prefer these heights.
+    #[gpui::test]
+    fn rows_have_heights_of_their_own(cx: &mut TestAppContext) {
+        const HEIGHTS: [f32; 6] = [20., 40., 64., 30., 24., 52.];
+        let (list, mut cx) = shown(
+            |mut list| {
+                list.items = 14;
+                list.multiple = true;
+                list.set_row_heights(|item, _| HEIGHTS[item % HEIGHTS.len()]);
+                list
+            },
+            cx,
+        );
+        let cx = &mut cx;
+        cx.simulate_resize(gpui::size(px(240.), px(200.)));
+        cx.run_until_parked_with_frame();
+        list.read_with(cx, |list, cx| {
+            let spans: Vec<_> = (0..7).map(|row| list.row_span(row, cx)).collect();
+            assert_eq!(spans, [(0., 24.), (24., 40.), (64., 64.), (128., 30.), (158., 24.), (182., 52.), (234., 24.)]);
+            assert_eq!(list.preferred_viewport_size(122., cx), (122., 326.));
+            let at = |y: f32| list.row_at(gpui::point(px(30.), list.scroll.bounds().top() + px(y)), cx);
+            assert_eq!([at(5.), at(29.), at(131.), at(190.)], [Some(0), Some(1), Some(2), Some(5)]);
+        });
+        let mut after = |key: &str| {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked_with_frame();
+            list.read_with(cx, |list, _| (list.selection.lead(), -f32::from(list.scroll.offset().y)))
+        };
+        let steps = [
+            ("pagedown", 4, 0.),
+            ("pagedown", 7, 132.),
+            ("pagedown", 10, 238.),
+            ("pagedown", 13, 342.),
+            ("pageup", 8, 302.),
+            ("pageup", 5, 186.),
+            ("pageup", 2, 68.),
+            ("pageup", 0, 4.),
+            ("end", 13, 342.),
+            ("up", 12, 342.),
+            ("home", 0, 4.),
+        ];
+        for (step, (key, row, offset)) in steps.into_iter().enumerate() {
+            assert_eq!(after(key), (Some(row), offset), "step {step}, {key}");
+        }
+        assert_eq!(after("shift-pagedown"), (Some(4), 4.));
+        assert_eq!(after("shift-pagedown"), (Some(7), 132.));
+        assert_eq!(after("shift-down"), (Some(8), 186.));
+        assert_eq!(list.read_with(cx, |list, _| list.selected_items()), (0..9).collect::<Vec<_>>());
     }
 
     #[gpui::test]

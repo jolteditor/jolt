@@ -111,6 +111,12 @@ pub trait FinderSource: 'static {
         None
     }
 
+    /// The height of one of those rows, where they differ.
+    fn item_height(&self, item: &FinderItem, cx: &App) -> Option<f32> {
+        let _ = item;
+        self.row_height(cx)
+    }
+
     /// The list's width till the user moves its divider.
     fn preferred_width(&self) -> f32 {
         PREFERRED_LIST_WIDTH
@@ -156,16 +162,17 @@ impl Focusable for FinderPanel {
 }
 
 /// `UIUtil.updateListRowHeight`: rows that aren't of the usual height are at least as high as a list's.
-fn row_height(source: &dyn FinderSource, cx: &App) -> f32 {
+fn row_height(source: &dyn FinderSource, item: &FinderItem, cx: &App) -> f32 {
     let least = crate::current_theme::list::row_height(cx.theme()).into();
-    source.row_height(cx).map_or(FIXED_CELL_HEIGHT, |height| height.max(least))
+    let height = source.row_height(cx).map(|height| source.item_height(item, cx).unwrap_or(height));
+    height.map_or(FIXED_CELL_HEIGHT, |height| height.max(least))
 }
 
 /// `MyListCellRenderer`'s cell, without the arrow.
 fn cell(source: &dyn FinderSource, item: &FinderItem, row: &ListRow, cx: &App) -> ColoredCell {
     let color = tree::foreground(cx.theme());
     let color = if row.is_selected && row.is_focused { crate::jb_list::list_selection_foreground(cx.theme()) } else { color };
-    let cell = ColoredCell::new(row_height(source, cx)).ipad(CELL_PADDING, CELL_PADDING);
+    let cell = ColoredCell::new(row_height(source, item, cx)).ipad(CELL_PADDING, CELL_PADDING);
     let cell = item.icon.clone().into_iter().fold(cell, ColoredCell::icon);
     source.customize(cell.append(Fragment::new(item.text.clone(), color)), item, row, cx)
 }
@@ -220,7 +227,7 @@ impl FinderPanel {
                 let Some(item) = drawn.borrow().get(row.item).cloned() else { return crate::tree::paint_nothing() };
                 let cell = cell(&*shown, &item, row, cx);
                 let icon = if cx.theme().is_dark() { "icons/ide/nextStepInverted.svg" } else { "icons/ide/nextStep.svg" };
-                let height = px(row_height(&*shown, cx));
+                let height = px(row_height(&*shown, &item, cx));
                 let painter: crate::tree::CellPainter = Rc::new(move |_, _| {
                     let cell = div().flex_1().min_w_0().h(height).overflow_hidden().child(cell.clone());
                     let row = div().size_full().flex().items_center().child(cell);
@@ -240,6 +247,10 @@ impl FinderPanel {
                     let taken = panel.update(cx, |panel, cx| !stroke.modifiers.modified() && panel.key(&stroke.key, window, cx));
                     taken.unwrap_or(false)
                 });
+            if own_height.is_some() {
+                let (source, items) = (source.clone(), items.clone());
+                list.set_row_heights(move |item, cx| items.borrow().get(item).map_or(0., |item| row_height(&*source, item, cx)));
+            }
             let colored = items.clone();
             list.set_row_colors(move |row, cx| RowColors {
                 background: Some(

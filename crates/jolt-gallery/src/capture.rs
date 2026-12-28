@@ -18,6 +18,8 @@ use crate::specimen::{Kind, MARGIN, Placed, Specimens, State, Typed};
 
 /// Nothing in the window is there.
 const AWAY: Point<Pixels> = point(px(-100.), px(-100.));
+/// Long enough for what a page starts, such as loading, after which a scroll bar shows for a while.
+const LOADING: Duration = Duration::from_millis(1500);
 /// Long enough for a popup to open and for its fade to end.
 const OPENING: Duration = Duration::from_millis(700);
 /// Long enough for a tooltip to show.
@@ -76,9 +78,8 @@ async fn capture_all(folder: &Path, pages: &[&'static Page], themes: &[String], 
         cx.update(|cx| gallery::set_theme(theme, cx));
         for page in pages {
             gallery.update(cx, |gallery, _, cx| gallery.show(page, cx))?;
-            // What a page starts, such as loading, or a fade.
             draw(gallery.into(), cx)?;
-            cx.background_executor().timer(OPENING).await;
+            cx.background_executor().timer(LOADING).await;
             let images = Path::new(&slug(theme)).join(page.id);
             std::fs::create_dir_all(folder.join(&images)).with_context(|| format!("cannot make {}", folder.join(&images).display()))?;
             for index in 0..placed(gallery, cx)?.len() {

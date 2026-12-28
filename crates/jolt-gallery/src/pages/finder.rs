@@ -25,8 +25,11 @@ fn names(folder: &str) -> &'static [&'static str] {
     }
 }
 
-/// The folder at a path, and how high its rows are.
-struct Folder(SharedString, Option<f32>);
+/// How high the rows of folders and of files are, where they aren't the usual height.
+type Heights = Option<[f32; 2]>;
+
+/// The folder at a path.
+struct Folder(SharedString, Heights);
 
 impl FinderSource for Folder {
     fn items(&self, _: &mut App) -> Task<Vec<FinderItem>> {
@@ -53,7 +56,11 @@ impl FinderSource for Folder {
     }
 
     fn row_height(&self, _: &App) -> Option<f32> {
-        self.1
+        self.1.map(|[folder, _]| folder)
+    }
+
+    fn item_height(&self, item: &FinderItem, _: &App) -> Option<f32> {
+        self.1.map(|[folder, file]| if item.has_children { folder } else { file })
     }
 
     fn edit(&self, item: &FinderItem, _: &mut Window, cx: &mut App) {
@@ -62,8 +69,8 @@ impl FinderSource for Folder {
 }
 
 /// A panel with an item chosen in each of its first lists.
-fn panel(path: &'static [usize], row_height: Option<f32>, window: &mut Window, cx: &mut App) -> Entity<FinderPanel> {
-    let panel = cx.new(|cx| FinderPanel::new(Rc::new(Folder("".into(), row_height)), window, cx));
+fn panel(path: &'static [usize], heights: Heights, window: &mut Window, cx: &mut App) -> Entity<FinderPanel> {
+    let panel = cx.new(|cx| FinderPanel::new(Rc::new(Folder("".into(), heights)), window, cx));
     let first = panel.downgrade();
     cx.spawn(async move |cx| {
         let mut next = first.upgrade()?;
@@ -84,17 +91,18 @@ fn panel(path: &'static [usize], row_height: Option<f32>, window: &mut Window, c
 }
 
 pub fn finder(window: &mut Window, cx: &mut App) -> Content {
-    let shown: [(&str, &'static [usize], Option<f32>); 8] = [
+    let shown: [(&str, &'static [usize], Heights); 9] = [
         ("Nothing chosen", &[], None),
         ("A folder", &[0], None),
         ("A folder in it", &[0, 0], None),
         ("A file in it", &[0, 1], None),
         ("An empty folder", &[2], None),
         ("A long name", &[3], None),
-        ("Rows as high as a list's", &[0], Some(0.)),
-        ("Higher rows", &[0], Some(31.)),
+        ("Rows as high as a list's", &[0], Some([0.; 2])),
+        ("Higher rows", &[0], Some([31.; 2])),
+        ("Rows of several heights", &[0], Some([31., 47.])),
     ];
-    let panels = shown.map(|(name, path, row_height)| (name, panel(path, row_height, window, cx)));
+    let panels = shown.map(|(name, path, heights)| (name, panel(path, heights, window, cx)));
     Content::new(move |_, cx| {
         let specimen = |(name, panel): &(&'static str, Entity<FinderPanel>), cx: &App| -> Specimen {
             let element = div().w(px(SIZE.width)).h(px(SIZE.height)).child(panel.clone());

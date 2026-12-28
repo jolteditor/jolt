@@ -410,6 +410,10 @@ impl Viewport {
         };
         let ((top_start, top_end), (bottom_start, bottom_end)) = (rect(top), rect(bottom));
         let (start, end) = (top_start.min(bottom_start), top_end.max(bottom_end));
+        self.scroll_span_to_visible(start, end);
+    }
+
+    fn scroll_span_to_visible(&mut self, start: f32, end: f32) {
         let adjustment = position_adjustment(self.height, end - start + self.bar_room, start - self.offset);
         let limit = (self.row_top(self.rows as isize) + self.inset + self.bar_room - self.height).max(0.);
         // Rows that have gone since the last layout pull the view back first, and then it moves as far as from where it was.
@@ -455,15 +459,15 @@ impl Viewport {
         }
     }
 
-    /// Shows the row a page took a `JList`'s selection to, with as many whole rows as fit before it or, going up, after it.
-    fn scroll_to_page_row(&mut self, row: isize, forwards: bool) {
+    /// Shows the row that a key took a `JList`'s selection to, going down with as many whole rows as fit before it, the first of them at the
+    /// view's top, and going up at the top itself (`BasicListUI.adjustScrollPositionIfNecessary`).
+    pub fn scroll_to_moved_row(&mut self, row: isize, forwards: bool) {
         let (top, bottom) = (self.row_top(row), self.row_top(row + 1));
         if top >= self.offset && bottom <= self.offset + self.height {
             self.scroll_rows_to_visible(row, row);
-        } else if forwards {
-            self.scroll_rows_to_visible(self.first_whole_row(bottom).min(row), row);
         } else {
-            self.scroll_rows_to_visible(row, self.last_whole_row(top).max(row));
+            let start = if forwards { self.row_top(self.first_whole_row(bottom).min(row)) } else { top };
+            self.scroll_span_to_visible(start, start + self.height);
         }
     }
 
@@ -670,7 +674,11 @@ fn change_by(selection: &mut ListSelection, viewport: &mut Viewport, rows: isize
     let lead = selection.lead().map_or(-1, |lead| lead as isize);
     let row = (lead + rows).clamp(0, viewport.rows as isize - 1) as usize;
     selection.change(row, false, extend);
-    viewport.scroll_row_to_visible(row);
+    if viewport.is_list {
+        viewport.scroll_to_moved_row(row as isize, rows > 0);
+    } else {
+        viewport.scroll_row_to_visible(row);
+    }
 }
 
 fn extend_by(selection: &mut ListSelection, viewport: &mut Viewport, rows: isize) {
@@ -684,7 +692,7 @@ pub fn page_list(selection: &mut ListSelection, viewport: &mut Viewport, forward
     }
     let row = viewport.list_page_row(selection.lead().map_or(-1, |lead| lead as isize), forwards);
     selection.change(row as usize, false, extend);
-    viewport.scroll_to_page_row(row, forwards);
+    viewport.scroll_to_moved_row(row, forwards);
 }
 
 /// `BasicTableUI`'s page moves: the lead moved by the viewport's height, at least a row.

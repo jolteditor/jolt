@@ -14,7 +14,7 @@ use jolt_ui::colored_text::{CellFont, ColoredCell, Fragment};
 use jolt_ui::editable_table::{CellCombo, CellKind, CellList, CellLook, CellValue, EditableModel, EditableTable, Wrong};
 use jolt_ui::elements_chooser::{Element, ElementsChooser};
 use jolt_ui::form::{self, BorderedField};
-use jolt_ui::jb_list::{self, ItemDropped, ItemsExchanged, JbList};
+use jolt_ui::jb_list::{self, ItemDropped, ItemsExchanged, JbList, ListRow};
 use jolt_ui::lcr_row::{Align, LcrRow, RowState};
 use jolt_ui::order_panel::{EntryChecked, OrderEntry, OrderPanel};
 use jolt_ui::row_table::{self, RowEditor, RowTable, RowTableModel, code_row, labeled, labeled_height};
@@ -22,7 +22,7 @@ use jolt_ui::table::{self, CellState, Table, TableColumn, TableEvent, TableLook}
 use jolt_ui::table_sorting::Sorting;
 use jolt_ui::text_field::TextField;
 use jolt_ui::tree::{self, CellPainter};
-use jolt_ui::{ActiveTheme as _, DropPlace, RowDrops, current_theme, speed_search};
+use jolt_ui::{ActiveTheme as _, DropPlace, FontMetrics, RowDrops, current_theme, speed_search};
 
 use super::sized;
 use crate::gallery::{Content, say};
@@ -98,6 +98,7 @@ pub fn list(_: &mut Window, cx: &mut App) -> Content {
         })
     }
     let regular = branches(BRANCHES.len(), |list, cx| list.with_first_selected(cx), cx);
+    let [tall, paged] = [(); 2].map(|()| tall_rows(cx));
     let filtered =
         branches(BRANCHES.len(), |list, cx| list.with_filter(|index| BRANCHES[index].to_owned(), cx).with_first_selected(cx), cx);
     let disabled = branches(
@@ -205,6 +206,8 @@ pub fn list(_: &mut Window, cx: &mut App) -> Content {
                 ],
             )
             .note("In the first list a row dragged onto another one changes places with it. In the others it goes above or below, or into the third."),
+            section("Rows of several heights", vec![focusable("Regular", sized(240., 200., &tall)), focusable("A page down", sized(240., 200., &paged)).typed_keys(&["pagedown"])])
+                .note("Each row is as high as what is in it. The keys that go further than the list shows put a whole row at its top."),
             section(
                 "Rows of cells",
                 vec![
@@ -302,6 +305,33 @@ fn dragged_branches(cx: &mut App) -> Entity<JbList> {
     });
     cx.subscribe(&list, move |_, ItemsExchanged(row, other), _| order.borrow_mut().swap(*row, *other)).detach();
     list
+}
+
+/// A list whose rows have heights of their own.
+fn tall_rows(cx: &mut App) -> Entity<JbList> {
+    const HEIGHTS: [f32; 6] = [20., 40., 64., 30., 24., 52.];
+    let height = |item: usize| HEIGHTS[item % HEIGHTS.len()];
+    cx.new(|cx| {
+        let paint = move |row: &ListRow, _: &mut Window, cx: &mut App| -> CellPainter {
+            let theme = cx.theme();
+            let color = match row.is_selected {
+                true => jb_list::list_selection_foreground(theme),
+                false => theme.color_or("List.foreground", 0xDFE1E5),
+            };
+            let text = format!("Row {}, {} high", row.item + 1, height(row.item));
+            let least = f32::from(current_theme::list::row_height(theme));
+            let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+            let baseline = metrics.label_baseline(0, height(row.item).max(least) as i32);
+            let size = theme.ui_font_size;
+            Rc::new(move |_, cx| {
+                div().relative().size_full().child(form::text_at(text.clone(), 12., baseline, size, color, cx)).into_any_element()
+            })
+        };
+        let mut list = JbList::new(14, 0., paint, cx);
+        list.set_row_heights(move |item, _| height(item));
+        list.select(Some(1), cx);
+        list
+    })
 }
 
 /// Puts what is at `row` above or below what is at `other`, and says where it is then.

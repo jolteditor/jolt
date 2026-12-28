@@ -628,6 +628,9 @@ chooses its viewer with one.
   - The arrows, the page keys, Home and End; where several rows can be selected ⇧ extends the selection, and ⌘A selects all
     (Ctrl+A on Windows and Linux), or those that a speed search finds. Where one row can be selected the keys with ⇧ move it.
   - The keymap's shortcuts for the caret (`ListActions`), as ⌃N and ⌃P on macOS, and ⌥↑ and ⌥↓ to the first and last row.
+  - Rows as high as what is in each (`JbList::set_row_heights`), for which nothing in Jolt has a use yet.
+  - A key that goes to a row that doesn't show whole puts a whole row at the top of the view (`BasicListUI`), unless the list has the
+    keymap's shortcuts, which scroll by `ScrollingUtil`'s rules.
   - Tab goes to a list and on to what follows it.
   - ⌘C (Ctrl+C, also Ctrl+Insert) copies the texts of the selected rows, a line each. Trees, tables (tabs between the cells) and
     combo boxes that aren't editable have it too (`copied_rows.rs`). A view with a Copy of its own keeps that. The settings' pages, the
@@ -663,12 +666,12 @@ Jolt uses it yet; in IntelliJ plugins do.
   - Left and Right go between the lists; the first item is chosen in one that has none. Enter and a double click open the item.
   - Typing filters a list. ⌘C (Ctrl+C) copies the item's text.
   - A right click shows Previous, Next, Edit and what the owner adds (`FinderSource::actions`).
+  - Rows of another height than the usual one, all of them or each its own (`FinderSource::item_height`).
   - The items may take a while: meanwhile an icon turns in the list's corner. When they are asked for anew (`update`) what is chosen
     stays so, in the lists after it too; for an item that is gone the one in its place is chosen.
   - A list is 200 wide at first, then a part of the width; the dividers' places can be remembered (`Proportions`).
-- **Missing:** rows of several heights in one list; all have the height that the owner says (`FinderSource::row_height`).
 - **Checked** against the reference in Islands Light and Dark: nothing chosen, a folder and a file, in the first and the second list, with
-  and without the focus, an empty folder and a name too long for its list, 16 pictures: no difference; nor in 4 with higher rows. That row and its hint under the
+  and without the focus, an empty folder and a name too long for its list, 16 pictures: no difference; nor in 6 with higher rows. That row and its hint under the
   mouse, the menu's entries, what a right click selects, tooltips, where the turning icon is. The keys and updates in unit tests.
 - **Not checked:** the menu's pixels.
 
