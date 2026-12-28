@@ -36,6 +36,7 @@ pub mod ref_name;
 
 mod file_history;
 mod progress;
+mod signatures;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -45,6 +46,7 @@ use std::sync::{Arc, RwLock};
 
 pub use file_history::FileRevision;
 pub use progress::Progress;
+pub use signatures::{Signature, Unverified};
 
 /// The git executable Settings names (`GitExecutableManager.getPathToGit`); `None` runs `git`
 /// from the `PATH`, as the detected default does.

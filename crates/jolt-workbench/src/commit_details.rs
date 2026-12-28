@@ -11,14 +11,18 @@
 //! commit's branches and tags, and the branches that contain it, one under another.
 
 use std::cmp::Ordering;
+use std::path::Path;
 
 use chrono::{Local, TimeZone as _};
-use gpui::{AnyElement, App, Hsla, IntoElement, ParentElement as _, Styled, Window, canvas, div, px};
-use jolt_git::{CommitDetails as GitDetails, RefKind};
+use gpui::{AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Styled, Window, canvas, div, px};
+use jolt_git::{CommitDetails as GitDetails, RefKind, Signature};
+use jolt_settings::commit_message_inspections::{InspectionProfile, MessageInspection};
+use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::selectable_text::{Selectable, SelectableKind};
-use jolt_ui::wrapped_text::{self, Run, WrappedText};
+use jolt_ui::wrapped_text::{self, ICON, Run, WrappedText};
 use jolt_ui::{ActiveTheme as _, FontMetrics};
 
+use crate::commit_signatures;
 use crate::commit_table::labels::{RefColor, label_icon_width, paint_label_icon};
 
 /// `CommitDetailsPanel.SIDE_BORDER`, `INTERNAL_BORDER` and `EXTERNAL_BORDER`.
@@ -29,6 +33,8 @@ const EXTERNAL_BORDER: f32 = 14.;
 const H_GAP: f32 = 4.;
 /// `JBLabel.setIconTextGap(2)` in `ReferencesPanel.createLabel`.
 const ICON_TEXT_GAP: f32 = 2.;
+/// The signature's icon (`GitIcons`).
+const ICON_SIZE: f32 = 16.;
 /// A text component's caret width, which its preferred width includes (`Caret.width`), and which
 /// its text flows short of (`BasicTextUI.getVisibleEditorRect` takes the caret margin off).
 pub(crate) const CARET_WIDTH: f32 = 1.;
@@ -43,6 +49,84 @@ pub struct DetailsRef {
     pub color: RefColor,
 }
 
+/// A commit's message as the panel shows it: what of it is bold, and the rest.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MessageText {
+    bold: String,
+    rest: String,
+}
+
+/// `CommitPresentationUtil`'s `ELLIPSIS`, `BIG_CUT_SIZE` and `EPSILON`.
+const ELLIPSIS: &str = "...";
+const BIG_CUT_SIZE: usize = 10;
+const EPSILON: f64 = 1.5;
+/// `VcsUtil.MAX_COMMIT_MESSAGE_LENGTH` and `MAX_COMMIT_MESSAGE_LINES`.
+const MAX_MESSAGE_LENGTH: usize = 50000;
+const MAX_MESSAGE_LINES: usize = 3000;
+
+impl MessageText {
+    /// `CommitPresentationUtil.formatCommitText`, for the project at `root`, whose commit messages may have a limit for their
+    /// subjects.
+    pub fn new(message: &str, root: &Path, cx: &App) -> Self {
+        let limit = InspectionProfile::read(root).of(MessageInspection::SubjectLimit);
+        let truncated = trimmed_at(message).map(|end| {
+            crate::main_menu::message("messages.VcsBundle", "text.commit.message.truncated.by.ide.name", &[&message[..end], "Jolt"], cx)
+        });
+        Self::of(truncated.as_deref().unwrap_or(message), limit.enabled.then_some(limit.right_margin))
+    }
+
+    fn of(message: &str, margin: Option<usize>) -> Self {
+        let end = message.find("\n\n").filter(|end| *end > 0).unwrap_or(message.len());
+        let (subject, description) = message.split_at(end);
+        // A subject has no line breaks, or it isn't one.
+        if subject.contains('\n') {
+            return Self { bold: String::new(), rest: with_spaces(message) };
+        }
+        let subject: Vec<char> = subject.chars().collect();
+        let margin = margin.map(|margin| if margin < ELLIPSIS.len() { 5 } else { margin });
+        let Some(margin) = margin.filter(|margin| subject.len() as f64 > *margin as f64 * EPSILON) else {
+            return Self { bold: with_spaces(&subject.iter().collect::<String>()), rest: with_spaces(description) };
+        };
+        // A subject much too long goes on in the text below it, from the last space before the limit.
+        let last = margin - ELLIPSIS.len();
+        let first = margin.saturating_sub(BIG_CUT_SIZE).max(BIG_CUT_SIZE);
+        let cut = (first..=last).rev().find(|place| subject[*place] == ' ').unwrap_or(last);
+        let (start, tail) = subject.split_at(cut);
+        let (mut start, mut tail): (String, String) = (start.iter().collect(), tail.iter().collect());
+        if start.chars().last().is_some_and(|last| jolt_diff::is_punctuation(last as u32)) {
+            tail = tail.strip_prefix(' ').map(str::to_owned).unwrap_or(tail);
+        } else {
+            start += ELLIPSIS;
+            tail.insert_str(0, ELLIPSIS);
+        }
+        Self { bold: with_spaces(&start), rest: with_spaces(&format!("\n\n{tail}{description}")) }
+    }
+}
+
+/// `VcsUtil.trimCommitMessageToSaneSize`: where a message ends that is too long.
+fn trimmed_at(message: &str) -> Option<usize> {
+    let line = message.match_indices('\n').nth(MAX_MESSAGE_LINES - 1).map(|(place, _)| place);
+    if let Some(line) = line.filter(|line| *line < MAX_MESSAGE_LENGTH) {
+        return Some(line);
+    }
+    message.char_indices().nth(MAX_MESSAGE_LENGTH + 50)?;
+    message.char_indices().nth(MAX_MESSAGE_LENGTH).map(|(place, _)| place)
+}
+
+/// `escapeMultipleSpaces`: spaces in a row stay that many, and a tab is four.
+fn with_spaces(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' if chars.peek() == Some(&' ') => result.push('\u{A0}'),
+            '\t' => result.push_str("\u{A0}\u{A0}\u{A0}\u{A0}"),
+            _ => result.push(c),
+        }
+    }
+    result
+}
+
 /// What the panel shows of one commit.
 #[derive(Clone, Debug)]
 pub struct Details {
@@ -51,12 +135,15 @@ pub struct Details {
     pub author_email: String,
     pub author_time: i64,
     pub git: GitDetails,
+    pub message: MessageText,
     /// The branch references (`isBranch`: the head, local and remote branches) and the tags on
     /// the commit, each in the labels' order.
     pub branches: Vec<DetailsRef>,
     pub tags: Vec<DetailsRef>,
     /// The branches that contain the commit, while they are not known yet `None`.
     pub containing: Option<Vec<String>>,
+    /// What git found of its signature, once known.
+    pub signature: Option<Signature>,
     /// Whether the containing branches show: hidden until they are set (`setBranches`), as the
     /// push dialog never does.
     pub containing_shown: bool,
@@ -220,17 +307,9 @@ pub fn render_in(
     let message_bold = gpui::Font { weight: gpui::FontWeight::BOLD, ..message_font.clone() };
     let label_font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
 
-    // `CommitPresentationUtil.formatCommitText`: the subject in bold, then the rest of the
-    // message, its line breaks kept.
-    let message = details.git.message.as_str();
-    let (subject, description) = match message.find("\n\n") {
-        Some(at) if at > 0 => (&message[..at], &message[at..]),
-        _ => (message, ""),
-    };
-    let mut message_runs = vec![Run::new(subject.to_owned(), message_bold, foreground)];
-    if !description.is_empty() {
-        message_runs.push(Run::new(description.to_owned(), message_font, foreground));
-    }
+    let MessageText { bold, rest } = &details.message;
+    let parts = [(bold, message_bold), (rest, message_font)].into_iter().filter(|(text, _)| !text.is_empty());
+    let message_runs: Vec<Run> = parts.map(|(text, font)| Run::new(text.clone(), font, foreground)).collect();
 
     // `formatCommitHashAndAuthor`: the short hash, the author with a link to the email, the date
     // and the time, and the committer on a gray line when another person committed it or later.
@@ -255,13 +334,21 @@ pub fn render_in(
     } else if let Some((date, time)) = committed_at {
         author_runs.push(Run::new(format!("\ncommitted on {date} at {time}"), label_font.clone(), gray));
     }
+    // `HashAndAuthorPanel.getBody`: its icon and what it is, in the color of context help.
+    if let Some(signature) = &details.signature {
+        let color = theme.color_or("Label.infoForeground", 0x808080);
+        let text = format!(" \u{A0}{}", commit_signatures::text(signature, cx));
+        author_runs.push(Run::new("\u{A0}\u{A0}\u{A0} ", label_font.clone(), color));
+        author_runs.push(Run { icon: Some(ICON_SIZE), ..Run::new(ICON, label_font.clone(), color) });
+        author_runs.push(Run::new(text, label_font.clone(), color));
+    }
 
     let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
     let label_height = metrics.height as f32;
     // The message and the hash and author are `HtmlPanel`s: their text flows in the width less
     // their left border and the caret's margin.
     let message_width = (width - SIDE_BORDER - CARET_WIDTH).max(0.);
-    let message_lines = wrapped_text::layout(&message_runs, message_width, editor_size, false, window, cx);
+    let message_lines = wrapped_text::layout(&message_runs, message_width, editor_size, true, window, cx);
     let author_lines = wrapped_text::layout(&author_runs, message_width, size, true, window, cx);
 
     let selectable_as = |part: &str, kind: SelectableKind| {
@@ -307,6 +394,18 @@ pub fn render_in(
     } else {
         Vec::new()
     };
+    let signature_icons: Vec<_> = wrapped_text::icon_places(&author_runs, &author_lines, size)
+        .into_iter()
+        .zip(&details.signature)
+        .map(|((_, x, y), signature)| {
+            let icon = jolt_ui::icon(commit_signatures::icon(signature)).size(px(ICON_SIZE));
+            let id = gpui::SharedString::from(format!("commit-signature-{}", details.hash));
+            let place =
+                div().id(id.clone()).absolute().left(px(SIDE_BORDER + x)).top(px(INTERNAL_BORDER + y)).size(px(ICON_SIZE)).child(icon);
+            let description: gpui::SharedString = commit_signatures::description(signature, cx).into();
+            HelpTooltip::by_place(move |_, _| Some(description.clone())).wrap(place, id)
+        })
+        .collect();
     rows.push((
         div()
             .relative()
@@ -315,6 +414,7 @@ pub fn render_in(
             .pb(px(INTERNAL_BORDER))
             .child(WrappedText::new(author_runs, message_width, size).laid_out(author_lines).selectable(selectable("author")))
             .children(email_marks)
+            .children(signature_icons)
             .into_any_element(),
         INTERNAL_BORDER + author_height + INTERNAL_BORDER,
     ));
@@ -527,6 +627,36 @@ mod tests {
 
     fn references(color: RefColor, count: usize) -> Vec<DetailsRef> {
         (1..=count).map(|number| DetailsRef { name: format!("name{number}"), color }).collect()
+    }
+
+    #[test]
+    fn a_long_subject_goes_on_below() {
+        let text = |message: &str, margin| {
+            let MessageText { bold, rest } = MessageText::of(message, margin);
+            (bold, rest)
+        };
+        let pair = |bold: &str, rest: &str| (bold.to_owned(), rest.to_owned());
+        assert_eq!(text("A subject\n\nAnd more\nof it", Some(72)), pair("A subject", "\n\nAnd more\nof it"));
+        assert_eq!(text("No subject\nas it goes on\n\nAnd more", Some(72)), pair("", "No subject\nas it goes on\n\nAnd more"));
+        // The limit is one and a half times the margin.
+        let words = "word ".repeat(9);
+        let words = words.trim_end();
+        assert_eq!(text(&words[..30], Some(20)).0, "word word word word word word\u{20}");
+        assert_eq!(text(words, Some(20)), pair("word word word...", "\n\n... word word word word word word"));
+        assert_eq!(text(&format!("{words}\n\nMore"), None), pair(words, "\n\nMore"));
+        // After a comma there is no mark, and without a space it is cut anywhere.
+        let subject = "one, two, three, four, five, six, seven";
+        assert_eq!(text(subject, Some(20)), pair("one, two, three,", "\n\nfour, five, six, seven"));
+        assert_eq!(text(&"x".repeat(40), Some(20)).0, format!("{}...", "x".repeat(17)));
+        assert_eq!(text("a\tb  c   d", None).0, "a\u{A0}\u{A0}\u{A0}\u{A0}b\u{A0} c\u{A0}\u{A0} d");
+    }
+
+    #[test]
+    fn a_huge_message_is_cut() {
+        assert_eq!(trimmed_at(&"line\n".repeat(3000)), Some(3000 * 5 - 1));
+        assert_eq!(trimmed_at(&"line\n".repeat(2999)), None);
+        assert_eq!(trimmed_at(&"x".repeat(50050)), None);
+        assert_eq!(trimmed_at(&"x".repeat(50051)), Some(50000));
     }
 
     #[test]

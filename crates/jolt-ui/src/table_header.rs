@@ -33,6 +33,8 @@ pub struct ColumnSpec {
     pub width: f32,
     /// `canMoveOrResizeColumn`.
     pub movable: bool,
+    /// `TableColumn.getResizable`. A press on the edge of one that isn't moves the column under it.
+    pub resizable: bool,
     /// `getMinWidth` and `getMaxWidth`.
     pub limits: (f32, f32),
 }
@@ -40,7 +42,7 @@ pub struct ColumnSpec {
 impl ColumnSpec {
     /// A column that moves and takes any width a `TableColumn` does unless told otherwise.
     pub fn new(width: f32) -> Self {
-        Self { width, movable: true, limits: (MIN_COLUMN_WIDTH, i32::MAX as f32) }
+        Self { width, movable: true, resizable: true, limits: (MIN_COLUMN_WIDTH, i32::MAX as f32) }
     }
 }
 
@@ -156,7 +158,7 @@ impl HeaderDrag {
             return;
         }
         self.start = (x, y);
-        self.gesture = Some(match resizing_column(columns, x).filter(|&column| columns[column].movable) {
+        self.gesture = Some(match resizing_column(columns, x).filter(|&column| columns[column].movable && columns[column].resizable) {
             Some(column) => Gesture::Resize { column, offset: x - columns[column].width },
             None => Gesture::Move { column: index, offset: x, distance: 0., started: false },
         });
@@ -167,7 +169,7 @@ impl HeaderDrag {
     /// sideways start.
     pub fn press_header(&mut self, columns: &[ColumnSpec], (reorders, resizes): (bool, bool), x: f32) {
         self.start = (x, 0.);
-        let resized = resizing_column(columns, x).filter(|_| resizes);
+        let resized = resizing_column(columns, x).filter(|&column| resizes && columns[column].resizable);
         self.gesture = match (resized, column_at(columns, x)) {
             (Some(column), _) => Some(Gesture::Resize { column, offset: x - columns[column].width }),
             (None, Some(column)) if reorders => Some(Gesture::Move { column, offset: x, distance: 0., started: true }),
@@ -348,6 +350,20 @@ mod tests {
         assert_eq!(drag.gesture(), None);
         drag.press_header(&columns, (true, true), 300.);
         assert_eq!(drag.gesture(), None);
+    }
+
+    #[test]
+    fn a_column_of_a_fixed_width_moves_by_its_edge() {
+        let mut columns = specs(&[100., 36., 80.]);
+        columns[1].resizable = false;
+        let press = |x: f32| {
+            let mut drag = HeaderDrag::default();
+            drag.press(&columns, 216., x, 5.);
+            drag.gesture()
+        };
+        assert!(matches!(press(101.), Some(Gesture::Resize { column: 0, .. })));
+        assert!(matches!(press(134.), Some(Gesture::Move { column: 1, .. })), "its own edge");
+        assert!(matches!(press(138.), Some(Gesture::Move { column: 2, .. })), "and past it the next column");
     }
 
     #[test]

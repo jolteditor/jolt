@@ -1375,7 +1375,7 @@ fn html_blocks(html: &mut &str, style: &Style) -> Vec<Block> {
                         *kind = TextKind::Paragraph;
                         for span in spans {
                             span.italic |= slanted;
-                            span.color = span.color.or(html::is_gray(tag).then(html::gray));
+                            span.color = span.color.or(html::text_color(tag));
                         }
                     }
                 }
@@ -1406,7 +1406,7 @@ pub(crate) struct PlacedLabel {
 impl HtmlLabel {
     /// Whether `html` has more in it than text and line breaks.
     pub fn needed_for(html: &str) -> bool {
-        ["<ul", "<ol", "<p", "<b>", "<code>", "<em>"].iter().any(|tag| html.contains(tag))
+        ["<ul", "<ol", "<p", "<b>", "<code>", "<em>", "<span"].iter().any(|tag| html.contains(tag))
     }
 
     pub fn new(html: &str, size: Pixels, color: Hsla, cx: &App) -> Self {
@@ -1421,18 +1421,39 @@ impl HtmlLabel {
 
     /// Its width without line breaks (`View.getPreferredSpan`).
     pub fn natural_width(&self, window: &Window, cx: &App) -> f32 {
-        fn width(layout: &Layout, blocks: &[Block]) -> f32 {
+        let line = |layout: &Layout, block: &Block| {
+            let Some((text, _)) = layout.text(block) else { return 0. };
+            let end = |line: &Line| {
+                let run = line.pieces.last().map(|piece| &text.runs[piece.run]).filter(|_| line.breaks);
+                run.map_or(0., |run| wrapped_text::break_width(&run.font, text.size, window))
+            };
+            layout.lines(&text, f32::MAX).iter().map(|line| line.natural_width() + end(line)).fold(0., f32::max)
+        };
+        self.width(line, window, cx)
+    }
+
+    /// The width that it has at least: a label doesn't break its words (`View.getMinimumSpan`).
+    pub fn least_width(&self, window: &Window, cx: &App) -> f32 {
+        let words = |layout: &Layout, block: &Block| {
+            let Some((text, _)) = layout.text(block) else { return 0. };
+            wrapped_text::least_width(text.runs.iter().map(|run| (run.text.as_ref(), &run.font)), text.size, window)
+        };
+        self.width(words, window, cx)
+    }
+
+    fn width(&self, measure: impl Fn(&Layout, &Block) -> f32, window: &Window, cx: &App) -> f32 {
+        fn width(layout: &Layout, blocks: &[Block], measure: &impl Fn(&Layout, &Block) -> f32) -> f32 {
             let widths = blocks.iter().map(|block| match block {
                 Block::List { first, items } => {
                     let (bullets, numbers) = layout.style.list_margins();
                     let indent = layout.style.margin(if first.is_some() { numbers } else { bullets });
-                    indent + items.iter().map(|item| width(layout, item)).fold(0., f32::max)
+                    indent + items.iter().map(|item| width(layout, item, measure)).fold(0., f32::max)
                 }
-                block => layout.natural_width(block),
+                block => measure(layout, block),
             });
             widths.fold(0., f32::max)
         }
-        width(&Layout::new(&self.style, &self.blocks, window, cx), &self.blocks)
+        width(&Layout::new(&self.style, &self.blocks, window, cx), &self.blocks, &measure)
     }
 
     pub fn place(&self, width: f32, window: &Window, cx: &App) -> PlacedLabel {

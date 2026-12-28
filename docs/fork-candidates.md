@@ -318,8 +318,17 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   (`VcsLogGraphTable.myInitializedColumns`), so one moved to or from an outer place keeps a width
   with or without the gap while its cell lays out for the new place: the date moved inside the
   table keeps 8 pixels too many, the author moved to the front loses 8 pixels of its text.
-- **Jolt:** `GitLogView::view_widths` and `measured_columns`.
+  The Hash and GPG Signature columns have fixed widths, which are worked out with every layout.
+- **Jolt:** `CommitTable::view_widths` and `measured_columns`.
 - **Fork:** measure a column again when it moves, or add the gap when laying out.
+
+### The GPG Signature column's tooltip gets lost
+
+- **IntelliJ:** `ExternalStatusCellRenderer` gives its cell a tooltip ("Verified GPG signature", "No GPG signature"), but the New UI
+  wraps the cell in a `SelectablePanel` (`VcsLogNewUiCellWrapper`), which doesn't pass it on, so none ever shows. Only the details
+  tell what the icon means.
+- **Jolt:** the column has no tooltip (`commit_table/signature_column.rs`).
+- **Fork:** show the details' tooltip there, with the key and who signed.
 
 ### Commit details' reference borders come from the previous commit
 

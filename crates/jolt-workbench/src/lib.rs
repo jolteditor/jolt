@@ -27,6 +27,7 @@ mod commit_details;
 mod commit_details_list;
 mod commit_input_border;
 mod commit_message;
+mod commit_signatures;
 mod commit_table;
 mod commit_view;
 mod content_chooser;

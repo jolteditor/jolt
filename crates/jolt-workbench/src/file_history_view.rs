@@ -155,7 +155,7 @@ impl FileHistoryView {
             log: WholeLog::default(),
             properties,
             table,
-            details: cx.new(CommitDetailsList::new),
+            details: cx.new(|cx| CommitDetailsList::new(project_root.to_owned(), cx)),
             preview: cx.new(|cx| ChangePreview::new(project_root.to_owned(), cx)),
             filter,
             files: Vec::new(),
@@ -231,6 +231,7 @@ impl FileHistoryView {
     fn show(&mut self, history: History, cx: &mut Context<Self>) {
         let History { mut rows, files, has_graph, log } = history;
         rows.bold_users = self.data.read(cx).bold_users();
+        rows.repository = self.data.read(cx).repository().cloned();
         self.files = files;
         self.has_graph = has_graph;
         self.log = log;

@@ -26,13 +26,20 @@ struct Icons;
 
 /// The SVG bytes of the icon at `path`, preferring its `_dark` variant when `dark` is set.
 pub fn load(path: &str, dark: bool) -> Option<Cow<'static, [u8]>> {
-    if dark
-        && let Some(stem) = path.strip_suffix(".svg")
-        && let Some(file) = Icons::get(&format!("{stem}_dark.svg"))
-    {
-        return Some(file.data);
-    }
-    Icons::get(path).map(|file| file.data)
+    load_scaled(path, dark, false)
+}
+
+/// The same for a screen with more than one pixel for a point if `sharp`, for which a few icons have a variant of their own
+/// (`@2x`), looked for in the order of `ImageDescriptor.addFileNameVariant`.
+pub fn load_scaled(path: &str, dark: bool, sharp: bool) -> Option<Cow<'static, [u8]>> {
+    let variants: &[&str] = match (dark, sharp) {
+        (true, true) => &["@2x_dark", "_dark", "@2x"],
+        (true, false) => &["_dark"],
+        (false, true) => &["@2x"],
+        (false, false) => &[],
+    };
+    let variant = path.strip_suffix(".svg").and_then(|stem| variants.iter().find_map(|name| Icons::get(&format!("{stem}{name}.svg"))));
+    variant.or_else(|| Icons::get(path)).map(|file| file.data)
 }
 
 /// How large the icon at `path` is (`Icon.getIconWidth`, `getIconHeight`), by its `<svg>` element.
@@ -81,6 +88,15 @@ mod tests {
             assert!(load(path, false).is_some(), "missing {path}");
             assert!(load(path, true).is_some(), "missing dark {path}");
         }
+    }
+
+    #[test]
+    fn prefers_the_sharp_variant() {
+        let of = |dark, sharp| load_scaled("signed.svg", dark, sharp).unwrap();
+        assert_ne!(of(false, false), of(false, true));
+        assert_ne!(of(false, true), of(true, true));
+        assert_eq!(load_scaled(expui::general::ADD, true, true), load(expui::general::ADD, true));
+        assert_eq!(load("signed.svg", false).unwrap(), of(false, false));
     }
 
     #[test]

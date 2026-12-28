@@ -511,7 +511,9 @@ impl PushDialog {
                 }
                 // `CommitPresentationUtil.buildPresentation` with no references: the message and
                 // the hash and author only.
+                let message = commit_details::MessageText::new(&git.message, &this.root, cx);
                 this.details = Some(commit_details::Details {
+                    message,
                     hash: commit.hash.clone(),
                     author: commit.author.clone(),
                     author_email: commit.author_email.clone(),
@@ -520,6 +522,7 @@ impl PushDialog {
                     branches: Vec::new(),
                     tags: Vec::new(),
                     containing: None,
+                    signature: None,
                     containing_shown: false,
                 });
                 this.details_scroll.set_offset(gpui::point(px(0.), px(0.)));

@@ -894,14 +894,16 @@ impl TipLayout {
             };
             let mut wrapped = Vec::new();
             let wide = lines.iter().any(|line| wrapped_text::is_wide(line));
-            for line in lines {
+            let last = lines.len().saturating_sub(1);
+            for (index, line) in lines.into_iter().enumerate() {
+                let end_width = if index < last { wrapped_text::break_width(&font, font_size, window) } else { 0. };
                 if measure(&line) > max_width {
                     multiline = true;
                     let start = slanted.filter(|slanted| line.starts_with(*slanted)).unwrap_or("");
                     let end = shortcut.filter(|shortcut| line.ends_with(shortcut.as_ref())).map_or("", |shortcut| shortcut.as_ref());
                     let middle = &line[start.len()..line.len() - end.len()];
                     let least = wrapped_text::least_width([(start, &slanted_font), (middle, &font), (end, &font)], font_size, window);
-                    let room = max_width.max(px(least));
+                    let room = max_width.max(px(least + end_width));
                     width = width.max(room);
                     // HTML shows spaces in a row as one.
                     let mut middle = middle.to_owned();
@@ -917,7 +919,7 @@ impl TipLayout {
                         text.trim_end_matches(' ').to_owned()
                     }));
                 } else {
-                    width = width.max(measure(&line));
+                    width = width.max(measure(&line) + px(end_width));
                     wrapped.push(line);
                 }
             }
@@ -951,7 +953,8 @@ impl TipLayout {
         };
         if let Some(label) = &label {
             let natural = label.natural_width(window, cx).ceil();
-            let placed = label.place(natural.min(max_width.into()), window, cx);
+            let room = f32::from(max_width).max(label.least_width(window, cx));
+            let placed = label.place(natural.min(room), window, cx);
             wraps = natural > f32::from(max_width) || placed.lines > 1;
             rich = Some(placed);
         } else if !title.is_empty() {
@@ -1268,6 +1271,33 @@ mod tests {
             // The lines, and the list's margins above and under it, in whole pixels.
             let line = crate::FontMetrics::new(&cx.theme().ui_font_family, cx.theme().ui_font_size, gpui::FontWeight::NORMAL, cx).height;
             assert_eq!(label.size.height, (3 * line + 2 * 13) as f32);
+        });
+    }
+
+    #[gpui::test]
+    fn a_long_word_makes_a_title_wider(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let mut cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            let layout = |word: &str, window: &mut Window, cx: &mut App| {
+                let title = format!("Signed<br/><br/><span style=\"color: #808080\">Fingerprint:<br/>{word} and more<br/>By me</span>");
+                let layout = TipLayout::new(&title.into(), false, None, None, None, None, window, cx);
+                (f32::from(layout.width), layout.rich.expect("a label").lines)
+            };
+            let (width, lines) = layout("short", window, cx);
+            assert!(width < 250.);
+            assert_eq!(lines, 5);
+            // A line break is as wide as a space, but none ends the last line.
+            let (family, size) = (cx.theme().ui_font_family.clone(), cx.theme().ui_font_size);
+            let plain = |title: &str| f32::from(TipLayout::new(&title.to_owned().into(), false, None, None, None, None, window, cx).width);
+            let space = wrapped_text::break_width(&crate::fonts::ui_font(&family), size, window);
+            assert!(space > 0.);
+            assert_eq!(plain("a longer line<br>a line"), plain("a line<br>a longer line") + space);
+            let label = |text: &str| format!("<span>{text}</span>");
+            assert_eq!(plain(&label("a longer line<br>a line")), plain(&label("a line<br>a longer line")) + space);
+            let (width, lines) = layout(&"M".repeat(60), window, cx);
+            assert!(width > 300.);
+            assert_eq!(lines, 6, "what is after the word goes to the next line");
         });
     }
 

@@ -18,7 +18,7 @@ use serde_json::Value;
 use crate::changes_tree::toggle_entry;
 use crate::commit_table::CommitTable;
 use crate::commit_table::cells::LogColumn;
-use crate::main_menu::log_message;
+use crate::main_menu::{git_message, log_message};
 
 /// The properties of one kind of table (`VcsLogUiProperties`).
 #[derive(Clone)]
@@ -32,9 +32,15 @@ pub(crate) struct TableProperties {
 
 const COLUMN_ORDER: &str = "COLUMN_ID_ORDER";
 
-/// The columns that can be hidden (`getDefaultDynamicColumns`), and their names in the log's messages.
-const OPTIONAL_COLUMNS: [(LogColumn, &str); 3] =
-    [(LogColumn::Author, "vcs.log.column.author"), (LogColumn::Hash, "vcs.log.column.hash"), (LogColumn::Date, "vcs.log.column.date")];
+/// The columns that can be hidden (`getDynamicColumns`), and the keys of their names.
+const OPTIONAL_COLUMNS: [(LogColumn, &str); 4] = [
+    (LogColumn::Author, "vcs.log.column.author"),
+    (LogColumn::Hash, "vcs.log.column.hash"),
+    (LogColumn::Date, "vcs.log.column.date"),
+    (LogColumn::Signature, SIGNATURE_NAME),
+];
+/// The one that is in git's messages, not the log's.
+const SIGNATURE_NAME: &str = "column.name.commit.signature";
 
 fn visibility(column: LogColumn) -> String {
     format!("Table.{}.ColumnIdVisibility", column.id())
@@ -134,7 +140,8 @@ impl TableProperties {
 
     /// The toggles of the columns (`ToggleLogColumnsActionGroup`).
     pub(crate) fn column_entries(&self, cx: &App) -> impl Iterator<Item = ListEntry> {
-        OPTIONAL_COLUMNS.into_iter().map(|(column, name)| toggle_entry(name, log_message(name, &[], cx), self.is_visible(column), cx))
+        let text = |name| if name == SIGNATURE_NAME { git_message(name, cx).into() } else { log_message(name, &[], cx) };
+        OPTIONAL_COLUMNS.into_iter().map(move |(column, name)| toggle_entry(name, text(name), self.is_visible(column), cx))
     }
 
     /// Turns over the column whose toggle has this id, if it is one.
@@ -191,5 +198,7 @@ mod tests {
         history.set_order(&[Date, Commit]);
         assert_eq!(history.columns(), [Date, Commit, Author, Hash]);
         assert_eq!(log.columns(), [Commit, Author, Date]);
+        assert!(log.toggle_column_entry("column.name.commit.signature"));
+        assert_eq!(log.columns(), [Commit, Author, Date, LogColumn::Signature]);
     }
 }

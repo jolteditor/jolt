@@ -24,6 +24,15 @@ clear_copies() {
   find "$1" -mindepth 1 -type d -empty -delete
 }
 
+# Copies an icon with its _dark variant and those for sharp screens.
+copy_icon() {
+  copy "$1" "$2"
+  local variant
+  for variant in _dark @2x @2x_dark; do
+    copy_if_present "${1%.svg}$variant.svg" "${2%.svg}$variant.svg"
+  done
+}
+
 copy_if_present() {
   if git -C "$upstream" cat-file -e "HEAD:$1" 2>/dev/null; then copy "$1" "$2"; fi
 }
@@ -69,14 +78,13 @@ do
   copy "$path" "$schemes_dst/$(basename "$path")"
 done
 
-# Icons listed in crates/jolt-icons/icons.txt, each with its _dark variant.
+# Icons listed in crates/jolt-icons/icons.txt, each with its _dark variant and those for sharp screens.
 icons_dst="$root/crates/jolt-icons/icons"
 clear_copies "$icons_dst"
 grep -v -e '^#' -e '^\s*$' "$root/crates/jolt-icons/icons.txt" | while read -r path; do
   rel="${path#*/icons/src/}"
   [[ "$rel" == "$path" ]] && rel="${path#*/icons/}"
-  copy "$path" "$icons_dst/$rel"
-  copy_if_present "${path%.svg}_dark.svg" "$icons_dst/${rel%.svg}_dark.svg"
+  copy_icon "$path" "$icons_dst/$rel"
 done
 
 # Action descriptors: every file with an <actions> section in the platform and in the Git plugin
@@ -176,8 +184,7 @@ for reference in sys.stdin.read().split():
   cut -f1,2 <<< "$action_icon_list" | tr '\t' '='
 } > "$action_icons"
 while IFS=$'\t' read -r reference rel source; do
-  copy "$source" "$icons_dst/$rel"
-  copy_if_present "${source%.svg}_dark.svg" "$icons_dst/${rel%.svg}_dark.svg"
+  copy_icon "$source" "$icons_dst/$rel"
 done <<< "$action_icon_list"
 echo "synced $(wc -l <<< "$action_icon_list" | tr -d ' ') action icons"
 

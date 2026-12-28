@@ -381,6 +381,7 @@ impl GitLogView {
         let text_history = jolt_settings::search_history(&text_filter, TEXT_HISTORY_KEY, cx);
         // `TextFilterField.onFocusLost` only applies the filter.
         text_history.update(cx, |history, _| history.remember_on_blur(false));
+        let details = cx.new(|cx| CommitDetailsList::new(root.clone(), cx));
         let mut view = Self {
             project_root: root,
             properties,
@@ -428,7 +429,7 @@ impl GitLogView {
             path_to_select: None,
             collapsed: Collapsed::default(),
             shown: Vec::new(),
-            details: cx.new(CommitDetailsList::new),
+            details,
             options_popup: None,
             compared: None,
             comparisons: 0,
@@ -555,6 +556,7 @@ impl GitLogView {
                 self.data.read(cx).bold_users()
             },
             highlighted: if highlights_branch { HighlightedRows::CurrentBranch } else { HighlightedRows::None },
+            repository: self.data.read(cx).repository().cloned(),
             grays_merges: highlights(view_options::MERGE_COMMITS),
             not_picked: self.compared.as_ref().and_then(|compared| compared.not_picked.clone()),
             ..self.log.graph().visible_rows(commits, &self.log.refs, collapsed, show_long_edges)

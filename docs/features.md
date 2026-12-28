@@ -4144,7 +4144,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Folders and several files, which IntelliJ shows in a log tab of their own: Show History is disabled for them.
   - Show History for Selection.
   - Marked: Show All Affected Files, Fixup, Squash Into and New Tag.
-  - The GPG Signature column; the Console tab.
+  - The Console tab.
   - Branches filtered by lately aren't kept.
 
 #### Files at a revision
@@ -4716,9 +4716,13 @@ Apache 2.0.
   - Not Cherry-Picked Commits: grays the commits of a branch that the current one has too, itself or as a pick (the same author, time
     and message, or named by "cherry picked from commit"). It takes the branch that the log is filtered to, or asks for one; a
     refresh compares again, another filter ends it, which a balloon tells.
+  - The GPG Signature column (View Options | Columns, off at first), also in a file's history: whether git finds a commit's signature
+    good, for GPG and SSH keys. It loads what is in view. The column has a fixed width.
 - **Checked:** selection, anchor, lead and scroll after each click and key; selection runs; column
   resize, move and mid-drag, pixel for pixel. View Options: the popup and its submenus, each option on and off, the branches to
-  compare with and where that popup opens by click and by key, grayed commits, a selected one, the balloon.
+  compare with and where that popup opens by click and by key, grayed commits, a selected one, the balloon. The signature column
+  with good, unknown, expired, revoked, uncheckable, bad and no signatures, moved to each place, dark. Subjects with tabs, of
+  two lines, and too long.
 - **Not checked:** a long submenu moved to stay on the screen, which was asleep.
 - **Differs:** Git > Selected Directory offers .git/info/exclude while the log's table has the focus. IntelliJ takes the selected
   commit's changes for the files then: it hides that entry, and enables Add, which would add the files of those names on the disk.
@@ -4726,7 +4730,6 @@ Apache 2.0.
   - Dragging past the table's ends doesn't scroll it.
   - Go to Parent/Child on a merge or fork has no choice popup.
   - Cmd+F (Go to Hash/Branch/Tag, `Vcs.Log.GoToRef`) does nothing.
-  - The GPG Signature column.
   - "Comparing Branches…" can't be canceled.
 - **None, as in IntelliJ:** typing over the table (speed search waits for `vcs.log.speedsearch`);
   links in subjects (`vcs.log.render.commit.links`).
@@ -4752,6 +4755,9 @@ Apache 2.0.
   - Reselecting shows loaded details and changes at once; the details keep their scroll position.
   - "Commit details" until a selection change leaves nothing selected, then "No commits selected".
   - The first 100 branches and the first 100 tags on a commit, then how many more there are.
+  - The commit's signature with its icon, whose tooltip tells the key and who signed, or why it can't be verified.
+  - A subject much longer than its limit goes on below (where the commit message inspection for it is on), messages over 3000 lines or
+    50,000 characters are cut, and long words break.
   - Changes: multiple selection; Diff shows the selected ones; a double click, Enter or Diff opens
     the diff preview (see Diff).
   - Open Repository Version opens the selected files as the commit left them ([Files at a revision](#files-at-a-revision)).
@@ -4772,6 +4778,8 @@ Apache 2.0.
     repeats those in the parents' groups.
   - Among several commits, a file that a merge renamed counts as renamed. IntelliJ lists its old name as well.
   - "Show anyway" for very many changes shows them; IntelliJ's link leads back to the question.
+  - The signature's tooltip shows the signer's address in angle brackets, which IntelliJ loses as an HTML tag. While another commit's
+    signature loads there is none; IntelliJ still shows the one before.
 - **Checked:** merges of two and three parents with and without files of their own, with and without the groups, open and closed, dark; the
   link; the folder button off, on and hovered, its tooltip; the menu for a file, a parent's file, a group, nothing selected, two
   commits and none; a merge in the Push dialog.

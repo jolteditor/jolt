@@ -1,6 +1,6 @@
 # Icons copied from intellij-community by scripts/sync-upstream.sh.
 # One path per line, relative to the upstream repository root and without the `_dark` suffix:
-# the `_dark` variant is copied too when it exists. Files land in icons/ under the path that
+# the `_dark` variant is copied too when it exists, and so are both for sharp screens (`@2x`). Files land in icons/ under the path that
 # follows `/icons/src/` or `/icons/` (so `expui/...`).
 
 # Tool window stripe buttons (20x20)
@@ -165,6 +165,10 @@ platform/icons/src/expui/general/search.svg
 platform/icons/src/expui/vcs/fetch.svg
 platform/icons/src/expui/vcs/update.svg
 platform/icons/src/expui/nodes/star.svg
+
+# Signatures of commits (GitIcons.Signed, GitIcons.Verified)
+plugins/git4idea/backend/resources/icons/signed.svg
+plugins/git4idea/backend/resources/icons/verified.svg
 
 # Staging area (GitStagePanel)
 platform/icons/src/expui/general/remove.svg

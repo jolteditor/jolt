@@ -25,13 +25,22 @@ pub struct HtmlRun {
 }
 
 /// CSS's `gray`.
-pub(crate) fn gray() -> Hsla {
+fn gray() -> Hsla {
     gpui::rgb(0x808080).into()
 }
 
-/// Whether a tag's style has its text gray.
-pub(crate) fn is_gray(tag: &str) -> bool {
-    attribute(tag, "style").is_some_and(|style| style.replace(' ', "").contains("color:gray"))
+/// The color that a tag's style gives its text: `gray`, or one written as [`color_text`] does.
+pub(crate) fn text_color(tag: &str) -> Option<Hsla> {
+    let declarations = attribute(tag, "style")?.split(';').filter_map(|part| part.split_once(':'));
+    let value = declarations.filter(|(name, _)| name.trim() == "color").last()?.1.trim();
+    if value == "gray" { Some(gray()) } else { value.strip_prefix('#').and_then(jolt_theme::Color::from_hex).map(crate::hsla) }
+}
+
+/// `ColorUtil.toHtmlColor`.
+pub fn color_text(color: Hsla) -> String {
+    let color = color.to_rgb();
+    let [red, green, blue] = [color.r, color.g, color.b].map(|part| (part * 255.).round() as u8);
+    format!("#{red:02x}{green:02x}{blue:02x}")
 }
 
 /// The value of `name` in a tag.
@@ -119,7 +128,7 @@ pub fn runs(html: &str, style: &HtmlStyle) -> Vec<HtmlRun> {
             "/i" | "/em" => italic -= 1,
             "code" => code += 1,
             "/code" => code -= 1,
-            "span" => spans.push(is_gray(tag).then(gray)),
+            "span" => spans.push(text_color(tag)),
             "/span" => drop(spans.pop()),
             "a" => link = attribute(tag, "href").map(|href| decoded(href).into()),
             "/a" => link = None,
@@ -154,6 +163,15 @@ mod tests {
                 ("E1".to_owned(), false, Some("https://e.org/?a&b".to_owned())),
             ]
         );
+    }
+
+    #[test]
+    fn a_style_colors_its_text() {
+        let color = crate::hsla(jolt_theme::Color::from_rgb(0x6F737A));
+        let tag = format!("span style='font-size: 9; color: {}'", color_text(color));
+        assert_eq!(text_color(&tag), Some(color));
+        assert_eq!(text_color("span style=\"color:gray\""), Some(gray()));
+        assert_eq!(text_color("span style=\"background-color: gray\""), None);
     }
 
     #[test]

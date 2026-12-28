@@ -7,6 +7,7 @@
 //! a panel for each, one above the other.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
@@ -15,7 +16,8 @@ use gpui::{
 use jolt_git::{Commit, Repository};
 use jolt_ui::{ActiveTheme as _, FontMetrics};
 
-use crate::commit_details::{self, Details, DetailsRef, LabelKey, RefsState};
+use crate::commit_details::{self, Details, DetailsRef, LabelKey, MessageText, RefsState};
+use crate::commit_signatures::{SignatureLoader, Signatures};
 use crate::log_data::WholeLog;
 
 /// `VcsLogCommitSelectionListenerForDetails.MAX_COMMITS_TO_LOAD`: the most selected commits the
@@ -25,6 +27,7 @@ const MAX_COMMITS_TO_LOAD: usize = 50;
 const CACHE_SIZE: usize = 1000;
 
 pub(crate) struct CommitDetailsList {
+    project_root: PathBuf,
     /// The panels shown, up to `MAX_COMMITS_TO_LOAD`, each one's references' state, and how many
     /// commits were selected.
     panels: Vec<Details>,
@@ -35,6 +38,7 @@ pub(crate) struct CommitDetailsList {
     /// Whether a change of the selection has left it empty (`onEmptySelection`), which turns the
     /// status from its first text to "No commits selected".
     selection_emptied: bool,
+    signatures: SignatureLoader,
     /// The details loaded so far, by hash (`CommitDetailsGetter`'s cache).
     cache: HashMap<String, jolt_git::CommitDetails>,
     scroll: ScrollHandle,
@@ -42,14 +46,16 @@ pub(crate) struct CommitDetailsList {
 }
 
 impl CommitDetailsList {
-    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(project_root: PathBuf, cx: &mut Context<Self>) -> Self {
         let scroll = ScrollHandle::new();
         Self {
+            project_root,
             panels: Vec::new(),
             refs_states: Vec::new(),
             requested: 0,
             shown: Vec::new(),
             selection_emptied: false,
+            signatures: Default::default(),
             cache: HashMap::new(),
             scrollbar: jolt_ui::scrollbar::for_handle(&scroll, cx),
             scroll,
@@ -71,15 +77,17 @@ impl CommitDetailsList {
             return;
         }
         self.shown = hashes.clone();
+        self.signatures.stop();
         let commits: Vec<Commit> = selected.iter().take(MAX_COMMITS_TO_LOAD).map(|commit| (*commit).clone()).collect();
         let missing: Vec<String> =
             commits.iter().map(|commit| &commit.hash).filter(|hash| !self.cache.contains_key(*hash)).cloned().collect();
+        let repository = repository.clone();
         if missing.is_empty() {
-            self.show_loaded(&commits, &log);
+            self.show_loaded(&commits, &log, &repository, cx);
             return;
         }
         self.panels.clear();
-        let repository = repository.clone();
+        let from = repository.clone();
         let task = cx.background_spawn(async move {
             missing.into_iter().filter_map(|hash| repository.commit_details(&hash).ok().map(|details| (hash, details))).collect::<Vec<_>>()
         });
@@ -91,7 +99,7 @@ impl CommitDetailsList {
                 }
                 this.cache.extend(loaded);
                 if this.shown == hashes {
-                    this.show_loaded(&commits, &log);
+                    this.show_loaded(&commits, &log, &from, cx);
                     cx.notify();
                 }
             })
@@ -102,7 +110,7 @@ impl CommitDetailsList {
 
     /// `VcsLogCommitSelectionListenerForDetails.onDetailsLoaded`: the panels kept from before keep
     /// their references' state (`rebuildPanel`), and the pane its scrolling.
-    fn show_loaded(&mut self, commits: &[Commit], log: &WholeLog) {
+    fn show_loaded(&mut self, commits: &[Commit], log: &WholeLog, repository: &Repository, cx: &mut Context<Self>) {
         let loaded: Vec<(&Commit, jolt_git::CommitDetails)> =
             commits.iter().filter_map(|commit| Some((commit, self.cache.get(&commit.hash)?.clone()))).collect();
         let containing = log.containing_branches(&loaded.iter().map(|(commit, _)| commit.hash.as_str()).collect::<Vec<_>>());
@@ -113,6 +121,7 @@ impl CommitDetailsList {
             .into_iter()
             .zip(containing)
             .map(|((commit, git), containing)| Details {
+                message: MessageText::new(&git.message, &self.project_root, cx),
                 hash: commit.hash.clone(),
                 author: commit.author.clone(),
                 author_email: commit.author_email.clone(),
@@ -121,6 +130,7 @@ impl CommitDetailsList {
                 branches: named(log.refs.branches_where(|hash| hash == commit.hash)),
                 tags: named(log.refs.tags_on(&commit.hash)),
                 containing: Some(containing),
+                signature: None,
                 containing_shown: true,
             })
             .collect();
@@ -130,6 +140,19 @@ impl CommitDetailsList {
         }
         self.panels = panels;
         self.requested = self.shown.len();
+        // `ExternalStatusesAsyncLoader.requestData`.
+        let hashes = commits.iter().map(|commit| commit.hash.clone()).collect();
+        let known = self.signatures.load(repository, hashes, Self::show_signatures, cx);
+        self.show_signatures(known, cx);
+    }
+
+    fn show_signatures(&mut self, signatures: Signatures, cx: &mut Context<Self>) {
+        for panel in &mut self.panels {
+            if let Some(signature) = signatures.get(&panel.hash) {
+                panel.signature = Some(signature.clone());
+            }
+        }
+        cx.notify();
     }
 
     /// The panels in a scroll pane, wrapped to the pane's width less a shown scroll bar's; or the
@@ -145,8 +168,8 @@ impl CommitDetailsList {
             let empty = self.shown.is_empty().then(|| jolt_ui::status_text::status_text(text.into(), owner, true, window, cx));
             return div().relative().size_full().children(empty).into_any_element();
         }
-        // `CommitDetailsPanel`'s toolbar holds only internal actions and the signature statuses,
-        // which Jolt doesn't show: with nothing in it, it takes no room.
+        // `CommitDetailsPanel`'s toolbar holds only internal actions and the statuses other than the signature, of which
+        // there are none: with nothing in it, it takes no room.
         let width = f32::from(size.width);
         let (panel, height) = self.render_panels(width, window, cx);
         // The vertical bar shows while the panels overflow: an opaque one narrows the viewport,

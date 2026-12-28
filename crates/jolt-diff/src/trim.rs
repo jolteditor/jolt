@@ -26,7 +26,7 @@ pub(crate) fn is_space_enter_or_tab(c: u16) -> bool {
 }
 
 /// `isPunctuation`: ASCII punctuation but `_`.
-pub(crate) fn is_punctuation(b: u32) -> bool {
+pub fn is_punctuation(b: u32) -> bool {
     if b == 95 {
         return false;
     }

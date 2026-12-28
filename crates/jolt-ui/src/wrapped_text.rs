@@ -46,7 +46,8 @@ pub struct Run {
     pub size: Option<Pixels>,
     /// The space beside, and above and below, each of its pieces (`InlineViewEx`'s padding and margin).
     pub padding: (f32, f32),
-    /// The width of the icon it stands for, its text being [`ICON`]. It is laid out in whole pixels.
+    /// The size of the icon it stands for, its text being [`ICON`]. It is laid out in whole pixels, for the text's owner to draw
+    /// ([`icon_places`]).
     pub icon: Option<f32>,
     /// Whether the document it is in has characters beyond Latin-1 (`GlyphView`'s line breaks go by that), where it is more than
     /// the runs laid out together.
@@ -166,6 +167,11 @@ pub fn natural_width(runs: &[Run], size: Pixels, window: &impl TextSource, cx: &
     layout(runs, f32::MAX, size, false, window, cx).iter().map(Line::natural_width).fold(0., f32::max)
 }
 
+/// How wide a `<br>` in a component's HTML text is: as a space, which its line is longer by.
+pub fn break_width(font: &Font, size: Pixels, window: &impl TextSource) -> f32 {
+    f32::from(java_string_width(" ", font, size, window))
+}
+
 /// The width a paragraph of a component's HTML text has at least, however narrow the component is: the longest word of each run,
 /// side by side with those of the others up to a `<br>` (`View.getMinimumSpan`).
 pub fn least_width<'a>(runs: impl IntoIterator<Item = (&'a str, &'a Font)>, size: Pixels, window: &impl TextSource) -> f32 {
@@ -173,7 +179,10 @@ pub fn least_width<'a>(runs: impl IntoIterator<Item = (&'a str, &'a Font)>, size
     let (mut widest, mut width) = (0f32, 0f32);
     for (text, font) in runs {
         for (index, line) in text.split('\n').enumerate() {
-            width = if index > 0 { 0. } else { width };
+            if index > 0 {
+                widest = widest.max(width + break_width(font, size, window));
+                width = 0.;
+            }
             width += line.split(' ').map(|text| word(text, font)).fold(0., f32::max);
             widest = widest.max(width);
         }
@@ -263,7 +272,13 @@ pub fn layout_spaced(
         let shown: Vec<&Run> =
             if pieces.is_empty() { runs.first().into_iter().collect() } else { pieces.iter().map(|piece| &runs[piece.run]).collect() };
         let (mut ascent, mut descent) = (0i32, 0i32);
-        for run in shown.into_iter().filter(|run| run.icon.is_none()) {
+        for run in shown {
+            if let Some(icon) = run.icon {
+                let above = icon_ascent(run.size.unwrap_or(size));
+                ascent = ascent.max(above);
+                descent = descent.max(icon as i32 - above);
+                continue;
+            }
             let metrics = FontMetrics::new(&run.font.family, run.size.unwrap_or(size), run.font.weight, cx);
             let space = run.padding.1 as i32;
             ascent = ascent.max(metrics.ascent + space);
@@ -525,6 +540,18 @@ pub(crate) fn breaks_between(before: Option<char>, previous: char, next: char, w
     false
 }
 
+/// How much of an icon is above the baseline: as much as the font is large (`JBIconView.getAlignment`).
+fn icon_ascent(size: Pixels) -> i32 {
+    f32::from(size) as i32
+}
+
+/// Where the icons in a text of `size` are: their runs, and the left tops.
+pub fn icon_places(runs: &[Run], lines: &[Line], size: Pixels) -> Vec<(usize, f32, f32)> {
+    let pieces = lines.iter().flat_map(|line| line.pieces.iter().map(move |piece| (line, piece)));
+    let icons = pieces.filter(|(_, piece)| runs[piece.run].icon.is_some());
+    icons.map(|(line, piece)| (piece.run, piece.x, line.top + line.ascent - icon_ascent(size) as f32)).collect()
+}
+
 /// The lines' height together.
 pub fn height(lines: &[Line]) -> f32 {
     lines.last().map_or(0., |line| line.top + line.height)
@@ -614,6 +641,9 @@ impl RenderOnce for WrappedText {
         for (index, (line, piece, place)) in pieces.enumerate() {
             let baseline = (line.top + line.ascent) as i32;
             let run = piece.run;
+            if self.runs[run].icon.is_some() {
+                continue;
+            }
             let size = self.runs[run].size.unwrap_or(self.size);
             let line_under =
                 whole.get(run).map(|link| underline_at(link, &piece.font, piece.color, size, line.underlined(place - 1, size, window), cx));

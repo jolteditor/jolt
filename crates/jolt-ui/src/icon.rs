@@ -72,9 +72,9 @@ pub fn scratch_icon(icon: &'static str) -> &'static str {
 }
 
 /// `IconWithOverlay.paintIcon`: the icon `main` with a hole, and the scratch files' overlay in it.
-fn scratch_svg(main: &str, style: Style, cx: &App) -> Option<Vec<u8>> {
+fn scratch_svg(main: &str, style: Style, sharp: bool, cx: &App) -> Option<Vec<u8>> {
     let style = Style { dark: style.dark, ..Style::default() };
-    let [main, overlay] = [main, crate::icons::file_types::SCRATCH].map(|path| icon_svg(path, style, cx));
+    let [main, overlay] = [main, crate::icons::file_types::SCRATCH].map(|path| icon_svg(path, style, sharp, cx));
     let [main, overlay] = [main?, overlay?].map(|svg| sized(&element(&svg), MARKED_SIZE));
     // `ScratchFileTypeIcon.getOverlayShape`: around the overlay's circle and one pixel more, in the top right corner and a
     // pixel out of it.
@@ -97,20 +97,20 @@ struct IconCache {
 
 impl Global for IconCache {}
 
-/// An icon's drawing in the theme's colors and its style, without its badge.
-fn icon_svg(path: &str, style: Style, cx: &App) -> Option<Vec<u8>> {
+/// An icon's drawing in the theme's colors and its style, without its badge, for a `sharp` screen or not.
+fn icon_svg(path: &str, style: Style, sharp: bool, cx: &App) -> Option<Vec<u8>> {
     let theme: &Theme = cx.theme();
     let checkbox_palette = jolt_icons::checkbox::in_scope(path).then(|| theme.checkbox_palette());
     let spinning = crate::spinning_icon::frame_svg(path, theme);
     let scratch = path.strip_prefix(SCRATCH);
     let svg: std::borrow::Cow<'static, [u8]> = match style.stroke {
         Some(rgba) => jolt_icons::stroke_icon(path, color_from_u32(rgba)),
-        None if let Some(main) = scratch => scratch_svg(main, style, cx).map(Into::into),
+        None if let Some(main) = scratch => scratch_svg(main, style, sharp, cx).map(Into::into),
         None if path.starts_with("<svg") => Some(path.as_bytes().to_vec().into()),
         None if spinning.is_some() => spinning.map(|svg| svg.into_bytes().into()),
         // Check boxes take the theme's palette by element id, switches the colors their elements
         // name; other icons by color.
-        None => jolt_icons::load(path, theme.is_dark() || style.dark).map(|svg| match checkbox_palette {
+        None => jolt_icons::load_scaled(path, theme.is_dark() || style.dark, sharp).map(|svg| match checkbox_palette {
             Some(checkbox) => jolt_icons::checkbox::patch_ids(&svg, checkbox).into_owned().into(),
             None if jolt_icons::toggle::in_scope(path) => {
                 let colors = theme.defaults();
@@ -128,7 +128,7 @@ fn icon_svg(path: &str, style: Style, cx: &App) -> Option<Vec<u8>> {
         None if style.desaturated => jolt_icons::desaturate(&svg).into_owned(),
         None => svg.into_owned(),
     };
-    let svg = match style.mark.and_then(|mark| icon_svg(mark, Style::default(), cx)) {
+    let svg = match style.mark.and_then(|mark| icon_svg(mark, Style::default(), sharp, cx)) {
         Some(mark) => {
             let [icon, mark] = [&svg, &mark].map(|svg| sized(&element(svg), MARKED_SIZE));
             format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{MARKED_SIZE}" height="{MARKED_SIZE}">{icon}{mark}</svg>"#)
@@ -149,7 +149,13 @@ fn element(svg: &[u8]) -> String {
 }
 
 fn render_icon(path: &SharedString, area: gpui::Size<Pixels>, style: Style, window: &Window, cx: &mut App) -> Option<Arc<RenderImage>> {
-    render_svg(path, area, style, |cx| icon_svg(path, style, cx), window, cx)
+    let sharp = is_sharp(window);
+    render_svg(path, area, style, |cx| icon_svg(path, style, sharp, cx), window, cx)
+}
+
+/// `RasterizedImageDataLoader`'s `isRetina`.
+fn is_sharp(window: &Window) -> bool {
+    window.scale_factor() != 1.
 }
 
 /// A drawing that isn't one of the bundled icons, such as the application's own (`AppUIUtil.loadApplicationIcon`), sharp at the
@@ -488,13 +494,13 @@ impl RenderOnce for IconRow {
         let (own, size) = (self.own_size(), self.size(cx));
         let name = self.icons.iter().map(|icon| format!("{}{:?}", icon.path, icon.style)).collect::<Vec<_>>().join(",");
         let style = Style { badge: self.badge.map(color_to_u32), ..Default::default() };
-        let (icons, gap) = (&self.icons, f32::from(self.gap));
+        let (icons, gap, sharp) = (&self.icons, f32::from(self.gap), is_sharp(window));
         let draw = |cx: &App| {
             let mut x = 0.;
             let mut drawn = String::new();
             for icon in icons {
                 let size = icon.size.map(f32::from);
-                let svg = sized_to(&element(&icon_svg(&icon.path, icon.style, cx)?), size);
+                let svg = sized_to(&element(&icon_svg(&icon.path, icon.style, sharp, cx)?), size);
                 drawn += &format!(r#"<g transform="translate({x} 0)">{svg}</g>"#);
                 x += size.width + gap;
             }

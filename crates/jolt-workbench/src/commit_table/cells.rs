@@ -3,16 +3,20 @@
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/render/GraphCommitCellRenderer.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/table/VcsLogNewUiCellWrapper.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/table/VcsLogStringCellRenderer.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/table/VcsLogIconCellRenderer.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/frame/VcsCommitExternalStatusProvider.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/table/column/VcsLogDefaultColumn.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/frame/CommitPresentationUtil.java
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/highlighters/MergeCommitsHighlighter.java
 
 //! The cells of the commits table: what each column shows of a commit, and how it is drawn.
 
+use std::borrow::Cow;
+
 use chrono::Local;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{AnyElement, App, FontWeight, Hsla, IntoElement as _, ParentElement as _, SharedString, Styled as _, canvas, div, px};
-use jolt_git::Commit;
+use jolt_git::{Commit, Signature};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::current_theme::tree;
 use jolt_ui::date_format::pretty_date;
@@ -42,6 +46,11 @@ pub(crate) const COLORED_BORDERS: f32 = 2. * (jolt_ui::colored_text::IPAD_LEFT +
 /// `VcsLogUiUtil.getHorizontalTextPadding`: those on both sides.
 pub(crate) const CELL_PADDING: f32 = 6.;
 
+/// `VcsLogIconCellRenderer.PADDING`, left and right of an icon alone in its cell, and the width of such a column with it
+/// (`getPreferredWidth`).
+const ICON_PADDING: (f32, f32) = (7., 13.);
+pub(crate) const ICON_COLUMN_WIDTH: f32 = ICON_PADDING.0 + jolt_ui::colored_text::ICON_SIZE + ICON_PADDING.1;
+
 /// `VcsLogNewUiCellWrapper.INSETS`: the selection's inset from the row's outer sides.
 pub(crate) const SELECTION_INSET: f32 = 4.;
 
@@ -49,13 +58,14 @@ pub(crate) const SELECTION_INSET: f32 = 4.;
 pub(crate) const ADDITIONAL_GAP: f32 = 8.;
 
 /// The table's columns after its root column (`VcsLogDefaultColumn`): the commit with the graph, its author, its hash and its
-/// date.
+/// date; and git's own (`GitCommitSignatureStatusProvider`), whether its signature is good.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LogColumn {
     Commit,
     Author,
     Hash,
     Date,
+    Signature,
 }
 
 impl LogColumn {
@@ -66,11 +76,12 @@ impl LogColumn {
             LogColumn::Author => "Default.Author",
             LogColumn::Hash => "Default.Hash",
             LogColumn::Date => "Default.Date",
+            LogColumn::Signature => "Git.CommitSignature",
         }
     }
 
-    /// `VcsLogColumnManager.defaultColumns`, without the root column.
-    pub(crate) const ALL: [Self; 4] = [LogColumn::Commit, LogColumn::Author, LogColumn::Date, LogColumn::Hash];
+    /// `VcsLogColumnManager.defaultColumns`, without the root column, and git's.
+    pub(crate) const ALL: [Self; 5] = [LogColumn::Commit, LogColumn::Author, LogColumn::Date, LogColumn::Hash, LogColumn::Signature];
 
     pub(crate) fn by_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|column| column.id() == id)
@@ -80,11 +91,27 @@ impl LogColumn {
     pub(crate) fn is_dynamic(self) -> bool {
         self != LogColumn::Commit
     }
+
+    pub(crate) fn is_resizable(self) -> bool {
+        self != LogColumn::Signature
+    }
+
+    /// `VcsLogCellRenderer.PreferredWidth.Fixed`: its width doesn't come from the rows. It is worked out with each layout, as a gap
+    /// comes with the column's place.
+    pub(crate) fn has_fixed_width(self) -> bool {
+        matches!(self, Self::Hash | Self::Signature)
+    }
 }
 
 /// `VcsCommitMetadata`'s time the Date column shows, the commit's own with `PREFER_COMMIT_DATE`.
 pub(crate) fn shown_time(commit: &Commit, prefer_commit_date: bool) -> i64 {
     if prefer_commit_date { commit.commit_time } else { commit.author_time }
+}
+
+/// `RealCommitRendererComponent.appendText`: a commit's subject as its cell shows it.
+pub(crate) fn shown_subject(commit: &Commit) -> Cow<'_, str> {
+    let subject = commit.subject.trim_matches(|c| c <= ' ');
+    if subject.contains('\t') { subject.replace('\t', " ").into() } else { subject.into() }
 }
 
 /// A cell's content, as `CommitTable::cell_data` takes it.
@@ -106,6 +133,7 @@ pub(crate) struct CellData {
     pub(crate) labels: Labels,
     pub(crate) labels_on_the_left: bool,
     pub(crate) prefer_commit_date: bool,
+    pub(crate) signature: Option<Signature>,
 }
 
 /// `CommitTable::render_cell` for a cell's data.
@@ -159,7 +187,7 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, cx: &App) -> AnyElem
                         // `SpeedSearchUtil.applySpeedSearchHighlighting` with the text
                         // filter's matches (`vcs.log.filter.text.highlight.matches`).
                         Some(ranges) => {
-                            let subject = &commit.subject;
+                            let subject = &*shown_subject(commit);
                             let fragment = |text: &str| match is_bold {
                                 true => Fragment::bold(text.to_owned(), row_foreground),
                                 false => Fragment::new(text.to_owned(), row_foreground),
@@ -196,7 +224,7 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, cx: &App) -> AnyElem
                             .whitespace_nowrap()
                             .text_color(row_foreground)
                             .when(is_bold, |subject| subject.font_weight(FontWeight::SEMIBOLD))
-                            .child(commit.subject.clone())
+                            .child(shown_subject(commit).into_owned())
                             .into_any_element(),
                     }
                 }))
@@ -236,6 +264,13 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, cx: &App) -> AnyElem
             LogColumn::Date => {
                 let time = shown_time(commit, data.prefer_commit_date);
                 inner.child(text(pretty_date(time, &now).into())).into_any_element()
+            }
+            LogColumn::Signature => {
+                let cell = |signature| {
+                    let (left, right) = ICON_PADDING;
+                    ColoredCell::new(row_height(cx)).ipad(left, right).icon(crate::commit_signatures::icon(signature))
+                };
+                inner.children(data.signature.as_ref().map(cell)).into_any_element()
             }
         }
     }
