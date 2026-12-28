@@ -3545,3 +3545,15 @@ Where Jolt is meant to differ from IntelliJ today.
   - A `HoverHyperlinkLabel` has a blue of its own, not the theme's link color.
 - **Jolt:** the same (`error_label.rs`, `text_with_progress.rs` and `LinkLabel::blue` in `crates/jolt-ui/src`).
 - **Fork:** use the editor's wave under exactly the text, give the icon its room, and drop the extra kind of link.
+
+### The titled line over a part that folds away
+
+- **IntelliJ** (`SplitterWithSecondHideable`, `AbstractTitledSeparatorWithIcon`):
+  - Dragged by the thin line, the divider jumps up by the line's distance from its top, as the mouse's place in the line is taken for one
+    in the divider.
+  - Any mouse button folds the part, also when it is let go elsewhere. The keyboard can't.
+  - Its height is taken from the last layout, so it takes a few layouts to get to it.
+  - Making one sets the color of all separators made later to the current theme's, until a restart.
+  - One that is folded from the start can be dragged, which shows an empty part.
+- **Jolt:** the first two (`crates/jolt-ui/src/folding_splitter.rs`).
+- **Fork:** the title as a button with the focus, a click only where it is let go, and a drag that keeps the mouse where it took the line.

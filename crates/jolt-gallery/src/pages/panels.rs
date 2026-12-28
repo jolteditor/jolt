@@ -1,7 +1,7 @@
 //! What other components are in.
 
 use gpui::{
-    App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, ScrollHandle,
+    App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
     StatefulInteractiveElement as _, Styled as _, Window, div, point, px, size,
 };
 use jolt_ui::badge::Badge;
@@ -11,6 +11,7 @@ use jolt_ui::content_tab::ContentTab;
 use jolt_ui::content_tab_strip::ContentTabStrip;
 use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
 use jolt_ui::expand_stripe_button::ExpandStripeButton;
+use jolt_ui::folding_splitter::{FoldingSplitter, FoldingSplitterEvent};
 use jolt_ui::form::text_at;
 use jolt_ui::gradient_viewport::GradientEdges;
 use jolt_ui::hover::Hover;
@@ -26,7 +27,7 @@ use jolt_ui::text_metrics::{centered, java_string_width};
 use jolt_ui::title_panel::TitlePanel;
 use jolt_ui::{ActiveTheme as _, FontMetrics, current_theme, fonts, islands_tab};
 
-use super::{kept, set};
+use super::{CenteredText, kept, set};
 use crate::gallery::{Content, say};
 use crate::specimen::{clicked, control, hovered, opens, section, still};
 
@@ -148,8 +149,40 @@ pub fn tabbed_panes(_: &mut Window, _: &mut App) -> Content {
     })
 }
 
-pub fn splitter(_: &mut Window, _: &mut App) -> Content {
+/// A splitter whose lower part folds away, in a box that gets as much higher as that needs.
+struct Folding(Entity<FoldingSplitter>, f32);
+
+impl Folding {
+    fn new(open: bool, cx: &mut App) -> Entity<Self> {
+        cx.new(|cx| {
+            let [first, second] = [("The first part", false), ("The second part", true)]
+                .map(|(text, on_field)| cx.new(|_| CenteredText(text.into(), on_field)));
+            let splitter = cx.new(|_| {
+                let splitter = FoldingSplitter::new("Diff", first.into(), second.into(), 0.6);
+                if open { splitter.open() } else { splitter }
+            });
+            cx.subscribe(&splitter, |this: &mut Self, _, event, cx| {
+                match event {
+                    FoldingSplitterEvent::Opened(height) => this.1 += height,
+                    FoldingSplitterEvent::Folded(height) => this.1 -= height,
+                }
+                cx.notify();
+            })
+            .detach();
+            Self(splitter, 200.)
+        })
+    }
+}
+
+impl Render for Folding {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(300.)).h(px(self.1)).child(self.0.clone())
+    }
+}
+
+pub fn splitter(_: &mut Window, cx: &mut App) -> Content {
     let (across, down) = (kept(0.4), kept(0.5));
+    let folding = [false, true].map(|open| Folding::new(open, cx));
     Content::new(move |_, cx| {
         let line = current_theme::window::separator(cx.theme());
         let side = |name: &'static str| div().size_full().flex().items_center().justify_center().child(name);
@@ -173,6 +206,9 @@ pub fn splitter(_: &mut Window, _: &mut App) -> Content {
                 vec![still("Side by side", split("across", false, &across)), still("One over the other", split("down", true, &down))],
             )
             .note("Drag the line, or double-click it for equal halves."),
+            section("A part that folds away", vec![still("Folded", folding[0].clone()), still("Open", folding[1].clone())]).note(
+                "Click the title to show or hide the lower part. While it shows, drag the line, or double-click it for equal halves.",
+            ),
             section(
                 "What a folded panel leaves",
                 vec![still("Branches", stripe("branches", "Branches")), still("A longer text", stripe("longer", "Text Typed Along"))],

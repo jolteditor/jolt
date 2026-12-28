@@ -60,6 +60,7 @@ pub mod finder_panel;
 pub mod floating_menu_bar;
 pub mod focus_order;
 pub mod focus_scope;
+pub mod folding_splitter;
 pub mod fonts;
 pub mod form;
 pub mod form_layout;

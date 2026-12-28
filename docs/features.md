@@ -806,6 +806,17 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
 - **Not Tab stops:** links in notifications and banners (`LinkLabel`, which takes the focus only with a screen reader), and those of
   the search bar and Search Everywhere, whose Tab has its own order.
 
+#### A part that folds away
+
+`jolt_ui::folding_splitter` (`FoldingSplitter`, `SplitterWithSecondHideable`): two parts one over the other with a titled line between
+them, as over the diff in IntelliJ's commit dialog. Nothing in Jolt uses it yet.
+
+- **Works:** a click on the title shows or hides the lower part, and tells the owner by how much to make the window higher or lower, so
+  that the upper part keeps its height. While both show, the line can be dragged; a double click makes halves. The share to remember.
+- **Missing:** parts beside each other, which IntelliJ allows but doesn't use.
+- **Checked** against the reference in Islands Light and Dark: folded and open, no difference; the heights as it opens, is dragged beyond
+  both ends, gets higher, folds and opens again, in unit tests.
+
 #### Labels with a state
 
 In `jolt-ui`; nothing in Jolt shows them yet.

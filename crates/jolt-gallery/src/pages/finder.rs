@@ -4,12 +4,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, Focusable as _, Render, SharedString, Task, Window, div, px};
+use gpui::{App, Entity, Focusable as _, SharedString, Task, Window, div, px};
 use jolt_ui::finder_panel::{FinderItem, FinderPanel, FinderPart, FinderSource};
-use jolt_ui::grid_layout_manager::Rectangle;
-use jolt_ui::gui_form;
-use jolt_ui::text_metrics::centered;
 
+use super::CenteredText;
 use crate::gallery::{Content, say};
 use crate::specimen::{Specimen, focusable, hovered, section, still};
 
@@ -29,21 +27,6 @@ fn names(folder: &str) -> &'static [&'static str] {
 
 /// The folder at a path, and how high its rows are.
 struct Folder(SharedString, Option<f32>);
-
-/// A file's name in the middle.
-struct File(SharedString);
-
-impl Render for File {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let text = self.0.clone();
-        jolt_ui::size_aware(move |size, window, cx| {
-            let label = gui_form::label_size(&text, window, cx);
-            let x = centered(size.width.into(), label.width as f32) as i32;
-            let bounds = Rectangle { x, y: 0, width: label.width, height: f32::from(size.height) as i32 };
-            gui_form::label(text.clone(), Some(bounds), cx).unwrap_or_else(|| gpui::Empty.into_any_element())
-        })
-    }
-}
 
 impl FinderSource for Folder {
     fn items(&self, _: &mut App) -> Task<Vec<FinderItem>> {
@@ -66,7 +49,7 @@ impl FinderSource for Folder {
         if item.has_children {
             return FinderPart::List(Rc::new(Folder(format!("{}{}", self.0, item.id).into(), self.1)));
         }
-        FinderPart::Component(cx.new(|_| File(item.text.clone())).into(), 0.)
+        FinderPart::Component(cx.new(|_| CenteredText(item.text.clone(), false)).into(), 0.)
     }
 
     fn row_height(&self, _: &App) -> Option<f32> {

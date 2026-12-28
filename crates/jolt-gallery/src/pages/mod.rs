@@ -23,9 +23,15 @@ mod trees;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{App, AppContext as _, Entity, Pixels, Point, SharedString, Window, px};
+use gpui::{
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _, Window, div,
+    px,
+};
+use jolt_ui::grid_layout_manager::Rectangle;
 use jolt_ui::list_popup::{ListEntry, ListPopup, ListStyle, PopupWindow};
 use jolt_ui::text_field::TextField;
+use jolt_ui::text_metrics::centered;
+use jolt_ui::{ActiveTheme as _, gui_form};
 
 use crate::gallery::{Content, say};
 use crate::source::{Module, modules};
@@ -133,7 +139,7 @@ pub const PAGES: &[Page] = &[
     page!("jb-tabs", "Tabs with actions", PANELS, ["jb_tabs"], jb_tabs::jb_tabs),
     page!("tabbed-panes", "Tabbed panes", PANELS, ["tabbed_pane"], panels::tabbed_panes),
     page!("breadcrumbs", "Breadcrumbs", PANELS, ["breadcrumbs"], panels::breadcrumbs),
-    page!("splitter", "Splitter", PANELS, ["splitter", "expand_stripe_button"], panels::splitter),
+    page!("splitter", "Splitter", PANELS, ["splitter", "folding_splitter", "expand_stripe_button"], panels::splitter),
     page!("sliding-panel", "Sliding panel", PANELS, ["sliding_panel"], panels::sliding_panel),
     page!("scroll-bars", "Scroll bars", PANELS, ["scrollbar", "latching_scroll", "gradient_viewport"], panels::scroll_bars),
     page!("inline-banners", "Inline banners", PANELS, ["inline_banner"], panels::inline_banners),
@@ -219,6 +225,22 @@ pub fn find(id: &str) -> Option<&'static Page> {
 }
 
 /// A value that a specimen changes when it is used.
+/// A label in the middle of all the room there is, on a field's background or none.
+struct CenteredText(SharedString, bool);
+
+impl Render for CenteredText {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (text, on_field) = (self.0.clone(), self.1);
+        jolt_ui::size_aware(move |size, window, cx| {
+            let label = gui_form::label_size(&text, window, cx);
+            let x = centered(size.width.into(), label.width as f32) as i32;
+            let bounds = Rectangle { x, y: 0, width: label.width, height: f32::from(size.height) as i32 };
+            let room = div().relative().size_full().children(gui_form::label(text, Some(bounds), cx));
+            if on_field { room.bg(cx.theme().color_or("TextField.background", 0x191A1C)) } else { room }
+        })
+    }
+}
+
 fn kept<T>(value: T) -> Rc<Cell<T>> {
     Rc::new(Cell::new(value))
 }
