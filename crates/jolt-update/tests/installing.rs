@@ -257,19 +257,24 @@ impl Setup {
         Ok(self.log())
     }
 
+    /// The folder of the installation's updates, once it is there.
+    fn find_state(&self) -> Option<PathBuf> {
+        let mut updates = fs::read_dir(self.shared().join("caches/updates")).ok()?;
+        Some(updates.next()?.ok()?.path())
+    }
+
     fn state(&self) -> PathBuf {
-        let updates = fs::read_dir(self.shared().join("caches/updates")).unwrap();
-        updates.flatten().next().unwrap().path()
+        self.find_state().unwrap()
     }
 
     fn helper_log(&self) -> String {
-        fs::read_to_string(self.state().join("update.log")).unwrap_or_default()
+        self.find_state().and_then(|state| fs::read_to_string(state.join("update.log")).ok()).unwrap_or_default()
     }
 
     /// Starts an update, and has its lock as soon as the Jolt that started it ends, before the helper does.
     fn update_and_take_lock(&self) -> Result<fs::File> {
         let mut jolt = self.start("hold")?;
-        wait(|| self.shared().join("caches/updates").exists() && self.state().join("plan.json").exists())?;
+        wait(|| self.find_state().is_some_and(|state| state.join("plan.json").exists()))?;
         // The helper doesn't go for the update's lock while a Jolt runs, which this passes for until it has that lock.
         let running = fs::File::open(self.state().join("running.lock"))?;
         running.lock_shared()?;
