@@ -215,7 +215,8 @@ mod tests {
         assert!(to.join("file").exists());
         let nothing = folder.path().join("nothing").display().to_string();
         let error = clone(&nothing, &folder.path().join("c"), &Progress::default()).unwrap().unwrap_err();
-        assert!(error.0.contains("does not exist"), "{error}");
+        // "repository '…/nothing' does not exist", or on Windows "'…\nothing' does not appear to be a git repository".
+        assert!(error.0.contains("nothing' does not "), "{error}");
         assert!(!folder.path().join("c").exists());
         let cancelled = Progress::default();
         cancelled.cancel();

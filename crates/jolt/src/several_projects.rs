@@ -206,7 +206,8 @@ fn cloning(cx: &mut TestAppContext) {
     let lamp = folder.join("from/lamp");
     clone(&lamp, cx);
     assert_eq!((cx.windows().len(), open(cx)), (1, vec!["other".into(), "LAMP".into()]));
-    assert_eq!(std::fs::read_to_string(folder.join("to/lamp/text.txt")).expect("the file"), "text\n");
+    // Git for Windows writes its line endings.
+    assert_eq!(std::fs::read_to_string(folder.join("to/lamp/text.txt")).expect("the file").trim_end(), "text");
     assert_eq!(shown(cx), "");
 
     // One that fails says why, while the other projects can be used.
