@@ -864,7 +864,7 @@ impl RenderOnce for OptionButton {
         let separator = if self.default && self.enabled {
             theme.color_or("Button.Split.default.separatorColor", 0x83ACFC)
         } else {
-            theme.color_opt("OptionButton.separatorColor").unwrap_or(colors.border)
+            theme.exact_color("OptionButton.separatorColor").unwrap_or(colors.border)
         };
         // `paintSeparator`: the focus and line widths and 4 more in from the top and the bottom.
         let separator_inset = FOCUS_WIDTH + LINE_WIDTH + 4.;

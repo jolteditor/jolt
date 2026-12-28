@@ -264,7 +264,9 @@ impl JbTabs {
             div().absolute().left(px(rect.origin.x)).top(px(rect.origin.y)).w(px(rect.size.width)).h(px(rect.size.height))
         };
         let places = &laid_out.places;
-        let line = places.line.filter(|_| self.options.show_border).map(|line| place(line).bg(border_color(theme)));
+        // A scrolled column's first tab, and its line, may be outside.
+        let line = places.line.filter(|_| self.options.show_border);
+        let line = line.map(|line| div().absolute().size_full().overflow_hidden().child(place(line).bg(border_color(theme))));
         let separator = places.separator.map(|line| place(line).bg(border_color(theme)));
         // `moveDraggedTabLabel`.
         let dragged = self.drag.as_ref().and_then(|drag| match &drag.stage {

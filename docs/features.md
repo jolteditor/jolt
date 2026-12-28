@@ -769,6 +769,7 @@ implementations have them.
     list and letting go chooses, the wheel outside closes it.
   - Open, the other one: the arrows only move, Enter and a click choose, typing filters.
   - Sizes and places from the renderers' and the theme's insets, in both densities.
+  - A list has the background of its box, the plain one's too (checked for eleven kinds in the reference, and in Merge, Pull and Rebase).
   - Editable boxes: what is typed is taken when the field loses the focus, at once for file masks. A press on the arrow
     keeps the text typed and opens a list without items too; the keys put the chosen item back first.
   - An editable box is one Tab stop, a disabled one none. Enter takes what is typed and presses the dialog's default button. A press

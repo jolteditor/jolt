@@ -115,6 +115,12 @@ fn least_width(insets: f32, cx: &App) -> f32 {
     least + insets + theme.int("Component.arrowAreaWidth", 23) as f32
 }
 
+/// The background of the list, which is that of the box (`BasicComboPopup.configureList`, `DarculaJBPopupComboPopup.configureList`),
+/// whatever the box itself is painted with.
+fn list_background(cx: &App) -> Hsla {
+    cx.theme().color_or("ComboBox.background", 0x26282C)
+}
+
 /// The body's height (`ComboBox.minimumSize`), inside a combo box's insets.
 fn body_height(cx: &App) -> f32 {
     cx.theme().size("ComboBox.minimumSize", crate::Size::new(49, 24)).height.into()
@@ -807,8 +813,7 @@ impl ComboBox {
             // `DarculaJBPopupComboPopup.show`: at least as tall as the box.
             min_height: if swing { 0. } else { bounds.size.height.into() },
             colored_rows: self.renderer == Renderer::Grouped,
-            // A Swing popup's list keeps its own, a list popup's has the box's (`DarculaJBPopupComboPopup.configureList`).
-            background: (swing && !insets).then(|| cx.theme().color_or("List.background", 0x26282C)),
+            background: Some(list_background(cx)),
             // `BasicComboPopup.getPopupHeightForRowCount`: as tall as the combo box without rows.
             empty_height: swing.then(|| f32::from(bounds.size.height)),
             ..Default::default()
@@ -1239,15 +1244,13 @@ impl ComboBox {
 
     /// An item in the list.
     fn left_right_row(&self, index: usize, cx: &App) -> Option<LeftRightRow> {
-        let of_lists = self.on_list_background || self.popup == PopupKind::Swing;
-        let names: &[&str] = if of_lists { &["List.background"] } else { &["Popup.background", "List.background"] };
         Some(LeftRightRow {
             icon: self.icons.get(index).cloned().flatten(),
             text: self.items.get(index)?.clone(),
             grey: self.secondary.get(index).cloned().flatten(),
             end: self.ends.get(index)?.clone(),
             height: popup_row(cx),
-            background: cx.theme().color_chain(names, 0x26282C),
+            background: if self.on_list_background { cx.theme().color_or("List.background", 0x26282C) } else { list_background(cx) },
             selected: false,
         })
     }
