@@ -2104,9 +2104,9 @@ pub(crate) fn run_ref_action(
         "Git.Checkout.Update" => Some(BranchAction::CheckoutAndUpdate(name.to_owned())),
         // `updateBranches`: the current branch by the update process, another by a fetch.
         "GitUpdateSelectedBranchAction" if refs.is_current(kind, name) => {
-            let (repository, workbench, owner) = (repository.clone(), workbench.clone(), owner);
+            let (repository, workbench) = (repository.clone(), workbench.clone());
             let method = crate::update_process::UpdateMethod::saved(cx);
-            crate::workbench::run_update(repository, method, owner, workbench, cx);
+            crate::workbench::run_update(repository, method, workbench, cx);
             return;
         }
         "GitUpdateSelectedBranchAction" => refs.upstreams.get(name).and_then(|upstream| {
@@ -2122,7 +2122,7 @@ pub(crate) fn run_ref_action(
             return;
         }
         "GitDeleteRefAction" if kind == RefKind::Tag => {
-            branch_actions::delete_tag(repository, name.to_owned(), owner, workbench, cx);
+            branch_actions::delete_tag(repository, name.to_owned(), workbench, cx);
             return;
         }
         "GitDeleteRefAction" if kind == RefKind::RemoteBranch => {
@@ -2159,7 +2159,7 @@ pub(crate) fn run_ref_action(
                     let Some((remote, branch)) = name.split_once('/') else { return };
                     let options = if id.ends_with("WithRebase") { vec![crate::pull_dialog::PullOption::Rebase] } else { Vec::new() };
                     let request = crate::pull_dialog::PullRequest { remote: remote.to_owned(), branch: branch.to_owned(), options };
-                    crate::workbench::run_pull(repository, request, window.window_handle(), cx.weak_entity(), cx);
+                    crate::workbench::run_pull(repository, request, cx.weak_entity(), cx);
                 }
                 _ => log::info!("branch action {id} is not ported yet"),
             })

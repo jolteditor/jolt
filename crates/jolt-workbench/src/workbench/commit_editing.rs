@@ -352,7 +352,7 @@ impl Workbench {
         };
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            this.update_in(cx, |this, window, cx| {
+            this.update(cx, |this, cx| {
                 match result {
                     // The same message.
                     Ok(Rewritten { first_new: None, .. }) => return,
@@ -364,9 +364,9 @@ impl Workbench {
                             content: String::new(),
                             edits_again: rewritten.old_head == commit.hash,
                         };
-                        this.tell_rewritten(repository, rewritten, report, window, cx);
+                        this.tell_rewritten(repository, rewritten, report, cx);
                     }
-                    Err(error) => tell_failure(Editing::Reword, &error, window, cx),
+                    Err(error) => tell_failure(Editing::Reword, &error, &cx.weak_entity(), cx),
                 }
                 this.refresh_branch(cx);
             })
@@ -518,7 +518,7 @@ impl Workbench {
                     Ok(read) => read,
                     Err(error) => {
                         let title = message(GIT, Editing::Rebase.failure_title(), &[], cx);
-                        return notify_error(window, "git.rebase.failed", &title, &error.presentable(), cx);
+                        return notify_error(&cx.weak_entity(), "git.rebase.failed", &title, &error.presentable(), cx);
                     }
                 };
                 let (workbench, handle, root) = (cx.weak_entity(), window.window_handle(), this.root.clone());
@@ -603,14 +603,14 @@ impl Workbench {
                 Ok((Some(rewritten), _)) => Ok(rewritten),
                 Err(error) => Err(error),
             };
-            this.update_in(cx, |this, window, cx| {
+            this.update(cx, |this, cx| {
                 this.refresh_branch(cx);
                 match result {
                     Ok(rewritten) => {
                         done(this, &rewritten, cx);
-                        this.tell_rewritten(repository, rewritten, report, window, cx);
+                        this.tell_rewritten(repository, rewritten, report, cx);
                     }
-                    Err(error) => tell_failure(report.editing, &error, window, cx),
+                    Err(error) => tell_failure(report.editing, &error, &cx.weak_entity(), cx),
                 }
             })
             .ok();
@@ -619,7 +619,7 @@ impl Workbench {
     }
 
     /// `GitCommitEditingOperationResult.Complete.notifySuccess`.
-    fn tell_rewritten(&mut self, repository: Repository, rewritten: Rewritten, report: Report, window: &Window, cx: &mut Context<Self>) {
+    fn tell_rewritten(&mut self, repository: Repository, rewritten: Rewritten, report: Report, cx: &mut Context<Self>) {
         let mut notification =
             Notification::new(crate::git_operations::VCS_NOTIFICATIONS, report.title, report.content, NotificationType::Information);
         notification.display_id = Some("git.commit.edit.success".into());
@@ -645,7 +645,7 @@ impl Workbench {
             let text = text("action.NotificationAction.GitRewordOperation.text.edit.again");
             notification.actions.push(NotificationAction::expiring(text, again));
         }
-        notify(window, notification, cx);
+        notify(&cx.weak_entity(), notification, cx);
     }
 
     /// `undoInBackground`.
@@ -675,20 +675,20 @@ impl Workbench {
         let task = self.run_in_background(progress, String::new(), work, cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            this.update_in(cx, |this, window, cx| {
+            this.update(cx, |this, cx| {
                 match result {
                     Err(UndoObstacle::HeadMoved) => {
                         let key = "rebase.log.reword.action.notification.undo.not.allowed.repository.changed.message";
                         let id = "git.rebase.commit.edit.undo.error.repo.changed";
-                        notify_error(window, id, &impossible, &message(GIT, key, &[], cx), cx);
+                        notify_error(&cx.weak_entity(), id, &impossible, &message(GIT, key, &[], cx), cx);
                     }
                     Err(UndoObstacle::Protected(branch)) => {
                         let key = "rebase.log.undo.impossible.pushed.to.protected.branch.notification.text";
                         let id = "git.rebase.commit.edit.undo.error.protected.branch";
-                        notify_error(window, id, &impossible, &message(GIT, key, &[&branch], cx), cx);
+                        notify_error(&cx.weak_entity(), id, &impossible, &message(GIT, key, &[&branch], cx), cx);
                     }
                     Ok(Err(error)) => {
-                        return notify_error(window, "git.rebase.commit.edit.undo.error", &failed, &error.presentable(), cx);
+                        return notify_error(&cx.weak_entity(), "git.rebase.commit.edit.undo.error", &failed, &error.presentable(), cx);
                     }
                     Ok(Ok(())) => {}
                 }
@@ -748,9 +748,9 @@ impl Workbench {
     }
 }
 
-fn tell_failure(editing: Editing, error: &jolt_git::Error, window: &Window, cx: &mut App) {
+fn tell_failure(editing: Editing, error: &jolt_git::Error, project: &WeakEntity<Workbench>, cx: &mut App) {
     // `GitRebaseProcess.showFatalError`'s.
-    notify_error(window, "git.rebase.failed", &message(GIT, editing.rewriting_failure_title(), &[], cx), &error.presentable(), cx);
+    notify_error(project, "git.rebase.failed", &message(GIT, editing.rewriting_failure_title(), &[], cx), &error.presentable(), cx);
 }
 
 /// `GitCommitSuccessNotificationRewordProvider`: a commit's notification offers to change its message for as long as it is the last one.

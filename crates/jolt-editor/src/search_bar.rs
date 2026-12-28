@@ -26,6 +26,8 @@
 
 use std::time::Duration;
 
+use std::path::{Path, PathBuf};
+
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, FontWeight, Global, Hsla, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
@@ -112,43 +114,68 @@ pub enum SearchBarEvent {
 /// (`FindInProjectSettings`).
 pub type Recents = [Vec<String>; 3];
 
-/// The [`Recents`] of the projects open, by their frame's window.
+/// The [`Recents`] of the projects open, by their folder, and the project that each window shows.
 #[derive(Default)]
-pub struct FindHistory(Vec<(gpui::WindowId, Recents)>);
+pub struct FindHistory {
+    projects: Vec<(PathBuf, Recents)>,
+    shown: Vec<(gpui::WindowId, PathBuf)>,
+}
 impl Global for FindHistory {}
 impl FindHistory {
     /// `FindInProjectSettingsBase.MAX_RECENT_SIZE`.
     const MAX_RECENT_SIZE: usize = 300;
 
-    /// Gives the project of `window` the texts it had when it was last open.
-    pub fn project_opened(window: gpui::WindowId, mut recents: Recents, cx: &mut App) {
+    /// Gives the project at `root` the texts it had when it was last open.
+    pub fn project_opened(root: &Path, mut recents: Recents, cx: &mut App) {
         for texts in &mut recents {
             // `initializeComponent`: no duplicates.
             let mut seen = std::collections::HashSet::new();
             texts.retain(|text| seen.insert(text.clone()));
         }
-        Self::project_closed(window, cx);
-        cx.default_global::<Self>().0.push((window, recents));
+        let projects = &mut cx.default_global::<Self>().projects;
+        projects.retain(|(project, _)| project != root);
+        projects.push((root.to_owned(), recents));
     }
 
-    pub fn project_closed(window: gpui::WindowId, cx: &mut App) {
-        cx.default_global::<Self>().0.retain(|(id, _)| *id != window);
+    pub fn project_closed(root: &Path, cx: &mut App) {
+        let history = cx.default_global::<Self>();
+        history.projects.retain(|(project, _)| project != root);
+        history.shown.retain(|(_, project)| project != root);
     }
 
-    /// The texts of the project of `window`, or of the first one open where it is no frame.
+    /// From now on what is searched for in `window` belongs to the project at `root`.
+    pub fn project_shown(window: gpui::WindowId, root: &Path, cx: &mut App) {
+        let shown = &mut cx.default_global::<Self>().shown;
+        shown.retain(|(id, _)| *id != window);
+        shown.push((window, root.to_owned()));
+    }
+
+    /// The place of the project that `window` shows, or of the first one open where it is no frame.
+    fn place(&self, window: gpui::WindowId) -> usize {
+        let root = self.shown.iter().find(|(id, _)| *id == window).map(|(_, root)| root);
+        self.projects.iter().position(|(project, _)| Some(project) == root).unwrap_or(0)
+    }
+
+    /// The texts of the project that `window` shows, or of the first one open where it is no frame.
     pub fn recents(window: gpui::WindowId, cx: &App) -> Recents {
-        let Some(Self(projects)) = cx.try_global::<Self>() else { return Default::default() };
-        projects.iter().find(|(id, _)| *id == window).or(projects.first()).map(|(_, recents)| recents.clone()).unwrap_or_default()
+        let Some(history) = cx.try_global::<Self>() else { return Default::default() };
+        history.projects.get(history.place(window)).map(|(_, recents)| recents.clone()).unwrap_or_default()
+    }
+
+    /// The texts of the project at `root`.
+    pub fn recents_of(root: &Path, cx: &App) -> Recents {
+        let projects = cx.try_global::<Self>().map(|history| history.projects.as_slice()).unwrap_or_default();
+        projects.iter().find(|(project, _)| project == root).map(|(_, recents)| recents.clone()).unwrap_or_default()
     }
 
     /// `addRecentStringToList`: an empty text counts too.
     pub fn remember(window: gpui::WindowId, index: usize, text: String, cx: &mut App) {
-        let projects = &mut cx.default_global::<Self>().0;
-        let place = projects.iter().position(|(id, _)| *id == window).unwrap_or(0);
-        if projects.is_empty() {
-            projects.push((window, Default::default()));
+        let history = cx.default_global::<Self>();
+        let place = history.place(window);
+        if history.projects.is_empty() {
+            history.projects.push(Default::default());
         }
-        let items = &mut projects[place].1[index];
+        let items = &mut history.projects[place].1[index];
         items.retain(|s| s != &text);
         items.insert(0, text);
         items.truncate(Self::MAX_RECENT_SIZE);
@@ -1341,4 +1368,35 @@ fn toolbar_button(
 /// A message of FindBundle.
 fn find_message(key: &str, cx: &App) -> String {
     ActionTexts::message("messages.FindBundle", key, &[], cx).unwrap_or_default().to_string()
+}
+
+#[cfg(test)]
+mod history_tests {
+    use std::path::Path;
+
+    use gpui::{Empty, TestAppContext};
+
+    use super::FindHistory;
+
+    #[gpui::test]
+    fn each_project_of_a_window_has_its_own_searches(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| Empty).window_id();
+        let [one, two] = [Path::new("/one"), Path::new("/two")];
+        cx.update(|cx| {
+            for root in [one, two] {
+                FindHistory::project_opened(root, Default::default(), cx);
+            }
+            FindHistory::project_shown(window, one, cx);
+            FindHistory::remember(window, 0, "in one".into(), cx);
+            FindHistory::project_shown(window, two, cx);
+            FindHistory::remember(window, 0, "in two".into(), cx);
+            assert_eq!(FindHistory::recents(window, cx)[0], ["in two"]);
+            assert_eq!(FindHistory::recents_of(one, cx)[0], ["in one"]);
+
+            FindHistory::project_closed(two, cx);
+            FindHistory::project_shown(window, one, cx);
+            assert_eq!(FindHistory::recents(window, cx)[0], ["in one"]);
+            assert!(FindHistory::recents_of(two, cx)[0].is_empty());
+        });
+    }
 }

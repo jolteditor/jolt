@@ -746,7 +746,7 @@ impl Workbench {
                 let rows = match result {
                     Ok(rows) => rows,
                     Err(e) => {
-                        notify_error(window, "diff.directory", "Cannot compare directories", &e.to_string(), cx);
+                        notify_error(&cx.weak_entity(), "diff.directory", "Cannot compare directories", &e.to_string(), cx);
                         return;
                     }
                 };

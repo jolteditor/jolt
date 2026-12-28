@@ -304,8 +304,8 @@ impl Workbench {
                 }
                 return;
             }
-            "Vcs.CherryPick" => return self.apply_commits(commits, true, window, cx),
-            "Git.Revert.In.Log" => return self.apply_commits(commits, false, window, cx),
+            "Vcs.CherryPick" => return self.apply_commits(commits, true, cx),
+            "Git.Revert.In.Log" => return self.apply_commits(commits, false, cx),
             context_menus::CREATE_PATCH => return self.create_patch_of_commits(commits, window, cx),
             COMPARE_REVISIONS | COMPARE_WITH_LOCAL => return self.compare_commits(&commits, cx),
             _ => {}
@@ -348,7 +348,7 @@ impl Workbench {
     /// `GitCreateTagAction.createNewTag`: asks for a tag's name, and makes it.
     fn new_tag_on(&mut self, repository: Repository, commit: String, window: &mut Window, cx: &mut Context<Self>) {
         let title = message(GIT, "git.new.tag.dialog.title", &[&commit], cx);
-        let (workbench, handle) = (cx.weak_entity(), window.window_handle());
+        let workbench = cx.weak_entity();
         let make = move |name: String, cx: &mut App| {
             let task = workbench.update(cx, |this, cx| {
                 // `GitCreateNewTagOperation` in `GitBrancherImpl.createNewTag`'s task.
@@ -363,10 +363,7 @@ impl Workbench {
                 cx.update(|cx| {
                     if let Err(error) = result {
                         let title = message(GIT, "branch.worker.could.not.create.tag", &[&name, "1", &root], cx);
-                        cx.update_window(handle, |_, window, cx| {
-                            notify_error(window, "git.tag.not.created", &title, &error.presentable(), cx)
-                        })
-                        .ok();
+                        notify_error(&workbench, "git.tag.not.created", &title, &error.presentable(), cx);
                     }
                     workbench.update(cx, |this, cx| this.refresh_branch(cx)).ok();
                 });
@@ -455,10 +452,10 @@ async fn reset(
     let attempt = move |repository: &Repository, force: bool| repository.reset_head(if force { ResetMode::Hard } else { mode }, &commit);
     let result = operation.run(attempt, cx).await;
     let is_done = result.is_ok();
-    operation.in_window(cx, |_, window, cx| match result {
-        Ok(()) => notify_success(window, "git.reset.successful", "", &message(GIT, texts.success, &[], cx), cx),
+    operation.in_window(cx, |_, _, cx| match result {
+        Ok(()) => notify_success(&cx.weak_entity(), "git.reset.successful", "", &message(GIT, texts.success, &[], cx), cx),
         // Also when the user gave it up.
-        Err(refused) => notify(window, failure_notification(&refused.failure, &message(GIT, texts.failure, &[], cx)), cx),
+        Err(refused) => notify(&cx.weak_entity(), failure_notification(&refused.failure, &message(GIT, texts.failure, &[], cx)), cx),
     });
     workbench.update(cx, |this, cx| this.refresh_branch(cx)).ok();
     is_done

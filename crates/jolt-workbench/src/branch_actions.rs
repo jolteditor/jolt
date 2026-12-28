@@ -133,7 +133,7 @@ async fn check_out(
     let operation = Operation { repository, name, force: Some("checkout.operation.force.checkout"), progress, window, workbench };
     match operation.run(move |repository, force| repository.checkout(&target, force), cx).await {
         Ok(()) => {
-            operation.in_window(cx, |_, window, cx| notify_success(window, SUCCESS, "", &done, cx));
+            operation.in_window(cx, |_, _, cx| notify_success(&cx.weak_entity(), SUCCESS, "", &done, cx));
             true
         }
         Err(refused) => {
@@ -167,14 +167,14 @@ async fn merge(
             report_merged(&operation.repository, &branch, &current, up_to_date, workbench, window, cx);
         }),
         // `MyMergeConflictResolver.notifyUnresolvedRemain`, without the conflicts dialog before it.
-        Err(Refused { failure: UpdateFailure::Conflicts, .. }) => operation.in_window(cx, |_, window, cx| {
+        Err(Refused { failure: UpdateFailure::Conflicts, .. }) => operation.in_window(cx, |_, _, cx| {
             let title = message(GIT, "merge.operation.branch.merged.with.conflicts", &[&branch], cx);
             let mut notification = Notification::new("Vcs Important Notifications", title, "", NotificationType::Warning);
             notification.display_id = Some("git.cannot.resolve.conflict".into());
             notification.sticky = true;
             let resolve = message(GIT, "action.NotificationAction.text.resolve", &[], cx);
             notification.actions.push(NotificationAction::unported(resolve));
-            notify(window, notification, cx);
+            notify(&cx.weak_entity(), notification, cx);
         }),
         Err(refused) => {
             let title = cx.update(|cx| message(GIT, "merge.operation.could.not.merge.branch", &[&branch], cx));
@@ -202,13 +202,13 @@ fn report_merged(
     let local = repository.refs().ok().is_some_and(|refs| refs.iter().any(|r| r.kind == RefKind::LocalBranch && r.name == branch));
     let protected = crate::push_dialog::is_branch_protected(branch, &crate::update_process::git_options(cx).protected_branches);
     if !local || protected {
-        return notify_success(window, SUCCESS, "", &text, cx);
+        return notify_success(&workbench, SUCCESS, "", &text, cx);
     }
-    let (repository, name, handle) = (repository.clone(), branch.to_owned(), window.window_handle());
+    let (repository, name, handle, project) = (repository.clone(), branch.to_owned(), window.window_handle(), workbench.clone());
     let link = jolt_ui::tool_window_balloon::BalloonLink::action(format!("Delete {branch}"), move |_, cx| {
         run(repository.clone(), BranchAction::Delete(name.clone()), handle, workbench.clone(), cx)
     });
-    notify_success_with_links(window, "git.delete.branch.on.merge", "", &text, vec![link], cx);
+    notify_success_with_links(&project, "git.delete.branch.on.merge", "", &text, vec![link], cx);
 }
 
 /// Runs `action` in the background, then reports it in the window and refreshes the views.
@@ -233,7 +233,7 @@ pub(crate) fn run(repository: Repository, action: BranchAction, window: AnyWindo
             if is_done && matches!(action, BranchAction::CheckoutAndUpdate(_)) {
                 cx.update(|cx| {
                     let method = crate::update_process::UpdateMethod::saved(cx);
-                    crate::workbench::run_update(repository, method, window, workbench, cx);
+                    crate::workbench::run_update(repository, method, workbench, cx);
                 });
             }
         })
@@ -266,7 +266,7 @@ pub(crate) fn run(repository: Repository, action: BranchAction, window: AnyWindo
     cx.spawn(async move |cx| {
         let outcome = task.await;
         cx.update(|cx| {
-            cx.update_window(window, |_, window, cx| report(&repository, &action, outcome, tip, tracked, workbench, window, cx)).ok();
+            report(&repository, &action, outcome, tip, tracked, workbench, cx);
         });
         refresh(cx);
     })
@@ -351,7 +351,6 @@ fn report(
     tip: Option<String>,
     tracked: Option<String>,
     workbench: WeakEntity<Workbench>,
-    window: &mut gpui::Window,
     cx: &mut App,
 ) {
     if let Outcome::DeletedRemote(locals) = &outcome {
@@ -362,7 +361,7 @@ fn report(
             1 => format!("Also deleted local branch: {}", escape_html(&locals[0])),
             _ => format!("Also deleted local branches: {}", escape_html(&locals.join(", "))),
         };
-        notify_success(window, "git.remote.branch.deletion.success", &format!("Deleted remote branch {branch}"), &message, cx);
+        notify_success(&workbench, "git.remote.branch.deletion.success", &format!("Deleted remote branch {branch}"), &message, cx);
         return;
     }
     let Outcome::Done { unmerged } = outcome else {
@@ -380,18 +379,18 @@ fn report(
             // Told of already.
             _ => return,
         };
-        notify_error(window, id, &title, &error, cx);
+        notify_error(&workbench, id, &title, &error, cx);
         return;
     };
     match action {
         BranchAction::Create { name, .. } => {
-            notify_success(window, SUCCESS, "", &message(GIT, "create.branch.operation.branch.created", &[&code(name)], cx), cx)
+            notify_success(&workbench, SUCCESS, "", &message(GIT, "create.branch.operation.branch.created", &[&code(name)], cx), cx)
         }
         // `GitRebaseProcess.notifySuccess`: `notifyMinorInfo`.
         BranchAction::CheckoutAndRebase { branch, current } => {
-            rebase_notification(window, format!("Checked out {branch} and rebased it on {current}"), cx)
+            rebase_notification(&workbench, format!("Checked out {branch} and rebased it on {current}"), cx)
         }
-        BranchAction::RebaseOnto { current, onto } => rebase_notification(window, format!("Rebased {current} on {onto}"), cx),
+        BranchAction::RebaseOnto { current, onto } => rebase_notification(&workbench, format!("Rebased {current} on {onto}"), cx),
         // `GitDeleteBranchOperation.notifySuccess`: in the standard group, with a way back.
         BranchAction::Delete(name) => {
             let mut content = format!("<b>Deleted Branch:</b> {}", escape_html(name));
@@ -401,40 +400,40 @@ fn report(
             let mut notification = Notification::new(crate::git_operations::VCS_NOTIFICATIONS, "", content, NotificationType::Information);
             notification.display_id = Some("git.branch.deleted".into());
             if let Some(tip) = tip {
-                let (repository, name, handle, workbench) = (repository.clone(), name.clone(), window.window_handle(), workbench.clone());
+                let (repository, name, workbench) = (repository.clone(), name.clone(), workbench.clone());
                 notification.actions.push(NotificationAction::expiring("Restore", move |_, cx| {
-                    restore(repository.clone(), name.clone(), tip.clone(), handle, workbench.clone(), cx)
+                    restore(repository.clone(), name.clone(), tip.clone(), workbench.clone(), cx)
                 }));
             }
             // `deleteTrackedBranchInBackground`: through the remote deletion's confirmation.
             if let Some(tracked) = tracked {
-                let repository = repository.clone();
+                let (repository, workbench) = (repository.clone(), workbench.clone());
                 notification.actions.push(NotificationAction::expiring("Delete Tracked Branch", move |window, cx| {
                     delete_remote(repository.clone(), tracked.clone(), window, workbench.clone(), cx)
                 }));
             }
-            notify(window, notification, cx);
+            notify(&workbench, notification, cx);
         }
         // `BRANCHES_UPDATE_SUCCESSFUL`.
-        BranchAction::UpdateBranch { .. } => notify_success(window, "git.branches.update.successful", "", "Fetched 1 targets", cx),
+        BranchAction::UpdateBranch { .. } => notify_success(&workbench, "git.branches.update.successful", "", "Fetched 1 targets", cx),
         // `GitRenameBranchOperation.getSuccessMessage`: the names bold.
         BranchAction::Rename { old, new, .. } => {
-            notify_success(window, SUCCESS, "", &format!("Branch <b>{}</b> was renamed to <b>{}</b>", code(old), code(new)), cx)
+            notify_success(&workbench, SUCCESS, "", &format!("Branch <b>{}</b> was renamed to <b>{}</b>", code(old), code(new)), cx)
         }
         // Told of already.
         _ => {}
     }
 }
 
-fn rebase_notification(window: &gpui::Window, message: String, cx: &mut App) {
+fn rebase_notification(workbench: &WeakEntity<Workbench>, message: String, cx: &mut App) {
     let mut notification =
         Notification::new(crate::git_operations::VCS_NOTIFICATIONS, "Rebase successful", message, NotificationType::Information);
     notification.display_id = Some("git.rebase.successful".into());
-    notify(window, notification, cx);
+    notify(workbench, notification, cx);
 }
 
 /// `GitDeleteBranchOperation.restoreInBackground`: the branch made again at its old tip.
-fn restore(repository: Repository, name: String, tip: String, window: AnyWindowHandle, workbench: WeakEntity<Workbench>, cx: &mut App) {
+fn restore(repository: Repository, name: String, tip: String, workbench: WeakEntity<Workbench>, cx: &mut App) {
     let task = {
         let (repository, name) = (repository.clone(), name.clone());
         cx.background_spawn(async move { repository.create_branch(&name, &tip, false) })
@@ -443,10 +442,8 @@ fn restore(repository: Repository, name: String, tip: String, window: AnyWindowH
         let result = task.await;
         cx.update(|cx| {
             if let Err(error) = result {
-                cx.update_window(window, |_, window, cx| {
-                    notify_error(window, "git.restore.branch.failed", &format!("Could not Restore {name}"), &error.presentable(), cx)
-                })
-                .ok();
+                let title = format!("Could not Restore {name}");
+                notify_error(&workbench, "git.restore.branch.failed", &title, &error.presentable(), cx);
             }
             workbench.update(cx, |this, cx| this.refresh_branch(cx)).ok();
         });
@@ -455,7 +452,7 @@ fn restore(repository: Repository, name: String, tip: String, window: AnyWindowH
 }
 
 /// `GitDeleteTagOperation`: deletes a tag, with ways to get it back and to delete it on the remotes as well.
-pub(crate) fn delete_tag(repository: Repository, name: String, window: AnyWindowHandle, workbench: WeakEntity<Workbench>, cx: &mut App) {
+pub(crate) fn delete_tag(repository: Repository, name: String, workbench: WeakEntity<Workbench>, cx: &mut App) {
     let task = {
         let (repository, name) = (repository.clone(), name.clone());
         cx.background_spawn(async move {
@@ -467,15 +464,15 @@ pub(crate) fn delete_tag(repository: Repository, name: String, window: AnyWindow
     cx.spawn(async move |cx| {
         let (deletion, remotes) = task.await;
         cx.update(|cx| {
-            let tell = |window: &mut gpui::Window, cx: &mut App| {
+            let tell = |cx: &mut App| {
                 let text = |key: &str, args: &[&str]| message(GIT, key, args, cx);
                 let target = match deletion {
                     Some((target, Ok(()))) => target,
                     Some((_, Err(error))) => {
                         let title = text("delete.tag.operation.tag.was.not.deleted", &[&name]);
-                        return notify_error(window, ERROR, &title, &error.presentable(), cx);
+                        return notify_error(&workbench, ERROR, &title, &error.presentable(), cx);
                     }
-                    None => return notify_error(window, ERROR, &text("delete.tag.operation.could.not.find.tag", &[&name]), "", cx),
+                    None => return notify_error(&workbench, ERROR, &text("delete.tag.operation.could.not.find.tag", &[&name]), "", cx),
                 };
                 let deleted = text("delete.tag.operation.deleted.tag", &[&escape_html(&name)]);
                 let restore = text("action.NotificationAction.GitDeleteTagOperation.text.restore", &[]);
@@ -483,20 +480,20 @@ pub(crate) fn delete_tag(repository: Repository, name: String, window: AnyWindow
                 let mut notification =
                     Notification::new(crate::git_operations::VCS_NOTIFICATIONS, "", deleted, NotificationType::Information);
                 notification.display_id = Some("git.tag.deleted".into());
-                let act = |text: String, run: fn(Repository, String, String, AnyWindowHandle, WeakEntity<Workbench>, &mut App)| {
+                let act = |text: String, run: fn(Repository, String, String, WeakEntity<Workbench>, &mut App)| {
                     let (repository, name, target) = (repository.clone(), name.clone(), target.clone());
-                    let (handle, workbench) = (window.window_handle(), workbench.clone());
+                    let workbench = workbench.clone();
                     NotificationAction::expiring(text, move |_, cx| {
-                        run(repository.clone(), name.clone(), target.clone(), handle, workbench.clone(), cx)
+                        run(repository.clone(), name.clone(), target.clone(), workbench.clone(), cx)
                     })
                 };
                 notification.actions.push(act(restore, restore_tag));
                 if remotes > 0 {
                     notification.actions.push(act(on_remote, delete_remote_tag));
                 }
-                notify(window, notification, cx);
+                notify(&workbench, notification, cx);
             };
-            cx.update_window(window, |_, window, cx| tell(window, cx)).ok();
+            tell(cx);
             workbench.update(cx, |this, cx| this.refresh_branch(cx)).ok();
         });
     })
@@ -504,14 +501,7 @@ pub(crate) fn delete_tag(repository: Repository, name: String, window: AnyWindow
 }
 
 /// `GitDeleteTagOperation.rollbackTagDeletion`.
-fn restore_tag(
-    repository: Repository,
-    name: String,
-    target: String,
-    window: AnyWindowHandle,
-    workbench: WeakEntity<Workbench>,
-    cx: &mut App,
-) {
+fn restore_tag(repository: Repository, name: String, target: String, workbench: WeakEntity<Workbench>, cx: &mut App) {
     let task = {
         let name = name.clone();
         cx.background_spawn(async move { repository.restore_tag(&name, &target) })
@@ -522,10 +512,7 @@ fn restore_tag(
             if let Err(error) = result {
                 // The title is no HTML: IntelliJ shows the tags of its `code(..)`.
                 let title = message(GIT, "delete.tag.operation.could.not.restore.tag", &[&name], cx);
-                cx.update_window(window, |_, window, cx| {
-                    notify_error(window, "git.tag.deletion.rollback.error", &title, &error.presentable(), cx)
-                })
-                .ok();
+                notify_error(&workbench, "git.tag.deletion.rollback.error", &title, &error.presentable(), cx);
             }
             workbench.update(cx, |this, cx| this.refresh_branch(cx)).ok();
         });
@@ -534,14 +521,7 @@ fn restore_tag(
 }
 
 /// `GitDeleteRemoteTagOperation`.
-fn delete_remote_tag(
-    repository: Repository,
-    name: String,
-    target: String,
-    window: AnyWindowHandle,
-    workbench: WeakEntity<Workbench>,
-    cx: &mut App,
-) {
+fn delete_remote_tag(repository: Repository, name: String, target: String, workbench: WeakEntity<Workbench>, cx: &mut App) {
     let task = {
         let name = name.clone();
         cx.background_spawn(async move {
@@ -553,28 +533,25 @@ fn delete_remote_tag(
         let (deletion, remotes) = task.await;
         let deletion = deletion.unwrap_or_else(|error| jolt_git::RemoteTagDeletion { deleted: 0, errors: vec![error] });
         cx.update(|cx| {
-            cx.update_window(window, |_, window, cx| {
-                // Which form of "Remote" the texts take; IntelliJ mixes them up.
-                let form = if remotes > 1 { "2" } else { "1" };
-                let told = match deletion.deleted {
-                    0 if deletion.errors.is_empty() => Some("delete.remote.tag.operation.tag.does.not.exist.on.remotes"),
-                    0 => None,
-                    _ => Some("delete.remote.tag.operation.deleted.tag.on.remotes"),
-                };
-                if let Some(key) = told {
-                    let text = message(GIT, key, &[form, &escape_html(&name)], cx);
-                    let group = crate::git_operations::VCS_NOTIFICATIONS;
-                    let mut notification = Notification::new(group, "", text, NotificationType::Information);
-                    notification.display_id = Some("git.tag.remote.deletion.success".into());
-                    notify(window, notification, cx);
-                }
-                if !deletion.errors.is_empty() {
-                    let title = message(GIT, "delete.remote.tag.operation.failed.to.delete.tag.on.remotes", &[&name, form], cx);
-                    let errors: Vec<String> = deletion.errors.iter().map(jolt_git::Error::presentable).collect();
-                    notify_error(window, "git.tag.remote.deletion.error", &title, &errors.join("\n"), cx);
-                }
-            })
-            .ok();
+            // Which form of "Remote" the texts take; IntelliJ mixes them up.
+            let form = if remotes > 1 { "2" } else { "1" };
+            let told = match deletion.deleted {
+                0 if deletion.errors.is_empty() => Some("delete.remote.tag.operation.tag.does.not.exist.on.remotes"),
+                0 => None,
+                _ => Some("delete.remote.tag.operation.deleted.tag.on.remotes"),
+            };
+            if let Some(key) = told {
+                let text = message(GIT, key, &[form, &escape_html(&name)], cx);
+                let group = crate::git_operations::VCS_NOTIFICATIONS;
+                let mut notification = Notification::new(group, "", text, NotificationType::Information);
+                notification.display_id = Some("git.tag.remote.deletion.success".into());
+                notify(&workbench, notification, cx);
+            }
+            if !deletion.errors.is_empty() {
+                let title = message(GIT, "delete.remote.tag.operation.failed.to.delete.tag.on.remotes", &[&name, form], cx);
+                let errors: Vec<String> = deletion.errors.iter().map(jolt_git::Error::presentable).collect();
+                notify_error(&workbench, "git.tag.remote.deletion.error", &title, &errors.join("\n"), cx);
+            }
             workbench.update(cx, |this, cx| this.refresh_branch(cx)).ok();
         });
     })

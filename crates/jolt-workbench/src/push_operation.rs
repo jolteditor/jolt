@@ -122,12 +122,9 @@ impl Push {
         cx.spawn(async move |cx| {
             let outcome = task.await;
             cx.update(|cx| {
-                cx.update_window(self.window, |_, window, cx| {
-                    for notice in outcome.notifications {
-                        notify(window, notice.notification(), cx);
-                    }
-                })
-                .ok();
+                for notice in outcome.notifications {
+                    notify(&self.workbench, notice.notification(), cx);
+                }
                 updates.result = Some(updates.result.map_or(outcome.result, |result| result.max(outcome.result)));
                 if let Some((start, end)) = outcome.range {
                     updates.range = Some(updates.range.take().map_or((start.clone(), end.clone()), |(first, _)| (first, end)));
@@ -156,12 +153,8 @@ impl Push {
     /// the views refreshed.
     fn finish(self, result: PushRepoResult, updates: Updates, cx: &mut App) {
         let received = updates.range.as_ref().and_then(|(start, end)| self.repository.count_commits(&format!("{start}..{end}")));
-        let workbench = self.workbench.clone();
-        cx.update_window(self.window, |_, window, cx| {
-            notify(window, push_notification(&result, updates.result, received), cx);
-            workbench.update(cx, |this, cx| this.refresh_vcs(cx)).ok();
-        })
-        .ok();
+        notify(&self.workbench, push_notification(&result, updates.result, received), cx);
+        self.workbench.update(cx, |this, cx| this.refresh_vcs(cx)).ok();
     }
 }
 

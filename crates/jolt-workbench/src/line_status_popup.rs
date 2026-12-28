@@ -503,7 +503,7 @@ impl LineStatusPopup {
     /// `commitAction`: commits the range alone with the message (`CommitChunkWorkFlowHandler`,
     /// `LocalChangesCommitter`); the popup closes as it starts, the field's message and amend
     /// are cleared once it succeeds (`CommitStateCleaner`), and the result shows in a balloon.
-    fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn commit(&mut self, cx: &mut Context<Self>) {
         let Some(field) = &self.commit else { return };
         let message = field.message.read(cx).text();
         if message.trim().is_empty() {
@@ -511,7 +511,7 @@ impl LineStatusPopup {
         }
         let Some(content) = self.committed_content(cx) else { return };
         let Some(repository) = jolt_git::Repository::discover(&self.path) else { return };
-        let (amend, path, owner, main) = (field.file.amend, self.path.clone(), self.owner.clone(), window.window_handle());
+        let (amend, path, owner, project) = (field.file.amend, self.path.clone(), self.owner.clone(), self.project.clone());
         // `saveCommitMessageBeforeCommit`.
         vcs_configuration::save_commit_message(&self.project, message.trim_end());
         self.close(cx);
@@ -536,7 +536,7 @@ impl LineStatusPopup {
                         })
                         .ok();
                 }
-                main.update(cx, |_, window, cx| crate::workbench::notify_commit_result(window, 1, &message, result, cx)).ok();
+                crate::workbench::notify_commit_result(project.as_path(), 1, &message, result, cx);
             });
         })
         .detach();
@@ -686,7 +686,7 @@ impl LineStatusPopup {
                             .shortcut(Some(commit_shortcut.into())),
                     )
                     .disabled(text.trim().is_empty())
-                    .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.commit(cx))),
             );
         let actions_width = actions.preferred_width(cx.theme());
         let button = jolt_ui::action_toolbar::BUTTON_HEIGHT;
@@ -735,7 +735,7 @@ impl LineStatusPopup {
             .is_ok_and(|commit| commit.modifiers == stroke.modifiers && commit.key == stroke.key)
         {
             cx.stop_propagation();
-            self.commit(window, cx);
+            self.commit(cx);
         } else if jolt_ui::popup_menu::ActionKeystrokes::matches("Vcs.ToggleAmendCommitMode", stroke, cx) {
             cx.stop_propagation();
             self.toggle_amend(window, cx);
@@ -758,7 +758,7 @@ impl LineStatusPopup {
             self.toggle_amend(window, cx);
         } else if strokes.iter().any(|stroke| stroke == Self::commit_keystroke()) {
             cx.stop_propagation();
-            self.commit(window, cx);
+            self.commit(cx);
         }
     }
 }

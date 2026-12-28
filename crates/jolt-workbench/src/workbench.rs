@@ -268,10 +268,11 @@ impl Workbench {
         jolt_settings::encodings::project_opened(&root);
         // `RecentProjectsManagerBase.projectOpened`.
         jolt_settings::recent_projects::project_opened(&root);
-        crate::find_files::project_opened(&root, window_id, cx);
+        crate::find_files::project_opened(&root, cx);
+        jolt_editor::FindHistory::project_shown(window_id, &root, cx);
         cx.on_release(move |this, cx| {
-            crate::find_files::save(&this.root, window_id, cx);
-            jolt_editor::FindHistory::project_closed(window_id, cx);
+            crate::find_files::save(&this.root, cx);
+            jolt_editor::FindHistory::project_closed(&this.root, cx);
             cx.default_global::<crate::OpenProjects>().0.retain(|project| project.window != window_id);
         })
         .detach();
@@ -364,9 +365,10 @@ impl Workbench {
         let stripe_bounds = StripeBounds::default();
         let stripe_buttons = StripeButtons::default();
         let workbench = cx.weak_entity();
-        cx.default_global::<WindowBalloons>().0.insert(
-            window_id,
-            WindowNotifications {
+        let id = workbench.entity_id();
+        cx.default_global::<OpenNotifications>().0.insert(
+            id,
+            ProjectNotifications {
                 workbench,
                 balloons: notifications.downgrade(),
                 root: root.clone(),
@@ -376,7 +378,7 @@ impl Workbench {
             },
         );
         cx.on_release(move |_, cx| {
-            cx.default_global::<WindowBalloons>().0.remove(&window_id);
+            cx.default_global::<OpenNotifications>().0.remove(&id);
         })
         .detach();
         let balloon_root = root.clone();
@@ -523,7 +525,7 @@ impl Workbench {
                 this.log_view.update(cx, |view, cx| view.tell_comparison_ended(branch, window, cx))
             }
             crate::log_view::LogRequest::CommitNotShown { target, filtered_out } => {
-                this.tell_commit_not_shown(target.clone(), *filtered_out, window, cx)
+                this.tell_commit_not_shown(target.clone(), *filtered_out, cx)
             }
             crate::log_view::LogRequest::BranchMenu { kind, name, position } => {
                 let Some(repository) = jolt_git::Repository::discover(&this.root) else { return };
@@ -562,7 +564,7 @@ impl Workbench {
             }
             crate::log_view::LogRequest::CherryPick => {
                 let commits = this.log_view.read(cx).table().read(cx).action_commits();
-                this.apply_commits(commits, true, window, cx)
+                this.apply_commits(commits, true, cx)
             }
             // `BranchesDashboardActions` from the branches toolbar: New Branch from HEAD or the
             // selected branch, Delete of each selected ref, Toggle Favorite of each.
@@ -878,11 +880,10 @@ impl Workbench {
     /// `GitFetch.actionPerformed`: fetches every remote in the background
     /// (`GitFetchSupportImpl.fetchAllRemotes`), then reloads the log and reports the result.
     fn fetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let report =
-            |this: &mut Self, remotes: &[String], results: &[jolt_git::FetchResult], window: &mut Window, cx: &mut Context<Self>| {
-                let auto_fetch = cx.try_global::<jolt_settings::GitOptions>().is_some_and(|options| options.auto_fetch);
-                notify(window, crate::git_operations::fetch_notification(&this.root, remotes, results, auto_fetch), cx);
-            };
+        let report = |this: &mut Self, remotes: &[String], results: &[jolt_git::FetchResult], _: &mut Window, cx: &mut Context<Self>| {
+            let auto_fetch = cx.try_global::<jolt_settings::GitOptions>().is_some_and(|options| options.auto_fetch);
+            notify(&cx.weak_entity(), crate::git_operations::fetch_notification(&this.root, remotes, results, auto_fetch), cx);
+        };
         self.fetch_remotes(None, report, window, cx);
     }
 
@@ -998,7 +999,6 @@ impl Workbench {
             icon: jolt_ui::alert_dialog::AlertIcon::Question,
         };
         let workbench = cx.weak_entity();
-        let window_handle = window.window_handle();
         let command = command.to_owned();
         jolt_ui::alert_dialog::AlertDialog::show(
             options,
@@ -1013,7 +1013,7 @@ impl Workbench {
                 };
                 cx.spawn(async move |cx| {
                     let result = task.await;
-                    cx.update_window(window_handle, |_, window, cx| {
+                    cx.update(|cx| {
                         let (success_id, error_id, failed_title, succeeded) = if rebase {
                             (
                                 "git.rebase.abort.succeeded",
@@ -1030,8 +1030,8 @@ impl Workbench {
                             (ids.0, ids.1, format!("{capitalised} abort failed"), format!("{capitalised} abort succeeded"))
                         };
                         match result {
-                            Ok(()) => notify_success(window, success_id, "", &succeeded, cx),
-                            Err(error) => notify_error(window, error_id, &failed_title, &error.presentable(), cx),
+                            Ok(()) => notify_success(&workbench, success_id, "", &succeeded, cx),
+                            Err(error) => notify_error(&workbench, error_id, &failed_title, &error.presentable(), cx),
                         }
                         workbench
                             .update(cx, |this, cx| {
@@ -1039,8 +1039,7 @@ impl Workbench {
                                 this.commit_view.update(cx, |view, cx| view.refresh(cx));
                             })
                             .ok();
-                    })
-                    .ok();
+                    });
                 })
                 .detach();
             },
@@ -1059,9 +1058,9 @@ impl Workbench {
         let task = cx.background_spawn(async move { repository.merge_commit() });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            this.update_in(cx, |this, window, cx| {
+            this.update(cx, |this, cx| {
                 if let Err(error) = result {
-                    notify_error(window, "git.merge.commit.error", "Merge commit failed", &error.presentable(), cx);
+                    notify_error(&cx.weak_entity(), "git.merge.commit.error", "Merge commit failed", &error.presentable(), cx);
                 }
                 this.log_view.update(cx, |log, cx| log.refresh(cx));
                 this.commit_view.update(cx, |view, cx| view.refresh(cx));
@@ -1575,7 +1574,6 @@ impl Workbench {
             ..jolt_ui::dialog::DialogOptions::new("Reset Head", content, content_size)
         };
         let workbench = cx.weak_entity();
-        let handle = window.window_handle();
         jolt_ui::dialog::DialogWrapper::open(
             options,
             window,
@@ -1593,10 +1591,7 @@ impl Workbench {
                     let result = task.await;
                     cx.update(|cx| {
                         if let Err(error) = result {
-                            cx.update_window(handle, |_, window, cx| {
-                                notify_error(window, "git.reset.failed", "Resetting HEAD\u{2026}", &error.presentable(), cx)
-                            })
-                            .ok();
+                            notify_error(&workbench, "git.reset.failed", "Resetting HEAD\u{2026}", &error.presentable(), cx);
                         }
                         workbench.update(cx, |this, cx| this.refresh_branch(cx)).ok();
                     });
@@ -1629,7 +1624,7 @@ impl Workbench {
             place: Some(jolt_settings::window_state::dialog_place(&self.root, "git4idea.ui.GitTagDialog", window, cx)),
             ..jolt_ui::dialog::DialogOptions::new("Tag", content, content_size)
         };
-        let handle = window.window_handle();
+        let workbench = cx.weak_entity();
         jolt_ui::dialog::DialogWrapper::open(
             options,
             window,
@@ -1646,12 +1641,9 @@ impl Workbench {
                 let name = request.name;
                 cx.spawn(async move |cx| {
                     let result = task.await;
-                    cx.update(|cx| {
-                        cx.update_window(handle, |_, window, cx| match result {
-                            Ok(()) => notify_success(window, "git.tag.created", &name, &format!("Created tag {name} successfully."), cx),
-                            Err(error) => notify_error(window, "git.tag.not.created", "Could not create tag", &error.presentable(), cx),
-                        })
-                        .ok();
+                    cx.update(|cx| match result {
+                        Ok(()) => notify_success(&workbench, "git.tag.created", &name, &format!("Created tag {name} successfully."), cx),
+                        Err(error) => notify_error(&workbench, "git.tag.not.created", "Could not create tag", &error.presentable(), cx),
                     });
                 })
                 .detach();
@@ -1885,7 +1877,6 @@ impl Workbench {
             ..jolt_ui::dialog::DialogOptions::new("Stash", content, content_size)
         };
         let workbench = cx.weak_entity();
-        let handle = window.window_handle();
         jolt_ui::dialog::DialogWrapper::open(
             options,
             window,
@@ -1903,7 +1894,7 @@ impl Workbench {
                 let task = cx.background_spawn(async move { repository.stash_push(keep_index, include_untracked, &message) });
                 cx.spawn(async move |cx| {
                     let result = task.await;
-                    cx.update_window(handle, |_, window, cx| {
+                    cx.update(|cx| {
                         match result {
                             // `showSuccessNotification`: `notifyMinorInfo`, untitled.
                             Ok(()) => {
@@ -1914,10 +1905,10 @@ impl Workbench {
                                     jolt_ui::notification_balloon::NotificationType::Information,
                                 );
                                 notification.display_id = Some("git.stash.successful".into());
-                                notify(window, notification, cx);
+                                notify(&workbench, notification, cx);
                             }
                             Err(error) => notify_error(
-                                window,
+                                &workbench,
                                 "git.stash.failed",
                                 &format!("Failed to stash '{root_name}'"),
                                 &error.presentable(),
@@ -1930,8 +1921,7 @@ impl Workbench {
                                 this.commit_view.update(cx, |view, cx| view.refresh(cx));
                             })
                             .ok();
-                    })
-                    .ok();
+                    });
                 })
                 .detach();
             },
@@ -2010,7 +2000,7 @@ impl Workbench {
         let handle = window.window_handle();
         let method = crate::update_process::UpdateMethod::saved(cx);
         if !jolt_settings::vcs_configuration::shows_update_options(&self.root) {
-            run_update(repository, method, handle, workbench, cx);
+            run_update(repository, method, workbench, cx);
             return;
         }
         let content = cx.new(|_| crate::update_project::UpdateProjectDialog::new(method));
@@ -2044,7 +2034,7 @@ impl Workbench {
                     if checked.get() {
                         jolt_settings::vcs_configuration::set_shows_update_options(&root, false);
                     }
-                    run_update(repository, method, handle, workbench, cx);
+                    run_update(repository, method, workbench, cx);
                 }
                 jolt_ui::dialog::DialogResult::Left(0) => reset_to_remote(repository, handle, workbench, cx),
                 _ => {}
@@ -2096,14 +2086,13 @@ impl Workbench {
             )
         };
         let workbench = cx.weak_entity();
-        let handle = window.window_handle();
         jolt_ui::dialog::DialogWrapper::open(
             options,
             window,
             move |closed, cx| {
                 if closed == jolt_ui::dialog::DialogResult::Button(1) {
                     let request = content.read(cx).request(cx);
-                    run_pull(repository, request, handle, workbench, cx);
+                    run_pull(repository, request, workbench, cx);
                 }
             },
             cx,
@@ -2146,14 +2135,13 @@ impl Workbench {
             )
         };
         let workbench = cx.weak_entity();
-        let handle = window.window_handle();
         jolt_ui::dialog::DialogWrapper::open(
             options,
             window,
             move |closed, cx| {
                 if closed == jolt_ui::dialog::DialogResult::Button(1) {
                     let request = content.read(cx).request(cx);
-                    run_merge(repository, request, handle, workbench, cx);
+                    run_merge(repository, request, workbench, cx);
                 }
             },
             cx,
@@ -3241,7 +3229,7 @@ impl Workbench {
             this.commit_view.update(cx, |view, cx| view.refresh(cx));
             if let Err(error) = made {
                 log::error!("cannot move files: {error}");
-                return notify_error(window, "file.operation", "File operation failed", &error, cx);
+                return notify_error(&cx.weak_entity(), "file.operation", "File operation failed", &error, cx);
             }
             then(this, moved.into_iter().map(|(_, new)| new).collect(), window, cx);
         };
@@ -3284,7 +3272,7 @@ impl Workbench {
         let focus = content.read(cx).tree_focus(cx);
         let enabled = content.downgrade();
         let result_content = content.clone();
-        let (workbench, owner) = (cx.weak_entity(), self.main_window);
+        let workbench = cx.weak_entity();
         let options = jolt_ui::dialog::DialogOptions {
             buttons: vec![
                 jolt_ui::dialog::DialogButton::new("\u{1B}Close"),
@@ -3304,7 +3292,7 @@ impl Workbench {
                     return;
                 }
                 let (repository, changes, delete_added) = result_content.read(cx).chosen();
-                workbench.update(cx, |this, cx| this.roll_back(repository, changes, delete_added, owner, cx)).ok();
+                workbench.update(cx, |this, cx| this.roll_back(repository, changes, delete_added, cx)).ok();
             },
             cx,
         );
@@ -3483,7 +3471,7 @@ impl Workbench {
     /// `GitCherryPicker.shouldAddSuffix` decides, or reverts from the newest (`GitRevertProcess`);
     /// until one stops on conflicts or fails, then the notification of how it went, with the
     /// commits done before it (`getSuccessfulCommitDetailsIfAny`).
-    fn apply_commits(&mut self, mut commits: Vec<jolt_git::Commit>, cherry_pick: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_commits(&mut self, mut commits: Vec<jolt_git::Commit>, cherry_pick: bool, cx: &mut Context<Self>) {
         // Git refuses to cherry-pick a merge commit, whose error shows then; `GitRevertAction` doesn't ask it.
         if commits.is_empty() || (!cherry_pick && commits.iter().any(|commit| commit.parents.len() > 1)) {
             return;
@@ -3534,12 +3522,12 @@ impl Workbench {
                 }
                 Err(failure) => (format!("{name} failed"), format!("{}{earlier}", failure.presentable())),
             };
-            notify_error(window, id, &failure.0, &failure.1, cx);
+            notify_error(&cx.weak_entity(), id, &failure.0, &failure.1, cx);
             self.log_view.update(cx, |log, cx| log.refresh(cx));
             self.commit_view.update(cx, |view, cx| view.refresh(cx));
             return;
         }
-        notify_success(window, id, &format!("{name} successful"), &done.join("\n"), cx);
+        notify_success(&cx.weak_entity(), id, &format!("{name} successful"), &done.join("\n"), cx);
         self.log_view.update(cx, |log, cx| log.refresh(cx));
         self.commit_view.update(cx, |view, cx| view.refresh(cx));
     }
@@ -3682,13 +3670,7 @@ impl Workbench {
     }
 
     /// `VcsLogUiImpl.handleCommitNotFound`.
-    fn tell_commit_not_shown(
-        &mut self,
-        target: crate::log_view::CommitTarget,
-        filtered_out: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn tell_commit_not_shown(&mut self, target: crate::log_view::CommitTarget, filtered_out: bool, cx: &mut Context<Self>) {
         let text = |key: &str, args: &[&str]| crate::main_menu::log_message(key, args, cx);
         // `AbstractVcsLogUi.getCommitPresentation`.
         let prefix = if target.is_text { "vcs.log.commit.or.reference.prefix" } else { "vcs.log.commit.prefix" };
@@ -3703,7 +3685,7 @@ impl Workbench {
             })
         });
         let kind = jolt_ui::notification_balloon::NotificationType::Warning;
-        notify_in_tool_window(window, kind, "vcs.log.commit.not.found", "", &message, links.into_iter().collect(), cx);
+        notify_in_tool_window(&cx.weak_entity(), kind, "vcs.log.commit.not.found", "", &message, links.into_iter().collect(), cx);
     }
 
     fn show_commit_tool_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4747,9 +4729,9 @@ struct StripeButton {
 /// Each tool window's button.
 type StripeButtons = std::rc::Rc<std::cell::RefCell<HashMap<&'static str, StripeButton>>>;
 
-/// What a project window shows notifications in.
+/// What a project shows notifications in.
 #[derive(Clone)]
-struct WindowNotifications {
+pub(crate) struct ProjectNotifications {
     workbench: gpui::WeakEntity<Workbench>,
     balloons: gpui::WeakEntity<NotificationBalloons>,
     root: PathBuf,
@@ -4758,11 +4740,35 @@ struct WindowNotifications {
     stripe_buttons: StripeButtons,
 }
 
-/// The notifications of each project window, for notifications from anywhere in the window.
+/// The notifications of each open project, by its workbench.
 #[derive(Default)]
-struct WindowBalloons(HashMap<gpui::WindowId, WindowNotifications>);
+struct OpenNotifications(HashMap<gpui::EntityId, ProjectNotifications>);
 
-impl gpui::Global for WindowBalloons {}
+impl gpui::Global for OpenNotifications {}
+
+/// Whom a notification is for: a project, by its workbench or its folder, or the one that a window shows. What is told after a
+/// wait names its project, as the window may show another one by then.
+pub(crate) trait NotificationTarget {
+    fn notifications(&self, cx: &App) -> Option<ProjectNotifications>;
+}
+
+impl NotificationTarget for gpui::WeakEntity<Workbench> {
+    fn notifications(&self, cx: &App) -> Option<ProjectNotifications> {
+        cx.try_global::<OpenNotifications>()?.0.get(&self.entity_id()).cloned()
+    }
+}
+
+impl NotificationTarget for Path {
+    fn notifications(&self, cx: &App) -> Option<ProjectNotifications> {
+        cx.try_global::<OpenNotifications>()?.0.values().find(|project| project.root == self).cloned()
+    }
+}
+
+impl NotificationTarget for Window {
+    fn notifications(&self, cx: &App) -> Option<ProjectNotifications> {
+        crate::front_workbench(self, cx)?.downgrade().notifications(cx)
+    }
+}
 
 /// `Notification.notify(project)`: shows the notification in the window's balloons, unless the
 /// user chose not to see it again (`Notification.canShowFor`).
@@ -4771,11 +4777,10 @@ impl gpui::Global for WindowBalloons {}
 pub(crate) fn run_update(
     repository: jolt_git::Repository,
     method: crate::update_process::UpdateMethod,
-    handle: gpui::AnyWindowHandle,
     workbench: gpui::WeakEntity<Workbench>,
     cx: &mut App,
 ) {
-    run_update_from(repository, method, None, handle, workbench, cx);
+    run_update_from(repository, method, None, workbench, cx);
 }
 
 /// The update from `upstream` rather than the branch's own, as a pull with `--rebase` asks.
@@ -4783,7 +4788,6 @@ fn run_update_from(
     repository: jolt_git::Repository,
     method: crate::update_process::UpdateMethod,
     upstream: Option<(String, String)>,
-    handle: gpui::AnyWindowHandle,
     workbench: gpui::WeakEntity<Workbench>,
     cx: &mut App,
 ) {
@@ -4802,14 +4806,11 @@ fn run_update_from(
     cx.spawn(async move |cx| {
         let (outcome, files, commits) = task.await;
         cx.update(|cx| {
-            cx.update_window(handle, |_, window, cx| {
-                let result = outcome.result;
-                for notice in outcome.notifications {
-                    notify(window, notice.notification(), cx);
-                }
-                notify(window, crate::update_project::finished_notification(result, files, commits), cx);
-            })
-            .ok();
+            let result = outcome.result;
+            for notice in outcome.notifications {
+                notify(&workbench, notice.notification(), cx);
+            }
+            notify(&workbench, crate::update_project::finished_notification(result, files, commits), cx);
             workbench.update(cx, |this, cx| this.refresh_vcs(cx)).ok();
         });
     })
@@ -4822,7 +4823,6 @@ fn run_update_from(
 pub(crate) fn run_pull(
     repository: jolt_git::Repository,
     request: crate::pull_dialog::PullRequest,
-    handle: gpui::AnyWindowHandle,
     workbench: gpui::WeakEntity<Workbench>,
     cx: &mut App,
 ) {
@@ -4830,7 +4830,7 @@ pub(crate) fn run_pull(
     let upstream = format!("{}/{}", request.remote, request.branch);
     if request.options.contains(&PullOption::Rebase) {
         let method = crate::update_process::UpdateMethod::Rebase;
-        run_update_from(repository, method, Some((request.remote.clone(), upstream)), handle, workbench, cx);
+        run_update_from(repository, method, Some((request.remote.clone(), upstream)), workbench, cx);
         return;
     }
     // `getOverwrittenByMergeMessage`: what the save policy would do with the changes.
@@ -4852,7 +4852,7 @@ pub(crate) fn run_pull(
     });
     cx.spawn(async move |cx| {
         let (result, files, commits, commit_after_merge) = task.await;
-        cx.update(|cx| report_merge(result, files, commits, commit_after_merge, "Pull", save, handle, workbench, cx));
+        cx.update(|cx| report_merge(result, files, commits, commit_after_merge, "Pull", save, workbench, cx));
     })
     .detach();
 }
@@ -4867,70 +4867,66 @@ fn report_merge(
     commit_after_merge: bool,
     operation: &'static str,
     save: &'static str,
-    handle: gpui::AnyWindowHandle,
     workbench: gpui::WeakEntity<Workbench>,
     cx: &mut App,
 ) {
-    cx.update_window(handle, |_, window, cx| {
-        use jolt_git::UpdateFailure;
-        use jolt_ui::notification_balloon::{NotificationType, escape_html};
-        let important = |display_id: &str, title: String, content: String| {
-            let mut notification = Notification::new("Vcs Important Notifications", title, content, NotificationType::Error);
-            notification.display_id = Some(display_id.to_owned().into());
-            notification.sticky = true;
-            notification
-        };
-        let failed_id = if operation == "Pull" { "git.pull.failed" } else { "git.merge.failed" };
-        match result {
-            Ok(()) | Err(UpdateFailure::Conflicts) => {
-                if matches!(result, Err(UpdateFailure::Conflicts)) {
-                    // The Conflicts dialog isn't ported: the conflicts stay unresolved
-                    // (`GitConflictResolver.notifyUnresolvedRemain`, untitled by default).
-                    let mut notification = Notification::new(
-                        "Vcs Important Notifications",
-                        "",
-                        "There are pending unresolved conflicts.",
-                        NotificationType::Warning,
-                    );
-                    notification.display_id = Some("git.cannot.resolve.conflict".into());
-                    notification.sticky = true;
-                    notify(window, notification, cx);
-                }
-                if commit_after_merge {
-                    let result = crate::update_process::UpdateResult::Success;
-                    notify(window, crate::update_project::finished_notification(result, files, commits), cx);
-                }
+    use jolt_git::UpdateFailure;
+    use jolt_ui::notification_balloon::{NotificationType, escape_html};
+    let important = |display_id: &str, title: String, content: String| {
+        let mut notification = Notification::new("Vcs Important Notifications", title, content, NotificationType::Error);
+        notification.display_id = Some(display_id.to_owned().into());
+        notification.sticky = true;
+        notification
+    };
+    let failed_id = if operation == "Pull" { "git.pull.failed" } else { "git.merge.failed" };
+    match result {
+        Ok(()) | Err(UpdateFailure::Conflicts) => {
+            if matches!(result, Err(UpdateFailure::Conflicts)) {
+                // The Conflicts dialog isn't ported: the conflicts stay unresolved
+                // (`GitConflictResolver.notifyUnresolvedRemain`, untitled by default).
+                let mut notification = Notification::new(
+                    "Vcs Important Notifications",
+                    "",
+                    "There are pending unresolved conflicts.",
+                    NotificationType::Warning,
+                );
+                notification.display_id = Some("git.cannot.resolve.conflict".into());
+                notification.sticky = true;
+                notify(&workbench, notification, cx);
             }
-            // `LocalChangesWouldBeOverwrittenHelper.showErrorNotification`.
-            Err(UpdateFailure::LocalChangesOverwritten(_)) => notify(
-                window,
-                important(
-                    failed_id,
-                    format!("Git {operation} Failed"),
-                    format!("Your local changes will be overwritten by merge.\nCommit, {save}, or revert them to proceed."),
-                ),
-                cx,
-            ),
-            Err(UpdateFailure::UntrackedOverwritten(_)) => notify(
-                window,
-                important(
-                    "untracked.files.overwritten",
-                    format!("Untracked Files Prevent {operation}"),
-                    format!("Move or commit them before {}", operation.to_lowercase()),
-                ),
-                cx,
-            ),
-            // `merge.action.operation.failed`.
-            Err(failure @ (UpdateFailure::Error(_) | UpdateFailure::Unmerged)) => {
-                let content = match &failure {
-                    UpdateFailure::Unmerged => "There are pending unresolved conflicts.".to_owned(),
-                    _ => escape_html(&failure.presentable()),
-                };
-                notify(window, important(failed_id, format!("Git {operation} failed"), content), cx)
+            if commit_after_merge {
+                let result = crate::update_process::UpdateResult::Success;
+                notify(&workbench, crate::update_project::finished_notification(result, files, commits), cx);
             }
         }
-    })
-    .ok();
+        // `LocalChangesWouldBeOverwrittenHelper.showErrorNotification`.
+        Err(UpdateFailure::LocalChangesOverwritten(_)) => notify(
+            &workbench,
+            important(
+                failed_id,
+                format!("Git {operation} Failed"),
+                format!("Your local changes will be overwritten by merge.\nCommit, {save}, or revert them to proceed."),
+            ),
+            cx,
+        ),
+        Err(UpdateFailure::UntrackedOverwritten(_)) => notify(
+            &workbench,
+            important(
+                "untracked.files.overwritten",
+                format!("Untracked Files Prevent {operation}"),
+                format!("Move or commit them before {}", operation.to_lowercase()),
+            ),
+            cx,
+        ),
+        // `merge.action.operation.failed`.
+        Err(failure @ (UpdateFailure::Error(_) | UpdateFailure::Unmerged)) => {
+            let content = match &failure {
+                UpdateFailure::Unmerged => "There are pending unresolved conflicts.".to_owned(),
+                _ => escape_html(&failure.presentable()),
+            };
+            notify(&workbench, important(failed_id, format!("Git {operation} failed"), content), cx)
+        }
+    }
     workbench.update(cx, |this, cx| this.refresh_vcs(cx)).ok();
 }
 
@@ -4939,7 +4935,6 @@ fn report_merge(
 fn run_merge(
     repository: jolt_git::Repository,
     request: crate::merge_dialog::MergeRequest,
-    handle: gpui::AnyWindowHandle,
     workbench: gpui::WeakEntity<Workbench>,
     cx: &mut App,
 ) {
@@ -4985,7 +4980,7 @@ fn run_merge(
     });
     cx.spawn(async move |cx| {
         let (result, files, commits, commit_after_merge) = task.await;
-        cx.update(|cx| report_merge(result, files, commits, commit_after_merge, "Merge", save, handle, workbench, cx));
+        cx.update(|cx| report_merge(result, files, commits, commit_after_merge, "Merge", save, workbench, cx));
     })
     .detach();
 }
@@ -4994,16 +4989,13 @@ fn run_merge(
 /// before resetting the branch to it, then updates by resetting.
 fn reset_to_remote(repository: jolt_git::Repository, handle: gpui::AnyWindowHandle, workbench: gpui::WeakEntity<Workbench>, cx: &mut App) {
     let Some(branch) = repository.current_branch() else {
-        cx.update_window(handle, |_, window, cx| {
-            notify_error(
-                window,
-                "git.update.detached.head.error",
-                "Cannot Update: No Current Branch",
-                "You are in the 'detached HEAD' state, which means that you're not on any branch",
-                cx,
-            )
-        })
-        .ok();
+        notify_error(
+            &workbench,
+            "git.update.detached.head.error",
+            "Cannot Update: No Current Branch",
+            "You are in the 'detached HEAD' state, which means that you're not on any branch",
+            cx,
+        );
         return;
     };
     let upstream = repository
@@ -5014,10 +5006,7 @@ fn reset_to_remote(repository: jolt_git::Repository, handle: gpui::AnyWindowHand
         .and_then(|r| r.upstream)
         .map(|(_, upstream)| upstream);
     let Some(upstream) = upstream else {
-        cx.update_window(handle, |_, window, cx| {
-            notify_error(window, "git.update.no.tracked.branch.error", "Cannot update", &format!("{branch} has no tracked branch"), cx)
-        })
-        .ok();
+        notify_error(&workbench, "git.update.no.tracked.branch.error", "Cannot update", &format!("{branch} has no tracked branch"), cx);
         return;
     };
     // `MessageDialogBuilder.okCancel(…).asWarning()`.
@@ -5036,7 +5025,7 @@ fn reset_to_remote(repository: jolt_git::Repository, handle: gpui::AnyWindowHand
             window,
             move |choice, cx| {
                 if choice == Some(0) {
-                    run_update(repository, crate::update_process::UpdateMethod::Reset, handle, workbench, cx);
+                    run_update(repository, crate::update_process::UpdateMethod::Reset, workbench, cx);
                 }
             },
             cx,
@@ -5045,24 +5034,19 @@ fn reset_to_remote(repository: jolt_git::Repository, handle: gpui::AnyWindowHand
     .ok();
 }
 
-pub(crate) fn notify(window: &Window, notification: Notification, cx: &mut App) {
-    let Some(target) = window_notifications(window, cx) else { return };
+pub(crate) fn notify(target: &(impl NotificationTarget + ?Sized), notification: Notification, cx: &mut App) {
+    let Some(target) = target.notifications(cx) else { return };
     if !can_show(&notification, &target.root, cx) {
         return;
     }
     target.balloons.update(cx, |balloons, cx| balloons.notify(notification, cx)).ok();
 }
 
-/// Hides the window's notifications with this id.
-pub(crate) fn hide_notifications(window: &Window, display_id: &str, cx: &mut App) {
-    if let Some(target) = window_notifications(window, cx) {
+/// Hides the project's notifications with this id.
+pub(crate) fn hide_notifications(target: &(impl NotificationTarget + ?Sized), display_id: &str, cx: &mut App) {
+    if let Some(target) = target.notifications(cx) {
         target.balloons.update(cx, |balloons, cx| balloons.expire_id(display_id, cx)).ok();
     }
-}
-
-fn window_notifications(window: &Window, cx: &App) -> Option<WindowNotifications> {
-    let window_id = window.window_handle().window_id();
-    cx.try_global::<WindowBalloons>().and_then(|windows| windows.0.get(&window_id).cloned())
 }
 
 /// `Notification.canShowFor`: unless the user chose not to see it again, here or anywhere.
@@ -5087,7 +5071,7 @@ fn capitalize(text: &str) -> String {
 }
 
 /// `VcsNotifier.notifyError`: an error in the important group's sticky balloon.
-pub(crate) fn notify_error(window: &Window, display_id: &str, title: &str, message: &str, cx: &mut App) {
+pub(crate) fn notify_error(target: &(impl NotificationTarget + ?Sized), display_id: &str, title: &str, message: &str, cx: &mut App) {
     let mut notification = Notification::new(
         "Vcs Important Notifications",
         title.to_owned(),
@@ -5096,12 +5080,18 @@ pub(crate) fn notify_error(window: &Window, display_id: &str, title: &str, messa
     );
     notification.display_id = Some(display_id.to_owned().into());
     notification.sticky = true;
-    notify(window, notification, cx);
+    notify(target, notification, cx);
 }
 
 /// `ShowNotificationCommitResultHandler.reportResult`: in the important group's balloon, how many
 /// files the commit took and its message, or that it failed and why. A commit that was made has a hash.
-pub(crate) fn notify_commit_result(window: &Window, files: usize, message: &str, result: Result<Option<String>, String>, cx: &mut App) {
+pub(crate) fn notify_commit_result(
+    target: &(impl NotificationTarget + ?Sized),
+    files: usize,
+    message: &str,
+    result: Result<Option<String>, String>,
+    cx: &mut App,
+) {
     let vcs = |key: &str, args: &[&str]| {
         jolt_ui::popup_menu::ActionTexts::message("messages.VcsBundle", key, args, cx).map(|text| text.to_string()).unwrap_or_default()
     };
@@ -5129,24 +5119,24 @@ pub(crate) fn notify_commit_result(window: &Window, files: usize, message: &str,
     notification.display_id = Some(display_id.into());
     // The group's `STICKY_BALLOON`.
     notification.sticky = true;
-    if let (Some(commit), Some(target)) = (commit, window_notifications(window, cx)) {
-        commit_editing::offer_reword(&mut notification, commit, target.workbench, cx);
+    if let (Some(commit), Some(project)) = (commit, target.notifications(cx)) {
+        commit_editing::offer_reword(&mut notification, commit, project.workbench, cx);
     }
-    notify(window, notification, cx);
+    notify(target, notification, cx);
 }
 
 /// `VcsNotifier.notifySuccess`: a message in the Version Control tool window's balloon ("Vcs
 /// Messages", `TOOL_WINDOW`): the title and the content on lines of their own
 /// (`NotificationsManagerImpl`), pointing at the tool window's stripe button; in a balloon of its
 /// own when the tool window has no button.
-pub(crate) fn notify_success(window: &Window, display_id: &str, title: &str, message: &str, cx: &mut App) {
-    notify_success_with_links(window, display_id, title, message, Vec::new(), cx);
+pub(crate) fn notify_success(target: &(impl NotificationTarget + ?Sized), display_id: &str, title: &str, message: &str, cx: &mut App) {
+    notify_success_with_links(target, display_id, title, message, Vec::new(), cx);
 }
 
 /// [`notify_success`] with the notification's actions as links under the message
 /// (`NotificationsManagerImpl`'s `TOOL_WINDOW` balloon).
 pub(crate) fn notify_success_with_links(
-    window: &Window,
+    target: &(impl NotificationTarget + ?Sized),
     display_id: &str,
     title: &str,
     message: &str,
@@ -5154,12 +5144,12 @@ pub(crate) fn notify_success_with_links(
     cx: &mut App,
 ) {
     let kind = jolt_ui::notification_balloon::NotificationType::Information;
-    notify_in_tool_window(window, kind, display_id, title, message, links, cx);
+    notify_in_tool_window(target, kind, display_id, title, message, links, cx);
 }
 
 /// A message of a kind of its own in the Version Control tool window's balloon.
 fn notify_in_tool_window(
-    window: &Window,
+    target: &(impl NotificationTarget + ?Sized),
     kind: jolt_ui::notification_balloon::NotificationType,
     display_id: &str,
     title: &str,
@@ -5173,7 +5163,7 @@ fn notify_in_tool_window(
     let (title, message) = if message.trim().is_empty() { ("", title) } else { (title, message) };
     let mut notification = Notification::new("Vcs Messages", title.to_owned(), message.to_owned(), kind);
     notification.display_id = Some(display_id.to_owned().into());
-    let Some(target) = window_notifications(window, cx) else { return };
+    let Some(target) = target.notifications(cx) else { return };
     if !can_show(&notification, &target.root, cx) {
         return;
     }
@@ -5234,9 +5224,7 @@ impl Workbench {
     fn save_workspace(&self, cx: &mut App) {
         self.editors.read(cx).persist(cx);
         self.commit_view.update(cx, |view, cx| view.store_message(cx));
-        if let Some(project) = cx.global::<crate::OpenProjects>().0.iter().find(|project| project.root == self.root) {
-            crate::find_files::save(&self.root, project.window, cx);
-        }
+        crate::find_files::save(&self.root, cx);
         // On the screen, whatever the UI's scale is when it comes back.
         let b = area_to_screen(self.frame.get_bounds());
         let bounds = [b.origin.x, b.origin.y, b.size.width, b.size.height].map(|side| f32::from(side).round());

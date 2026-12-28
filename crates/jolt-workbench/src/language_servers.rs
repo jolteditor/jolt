@@ -1161,10 +1161,8 @@ impl LanguageServers {
     }
 
     fn notify_user(&self, notification: Notification, cx: &mut Context<Self>) {
-        let window = self.window;
-        cx.defer(move |cx| {
-            window.update(cx, |_, window, cx| crate::workbench::notify(window, notification, cx)).ok();
-        });
+        let root = self.root.clone();
+        cx.defer(move |cx| crate::workbench::notify(root.as_path(), notification, cx));
     }
 
     /// A file's text changed.

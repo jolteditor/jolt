@@ -181,7 +181,7 @@ impl CommitView {
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await.map_err(|error| error.to_string());
-            this.update_in(cx, |this, window, cx| {
+            this.update(cx, |this, cx| {
                 this.is_committing = false;
                 this.processes.update(cx, |processes, cx| processes.finish(process, cx));
                 if result.is_ok() {
@@ -191,9 +191,9 @@ impl CommitView {
                     }
                 }
                 if staging {
-                    this.notify_staged_result(&text, result.map(|_| ()), window, cx);
+                    this.notify_staged_result(&text, result.map(|_| ()), cx);
                 } else {
-                    notify_commit_result(window, included.len(), &text, result, cx);
+                    notify_commit_result(&*this.root, included.len(), &text, result, cx);
                 }
                 this.refresh(cx);
                 cx.notify();
@@ -225,7 +225,7 @@ impl CommitView {
         self.message_policy.store(&message_text(&self.message, cx));
     }
 
-    fn notify_staged_result(&self, text: &str, result: Result<(), String>, window: &Window, cx: &mut App) {
+    fn notify_staged_result(&self, text: &str, result: Result<(), String>, cx: &mut App) {
         let root = self.repository.as_ref().and_then(|repository| repository.root().file_name());
         let root = format!("'{}'", root.map(|name| name.to_string_lossy()).unwrap_or_default());
         match result {
@@ -234,10 +234,10 @@ impl CommitView {
                 // `VcsNotifier.notifyMinorInfo`.
                 let mut notification = Notification::new(VCS_NOTIFICATIONS, "", content, NotificationType::Information);
                 notification.display_id = Some("git.stage.commit.successful".into());
-                notify(window, notification, cx);
+                notify(&*self.root, notification, cx);
             }
             Err(error) => {
-                notify_error(window, "git.stage.commit.error", &message(GIT, "stage.commit.failed", &[&root], cx), &error, cx);
+                notify_error(&*self.root, "git.stage.commit.error", &message(GIT, "stage.commit.failed", &[&root], cx), &error, cx);
             }
         }
     }

@@ -239,7 +239,7 @@ impl Workbench {
                         tw.visible = false;
                     }
                     this.show_tool_window(id, window, cx);
-                    notify_error(window, "tool.window", "Cannot float tool window", &e.to_string(), cx);
+                    notify_error(&cx.weak_entity(), "tool.window", "Cannot float tool window", &e.to_string(), cx);
                 }
             });
         })

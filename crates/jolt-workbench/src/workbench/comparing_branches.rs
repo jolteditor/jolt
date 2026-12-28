@@ -49,10 +49,10 @@ impl Workbench {
         let comparison = self.run_in_background(title, String::new(), compare, cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = comparison.await;
-            this.update_in(cx, |this, window, cx| {
+            this.update(cx, |this, cx| {
                 let not_picked = result.map_err(|error| {
                     let title = message(GIT, "git.log.cherry.picked.highlighter.error.message", &[&branch], cx);
-                    notify_error(window, "git.could.not.compare.with.branch", &title, &error.to_string(), cx);
+                    notify_error(&cx.weak_entity(), "git.could.not.compare.with.branch", &title, &error.to_string(), cx);
                 });
                 this.log_view.update(cx, |view, cx| view.compared(number, not_picked.ok(), cx));
             })

@@ -301,7 +301,7 @@ async fn apply(this: &WeakEntity<Workbench>, mut checked: Checked, root: &Path, 
     let changed = checked.ready.iter().filter_map(|patch| patch.before.clone().or_else(|| patch.after.clone()));
     if let Err(reason) = this_can_write(this, changed.filter(|path| path.is_file()).collect(), cx).await {
         tell(this, title, reason, AlertIcon::Error, cx).await;
-        return cx.update(notify_rolled_back).ok();
+        return cx.update(|_, cx| notify_rolled_back(this, cx)).ok();
     }
     let name = cx.update(|_, cx| message(VCS, "patch.apply.command", &[], cx)).ok()?;
     let patches = checked.ready;
@@ -322,7 +322,7 @@ async fn apply(this: &WeakEntity<Workbench>, mut checked: Checked, root: &Path, 
     }
     this.update_in(cx, |this, window, cx| {
         this.tell_git_of_patch(events, window, cx).detach();
-        notify_applied(status, window, cx);
+        notify_applied(status, &cx.weak_entity(), cx);
     })
     .ok()
 }
@@ -365,36 +365,36 @@ impl Workbench {
             self.editors.update(cx, |editors, cx| command.map_or(Ok(()), |command| editors.roll_back_patches(command, window, cx)));
         self.refresh_vcs(cx);
         match result {
-            Ok(()) => notify_rolled_back(window, cx),
+            Ok(()) => notify_rolled_back(&cx.weak_entity(), cx),
             Err(error) => {
                 // IntelliJ's message sends to its Local History, which there is none of.
                 log::error!("cannot take a patch back: {error}");
                 let title = message(VCS, "patch.apply.rollback.failed.title", &[], cx);
-                notify_important_warning(window, "vcs.patch.apply.rollback.failed", title, error, cx);
+                notify_important_warning(&cx.weak_entity(), "vcs.patch.apply.rollback.failed", title, error, cx);
             }
         }
     }
 }
 
-fn notify_rolled_back(window: &mut Window, cx: &mut App) {
+fn notify_rolled_back(project: &WeakEntity<Workbench>, cx: &mut App) {
     let [title, text] = ["patch.apply.aborted.title", "patch.apply.aborted.message"].map(|key| message(VCS, key, &[], cx));
-    notify_important_warning(window, "vcs.patch.apply.aborted", title, text, cx);
+    notify_important_warning(project, "vcs.patch.apply.aborted", title, text, cx);
 }
 
 /// `VcsNotifier.notifyImportantWarning`.
-fn notify_important_warning(window: &Window, display_id: &'static str, title: String, text: String, cx: &mut App) {
+fn notify_important_warning(project: &WeakEntity<Workbench>, display_id: &'static str, title: String, text: String, cx: &mut App) {
     let mut notification = Notification::new("Vcs Important Notifications", title, text, NotificationType::Warning);
     notification.display_id = Some(display_id.into());
     notification.sticky = true;
-    notify(window, notification, cx);
+    notify(project, notification, cx);
 }
 
 /// `PatchApplier.showApplyStatus`.
-fn notify_applied(status: ApplyStatus, window: &Window, cx: &mut App) {
+fn notify_applied(status: ApplyStatus, project: &WeakEntity<Workbench>, cx: &mut App) {
     let (display_id, key) = match status {
         ApplyStatus::Success => {
             let text = message(VCS, "patch.apply.success.applied.text", &[], cx);
-            return notify_success(window, "vcs.patch.apply.success.applied", "", &text, cx);
+            return notify_success(project, "vcs.patch.apply.success.applied", "", &text, cx);
         }
         ApplyStatus::AlreadyApplied => ("vcs.patch.already.applied", "patch.apply.already.applied"),
         ApplyStatus::Partial => ("vcs.patch.partially.applied", "patch.apply.partially.applied"),
@@ -403,7 +403,7 @@ fn notify_applied(status: ApplyStatus, window: &Window, cx: &mut App) {
     let [title, text] = ["patch.apply.notification.title", key].map(|key| message(VCS, key, &[], cx));
     let mut notification = Notification::new(crate::git_operations::VCS_NOTIFICATIONS, title, text, NotificationType::Information);
     notification.display_id = Some(display_id.into());
-    notify(window, notification, cx);
+    notify(project, notification, cx);
 }
 
 #[cfg(test)]

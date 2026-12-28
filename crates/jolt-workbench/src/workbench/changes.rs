@@ -146,7 +146,6 @@ impl Workbench {
         repository: jolt_git::Repository,
         changes: Vec<jolt_git::Change>,
         delete_added: bool,
-        window: gpui::AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
         let operation = message(VCS, "changes.action.rollback.text", &[], cx);
@@ -154,10 +153,10 @@ impl Workbench {
         let task = self.run_in_background(operation.clone(), status, move || repository.rollback(&changes, delete_added), cx);
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            let updated = window.update(cx, |_, window, cx| {
+            cx.update(|cx| {
                 // `AbstractVcsHelper.showErrors`, whose tab in the Messages tool window isn't there yet.
                 if let Err(error) = result {
-                    notify(window, Notification::new("VCS Messages", operation, error.to_string(), NotificationType::Error), cx);
+                    notify(&this, Notification::new("VCS Messages", operation, error.to_string(), NotificationType::Error), cx);
                 }
                 this.update(cx, |this, cx| {
                     this.commit_view.update(cx, |view, cx| view.refresh(cx));
@@ -165,9 +164,6 @@ impl Workbench {
                 })
                 .ok();
             });
-            if let Err(error) = updated {
-                log::error!("cannot show the rollback's result: {error}");
-            }
         })
         .detach();
     }
@@ -185,11 +181,11 @@ impl Workbench {
         let task = self.run_in_background(title, String::new(), move || repository.add(&paths), cx);
         cx.spawn_in(window, async move |this, cx| {
             let added = task.await;
-            this.update_in(cx, |this, window, cx| {
+            this.update(cx, |this, cx| {
                 if let Err(error) = added {
                     let title = message(VCS, "error.adding.files.notification.title", &[], cx);
                     let text = format!("{}\n{error}", message(VCS, "error.adding.files.prompt", &[], cx));
-                    notify(window, Notification::new("VCS Messages", title, text, NotificationType::Error), cx);
+                    notify(&cx.weak_entity(), Notification::new("VCS Messages", title, text, NotificationType::Error), cx);
                 }
                 this.commit_view.update(cx, |view, cx| view.refresh(cx));
             })

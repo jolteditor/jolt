@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use gpui::{App, WindowId};
+use gpui::App;
 use jolt_editor::{FindHistory, FindSettings, SearchOptions};
 use jolt_settings::{AppProperties, ProjectProperties};
 use serde::{Deserialize, Serialize};
@@ -142,20 +142,20 @@ struct RecentsState {
     dir_strings: Vec<String>,
 }
 
-/// Reads the recent texts of the project opened in `window`.
-pub(crate) fn project_opened(root: &Path, window: WindowId, cx: &mut App) {
+/// Reads the recent texts of the project at `root`.
+pub(crate) fn project_opened(root: &Path, cx: &mut App) {
     let state: RecentsState =
         ProjectProperties::get(root, RECENTS_KEY).and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default();
-    FindHistory::project_opened(window, [state.find_strings, state.replace_strings, state.dir_strings], cx);
+    FindHistory::project_opened(root, [state.find_strings, state.replace_strings, state.dir_strings], cx);
 }
 
-/// Writes the application's settings and the recent texts of the project in `window`, as the
+/// Writes the application's settings and the recent texts of the project at `root`, as the
 /// platform does when its frame is deactivated.
-pub(crate) fn save(root: &Path, window: WindowId, cx: &App) {
+pub(crate) fn save(root: &Path, cx: &App) {
     let bar = cx.try_global::<FindSettings>().cloned().unwrap_or_default();
     let state = State::new(&bar, &FilesSettings::get(cx));
     AppProperties::set(SETTINGS_KEY, serde_json::to_value(state).unwrap_or_default());
-    let [find_strings, replace_strings, dir_strings] = FindHistory::recents(window, cx);
+    let [find_strings, replace_strings, dir_strings] = FindHistory::recents_of(root, cx);
     let state = RecentsState { find_strings, replace_strings, dir_strings };
     ProjectProperties::set(root, RECENTS_KEY, serde_json::to_value(state).unwrap_or_default());
 }

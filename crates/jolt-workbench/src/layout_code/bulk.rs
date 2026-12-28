@@ -159,7 +159,7 @@ pub(super) fn run(run: Run, workbench: &mut Workbench, window: &mut Window, cx: 
         failures.extend(missed.into_iter().map(|path| (path, super::CHANGED.to_owned())));
         if !failures.is_empty() {
             let project = workbench.language_servers.read(cx).root().to_path_buf();
-            crate::workbench::notify(window, failed(&name, &failures, &project), cx);
+            crate::workbench::notify(&cx.weak_entity(), failed(&name, &failures, &project), cx);
         }
     };
     workbench.run_modally(title, work, done, window, cx);

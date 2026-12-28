@@ -176,7 +176,7 @@ fn report(
         })
     };
     if matches!(outcome, Outcome::Done | Outcome::StoppedToEdit) {
-        hide_notifications(window, STOPPED_FOR_EDITING, cx);
+        hide_notifications(&workbench, STOPPED_FOR_EDITING, cx);
     }
     match outcome {
         // `showStoppedForEditingMessage`.
@@ -186,7 +186,7 @@ fn report(
             notification.display_id = Some(STOPPED_FOR_EDITING.into());
             notification.sticky = true;
             notification.actions = vec![continue_action, abort_action];
-            notify(window, notification, cx);
+            notify(&workbench, notification, cx);
         }
         Outcome::Done if matches!(step, RebaseStep::Edit { .. }) => {}
         // `notifySuccess`: `GitSuccessfulRebase.formatMessage`, a minor notification.
@@ -209,7 +209,7 @@ fn report(
                 NotificationType::Information,
             );
             notification.display_id = Some("git.rebase.successful".into());
-            notify(window, notification, cx);
+            notify(&workbench, notification, cx);
         }
         // `notifyNotAllConflictsResolved`: the conflicts left to resolve, then continue or abort.
         Outcome::Conflicts => {
@@ -222,7 +222,7 @@ fn report(
             notification.display_id = Some("git.rebase.stopped.due.to.conflicts".into());
             notification.sticky = true;
             notification.actions = vec![continue_action, abort_action];
-            notify(window, notification, cx);
+            notify(&workbench, notification, cx);
         }
         // `showFatalError`.
         Outcome::Failed(error) => {
@@ -235,7 +235,7 @@ fn report(
             if repository.state() == jolt_git::RepositoryState::Rebasing {
                 notification.actions = vec![abort_action];
             }
-            notify(window, notification, cx);
+            notify(&workbench, notification, cx);
         }
     }
 }

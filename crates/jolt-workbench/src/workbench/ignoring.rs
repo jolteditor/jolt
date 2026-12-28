@@ -126,14 +126,14 @@ impl Workbench {
         let task = self.run_in_background(title, String::new(), move || repository.remove_from_index(&paths, recursive), cx);
         cx.spawn_in(window, async move |this, cx| {
             let removed = task.await;
-            this.update_in(cx, |this, window, cx| {
+            this.update(cx, |this, cx| {
                 if let Err(error) = removed {
                     let title = message(GIT, "action.Git.RemoveFromVcs.error.title", &[], cx);
                     let text = jolt_ui::notification_balloon::escape_html(&error.to_string());
                     let mut notification = Notification::new("Vcs Important Notifications", title, text, NotificationType::Error);
                     notification.display_id = Some("git.remove.from.vcs.failed".into());
                     notification.sticky = true;
-                    notify(window, notification, cx);
+                    notify(&cx.weak_entity(), notification, cx);
                 }
                 this.commit_view.update(cx, |view, cx| view.refresh(cx));
             })

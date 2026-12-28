@@ -134,7 +134,7 @@ impl Workbench {
             texts,
             target,
             move |this, result, window, cx| match (result, file) {
-                (Ok(()), None) => notify_patch_copied(window, cx),
+                (Ok(()), None) => notify_patch_copied(&cx.weak_entity(), cx),
                 (Ok(()), Some(file)) => this.show_created_patch(&project, file, window, cx),
                 (Err(error), _) => {
                     let options = AlertOptions {
@@ -169,14 +169,14 @@ impl Workbench {
         let texts = self.local_texts(&changes, false, cx);
         let base = create_patch::base_folder(&self.root, &changes);
         let target = PatchTarget { file: None, base, reverse: false, charset: jolt_editor::charset::Charset::UTF_8 };
-        let copied = |_: &mut Self, result: Result<(), String>, window: &mut Window, cx: &mut Context<Self>| match result {
-            Ok(()) => notify_patch_copied(window, cx),
+        let copied = |_: &mut Self, result: Result<(), String>, _: &mut Window, cx: &mut Context<Self>| match result {
+            Ok(()) => notify_patch_copied(&cx.weak_entity(), cx),
             Err(error) => {
                 let title = self::message(VCS, "patch.creation.failed", &[], cx);
                 let error = jolt_ui::notification_balloon::escape_html(&error);
                 let mut notification = Notification::new(crate::git_operations::VCS_NOTIFICATIONS, title, error, NotificationType::Error);
                 notification.display_id = Some("vcs.patch.creation.failed".into());
-                notify(window, notification, cx);
+                notify(&cx.weak_entity(), notification, cx);
             }
         };
         self.write_patch(Request { changes, message }, texts, target, copied, window, cx);
@@ -283,6 +283,6 @@ fn message_text(key: &str, cx: &gpui::App) -> SharedString {
     message(VCS, key, &[], cx).into()
 }
 
-fn notify_patch_copied(window: &Window, cx: &mut gpui::App) {
-    notify_success(window, "vcs.patch.copied.to.clipboard", "", &message(VCS, "patch.copied.to.clipboard", &[], cx), cx);
+fn notify_patch_copied(project: &gpui::WeakEntity<Workbench>, cx: &mut gpui::App) {
+    notify_success(project, "vcs.patch.copied.to.clipboard", "", &message(VCS, "patch.copied.to.clipboard", &[], cx), cx);
 }

@@ -138,7 +138,7 @@ impl Operation {
                 let work = move || preserving(&repository, &name, with_index, |repository| attempt(repository, false));
                 let Some((result, notice)) = self.in_background(cx, work).await else { return Ok(()) };
                 if let Some(notice) = notice {
-                    self.in_window(cx, |_, window, cx| notify(window, notice.notification(), cx));
+                    self.in_window(cx, |_, _, cx| notify(&cx.weak_entity(), notice.notification(), cx));
                 }
                 match result {
                     Some(result) => result.map_err(|failure| Refused { failure, is_known: false }),
@@ -226,13 +226,13 @@ impl Operation {
         if refused.is_known {
             return;
         }
-        self.in_window(cx, |_, window, cx| {
+        self.in_window(cx, |_, _, cx| {
             let notification = match &refused.failure {
                 UpdateFailure::Unmerged => self.unmerged_notification(cx),
                 UpdateFailure::UntrackedOverwritten(blocked) => self.untracked_notification(blocked, cx),
                 failure => error(title, "git.branch.operation.error", escape_html(&failure.presentable())),
             };
-            notify(window, notification, cx);
+            notify(&cx.weak_entity(), notification, cx);
         });
     }
 
