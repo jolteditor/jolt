@@ -728,7 +728,9 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
     and a tree can check by a click anywhere on a row.
 - **Checked** against the reference: 57 clicks and keys in trees, lists and tables, the selection, lead and anchor after each; 6 on
   check boxes; the check box trees' pixels, dark and light.
-- **Missing:** `CheckBoxList`, which nothing in Jolt needs yet.
+- **Works:** lists of check boxes (`check_box_list.rs`), with second texts at the right and boxes disabled one by one. A click on a box
+  changes it, and Space all the selected ones. Checked against the reference: 30 clicks and keys, 12 pictures in both Islands themes.
+  Nothing in Jolt has one yet; the gallery shows them.
 
 #### The mouse in menus
 

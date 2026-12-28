@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Entity, ParentElement as _, Render, SharedString, Styled as _, Window, div, px};
+use jolt_ui::check_box_list::{CheckBoxList, CheckItem, ItemChecked};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::editable_table::{CellKind, EditableModel, EditableTable};
 use jolt_ui::elements_chooser::{Element, ElementsChooser};
@@ -13,7 +14,7 @@ use jolt_ui::table_sorting::Sorting;
 use jolt_ui::tree;
 use jolt_ui::{ActiveTheme as _, current_theme, speed_search};
 
-use crate::gallery::Content;
+use crate::gallery::{Content, say};
 use crate::specimen::{draggable, focusable, section, still};
 
 const BRANCHES: [&str; 8] =
@@ -58,6 +59,22 @@ pub fn list(_: &mut Window, cx: &mut App) -> Content {
         chooser.set_enabled(false, cx);
         chooser
     });
+    let boxes = |second: bool, cx: &mut App| {
+        let names = ["Unused imports", "Missing return", "Long line", "A name that is too long for the width of the list", "Typo"];
+        let items = names.into_iter().enumerate().map(|(index, name)| {
+            let item = CheckItem { enabled: index != 2, ..CheckItem::new(name, index % 2 == 0) };
+            if second { item.second(format!("group {index}")) } else { item }
+        });
+        let items = items.collect();
+        let list = cx.new(|cx| CheckBoxList::new(items, |list, cx| list.with_default_border().with_first_selected(cx), cx));
+        cx.subscribe(&list, move |_, ItemChecked(index, checked), cx| {
+            say(format!("{} {}", if *checked { "Checked" } else { "Cleared" }, names[*index]), cx);
+        })
+        .detach();
+        list
+    };
+    let (check_boxes, second_texts, disabled_boxes) = (boxes(false, cx), boxes(true, cx), boxes(false, cx));
+    disabled_boxes.update(cx, |list, cx| list.set_enabled(false, cx));
     Content::new(move |_, _| {
         vec![
             section(
@@ -74,6 +91,14 @@ pub fn list(_: &mut Window, cx: &mut App) -> Content {
                 vec![
                     focusable("Regular", sized(240., 150., &chooser)).typed("a"),
                     focusable("Disabled", sized(240., 150., &disabled_chooser)),
+                ],
+            ),
+            section(
+                "With check boxes",
+                vec![
+                    focusable("Regular", sized(380., 150., &check_boxes)),
+                    focusable("Second texts", sized(380., 150., &second_texts)),
+                    focusable("Disabled", sized(380., 150., &disabled_boxes)),
                 ],
             ),
         ]

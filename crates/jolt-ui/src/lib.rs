@@ -16,6 +16,7 @@ pub mod browse_field;
 pub mod browser_link;
 pub mod button;
 pub mod calendar_pane;
+pub mod check_box_list;
 pub mod checkbox;
 pub mod checkbox_tree;
 pub mod clipboard;
