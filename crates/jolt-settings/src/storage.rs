@@ -755,6 +755,8 @@ fn load_completion_statistics(cx: &mut App) {
 const RECENT_COLORS: &str = "ColorChooser.RecentColors";
 const COLOR_FORMAT: &str = "colorValuePanel_colorFormat";
 const ALPHA_FORMAT: &str = "colorValuePanel_alphaFormat";
+/// Of the dialog that chooses a color.
+const CHOOSER_HSB: &str = "color.picker.is.hsb";
 /// Between the recent colors, whose channels have a hyphen between them.
 const COLORS_SEPARATOR: &str = ",,,";
 
@@ -771,6 +773,7 @@ fn color_picker_settings() -> ColorPickerSettings {
         recent: recent.filter_map(color).collect(),
         hsb: is(COLOR_FORMAT, "HSB"),
         opacity_in_bytes: is(ALPHA_FORMAT, "BYTE"),
+        chooser_hsb: AppProperties::get(CHOOSER_HSB).is_some_and(|saved| saved.as_bool() == Some(true)),
     }
 }
 
@@ -790,6 +793,7 @@ fn load_color_picker_settings(cx: &mut App) {
         AppProperties::set(RECENT_COLORS, json!(recent.collect::<Vec<_>>().join(COLORS_SEPARATOR)));
         AppProperties::set(COLOR_FORMAT, json!(if settings.hsb { "HSB" } else { "RGB" }));
         AppProperties::set(ALPHA_FORMAT, json!(if settings.opacity_in_bytes { "BYTE" } else { "PERCENTAGE" }));
+        AppProperties::set(CHOOSER_HSB, json!(settings.chooser_hsb));
     })
     .detach();
 }

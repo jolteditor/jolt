@@ -3063,6 +3063,26 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`color_panel.rs`, `color_picker/layout.rs`).
 - **Fork:** add the margins to the width, and give the picker's Hex field the room of eight digits.
 
+### Small oddities of the color dialog
+
+- **IntelliJ:** (`ColorPicker`)
+  - The brightness slider's hint says 0 for the brightest color and 255 for black.
+  - A color made black, or gray, loses its hue and saturation: the point on the wheel jumps to the middle and doesn't come back as
+    the color gets brighter.
+  - The opacity slider stays where it is when a color with another opacity is chosen from those chosen before.
+  - A press beside those colors counts for the first or the last column.
+  - It adds a chosen color at the end of that list, where the color picker, which shares the list, adds it at the start.
+- **Jolt:** the same (`crates/jolt-ui/src/color_chooser.rs`).
+- **Fork:** open the color picker everywhere, as a dialog where there is no room beside the field, and drop this one. Both keep the hue
+  and the saturation of a color that loses them.
+
+### The names of colors to choose from are hidden
+
+- **IntelliJ:** `ColorSelectionComponent` draws the names in the buttons' own colors, so that only the chosen one's and the one's under
+  the mouse can be read. "Custom" stays chosen when its picker closes without a color, and is white then.
+- **Jolt:** the same (`crates/jolt-ui/src/color_selection.rs`).
+- **Fork:** show all names, and go back to the color before when nothing is picked.
+
 ### Pressing a selected button shows nothing
 
 - **IntelliJ:** a toolbar button that is on has the look of one held down (`ActionButton.getPopState` gives `PUSHED` for both), so

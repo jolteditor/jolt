@@ -9,8 +9,13 @@ use gpui::{
 };
 use jolt_theme::Color;
 use jolt_ui::browse_field::{Browse, BrowseField};
+use jolt_ui::button::Button;
 use jolt_ui::calendar_pane::CalendarPane;
+use jolt_ui::check_box_with_color::CheckBoxWithColor;
+use jolt_ui::color_chooser::{ColorChooser, ColorChooserOptions};
 use jolt_ui::color_panel::ColorPanel;
+use jolt_ui::color_picker::ColorPickerSettings;
+use jolt_ui::color_selection::{ColorSelection, NamedColor};
 use jolt_ui::date_picker::DatePicker;
 use jolt_ui::expandable_field::{ExpandableField, Parts};
 use jolt_ui::field_extensions::Extension;
@@ -31,7 +36,7 @@ use jolt_ui::{ActionButton, ActiveTheme as _, FontMetrics};
 
 use super::{kept, open_list, set, text_field};
 use crate::gallery::Content;
-use crate::specimen::{Specimen, control, focusable, opens, rested, section};
+use crate::specimen::{Specimen, control, draggable, focusable, opens, rested, section, still};
 
 const WIDTH: f32 = 200.;
 
@@ -415,7 +420,7 @@ pub fn dates(window: &mut Window, cx: &mut App) -> Content {
     })
 }
 
-pub fn colors(_: &mut Window, cx: &mut App) -> Content {
+pub fn colors(window: &mut Window, cx: &mut App) -> Content {
     let mut panel = |color: Option<Color>, change: &dyn Fn(&mut ColorPanel, &mut gpui::Context<ColorPanel>)| {
         cx.new(|cx| {
             let mut panel = ColorPanel::new(cx);
@@ -431,7 +436,59 @@ pub fn colors(_: &mut Window, cx: &mut App) -> Content {
     let none = panel(None, &|_, _| {});
     let disabled = panel(Some(color), &|panel, cx| panel.set_enabled(false, cx));
     let pickers = [panel(Some(color), &|_, _| {}), panel(Some(color), &|panel, cx| panel.set_with_opacity(true, cx))];
+    let named = ["Green", "Custom", "None"].map(|name| {
+        cx.new(|cx| {
+            let mut colors = ColorSelection::new(NamedColor::of_files(cx), cx);
+            match name {
+                "Custom" => colors.select_custom(color, cx),
+                name => colors.select(name, cx),
+            }
+            colors
+        })
+    });
+    let checks =
+        [("Off", false), ("On", true)].map(|(name, on)| (name, cx.new(|cx| CheckBoxWithColor::new("Caret color", on, Some(color), cx))));
+    let mut chooser = |color, with_opacity, settings: ColorPickerSettings| {
+        let before = cx.default_global::<ColorPickerSettings>().clone();
+        cx.set_global(settings);
+        let chooser = cx.new(|cx| ColorChooser::new(Some(color), with_opacity, false, window, cx));
+        cx.set_global(before);
+        chooser
+    };
+    let recent = vec![
+        Color::rgb(255, 0, 0),
+        color,
+        Color { a: 128, ..color },
+        Color::BLACK,
+        Color::WHITE,
+        Color::rgb(95, 184, 101),
+        Color::rgb(1, 2, 3),
+        Color::rgb(4, 5, 6),
+        Color::rgb(7, 8, 9),
+        Color::rgb(250, 200, 150),
+        Color::rgb(20, 40, 60),
+        Color::rgb(200, 100, 50),
+    ];
+    let kept = ColorPickerSettings::default;
+    let choosers = [
+        chooser(color, false, kept()),
+        chooser(Color { a: 128, ..color }, true, kept()),
+        chooser(color, false, ColorPickerSettings { recent: recent.clone(), ..kept() }),
+        chooser(color, false, ColorPickerSettings { chooser_hsb: true, ..kept() }),
+    ];
+    let [chosen, with_opacity, after_others, in_hsb] = choosers;
+    let hints = [(); 2].map(|()| chooser(Color { a: 128, ..color }, true, kept()));
+    let of_recent = chooser(color, false, ColorPickerSettings { recent, ..kept() });
     Content::new(move |_, _| {
+        let dialog = |name: &'static str, copies: bool| {
+            opens(
+                name,
+                Button::new(name, "Choose a Color").on_click(move |_, window, cx| {
+                    let options = ColorChooserOptions { copies, ..ColorChooserOptions::new("Choose color", Some(color)) };
+                    options.show(window, |_, _| {}, |_, _| {}, cx);
+                }),
+            )
+        };
         vec![
             section(
                 "Color fields",
@@ -445,6 +502,38 @@ pub fn colors(_: &mut Window, cx: &mut App) -> Content {
             ),
             section("Picker", vec![opens("Color", pickers[0].clone()), opens("Color and opacity", pickers[1].clone())])
                 .note("A field opens it when pressed."),
+            section(
+                "Named colors",
+                ["Green", "Custom", "None"]
+                    .into_iter()
+                    .zip(named.clone())
+                    .map(|(name, colors)| focusable(name, colors).mouse_at(10., 10.))
+                    .collect(),
+            )
+            .note("The names show when chosen or under the mouse. The arrow keys choose too, and the last one opens the picker."),
+            section("Check boxes with a color", checks.iter().map(|(name, check)| focusable(*name, check.clone())).collect())
+                .note("A click on the color of a checked one opens the dialog."),
+            section("Color dialog", vec![dialog("To choose", false), dialog("To copy", true)])
+                .note("A color field in a dialog without room for the picker opens it too."),
+            section(
+                "Color chooser",
+                vec![
+                    // From one place on the wheel to another.
+                    draggable("A color", chosen.clone()).mouse_at(55., 336.).then_mouse_at(205., 186.),
+                    still("With opacity", with_opacity.clone()),
+                    still("With recent colors", after_others.clone()),
+                    still("Hue, saturation and brightness", in_hsb.clone()),
+                ],
+            )
+            .note("What the dialog holds. Its sliders answer the wheel too."),
+            section(
+                "Hints of the color chooser",
+                vec![
+                    rested("Brightness", hints[0].clone()).mouse_at(387., 187.),
+                    rested("Opacity", hints[1].clone()).mouse_at(205., 397.),
+                    rested("Recent color", of_recent.clone()).mouse_at(65., 411.),
+                ],
+            ),
         ]
     })
 }

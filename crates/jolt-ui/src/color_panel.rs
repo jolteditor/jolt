@@ -11,11 +11,11 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseDownEvent, ParentElement as _, Pixels, Render, Styled as _, Subscription, Window, canvas, div, point, px,
+    KeyDownEvent, MouseDownEvent, ParentElement as _, Pixels, Render, Styled as _, Window, canvas, div, point, px,
 };
 use jolt_theme::Color;
 
-use crate::color_picker::{ColorPicker, ColorPickerEvent};
+use crate::color_chooser::Picking;
 use crate::form::{self, BorderedField, FIELD_INSETS};
 use crate::help_tooltip::HelpTooltip;
 use crate::popup_menu::ActionTexts;
@@ -39,7 +39,7 @@ pub struct ColorPanel {
     /// `setSupportTransparency`.
     with_opacity: bool,
     bounds: Rc<Cell<Bounds<Pixels>>>,
-    picker: Option<(Entity<ColorPicker>, Subscription)>,
+    picking: Picking,
 }
 
 impl EventEmitter<ColorChosen> for ColorPanel {}
@@ -77,7 +77,7 @@ impl ColorPanel {
             field.set_read_only(true);
             field
         });
-        Self { field, color: None, enabled: true, editable: true, with_opacity: false, bounds: Rc::default(), picker: None }
+        Self { field, color: None, enabled: true, editable: true, with_opacity: false, bounds: Rc::default(), picking: Picking::default() }
     }
 
     /// Its width (`getPreferredSize`).
@@ -141,21 +141,12 @@ impl ColorPanel {
         let bounds = self.bounds.get();
         let middle = (f32::from(bounds.size.width) as i32 / 2) as f32;
         let at = point(bounds.origin.x + px(middle), bounds.bottom());
-        let picker = ColorPicker::open(self.color, self.with_opacity, at, self.field.focus_handle(cx), window, cx);
-        let events = cx.subscribe(&picker, |this, picker, event: &ColorPickerEvent, cx| match event {
-            ColorPickerEvent::Changed(color) => {
-                this.set_color(Some(*color), cx);
-                cx.emit(ColorChosen(*color));
-            }
-            ColorPickerEvent::Closed => {
-                if this.picker.as_ref().is_some_and(|(current, _)| *current == picker) {
-                    this.picker = None;
-                }
-                cx.notify();
-            }
-        });
-        self.picker = Some((picker, events));
-        cx.notify();
+        let picked = |this: &mut Self, color, cx: &mut Context<Self>| {
+            this.set_color(Some(color), cx);
+            cx.emit(ColorChosen(color));
+        };
+        let focus = self.field.focus_handle(cx);
+        self.picking = Picking::open(self.color, self.with_opacity, at, focus, |this| &mut this.picking, picked, window, cx);
     }
 }
 
@@ -204,7 +195,7 @@ impl Render for ColorPanel {
                         }
                     }))
             })
-            .children(self.picker.as_ref().map(|(picker, _)| picker.clone()));
+            .children(self.picking.element());
         if takes_input {
             let text = ActionTexts::message("messages.UIBundle", "color.panel.select.color.tooltip.text", &[], cx).unwrap_or_default();
             HelpTooltip::new(text).install_on(element, id, window, cx)

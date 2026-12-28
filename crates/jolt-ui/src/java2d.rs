@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use gpui::{App, Background, Bounds, DevicePixels, Global, Hsla, Pixels, RenderImage, SvgSize, Window, px};
+use gpui::{App, Background, Bounds, DevicePixels, Global, Hsla, Pixels, Point, RenderImage, SvgSize, Window, point, px};
 
 /// `GradientPaint` from the color `from` at `p0` to `to` at `p1`, for a box of `size` whose coordinates these are: the first
 /// color before `p0`, the second one after `p1`.
@@ -440,6 +440,26 @@ fn rasterize(svg: String, width: i32, height: i32, cx: &mut App) -> Option<Arc<R
     }
     cache.0.insert(svg, image.clone());
     image
+}
+
+/// `Graphics.drawLine` across or down with the default stroke and hints, no antialiasing: the points' own pixels too at 1x, and half a
+/// pixel to all sides of the points above it (its square caps).
+pub fn draw_line(from: Point<Pixels>, to: Point<Pixels>, color: Hsla, clip: Bounds<Pixels>, window: &mut Window) {
+    let scale = window.scale_factor();
+    let (before, after) = if normalizes(scale) { (0., 1.) } else { (-0.5, 0.5) };
+    let edge = |v: Pixels, by: f32| px(filled_edge((f32::from(v) + by) * scale) / scale);
+    let first = point(edge(from.x.min(to.x), before), edge(from.y.min(to.y), before));
+    let last = point(edge(from.x.max(to.x), after), edge(from.y.max(to.y), after));
+    window.paint_quad(gpui::fill(Bounds::from_corners(first, last).intersect(&clip), color));
+}
+
+/// `Graphics.drawRect` in the same way: its right and bottom lines go through the rectangle's far sides.
+pub fn draw_rect(rectangle: Bounds<Pixels>, color: Hsla, clip: Bounds<Pixels>, window: &mut Window) {
+    let (near, far) = (rectangle.origin, rectangle.bottom_right());
+    let (top_right, bottom_left) = (point(far.x, near.y), point(near.x, far.y));
+    for (from, to) in [(near, top_right), (near, bottom_left), (top_right, far), (bottom_left, far)] {
+        draw_line(from, to, color, clip, window);
+    }
 }
 
 /// `UIUtil.drawDottedRectangle`: every other pixel around a rectangle from its first to its last ones, for a frame in `color`.

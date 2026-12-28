@@ -145,6 +145,31 @@ impl IdeTooltips {
         });
     }
 
+    /// A hint of the owner's shown at once (`LightweightHint.show` with `HintHint.setShowImmediately`), or the one showing with
+    /// another place and size (`LightweightHint.setLocation`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_hint<V: 'static>(
+        &mut self,
+        key: u64,
+        point: Point<Pixels>,
+        content: (f32, f32),
+        look: TooltipLook,
+        this: fn(&mut V) -> &mut IdeTooltips,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        self.keep();
+        self.show_request += 1;
+        if let Some(shown) = self.shown.as_mut() {
+            if shown.key == key {
+                shown.content = content;
+            } else {
+                self.shown = None;
+            }
+        }
+        self.do_show(key, (f32::from(point.x), f32::from(point.y)), content, look, window, this, cx);
+    }
+
     /// `doShow`: the balloon placed for the point; a new one fades in, the one showing moves.
     #[allow(clippy::too_many_arguments)]
     fn do_show<V: 'static>(

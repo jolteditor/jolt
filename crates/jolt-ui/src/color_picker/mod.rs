@@ -62,6 +62,8 @@ pub struct ColorPickerSettings {
     pub hsb: bool,
     /// The opacity up to 255 rather than in percent (`AlphaFormat`).
     pub opacity_in_bytes: bool,
+    /// The same as `hsb` for the dialog that chooses a color (`crate::color_chooser`).
+    pub chooser_hsb: bool,
 }
 
 impl Global for ColorPickerSettings {}

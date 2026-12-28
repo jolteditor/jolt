@@ -124,6 +124,21 @@ pub fn shift(color: Hsla, factor: f64) -> Hsla {
     from_bytes([channel(r), channel(g), channel(b), a])
 }
 
+/// `Color.brighter`, which makes gray of black.
+pub fn brighter(color: Hsla) -> Hsla {
+    const FACTOR: f64 = 0.7;
+    const LEAST: i32 = 3;
+    let [r, g, b, a] = bytes(color);
+    if [r, g, b] == [0; 3] {
+        return from_bytes([LEAST, LEAST, LEAST, a]);
+    }
+    let channel = |value: i32| {
+        let value = if (1..LEAST).contains(&value) { LEAST } else { value };
+        (f64::from(value) / FACTOR).min(255.) as i32
+    };
+    from_bytes([channel(r), channel(g), channel(b), a])
+}
+
 fn from_bytes([r, g, b, a]: [i32; 4]) -> Hsla {
     Rgba { r: r as f32 / 255., g: g as f32 / 255., b: b as f32 / 255., a: a as f32 / 255. }.into()
 }

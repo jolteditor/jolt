@@ -88,6 +88,18 @@ impl RadioGroup {
         Self { none_selected: true, ..Self::default() }
     }
 
+    /// Whether Tab reaches the next button: the selected one, or the first where none is.
+    pub(crate) fn is_tab_stop(&self, selected: bool) -> bool {
+        selected || self.none_selected && self.members.borrow().is_empty()
+    }
+
+    /// Adds the next button, which the arrow keys go to from those beside it, and which `on_toggle` then selects.
+    pub(crate) fn add(&self, button: gpui::Stateful<gpui::Div>, focus: FocusHandle, on_toggle: ToggleHandler) -> gpui::Stateful<gpui::Div> {
+        self.members.borrow_mut().push(Member { focus, on_toggle });
+        let group = self.clone();
+        button.on_key_down(move |event, window, cx| group.on_key(event, window, cx))
+    }
+
     /// Selects the button `by` places from the focused one.
     fn step(&self, by: isize, window: &mut Window, cx: &mut App) {
         let next = {
@@ -328,7 +340,7 @@ impl CheckBox {
         // focuses it, Space toggles it; Swing has no focus owner in an inactive window.
         let focus = crate::button::take_focus(&self.id, self.focus.clone(), self.enabled && self.focusable, window, cx);
         let group = self.group.take();
-        let is_tab_stop = self.checked || group.as_ref().is_none_or(|group| group.none_selected && group.members.borrow().is_empty());
+        let is_tab_stop = group.as_ref().is_none_or(|group| group.is_tab_stop(self.checked));
         let focus = focus.map(|focus| focus.tab_stop(is_tab_stop));
         let focused = self.focused || (focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active());
         let mut pieces: Vec<_> = Self::pieces(&self.label, self.bold.clone(), window, cx).into_iter().map(|piece| (piece, None)).collect();
@@ -413,8 +425,7 @@ impl CheckBox {
         check = match focus {
             Some(focus) => {
                 if let Some((group, on_toggle)) = group.zip(self.on_toggle.clone()) {
-                    group.members.borrow_mut().push(Member { focus: focus.clone(), on_toggle });
-                    check = check.on_key_down(move |event, window, cx| group.on_key(event, window, cx));
+                    check = group.add(check, focus.clone(), on_toggle);
                 }
                 crate::button::takes_arrows(crate::button::with_focus(check, focus, None))
             }

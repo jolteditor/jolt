@@ -17,7 +17,7 @@ use jolt_theme::Color;
 
 use super::Status;
 use super::layout::{BUTTON_BORDER, Place};
-use crate::color_util::{hsb_to_rgb, is_dark, rgb_to_hsb, shift};
+use crate::color_util::{brighter, hsb_to_rgb, is_dark, rgb_to_hsb, shift};
 use crate::java2d::{self, Paint, Segment, Stroke, StrokeControl};
 use crate::{Theme, hsla};
 
@@ -214,8 +214,7 @@ pub fn paint_indicator(bounds: Bounds<Pixels>, color: Color, ring: Hsla, window:
 /// `ButtonPanel.paintBorder`.
 pub fn paint_format_border(bounds: Bounds<Pixels>, status: Status, window: &mut Window, cx: &mut App) {
     let gray = crate::color_util::gray();
-    // `Color.brighter`.
-    let bright = shift(gray, 1. / 0.7);
+    let bright = brighter(gray);
     let (inset, color, stroke) = match status {
         Status::Normal => return,
         Status::Hover => (0., bright, HOVER_STROKE),

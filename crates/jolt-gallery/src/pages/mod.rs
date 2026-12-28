@@ -91,7 +91,13 @@ pub const PAGES: &[Page] = &[
     ),
     page!("path-field", "Path field", INPUTS, ["path_field", "path_completion"], fields::path_field),
     page!("dates", "Dates", INPUTS, ["date_picker", "calendar_pane"], fields::dates),
-    page!("color-fields", "Color fields", INPUTS, ["color_panel", "color_picker/mod"], fields::colors),
+    page!(
+        "color-fields",
+        "Color fields",
+        INPUTS,
+        ["color_panel", "color_picker/mod", "color_chooser", "color_selection", "check_box_with_color"],
+        fields::colors
+    ),
     page!("tree", "Tree", LISTS, ["tree", "speed_search"], trees::tree),
     page!("tree-table", "Tree table", LISTS, ["tree_table"], trees::tree_table),
     page!("checkbox-tree", "Check box tree", LISTS, ["checkbox_tree"], trees::checkbox_tree),

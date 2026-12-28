@@ -33,6 +33,15 @@ pub(crate) fn field_margins() -> gpui::Edges<gpui::Pixels> {
     gpui::Edges { top: px(2.), left: px(9.), bottom: px(2.), right: px(6.) }
 }
 
+/// The preferred width of a text field without columns whose text is `text` wide: the text's with the insets, the margins and room
+/// for the caret (`BasicTextUI.getPreferredSize`), and at least the theme's.
+pub fn width_around(text: f32, cx: &App) -> f32 {
+    const CARET: f32 = 1.;
+    let least = f32::from(cx.theme().size("TextField.minimumSize", crate::Size::new(49, 24)).width);
+    let margins = field_margins();
+    (text + 2. * FIELD_INSETS + f32::from(margins.left + margins.right) + CARET).max(least)
+}
+
 /// `JBTextField(columns)`'s preferred width: the columns of "m" and the focus room (IntelliJ's
 /// four-column field is 50 pixels, its six-column one 72).
 pub fn field_width(columns: usize, window: &Window, cx: &App) -> f32 {

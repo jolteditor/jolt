@@ -82,6 +82,11 @@ const INSETS: (f32, f32, f32, f32) = (12., 12., 14., 12.);
 /// Those of a `HintHint` without a status: the balloon's own and `IdeTooltip.myComponentBorder`'s.
 const PLAIN_INSETS: (f32, f32, f32, f32) = (5. + 1., 8. + 3., 5. + 2., 8. + 3.);
 
+/// The balloon of a hint that is a component of its own, with a `HintHint` without a status.
+pub(crate) fn plain_style(fill: Hsla, border: Hsla, cx: &App) -> BalloonStyle {
+    style(fill, border, PLAIN_INSETS, 0., cx)
+}
+
 /// `EditorGutterComponentImpl.showToolTip`'s border insets, and those of the panel inside
 /// (`LineTooltipRenderer.createLayoutingPanel`): the top, left, bottom and right ones.
 const GUTTER_INSETS: (f32, f32, f32, f32) = (0., 2., 4., 0.);

@@ -4371,10 +4371,6 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Checked against the reference, light: the outline focused and not, both messages with place and size, the
     arrow keys, the caret after them. Not checked: dark, other pages than Editor Appearance.
 
-#### Color Scheme pages
-
-Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`).
-
 - **Value fields** (`value_field.rs`), so far only in the gallery: a whole number in a range, with a default for an empty field
   (`IntegerField`), or several with commas between them, sorted (`CommaSeparatedIntegersField`).
   - Works: a red outline while the text is no such value, but not for an empty number; what is wrong, for the page to say as it is
@@ -4384,6 +4380,24 @@ Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`)
 - **Arguments** (`ExpandableField::inserts_paths`, `path_insertion.rs`, `RawCommandLineEditor`): an expandable field whose context menu, and
   ⌃F or Ctrl+F, put a chosen path in place of the selected text. Any field can have the menu. So far only in the gallery.
   - Not checked: the menu's pixels beside the reference's; it is the same menu as elsewhere.
+- **Named colors** (`color_selection.rs`, `ColorSelectionComponent`): buttons for the colors that files can have, and "Custom", which opens
+  the color picker. So far only in the gallery.
+  - Works: a name shows on the chosen color and under the mouse, the arrow keys go from one to the next, only Space opens the picker.
+  - Checked against the reference in Islands Light and Dark: 9 pictures each, hovered and focused too.
+- **Check box with a color** (`check_box_with_color.rs`, `CheckBoxWithColorChooser`): a click on its color opens the color dialog while it
+  is checked. So far only in the gallery. Checked in the same way: 4 pictures each.
+- **Color dialog** (`color_chooser.rs`, `ColorPicker.showDialog`): a wheel, sliders for the brightness and the opacity, fields for RGB, HSB
+  and the hexadecimal digits, and the colors chosen before. A color field in a dialog without room for the color picker opens it too.
+  - Works: presses and drags on the wheel and the sliders, the wheel of the mouse over a slider, a slider's hint with its value, the
+    tooltip of a color chosen before, typing, "Choose" or "Copy", and the format and the last 20 colors kept between runs.
+  - Missing: its pipette (marked).
+  - Checked against the reference in Islands Light and Dark: 10 pictures each, both hints and the tooltip; the colors of nine presses.
+    Not checked: the dialog and the tooltip's place on screen.
+
+#### Color Scheme pages
+
+Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`).
+
 - **Works:**
   - Pages: Color Scheme, General, Language Defaults, VCS, HTML, JSON, Markdown, Python, Shell Script, TOML, XML and YAML.
   - Changing an option of a bundled scheme changes a copy kept under the same name; a changed scheme's name is blue.
