@@ -46,6 +46,7 @@ impl IdeScale {
     /// Takes effect in all windows once the app is done with what it is at.
     pub fn set(self, cx: &mut App) {
         cx.set_global(self);
+        crate::fonts::detect_ui_fractional_metrics_again();
         let factor = self.current() as f32 / 100.;
         cx.spawn(async move |_| apply(factor)).detach();
     }

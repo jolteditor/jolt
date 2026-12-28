@@ -709,6 +709,11 @@ impl State {
                 }
                 // carets: the selected editor's text and carets, as `typing` with actions gives them.
                 "carets" => return jolt_workbench::debug_carets(window, cx),
+                // mainscreenscale [N]: the UI's text metrics take the main screen for one with this scale from the next theme or zoom on.
+                "mainscreenscale" => {
+                    jolt_ui::fonts::pretend_default_screen_scale(line.split_once(' ').and_then(|(_, scale)| scale.trim().parse().ok()));
+                    return Ok("ok".into());
+                }
                 // commitmessage: the Commit window's message and its carets, as `carets` gives an editor's.
                 "commitmessage" => return jolt_workbench::debug_commit_message(window, cx),
                 // caret TEXT: puts the selected editor's caret after the first TEXT, where a bar in it says otherwise there.

@@ -5,9 +5,8 @@
 //! glyphs at their exact advances, leaving long UI strings several pixels narrower than IntelliJ's.
 //!
 //! [`IntegerMetricsTextSystem`] wraps the platform's text system and lays UI text out from its
-//! glyphs' advances, as Java2D does: the fonts requested with [`ui_font_features`] on whole-pixel
-//! advances, those requested with the fractional UI font's features (`fonts::fractional_ui_font`)
-//! on exact ones, fallback glyphs in that text included. Either way without kerning: Java2D lays
+//! glyphs' advances, as Java2D does: on whole-pixel or on exact ones, as the order of the font's
+//! features says (`Metrics::of`), fallback glyphs in that text included. Either way without kerning: Java2D lays
 //! UI text out without it, and CoreText kerns a line even when its features turn `kern` off.
 //! Other text, the editor's, keeps the platform's layout.
 //!
@@ -20,11 +19,11 @@ use std::sync::{Arc, RwLock};
 
 use anyhow::Result;
 use gpui::{
-    Bounds, DevicePixels, Font, FontData, FontId, FontMetrics, FontRun, GenericFontFamily, GlyphId, Hsla, LineLayout, MissingGlyphSink,
-    Pixels, PlatformTextSystem, RenderGlyphParams, ShapedGlyphs, SharedString, Size, TextRenderingMode, px,
+    Bounds, DevicePixels, Font, FontData, FontFeatures, FontId, FontMetrics, FontRun, GenericFontFamily, GlyphId, Hsla, LineLayout,
+    MissingGlyphSink, Pixels, PlatformTextSystem, RenderGlyphParams, ShapedGlyphs, SharedString, Size, TextRenderingMode, px,
 };
 
-use crate::fonts::{fractional_ui_font_features, image_text_mark, integer_ui_font_features, ui_font_features};
+use crate::fonts::{fractional_ui_font_features, image_text_mark, integer_ui_font_features, rounded_ui_font_features};
 
 /// How Java2D advances the glyphs of a UI font.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,6 +35,21 @@ enum Metrics {
     /// The UI's text with fractional metrics (a Retina default screen): the exact advances, the
     /// line as wide as Swing lays it out, `FontMetrics.stringWidth`'s rounded sum.
     UiFractional,
+}
+
+impl Metrics {
+    /// Those of a font with these features; none for text that isn't the UI's.
+    fn of(features: &FontFeatures) -> Option<Self> {
+        if *features == integer_ui_font_features() {
+            Some(Self::Integer)
+        } else if *features == fractional_ui_font_features() {
+            Some(Self::Fractional)
+        } else if *features == rounded_ui_font_features() {
+            Some(Self::UiFractional)
+        } else {
+            None
+        }
+    }
 }
 
 pub struct IntegerMetricsTextSystem {
@@ -108,17 +122,7 @@ impl PlatformTextSystem for IntegerMetricsTextSystem {
         if image_text {
             self.image_fonts.write().unwrap().insert(id);
         }
-        let metrics = if features == ui_font_features() {
-            // The UI's metrics (`fonts::ui_fractional_metrics`).
-            Some(if crate::fonts::ui_fractional_metrics() { Metrics::UiFractional } else { Metrics::Integer })
-        } else if features == fractional_ui_font_features() {
-            Some(Metrics::Fractional)
-        } else if features == integer_ui_font_features() {
-            Some(Metrics::Integer)
-        } else {
-            None
-        };
-        if let Some(metrics) = metrics {
+        if let Some(metrics) = Metrics::of(&features) {
             self.ui_fonts.write().unwrap().insert(id, metrics);
         }
         Ok(id)
@@ -237,6 +241,18 @@ mod tests {
 
     fn glyph(id: u32, index: usize, x: f32) -> ShapedGlyph {
         ShapedGlyph { id: GlyphId(id), position: Point { x: px(x), y: px(0.) }, index, is_emoji: false }
+    }
+
+    /// The text system keeps what it decided for a font, so a font with other metrics must be another one.
+    #[test]
+    fn the_features_tell_the_metrics() {
+        let marked = |features| Metrics::of(&features);
+        assert!(marked(integer_ui_font_features()) == Some(Metrics::Integer));
+        assert!(marked(rounded_ui_font_features()) == Some(Metrics::UiFractional));
+        assert!(marked(fractional_ui_font_features()) == Some(Metrics::Fractional));
+        assert!(marked(FontFeatures::default()).is_none());
+        let ui = if crate::fonts::ui_fractional_metrics() { Metrics::UiFractional } else { Metrics::Integer };
+        assert!(marked(crate::fonts::ui_font_features()) == Some(ui));
     }
 
     #[test]

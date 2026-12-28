@@ -196,7 +196,7 @@ pub fn load(cx: &App) {
 }
 
 /// Whether UI text is laid out with fractional metrics: the IDE's `KEY_FRACTIONALMETRICS` UI
-/// default, set once at startup (see [`detect_ui_fractional_metrics`]).
+/// default (see [`detect_ui_fractional_metrics`]).
 static UI_FRACTIONAL_METRICS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether UI text uses fractional metrics (see [`detect_ui_fractional_metrics`]).
@@ -209,10 +209,30 @@ pub fn ui_fractional_metrics() -> bool {
 /// `UISettings.getPreferredFractionalMetricsValue` (on from Catalina); elsewhere the preferred
 /// value, which is off unless the runtime is given a subpixel resolution
 /// (`FontSubpixelResolution.ENABLED`). Decided before any text is laid out, as the look and
-/// feel is set up as the IDE starts.
+/// feel is set up as the IDE starts, and again with every theme ([`detect_ui_fractional_metrics_again`]).
 pub fn detect_ui_fractional_metrics() {
-    let scale = default_screen_scale();
+    FOLLOWS_DEFAULT_SCREEN.store(true, std::sync::atomic::Ordering::Relaxed);
+    let pretended = *PRETENDED_SCREEN_SCALE.lock().unwrap();
+    let scale = pretended.or_else(default_screen_scale);
     UI_FRACTIONAL_METRICS.store(scale.is_some_and(|scale| scale != 1.), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the metrics are the default screen's. Without the application's own platform, as in tests, they stay integer.
+static FOLLOWS_DEFAULT_SCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `LafManagerImpl.updateUI` decides them again, as another screen may be the default one by now: with another theme, font or scale of
+/// the UI. The windows' own screens don't count.
+pub fn detect_ui_fractional_metrics_again() {
+    if FOLLOWS_DEFAULT_SCREEN.load(std::sync::atomic::Ordering::Relaxed) {
+        detect_ui_fractional_metrics();
+    }
+}
+
+static PRETENDED_SCREEN_SCALE: std::sync::Mutex<Option<f64>> = std::sync::Mutex::new(None);
+
+/// Takes the default screen for one with this scale the next time that the metrics are decided, for the debug port.
+pub fn pretend_default_screen_scale(scale: Option<f64>) {
+    *PRETENDED_SCREEN_SCALE.lock().unwrap() = scale;
 }
 
 /// The default screen's scale (`GraphicsEnvironment.getDefaultScreenDevice`, the main display on
@@ -247,7 +267,15 @@ pub(crate) const LIGA: FontFeatureTag = FontFeatureTag::expect_valid(*b"liga");
 
 /// The OpenType features of UI text. Java2D lays out text without any (no kerning, ligatures or
 /// contextual alternates) unless a font asks for them, and IntelliJ's UI fonts don't.
+///
+/// Their order tells the text system the metrics ([`ui_fractional_metrics`]). It decides once for a font, so with other metrics the UI
+/// has another font.
 pub fn ui_font_features() -> gpui::FontFeatures {
+    if ui_fractional_metrics() { rounded_ui_font_features() } else { integer_ui_font_features() }
+}
+
+/// The features of UI text with fractional metrics whose lines are as wide as Swing's: `FontMetrics.stringWidth`'s rounded sum.
+pub(crate) fn rounded_ui_font_features() -> gpui::FontFeatures {
     gpui::FontFeatures::new([(KERN, 0), (LIGA, 0), (FontFeatureTag::CALT, 0)])
 }
 
@@ -264,14 +292,14 @@ pub fn painter_fractional_metrics() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// The features of UI text drawn with fractional metrics: [`ui_font_features`]' own, listed in
+/// The features of UI text drawn with fractional metrics: the same as [`rounded_ui_font_features`], listed in
 /// another order, so that the text system tells this text apart and keeps its exact advances
 /// (`integer_metrics`).
 pub fn fractional_ui_font_features() -> gpui::FontFeatures {
     gpui::FontFeatures::new([(FontFeatureTag::CALT, 0), (LIGA, 0), (KERN, 0)])
 }
 
-/// The features of UI text drawn with integer metrics whatever the UI's own: [`ui_font_features`]' in one more order.
+/// The features of UI text drawn with integer metrics, whatever the UI's own are: the same in one more order.
 pub(crate) fn integer_ui_font_features() -> gpui::FontFeatures {
     gpui::FontFeatures::new([(LIGA, 0), (KERN, 0), (FontFeatureTag::CALT, 0)])
 }

@@ -655,6 +655,7 @@ impl AppearancePage {
             theme.ui_font_family = family;
             theme.ui_font_size = px(size);
         });
+        jolt_ui::fonts::detect_ui_fractional_metrics_again();
         self.options = self.options.on_top_of(&cx.try_global::<AppearanceOptions>().cloned().unwrap_or_default());
         cx.set_global(self.options.clone());
         cx.refresh_windows();

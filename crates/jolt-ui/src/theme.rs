@@ -215,6 +215,7 @@ impl Theme {
             next.editor_fallback = current.editor_fallback.clone();
             next.editor_features = current.editor_features.clone();
         }
+        crate::fonts::detect_ui_fractional_metrics_again();
         cx.set_global(next);
         cx.refresh_windows();
         Ok(())

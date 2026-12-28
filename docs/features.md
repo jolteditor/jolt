@@ -252,8 +252,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 #### UI text metrics
 
 - **Works:**
-  - UI text is laid out as IntelliJ's (`jolt_ui::integer_metrics`, `java_string_width`), chosen at
-    start from the main screen (`AppUIUtil.adjustFractionalMetrics`):
+  - UI text is laid out as IntelliJ's (`jolt_ui::integer_metrics`, `java_string_width`), chosen
+    from the main screen (`AppUIUtil.adjustFractionalMetrics`) at start and again with every theme, UI font and zoom
+    (`LafManagerImpl.updateUI`):
     - 1x: integer metrics, each glyph advance rounded.
     - Retina (macOS): fractional metrics, the line rounded as `FontMetrics.stringWidth` rounds it.
     - Off macOS: integer metrics.
@@ -268,7 +269,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   calendar.
 - **Differs:** a glyph can be up to a device pixel off and its stems softer (see fork-candidates,
   DPI and scaling).
-- **Missing:** deciding the metrics again when the theme changes.
+- **Checked** (in Jolt only, `mainscreenscale` of the debug port): another main screen counts from the next zoom on, and the text is
+  the same as before once the first one is back.
+- **Not checked:** a real screen at 1x plugged in or out.
 
 #### Linux: Wayland and X11
 
