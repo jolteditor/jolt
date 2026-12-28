@@ -711,7 +711,7 @@ fn present_open_in(item: &mut MenuItem, path_popup: bool) {
     match item.id.as_ref() {
         "RevealGroup" | "OpenInAssociatedApplication" => item.set_enabled(true),
         "RevealIn" => {
-            item.text = file_manager_name().into();
+            item.text = jolt_settings::file_manager_name().into();
             item.set_enabled(true);
         }
         "ShowFilePath" => {
@@ -1319,7 +1319,7 @@ pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext) -> O
 /// (`actionName += "..."`, not `StringUtil.ELLIPSIS`) when the options dialog shows first.
 fn present_update_project(item: &mut MenuItem, context: &FileContext) {
     item.set_enabled(true);
-    if crate::update_project::show_options(&context.path) {
+    if jolt_settings::vcs_configuration::shows_update_options(&context.path) {
         item.text = format!("{}...", item.text.trim_end_matches(['.', '\u{2026}'])).into();
     }
 }
@@ -1444,18 +1444,7 @@ pub(crate) const COPY_AS_PATCH: &str = "ChangesView.CreatePatchToClipboard";
 
 /// `RevealFileAction.getActionName`.
 pub(crate) fn reveal_text() -> String {
-    if cfg!(target_os = "macos") { "Reveal in Finder".to_owned() } else { format!("Show in {}", file_manager_name()) }
-}
-
-/// `RevealFileAction.getFileManagerName`.
-pub(crate) fn file_manager_name() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Finder"
-    } else if cfg!(target_os = "windows") {
-        "Explorer"
-    } else {
-        "File Manager"
-    }
+    if cfg!(target_os = "macos") { "Reveal in Finder".to_owned() } else { format!("Show in {}", jolt_settings::file_manager_name()) }
 }
 
 /// `RevealFileAction.openFile`: the system's file manager, showing `path` selected where it can, or a root's contents.

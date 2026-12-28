@@ -1,6 +1,6 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
-// - platform/platform-api/src/com/intellij/ui/tabs/JBTabsPresentation.java
+// - platform/platform-api/src/com/intellij/ui/tabs/JBTabsPresentation.kt
 // - platform/platform-api/src/com/intellij/ui/tabs/TabsListener.java
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/DragHelper.java
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/JBTabsImpl.kt

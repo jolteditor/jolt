@@ -587,8 +587,7 @@ impl QuickDefinition {
         let declaration = &self.declarations[self.index];
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let foreground = theme.color_or("Label.foreground", 0xD1D3D9);
-        let status = crate::commit_view::FileStatuses::of(&declaration.target.path, cx);
-        let color = status.map_or(foreground, |status| crate::commit_view::status_color(status, theme));
+        let color = crate::file_statuses::FileStatuses::color(&declaration.target.path, cx).unwrap_or(foreground);
         let label = |icon: Option<SharedString>, text: SharedString, color| {
             let icon_y = ((metrics.height as f32 - ICON_SIZE) / 2.).floor();
             div()

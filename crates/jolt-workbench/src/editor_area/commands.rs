@@ -96,6 +96,16 @@ pub(crate) struct Kept {
     permissions: Option<fs::Permissions>,
 }
 
+impl Kept {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn is_folder(&self) -> bool {
+        matches!(self.content, Content::Folder)
+    }
+}
+
 #[derive(Clone)]
 enum Content {
     Folder,
@@ -122,7 +132,7 @@ fn is_there(path: &Path) -> bool {
 }
 
 /// `path` after `from` became `to`, if it was in it.
-fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+pub(super) fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     let rest = path.strip_prefix(from).ok()?;
     Some(if rest.as_os_str().is_empty() { to.to_owned() } else { to.join(rest) })
 }
@@ -266,7 +276,8 @@ impl EditorArea {
             }
         });
         if !files.is_empty() {
-            self.files_changed(had_focus, window, cx);
+            let events = if edits.is_ok() { FileEvents::of(&files) } else { FileEvents::default() };
+            self.files_changed(events, had_focus, window, cx);
         }
         let edits = edits?;
         let active = self.active.and_then(|active| self.tabs.get(active)).map(|tab| tab.path.clone());
@@ -318,16 +329,16 @@ impl EditorArea {
         };
         let replaced: Vec<_> = steps.iter().filter_map(replaced).filter(|path| self.entry(path).is_some()).collect();
         self.reload(&replaced, window, cx);
-        self.files_changed(had_focus, window, cx);
+        self.files_changed(FileEvents::of(&steps), had_focus, window, cx);
         self.run_command(name, true, steps, Vec::new(), None, cx);
     }
 
     /// A closed editor's focus goes to the one shown instead.
-    fn files_changed(&mut self, had_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn files_changed(&mut self, events: FileEvents, had_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         if had_focus {
             self.focus_active(window, cx);
         }
-        cx.emit(EditorAreaEvent::FilesChanged);
+        cx.emit(EditorAreaEvent::FilesChanged(events));
     }
 
     /// Replaces parts of texts, as one step to undo if there are several or files changed.
@@ -613,14 +624,27 @@ impl EditorArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        let (done, renamed) = self.relocate_files(files, window, cx);
+        if !done.is_empty() {
+            self.run_command(name, false, done, Vec::new(), None, cx);
+        }
+        renamed
+    }
+
+    /// Renames or moves files up to one that can't be, with nothing to undo.
+    pub(crate) fn relocate_files(
+        &mut self,
+        files: Vec<(PathBuf, PathBuf)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Vec<FileStep>, Result<(), String>) {
         let mut done = Vec::new();
         let had_focus = self.focus_handle.contains_focused(window, cx);
         let renamed = files.into_iter().try_for_each(|(old, new)| self.make_step(FileStep::Rename { old, new }, &mut done, cx));
         if !done.is_empty() {
-            self.files_changed(had_focus, window, cx);
-            self.run_command(name, false, done, Vec::new(), None, cx);
+            self.files_changed(FileEvents::of(&done), had_focus, window, cx);
         }
-        renamed
+        (done, renamed)
     }
 
     /// Deletes files and folders as one step to undo (`DeleteHandler.deleteInCommand`), up to one that can't be.
@@ -635,7 +659,7 @@ impl EditorArea {
         let mut done = Vec::new();
         let deleted = paths.iter().try_for_each(|path| self.delete(path, &mut done, window, cx).map_err(|error| (path.to_owned(), error)));
         if !done.is_empty() {
-            self.files_changed(had_focus, window, cx);
+            self.files_changed(FileEvents::of(&done), had_focus, window, cx);
             self.run_command(name, true, done, Vec::new(), None, cx);
         }
         deleted
@@ -711,14 +735,9 @@ impl EditorArea {
         }
     }
 
-    /// Renames or moves a file or folder, its editors and Git following it (`GitVFSListener`).
-    pub(crate) fn rename_file(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) -> io::Result<()> {
+    /// Renames or moves a file or folder, its editors following it.
+    fn rename_file(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) -> io::Result<()> {
         fs::rename(old, new)?;
-        if let Some(repository) = new.parent().and_then(jolt_git::Repository::discover)
-            && let Err(error) = repository.record_move(old, new)
-        {
-            log::error!("cannot record the move of {} in Git: {error}", old.display());
-        }
         self.renamed(old, new, cx);
         Ok(())
     }
@@ -820,14 +839,20 @@ impl EditorArea {
 
     fn execute_writable(&mut self, command: Command, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
         let had_focus = self.focus_handle.contains_focused(window, cx);
+        let (files, mut done) = (&command.files, 0);
         let result = if redo {
-            command.files.iter().try_for_each(|step| self.do_step(step, cx)).and_then(|()| self.undo_texts(&command, redo, window, cx))
+            let mut redone = files.iter().map(|step| self.do_step(step, cx)).inspect(|step| done += usize::from(step.is_ok()));
+            redone.try_for_each(|step| step).and_then(|()| self.undo_texts(&command, redo, window, cx))
         } else {
-            self.undo_texts(&command, redo, window, cx)
-                .and_then(|()| command.files.iter().rev().try_for_each(|step| self.reverse_step(step, cx)))
+            self.undo_texts(&command, redo, window, cx).and_then(|()| {
+                let mut undone =
+                    files.iter().rev().map(|step| self.reverse_step(step, cx)).inspect(|step| done += usize::from(step.is_ok()));
+                undone.try_for_each(|step| step)
+            })
         };
-        if !command.files.is_empty() {
-            self.files_changed(had_focus, window, cx);
+        if !files.is_empty() {
+            let events = if redo { FileEvents::of(&files[..done]) } else { FileEvents::of_undoing(&files[files.len() - done..]) };
+            self.files_changed(events, had_focus, window, cx);
         }
         self.commands.stack(redo).pop();
         self.commands.stack(!redo).push(command.clone());

@@ -101,6 +101,7 @@ mod select_in;
 mod stripe_drag;
 mod stripes;
 mod transfers;
+mod vcs_listener;
 mod view_modes;
 pub(crate) use transfers::{action_text, can_copy, can_move};
 pub(crate) use view_modes::{TopRow, has_compact_header, header_height, mode_text};
@@ -614,9 +615,10 @@ impl Workbench {
             crate::editor_area::EditorAreaEvent::VcsChanged => this.refresh_vcs(cx),
             crate::editor_area::EditorAreaEvent::UnsavedChanged => this.commit_view.update(cx, |view, cx| view.refresh(cx)),
             crate::editor_area::EditorAreaEvent::SelectInProject(folder) => this.select_in_project(folder, window, cx),
-            crate::editor_area::EditorAreaEvent::FilesChanged => {
+            crate::editor_area::EditorAreaEvent::FilesChanged(events) => {
                 this.project_view.update(cx, |view, cx| view.refresh(cx));
                 this.refresh_vcs(cx);
+                this.tell_git(events.clone(), window, cx);
             }
             crate::editor_area::EditorAreaEvent::ShowUsages(search) => {
                 this.find_usages(search.clone(), window, cx);
@@ -2063,7 +2065,7 @@ impl Workbench {
         let workbench = cx.weak_entity();
         let handle = window.window_handle();
         let method = crate::update_process::UpdateMethod::saved(cx);
-        if !crate::update_project::show_options(&self.root) {
+        if !jolt_settings::vcs_configuration::shows_update_options(&self.root) {
             run_update(repository, method, handle, workbench, cx);
             return;
         }
@@ -2096,7 +2098,7 @@ impl Workbench {
                     let method = content.read(cx).method();
                     method.save(cx);
                     if checked.get() {
-                        crate::update_project::set_show_options(&root, false);
+                        jolt_settings::vcs_configuration::set_shows_update_options(&root, false);
                     }
                     run_update(repository, method, handle, workbench, cx);
                 }
@@ -2269,6 +2271,7 @@ impl Workbench {
         }
         self.editors.update(cx, |editors, cx| editors.changed_on_disk(&changes, window, cx));
         self.project_view.update(cx, |view, cx| view.files_changed(&changes, cx));
+        self.add_external_files(&changes, cx);
         self.bookmarks_view.update(cx, |view, cx| view.files_changed(&changes, cx));
         self.language_servers.update(cx, |servers, cx| servers.files_changed(changes.clone(), cx));
         if changes.repository {
@@ -3261,7 +3264,8 @@ impl Workbench {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Vec<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let pairs: Vec<_> = moves.iter().map(|moved| (moved.old.clone(), moved.new.clone())).collect();
+        let pairs = |moves: &[transfers::Relocation]| moves.iter().map(|moved| (moved.old.clone(), moved.new.clone())).collect::<Vec<_>>();
+        let relocated = pairs(&moves);
         let relocate = move |this: &mut Self, references: Vec<jolt_lsp::FileChange>, window: &mut Window, cx: &mut Context<Self>| {
             let renames = || {
                 moves.iter().map(|transfers::Relocation { old, new, overwrite }| jolt_lsp::FileChange::Rename {
@@ -3274,8 +3278,7 @@ impl Workbench {
             let is_inside = moves.iter().all(|moved| moved.old.starts_with(&this.root) && moved.new.starts_with(&this.root));
             let made = this.editors.update(cx, |editors, cx| {
                 if !is_inside {
-                    let mut moved = moves.iter().map(|moved| editors.rename_file(&moved.old, &moved.new, cx));
-                    return moved.try_for_each(|moved| moved).map_err(|error| error.to_string());
+                    return editors.relocate_files(pairs(&moves), window, cx).1;
                 }
                 let with_references = references.iter().cloned().chain(renames()).collect();
                 match editors.make_changes(&command, true, with_references, window, cx) {
@@ -3287,7 +3290,7 @@ impl Workbench {
                     made => made,
                 }
             });
-            let moved: Vec<_> = moves.into_iter().map(|moved| (moved.old, moved.new)).collect();
+            let moved = pairs(&moves);
             this.project_view.update(cx, |view, cx| if made.is_ok() { view.relocated(&moved, cx) } else { view.refresh(cx) });
             this.commit_view.update(cx, |view, cx| view.refresh(cx));
             if let Err(error) = made {
@@ -3306,7 +3309,7 @@ impl Workbench {
             ReadonlyStatusHandler::of(&this.editors, cx).ensure_writable(files, this, relocate, window, cx);
         };
         let asked = self.language_servers.update(cx, |servers, cx| {
-            let answer = servers.will_rename(&pairs, cx).filter(|_| with_references)?;
+            let answer = servers.will_rename(&relocated, cx).filter(|_| with_references)?;
             // LspBundle `lsp.will.rename.files.progress.title`.
             Some(servers.wait_for("Collecting references\u{2026}", answer, cx))
         });

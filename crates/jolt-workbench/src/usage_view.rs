@@ -872,8 +872,7 @@ impl UsageView {
                     Group::Module => (cell.icon(nodes::MODULE), foreground),
                     Group::Directory(_) => (cell.icon(nodes::FOLDER), foreground),
                     Group::File(path) => {
-                        let color = crate::commit_view::FileStatuses::of(path, cx)
-                            .map_or(foreground, |status| crate::commit_view::status_color(status, theme));
+                        let color = crate::file_statuses::FileStatuses::color(path, cx).unwrap_or(foreground);
                         (cell.icon(crate::project_view::file_icon_for(path)), color)
                     }
                     _ => (cell, foreground),

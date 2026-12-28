@@ -1,7 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from platform/vcs-api/shared/src/com/intellij/openapi/vcs/VcsConfiguration.java.
 
-//! The commit messages that a project keeps: the last ones committed, and those that wait in the fields. And how it commits.
+//! The commit messages that a project keeps: the last ones committed, and those that wait in the fields. And what its version
+//! control does, and asks before.
 
 use std::path::Path;
 
@@ -19,10 +20,12 @@ const CHUNK_MESSAGE: &str = "LAST_CHUNK_COMMIT_MESSAGE";
 /// The comment of the one change list there is (`LocalChangeList.getComment`), which IntelliJ keeps in `ChangeListManager`.
 const COMMENT: &str = "COMMENT";
 const SHOW_PATCH: &str = "SHOW_PATCH_IN_EXPLORER";
+/// A property of its own.
+const UPDATE_OPTIONS: &str = "vcs.update.show.options";
 
-/// What is on or off for a project's commits.
+/// What is on or off for a project's version control.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CommitOption {
+pub enum VcsOption {
     /// "Clear initial commit message": a commit leaves the message empty.
     ClearsMessage,
     ShowsMargin,
@@ -34,9 +37,22 @@ pub enum CommitOption {
     ChecksTodo,
     /// "Run advanced checks after a commit is done".
     PostponesChecks,
+    /// "Apply to files created outside".
+    AddsExternalFiles,
+    /// "Highlight directories that contain modified files in the Project tree".
+    ShowsDirtyFolders,
+    /// "Check for conflicts with the server".
+    ChecksServer,
+    /// "Highlight files changed in the last days" (`VcsContentAnnotationSettings.isShow`).
+    ShowsRecentlyChanged,
+    /// "Restore workspace when switching branches".
+    RestoresWorkspace,
+    LimitsHistory,
+    /// "Ask for confirmation to drop commits" (`GitVcsApplicationSettings.isShowDropCommitDialog`, which all projects share there).
+    AsksToDropCommits,
 }
 
-impl CommitOption {
+impl VcsOption {
     fn key(self) -> &'static str {
         match self {
             Self::ClearsMessage => "CLEAR_INITIAL_COMMIT_MESSAGE",
@@ -48,21 +64,133 @@ impl CommitOption {
             Self::AnalyzesCode => "CHECK_CODE_SMELLS_BEFORE_PROJECT_COMMIT",
             Self::ChecksTodo => "CHECK_NEW_TODO",
             Self::PostponesChecks => "NON_MODAL_COMMIT_POSTPONE_SLOW_CHECKS",
+            Self::AddsExternalFiles => "ADD_EXTERNAL_FILES_SILENTLY",
+            Self::ShowsDirtyFolders => "SHOW_DIRTY_RECURSIVELY",
+            Self::ChecksServer => "CHECK_LOCALLY_CHANGED_CONFLICTS_IN_BACKGROUND",
+            Self::ShowsRecentlyChanged => "SHOW_RECENTLY_CHANGED",
+            Self::RestoresWorkspace => "RELOAD_CONTEXT",
+            Self::LimitsHistory => "LIMIT_HISTORY",
+            Self::AsksToDropCommits => "SHOW_DROP_COMMIT_DIALOG",
         }
     }
 
     pub(crate) fn default(self) -> bool {
-        matches!(self, Self::ShowsMargin | Self::AnalyzesCode | Self::ChecksTodo | Self::PostponesChecks)
+        use VcsOption::*;
+        matches!(self, ShowsMargin | AnalyzesCode | ChecksTodo | PostponesChecks | RestoresWorkspace | LimitsHistory | AsksToDropCommits)
     }
 }
 
-pub fn is_on(root: &Path, option: CommitOption) -> bool {
+pub fn is_on(root: &Path, option: VcsOption) -> bool {
     read(root)[option.key()].as_bool().unwrap_or_else(|| option.default())
 }
 
-pub fn set_on(root: &Path, option: CommitOption, on: bool) {
+pub fn set_on(root: &Path, option: VcsOption, on: bool) {
     if is_on(root, option) != on {
         write(root, option.key(), on.into());
+    }
+}
+
+/// How much of something goes with an option.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VcsNumber {
+    /// Minutes between the checks of [`VcsOption::ChecksServer`].
+    ServerInterval,
+    /// Days for [`VcsOption::ShowsRecentlyChanged`].
+    RecentDays,
+    /// Rows for [`VcsOption::LimitsHistory`].
+    HistoryRows,
+}
+
+impl VcsNumber {
+    fn key(self) -> &'static str {
+        match self {
+            Self::ServerInterval => "CHANGED_ON_SERVER_INTERVAL",
+            Self::RecentDays => "RECENTLY_CHANGED_DAYS",
+            Self::HistoryRows => "MAXIMUM_HISTORY_ROWS",
+        }
+    }
+
+    pub fn default(self) -> i64 {
+        match self {
+            Self::ServerInterval => 60,
+            // `VcsContentAnnotationSettings.ourMaxDays`.
+            Self::RecentDays => 31,
+            Self::HistoryRows => 1000,
+        }
+    }
+}
+
+pub fn number(root: &Path, number: VcsNumber) -> i64 {
+    read(root)[number.key()].as_i64().unwrap_or_else(|| number.default())
+}
+
+pub fn set_number(root: &Path, which: VcsNumber, value: i64) {
+    if number(root, which) != value {
+        write(root, which.key(), value.into());
+    }
+}
+
+/// What is asked about new or deleted files (`VcsConfiguration.StandardConfirmation`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileQuestion {
+    /// Whether to add those that were created.
+    Add,
+    /// Whether to remove those that were deleted.
+    Remove,
+}
+
+/// Whether to ask (`VcsShowConfirmationOption.Value`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Confirmation {
+    #[default]
+    Ask,
+    /// `DO_ACTION_SILENTLY`.
+    Always,
+    /// `DO_NOTHING_SILENTLY`.
+    Never,
+}
+
+impl Confirmation {
+    /// In IntelliJ's order.
+    pub const ALL: [Self; 3] = [Self::Ask, Self::Never, Self::Always];
+}
+
+impl FileQuestion {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Add => "ADD_CONFIRMATION",
+            Self::Remove => "REMOVE_CONFIRMATION",
+        }
+    }
+}
+
+pub fn confirmation(root: &Path, question: FileQuestion) -> Confirmation {
+    match read(root)[question.key()].as_bool() {
+        None => Confirmation::Ask,
+        Some(true) => Confirmation::Always,
+        Some(false) => Confirmation::Never,
+    }
+}
+
+pub fn set_confirmation(root: &Path, question: FileQuestion, confirmation: Confirmation) {
+    let value = match confirmation {
+        Confirmation::Ask => None,
+        Confirmation::Always => Some(true),
+        Confirmation::Never => Some(false),
+    };
+    if confirmation != self::confirmation(root, question) {
+        write(root, question.key(), value.into());
+    }
+}
+
+/// Whether Update Project shows its options first (`VcsConfiguration.StandardOption.UPDATE`).
+pub fn shows_update_options(root: &Path) -> bool {
+    ProjectProperties::get(root, UPDATE_OPTIONS).and_then(|value| value.as_bool()).unwrap_or(true)
+}
+
+pub fn set_shows_update_options(root: &Path, shows: bool) {
+    if shows_update_options(root) != shows {
+        ProjectProperties::set(root, UPDATE_OPTIONS, shows.into());
     }
 }
 

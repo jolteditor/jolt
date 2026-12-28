@@ -26,12 +26,12 @@ mod progress_panel;
 mod unsaved;
 mod workflow;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, Focusable as _, FontWeight, Global, Hsla,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, Focusable as _, FontWeight, Global,
     InteractiveElement as _, IntoElement, ParentElement, Render, SharedString, Styled, Window, canvas, div, px,
 };
 use jolt_editor::Editor;
@@ -54,6 +54,7 @@ use crate::commit_input_border::{self, commit_input_border};
 use crate::commit_message::{CommitMessage, message_text, set_message};
 use crate::context_menus::{ChangesSelection, Lead};
 use crate::editor_area::{EditorArea, SaveReason};
+use crate::file_statuses::{FileStatuses, PathStatus};
 use crate::message_history::{self, FieldBounds};
 use crate::project_view::{OpenFile, file_icon_for};
 use crate::stage_tree::{self, FileEntry, Kind, NodeId, Operation, Place};
@@ -282,6 +283,7 @@ impl CommitView {
             icon: file_icon_for,
             inclusion: Some(included.clone()),
             actions: &CHANGES_ACTIONS,
+            opens: true,
         };
         let changes_tree = cx.new(|cx| ChangesTree::new(options, cx));
         cx.subscribe(&changes_tree, |this, _, event: &ChangesTreeEvent, cx| match event {
@@ -313,6 +315,7 @@ impl CommitView {
             icon: file_icon_for,
             inclusion: None,
             actions: &STAGE_ACTIONS,
+            opens: true,
         };
         let stage_tree = cx.new(|cx| ChangesTree::new(options, cx));
         cx.subscribe(&stage_tree, |this, _, event: &ChangesTreeEvent, cx| match event {
@@ -401,12 +404,12 @@ impl CommitView {
         let task = cx.background_spawn(async move {
             let messages = (repository.prepared_message(), repository.commit_template());
             let result = if staging {
-                repository.status_records(with_ignored).map(|mut records| {
+                repository.status_records(true).map(|mut records| {
                     unsaved.add_to_records(&mut records, &repository);
                     Refreshed::Records(records)
                 })
             } else {
-                repository.status(with_ignored).map(|mut status| {
+                repository.status(true).map(|mut status| {
                     unsaved.add_to_status(&mut status, &repository);
                     Refreshed::Status(status)
                 })
@@ -414,25 +417,34 @@ impl CommitView {
             (result, messages)
         });
         cx.spawn(async move |this, cx| {
-            let (result, (merge, template)) = task.await;
+            let (mut result, (merge, template)) = task.await;
             this.update(cx, |this, cx| {
                 let current = message_text(&this.message, cx);
                 if let Some(text) = this.message_policy.read(merge, template, &current) {
                     set_message(&this.message, &text, cx);
                 }
                 let root = this.repository.as_ref().map(|repository| repository.root().to_path_buf()).unwrap_or_default();
-                match &result {
+                let project = this.root.clone();
+                match &mut result {
                     Ok(Refreshed::Status(status)) => {
-                        let changed = status.changes.iter().map(|change| (root.join(&change.path), Some(change.status)));
-                        let unversioned = status.unversioned.iter().map(|path| (root.join(path), None));
-                        cx.set_global(FileStatuses(changed.chain(unversioned).collect()));
+                        let changed = status.changes.iter().map(|change| (root.join(&change.path), change.status.into()));
+                        let unversioned = status.unversioned.iter().map(|path| (root.join(path), PathStatus::Unversioned));
+                        let moved = status.changes.iter().filter_map(|change| change.old_path.as_ref()).map(|path| root.join(path));
+                        let ignored = status.ignored.iter().map(|path| root.join(path));
+                        cx.set_global(FileStatuses::new(project, changed.chain(unversioned), moved, ignored));
+                        if !with_ignored {
+                            status.ignored.clear();
+                        }
                     }
                     Ok(Refreshed::Records(records)) => {
                         let statuses = records.iter().filter(|record| !record.is_ignored()).map(|record| {
                             let status = if record.is_untracked() { None } else { record.staged_status().or(record.unstaged_status()) };
-                            (root.join(&record.path), status)
+                            (root.join(&record.path), status.into())
                         });
-                        cx.set_global(FileStatuses(statuses.collect()));
+                        let moved = records.iter().filter_map(|record| record.orig_path.as_ref()).map(|path| root.join(path));
+                        let ignored = records.iter().filter(|record| record.is_ignored()).map(|record| root.join(&record.path));
+                        cx.set_global(FileStatuses::new(project, statuses, moved, ignored));
+                        records.retain(|record| with_ignored || !record.is_ignored());
                     }
                     Err(_) => {}
                 }
@@ -1232,45 +1244,6 @@ impl Render for CommitView {
 
 /// The amend link's text for amending the last commit (`dropdown.link.amend`).
 const AMEND_LINK: &str = "last commit";
-
-/// The files' version control states as `FileStatusManager` keeps them, for the views that color
-/// files by them (the Project view, editor tabs): changed files by their status and unversioned
-/// files as `None`, by absolute path. Files missing here are unchanged.
-#[derive(Default)]
-pub(crate) struct FileStatuses(pub HashMap<PathBuf, Option<FileStatus>>);
-
-impl gpui::Global for FileStatuses {}
-
-impl FileStatuses {
-    /// A file's status: unchanged (`None`), or changed, `Some(None)` being unversioned.
-    pub fn of(path: &Path, cx: &App) -> Option<Option<FileStatus>> {
-        cx.try_global::<Self>().and_then(|statuses| statuses.0.get(path).copied())
-    }
-}
-
-/// `FileStatus.getColor`: the scheme's `FILESTATUS_*` colors; unversioned files are `UNKNOWN`.
-pub(crate) fn status_color(status: Option<FileStatus>, theme: &jolt_ui::Theme) -> Hsla {
-    let (key, fallback) = status_color_key(status);
-    theme.ui_scheme().color(key).map_or_else(|| gpui::rgb(fallback).into(), jolt_ui::hsla)
-}
-
-/// The color in the scheme "Dark", for a dark toolbar in a light theme.
-pub(crate) fn dark_status_color(status: Option<FileStatus>) -> Hsla {
-    static DARK: std::sync::LazyLock<Option<jolt_theme::EditorColorsScheme>> =
-        std::sync::LazyLock::new(|| jolt_theme::load_editor_scheme("Dark", jolt_theme::Os::current()).ok());
-    let (key, fallback) = status_color_key(status);
-    DARK.as_ref().and_then(|scheme| scheme.color(key)).map_or_else(|| gpui::rgb(fallback).into(), jolt_ui::hsla)
-}
-
-fn status_color_key(status: Option<FileStatus>) -> (&'static str, u32) {
-    match status {
-        Some(FileStatus::Modified) => ("FILESTATUS_MODIFIED", 0x6C95EB),
-        Some(FileStatus::Added) => ("FILESTATUS_ADDED", 0x5FB865),
-        Some(FileStatus::Deleted) => ("FILESTATUS_DELETED", 0x6F737A),
-        Some(FileStatus::Conflict) => ("FILESTATUS_MERGED_WITH_CONFLICTS", 0xDB5C5C),
-        None => ("FILESTATUS_UNKNOWN", 0xD1675A),
-    }
-}
 
 /// `ActionPlaces.CHANGES_VIEW_TOOLBAR`.
 const CHANGES_VIEW_TOOLBAR: Option<&str> = Some("ChangesViewToolbar");

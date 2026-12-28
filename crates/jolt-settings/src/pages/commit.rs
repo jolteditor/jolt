@@ -39,7 +39,7 @@ use crate::AppProperties;
 use crate::commit_message_inspections::{CommitMessageSettings, InspectionProfile, MessageInspection};
 use crate::form::{Cell, MEDIUM_ROW_GAP, Padding, Row, SMALL_GAP, layout, layout_dialog};
 use crate::text::{control_text, message};
-use crate::vcs_configuration::{CommitOption, is_on, set_on};
+use crate::vcs_configuration::{VcsOption, is_on, set_on};
 
 pub const ID: &str = "project.propVCSSupport.CommitDialog";
 
@@ -59,32 +59,22 @@ const SEVERITY_BORDER: f32 = 2.;
 const MARGINS: std::ops::RangeInclusive<i64> = 0..=10_000;
 const EDIT_SEVERITIES: &str = "edit-severities";
 
-/// The options that the page has boxes for.
-const OPTIONS: [CommitOption; 9] = [
-    CommitOption::ClearsMessage,
-    CommitOption::ShowsMargin,
-    CommitOption::WrapsTyping,
-    CommitOption::Reformats,
-    CommitOption::OptimizesImports,
-    CommitOption::CleansUp,
-    CommitOption::AnalyzesCode,
-    CommitOption::ChecksTodo,
-    CommitOption::PostponesChecks,
+/// The options that the page has boxes for, with their texts.
+const OPTIONS: [(VcsOption, &str, &str); 9] = [
+    (VcsOption::ClearsMessage, VCS, "checkbox.clear.initial.commit.message"),
+    (VcsOption::ShowsMargin, VCS, "settings.commit.message.show.right.margin.label"),
+    (VcsOption::WrapsTyping, APPLICATION, "checkbox.wrap.typing.on.right.margin"),
+    (VcsOption::Reformats, VCS, "checkbox.checkin.options.reformat.code"),
+    (VcsOption::OptimizesImports, VCS, "checkbox.checkin.options.optimize.imports"),
+    (VcsOption::CleansUp, VCS, "before.checkin.cleanup.code"),
+    (VcsOption::AnalyzesCode, VCS, "before.checkin.standard.options.check.smells"),
+    (VcsOption::ChecksTodo, VCS, "before.checkin.new.todo.check.no.filter"),
+    (VcsOption::PostponesChecks, VCS, "settings.commit.postpone.slow.checks"),
 ];
 
-fn option_text(option: CommitOption, cx: &mut App) -> SharedString {
-    let (bundle, key) = match option {
-        CommitOption::ClearsMessage => (VCS, "checkbox.clear.initial.commit.message"),
-        CommitOption::ShowsMargin => (VCS, "settings.commit.message.show.right.margin.label"),
-        CommitOption::WrapsTyping => (APPLICATION, "checkbox.wrap.typing.on.right.margin"),
-        CommitOption::Reformats => (VCS, "checkbox.checkin.options.reformat.code"),
-        CommitOption::OptimizesImports => (VCS, "checkbox.checkin.options.optimize.imports"),
-        CommitOption::CleansUp => (VCS, "before.checkin.cleanup.code"),
-        CommitOption::AnalyzesCode => (VCS, "before.checkin.standard.options.check.smells"),
-        CommitOption::ChecksTodo => (VCS, "before.checkin.new.todo.check.no.filter"),
-        CommitOption::PostponesChecks => (VCS, "settings.commit.postpone.slow.checks"),
-    };
-    control_text(bundle, key, cx)
+fn option_text(option: VcsOption, cx: &App) -> SharedString {
+    let text = OPTIONS.iter().find(|(known, ..)| *known == option);
+    text.map(|(_, bundle, key)| control_text(bundle, key, cx)).unwrap_or_default()
 }
 
 fn inspection_text(inspection: MessageInspection, cx: &mut App) -> SharedString {
@@ -106,17 +96,17 @@ struct Values {
 impl Values {
     fn read(root: Option<&std::path::Path>) -> Self {
         Self {
-            options: OPTIONS.map(|option| root.map_or_else(|| option.default(), |root| is_on(root, option))),
+            options: OPTIONS.map(|(option, ..)| root.map_or_else(|| option.default(), |root| is_on(root, option))),
             profile: root.map(InspectionProfile::read).unwrap_or_default(),
         }
     }
 
-    fn is_on(&self, option: CommitOption) -> bool {
-        OPTIONS.iter().zip(self.options).any(|(known, on)| *known == option && on)
+    fn is_on(&self, option: VcsOption) -> bool {
+        OPTIONS.iter().zip(self.options).any(|((known, ..), on)| *known == option && on)
     }
 
-    fn set(&mut self, option: CommitOption, on: bool) {
-        for (known, value) in OPTIONS.iter().zip(&mut self.options) {
+    fn set(&mut self, option: VcsOption, on: bool) {
+        for ((known, ..), value) in OPTIONS.iter().zip(&mut self.options) {
             if *known == option {
                 *value = on;
             }
@@ -144,7 +134,7 @@ pub struct CommitPage {
 }
 
 pub fn search_hits(cx: &mut App) -> Vec<SharedString> {
-    let mut hits: Vec<_> = OPTIONS.map(|option| jolt_ui::mnemonic::without_marker(&option_text(option, cx)).into()).into();
+    let mut hits: Vec<_> = OPTIONS.map(|(option, ..)| jolt_ui::mnemonic::without_marker(&option_text(option, cx)).into()).into();
     hits.push(message(VCS, "settings.commit.message.inspections", cx));
     hits.extend(MessageInspection::ALL.map(|inspection| inspection_text(inspection, cx)));
     hits
@@ -220,7 +210,7 @@ impl CommitPage {
 
     pub fn apply(&mut self, cx: &mut Context<Self>) {
         if let Some(root) = self.root.as_deref().filter(|_| self.is_modified(cx)) {
-            for option in OPTIONS {
+            for (option, ..) in OPTIONS {
                 set_on(root, option, self.shown.is_on(option));
             }
             self.shown.profile.write(root);
@@ -323,7 +313,7 @@ impl CommitPage {
         }
     }
 
-    fn check_box(&self, option: CommitOption, enabled: bool, window: &Window, cx: &mut Context<Self>) -> Cell {
+    fn check_box(&self, option: VcsOption, enabled: bool, window: &Window, cx: &mut Context<Self>) -> Cell {
         let text = option_text(option, cx);
         let width = CheckBox::width(&text, window, cx);
         let toggle = cx.weak_entity();
@@ -353,7 +343,7 @@ impl CommitPage {
             rows.push(Row::labeled(label, vec![Cell::field(spinner, Spinner::width(most, window, cx))]).label_enabled(state.enabled));
         }
         if inspection == MessageInspection::BodyLimit {
-            for option in [CommitOption::ShowsMargin, CommitOption::WrapsTyping] {
+            for option in [VcsOption::ShowsMargin, VcsOption::WrapsTyping] {
                 rows.push(Row::new(vec![self.check_box(option, state.enabled, window, cx)]));
             }
         }
@@ -405,7 +395,7 @@ impl CommitPage {
     }
 
     /// A check of a commit with the link after it (`BooleanCommitOptionWithLink`), whose icon between them is never there.
-    fn check(&self, option: CommitOption, link: Option<&'static str>, window: &Window, cx: &mut Context<Self>) -> Row {
+    fn check(&self, option: VcsOption, link: Option<&'static str>, window: &Window, cx: &mut Context<Self>) -> Row {
         let mut cells = vec![self.check_box(option, true, window, cx).unported()];
         if let Some(key) = link {
             let text = message(VCS, key, cx);
@@ -423,18 +413,18 @@ impl Render for CommitPage {
         let inspections = message(VCS, "settings.commit.message.inspections", cx);
         const CHOOSE_PROFILE: Option<&str> = Some("before.checkin.options.check.smells.choose.profile");
         let rows = vec![
-            Row::new(vec![self.check_box(CommitOption::ClearsMessage, true, window, cx)]),
+            Row::new(vec![self.check_box(VcsOption::ClearsMessage, true, window, cx)]),
             Row::new(vec![Cell::label(inspections, window, cx)]).top_gap(MEDIUM_ROW_GAP),
             Row::new(vec![self.inspections(window, cx)]),
             Row::group(checks),
-            self.check(CommitOption::Reformats, None, window, cx),
-            self.check(CommitOption::OptimizesImports, None, window, cx),
-            self.check(CommitOption::CleansUp, CHOOSE_PROFILE, window, cx),
+            self.check(VcsOption::Reformats, None, window, cx),
+            self.check(VcsOption::OptimizesImports, None, window, cx),
+            self.check(VcsOption::CleansUp, CHOOSE_PROFILE, window, cx),
             Row::group(advanced),
-            self.check(CommitOption::AnalyzesCode, CHOOSE_PROFILE, window, cx),
-            self.check(CommitOption::ChecksTodo, Some("settings.filter.configure.link"), window, cx),
+            self.check(VcsOption::AnalyzesCode, CHOOSE_PROFILE, window, cx),
+            self.check(VcsOption::ChecksTodo, Some("settings.filter.configure.link"), window, cx),
             Row::line().indent(1),
-            self.check(CommitOption::PostponesChecks, None, window, cx),
+            self.check(VcsOption::PostponesChecks, None, window, cx),
             Row::comment(message(VCS, "settings.commit.postpone.slow.checks.description", cx), true).indent(1),
         ];
         let (form, preferred_width, height) = layout(rows, Some(self.width), window, cx);

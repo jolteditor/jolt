@@ -15,7 +15,7 @@ use jolt_ui::checkbox_tree::checkbox_cell;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::current_theme::window as window_theme;
 
-use crate::commit_view::status_color;
+use crate::file_statuses::status_color;
 
 /// `CommitLegendComponent`'s separator.
 const SEPARATOR: &str = "   ";

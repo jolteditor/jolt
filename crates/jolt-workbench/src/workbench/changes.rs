@@ -121,6 +121,25 @@ impl Workbench {
         }
     }
 
+    /// Does `work` in the background as a process with a title and a text (`Task.Backgroundable`).
+    pub(super) fn run_in_background<T: Send + 'static>(
+        &self,
+        title: String,
+        text: String,
+        work: impl FnOnce() -> T + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<T> {
+        let processes = self.processes.clone();
+        let status = crate::background_processes::Status { text: text.into(), ..Default::default() };
+        let process = processes.update(cx, |processes, cx| processes.start(title, None, status, cx));
+        let task = cx.background_spawn(async move { work() });
+        cx.spawn(async move |_, cx| {
+            let done = task.await;
+            processes.update(cx, |processes, cx| processes.finish(process, cx));
+            done
+        })
+    }
+
     /// `RollbackWorker.doRollback`: the changes rolled back in the background.
     pub(super) fn roll_back(
         &mut self,
@@ -132,13 +151,9 @@ impl Workbench {
     ) {
         let operation = message(VCS, "changes.action.rollback.text", &[], cx);
         let status = message(VCS, "changes.progress.text.vcs.name.performing.operation.name", &["Git", &operation.to_lowercase()], cx);
-        let processes = self.processes.clone();
-        let status = crate::background_processes::Status { text: status.into(), ..Default::default() };
-        let process = processes.update(cx, |processes, cx| processes.start(operation.clone(), None, status, cx));
-        let task = cx.background_spawn(async move { repository.rollback(&changes, delete_added) });
+        let task = self.run_in_background(operation.clone(), status, move || repository.rollback(&changes, delete_added), cx);
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            processes.update(cx, |processes, cx| processes.finish(process, cx));
             let updated = window.update(cx, |_, window, cx| {
                 // `AbstractVcsHelper.showErrors`, whose tab in the Messages tool window isn't there yet.
                 if let Err(error) = result {
@@ -167,13 +182,10 @@ impl Workbench {
         }
         self.editors.update(cx, |editors, cx| editors.save_all(crate::editor_area::SaveReason::Asked, window, cx));
         let title = message(VCS, "progress.title.adding.files.to.vcs", &[], cx);
-        let processes = self.processes.clone();
-        let process = processes.update(cx, |processes, cx| processes.start(title, None, Default::default(), cx));
-        let task = cx.background_spawn(async move { repository.add(&paths) });
+        let task = self.run_in_background(title, String::new(), move || repository.add(&paths), cx);
         cx.spawn_in(window, async move |this, cx| {
             let added = task.await;
             this.update_in(cx, |this, window, cx| {
-                processes.update(cx, |processes, cx| processes.finish(process, cx));
                 if let Err(error) = added {
                     let title = message(VCS, "error.adding.files.notification.title", &[], cx);
                     let text = format!("{}\n{error}", message(VCS, "error.adding.files.prompt", &[], cx));
@@ -302,7 +314,7 @@ impl Workbench {
                 window,
                 cx,
             )),
-            ..DialogOptions::new(content.read(cx).title(), content, SpecificFilesDialog::preferred_size(cx))
+            ..DialogOptions::new(content.read(cx).title(), content, crate::changes_tree::browser_size(cx))
         };
         DialogWrapper::open(options, window, move |_, _| drop((updates, requests)), cx);
     }

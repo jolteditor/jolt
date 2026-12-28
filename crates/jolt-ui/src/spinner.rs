@@ -106,6 +106,12 @@ impl Spinner {
         Self { field, numbers: Numbers { min, max, step, whole: false }, enabled: true }
     }
 
+    /// How far a click on an arrow goes, 1 unless it is set.
+    pub fn step(mut self, step: i64) -> Self {
+        self.numbers.step = step as f64;
+        self
+    }
+
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self

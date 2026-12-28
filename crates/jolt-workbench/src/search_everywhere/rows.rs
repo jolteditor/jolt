@@ -176,7 +176,6 @@ fn symbol_row(item: &SymbolItem, selected: bool, width: f32, window: &Window, cx
 
 /// A file with its folder, and its project at the right.
 fn file_row(file: &FileItem, selected: bool, root: &Path, width: f32, window: &Window, cx: &App) -> Cell {
-    let theme = cx.theme();
     let project = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     // `SymbolPresentationUtil.getFilePathPresentation`: a folder shows its own path.
     let shown = if file.folder { Some(file.path.as_path()) } else { file.path.parent() };
@@ -193,10 +192,8 @@ fn file_row(file: &FileItem, selected: bool, root: &Path, width: f32, window: &W
         true => nodes::FOLDER,
     };
     // `presentableTextFgColor`, the file status's; a selected row's text keeps the list's.
-    let name_color = match crate::commit_view::FileStatuses::of(&file.path, cx) {
-        Some(status) if !selected && !file.folder => crate::commit_view::status_color(status, theme),
-        _ => colors(selected, cx).0,
-    };
+    let status_color = (!selected && !file.folder).then(|| crate::file_statuses::FileStatuses::color(&file.path, cx)).flatten();
+    let name_color = status_color.unwrap_or_else(|| colors(selected, cx).0);
     let target = Target {
         icon,
         name: Fragment::new(file.name.clone(), name_color),

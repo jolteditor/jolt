@@ -31,3 +31,14 @@ pub fn control_text(bundle: &str, key: &str, cx: &App) -> SharedString {
 pub fn text(bundle: &str, key: &str, args: &[&str], cx: &App) -> SharedString {
     ActionTexts::message(bundle, key, args, cx).unwrap_or_default()
 }
+
+/// `RevealFileAction.getFileManagerName`.
+pub fn file_manager_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Finder"
+    } else if cfg!(target_os = "windows") {
+        "Explorer"
+    } else {
+        "File Manager"
+    }
+}

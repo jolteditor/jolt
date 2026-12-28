@@ -1060,8 +1060,7 @@ fn usage_cell(usages: &[Usage], column: usize, short_path: bool, selected: Optio
     Some(match column {
         1 => {
             // The group's file status color.
-            let status =
-                crate::commit_view::FileStatuses::of(&usage.path, cx).map(|status| crate::commit_view::status_color(status, theme));
+            let status = crate::file_statuses::FileStatuses::color(&usage.path, cx);
             let color = selected.or(status).unwrap_or_else(|| theme.color_or("Table.foreground", 0xD1D3D9));
             let name = Fragment::new(Row::file_name(usage, short_path), color);
             (cell.icon(crate::project_view::file_icon_for(&usage.path)).append(name), 1)

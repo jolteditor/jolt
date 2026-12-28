@@ -3238,10 +3238,11 @@ What the language servers tell about a declaration, in a row of its own above it
   - Rename (⇧F6) and Delete (Delete, Backspace) from the keyboard.
   - [Copy, Move, Cut and Paste](#copying-and-moving-files), dragging, and undoing all of them, new files and deletions.
   - After a move or rename the selection stays where it was, or goes to the row beside it. Empty folders have no arrow.
+  - Names have their git status's color, those of ignored files and folders too, as in tabs and lists of files. Folders with changed
+    files have one if Settings | Version Control | Confirmation says so.
 - **Missing:**
   - Compare takes only the clicked file.
   - No menu for "Scratches and Consoles", nor with nothing selected.
-  - The "Add File to Git" question after a file is made, copied or moved.
   - Find Usages, Local History, Apply Patch and most of the Git submenu are disabled.
   - Safe delete looks for no usages. Deleting read-only files asks nothing.
   - The Rename dialog: searching comments and strings, the scope and Preview (marked). "Search for references" works and is
@@ -4097,6 +4098,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - The popup is a lightweight hint in the frame and closes as IntelliJ's does.
   - Thin marks in the error stripe.
   - Lines that differ only in white space have a color of their own, also as parts of a larger change.
+  - Settings | Version Control | Confirmation turns off the markers, the marks in the error stripe, or that color.
   - The old lines are an editor: syntax colors (the reference has none for Rust there), the changed words marked in
     both texts, and a menu with Copy and Highlight Words.
   - Next, Previous and Show Current Change open the popup under the caret's line.
@@ -4122,7 +4124,6 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Missing:**
   - Rollback Lines and Show Diff for Lines in the sides of a comparison that can be edited.
   - The changelists group does nothing (no changelists); the balloon's Edit Commit Message link.
-  - Settings | Version Control with its Gutter options (markers in the gutter, in the error stripe, white space), all on here.
   - The outline of changes left out of the commit.
   - Show Diff with the staging area compares two texts, `HEAD` and the file; IntelliJ shows three, with the index between them. There
     is no viewer for three texts yet, so Compare HEAD, Staged and Local Versions is missing too.
@@ -4187,9 +4188,10 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 #### Settings dialog
 
-- **Works:** 36 of 66 pages (the Color Scheme pages, Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code
+- **Works:** 37 of 66 pages (the Color Scheme pages, Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code
   Completion and its Popup, Smart Keys and its YAML, JSON, Markdown and HTML/CSS, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
-  [Commit](#commit), Default Exclusions, Actions on Save, Diff & Merge); the rest are empty.
+  [Commit](#commit), [Confirmation](#new-moved-and-deleted-files), Default Exclusions, Actions on Save, Diff & Merge); the rest are
+  empty.
 - **A page's path** ("Settings | Editor | Font"): ⌘C in the tree copies it, and so does "Copy Settings Path" by a right click there or on
   the path above the page. Pasted into the tree it goes to the filter, which finds the page.
 - **Missing:**
@@ -4209,7 +4211,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     the choice of an inspection profile.
   - Pages that the tree lacks: Gutter Icons, Advanced Settings, Auto Import, Console, Copyright, Emmet, Language Injections, Natural
     Languages, TextMate Bundles, Passwords.
-  - Empty under Version Control: Changelists, Confirmation, Directory Mappings, File Status Colors, Issue Navigation, Log, Shelf.
+  - Empty under Version Control: Changelists, Directory Mappings, File Status Colors, Issue Navigation, Log, Shelf.
   - Inlay Hints: only Code vision.
   - Editor Appearance: rendered documentation and focus on the current declaration are left out.
   - System Settings: only the idle time, saving when switching applications, syncing in the background and when switching
@@ -4482,6 +4484,7 @@ Apache 2.0.
 | [Stash](#stash) | Stashing and unstashing changes | Partial |
 | Reset, tags and remotes | Other Git operations | Ported (deleting and pushing tags: see Branches) |
 | [Cherry-pick](#cherry-pick) | Applying commits from another branch | Partial |
+| [New, moved and deleted files](#new-moved-and-deleted-files) | Telling git of them, with or without a question | Partial |
 | [Git settings](#git-settings) | The Git settings page | Partial |
 
 #### Commit
@@ -4832,9 +4835,34 @@ Apache 2.0.
 - **Missing:**
   - "Create Patch from Local Changes…" goes straight to the settings, with the selected files or all. IntelliJ first shows a commit
     dialog to choose them in.
-  - The options of the Confirmation page, so that "Don't ask again" can't be taken back.
   - Apply Patch and Apply Patch from Clipboard; Create Patch in a comparison.
   - The chooser for the file has no title of its own.
+
+#### New, moved and deleted files
+
+`workbench/vcs_listener.rs`, `select_files_dialog.rs` and `editor_area/file_events.rs` in `jolt-workbench`; the page "Confirmation" is
+`pages/confirmation.rs` in `jolt-settings`.
+
+- **Works:**
+  - After a file is made, copied, or comes back by an undo, a question offers to add it to git; for several files a list to choose
+    from. "Don't ask again" remembers the answer, Cancel too, and the settings page can change it.
+  - Deleted files leave the index, moved ones are added at their new place. With the staging area both are asked about first, and new
+    files are added without their text.
+  - A rename that only changes the case of letters, on file systems that ignore it.
+  - Files made outside Jolt are added too if the page says so.
+  - Not asked about: what git ignores, and files of the project's `.idea` folder.
+  - The page's other options: showing the options before an update, coloring folders with changes in the Project view, what happens
+    after a patch is created, the gutter's markers.
+- **Checked** against the reference: the page, its lists and boxes, on and off; the questions for a new, a deleted, a renamed and several
+  files, light, the list also dark; what is in the index afterwards; the gutter's options, each on and off; the colors of folders,
+  ignored files and their tabs, light and dark. In Jolt only: undoing a deletion, files from outside, "Don't ask again".
+- **Not checked:** projects with several repositories; Windows and Linux.
+- **Differs:** with the staging area, IntelliJ also asks whether to delete a folder from git that git doesn't know.
+- **Missing:**
+  - The page's options that are marked: asking before commits are dropped, checking for conflicts with the server, highlighting files
+    changed lately, restoring the workspace of a branch, limiting the history.
+  - The notification that offers to add files of `.idea`.
+  - What git says when it fails is only in the log file; IntelliJ has it in the Git window's Console.
 
 #### Cherry-pick
 

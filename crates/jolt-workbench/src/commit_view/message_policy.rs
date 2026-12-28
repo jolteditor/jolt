@@ -113,7 +113,7 @@ impl MessagePolicy {
 
     /// `onAfterCommit`: the message that the field gets.
     pub fn after_commit(&mut self) -> String {
-        if !stored::is_on(&self.root, stored::CommitOption::ClearsMessage) {
+        if !stored::is_on(&self.root, stored::VcsOption::ClearsMessage) {
             return self.start();
         }
         // `cleanupStoredMessage`.
@@ -145,7 +145,7 @@ impl MessagePolicy {
         }
         let template = new_template.filter(|_| self.merge.is_none())?;
         // `updateCommitMessage`; the message that a project opens with is the template whatever is set.
-        if !is_first && stored::is_on(&self.root, stored::CommitOption::ClearsMessage) {
+        if !is_first && stored::is_on(&self.root, stored::VcsOption::ClearsMessage) {
             return None;
         }
         stored::save_commit_message(&self.root, current);
@@ -182,10 +182,10 @@ mod tests {
             policy.before_commit("Fix it");
             assert_eq!(policy.after_commit(), "Fix it");
             assert_eq!(stored::recent_messages(&policy.root), ["Fix it"]);
-            stored::set_on(&policy.root, stored::CommitOption::ClearsMessage, true);
+            stored::set_on(&policy.root, stored::VcsOption::ClearsMessage, true);
             assert_eq!(policy.after_commit(), "");
             assert_eq!(policy.kept().text, "");
-            stored::set_on(&policy.root, stored::CommitOption::ClearsMessage, false);
+            stored::set_on(&policy.root, stored::VcsOption::ClearsMessage, false);
         }
     }
 

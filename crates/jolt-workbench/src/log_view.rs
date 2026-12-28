@@ -271,6 +271,7 @@ impl GitLogView {
             inclusion: None,
             // `ChangesBrowserBase` registers Show Diff's shortcut on itself, and Edit Source has its own in its menu.
             actions: &["Diff.ShowDiff", "Diff.ShowStandaloneDiff", "EditSource"],
+            opens: true,
         };
         let changes_tree = cx.new(|cx| ChangesTree::new(options, cx));
         changes_tree.update(cx, |tree, cx| tree.set_empty_text(Some("Select commit to view changes".into()), cx));

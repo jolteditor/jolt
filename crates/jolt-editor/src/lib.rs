@@ -98,9 +98,9 @@ pub use search_bar::{
     KEY_CONTEXT as SEARCH_BAR_KEY_CONTEXT,
 };
 pub use settings::{
-    CaretEasing, CodeEditingSettings, CodeFoldingSettings, CompletionSettings, EditorSettings, GeneralSettings, JsonSettings, ListNumbers,
-    MarkdownSettings, OnSaveSettings, ScrollSettings, SmartBackspace, SmartKeysSettings, StripSpaces, TagSettings, TagTree, ViewMode,
-    word_settings,
+    CaretEasing, ChangeMarks, CodeEditingSettings, CodeFoldingSettings, CompletionSettings, EditorSettings, GeneralSettings, JsonSettings,
+    ListNumbers, MarkdownSettings, OnSaveSettings, ScrollSettings, SmartBackspace, SmartKeysSettings, StripSpaces, TagSettings, TagTree,
+    ViewMode, word_settings,
 };
 pub use text_field::{EditorTextField, Outline};
 pub use web_links::{links_in, with_links};

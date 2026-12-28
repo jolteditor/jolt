@@ -26,22 +26,10 @@ const PANEL_SIDE: f32 = 8.;
 const PANEL_BOTTOM: f32 = 2.;
 /// `UpdateOrStatusOptionsDialog`: a 10 pixel strut under a single VCS's panel.
 const STRUT: f32 = 10.;
-/// Whether the dialog shows before an update (`VcsConfiguration.StandardOption.UPDATE`).
-const SHOW_OPTIONS_KEY: &str = "vcs.update.show.options";
 
 /// `UpdateMethod.getMethodPresentation`'s descriptions, the radio buttons' texts.
 const MERGE_TEXT: &str = "\u{1B}Merge incoming changes into the current branch";
 const REBASE_TEXT: &str = "\u{1B}Rebase the current branch on top of incoming changes";
-
-/// Whether Update Project asks first (`UpdateOptionsDialog.isToBeShown`).
-pub(crate) fn show_options(root: &std::path::Path) -> bool {
-    jolt_settings::ProjectProperties::get(root, SHOW_OPTIONS_KEY).and_then(|value| value.as_bool()).unwrap_or(true)
-}
-
-/// `UpdateOptionsDialog.setToBeShown`, after OK.
-pub(crate) fn set_show_options(root: &std::path::Path, show: bool) {
-    jolt_settings::ProjectProperties::set(root, SHOW_OPTIONS_KEY, show.into());
-}
 
 /// The dialog's panel (`GitUpdateOptionsPanel`): the update methods as radio buttons.
 pub(crate) struct UpdateProjectDialog {

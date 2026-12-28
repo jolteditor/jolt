@@ -38,6 +38,7 @@ mod dropped_files;
 mod editor_config_banner;
 pub(crate) mod encodings;
 mod file_dialogs;
+mod file_events;
 mod files;
 mod floating;
 mod groups;
@@ -57,6 +58,7 @@ mod tab_strip;
 mod workspace;
 mod zoom_indicator;
 
+pub(crate) use file_events::FileEvents;
 use tab_strip::TabButton;
 
 use std::path::{Path, PathBuf};
@@ -78,6 +80,7 @@ use jolt_ui::popup_menu::{ActionGroups, ContextMenu, MenuIcon, present};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use crate::bookmarks::{Bookmark, BookmarkContext, BookmarkState};
+use crate::file_statuses::FileStatuses;
 use crate::line_status_popup::ChunkCommitState;
 use crate::project_view::file_icon_for;
 
@@ -381,7 +384,7 @@ pub enum EditorAreaEvent {
     /// A link to a folder was followed.
     SelectInProject(PathBuf),
     /// Files were made, renamed or deleted.
-    FilesChanged,
+    FilesChanged(FileEvents),
     /// A file's document took the text the file has now.
     Refreshed(PathBuf),
     /// A file's document was replaced by another.
@@ -417,7 +420,7 @@ impl EditorArea {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         // Tabs take their files' status colors as version control refreshes, and the editors
         // their markers against the new base.
-        cx.observe_global::<crate::commit_view::FileStatuses>(|this: &mut Self, cx| {
+        cx.observe_global::<FileStatuses>(|this: &mut Self, cx| {
             this.reload_line_status_bases(cx);
             this.update_shown_formats(cx);
             cx.notify();
@@ -1704,11 +1707,11 @@ impl EditorArea {
         let (name, color) = if tab.is_diff() {
             (tab.name.to_string(), None)
         } else {
-            let status = crate::commit_view::FileStatuses::of(&tab.path, cx);
+            let status = FileStatuses::of(&tab.path, cx);
             let dark_toolbar = !theme.is_dark() && crate::main_toolbar::has_dark_background(theme);
             let color = status.map(|status| match dark_toolbar {
-                true => crate::commit_view::dark_status_color(status),
-                false => crate::commit_view::status_color(status, theme),
+                true => crate::file_statuses::dark_status_color(status),
+                false => crate::file_statuses::status_color(status, theme),
             });
             let name = self.unique_name(tab);
             // `getUniqueEditorTabTitle`.
@@ -2420,12 +2423,12 @@ fn content_changed(old: Option<FileStamp>, new: Option<FileStamp>) -> bool {
 
 /// `EditorTabPresentationUtil.getFileForegroundColor`: the color of the status of a tab's file, if it is changed.
 fn status_color(tab: &EditorTab, cx: &App) -> Option<Hsla> {
-    Some(crate::commit_view::status_color(crate::commit_view::FileStatuses::of(&tab.path, cx)?, cx.theme()))
+    FileStatuses::color(&tab.path, cx)
 }
 
 /// `FileEditorManager.isChanged`: neither unchanged in version control nor unversioned.
 fn is_changed(path: &Path, cx: &App) -> bool {
-    matches!(crate::commit_view::FileStatuses::of(path, cx), Some(Some(_)))
+    FileStatuses::is_changed(path, cx)
 }
 
 /// `EditorWindow.getTabClosingOrder`: when to close a tab that is the `visited`th of the last visited ones, the lowest first. Those

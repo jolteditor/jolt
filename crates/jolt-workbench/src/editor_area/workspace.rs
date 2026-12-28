@@ -210,7 +210,6 @@ impl EditorArea {
     }
 
     fn recent_file(&self, path: &PathBuf, cx: &App) -> crate::switcher::FileItem {
-        let theme = cx.theme();
         let revision = self.revisions.get(path);
         let name = || path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         crate::switcher::FileItem {
@@ -218,7 +217,7 @@ impl EditorArea {
             place: revision.map_or(path.as_path(), |revision| revision.path()).to_owned(),
             folder: String::new(),
             icon: crate::project_view::file_icon_for(path),
-            color: crate::commit_view::FileStatuses::of(path, cx).map(|status| crate::commit_view::status_color(status, theme)),
+            color: crate::file_statuses::FileStatuses::color(path, cx),
             background: (revision.is_none() && self.is_path_non_project(path)).then(|| crate::project_view::non_project_color(cx)),
             has_problems: false,
             path: path.clone(),

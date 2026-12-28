@@ -157,7 +157,7 @@ impl EditorArea {
     /// `ShowChangeMarkerAction`: to the change after or before the caret's line, or the popup of the one there.
     pub(super) fn go_to_change_marker(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some((path, editor)) = self.active_editor() else { return };
-        let (ranges, line) = (editor.read(cx).line_status(), editor.read(cx).caret().line);
+        let (ranges, line) = (editor.read(cx).line_status(cx), editor.read(cx).caret().line);
         match id {
             "VcsShowCurrentChangeMarker" => {
                 if let Some(range) = line_status::range_at(&ranges, line) {

@@ -11,14 +11,14 @@ use std::path::PathBuf;
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement as _, Render, SharedString,
-    Size, Styled as _, Window, div, size,
+    Window,
 };
-use jolt_ui::action_toolbar::{self, ActionToolbar};
+use jolt_ui::ActionButton;
+use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::icons::general;
 use jolt_ui::popup_menu::{ActionGroups, ContextMenu, MenuEntry, present};
-use jolt_ui::{ActionButton, ActiveTheme as _};
 
-use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, TreeKind, show_dialog_menu, with_view_options};
+use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, TreeKind, browser_panel, show_dialog_menu};
 use crate::context_menus::{is_ignore_action, present_ignore_group};
 use crate::project_view::file_icon_for;
 use crate::stage_tree::{self, Kind, NodeId, Place};
@@ -27,9 +27,6 @@ use crate::stage_tree::{self, Kind, NodeId, Place};
 const TOOLBAR: Option<&str> = Some("SPECIFIC_FILES_DIALOG");
 const ADD: &str = "ChangesView.AddUnversioned";
 const DELETE: &str = "$Delete";
-/// `AsyncChangesTree.getPreferredScrollableViewportSize`, in the scroll pane's border.
-const VIEWPORT: (f32, f32) = (350., 400.);
-const SCROLL_BORDER: f32 = 1.;
 
 pub(crate) struct SpecificFilesDialog {
     kind: Kind,
@@ -61,6 +58,7 @@ impl SpecificFilesDialog {
             icon: file_icon_for,
             inclusion: None,
             actions: if kind.is_ignored() { &[DELETE] } else { &[ADD, DELETE] },
+            opens: true,
         };
         let tree = cx.new(|cx| ChangesTree::new(options, cx));
         cx.subscribe(&tree, |this, _, event: &ChangesTreeEvent, cx| match event {
@@ -91,18 +89,13 @@ impl SpecificFilesDialog {
 
     /// Shows the files there are now (`changeListUpdateDone`).
     pub fn set_files(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let build = move |place: &Place, grouping| stage_tree::file_paths(&files, place, grouping);
+        let build = move |place: &Place, grouping| stage_tree::plain_files(Kind::Paths, &files, place, grouping);
         self.tree.update(cx, |tree, cx| tree.set_nodes(Place::new(&self.root, &self.project), build, cx));
         cx.notify();
     }
 
     pub fn tree_focus(&self, cx: &App) -> FocusHandle {
         self.tree.focus_handle(cx)
-    }
-
-    /// The panel's preferred size, as the dialog packs it before the tree has its files.
-    pub fn preferred_size(cx: &App) -> Size<f32> {
-        size(VIEWPORT.0 + 2. * SCROLL_BORDER, action_toolbar::height(cx.theme()) + VIEWPORT.1 + 2. * SCROLL_BORDER)
     }
 
     fn selected(&self, cx: &App) -> Vec<PathBuf> {
@@ -153,9 +146,7 @@ impl SpecificFilesDialog {
 
 impl Render for SpecificFilesDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let border = cx.theme().color_or("Borders.color", 0x26282C);
         let has_selected = !self.tree.read(cx).selected_files(cx).is_empty();
-        let (expand, collapse) = (self.tree.downgrade(), self.tree.downgrade());
         let mut toolbar = ActionToolbar::new("specific-files-toolbar");
         if !self.kind.is_ignored() {
             toolbar = toolbar.button(
@@ -172,28 +163,7 @@ impl Render for SpecificFilesDialog {
                     .disabled(!has_selected)
                     .on_click(cx.listener(|this, _, _, cx| this.perform(DELETE, cx))),
             )
-            .separator()
-            .button(with_view_options(
-                ActionButton::new("specific-files-group-by", "expui/general/show.svg").action("ChangesView.GroupBy", TOOLBAR),
-                &self.tree,
-            ))
-            .spacer()
-            .button(ActionButton::new("specific-files-expand", general::EXPAND_ALL).action("ExpandAll", TOOLBAR).on_click(
-                move |_, _, cx| {
-                    expand.update(cx, |tree, cx| tree.expand_all(cx)).ok();
-                },
-            ))
-            .button(ActionButton::new("specific-files-collapse", general::COLLAPSE_ALL).action("CollapseAll", TOOLBAR).on_click(
-                move |_, _, cx| {
-                    collapse.update(cx, |tree, cx| tree.collapse_all(cx)).ok();
-                },
-            ));
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(toolbar)
-            .child(div().flex_1().min_h_0().border_1().border_color(border).child(self.tree.clone()))
-            .children(self.menu.render(window))
+            .separator();
+        browser_panel(toolbar, &self.tree, TOOLBAR, window, cx).children(self.menu.render(window))
     }
 }

@@ -3502,7 +3502,6 @@ dependencies = [
 name = "jolt-git"
 version = "0.1.0"
 dependencies = [
- "dunce",
  "jolt-env",
  "libc",
  "regex",

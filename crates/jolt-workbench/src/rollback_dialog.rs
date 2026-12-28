@@ -17,15 +17,16 @@ use gpui::{
 };
 use jolt_git::{Change, FileStatus, Repository};
 use jolt_settings::AppProperties;
-use jolt_ui::action_toolbar::{self, ActionToolbar};
+use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::colored_text::{IPAD_LEFT, TEXT_BORDER, fragments};
-use jolt_ui::icons::general;
 use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics};
 
 use crate::change_diff::ChangeRequest;
-use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, Inclusion, TreeKind, show_browser_menu, with_view_options};
+use crate::changes_tree::{
+    ChangesTree, ChangesTreeEvent, ChangesTreeOptions, Inclusion, TreeKind, browser_panel, browser_size, show_browser_menu,
+};
 use crate::changes_ui::{LegendCounts, legend_fragments};
 use crate::project_view::file_icon_for;
 use crate::stage_tree::{self, Place};
@@ -37,10 +38,6 @@ const BROWSER_X: f32 = 4.;
 const LEGEND_GAP: f32 = 6.;
 const LEGEND_HEIGHT: f32 = 21.;
 const CHECKBOX_GAP: f32 = 2.;
-/// The browser's scroll pane: its border, and the tree's least viewport
-/// (`AsyncChangesTree.getPreferredScrollableViewportSize`).
-const SCROLL_BORDER: f32 = 1.;
-const VIEWPORT: (f32, f32) = (350., 400.);
 /// The browser's `minimumSize`, both ways.
 const BROWSER_MINIMUM: f32 = 100.;
 const DELETE_ADDED: &str = "\u{1B}Delete local copies of added files";
@@ -88,6 +85,7 @@ impl RollbackDialog {
             inclusion: Some(included.clone()),
             // `ChangesBrowserBase` registers Show Diff's shortcut on itself.
             actions: &["Diff.ShowDiff", "Diff.ShowStandaloneDiff"],
+            opens: true,
         };
         let tree = cx.new(|cx| ChangesTree::new(options, cx));
         cx.subscribe(&tree, |this, _, event: &ChangesTreeEvent, cx| match event {
@@ -116,8 +114,8 @@ impl RollbackDialog {
     /// The center panel's preferred size, as the dialog packs it: before the tree has its changes, without which the legend is
     /// hidden (`CommitLegendPanel.update`).
     pub fn preferred_size(cx: &App) -> Size<f32> {
-        let browser = action_toolbar::height(cx.theme()) + VIEWPORT.1 + 2. * SCROLL_BORDER;
-        size(BROWSER_X + VIEWPORT.0 + 2. * SCROLL_BORDER, browser + checkbox::HEIGHT + 2. * CHECKBOX_GAP)
+        let browser = browser_size(cx);
+        size(BROWSER_X + browser.width, browser.height + checkbox::HEIGHT + 2. * CHECKBOX_GAP)
     }
 
     /// The center panel's least size, with its legend shown.
@@ -145,7 +143,6 @@ impl RollbackDialog {
 impl Render for RollbackDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let border = theme.color_or("Borders.color", 0x26282C);
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let mut counts = LegendCounts::default();
         let included = self.included_changes();
@@ -159,9 +156,6 @@ impl Render for RollbackDialog {
         let legend = legend_fragments(counts, None, window, cx);
         // "Delete local copies" is for added files the rollback takes.
         let has_added = included.iter().any(|change| change.status == FileStatus::Added);
-        let has_rows = self.tree.read(cx).has_rows(cx);
-        let expand = self.tree.downgrade();
-        let collapse = self.tree.downgrade();
         let toolbar = ActionToolbar::new("rollback-toolbar")
             .button(
                 ActionButton::new("rollback-diff", "expui/vcs/diff.svg")
@@ -169,24 +163,7 @@ impl Render for RollbackDialog {
                     .disabled(self.changes.is_empty())
                     .on_click(cx.listener(|this, _, _, cx| this.show_diff(cx))),
             )
-            .separator()
-            .button(with_view_options(
-                ActionButton::new("rollback-view-options", "expui/general/show.svg").action("ChangesView.GroupBy", None),
-                &self.tree,
-            ))
-            .spacer()
-            .button(ActionButton::new("rollback-expand", general::EXPAND_ALL).action("ExpandAll", None).disabled(!has_rows).on_click(
-                move |_, _, cx| {
-                    expand.update(cx, |tree, cx| tree.expand_all(cx)).ok();
-                },
-            ))
-            .button(
-                ActionButton::new("rollback-collapse", general::COLLAPSE_ALL).action("CollapseAll", None).disabled(!has_rows).on_click(
-                    move |_, _, cx| {
-                        collapse.update(cx, |tree, cx| tree.collapse_all(cx)).ok();
-                    },
-                ),
-            );
+            .separator();
         let this = cx.weak_entity();
         div()
             .size_full()
@@ -194,14 +171,7 @@ impl Render for RollbackDialog {
             .flex_col()
             .child(
                 // `LocalChangesBrowser`: its toolbar over the tree's scroll pane.
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .ml(px(BROWSER_X))
-                    .flex()
-                    .flex_col()
-                    .child(toolbar)
-                    .child(div().flex_1().min_h_0().border_1().border_color(border).child(self.tree.clone())),
+                div().flex_1().min_h_0().ml(px(BROWSER_X)).child(browser_panel(toolbar, &self.tree, None, window, cx)),
             )
             // `CommitLegendPanel`'s `SimpleColoredComponent`, which only shows with something to tell (`update`).
             .children((!legend.is_empty()).then(|| {

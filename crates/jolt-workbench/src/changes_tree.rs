@@ -24,11 +24,13 @@ use std::rc::Rc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Point, Render, SharedString, Styled as _, Window, div, point, px,
+    Pixels, Point, Render, SharedString, Size, Styled as _, Window, div, point, px, size,
 };
 use jolt_settings::ProjectProperties;
+use jolt_ui::action_toolbar::{self, ActionToolbar};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::dialog::DialogWrapper;
+use jolt_ui::icons::general;
 use jolt_ui::list_popup::{ListEntry, ListItem, PopupWindow};
 use jolt_ui::popup_menu::{ActionShortcuts, ContextMenu, MenuEntry};
 use jolt_ui::tree::{ActivateSelected, CellPainter, CellState, HoverIcon, Tree, TreeEvent, TreeLayout, TreeRow};
@@ -172,6 +174,8 @@ pub(crate) struct ChangesTreeOptions {
     pub inclusion: Option<Inclusion>,
     /// The actions the owner performs on the selection, from the keyboard.
     pub actions: &'static [&'static str],
+    /// Whether the owner does something at [`ChangesTreeEvent::Open`]; if not, Enter is for the dialog.
+    pub opens: bool,
 }
 
 pub(crate) enum ChangesTreeEvent {
@@ -645,8 +649,11 @@ impl Render for ChangesTree {
             .key_context(KEY_CONTEXT)
             .size_full()
             // `MyEnterListener`: with several rows selected Enter opens them, whatever the lead is.
-            .capture_action(cx.listener(|this, _: &ActivateSelected, _, cx| {
-                if this.tree.read(cx).selection().len() > 1 {
+            .capture_action(cx.listener(|this, _: &ActivateSelected, window, cx| {
+                if !this.options.opens {
+                    cx.stop_propagation();
+                    window.dispatch_action(Box::new(jolt_ui::dialog::ConfirmDialog), cx);
+                } else if this.tree.read(cx).selection().len() > 1 {
                     cx.stop_propagation();
                     cx.emit(ChangesTreeEvent::Open);
                 }
@@ -682,6 +689,39 @@ pub(crate) fn toggle_entry(id: &'static str, text: impl Into<SharedString>, on: 
     let mut item = ListItem::new(id, text);
     item.shortcut = ActionShortcuts::text(id, cx);
     ListEntry::Item(item.toggle(on))
+}
+
+/// `AsyncChangesTree.getPreferredScrollableViewportSize`, in the scroll pane's border.
+const VIEWPORT: (f32, f32) = (350., 400.);
+const SCROLL_BORDER: f32 = 1.;
+
+/// The preferred size of a [`browser_panel`], as a dialog packs it before the tree has its files.
+pub(crate) fn browser_size(cx: &App) -> Size<f32> {
+    size(VIEWPORT.0 + 2. * SCROLL_BORDER, action_toolbar::height(cx.theme()) + VIEWPORT.1 + 2. * SCROLL_BORDER)
+}
+
+/// A dialog's tree in its scroll pane, under a toolbar that ends as all of these do: with the view options and, at the right, the
+/// buttons that expand and collapse it (`TreeActionsToolbarPanel`).
+pub(crate) fn browser_panel(
+    toolbar: ActionToolbar,
+    tree: &Entity<ChangesTree>,
+    place: Option<&'static str>,
+    window: &Window,
+    cx: &App,
+) -> gpui::Div {
+    let has_rows = tree.read(cx).has_rows(cx);
+    let button = |id: &'static str, icon: &'static str, action: &'static str, act: fn(&mut ChangesTree, &mut Context<ChangesTree>)| {
+        let tree = tree.downgrade();
+        ActionButton::new(id, icon).action(action, place).disabled(!has_rows).on_click(move |_, _, cx| _ = tree.update(cx, act))
+    };
+    let view_options = ActionButton::new("group-by", "expui/general/show.svg").action("ChangesView.GroupBy", place);
+    let toolbar = toolbar
+        .button(with_view_options(view_options, tree))
+        .spacer()
+        .button(button("expand-all", general::EXPAND_ALL, "ExpandAll", ChangesTree::expand_all))
+        .button(button("collapse-all", general::COLLAPSE_ALL, "CollapseAll", ChangesTree::collapse_all));
+    let pane = div().flex_1().min_h_0().child(jolt_ui::scrollbar::pane_border(tree.clone(), window, cx));
+    div().size_full().flex().flex_col().child(toolbar).child(pane)
 }
 
 /// Has `button` show the tree's view options (`ChangesView.GroupBy` and the groups around it), a popup group: it has the dropdown mark,

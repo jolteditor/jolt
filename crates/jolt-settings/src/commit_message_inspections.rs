@@ -12,7 +12,7 @@ use jolt_editor::{FieldMargin, Severity};
 use serde_json::{Value, json};
 
 use crate::ProjectProperties;
-use crate::vcs_configuration::{CommitOption, is_on};
+use crate::vcs_configuration::{VcsOption, is_on};
 
 const PROPERTY: &str = "CommitMessageInspectionProfile";
 const DEFAULT_MARGIN: usize = 72;
@@ -120,8 +120,8 @@ impl InspectionProfile {
         let body = self.of(MessageInspection::BodyLimit);
         FieldMargin {
             column: body.right_margin,
-            shown: body.enabled && is_on(root, CommitOption::ShowsMargin),
-            wraps_typing: is_on(root, CommitOption::WrapsTyping),
+            shown: body.enabled && is_on(root, VcsOption::ShowsMargin),
+            wraps_typing: is_on(root, VcsOption::WrapsTyping),
         }
     }
 }

@@ -1258,9 +1258,21 @@ impl Editor {
         cx.notify();
     }
 
+    /// The changes with their marks: none where the settings hide these (`LocalLineStatusTracker.isAvailableAt`), and whole where
+    /// lines with other white space look like all others (`isDetectWhitespaceChangedLines`).
+    fn marked_changes(&self, cx: &App) -> Option<Rc<Vec<crate::line_status::MarkedRange>>> {
+        let marks = cx.try_global::<EditorSettings>().map(|settings| settings.change_marks).unwrap_or_default();
+        let changes = self.line_status.clone()?;
+        if self.kind == EditorKind::ChangesSample || marks.in_gutter && marks.whitespace {
+            return Some(changes);
+        }
+        let whole = || changes.iter().map(|marked| crate::line_status::MarkedRange { inner: None, ..marked.clone() }).collect();
+        marks.in_gutter.then(|| Rc::new(whole()))
+    }
+
     /// The changed ranges the gutter marks.
-    pub fn line_status(&self) -> Vec<crate::line_status::LineStatusRange> {
-        self.line_status.iter().flat_map(|ranges| ranges.iter()).map(|marked| marked.range).collect()
+    pub fn line_status(&self, cx: &App) -> Vec<crate::line_status::LineStatusRange> {
+        self.marked_changes(cx).iter().flat_map(|ranges| ranges.iter()).map(|marked| marked.range).collect()
     }
 
     /// What git's index has where a range of [`Self::line_status`] is, with the staging area.
@@ -1270,7 +1282,7 @@ impl Editor {
 
     /// The blocks of changes at a height in the window (`LineStatusMarkerDrawUtil.getSelectedRanges`).
     fn line_status_at(&self, y: Pixels, cx: &App) -> Vec<crate::line_status::LineStatusRange> {
-        let Some(ranges) = self.line_status.as_ref().filter(|_| self.embedded.is_none()) else { return Vec::new() };
+        let Some(ranges) = self.marked_changes(cx).filter(|_| self.embedded.is_none()) else { return Vec::new() };
         let line_height = f32::from(self.metrics(cx).line_height_px());
         let y = f32::from(y - self.painted.get().origin.y + self.scroll.y);
         // `EditorGutterComponentImpl.getActiveRendererByMouseEvent`: a marker that isn't `LineStatusMarkerRenderer`'s own is where
@@ -1283,7 +1295,7 @@ impl Editor {
         }
         let row = |y: f32| (y / line_height).floor().max(0.) as usize;
         let projection = self.projection(cx);
-        let blocks = marker_blocks(ranges, &self.document, projection.as_deref(), (row(y - line_height), row(y + line_height - 1.)));
+        let blocks = marker_blocks(&ranges, &self.document, projection.as_deref(), (row(y - line_height), row(y + line_height - 1.)));
         blocks.into_iter().filter(|block| block.is_under(y, line_height)).flat_map(|block| block.ranges).collect()
     }
 
@@ -1585,6 +1597,8 @@ impl Editor {
             cx.notify();
         })
         .detach();
+        // The marks of changes on the scroll bar are an option.
+        cx.observe_global::<EditorSettings>(Self::update_stripe_marks).detach();
         cx.observe_global::<crate::code_style::CodeStylesChanged>(|this, cx| {
             if let Some(document) = this.document.with_new_code_style() {
                 this.document = Arc::new(document);
@@ -2845,11 +2859,11 @@ impl Editor {
         Some(EditMenuState {
             in_comparison: false,
             problem: self.problem_at(self.caret_offset(), cx).is_some(),
-            changes: self.line_status.as_ref().map(|ranges| {
-                let (line, ranges) = (self.caret.line, ranges.iter().map(|marked| marked.range).collect::<Vec<_>>());
+            changes: self.line_status.is_some().then(|| {
+                let (line, ranges) = (self.caret.line, self.line_status(cx));
                 (crate::line_status::next_range(&ranges, line).is_some(), crate::line_status::previous_range(&ranges, line).is_some())
             }),
-            change_selected: self.is_some_change_selected(),
+            change_selected: self.is_some_change_selected(cx),
             decorations: self.decorations(cx),
             breadcrumbs: None,
             soft_wraps: self.soft_wraps(),
@@ -4437,7 +4451,7 @@ impl Editor {
             hugs: !self.column_mode && EditorSettings::get(cx).hugs_highlighting(cx),
             rounded: EditorSettings::get(cx).rounds_highlighting(cx),
             annotation: self.annotation.clone(),
-            line_status: self.line_status.clone(),
+            line_status: self.marked_changes(cx),
             // `VcsPreviewPanel` paints each range on its own (`paintRange`), none of them as hovered.
             marker_hover_y: self.marker_hover_y.filter(|_| self.kind != EditorKind::ChangesSample),
             mirrored: self.mirrored,
@@ -4562,7 +4576,8 @@ impl Editor {
                 marks.push(highlighted(range, color, false, expand_word::LAYER, None));
             }
             // `LineStatusMarkerRenderer.createErrorStripeHighlighter`: the changes since the last commit.
-            for change in self.line_status() {
+            let on_scroll_bar = cx.try_global::<EditorSettings>().is_none_or(|settings| settings.change_marks.on_scroll_bar);
+            for change in self.line_status(cx).into_iter().filter(|_| on_scroll_bar) {
                 let attributes = self.scheme(cx).attributes_or_fallback(change.stripe_key());
                 let Some(color) = attributes.and_then(|attributes| attributes.error_stripe).map(hsla) else { continue };
                 marks.push(highlighted(lines_range(change.line1, change.line2), color, true, STATUS_LAYER, None));
@@ -4838,7 +4853,7 @@ impl Render for Editor {
                     .children(arrows)
                     // `updateFreePainters`: the pointer's height while it is over the extra right
                     // free painters area, where the VCS markers are.
-                    .when(self.line_status.is_some() && embedded.is_none() && !mirrored, |d| {
+                    .when(self.marked_changes(cx).is_some() && embedded.is_none() && !mirrored, |d| {
                         d.child(
                             div()
                                 .id("marker-hover")

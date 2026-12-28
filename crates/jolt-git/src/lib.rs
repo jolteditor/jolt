@@ -817,39 +817,29 @@ impl Repository {
         Ok(String::from_utf8_lossy(&output.stdout).split('\0').filter(|line| !line.is_empty()).map(PathBuf::from).collect())
     }
 
-    /// Records in the index a file or folder that moved from `old` to `new` on disk
-    /// (`GitVFSListener.performMoveRename`): its tracked files leave the index at their old paths
-    /// (`git rm --ignore-unmatch --cached -r`) and enter it at their new ones (`git add`); a change of
-    /// case alone is `git mv -f`, which case-insensitive file systems need.
-    pub fn record_move(&self, old: &Path, new: &Path) -> Result<()> {
-        // The root is the resolved path git reports; the paths may go through a link to it.
-        let relative = |path: &Path| -> PathBuf {
-            if let Ok(rest) = path.strip_prefix(&self.root) {
-                return rest.to_path_buf();
-            }
-            let resolved = path.parent().and_then(|parent| dunce::canonicalize(parent).ok()).zip(path.file_name());
-            resolved
-                .and_then(|(parent, name)| parent.join(name).strip_prefix(&self.root).ok().map(Path::to_path_buf))
-                .unwrap_or_else(|| path.to_path_buf())
-        };
-        let (old, new) = (relative(old), relative(new));
-        let tracked = self.tracked_files(&old)?;
-        if tracked.is_empty() {
-            return Ok(());
+    /// Which of the files on disk at or under the paths git neither tracks nor ignores (`GitUntrackedFilesHelper`).
+    pub fn untracked_files(&self, paths: &[PathBuf]) -> Result<HashSet<PathBuf>> {
+        if paths.is_empty() {
+            return Ok(HashSet::new());
         }
-        let case_only = old != new && old.to_string_lossy().to_lowercase() == new.to_string_lossy().to_lowercase();
-        if case_only {
-            return self.run(self.git().args(["mv", "-f", "--"]).arg(&old).arg(&new)).map(|_| ());
+        let output =
+            self.run(self.git().args(["ls-files", "--exclude-standard", "--others", "-z", "--"]).args(paths.iter().map(literal)))?;
+        Ok(String::from_utf8_lossy(&output.stdout).split('\0').filter(|line| !line.is_empty()).map(PathBuf::from).collect())
+    }
+
+    /// Adds files to the index as empty ones, which leaves their texts to be staged (`GitFileUtils.addPathsToIndex`).
+    pub fn add_as_empty(&self, paths: &[PathBuf]) -> Result<()> {
+        for path in paths {
+            let relative = self.relative(path);
+            let cacheinfo = format!("100644,{},{relative}", self.hash_object(&relative, b"")?);
+            self.run(self.git().args(["update-index", "--add", "--cacheinfo", &cacheinfo]))?;
         }
-        let added: Vec<PathBuf> = tracked
-            .iter()
-            .map(|path| match path.strip_prefix(&old) {
-                Ok(rest) if !rest.as_os_str().is_empty() => new.join(rest),
-                _ => new.clone(),
-            })
-            .collect();
-        self.add(&added)?;
-        self.run(self.git().args(["rm", "--ignore-unmatch", "--cached", "-r", "-q", "--"]).args(tracked.iter().map(literal))).map(|_| ())
+        Ok(())
+    }
+
+    /// Records in the index that only the case of a file's path changed, on disk already (`GitVFSListener.executeForceMove`).
+    pub fn record_case_change(&self, old: &Path, new: &Path) -> Result<()> {
+        self.run(self.git().args(["mv", "-f", "--"]).arg(old).arg(new)).map(|_| ())
     }
 
     /// Stashes the changes (`GitStashSilentlyAction`: `git stash push`).
@@ -2544,7 +2534,7 @@ mod tests {
     }
 
     #[test]
-    fn records_moves_in_the_index() {
+    fn compares_a_moved_file_with_its_old_one() {
         let dir = std::env::temp_dir().join(format!("jolt-git-move-test-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("dir")).unwrap();
         let git = |args: &[&str]| {
@@ -2564,9 +2554,9 @@ mod tests {
 
         let repository = Repository::discover(&dir).unwrap();
         std::fs::rename(dir.join("x.txt"), dir.join("y.txt")).unwrap();
-        repository.record_move(&dir.join("x.txt"), &dir.join("y.txt")).unwrap();
         std::fs::rename(dir.join("dir"), dir.join("moved")).unwrap();
-        repository.record_move(&dir.join("dir"), &dir.join("moved")).unwrap();
+        repository.add(&["y.txt".into(), "moved/a.txt".into()]).unwrap();
+        repository.remove_from_index(&["x.txt".into(), "dir".into(), "gone.txt".into()], true).unwrap();
         let status = git(&["status", "--porcelain"]);
         let mut lines: Vec<&str> = status.lines().collect();
         lines.sort();
@@ -2576,6 +2566,13 @@ mod tests {
         assert_eq!(repository.last_commit_path(&dir.join("moved/a.txt")), Path::new("dir/a.txt"));
         git(&["commit", "-q", "-m", "second"]);
         assert_eq!(repository.last_commit_path(&dir.join("y.txt")), Path::new("y.txt"));
+
+        std::fs::write(dir.join(".gitignore"), "*.log\n").unwrap();
+        std::fs::write(dir.join("a.log"), "").unwrap();
+        let untracked = repository.untracked_files(&["y.txt".into(), "a.log".into(), "moved".into(), "nothing".into()]).unwrap();
+        assert_eq!(untracked, HashSet::from([PathBuf::from("moved/untracked.txt")]));
+        repository.add_as_empty(&["moved/untracked.txt".into()]).unwrap();
+        assert_eq!(git(&["status", "--porcelain"]), "AM moved/untracked.txt\n?? .gitignore\n");
         std::fs::remove_dir_all(&dir).ok();
     }
 

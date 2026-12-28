@@ -12,7 +12,7 @@ use jolt_ui::ActiveTheme as _;
 use jolt_ui::documentation_pane::{Detail, Documentation, Location};
 use jolt_ui::popup_menu::ActionTexts;
 
-use crate::commit_view::{self, FileStatuses};
+use crate::file_statuses::{self, FileStatuses, PathStatus};
 
 /// The documentation of the file at `path` of the project in `root`; none of a folder.
 pub(crate) fn of(path: &Path, root: &Path, cx: &App) -> Task<Option<Documentation>> {
@@ -26,7 +26,7 @@ pub(crate) fn of(path: &Path, root: &Path, cx: &App) -> Task<Option<Documentatio
     };
     // `getVcsStatus`.
     let status = FileStatuses::of(path, cx).map(|status| Detail {
-        color: Some(commit_view::status_color(status, cx.theme())),
+        color: Some(file_statuses::status_color(status, cx.theme())),
         ..detail("vcs.status", status_name(status, cx))
     });
     let (size, kind) = (detail("size", String::new()), detail("type", kind));
@@ -54,13 +54,14 @@ pub(crate) fn of(path: &Path, root: &Path, cx: &App) -> Task<Option<Documentatio
 }
 
 /// `FileStatus.getText`.
-fn status_name(status: Option<FileStatus>, cx: &App) -> String {
+fn status_name(status: PathStatus, cx: &App) -> String {
     let key = match status {
-        Some(FileStatus::Modified) => "modified",
-        Some(FileStatus::Added) => "added",
-        Some(FileStatus::Deleted) => "deleted",
-        Some(FileStatus::Conflict) => "merged.with.conflicts",
-        None => "unknown",
+        PathStatus::Changed(FileStatus::Modified) => "modified",
+        PathStatus::Changed(FileStatus::Added) => "added",
+        PathStatus::Changed(FileStatus::Deleted) => "deleted",
+        PathStatus::Changed(FileStatus::Conflict) => "merged.with.conflicts",
+        PathStatus::Unversioned => "unknown",
+        PathStatus::Ignored => "ignored",
     };
     ActionTexts::message("messages.PlatformEditorBundle", &format!("file.status.name.{key}"), &[], cx).unwrap_or_default().to_string()
 }

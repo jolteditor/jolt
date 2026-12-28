@@ -520,11 +520,10 @@ impl NavBar {
         let Some(item) = self.bounds.borrow().get(index).copied() else { return };
         let theme = cx.theme();
         let rows = children.iter().enumerate().map(|(at, child)| {
-            let changed = match child {
+            let color = match child {
                 Item::Folder(_) => None,
-                _ => crate::commit_view::FileStatuses::of(child.path(), cx),
+                _ => crate::file_statuses::FileStatuses::color(child.path(), cx),
             };
-            let color = changed.map(|status| crate::commit_view::status_color(status, theme));
             ListEntry::Item(ListItem::new(at.to_string(), child.text()).icon(child.icon()).color(color))
         });
         let focused = Breadcrumb { selected: true, focused: true, ..Default::default() };

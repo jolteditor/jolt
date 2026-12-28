@@ -65,6 +65,24 @@ pub struct EditorSettings {
     pub tag_tree: TagTree,
     /// `isUseEditorFontInInlays`.
     pub editor_font_in_hints: bool,
+    pub change_marks: ChangeMarks,
+}
+
+/// How the lines changed since the last commit are marked (`VcsApplicationSettings`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChangeMarks {
+    /// `SHOW_LST_GUTTER_MARKERS`, without which there are no marks at all.
+    pub in_gutter: bool,
+    /// `SHOW_LST_ERROR_STRIPE_MARKERS`.
+    pub on_scroll_bar: bool,
+    /// `SHOW_WHITESPACES_IN_LST`: lines that only have other white space get a color of their own.
+    pub whitespace: bool,
+}
+
+impl Default for ChangeMarks {
+    fn default() -> Self {
+        Self { in_gutter: true, on_scroll_bar: true, whitespace: true }
+    }
 }
 
 /// `EditorSettings.CaretEasing`.
@@ -123,6 +141,7 @@ impl Default for EditorSettings {
             highlight_occurrences: true,
             tag_tree: TagTree::default(),
             editor_font_in_hints: false,
+            change_marks: ChangeMarks::default(),
         }
     }
 }

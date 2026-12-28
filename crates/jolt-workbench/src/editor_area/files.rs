@@ -216,6 +216,13 @@ impl EditorArea {
     }
 
     /// The files whose editors have unsaved changes.
+    /// Saves the unsaved files with a name.
+    pub(crate) fn save_files_named(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        for path in self.unsaved_paths().iter().filter(|path| path.file_name().is_some_and(|own| own == name)) {
+            self.save_document(path, window, cx);
+        }
+    }
+
     pub(crate) fn unsaved_paths(&self) -> Vec<PathBuf> {
         self.tabs.iter().chain(&self.documents).filter(|tab| tab.dirty()).map(|tab| tab.path.clone()).collect()
     }

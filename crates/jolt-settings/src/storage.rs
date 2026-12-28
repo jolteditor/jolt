@@ -277,6 +277,14 @@ pub fn load(cx: &mut App) {
         if let Some(value) = editor.get("intentionBulb").and_then(Value::as_bool) {
             settings.intention_bulb = value;
         }
+        let marks = &mut settings.change_marks;
+        for (key, mark) in [
+            ("changeMarks", &mut marks.in_gutter),
+            ("changeMarksOnScrollBar", &mut marks.on_scroll_bar),
+            ("whitespaceChanges", &mut marks.whitespace),
+        ] {
+            *mark = editor.get(key).and_then(Value::as_bool).unwrap_or(*mark);
+        }
         let options = EditorAppearanceOptions::from_json(editor);
         options.apply_to(&mut settings);
         // Not the "stickyLines" of earlier versions, which had something else and wrote it as off for everyone.
@@ -972,6 +980,9 @@ pub fn save(cx: &App) {
     }
     editor.insert("codeLens".into(), json!(settings.code_lens));
     editor.insert("intentionBulb".into(), json!(settings.intention_bulb));
+    editor.insert("changeMarks".into(), json!(settings.change_marks.in_gutter));
+    editor.insert("changeMarksOnScrollBar".into(), json!(settings.change_marks.on_scroll_bar));
+    editor.insert("whitespaceChanges".into(), json!(settings.change_marks.whitespace));
     options.insert("editor".into(), Value::Object(editor));
     let completion = CompletionSettings::get(cx);
     if completion != CompletionSettings::default() {

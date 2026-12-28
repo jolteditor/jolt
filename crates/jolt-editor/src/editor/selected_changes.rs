@@ -34,13 +34,14 @@ impl Editor {
     }
 
     /// The changes in the lines of the carets and selections (`LineStatusTrackerI.getRangesForLines`).
-    pub fn selected_changes(&self) -> Vec<LineStatusRange> {
-        ranges_for_lines(&self.line_status(), &self.selected_lines())
+    pub fn selected_changes(&self, cx: &App) -> Vec<LineStatusRange> {
+        ranges_for_lines(&self.line_status(cx), &self.selected_lines())
     }
 
     /// `LineStatusActionBase.isSomeChangeSelected`: a selection or several carets count without a look at their lines.
-    pub fn is_some_change_selected(&self) -> bool {
-        self.line_status.is_some() && (!self.secondary.is_empty() || self.selection().is_some() || !self.selected_changes().is_empty())
+    pub fn is_some_change_selected(&self, cx: &App) -> bool {
+        self.marked_changes(cx).is_some()
+            && (!self.secondary.is_empty() || self.selection().is_some() || !self.selected_changes(cx).is_empty())
     }
 
     /// `DiffUtil.moveCaretToLineRangeIfNeeded`.
@@ -64,8 +65,8 @@ mod tests {
         let range = |line1, line2| LineStatusRange { line1, line2, vcs_line1: line1, vcs_line2: line1 + 1 };
         let found = |editor: &mut Editor, from: usize, to: usize, cx: &mut Context<Editor>| {
             editor.select_range(from, to, cx);
-            let lines: Vec<_> = editor.selected_changes().iter().map(|range| range.line1).collect();
-            (lines, editor.is_some_change_selected())
+            let lines: Vec<_> = editor.selected_changes(cx).iter().map(|range| range.line1).collect();
+            (lines, editor.is_some_change_selected(cx))
         };
         window
             .update(cx, |editor, _, cx| {

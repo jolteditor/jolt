@@ -123,13 +123,10 @@ impl Workbench {
             return;
         }
         let title = message(GIT, "action.Git.RemoveFromVcs.progress", &[], cx);
-        let processes = self.processes.clone();
-        let process = processes.update(cx, |processes, cx| processes.start(title, None, Default::default(), cx));
-        let task = cx.background_spawn(async move { repository.remove_from_index(&paths, recursive) });
+        let task = self.run_in_background(title, String::new(), move || repository.remove_from_index(&paths, recursive), cx);
         cx.spawn_in(window, async move |this, cx| {
             let removed = task.await;
             this.update_in(cx, |this, window, cx| {
-                processes.update(cx, |processes, cx| processes.finish(process, cx));
                 if let Err(error) = removed {
                     let title = message(GIT, "action.Git.RemoveFromVcs.error.title", &[], cx);
                     let text = jolt_ui::notification_balloon::escape_html(&error.to_string());

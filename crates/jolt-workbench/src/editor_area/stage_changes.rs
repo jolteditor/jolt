@@ -115,7 +115,7 @@ impl EditorArea {
             self.staged_text_changed(path, cx);
         }
         self.refresh_line_status_now(path, cx);
-        if editor.read(cx).line_status().contains(&range) {
+        if editor.read(cx).line_status(cx).contains(&range) {
             self.show_line_status_popup(editor, path, range, anchor, window, cx);
         } else {
             self.close_line_status_popup(cx);

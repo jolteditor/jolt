@@ -274,6 +274,7 @@ impl PushDialog {
             inclusion: None,
             // `ChangesBrowserBase` registers Show Diff's shortcut on itself.
             actions: &["Diff.ShowDiff", "Diff.ShowStandaloneDiff"],
+            opens: true,
         };
         let changes_tree = cx.new(|cx| ChangesTree::new(options, cx));
         changes_tree.update(cx, |tree, cx| tree.set_empty_text(Some("No commits selected".into()), cx));

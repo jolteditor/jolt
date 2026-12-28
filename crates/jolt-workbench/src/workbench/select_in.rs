@@ -17,6 +17,7 @@
 
 use super::*;
 use crate::editor_area::SaveReason;
+use crate::file_statuses::{FileStatuses, PathStatus};
 use crate::project_view::Pane;
 use jolt_ui::list_popup::{InlineButton, ListEntry, ListItem, ListStyle, Numbering};
 
@@ -87,10 +88,7 @@ impl Workbench {
         // Jolt has no terminal yet.
         let terminal = ListItem::new(TERMINAL, "Terminal");
         // `ChangeListManager.getStatus`: anything but an unchanged file.
-        let is_changed = || {
-            let is_ignored = || self.file_context(path.to_path_buf(), cx).vcs.is_some_and(|vcs| vcs.ignored);
-            crate::commit_view::FileStatuses::of(path, cx).is_some() || is_file && is_ignored()
-        };
+        let is_changed = || FileStatuses::of(path, cx).is_some_and(|status| is_file || status != PathStatus::Ignored);
         // VcsBundle `tab.title.commit`.
         let commit = ListItem::new(COMMIT, "Commit").enabled(self.trusted && is_changed());
         [

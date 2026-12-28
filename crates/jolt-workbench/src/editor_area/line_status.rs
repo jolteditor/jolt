@@ -191,7 +191,7 @@ impl EditorArea {
         let Compared { base, staged, ranges, unchanged } = compared;
         let has_staging_area = crate::VcsSettings::get(cx).staging_area;
         // `ChangelistsLocalStatusTrackerProvider.isTrackedFile`: not with a conflict.
-        let is_conflicted = crate::commit_view::FileStatuses::of(&path, cx) == Some(Some(jolt_git::FileStatus::Conflict));
+        let is_conflicted = crate::file_statuses::FileStatuses::of(&path, cx) == Some(jolt_git::FileStatus::Conflict.into());
         let partial = base.as_ref().zip(ranges.as_ref()).filter(|_| !has_staging_area && !is_conflicted);
         self.partial_changes.update(cx, |changes, cx| match partial {
             Some((base, ranges)) => changes.compared_as(&path, base, text, ranges.iter().map(|marked| marked.range), cx),
@@ -250,10 +250,10 @@ impl EditorArea {
     pub(super) fn act_on_selected_changes(&mut self, id: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let Some((path, editor)) = self.active_editor() else { return cx.propagate() };
         // Disabled, it leaves its shortcut to the other actions that have it.
-        if !editor.read(cx).is_some_change_selected() {
+        if !editor.read(cx).is_some_change_selected(cx) {
             return cx.propagate();
         }
-        let changes = editor.read(cx).selected_changes();
+        let changes = editor.read(cx).selected_changes(cx);
         if id == "Vcs.RollbackChangedLines" {
             return self.roll_back_changes(&editor, &path, changes, window, cx);
         }
@@ -292,7 +292,7 @@ impl EditorArea {
         let Some(base) = self.line_status.base(path) else { return };
         let origin = anchor.unwrap_or_else(|| editor.read(cx).line_status_anchor(cx));
         let theirs = editor.read(cx).document().clone();
-        let ranges = editor.read(cx).line_status();
+        let ranges = editor.read(cx).line_status(cx);
         let owner = cx.weak_entity();
         // With changelists (`ChangelistsLocalLineStatusTracker`), not the staging area's tracker,
         // the popup has the changelists group and the commit field.

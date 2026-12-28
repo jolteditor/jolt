@@ -334,7 +334,7 @@ pub fn own_text(id: &str, cx: &App) -> Option<MarkedText> {
             format!("{}/{}", text("action.maximize.editor"), text("action.normalize.splits"))
         }
         "ShowLog" => {
-            let manager = crate::context_menus::file_manager_name();
+            let manager = jolt_settings::file_manager_name();
             return marked("messages.ActionsBundle", "show.log.in.action.text", &[manager]);
         }
         _ => return None,

@@ -386,6 +386,23 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`create_patch_of_commits`).
 - **Fork:** disable it for such a merge, or offer the changes against the first parent.
 
+## Version control
+
+### "When files are deleted: Ask" doesn't ask
+
+- **IntelliJ:** without the staging area, "Ask" takes deleted files out of the index as silently as "Delete silently" does
+  (`GitVFSListener.processDeletedFiles`). Moved files are told to git unless both options are "Do not …"; with one of them the other
+  half is done as well (`performMoveRename`).
+- **Jolt:** the same (`choose` and `process` in `crates/jolt-workbench/src/workbench/vcs_listener.rs`).
+- **Fork:** the list has only the choices that make a difference, and a move is told to git always.
+
+### Cancel with "Don't ask again" means never
+
+- **IntelliJ:** a question about new files that is cancelled with "Don't ask again" ticked switches adding off for good, also when it
+  was closed with Escape (`VcsDoNotAskOption`, `AbstractSelectFilesDialog.MyDoNotAskOption`).
+- **Jolt:** the same (`Workbench::ask_about`).
+- **Fork:** the buttons say it ("Never Add"), and Escape changes nothing.
+
 ## Layout
 
 ### Encodings lose their underscore in the popup

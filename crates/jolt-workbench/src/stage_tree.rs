@@ -32,6 +32,7 @@ use jolt_ui::tree::Tree;
 use jolt_ui::tree_state::StateNode;
 
 use crate::changes_comparator::compare_paths;
+use crate::file_statuses::{self, PathStatus};
 
 /// Unversioned or ignored files over this many aren't listed under their node, which has a link to a dialog with them
 /// (`ChangesBrowserSpecificNode.MANY_FILES_LIMIT_DEFAULT`).
@@ -350,9 +351,9 @@ pub(crate) fn other_files(kind: Kind, files: &[PathBuf], place: &Place, grouping
     (!files.is_empty()).then(|| Node::specific(kind, path_entries(kind, files, place), place, grouping))
 }
 
-/// Files with no node of their own above them (`TreeModelBuilder.buildFromFilePaths`).
-pub(crate) fn file_paths(files: &[PathBuf], place: &Place, grouping: Grouping) -> Vec<Node> {
-    group(Kind::Paths, path_entries(Kind::Paths, files, place), place, grouping)
+/// Files with no node of their kind above them (`TreeModelBuilder.buildFromFilePaths`, `buildFromVirtualFiles`).
+pub(crate) fn plain_files(kind: Kind, files: &[PathBuf], place: &Place, grouping: Grouping) -> Vec<Node> {
+    group(kind, path_entries(kind, files, place), place, grouping)
 }
 
 fn path_entries(kind: Kind, files: &[PathBuf], place: &Place) -> Vec<FileEntry> {
@@ -456,8 +457,8 @@ pub(crate) fn node_cell(
             let is_directory = node.file.as_ref().is_some_and(|file| file.is_directory);
             let color = match kind {
                 Kind::Paths => foreground,
-                kind if kind.is_ignored() => ignored_color(theme),
-                _ => crate::commit_view::status_color(status, theme),
+                kind if kind.is_ignored() => file_statuses::status_color(PathStatus::Ignored, theme),
+                _ => file_statuses::status_color(status, theme),
             };
             let icon = if is_directory { nodes::FOLDER } else { file_icon(path) };
             let cell = cell.icon(icon).append(Fragment::new(node.text.clone(), color));
@@ -505,11 +506,6 @@ pub(crate) fn fill_search_texts(texts: &SearchTexts, nodes: &[Node], root: &Path
     let mut out = std::collections::HashMap::new();
     walk(nodes, None, root, module, &mut out);
     *texts.borrow_mut() = out;
-}
-
-/// `FileStatus.IGNORED`'s color.
-fn ignored_color(theme: &jolt_ui::Theme) -> gpui::Hsla {
-    theme.ui_scheme().color("FILESTATUS_IDEA_FILESTATUS_IGNORED").map_or_else(|| gpui::rgb(0x848504).into(), jolt_ui::hsla)
 }
 
 /// `ChangesBrowserNode.getCountText`, without the space before it (`changes.nodetitle.changecount`,
@@ -883,14 +879,14 @@ mod tests {
         let directory = Grouping { directory: true, module: false };
         let shown = |files: &[&str]| {
             let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
-            texts(&file_paths(&files, &place("app", "app"), directory))
+            texts(&plain_files(Kind::Paths, &files, &place("app", "app"), directory))
         };
         // The repository's own folder has no text.
         assert_eq!(shown(&["app/a.txt", "b.txt"]), "- app a.txt b.txt");
         assert_eq!(shown(&["app/x/a.txt", "app/x/b.txt"]), format!("app{}x a.txt b.txt", std::path::MAIN_SEPARATOR));
         // With the module the files outside it are in such a folder too.
         let files = ["app/a.txt", "lib/b.txt", "c.txt"].map(PathBuf::from);
-        assert_eq!(texts(&file_paths(&files, &place("app", "app"), Grouping::default())), "app a.txt - lib b.txt c.txt");
+        assert_eq!(texts(&plain_files(Kind::Paths, &files, &place("app", "app"), Grouping::default())), "app a.txt - lib b.txt c.txt");
     }
 
     #[test]
@@ -923,7 +919,7 @@ mod tests {
     fn a_folder_counts_as_every_folder_it_stands_for() {
         let directory = Grouping { directory: true, module: false };
         let files = ["app/a.txt", "b.txt"].map(PathBuf::from);
-        let nodes = file_paths(&files, &place("", "app"), directory);
+        let nodes = plain_files(Kind::Paths, &files, &place("", "app"), directory);
         let folder = |path: &str| Step::Folder(path.into());
         assert_eq!(nodes[0].elements(None), [Step::Name(String::new()), folder("/a"), folder("/a/b"), folder("")]);
         assert_eq!(nodes[0].children[0].elements(None), [folder("app")]);

@@ -38,6 +38,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::analysis_ignore::Exclusions;
+use crate::file_statuses::FileStatuses;
 pub use crate::file_type::{file_icon, file_icon_for};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Window};
 use jolt_ui::ActiveTheme;
@@ -162,7 +163,7 @@ impl ProjectView {
         })
         .detach();
         // Files take their status's color as version control refreshes (`FileStatusListener`).
-        cx.observe_global::<crate::commit_view::FileStatuses>(|this, cx| {
+        cx.observe_global::<FileStatuses>(|this, cx| {
             if this.pane() == Pane::Changed {
                 this.changed_paths(cx);
                 this.rebuild(cx)
@@ -280,13 +281,7 @@ impl ProjectView {
         !self.model.hide_excluded
     }
     fn changed_paths(&mut self, cx: &App) {
-        let files = cx
-            .try_global::<crate::commit_view::FileStatuses>()
-            .into_iter()
-            .flat_map(|s| s.0.iter())
-            .filter(|(_, s)| s.is_some())
-            .map(|(p, _)| p.clone());
-        self.model.set_paths(&self.root, files);
+        self.model.set_paths(&self.root, FileStatuses::changed(cx).map(Path::to_owned));
     }
 
     fn tree_root(&self) -> PathBuf {
@@ -312,7 +307,7 @@ impl ProjectView {
             Pane::Project if is_scratch => !model.hide_scratches,
             Pane::Scratches => is_scratch && !is_dir,
             Pane::Open => tabs.iter().any(|tab| self.root.join(tab) == path),
-            Pane::Changed => matches!(crate::commit_view::FileStatuses::of(path, cx), Some(Some(_))),
+            Pane::Changed => FileStatuses::is_changed(path, cx),
             _ if !path.starts_with(&self.root) => false,
             Pane::Files | Pane::Production | Pane::Tests if is_dir => false,
             _ => {
@@ -597,15 +592,12 @@ fn project_cell(
     } else {
         file_cell(&row.id, file, &rows.exclusions, height)
     };
+    let color = if is_cut { gpui::rgb(CUT).into() } else { file_color(&row.id, file, cx) };
     if is_root {
-        let color = if is_cut { gpui::rgb(CUT).into() } else { foreground };
         let name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string());
         cell.append(Fragment::bold(name, color)).append(Fragment::new(location.clone(), window::info_foreground(theme)))
     } else {
         let name = rows.name(&row.id);
-        // `ProjectViewNode.getFileStatus`: a file's name in its status's color; folders keep theirs
-        // (`SHOW_DIRECTORIES_WITH_CHANGED_DESCENDANTS` is off).
-        let color = if is_cut { gpui::rgb(CUT).into() } else { file_color(&row.id, file, cx) };
         let cell = cell.append(Fragment::new(name, color));
         if let Some(details) = rows.details.get(&row.id) {
             let muted = theme.color_chain(&["Component.infoForeground"], if theme.is_dark() { 0x787878 } else { 0x999999 });
@@ -616,12 +608,10 @@ fn project_cell(
     }
 }
 
-/// A file's name in its status's color (`ProjectViewNode.getFileStatus`), or a folder's in the tree's.
+/// The color of a file's or folder's name: its status's (`ProjectViewNode.getFileStatus`), else the tree's.
 pub(crate) fn file_color(path: &Path, file: bool, cx: &App) -> gpui::Hsla {
-    match crate::commit_view::FileStatuses::of(path, cx) {
-        Some(status) if file => crate::commit_view::status_color(status, cx.theme()),
-        _ => tree_theme::foreground(cx.theme()),
-    }
+    let color = if file { FileStatuses::color(path, cx) } else { FileStatuses::folder_color(path, cx) };
+    color.unwrap_or_else(|| tree_theme::foreground(cx.theme()))
 }
 
 /// The cell of a file or folder with its icon, before its name. A `height` of 0 only measures it.
